@@ -2339,6 +2339,13 @@ int debug_object_state_locked_impl(void* object) {
       if ((page.visit_bits[page.visit_words * 4 + index / 64] & bit) != 0)
         reason |= 2u;
       state |= static_cast<int>(reason) << 6;
+      // What the tracer actually read from this object's reference fields: bit 10
+      // a null field, bit 11 a non-null one. Both can be set on one object, which
+      // is what a partially built record looks like to the marker.
+      if ((page.visit_bits[page.visit_words * 5 + index / 64] & bit) != 0)
+        state |= 1024;
+      if ((page.visit_bits[page.visit_words * 6 + index / 64] & bit) != 0)
+        state |= 2048;
     }
   }
   if (object_marked(ref)) state |= 4;
@@ -2499,12 +2506,17 @@ struct MarkContext {
   uint64_t epoch = 0;
   std::array<void*, kReferenceBatchCapacity> references{};
   size_t reference_count = 0;
+  // The object the marker is currently reading reference fields from
+  // (NRQ_GC_VISIT_TRACK only). Resolution happens after the read, so this is the
+  // only way the provenance lanes can attribute an observed field to its parent.
+  ObjectRef traced{};
 
   void reset() {
     worklist.reset();
     young_only = false;
     epoch = 0;
     reference_count = 0;
+    traced = ObjectRef{};
   }
 };
 MarkContext active_mark;
@@ -3180,6 +3192,30 @@ bool mark_visit_tracking_enabled() {
   return enabled;
 }
 
+// Trace-time edge provenance (NRQ_GC_VISIT_TRACK only). Lane 5 says the tracer
+// read a null reference field on this parent, lane 6 that it read a non-null one.
+// The offered/pushed lanes cannot separate those two states, because both are
+// written by the resolution that follows the read: an object traced with a null
+// field and an object whose edge was never created look identical there.
+constexpr size_t kVisitLanes = 7;
+
+// The body stays out of line so the two trace paths only pay a predicted branch on
+// a cached flag. Nothing here runs when tracking is off, and no counter, word or
+// layout exists that production reads.
+void note_traced_field_slow_locked(const ObjectRef& parent, bool null_value) {
+  GcPage& page = *parent.page;
+  if (!page.visit_bits || page.visit_words == 0) return;
+  const size_t index = mark_bit_index(parent);
+  if (index / 64 >= page.visit_words) return;
+  const uint64_t bit = uint64_t{1} << (index % 64);
+  page.visit_bits[page.visit_words * (null_value ? 5 : 6) + index / 64] |= bit;
+}
+
+inline void note_traced_field_locked(const ObjectRef& parent, bool null_value) {
+  if (!parent.valid() || !mark_visit_tracking_enabled()) return;
+  note_traced_field_slow_locked(parent, null_value);
+}
+
 void enqueue_object_locked(const ObjectRef& object, MarkContext& context) {
   if (!object.valid()) return;
   GcPage& page = *object.page;
@@ -3200,7 +3236,7 @@ void enqueue_object_locked(const ObjectRef& object, MarkContext& context) {
   if (visit_tracking) {
     if (!page.visit_bits) {
       page.visit_words = page.mark_words;
-      page.visit_bits.reset(new uint64_t[page.mark_words * 5]());
+      page.visit_bits.reset(new uint64_t[page.mark_words * kVisitLanes]());
     }
     page.visit_bits[word_idx] |= bit;
   }
@@ -3247,8 +3283,12 @@ void flush_reference_batch_locked(MarkContext& context) {
 }
 
 void enqueue_reference(void* object, void* opaque_context) {
-  if (!object) return;
   auto* context = static_cast<MarkContext*>(opaque_context);
+  if (!context) return;
+  // The value below is the one the tracer read; record it against the parent
+  // before resolution can turn a null into a refusal or a miss.
+  note_traced_field_locked(context->traced, object == nullptr);
+  if (!object) return;
   if (context->reference_count < kReferenceBatchCapacity) {
     context->references[context->reference_count++] = object;
     return;
@@ -3699,6 +3739,9 @@ void enqueue_narrow_children_locked(const ObjectRef& object,
       continue;
     void* child = nullptr;
     std::memcpy(&child, bytes + offset, sizeof(child));
+    // The narrow walk is the marker's ordinary path for this shape, so its read
+    // is the one the provenance has to record.
+    note_traced_field_locked(object, child == nullptr);
     if (child)
       enqueue_object_locked(find_child_in_page_locked(child, object.page),
                             context);
@@ -3740,6 +3783,7 @@ bool mark_slice_locked(size_t budget_bytes) {
                               reference_count <= 2 &&
                               ((layout->flags & NRQ_OBJECT_LAYOUT_ARRAY) == 0 ||
                                elem_count == 1u);
+    active_mark.traced = object;
     if (narrow_shape) {
       enqueue_narrow_children_locked(object, header_bytes, layout,
                                      payload_bytes, active_mark);
@@ -3748,6 +3792,7 @@ bool mark_slice_locked(size_t budget_bytes) {
       if (active_mark.reference_count != 0)
         flush_reference_batch_locked(active_mark);
     }
+    active_mark.traced = ObjectRef{};
   }
   if (active_mark.reference_count != 0)
     flush_reference_batch_locked(active_mark);
@@ -5894,7 +5939,7 @@ void prepare_cycle_locked(bool young_only) {
       GcPage* page = entry.get();
       if (!page || !page->visit_bits || page->visit_words == 0) continue;
       std::memset(page->visit_bits.get(), 0,
-                  page->visit_words * 5 * sizeof(uint64_t));
+                  page->visit_words * kVisitLanes * sizeof(uint64_t));
     }
   }
   active_mark.reset();

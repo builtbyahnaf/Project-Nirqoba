@@ -524,6 +524,9 @@ size_t nrq_gc_sweep_history(struct nrq_gc_sweep_record* out, size_t max);
 // onto its worklist, bit 32 actually popped by it, bit 4 marked, bit 8 born this
 // cycle, bit 16 young, and bits 6-7 the refusal code when it was offered and not
 // accepted: 1 already marked, 2 born this cycle, 3 old object in a minor cycle.
+// Bit 10 records that the tracer read a null reference field on this object and
+// bit 11 that it read a non-null one (NRQ_GC_VISIT_TRACK only); both may be set
+// for one object when it has several fields.
 // Negative when the address is not a managed object (-2) or is null (-1).
 int nrq_gc_debug_object_state(void* object);
 
