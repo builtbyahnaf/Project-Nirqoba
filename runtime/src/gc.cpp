@@ -9642,6 +9642,50 @@ int nrq_gc_debug_phase(void) {
   return static_cast<int>(collection_phase.load(std::memory_order_acquire));
 }
 
+int nrq_gc_debug_page_state(void* object, nrq_gc_page_state* out) {
+  if (!object || !out) return -1;
+  std::memset(out, 0, sizeof(*out));
+  out->page_index = UINT64_MAX;
+  out->object_state = UINT32_MAX;
+  const ObjectRef ref = find_object_locked(object);
+  GcPage* page = ref.valid() ? ref.page : page_for_object(object);
+  if (!page) return -2;
+  for (size_t index = 0; index < gc_pages.size(); ++index) {
+    if (gc_pages[index].get() != page) continue;
+    out->page_index = index;
+    break;
+  }
+  out->kind = static_cast<int32_t>(page->kind);
+  out->retired = page->retired ? 1 : 0;
+  out->starts_pending = page->starts_pending ? 1 : 0;
+  out->capacity = page->capacity;
+  out->used = page->used;
+  out->live_objects = page->live_objects;
+  out->young_objects = page->young_objects;
+  out->indexed_objects = page->indexed_objects;
+  out->marked_objects = page->marked_objects;
+  out->marked_young_objects = page->marked_young_objects;
+  out->born_this_cycle = page->born_this_cycle;
+  out->remembered_objects = page->remembered_objects;
+  out->pending_start_count = page->pending_start_count;
+  out->uncommitted_objects =
+      page->uncommitted_objects.load(std::memory_order_relaxed);
+  out->reuse_generation = page->reuse_generation;
+  out->born_epoch = page->born_epoch;
+  out->slot_bytes = static_cast<uint32_t>(page->slot_bytes);
+  out->resolves = ref.valid() ? 1 : 0;
+  if (!ref.valid()) return 0;
+  out->offset = static_cast<uint64_t>(
+      static_cast<const unsigned char*>(object_payload(ref)) - page->storage);
+  out->object_state = object_state(ref);
+  const size_t slot = span_slot(ref);
+  if (page->object_starts && slot / 64 < page->object_start_words) {
+    out->start_word = page->object_starts[slot / 64];
+    out->start_bit = static_cast<int32_t>((out->start_word >> (slot % 64)) & 1);
+  }
+  return 0;
+}
+
 int nrq_gc_debug_page_counts(void* object, int* clears, int* site) {
   if (clears) *clears = -1;
   if (site) *site = -1;

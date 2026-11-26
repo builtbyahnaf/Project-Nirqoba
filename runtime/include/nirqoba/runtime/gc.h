@@ -537,6 +537,39 @@ int nrq_gc_debug_page_counts(void* object, int* clears, int* site);
 // only fact that decides whether an allocation is traced by the transition pass
 // or only at publication.
 int nrq_gc_debug_phase(void);
+
+// Everything the collector keeps about the page that owns an address, plus the
+// slot's own start and state bits. A failed object lookup is not evidence of
+// reclamation - the page, its accounting and its start bitmap are - so this
+// reports them separately. `page_index` is UINT64_MAX when the page is no longer
+// in the page set, which is what a recycled page looks like from an address.
+// `object_state` is UINT32_MAX when the address no longer resolves to an object.
+struct nrq_gc_page_state {
+  uint64_t page_index;
+  uint64_t offset;
+  uint64_t capacity;
+  uint64_t used;
+  uint64_t live_objects;
+  uint64_t young_objects;
+  uint64_t indexed_objects;
+  uint64_t marked_objects;
+  uint64_t marked_young_objects;
+  uint64_t born_this_cycle;
+  uint64_t remembered_objects;
+  uint64_t pending_start_count;
+  uint64_t uncommitted_objects;
+  uint64_t reuse_generation;
+  uint64_t born_epoch;
+  uint64_t start_word;
+  uint32_t object_state;
+  uint32_t slot_bytes;
+  int32_t kind;
+  int32_t retired;
+  int32_t starts_pending;
+  int32_t start_bit;
+  int32_t resolves;
+};
+int nrq_gc_debug_page_state(void* object, struct nrq_gc_page_state* out);
 // The shared layout descriptor the object was allocated with, or null when the
 // address is not a live managed object. A diagnostic: because instances of one
 // layout share a descriptor, equal pointers mean equal layout.
