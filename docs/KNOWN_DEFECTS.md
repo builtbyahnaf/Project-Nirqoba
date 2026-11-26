@@ -10,7 +10,8 @@ the entry itself states.
 
 ## KD-001: Headerless mark-loss race (cycle - 1 newborns)
 
-**Status:** open, mitigated (one-cycle retention, `retain_previous_cycle_newborns_locked`)
+**Status:** open, unmitigated. A conservative retention workaround met the stress
+gate but stalled `nirqoba_unit_tests`; it was reverted (see Mitigation).
 **First observed:** Phase 14w, before `0.695-beta`
 **Affects:** full collections only. Minor collections have never shown it.
 **Rate:** between 1 in 125 and 1 in 500 runs of `GcThreadStressTest` depending on
@@ -98,32 +99,40 @@ Kept, because they are contract-correct even though neither moved the rate:
 published objects during `Marking` as well as `Sweeping` (`5f3d249`), and the
 trace-time field provenance lanes exist behind `NRQ_GC_VISIT_TRACK` (`cc168f5`).
 
-### Mitigation
+### Mitigation: attempted, measured, rejected
 
-`retain_previous_cycle_newborns_locked()` runs at the marking-to-sweep transition,
-immediately after the born pass and before the first sweep slice. For every page
-whose `born_epoch` is exactly `active_cycle_epoch - 1`, it marks each live object
-and traces its children, so the whole cohort of previous-cycle newborns survives
-the cycle that would otherwise have reclaimed some of them.
+A conservative retention rule was implemented at the marking-to-sweep transition:
+for every page whose birth stamp was one or two cycles behind the active cycle,
+each live object was marked (`retain_previous_cycle_newborns_locked`), so that the
+cohort of recent newborns survived the cycle that would otherwise reclaim part of
+it. Two generations rather than one were covered because two post-publication-fix
+failures showed `bornep == cycle - 2` on pages that had received no births since.
 
-Properties that make this acceptable as a workaround rather than a fix:
+What the measurement said:
 
-- The cost is proportional to one cycle's newborn cohort, not to the heap. No
-  global traversal is added, and pages start a cycle with `born_epoch` reset, so
-  the rule fires at most once per cohort.
-- The retention is bounded to one cycle: after the page's stamp falls two epochs
-  behind, the rule no longer matches and those objects die by ordinary
-  reachability. Garbage kept alive by this rule is freed on the next full cycle.
-- Nothing is added to the mutator fast path, the store barrier, or allocation.
-- Minor collections are excluded from marking old objects by the same young-only
-  test the marker uses, so the rule cannot extend an old object's life in a minor.
+- **The stress gate passed.** 500 consecutive `GcThreadStressTest` runs, zero
+  failures, against 2 failures in 500 for the same tree without it.
+- **The suite did not.** With the rule in place `nirqoba_unit_tests` stalls at
+  `GcTest.RootStoreSynchronizesConcurrentMutationAndCollection` (the 66th test):
+  it reached 65 passes in 115 s and then made no further progress in the next
+  150 s. That test passes in under a second both with and without the rule when run
+  alone, so the stall depends on state accumulated by the preceding tests, not on
+  the rule misfiring in that one test.
+- **Two implementation variants were tried before abandoning it.** Draining the
+  worklist the retention created made it worse (draining after mutators resume can
+  absorb barrier work without bound); shading children instead of marking objects
+  removed that, and the stall remained; removing the shading as well left the stall.
 
-It is a workaround because it treats the symptom: if the object was genuinely
-unreachable at the snapshot, retaining it delays the loss by one cycle instead of
-preventing it. The 500-run gate below is the evidence that, in practice, one
-cycle is enough for the object to be reachable again.
+A change that meets the flakiness gate by making the collector stop making progress
+in an existing test is not a mitigation, so the rule was reverted and the tree
+returned to `5f3d249` behaviour. KD-001 stays open.
 
 ### Gate
 
 `GcThreadStressTest`, 500 consecutive runs, `NRQ_GC_VERIFY_MARKS` unset and visit
 tracking unset, on the RelWithDebInfo build.
+
+**Current status: not met.** 2 failures in 500 runs on the tree as it stands.
+`nirqoba_unit_tests` 541/541 and `tests/run_tests.py` 744/744 are green, so the
+remaining defect is a flakiness risk in the concurrency stress test, not in the
+compiler's functional behaviour.
