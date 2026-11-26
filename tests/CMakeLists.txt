@@ -29,6 +29,7 @@ add_executable(nirqoba_unit_tests
   unit/gc_thread_stress_test.cpp
   unit/gc_major_promotion_test.cpp
   unit/gc_premature_release_test.cpp
+  unit/gc_publication_reachability_test.cpp
   unit/gc_page_reuse_test.cpp
   unit/gc_debug_test.cpp
   unit/gc_isolation_test.cpp
