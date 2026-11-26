@@ -3,6 +3,8 @@
   "args": ["--inspect-cdmm"],
   "expect_stderr_contains": "'value' int* -> arena (bounded to function)",
   "expect_ir_counts": {
-    "call ptr @nrq_cdmm_arena_allocate": 1
+    "call ptr @nrq_cdmm_arena_allocate": 0,
+    "call i32 @nrq_cdmm_arena_bump_open": 1,
+    "call ptr @nrq_cdmm_arena_bump_grow": 1
   }
 }

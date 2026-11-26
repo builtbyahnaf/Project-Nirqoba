@@ -2342,6 +2342,160 @@ class FunctionTranslator {
                     builder_.getStringAttr(region.scope.loop ? "loop" : "frame"));
     builder_.create<mlir::LLVM::StoreOp>(loc, create.getResult(), slot)
         .setAlignment(8);
+    // The arena's window is published where the arena is created, so the sites
+    // inside the scope have a cursor to bump. A pool is left alone: its slots
+    // come from a free list and carry liveness state a cursor cannot express.
+    emit_region_bump_open(index, loc);
+  }
+
+  // The context the compiled fast path bumps inside:
+  //
+  //   { uint8_t* cursor; uint8_t* limit; void* arena_handle; void* owner; }
+  //
+  // Only the first two words are the generated code's business, and they are the
+  // same two the runtime static_asserts. The slot is a frame alloca for the same
+  // reason a handle slot is: an alloca per iteration would grow the stack.
+  mlir::Type bump_context_type() {
+    const mlir::Type pointer = llvm_ptr_type(ctx_);
+    return mlir::LLVM::LLVMStructType::getLiteral(
+        ctx_, {pointer, pointer, pointer, pointer});
+  }
+
+  mlir::Value region_bump_slot(std::size_t index, mlir::Location loc) {
+    if (index >= region_slots_.size()) return {};
+    if (region_slots_[index].bump_slot) return region_slots_[index].bump_slot;
+    region_slots_[index].bump_slot =
+        alloca_at_entry(bump_context_type(), loc);
+    return region_slots_[index].bump_slot;
+  }
+
+  // Address of one word of the context, at the current insertion point.
+  mlir::Value bump_word(mlir::Value context, int64_t word,
+                        mlir::Location loc) {
+    mlir::Value zero = builder_.create<mlir::LLVM::ConstantOp>(
+        loc, builder_.getI64Type(), builder_.getI64IntegerAttr(0)).getResult();
+    mlir::Value index = builder_.create<mlir::LLVM::ConstantOp>(
+        loc, builder_.getI64Type(), builder_.getI64IntegerAttr(word)).getResult();
+    return builder_.create<mlir::LLVM::GEPOp>(
+        loc, llvm_ptr_type(ctx_), bump_context_type(), context,
+        mlir::ValueRange{zero, index}).getResult();
+  }
+
+  // Pins the region's arena and publishes its current chunk window, so the site
+  // bodies that follow can bump without entering the runtime. The handle is read
+  // back from its slot rather than taken from the create's result, because that
+  // is what the strategy audit checks: a site carrying `nirqoba.hybrid_strategy`
+  // must name the handle the create published in the slot.
+  void emit_region_bump_open(std::size_t index, mlir::Location loc) {
+    if (index >= regions_.size() || regions_[index].pooled) return;
+    mlir::Value context = region_bump_slot(index, loc);
+    mlir::Value handle = region_handle(index, loc);
+    if (!context || !handle) return;
+    auto open_fn = ensure_runtime_fn(
+        module_, builder_, "nrq_cdmm_arena_bump_open", builder_.getI32Type(),
+        {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)});
+    auto call = builder_.create<mlir::LLVM::CallOp>(
+        loc, open_fn, mlir::ValueRange{handle, context});
+    // This call is the region's selected site now that its allocations are
+    // inlined: it is what keeps the create, the slot and the destroy load-bearing
+    // for the audit pass, and it names the strategy it is holding the arena for.
+    call->setAttr("nirqoba.hybrid_strategy",
+                  builder_.getStringAttr("arena"));
+  }
+
+  // Closes the context before the arena dies: the cursor the inlined sites left
+  // is committed, and the pin is released so the destroy is not refused as an
+  // operation in flight.
+  void emit_region_bump_close(std::size_t index, mlir::Location loc) {
+    if (index >= region_slots_.size() || !region_slots_[index].bump_slot) return;
+    auto close_fn = ensure_runtime_fn(
+        module_, builder_, "nrq_cdmm_arena_bump_close",
+        mlir::LLVM::LLVMVoidType::get(ctx_), {llvm_ptr_type(ctx_)});
+    builder_.create<mlir::LLVM::CallOp>(
+        loc, close_fn, mlir::ValueRange{region_slots_[index].bump_slot});
+  }
+
+  // One arena allocation, as arithmetic instead of a call:
+  //
+  //   aligned = (cursor + align - 1) & ~(align - 1)
+  //   fits    = aligned <= limit && bytes <= limit - aligned
+  //
+  // The second compare is written as "the demand fits in what is left" rather
+  // than "aligned + bytes <= limit", so a demand large enough to wrap the address
+  // space fails the check instead of passing it. That is the same test
+  // `ArenaAllocator::allocate` makes, and the same alignment.
+  mlir::Value emit_inline_arena_allocate(std::size_t index, mlir::Value bytes,
+                                         std::size_t alignment_bytes,
+                                         mlir::Location loc) {
+    mlir::Value context = region_bump_slot(index, loc);
+    if (!context || !bytes) return {};
+    const mlir::Type pointer = llvm_ptr_type(ctx_);
+    const mlir::Type i64 = builder_.getI64Type();
+    auto constant = [&](int64_t value) {
+      return builder_.create<mlir::LLVM::ConstantOp>(
+          loc, i64, builder_.getI64IntegerAttr(value)).getResult();
+    };
+
+    mlir::Value cursor = builder_.create<mlir::LLVM::LoadOp>(
+        loc, pointer, bump_word(context, 0, loc)).getResult();
+    mlir::Value limit = builder_.create<mlir::LLVM::LoadOp>(
+        loc, pointer, bump_word(context, 1, loc)).getResult();
+    mlir::Value cursor_bits = builder_.create<mlir::LLVM::PtrToIntOp>(
+        loc, i64, cursor).getResult();
+    mlir::Value limit_bits = builder_.create<mlir::LLVM::PtrToIntOp>(
+        loc, i64, limit).getResult();
+
+    const int64_t alignment = static_cast<int64_t>(alignment_bytes);
+    mlir::Value rounded = builder_.create<mlir::LLVM::AddOp>(
+        loc, i64, cursor_bits, constant(alignment - 1)).getResult();
+    mlir::Value aligned_bits = builder_.create<mlir::LLVM::AndOp>(
+        loc, i64, rounded, constant(~(alignment - 1))).getResult();
+    mlir::Value remaining = builder_.create<mlir::LLVM::SubOp>(
+        loc, i64, limit_bits, aligned_bits).getResult();
+    mlir::Value in_window = builder_.create<mlir::LLVM::ICmpOp>(
+        loc, mlir::LLVM::ICmpPredicate::ule, aligned_bits, limit_bits)
+                                .getResult();
+    mlir::Value fits = builder_.create<mlir::LLVM::ICmpOp>(
+        loc, mlir::LLVM::ICmpPredicate::ule, bytes, remaining).getResult();
+    mlir::Value takes_fast_path = builder_.create<mlir::LLVM::AndOp>(
+        loc, in_window, fits).getResult();
+
+    mlir::Block* fast = func_op_.addBlock();
+    mlir::Block* slow = func_op_.addBlock();
+    mlir::Block* merge = func_op_.addBlock();
+    mlir::Value merged = merge->addArgument(pointer, loc);
+    builder_.create<mlir::LLVM::CondBrOp>(loc, takes_fast_path, fast, slow);
+
+    // The fast path: store the new cursor, hand back the aligned address. No
+    // call, no lock, no registry lookup.
+    builder_.setInsertionPointToStart(fast);
+    mlir::Value aligned = builder_.create<mlir::LLVM::IntToPtrOp>(
+        loc, pointer, aligned_bits).getResult();
+    mlir::Value next_bits = builder_.create<mlir::LLVM::AddOp>(
+        loc, i64, aligned_bits, bytes).getResult();
+    mlir::Value next = builder_.create<mlir::LLVM::IntToPtrOp>(
+        loc, pointer, next_bits).getResult();
+    builder_.create<mlir::LLVM::StoreOp>(loc, next, bump_word(context, 0, loc))
+        .setAlignment(8);
+    builder_.create<mlir::LLVM::BrOp>(loc, mlir::ValueRange{aligned}, merge);
+
+    // The slow path: the window cannot serve this request, so the runtime grows
+    // it (or answers null, which is what the call path reported before).
+    builder_.setInsertionPointToStart(slow);
+    auto grow_fn = ensure_runtime_fn(
+        module_, builder_, "nrq_cdmm_arena_bump_grow", pointer,
+        {pointer, i64, i64});
+    // The grow path's result is a fresh block from the arena, so it carries the
+    // same `noalias` and alignment promise the call path's return did.
+    mark_fresh_allocation(grow_fn, alignment_bytes);
+    mlir::Value alignment_value = constant(alignment);
+    auto grown = builder_.create<mlir::LLVM::CallOp>(
+        loc, grow_fn, mlir::ValueRange{context, bytes, alignment_value});
+    builder_.create<mlir::LLVM::BrOp>(loc, mlir::ValueRange{grown.getResult()},
+                                      merge);
+
+    builder_.setInsertionPointToStart(merge);
+    return merged;
   }
 
   // Reads one region's handle out of its slot at the point of use.
@@ -2360,6 +2514,9 @@ class FunctionTranslator {
     if (index >= regions_.size()) return;
     mlir::Value handle = region_handle(index, loc);
     if (!handle) return;
+    // Close first: the destroy is refused while an operation is in flight, and
+    // the close is what commits the cursor and releases the pin.
+    if (!regions_[index].pooled) emit_region_bump_close(index, loc);
     auto destroy_fn = ensure_runtime_fn(
         module_, builder_,
         regions_[index].pooled ? "nrq_cdmm_pool_destroy"
@@ -5969,21 +6126,20 @@ class FunctionTranslator {
                                          loc, /*pool_slot=*/true);
               return true;
             }
-            auto arena_fn = ensure_runtime_fn(
-                module_, builder_, "nrq_cdmm_arena_allocate",
-                llvm_ptr_type(ctx_),
-                {llvm_ptr_type(ctx_), builder_.getI64Type(),
-                 builder_.getI64Type()});
-            auto call = builder_.create<mlir::LLVM::CallOp>(
-                loc, arena_fn, mlir::ValueRange{handle, bytes, alignment});
-            // Names the decision for the pass that audits it and for anyone
-            // reading the emitted IR.
-            call->setAttr("nirqoba.hybrid_strategy",
-                          builder_.getStringAttr("arena"));
-            mark_fresh_allocation(arena_fn, alignment_bytes);
-            result = call.getResult();
-            set(op.result, result);
-            emit_arena_field_teardowns(handle, result, op.result.type, loc);
+            // The region's arena is pinned and its chunk window is published, so
+            // the allocation is arithmetic: align the cursor, prove the demand
+            // fits, hand back the address. Only a request the window cannot
+            // serve reaches the runtime.
+            mlir::Value inlined = emit_inline_arena_allocate(
+                region->second, bytes, alignment_bytes, loc);
+            if (!inlined) {
+              diag_.error("NRQ4005", op.location,
+                          "internal: region has no bump context");
+              return false;
+            }
+            record_pointer_alignment(op.result, alignment_bytes);
+            set(op.result, inlined);
+            emit_arena_field_teardowns(handle, inlined, op.result.type, loc);
             return true;
           } else if (collector_sites_.count(op.result.id) != 0) {
             // The collector owns this storage. Every cheaper strategy had its
@@ -7534,6 +7690,9 @@ class FunctionTranslator {
   // a loop body would grow the stack once per iteration.
   struct RegionSlotState {
     mlir::Value handle_slot;
+    // The bump context an inlined arena site bumps inside. Only an arena region
+    // has one; a pool slot is handed out from a free list, not from a cursor.
+    mlir::Value bump_slot;
   };
   std::vector<RegionSlotState> region_slots_;
   std::unordered_map<int, std::size_t> region_of_site_;

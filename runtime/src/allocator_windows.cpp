@@ -933,7 +933,9 @@ class ArenaAllocator : public Allocator {
   uint64_t used_bytes() const {
     size_t total = 0;
     for (const ArenaChunk& chunk : chunks_) total += chunk.used;
-    return total;
+    // Storage the compiled fast path reserved is used storage even before the
+    // chunk absorbs it, so the statistic cannot under-report a live window.
+    return total + pending_bump_bytes();
   }
   uint64_t committed_bytes() const { return committed_; }
   bool contains(const void* pointer) const {
@@ -948,6 +950,68 @@ class ArenaAllocator : public Allocator {
     facts.header_bytes = 0;
     facts.generation = generation_;
     facts.metadata_bytes = 0;
+  }
+
+  // --- Compiler-inlined bump path -------------------------------------------
+  //
+  // A compiled fast path bumps `bump_->cursor` and never enters the runtime. The
+  // context is therefore the authoritative next-free address while it is open,
+  // and every runtime path that moves the bump pointer absorbs it first. Without
+  // that, an allocation the runtime serves (a promoted callee filling this arena,
+  // a teardown record, a bulk request) would start from a stale `used` and hand
+  // back memory the generated code has already given out.
+  //
+  // One context at a time, one thread: that is the contract the bump entry point
+  // states, and the operation pin it takes is what keeps a concurrent reset or
+  // destroy refusing instead of freeing a chunk under the cursor.
+  bool attach_bump_context(NrqArenaBumpContext* context) {
+    if (!context) return false;
+    bump_ = context;
+    resync_bump();
+    return true;
+  }
+
+  void detach_bump_context(NrqArenaBumpContext* context) {
+    if (!context || bump_ != context) return;
+    resync_bump();
+    bump_ = nullptr;
+  }
+
+  bool attach_bump_context_serialized(NrqArenaBumpContext* context) {
+    return serialize_operation([&] { return attach_bump_context(context); });
+  }
+
+  void detach_bump_context_serialized(NrqArenaBumpContext* context) {
+    serialize_operation([&] { detach_bump_context(context); });
+  }
+
+  // Absorbs the cursor the generated code left into the back chunk, then
+  // republishes the window the code may bump inside. The absorb is monotonic, so
+  // calling this twice cannot move `used` back.
+  void resync_bump() {
+    if (!bump_ || chunks_.empty()) return;
+    ArenaChunk& chunk = chunks_.back();
+    const uintptr_t cursor = reinterpret_cast<uintptr_t>(bump_->cursor);
+    if (cursor >= chunk.base && cursor <= chunk.base + chunk.size) {
+      const size_t offset = static_cast<size_t>(cursor - chunk.base);
+      if (offset > chunk.used) chunk.used = offset;
+    }
+    // A chunk added since the last sync makes the recorded cursor point into an
+    // older chunk; the republished window is the back chunk either way.
+    bump_->cursor = reinterpret_cast<uint8_t*>(chunk.base + chunk.used);
+    bump_->limit = reinterpret_cast<uint8_t*>(chunk.base + chunk.size);
+  }
+
+  // Bytes the generated code has reserved but the chunk bookkeeping has not
+  // absorbed yet. Conservative in one direction only: a cursor outside the back
+  // chunk describes no reservation this arena can see.
+  size_t pending_bump_bytes() const {
+    if (!bump_ || chunks_.empty()) return 0;
+    const ArenaChunk& chunk = chunks_.back();
+    const uintptr_t cursor = reinterpret_cast<uintptr_t>(bump_->cursor);
+    if (cursor <= chunk.base || cursor > chunk.base + chunk.size) return 0;
+    const size_t offset = static_cast<size_t>(cursor - chunk.base);
+    return offset > chunk.used ? offset - chunk.used : 0;
   }
 
   // Allocates `bytes` and registers `destructor` so bulk release destroys the
@@ -1004,6 +1068,9 @@ class ArenaAllocator : public Allocator {
     if (destroying_) return nullptr;
     if (bytes == 0 || alignment == 0 || (alignment & (alignment - 1)) != 0)
       return nullptr;
+    // The compiled fast path may have reserved bytes the chunk does not know
+    // about yet; they are taken before this request is placed.
+    resync_bump();
     if (chunks_.empty() || !fits(chunks_.back(), bytes, alignment)) {
       if (bytes > std::numeric_limits<size_t>::max() - (alignment - 1))
         return nullptr;
@@ -1019,6 +1086,9 @@ class ArenaAllocator : public Allocator {
       return nullptr;
     void* result = reinterpret_cast<void*>(aligned_address);
     chunk.used = aligned_offset + bytes;
+    // Publish the new cursor so the next inline bump starts where this call
+    // finished instead of at the pre-call window.
+    resync_bump();
     return result;
   }
 
@@ -1046,6 +1116,7 @@ class ArenaAllocator : public Allocator {
     } else {
       chunks_.clear();
     }
+    resync_bump();
     // A stale pointer plus the generation it was allocated under can be rejected
     // by the caller; a reset that cannot advance the generation would make the
     // pair meaningless.
@@ -1059,8 +1130,11 @@ class ArenaAllocator : public Allocator {
     free_bytes = 0;
     largest_free_block = 0;
     for (const ArenaChunk& chunk : chunks_) {
-      if (chunk.used > chunk.size) continue;
-      const size_t available = chunk.size - chunk.used;
+      size_t used = chunk.used;
+      // The last chunk is the one a compiled fast path can be bumping inside.
+      if (&chunk == &chunks_.back()) used += pending_bump_bytes();
+      if (used > chunk.size) continue;
+      const size_t available = chunk.size - used;
       free_bytes += available;
       largest_free_block = std::max(largest_free_block, available);
     }
@@ -1072,6 +1146,9 @@ class ArenaAllocator : public Allocator {
   // inside the region — the documented arena behavior.
   void* reallocate(void* pointer, size_t old_bytes, size_t bytes,
                    size_t alignment) override {
+    // "The most recent allocation" is only a fact once the compiled fast path's
+    // reservations are part of the chunk.
+    resync_bump();
     if (!chunks_.empty()) {
       ArenaChunk& chunk = chunks_.back();
       const uintptr_t address = reinterpret_cast<uintptr_t>(pointer);
@@ -1097,6 +1174,11 @@ class ArenaAllocator : public Allocator {
     committed_ = 0;
     // The records lived in the chunks just released.
     destructors_ = nullptr;
+    if (bump_) {
+      bump_->cursor = nullptr;
+      bump_->limit = nullptr;
+      bump_ = nullptr;
+    }
   }
 
   bool fits(const ArenaChunk& chunk, size_t bytes, size_t alignment) const {
@@ -1162,6 +1244,7 @@ class ArenaAllocator : public Allocator {
     }
     if (!chunks_.empty()) chunks_.back().used = checkpoint.used;
     destructors_ = checkpoint.tail;
+    resync_bump();
   }
 
   // Runs last-allocated-first, so an object that owns another arena object is
@@ -1185,6 +1268,10 @@ class ArenaAllocator : public Allocator {
   bool destroying_ = false;
   DestructorRecord* destructors_ = nullptr;
   std::vector<ArenaChunk> chunks_;
+  // The compiled fast path's window, when one is open. Null for every arena the
+  // compiler drives through calls, which is all of them except a region whose
+  // allocation sites were inlined.
+  NrqArenaBumpContext* bump_ = nullptr;
 };
 
 class StackAllocator final : public ArenaAllocator {
@@ -3112,6 +3199,72 @@ int32_t nrq_cdmm_arena_destroy(void* handle) {
 
 void* nrq_cdmm_arena_allocate(void* handle, size_t bytes, size_t alignment) {
   return cdmm_arena_entry(handle, bytes, alignment, nullptr, nullptr);
+}
+
+// The two words generated code reads are a compiled-code ABI: the lowering emits
+// these offsets, so a layout change here is a silent miscompile.
+static_assert(offsetof(NrqArenaBumpContext, cursor) == 0,
+              "the inline bump path hard-codes the cursor offset");
+static_assert(offsetof(NrqArenaBumpContext, limit) == sizeof(uint8_t*),
+              "the inline bump path hard-codes the limit offset");
+
+int32_t nrq_cdmm_arena_bump_open(void* handle, NrqArenaBumpContext* context) {
+  if (!context) return 0;
+  context->cursor = nullptr;
+  context->limit = nullptr;
+  context->arena_handle = nullptr;
+  context->owner = nullptr;
+  if (!handle) return 0;
+  Allocator* allocator = nullptr;
+  {
+    // The same pin a single allocation takes: reset and destroy are refused for
+    // as long as this context is open, because they read in-flight operations.
+    std::shared_lock<std::shared_mutex> lock(cdmm_handle_mutex);
+    allocator = pin_cdmm_handle_locked(handle);
+  }
+  if (!allocator) return 0;
+  if (allocator->kind() != NRQ_ALLOCATOR_ARENA) {
+    allocator->unpin_operation();
+    return 0;
+  }
+  auto* arena = static_cast<ArenaAllocator*>(allocator);
+  if (!arena->attach_bump_context_serialized(context)) {
+    allocator->unpin_operation();
+    return 0;
+  }
+  // Published only after the pin is held, so a context is never open on an
+  // arena that a destroy could already have reclaimed.
+  context->arena_handle = handle;
+  context->owner = arena;
+  return 1;
+}
+
+void* nrq_cdmm_arena_bump_grow(NrqArenaBumpContext* context, size_t bytes,
+                               size_t alignment) {
+  if (!context || !context->arena_handle || !context->owner) return nullptr;
+  auto* arena = static_cast<ArenaAllocator*>(context->owner);
+  try {
+    // The ordinary allocation path, which absorbs the cursor first, so the
+    // request is placed after everything the fast path handed out.
+    return arena->allocate_serialized(bytes, alignment);
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+void nrq_cdmm_arena_bump_close(NrqArenaBumpContext* context) {
+  if (!context) return;
+  auto* arena = static_cast<ArenaAllocator*>(context->owner);
+  if (arena) {
+    // Commit the cursor before the pin goes: a later destroy or reset reads the
+    // chunk state, and the bytes the fast path handed out are used bytes.
+    arena->detach_bump_context_serialized(context);
+    arena->unpin_operation();
+  }
+  context->cursor = nullptr;
+  context->limit = nullptr;
+  context->arena_handle = nullptr;
+  context->owner = nullptr;
 }
 
 void* nrq_cdmm_arena_allocate_destructible(void* handle, size_t bytes,

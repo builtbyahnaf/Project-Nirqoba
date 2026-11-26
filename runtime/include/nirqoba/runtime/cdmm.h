@@ -116,6 +116,54 @@ uint64_t nrq_cdmm_arena_committed(const void* arena);
 uint64_t nrq_cdmm_arena_generation(const void* arena);
 int32_t nrq_cdmm_arena_contains(const void* arena, const void* pointer);
 
+// ---------------------------------------------------------------------------
+// Arena bump context (compiler-inlined allocation)
+// ---------------------------------------------------------------------------
+
+// The scratch space a compiled fast path bumps inside. The first two words are
+// the whole ABI the generated code reads and writes:
+//
+//   +0  cursor  next free address inside the window `limit` closes
+//   +8  limit   one past the last byte of the current chunk window
+//
+// Everything after them belongs to the runtime and must not be touched by
+// generated code. `runtime/src/allocator_windows.cpp` static_asserts the two
+// offsets, so the ABI cannot drift from what the lowering emits.
+//
+// The context is authoritative while it is open: the runtime absorbs `cursor`
+// into its chunk bookkeeping before any of its own allocation paths run, so a
+// call that allocates from the same arena (a promoted callee filling the
+// caller's chunk, a teardown record, a bulk request) can never be handed memory
+// the compiled fast path has already given out. In exchange the arena must be
+// driven by one thread between open and close, which is the contract the arena
+// scope already states.
+typedef struct NrqArenaBumpContext {
+  uint8_t* cursor;
+  uint8_t* limit;
+  void* arena_handle;
+  void* owner;
+} NrqArenaBumpContext;
+
+// Pins `arena_handle` for the duration of a scope and publishes the current
+// chunk window in `context`. Returns one on success; zero leaves the context
+// closed and every bump against it falls through to the grow path, which then
+// answers null - the same failure `nrq_cdmm_arena_allocate` reports for a
+// request it cannot serve.
+//
+// Reset and destroy are refused while the context is open, exactly as they are
+// during a single allocation, because the pin is the same operation pin.
+int32_t nrq_cdmm_arena_bump_open(void* arena_handle,
+                                 NrqArenaBumpContext* context);
+// The slow path: commits the cursor recorded so far, serves the request through
+// the arena's ordinary allocation path, and republishes the window. Returns the
+// aligned pointer, or null when the arena cannot serve the request.
+void* nrq_cdmm_arena_bump_grow(NrqArenaBumpContext* context, size_t bytes,
+                               size_t alignment);
+// Commits the cursor the generated code left, unpins the arena, and closes the
+// context. Must run before the arena is destroyed; a destroy attempted while a
+// context is open is refused and the arena would leak.
+void nrq_cdmm_arena_bump_close(NrqArenaBumpContext* context);
+
 // A scope pins the arena and hands out its allocation path without touching the
 // registry on each call. A scope belongs to one thread and must be the only user
 // of its arena while it is open; reset and destroy are refused while it is open.

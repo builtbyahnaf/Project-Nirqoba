@@ -5,7 +5,9 @@
   "expect_ir_counts": {
     "call ptr @nrq_cdmm_pool_allocate": 0,
     "call ptr @nrq_cdmm_pool_create": 0,
-    "call ptr @nrq_cdmm_arena_allocate": 3,
+    "call ptr @nrq_cdmm_arena_allocate": 0,
+    "call i32 @nrq_cdmm_arena_bump_open": 1,
+    "call ptr @nrq_cdmm_arena_bump_grow": 3,
     "call ptr @nrq_memory_allocate": 0
   }
 }
