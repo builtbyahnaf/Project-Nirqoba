@@ -2180,9 +2180,16 @@ std::atomic<bool> generational_collection_enabled{true};
 // TLAB is published or a batch of this size accumulates. The counters therefore
 // stay on one isolated line without becoming a per-allocation rendezvous point.
 constexpr size_t kAccountingBatchBytes = kGcTlabBytes;
+// A nursery budget is a floor on how much a program may allocate before an
+// automatic cycle is allowed. A tight allocation burst that crosses a small
+// trigger would otherwise be answered with a full mark-and-sweep for a heap that
+// is almost entirely young garbage, which is the tail-latency spike this floor
+// removes. The trigger still adapts after every cycle; the floor only keeps the
+// first cycle, and every cycle over a small live set, from being premature.
+constexpr size_t kMinimumNurseryBytes = 4 * 1024 * 1024;
 struct alignas(nirq::nrq_cache_line_bytes) AllocationAccounting {
   std::atomic<size_t> bytes_since_collection{0};
-  std::atomic<size_t> collection_threshold{1024 * 1024};
+  std::atomic<size_t> collection_threshold{kMinimumNurseryBytes};
 };
 AllocationAccounting allocation_accounting;
 // Adaptive heap-growth policy. The trigger is not a constant: after every cycle
@@ -5755,6 +5762,10 @@ void adapt_collection_policy_locked() {
   if (heap_is_mostly_live) headroom += live / 2;
   size_t threshold = live + headroom;
   if (threshold < live) threshold = live;  // saturating add of a huge heap
+  // The adapted trigger never drops below the nursery floor: a cycle that
+  // reclaimed almost everything leaves a small live set, and a small live set
+  // must not make the next cycle happen again a few hundred kilobytes later.
+  threshold = std::max(threshold, kMinimumNurseryBytes);
 
   allocation_accounting.collection_threshold.store(threshold,
                                                   std::memory_order_relaxed);

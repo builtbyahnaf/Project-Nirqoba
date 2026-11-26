@@ -1050,6 +1050,11 @@ struct GcRootPlan {
   // True when allocation temp root slots are the only roots needed and can be
   // registered solely inside the cold allocation slow path.
   bool only_cold_alloc_roots = false;
+  // True when a collected allocation sits inside a loop, so its entry slot is
+  // published by the activation frame instead of a frame per iteration. Such a
+  // frame is required even where no mutator region exists, because the slot the
+  // allocation publishes into must be registered before the first iteration.
+  bool hoisted_loop_allocation_roots = false;
   // Whether a root frame (and therefore any root registration) is required.
   bool needs_root_frame = false;
 };
@@ -1370,10 +1375,59 @@ GcRootAnalysisStats& analysis_stats() {
 }
 }  // namespace
 
-static GcRootPlan analyze_gc_root_plan(const tir::Function& function,
-                                       const CollectionSummary& summary,
-                                       bool has_collector_allocation = false) {
+// True when a collected allocation is issued inside a loop body. Such a site
+// repeats its root-frame open, its typed slot registration and its frame close
+// on every iteration; the plan below answers that by registering the site's
+// entry slot in the activation frame instead.
+static bool collector_allocation_in_loop(
+    const std::vector<tir::Op>& operations,
+    const std::unordered_set<int>& collector_sites) {
+  if (collector_sites.empty()) return false;
+  std::unordered_map<int, std::size_t> label_positions;
+  for (std::size_t index = 0; index < operations.size(); ++index) {
+    const tir::Op& op = operations[index];
+    if (op.kind == tir::OpKind::Label)
+      label_positions.emplace(op.label_id, index);
+  }
+  const std::size_t no_head = operations.size();
+  auto back_edge_head = [&](int label_id, std::size_t from) -> std::size_t {
+    const auto found = label_positions.find(label_id);
+    if (found == label_positions.end() || found->second >= from) return no_head;
+    return found->second;
+  };
+  for (std::size_t index = 0; index < operations.size(); ++index) {
+    const tir::Op& op = operations[index];
+    std::size_t head = no_head;
+    if (op.kind == tir::OpKind::Branch) {
+      head = back_edge_head(op.label_id, index);
+    } else if (op.kind == tir::OpKind::BranchCond) {
+      head = std::min(back_edge_head(op.true_label, index),
+                      back_edge_head(op.false_label, index));
+    }
+    if (head == no_head) continue;
+    for (std::size_t body = head; body <= index; ++body) {
+      const tir::Op& inner = operations[body];
+      if (inner.kind == tir::OpKind::Call && inner.result.is_valid() &&
+          collector_sites.count(inner.result.id) != 0)
+        return true;
+    }
+  }
+  return false;
+}
+
+static GcRootPlan analyze_gc_root_plan(
+    const tir::Function& function, const CollectionSummary& summary,
+    bool has_collector_allocation = false,
+    const std::unordered_set<int>* collector_sites = nullptr) {
   const std::vector<tir::Op>& operations = function.operations();
+  // A per-allocation frame is only worth opening when the allocation happens
+  // once. Inside a loop the same site is reached again every iteration, so the
+  // slot is published once by the activation frame and each iteration pays only
+  // the allocation itself. The end of the activation is an exit of every loop it
+  // contains, so the frame cannot outlive or escape a path that leaves the body.
+  const bool looped_collector_allocation =
+      collector_sites != nullptr &&
+      collector_allocation_in_loop(operations, *collector_sites);
 
   bool has_managed_slots = false;
   bool has_managed_parameters = false;
@@ -1418,6 +1472,11 @@ static GcRootPlan analyze_gc_root_plan(const tir::Function& function,
     plan.only_cold_alloc_roots =
         plan.has_rooted_allocation && !has_owned_storage_roots;
     plan.needs_root_frame = plan.has_rooted_allocation || has_owned_storage_roots;
+    if (looped_collector_allocation && plan.only_cold_alloc_roots) {
+      plan.only_cold_alloc_roots = false;
+      plan.hoisted_loop_allocation_roots = true;
+      plan.needs_root_frame = true;
+    }
     return plan;
   }
 
@@ -1536,6 +1595,11 @@ static GcRootPlan analyze_gc_root_plan(const tir::Function& function,
                           !plan.rooted_values.empty() ||
                           !plan.rooted_call_results.empty() ||
                           plan.has_rooted_allocation || has_owned_storage_roots;
+  if (looped_collector_allocation && plan.only_cold_alloc_roots) {
+    plan.only_cold_alloc_roots = false;
+    plan.hoisted_loop_allocation_roots = true;
+    plan.needs_root_frame = true;
+  }
   return plan;
 }
 
@@ -1730,9 +1794,11 @@ class FunctionTranslator {
         payload_field_releases_(std::move(payload_field_releases)),
         struct_types_(struct_types),
         gc_roots_(analyze_gc_root_plan(tir_fn, collections,
-                                       !collector_sites_.empty())),
+                                       !collector_sites_.empty(),
+                                       &collector_sites_)),
         uses_gc_mutator_(needs_mutator_region),
-        needs_gc_root_frame_(uses_gc_mutator_ && gc_roots_.needs_root_frame),
+        needs_gc_root_frame_((uses_gc_mutator_ && gc_roots_.needs_root_frame) ||
+                             gc_roots_.hoisted_loop_allocation_roots),
         promoted_slots_(analyze_promoted_slots(tir_fn)) {
     const std::vector<tir::Op>& operations = tir_fn_.operations();
     for (std::size_t index = 0; index < operations.size(); ++index)

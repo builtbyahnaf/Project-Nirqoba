@@ -12,6 +12,81 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.723-beta
+
+### Summary of Changes (since `0.721-beta`)
+
+Release label `0.721-beta` -> `0.723-beta` (`+0.002`). Phase 15b removes the
+per-iteration root-frame cost of a collected allocation that sits inside a loop,
+and gives the collector a nursery budget that a small trigger can no longer
+undercut.
+
+#### Root registration for a loop-enclosed collected allocation
+
+- **The defect.** An activation whose only managed storage was an allocation
+  result (`only_cold_alloc_roots`) opened a root frame around that one
+  allocation. That is right for a site reached once: the frame closes as soon as
+  the collector has published the object. In a loop the same site is reached on
+  every iteration, so each one paid `nrq_gc_root_frame_begin`,
+  `nrq_gc_root_register_typed` and `nrq_gc_root_frame_end`, and the first two
+  take the root lock. `stress_test_5`'s GC phase issued 40 000 allocations and
+  therefore 120 000 root-frame calls that described nothing new.
+- **The fix.** `analyze_gc_root_plan` now detects a collected allocation inside a
+  loop body (a back edge whose span contains the site) and publishes that site's
+  root slot in the activation frame instead: the slot alloca is already an entry
+  block alloca, so it is hoisted once, registered once, and the frame closes at
+  the activation's exits - which are exits of every loop the activation contains.
+  Each iteration then pays only the allocation and no root bookkeeping.
+- **Why the activation frame rather than a per-loop record.** The requested form
+  hoisted the frame open into the loop preheader and sank the close onto the exit
+  edges. The activation frame is the same hoist at the outermost preheader and
+  has exactly the lifetime the loop needs, without a new class of obligation: a
+  frame opened at a preheader must be closed on every path out of the body,
+  including the exits this linear lowering reaches through early returns and
+  through region teardown, and a missed one leaves a stale slot registered after
+  return. The entry frame already has the fast inline open, and one activation
+  costs one atomic load plus a branch.
+- **A gap this exposed.** `needs_gc_root_frame_` was gated on mutator-region
+  membership, which a function that only allocates never has. With the cold frame
+  gone, such a function would have handed an unregistered slot to
+  `nrq_gc_allocate_planned`. The plan now records
+  `hoisted_loop_allocation_roots` and that flag alone requires the frame, so the
+  slot is registered before the first iteration.
+
+#### Adaptive nursery floor
+
+- **A minimum nursery.** The automatic trigger starts at 4 MiB
+  (`kMinimumNurseryBytes`) instead of 1 MiB, and the post-collection adaptation
+  never sets it below that floor. A cycle adapts the trigger to the live set plus
+  headroom as before - a mostly live heap still doubles its headroom - so a tight
+  allocation burst over a small live set no longer gets a full mark-and-sweep a
+  few hundred kilobytes after the previous one.
+- **Scope of the effect.** `stress_test_5` never calls `gc.enable()`, so it runs
+  no automatic cycles and the nursery floor cannot change its wall clock; the
+  measured win below is the root-frame change alone.
+
+#### Measurements
+
+- **Paired A/B, 12 interleaved runs per binary, same host and session.** The two
+  binaries were produced by the compiler at `87fffb7` and at this release from
+  the same source file with `-O3`; the after binary won all 12 pairs. Before
+  **37.04 ms median, 34.80 ms best**; after **33.76 ms median, 31.61 ms best** -
+  about 8.9% off the median, and 14.3 MiB peak RSS in both.
+- **Harness run, five repeats.** The unpaired harness reported 41.1 ms median
+  (39.6-41.3 ms over runs 2-5, 90.3 ms cold first run), against 34.2 ms recorded
+  for 15a.2. That figure and this one were not taken in the same session; the
+  interleaved comparison above is the one that separates the change from host
+  drift, and it is reported as the result.
+- All four checksums validate: `[19999900000, 5997000, 12, 799980000]`.
+
+#### State at this release
+
+- Unit `541/541`, integration `744/744`, working tree clean.
+- `GcTest.CollectionThresholdFollowsTheLiveHeap` now pins the nursery floor at
+  4 MiB, which is the value the adaptive policy is required to hold.
+
+---
+
 ## Version 0.721-beta
 
 ### Summary of Changes (since `0.718-beta`)
