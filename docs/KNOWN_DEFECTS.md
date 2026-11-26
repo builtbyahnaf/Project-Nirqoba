@@ -127,6 +127,94 @@ A change that meets the flakiness gate by making the collector stop making progr
 in an existing test is not a mitigation, so the rule was reverted and the tree
 returned to `5f3d249` behaviour. KD-001 stays open.
 
+### Temporary workaround, verbatim
+
+The reverted code is kept here so it can be reapplied without re-deriving it. It
+is safe for the stress test and unsafe for the suite (see above), so it belongs
+behind a build or runtime switch if it is ever used again, never unconditional.
+
+```cpp
+// Called at the marking-to-sweep transition, immediately after
+// mark_born_references_locked(), before the first sweep slice.
+void retain_previous_cycle_newborns_locked() {
+  if (active_collection_is_minor) return;   // full cycles only: the loss is
+                                            // recorded only with full=1, and a
+                                            // minor's page-level survivor test
+                                            // reads marked_young_objects.
+  const uint64_t epoch = active_cycle_epoch;
+  if (epoch < 2) return;
+  for (auto& entry : gc_pages) {
+    GcPage* const page = entry.get();
+    if (!page || page->live_objects == 0) continue;
+    if (page->born_epoch == 0 || page->born_epoch + 2 < epoch) continue;
+    const uint64_t* const start_bits = start_bits_for_scan_locked(*page);
+    if (!start_bits) continue;
+    for (size_t word = 0; word < page->object_start_words; ++word) {
+      uint64_t bits = start_bits[word];
+      while (bits != 0) {
+        const unsigned index = static_cast<unsigned>(std::countr_zero(bits));
+        bits &= bits - 1;
+        const ObjectRef object{
+            page->storage + (word * 64 + index) * kObjectStartAlignment, page};
+        if (object_marked(object)) continue;
+        set_object_marked(object, true);
+      }
+    }
+  }
+}
+```
+
+Three details are load-bearing and each was got wrong once:
+
+1. **Do not push marks onto the worklist.** `trace_children(object,
+   mark_reference_value, nullptr)` enqueues, and `pending_at_sweep_start` then
+   records a promise the sweep never keeps. Draining afterwards is worse: it runs
+   after `resume_mutators()`, so a mutator's barrier work refills the worklist and
+   the drain loop absorbs it without bound. If children must be reached, use a
+   shade-only callback that calls `set_object_marked` and never `mark_value_locked`.
+2. **Do not shade children at all** unless the cost is measured. Every shaded
+   reference is a `find_object_locked` under the heap lock; that variant was slower
+   and stalled the suite just the same.
+3. **Full cycles only.** Marking young objects during a minor invalidates the
+   `marked_young_objects == 0` half of the whole-page survivor test.
+
+Measured: 500 consecutive `GcThreadStressTest` runs with this in place, 0 failures,
+against 2 in 500 without. `nirqoba_unit_tests` reached 65 passes and then stopped
+making progress at `GcTest.RootStoreSynchronizesConcurrentMutationAndCollection`.
+
+### When this is reopened
+
+The workaround treats the symptom: it keeps a cohort alive one extra cycle, which
+is enough for the mutator to publish the object, but it never answers why the
+snapshot did not contain it. A fix round should not start from the collector.
+
+1. **Instrument the snapshot, not the aftermath.** The decisive missing datum is
+   "was this object reachable from a registered root at the instant the snapshot
+   was taken". Sample it *during* `prepare_cycle_locked` (root slot to object,
+   object to page bit) and stamp the sample with the cycle. Anything read after
+   the cycle is a different instant - that mistake produced the retracted
+   "premature reclamation at marking" finding in 14w.3.
+2. **Separate the two candidate causes with one bit.** If the victim's snapshot
+   bit is clear, the mutator did not have the object in a registered slot at that
+   instant: look at the host code's root discipline (the stress test's own chain
+   window between `allocate` and `nrq_gc_root_copy` is exactly such a window) and
+   at whether `nrq_gc_root_store`'s Idle fast path can lag a snapshot. If the bit
+   is set, a registered slot held it and `enqueue_roots_locked` missed it: look at
+   root enumeration, slot typing, and frame registration.
+3. **Reproduce deterministically before changing the collector.** The current
+   reproducer is probabilistic at 1 in 250. A test that forces the sequence -
+   birth in cycle N, no publication until cycle N's sweep, root store between
+   snapshot and marking - is the only thing that can gate a fix. Do not accept a
+   test that only observes address reuse, and do not accept a diagnostic whose
+   phase label and object-state sample can come from different phases.
+4. **Re-measure before trusting any candidate.** Every fix in the table above was
+   reverted on measurement; two were retracted after the measurement was shown to
+   be invalid. A candidate needs `GcThreadStressTest` 500 runs at 0 failures and
+   the full suite (541/541 and 744/744) green *at the same time*, plus a
+   production-path timing check against the pre-change binary.
+5. **Remove this workaround in the same commit as the fix**, not afterwards. A
+   fix verified under retention has not been verified.
+
 ### Gate
 
 `GcThreadStressTest`, 500 consecutive runs, `NRQ_GC_VERIFY_MARKS` unset and visit

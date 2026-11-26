@@ -12,6 +12,52 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.718-beta
+
+### Summary of Changes (since `0.695-beta`)
+
+Release label `0.695-beta` -> `0.718-beta`.
+
+#### Micro-phase 14w-14y: publication coverage, and KD-001 recorded
+
+- **Trace-time field provenance (diagnostic only).** `NRQ_GC_VISIT_TRACK` gained two
+  lanes recording what the tracer actually read from a parent's reference field -
+  null (bit 10) or non-null (bit 11) - written at both places the marker reads a
+  reference: the narrow offset walk and the `enqueue_reference` callback, attributed
+  to the parent held in `MarkContext::traced`. Ordinary marking and the born pass
+  stay distinguishable, and the lanes are cleared per cycle so no observation can be
+  attributed to the wrong epoch. The body is out of line behind the cached flag.
+- **Publication tracing now covers marking.** `publish_one_range_locked` and the
+  single-object publication path trace a newborn's references when it is published
+  during `Marking`, not only during `Sweeping`. A newborn is refused by the marker
+  and invisible to the transition's born pass, so publication is the only place its
+  edges can be reached. Preparing stays excluded: tracing there would shade objects
+  the root snapshot has not yet seen.
+- **`docs/KNOWN_DEFECTS.md` created, KD-001 recorded.** The remaining
+  `GcThreadStressTest` failure - a young object reclaimed while a mutator names it,
+  never offered to the marker (`seen=0 pushed=0`), on a page whose birth stamp is
+  one or two cycles behind - is documented with its full record, every attempted and
+  reverted fix with measured results, the two findings that were retracted, the
+  exact temporary workaround code, and the plan for a future fix round.
+- **The retention workaround is measured and reverted.** A conservative rule marking
+  the previous-cycle newborn cohorts met the stress gate - 500 consecutive runs, zero
+  failures, against 2 in 500 without it - but stalled `nirqoba_unit_tests` at
+  `GcTest.RootStoreSynchronizesConcurrentMutationAndCollection`, which passes in
+  under a second in isolation with or without the rule. A gate passed by making the
+  collector stop making progress is not a mitigation, so the code was reverted and
+  the measurement and the rejected variants recorded in the defect entry.
+
+#### State at this release
+
+- Unit `541/541`, integration `744/744`, working tree clean.
+- KD-001 remains **open**: 2 failures per 500 `GcThreadStressTest` runs. Phase 14 is
+  closed functionally, with this flakiness risk carried into Phase 15 as a known,
+  documented defect rather than an unexplained one.
+- Pre-Phase-15 baseline unchanged: `stress_test_5` 39.8 ms median / 34.9 ms minimum /
+  14.48 MiB peak RSS.
+
+---
+
 ## Version 0.695-beta
 
 ### Summary of Changes (since `0.690-beta`)
