@@ -12,6 +12,49 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.721-beta
+
+### Summary of Changes (since `0.718-beta`)
+
+Release label `0.718-beta` -> `0.721-beta` (`+0.003`). This release signs off the
+MVP baseline and opens Phase 15. It contains no compiler, runtime or lowering
+change: the binaries are the `0.718-beta` code with a new release label, verified
+by rebuilding and re-running both suites.
+
+#### MVP sign-off
+
+- **Phase 14 is complete.** The CDMM arc, the interprocedural strategy selector,
+  the deterministic-release machinery and the collector backend are all in the
+  tree and covered: unit `541/541`, integration `744/744`, measured on the
+  RelWithDebInfo build after this bump.
+- **The MVP V1.0 feature set is stable.** Both suites pass with no skipped and no
+  quarantined tests; the flakiness that remains is the one documented defect below.
+- **KD-001 is accepted as a known defect for the MVP.** `GcThreadStressTest` still
+  loses a cycle `N-1` newborn on a full collection in roughly 0.4% of runs (2 in
+  500 on the tree as it stands). The conservative retention workaround met the
+  stress gate - 500 consecutive runs, zero failures - but stalled
+  `nirqoba_unit_tests` at `GcTest.RootStoreSynchronizesConcurrentMutationAndCollection`,
+  so it was reverted. Because a green stress gate bought by a collector that stops
+  making progress is not a mitigation, and because the alternative is carrying a
+  retention policy into the production fast path, the defect is accepted as
+  documented rather than papered over. `docs/KNOWN_DEFECTS.md` records the full
+  evidence, every rejected attempt and the conditions under which the entry may be
+  closed. No GC work is included in this release.
+
+#### State at this release
+
+- Unit `541/541`, integration `744/744`, working tree clean.
+- `stress_test_5` re-measured on the development host, five repeats after one
+  warm-up, all four checksums validated: **34.8 ms median, 33.9 ms best, 14.3 MiB
+  peak RSS**; the first sample was 80.7 ms, which is process start-up and page-in
+  rather than workload. The `39.8 ms` figure recorded for `0.718-beta` came from a
+  session on the earlier host and is superseded by this measurement as the number
+  Phase 15 has to beat.
+- Phase 15a (inline bump-pointer fast paths) is **not** in this release. The
+  measured baseline above is the pre-optimisation reference.
+
+---
+
 ## Version 0.718-beta
 
 ### Summary of Changes (since `0.695-beta`)
