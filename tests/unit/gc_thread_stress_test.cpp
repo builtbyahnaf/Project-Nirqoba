@@ -53,6 +53,13 @@ struct Failure {
   }
 };
 
+// Counted per process so a failing run can report whether the slot store below
+// ever short-circuited. `nrq_gc_root_store` treats "same value as the slot already
+// holds" as no new edge, which is true for a live object and false for a fresh
+// allocation that merely landed on a recycled address: that object is never
+// marked by the store, so only the allocation-black rule keeps it.
+std::atomic<uint64_t> recycled_root_slots{0};
+
 // A root slot on the heap, so a worker's slot address is never a recycled stack
 // address and each thread owns its own registration.
 class Slot {
@@ -142,10 +149,11 @@ uint64_t verify_chain(Failure& failure, void* head, uint64_t expected_stamp,
                      static_cast<unsigned long long>(history[entry].page_index),
                      static_cast<int>(history[entry].retired));
       }
-      std::fprintf(stderr, "NRQ_STAMP hop=%llu cell=%p stamp=%llu\n",
+      std::fprintf(stderr, "NRQ_STAMP hop=%llu cell=%p stamp=%llu recycled=%llu\n",
                    static_cast<unsigned long long>(hops),
                    static_cast<const void*>(cell),
-                   static_cast<unsigned long long>(cell->stamp));
+                   static_cast<unsigned long long>(cell->stamp),
+                   static_cast<unsigned long long>(recycled_root_slots.load()));
       failure.stamp_mismatch.fetch_add(1);
       break;
     }
@@ -217,7 +225,11 @@ TEST(GcThreadStressTest, MixedAllocationUnderConcurrentCollection) {
         void* value = cell;
         nrq_gc_root_copy(static_cast<Cell*>(old), &value, sizeof(value));
 
-        // Publish this generation through a slot the thread owns and reuses.
+        // Publish this generation through a slot the thread owns and reuses. A
+        // fresh cell can reuse the address the slot already names, which makes
+        // the store a no-op; count those so a failure can be attributed.
+        if (*head.address() == cell)
+          recycled_root_slots.fetch_add(1, std::memory_order_relaxed);
         nrq_gc_root_store(head.address(), cell);
         // Publish this thread's batch before walking it, so the walk is over
         // storage the collector is allowed to see rather than over a range the
@@ -359,6 +371,12 @@ TEST(GcThreadStressTest, MixedAllocationUnderConcurrentCollection) {
     for (int index = 0; index < 4; ++index)
       nrq_gc_root_unregister(&slots[static_cast<size_t>(index)]);
   }
+  // Off unless asked for: the count is diagnostic, and a run that never recycled
+  // an address has nothing to say about it.
+  if (std::getenv("NRQ_GC_REPORT_ROOT_SLOTS") != nullptr)
+    std::fprintf(stderr, "NRQ_ROOT_SLOT_RECYCLED hits=%llu\n",
+                 static_cast<unsigned long long>(
+                     recycled_root_slots.load(std::memory_order_relaxed)));
   ASSERT_EQ(nrq_gc_pin_violations() - pin_violations_before, uint64_t{0});
   ASSERT_EQ(nrq_gc_get_live_objects() >= base, true);
 
