@@ -9638,6 +9638,10 @@ int nrq_gc_debug_object_state(void* object) {
   return debug_object_state_locked_impl(object);
 }
 
+int nrq_gc_debug_phase(void) {
+  return static_cast<int>(collection_phase.load(std::memory_order_acquire));
+}
+
 int nrq_gc_debug_page_counts(void* object, int* clears, int* site) {
   if (clears) *clears = -1;
   if (site) *site = -1;

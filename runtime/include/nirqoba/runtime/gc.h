@@ -531,6 +531,12 @@ int nrq_gc_debug_object_state(void* object);
 // were cleared in the current cycle, and which code last did it (1 page-level bulk
 // clear, 2 a single object's mark). Returns 0 when the object resolves.
 int nrq_gc_debug_page_counts(void* object, int* clears, int* site);
+// Which phase the collector is in right now: 0 idle, 1 preparing (the snapshot is
+// being published), 2 marking, 3 sweeping. A diagnostic for a test that has to
+// act inside one phase instead of racing the collector for it: the phase is the
+// only fact that decides whether an allocation is traced by the transition pass
+// or only at publication.
+int nrq_gc_debug_phase(void);
 // The shared layout descriptor the object was allocated with, or null when the
 // address is not a live managed object. A diagnostic: because instances of one
 // layout share a descriptor, equal pointers mean equal layout.
