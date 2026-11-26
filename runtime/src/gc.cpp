@@ -2777,14 +2777,20 @@ void publish_one_range_locked(const NrqGcPendingRange& range,
     range_bytes += payload_bytes;
     if (collection_active) {
       mark_object_born(object, next_epoch);
-      // Marking is already finished once the sweep runs, so an object that
-      // appears then keeps its references alive only if they are marked as it
-      // arrives: the transition pass cannot have seen this object. A page that
-      // was reclaimed before this point is the only case left uncovered, and it
-      // needs the object to have been allocated after its own referent's page was
-      // already swept.
-      if (collection_phase.load(std::memory_order_relaxed) ==
-          CollectionPhase::Sweeping)
+      // Whatever phase a cycle is in, an object born into it survives while its
+      // children are white: the marker refuses a newborn without walking it, and
+      // the transition pass ran before this object had a start bit. So the
+      // references are marked as the object arrives. During the sweep that keeps
+      // alive a referent whose page has not been reclaimed yet; during marking it
+      // is the only thing that reaches a child allocated in an earlier cycle,
+      // because nothing else will trace this object before the sweep. Preparing is
+      // deliberately excluded: tracing before the root snapshot shades objects the
+      // snapshot may find unreachable. The load is relaxed because the caller holds
+      // the heap lock, which the phase transition also takes.
+      const CollectionPhase publication_phase =
+          collection_phase.load(std::memory_order_relaxed);
+      if (publication_phase == CollectionPhase::Sweeping ||
+          publication_phase == CollectionPhase::Marking)
         trace_children(object, mark_reference_value, nullptr);
     }
     if (object_young(object)) {
@@ -6430,11 +6436,14 @@ void account_new_object_locked(const ObjectRef& object, size_t payload_bytes,
       CollectionPhase::Idle)
     {
       mark_object_born(object, next_cycle_epoch.load(std::memory_order_relaxed));
-      // The same rule as the range path: an object appearing while a sweep is
-      // already running keeps its references only if they are marked as it
-      // arrives, because the transition pass cannot have seen this object.
-      if (collection_phase.load(std::memory_order_relaxed) ==
-          CollectionPhase::Sweeping)
+      // The same rule as the range path: an object born into a running cycle
+      // keeps its references only if they are marked as it arrives, because the
+      // transition pass cannot have seen this object and the marker refuses a
+      // newborn without walking it.
+      const CollectionPhase publication_phase =
+          collection_phase.load(std::memory_order_relaxed);
+      if (publication_phase == CollectionPhase::Sweeping ||
+          publication_phase == CollectionPhase::Marking)
         trace_children(object, mark_reference_value, nullptr);
     }
   if (young) {
