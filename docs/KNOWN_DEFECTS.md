@@ -224,3 +224,125 @@ tracking unset, on the RelWithDebInfo build.
 `nirqoba_unit_tests` 541/541 and `tests/run_tests.py` 744/744 are green, so the
 remaining defect is a flakiness risk in the concurrency stress test, not in the
 compiler's functional behaviour.
+
+---
+
+## KD-002: H0 TLAB performance inversion and refill overhead
+
+**Status:** open, unmitigated. Single-object headerless (H0) allocation stays on
+ the locked runtime path, which is the faster and smaller of the two routes.
+**First observed:** Phase 15e, on `34580f1` (`0.727-beta`)
+**Affects:** every compiled program, in two distinct ways. The TLAB regime is
+*unreachable* from compiled code (an allocation-only function never opens a
+mutator region), so the inline TLAB machinery is dead code today; and once it is
+made reachable it is slower and heavier than the locked path it replaces.
+**Rate:** deterministic. Every run, both shapes.
+
+### Symptom
+
+Two facts, measured separately, together explain why Phase 15e could not produce
+an optimization.
+
+1. **The inline fast path never ran.** An A/B of the 15e build against `0.727-beta`
+   on the 40k-node shape produced 10/25 and 9/25 wins - no effect. The generated
+   LLVM contained no `nrq_gc_mutator_enter` call at all, so `thread_mutator.depth`
+   was 0, `begin_fast_barrier()` returned false, and every allocation took
+   `allocate_locked` under `gc_mutex`. The runtime's per-thread headerless slab was
+   never installed (`h0_fast_layout == NULL`), so an inline sequence that tests the
+   slab's layout and slot size could only ever fall through to the runtime call.
+2. **The regime it optimizes is the slow one.** With the region forced open, the
+   runtime's own TLAB diagnostic reports `inline_hits=39995 slow_calls=0` - the
+   inline bump is doing all the work - and the result is still slower than the
+   locked path.
+
+### Root cause of the unreachability
+
+`function_uses_gc` decides mutator-region membership from *managed types*. A
+`memory.allocate<T>` result is a plain `P_...` pointer in TIR, and its tier (H0,
+H8, H16) is chosen later by the runtime, so a function that only allocates holds
+no managed value and opens no region. `summarize_mutator_regions` therefore omits
+it, the emitted function never calls `nrq_gc_mutator_enter`, and the allocator is
+correct but permanently on its locked path.
+
+Opening the region for allocation sites (`memory.allocate`,
+`memory.shared_allocate`, `array.allocate`) is enough to make the TLAB reachable;
+it was implemented, measured, and reverted in 15e because on its own it moves
+compiled programs into the slower regime below.
+
+### Measurements
+
+Same compiler, same runtime, same source; only a build-time switch differed.
+400,000 nodes of a 16-byte record (`sizeof(CycleNode)`, so the allocation is in
+bounds), 15 interleaved pairs, median wall clock and peak working set:
+
+| Route | Wall | Peak RSS |
+| --- | ---: | ---: |
+| Locked path (what compiled programs use today) | **73.65 ms** | **19.55 MiB** |
+| Mutator region + inline H0 bump | 255.85 ms | 45.87 MiB |
+| Mutator region + runtime TLAB entry | 1072.72 ms | 45.88 MiB |
+
+Read down the column: inline bump vs runtime TLAB entry is **4.2x** (1072.72 ->
+255.85 ms) at the same memory, and TLAB + inline vs locked is **3.5x slower and
+26.3 MiB heavier**. At 40k nodes the same ordering holds on a smaller scale (97.0
+ms inline off, 31.5 ms inline on), so the direction is not a function of scale.
+
+### Why the regime loses, and why inlining cannot rescue it
+
+Peak RSS is the clearest signal: 400k bindings of 16 bytes is 6.4 MB of live
+payload, yet the TLAB routes hold 45.87 MiB against the locked path's 19.55 MiB.
+The slab reservation and per-page state (`h0_states`, one byte per slot) are
+proportional to reserved span, not to live objects, and a refill reserves a byte
+budget that the workload never consumes. The locked path allocates into the page
+it is already filling, so its footprint tracks the live set.
+
+The per-object entry is therefore not the problem: making it ~10 ns (inline bump)
+still lands 3.5x behind. What remains is slab sizing, reservation policy, and
+refill frequency - an allocator design question, not a lowering question.
+
+### Attempted and rejected
+
+| Attempt | Result |
+| --- | --- |
+| Inline H0 bump for single-object allocations | 4.2x inside the regime, 3.5x behind locked overall; reverted |
+| Mutator region for allocation sites | Required for any TLAB work, but routes compiled programs into the slower regime; reverted |
+
+### Mitigation
+
+None is needed for correctness and none is applied: single-object H0 allocation
+stays on the locked runtime path, unchanged from `0.727-beta`. The reverted 15e
+lowering is not kept behind a switch; it is recorded in this entry only.
+
+### Related observation: the pool tier requires a literal size operand
+
+Found while fixing the `stress_test_5` byte counts. `memory.allocate<Event>(8192)`
+classifies as *pool*, while `memory.allocate<Event>(8 * 1024)` - the same value -
+classifies as *arena*. Tier selection only considers a literal operand
+pool-eligible, which forces a magic byte count into the benchmark. This is a
+separate defect with a much smaller blast radius (it changes which tier serves a
+site, never whether the program is correct) and is not fixed here.
+
+### When this is reopened
+
+Start from the allocator, not the lowering.
+
+1. **Measure the reservation, not the object.** For a fixed live set, vary slab
+   span and byte budget and record peak RSS and refills. The 19.55 vs 45.87 MiB
+   gap is the target; a TLAB regime that cannot get within ~10% of the locked
+   path's footprint will not win on wall clock either.
+2. **Then re-apply the inline bump.** It is worth 4.2x once the regime is
+   competitive, and its contract (`nrq_gc_inline_try_allocate_h0`: gate, slab
+   layout/slot match, accounting window, state byte, pending counters) is already
+   verified at 100% coverage on 40k allocations.
+3. **Re-measure both shapes.** The 400k CI shape above (in bounds) and
+   `stress_test_5`'s collector phase, interleaved against the same build without
+   the region. Do not accept a single-run comparison; the host's spread is
+   comparable to the effect this entry is about.
+
+### Gate
+
+A compiled allocation-only program that uses TLABs must reach **wall clock <=
+the locked path and peak RSS <= the locked path** on both shapes above, with
+`nirqoba_unit_tests` 541/541 and `tests/run_tests.py` 744/744 green in the same
+build.
+
+**Current status: not met.** The locked path is retained (1.0x by definition).

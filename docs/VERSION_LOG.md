@@ -12,6 +12,60 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.731-beta
+
+### Summary of Changes (since `0.727-beta`)
+
+Release label `0.727-beta` -> `0.731-beta`. Phase 15 closes without a new
+collector optimization: the micro-phase that tried to inline the headerless
+allocation fast path measured a regression and was not shipped. This release
+records why (`KD-002`), fixes the byte counts `stress_test_5` was getting wrong,
+and deliberately leaves single-object H0 allocation on the locked path, which
+measurement shows is the fastest route a compiled program has today.
+
+#### `stress_test_5` passed element counts where the API takes bytes
+
+`memory.allocate<T>(n)` takes `n` in **bytes** (`docs/memory/management.md`). The
+benchmark passed element counts, so the collector phase allocated one byte for a
+16-byte record and then wrote all sixteen: at 40k nodes the stores overlapped the
+next slot, and at 400k they crossed the page and faulted. That fault reproduces on
+both the pre-change and post-change builds, so it was the benchmark's bounds bug,
+not a lowering regression. `Vec1` had the same shape at 1 byte for 4.
+
+Every site now sizes its block in bytes: `sizeof(Vec1)`, `8191 * sizeof(ExprNode)`,
+`sizeof(CycleNode)`. The pool slot stays the literal `8192` on purpose: 8192 bytes
+already covers 1024 `Event`s, and tier selection only treats a *literal* size
+operand as pool-eligible - `1024 * sizeof(Event)` folds to the same value but
+classifies as arena, which would silently drop the pool phase from the gauntlet.
+All four tiers and all four checksums are unchanged after the fix.
+
+| Metric | Before (element counts) | After (byte counts) |
+|---|---:|---:|
+| `stress_test_5` wall, median of 15 | 28.80 ms | 29.07 ms |
+| `stress_test_5` peak RSS | 10.60 MiB | 10.88 MiB |
+
+Interleaved in one session on a loaded host; the wall difference is inside that
+session's spread. On an idle host the corrected build measures **23.64 ms median
+(min 22.67) and 11.30 MiB peak RSS**, which is the baseline Phase 16 should
+compare against - this host's spread between busy and idle windows is larger than
+the effect of the fix itself. The RSS difference is the arena block the tree
+phase now actually reserves.
+
+#### No collector change ships
+
+`KD-002` records the measurements in full: the inline headerless bump is 4.2x
+faster than the runtime's per-object TLAB entry, but the TLAB regime is 3.5x
+slower and 26 MiB heavier than the locked path a compiled program uses today, and
+it is currently unreachable from compiled code because allocation-only functions
+never open a mutator region. Inlining the bump therefore optimises a regime that
+is both slower and switched off. The locked path stays.
+
+Phase 15 closes with the 15a-15d wins intact (`stress_test_5` 34.34 -> ~23.5 ms,
+14.20 -> ~10.5 MiB) and no lowering change for single-object headerless
+allocation.
+
+---
+
 ## Version 0.727-beta
 
 ### Summary of Changes (since `0.725-beta`)
