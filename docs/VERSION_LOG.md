@@ -12,6 +12,67 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.727-beta
+
+### Summary of Changes (since `0.725-beta`)
+
+Release label `0.725-beta` -> `0.727-beta` (`+0.002`). A reference-count table
+for a collected payload is published once per headerless page instead of being
+copied per object. `stress_test_5` drops from 34.34 to 23.52 ms median and from
+14.21 to 10.56 MiB peak RSS.
+
+#### What the registry was doing per object
+
+`nrq_gc_register_shared_fields` runs once for every collected object whose
+payload holds a `shared` word: the compiler emits it immediately after the
+allocation. It copied the offset list into a fresh `std::vector`, took a global
+mutex, and inserted the object into an `unordered_map`. The sweep did the
+mirror image for every reclaimed object: a locked lookup, an erase, and the
+vector's destruction. Forty thousand objects paid that twice.
+
+A headerless (H0) page has one layout and one slot size for every object on it,
+so the table those objects were allocated with is a property of the page, not of
+the object. The compiler already emits one immutable offset list per payload
+type, so a registration now interns that list once and publishes it on the
+page with a compare-exchange. The rest of the page's objects compare against
+the published pointer and cost nothing else.
+
+#### Where the table cannot be a page property
+
+- **Compact and extended pages** host several payload types, so their objects
+  keep a per-object entry, as do objects that are not collector storage at all.
+- **A second table on one headerless page.** Two payload types of identical
+  geometry share a layout and can therefore share a page. The first table wins
+  the page; objects of the other type fall back to a per-object entry, which is
+  why the registry is still there and still correct under concurrency.
+- **Reclamation.** `page_holds_shared_field_registrations` used to scan the
+  whole registry per page to decide whether the whole-page path was safe; a
+  published table answers it in one load. The per-object path still runs for
+  such a page, so a registered count is always dropped.
+- **The sweep no longer probes for the page.** `forget_object_storage` already
+  holds the `ObjectRef` it is about to reclaim, so the page is passed to the
+  release instead of being looked up under a heap lock the sweep already holds.
+
+#### Measurements
+
+- **`stress_test_5`, interleaved A/B, 15 runs per binary.** 34.34 -> 23.52 ms
+  median, 14.21 -> 10.56 MiB peak RSS, all four checksums unchanged:
+  `[19999900000, 5997000, 12, 799980000]`.
+- **The GC phase alone, 12 runs.** 28.99 -> 23.16 ms median, 14.21 -> 10.51 MiB.
+- **Attribution.** With the registration call stubbed out the same program runs
+  at 23.39 ms and 10.47 MiB, so the page table recovers essentially the whole
+  cost of the registry rather than a fraction of it.
+- **What is left.** The GC phase still costs about 5.4 ms above the plain
+  allocator for the same 40 000 objects: one `nrq_gc_allocate_planned` call per
+  object, which the array and SoA sites already replace with an inline TLAB
+  bump but single-object sites do not.
+
+#### Verification
+
+- Unit suite: 541 of 541. Integration suite: 744 of 744.
+
+---
+
 ## Version 0.725-beta
 
 ### Summary of Changes (since `0.723-beta`)

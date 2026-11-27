@@ -181,8 +181,10 @@ void* nrq_gc_allocate(size_t bytes, nrq_gc_trace_fn trace);
 // object twice replaces its table.
 void nrq_gc_register_shared_fields(void* object, const size_t* offsets,
                                    size_t count);
-// Number of live registrations. A registration is dropped when the object is
-// reclaimed, so this is the direct measure of objects still awaiting a sweep.
+// Number of live registrations: one per distinct offset table plus one for every
+// object that had to keep its own entry. A headerless page carries its table, so
+// the objects on it are not counted individually; a per-object entry is dropped
+// when the object is reclaimed.
 size_t nrq_gc_shared_field_registrations(void);
 void* nrq_gc_allocate_array(size_t count, size_t element_size,
                             nrq_gc_trace_fn trace);

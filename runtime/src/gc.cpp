@@ -60,13 +60,24 @@ using nirq::gc::detail::debug_tag;
 
 // Reference counts held by collector storage are registered per object, because a
 // layout only describes traced edges, and two payloads of the same geometry can
-// differ in which words carry a count.
-void nrq_gc_release_shared_fields(void* payload);
+// differ in which words carry a count. A registration stores the compiler's
+// immutable offset table for that payload type rather than a copy of it, so an
+// object costs one pointer wherever the table has to be kept per object.
+struct SharedTable {
+  const size_t* offsets;
+  size_t count;
+};
 
 namespace {
 struct SharedFieldRegistrations {
   std::mutex mutex;
-  std::unordered_map<void*, std::vector<uint32_t>> fields;
+  // Objects whose page cannot name their table: a compact or extended page hosts
+  // several payload types, and one headerless page cannot hold a second table
+  // either.
+  std::unordered_map<void*, const SharedTable*> fields;
+  // One immutable table per distinct compiler-emitted offset list.
+  std::unordered_map<const size_t*, const SharedTable*> interned;
+  size_t table_count = 0;
 };
 
 SharedFieldRegistrations& shared_field_registrations() {
@@ -78,47 +89,12 @@ SharedFieldRegistrations& shared_field_registrations() {
 // Public entry points live outside the file's anonymous namespace: they are part
 // of the runtime ABI, so their symbols have to reach the linker.
 void nrq_gc_register_shared_fields(void* object, const size_t* offsets,
-                                   size_t count) {
-  if (object == nullptr || offsets == nullptr || count == 0) return;
-  std::vector<uint32_t> narrowed;
-  try {
-    narrowed.reserve(count);
-    for (size_t index = 0; index < count; ++index) {
-      if (offsets[index] > UINT32_MAX) return;
-      narrowed.push_back(static_cast<uint32_t>(offsets[index]));
-    }
-  } catch (...) {
-    return;
-  }
-  SharedFieldRegistrations& registry = shared_field_registrations();
-  std::lock_guard<std::mutex> lock(registry.mutex);
-  registry.fields[object] = std::move(narrowed);
-}
-size_t nrq_gc_shared_field_registrations(void) {
-  SharedFieldRegistrations& registry = shared_field_registrations();
-  std::lock_guard<std::mutex> lock(registry.mutex);
-  return registry.fields.size();
-}
-void nrq_gc_release_shared_fields(void* payload) {
-  if (payload == nullptr) return;
-  std::vector<uint32_t> offsets;
-  {
-    SharedFieldRegistrations& registry = shared_field_registrations();
-    std::lock_guard<std::mutex> lock(registry.mutex);
-    const auto found = registry.fields.find(payload);
-    if (found == registry.fields.end()) return;
-    offsets = std::move(found->second);
-    registry.fields.erase(found);
-  }
-  // The registry lock is released first: a final count drops storage, which takes
-  // the shared-control lock, and the sweep already holds the heap lock.
-  for (uint32_t offset : offsets) {
-    void* value = nullptr;
-    std::memcpy(&value, static_cast<unsigned char*>(payload) + offset,
-                sizeof(void*));
-    if (value != nullptr) nrq_memory_shared_release(value);
-  }
-}
+                                   size_t count);
+size_t nrq_gc_shared_field_registrations(void);
+// Drops the counts a reclaimed payload still holds. The page is passed in because
+// the sweep already resolved it, and the heap lock it holds must not be re-entered.
+void release_shared_fields_in(void* payload, const void* page);
+
 namespace {
 
 constexpr size_t kGcPageShift = 16;
@@ -207,6 +183,13 @@ struct GcPage {
   size_t slot_bytes = 0;
   size_t slot_capacity = 0;
   const nrq_object_layout* uniform_layout = nullptr;
+  // The reference-count table every object on this page was allocated with. A
+  // headerless page carries no layout word per object, so the table is a property
+  // of the page: the first registration publishes it and every later object on
+  // the page compares against it, which turns a per-object registry entry into one
+  // pointer compare. A page that cannot represent the table (a compact or extended
+  // page, or a second table on one headerless page) keeps per-object entries.
+  std::atomic<const SharedTable*> shared_table{nullptr};
   size_t used = 0;
   size_t live_objects = 0;
   // Objects on this page that are found through ObjectIndex rather than the
@@ -1413,7 +1396,7 @@ class ObjectIndex {
 // last owner, so they are dropped here. Everything else is either a traced
 // reference (the collector keeps it alive) or plain bytes.
 inline void forget_object_storage(const ObjectRef& object) {
-  nrq_gc_release_shared_fields(object_payload(object));
+  release_shared_fields_in(object_payload(object), object.page);
 }
 
 // The heap lock, instrumented with the one invariant the handshake depends on: no
@@ -1638,6 +1621,55 @@ ObjectRef find_object_locked(void* object) {
     return ObjectRef{};
   }
   return object_index.find(static_cast<void*>(object));
+}
+
+namespace {
+// One immutable table per distinct compiler-emitted offset list. The table lives
+// for the program: it is read-only, so publishing it to a page or to one object
+// needs no ownership.
+const SharedTable* intern_shared_table(const size_t* offsets, size_t count) {
+  SharedFieldRegistrations& registry = shared_field_registrations();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  const auto found = registry.interned.find(offsets);
+  if (found != registry.interned.end() && found->second->count == count)
+    return found->second;
+  const SharedTable* table = nullptr;
+  try {
+    table = new SharedTable{offsets, count};
+  } catch (...) {
+    return nullptr;
+  }
+  registry.interned[offsets] = table;
+  ++registry.table_count;
+  return table;
+}
+}  // namespace
+
+void release_shared_fields_page(void* payload, const void* page) {
+  if (payload == nullptr) return;
+  const GcPage* owner = static_cast<const GcPage*>(page);
+  const SharedTable* table = nullptr;
+  {
+    SharedFieldRegistrations& registry = shared_field_registrations();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    const auto found = registry.fields.find(payload);
+    if (found != registry.fields.end()) {
+      table = found->second;
+      registry.fields.erase(found);
+    }
+  }
+  if (table == nullptr && owner != nullptr)
+    table = owner->shared_table.load(std::memory_order_acquire);
+  if (table == nullptr) return;
+  // The registry lock is released first: a final count drops storage, which takes
+  // the shared-control lock, and the sweep already holds the heap lock.
+  for (size_t index = 0; index < table->count; ++index) {
+    void* value = nullptr;
+    std::memcpy(&value,
+                static_cast<unsigned char*>(payload) + table->offsets[index],
+                sizeof(void*));
+    if (value != nullptr) nrq_memory_shared_release(value);
+  }
 }
 
 // count * element_size, reporting overflow through the return value and the
@@ -4014,6 +4046,7 @@ SweepCursor sweep_cursor;
 // page's bump area. The whole-page reclaim path has to know: it never visits an
 // object, so the tables it holds would survive the storage they describe.
 bool page_holds_shared_field_registrations(const GcPage& page) {
+  if (page.shared_table.load(std::memory_order_acquire) != nullptr) return true;
   SharedFieldRegistrations& registry = shared_field_registrations();
   std::lock_guard<std::mutex> lock(registry.mutex);
   if (registry.fields.empty()) return false;
@@ -7522,6 +7555,46 @@ ObjectRef find_pending_header(MutatorState& mutator, void* object) {
 void print_tlab_diag_report();
 
 }  // namespace
+
+// The sweep resolves the page already, so the counts a reclaimed payload holds are
+// dropped without probing for the page again under a heap lock it holds.
+void release_shared_fields_in(void* payload, const void* page) {
+  release_shared_fields_page(payload, page);
+}
+
+void nrq_gc_register_shared_fields(void* object, const size_t* offsets,
+                                   size_t count) {
+  if (object == nullptr || offsets == nullptr || count == 0) return;
+  for (size_t index = 0; index < count; ++index)
+    if (offsets[index] > UINT32_MAX) return;
+  const SharedTable* table = intern_shared_table(offsets, count);
+  if (table == nullptr) return;
+  ObjectRef ref;
+  {
+    HeapLockGuard lock(gc_mutex);
+    ref = find_object_locked(object);
+  }
+  // A headerless page has one layout for every object on it, so the first
+  // registration publishes the table there and the rest of the page's objects
+  // cost a compare instead of a registry entry.
+  if (ref.valid() && ref.page->kind == PageKind::Headerless) {
+    const SharedTable* expected = nullptr;
+    if (ref.page->shared_table.compare_exchange_strong(
+            expected, table, std::memory_order_acq_rel,
+            std::memory_order_acquire))
+      return;
+    if (expected == table) return;
+  }
+  SharedFieldRegistrations& registry = shared_field_registrations();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  registry.fields[object] = table;
+}
+
+size_t nrq_gc_shared_field_registrations(void) {
+  SharedFieldRegistrations& registry = shared_field_registrations();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  return registry.table_count + registry.fields.size();
+}
 
 extern "C" {
 
