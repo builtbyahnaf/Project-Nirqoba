@@ -18,6 +18,15 @@
 // every block phase touches element 0 of a large block; and the vector is a
 // one-field struct, because a multi-field struct promoted to a loop's stack slot
 // reads its fields back stale. Both are compiler defects, not benchmark choices.
+//
+// `memory.allocate<T>(n)` takes `n` in bytes, not elements (documented in
+// `docs/memory/management.md`). Every site below therefore sizes its block in
+// bytes. The earlier form passed an element count, which left the collector
+// phase writing a 16-byte record into a 1-byte allocation; at 400k nodes that
+// overran the page and segfaulted. The pool slot stays a literal byte count
+// because tier selection only treats a literal operand as pool-eligible - an
+// expression of the same value classifies as arena and silently removes the
+// phase from the gauntlet.
 
 struct Vec1 {
     int x;
@@ -51,7 +60,7 @@ int function stack_phase() {
     var checksum = 0;
     var i = 0;
     while (i < 200000) {
-        var v = memory.allocate<Vec1>(1);
+        var v = memory.allocate<Vec1>(sizeof(Vec1));
         v[0].x = i;
         checksum = checksum + v[0].x;
         i = i + 1;
@@ -64,6 +73,9 @@ int function pool_phase() {
     var events = 0;
     var i = 0;
     while (i < 2000) {
+        // 8192 bytes is 1024 `Event`s: a slot larger than the stack limit, still
+        // inside the pool's slot bound. The count is a literal because the pool
+        // tier is only selected for a literal size operand.
         var batch = memory.allocate<Event>(8192);
         batch[0].kind = i;
         batch[0].payload = i * 2;
@@ -75,7 +87,7 @@ int function pool_phase() {
 
 // ---- arena: a deep acyclic tree block, released in bulk --------------------
 int function arena_phase() {
-    var tree = memory.allocate<ExprNode>(8191);
+    var tree = memory.allocate<ExprNode>(8191 * sizeof(ExprNode));
     tree[0].value = 5;
     tree[0].left = 1;
     tree[0].right = 2;
@@ -92,7 +104,7 @@ int function gc_phase() {
     var kept = memory.dynamic_array<CycleNode*>();
     var i = 0;
     while (i < 40000) {
-        var node = memory.allocate<CycleNode>(1);
+        var node = memory.allocate<CycleNode>(sizeof(CycleNode));
         *node = CycleNode { value: i, next: nullptr };
         memory.array_append(kept, node);
         cycles = cycles + (*node).value;
