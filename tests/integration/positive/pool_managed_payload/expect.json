@@ -3,8 +3,11 @@
   "expect_exit": 0,
   "expect_stdout": "4\n4\n0\n",
   "expect_ir_counts": {
-    "call ptr @nrq_cdmm_pool_allocate": 4,
+    "call ptr @nrq_cdmm_pool_allocate": 0,
+    "call ptr @nrq_cdmm_pool_scope_allocate": 4,
+    "call i32 @nrq_cdmm_pool_begin": 1,
     "call i32 @nrq_cdmm_pool_register_teardown": 4,
+    "call void @nrq_cdmm_pool_end": 1,
     "call i32 @nrq_cdmm_pool_destroy": 1,
     "call ptr @nrq_memory_allocate": 0
   }

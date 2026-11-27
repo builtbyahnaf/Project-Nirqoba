@@ -3,9 +3,13 @@
   "expect_exit": 0,
   "expect_stdout": "6\n",
   "expect_ir_counts": {
-    "call ptr @nrq_cdmm_pool_allocate": 1,
+    "call ptr @nrq_cdmm_pool_allocate": 0,
+    "call ptr @nrq_cdmm_pool_scope_allocate": 1,
+    "call i32 @nrq_cdmm_pool_begin": 1,
     "call ptr @nrq_cdmm_pool_create": 1,
-    "call i32 @nrq_cdmm_pool_release": 1,
+    "call i32 @nrq_cdmm_pool_release": 0,
+    "call i32 @nrq_cdmm_pool_scope_release": 1,
+    "call void @nrq_cdmm_pool_end": 1,
     "call i32 @nrq_cdmm_pool_destroy": 1,
     "call ptr @nrq_cdmm_arena_allocate": 0,
     "call ptr @nrq_memory_allocate": 0

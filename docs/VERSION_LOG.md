@@ -12,6 +12,67 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.725-beta
+
+### Summary of Changes (since `0.723-beta`)
+
+Release label `0.723-beta` -> `0.725-beta` (`+0.002`). A pooled region now pins
+its pool once for the whole scope instead of once per site. The change is
+measured neutral on `stress_test_5`; no speedup is claimed for it.
+
+#### Scoped pool synchronization
+
+- **What the lowering emits.** A pooled region's create is followed by
+  `nrq_cdmm_pool_begin`, which pins the pool under the CDMM registry and records
+  the pin in a frame-resident `NrqCdmmPoolScope`; the region's sites then call
+  `nrq_cdmm_pool_scope_allocate` and `nrq_cdmm_pool_scope_release`, and every
+  edge that destroys the region calls `nrq_cdmm_pool_end` first. The scope struct
+  lives in its slot, so the slot's address is the scope pointer; nothing is
+  loaded out of it.
+- **The pin is a precondition of the destroy, not a tidy-up.**
+  `nrq_cdmm_pool_destroy` is refused while an operation is pinned, so the close
+  before the destroy is what makes the destroy legal. Every destroy path already
+  went through one emitter, which is where the close was added.
+- **Same checks, less lookup.** `scope_release` runs the same liveness and double
+  release checks as `nrq_cdmm_pool_release`; what it skips is the registry lookup,
+  the pin, and the pool's operation lock. Teardown registration still uses the
+  handle and still pins, which is safe because the pin is a counter.
+- **The audit pass had to learn the shape.** `HybridStrategySelectionPass` proves
+  every selected site reaches a created region by tracing the site's handle
+  operand back to the store of a create result. A scoped site names its scope
+  rather than the handle, so the pass now accepts the chain scope slot ->
+  `nrq_cdmm_pool_begin` -> `nrq_cdmm_pool_create`, and treats a `pool_begin` that
+  names the create result as a user of it when deciding whether an unused
+  region's create may be dropped. Without both, every pooled region failed
+  lowering with "selected allocation has no region handle".
+
+#### Measurements
+
+- **Isolated pool phase, 10 runs.** 17.96 -> 17.93 ms median, 9.96 MiB peak RSS in
+  both. The two registry round-trips per iteration this removes are below this
+  host's noise floor.
+- **`stress_test_5`, interleaved A/B, 14 runs per binary.** 33.65 -> 33.79 ms
+  median (the after binary won 4 of 14 pairs), 14.20 -> 14.21 MiB peak RSS. That
+  is no change, and it is reported as no change.
+- **Harness run, five repeats.** 34.1 ms median, 14.2 MiB, all four checksums
+  valid: `[19999900000, 5997000, 12, 799980000]`.
+- **Why it is kept despite measuring neutral.** The work removed is real and
+  per site, and the phase's cost is not synchronization: 15c measured that
+  dropping the release entirely, which removes the other round-trip and the
+  free-list swap, costs 11 ms and 15 MiB. The remaining cost is the first touch
+  of each 8 KiB slot, which this change does not address and the next pool work
+  should.
+
+#### State at this release
+
+- Unit `541/541`, integration `744/744`, working tree clean. Four pool fixtures
+  were re-pinned to the scoped calls and keep the unscoped symbols pinned at zero.
+- An early return out of a loop-scoped pool and two pools live at once were
+  compiled and run: three closes for three destroys, correct results, no
+  deadlock.
+
+---
+
 ## Version 0.723-beta
 
 ### Summary of Changes (since `0.721-beta`)

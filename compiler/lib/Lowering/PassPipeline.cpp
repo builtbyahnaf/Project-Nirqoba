@@ -922,11 +922,30 @@ class HybridStrategySelectionPass
         const llvm::StringRef name = strategy.getValue();
         if (name != "arena" && name != "pool") continue;
       }
-      const mlir::Value slot =
-          site.getNumOperands() == 0 ? mlir::Value{}
-                                     : arena_slot(site.getOperand(0));
+      // A pooled site names the scope struct itself, which lives in its slot, so
+      // the slot is that operand rather than an address loaded out of it.
+      const bool scoped_pool = names(site, "nrq_cdmm_pool_scope_allocate");
+      mlir::Value slot = site.getNumOperands() == 0
+                             ? mlir::Value{}
+                             : arena_slot(site.getOperand(0));
+      if (!slot && scoped_pool && site.getNumOperands() != 0)
+        slot = site.getOperand(0);
       bool filled = false;
       if (slot) {
+        // A pooled site reaches its storage through the scope its region pinned,
+        // not through the handle, so the evidence for it is the `pool_begin`
+        // that filled that scope from a created pool. The chain is still
+        // complete: scope slot -> begin -> create result.
+        if (scoped_pool) {
+          function.walk([&](mlir::LLVM::CallOp begin) {
+            if (filled || !names(begin, "nrq_cdmm_pool_begin")) return;
+            if (begin.getNumOperands() != 2 || begin.getOperand(1) != slot)
+              return;
+            if (names(begin.getOperand(0).getDefiningOp(),
+                      "nrq_cdmm_pool_create"))
+              filled = true;
+          });
+        }
         function.walk([&](mlir::LLVM::StoreOp store) {
           if (filled || store.getAddr() != slot) return;
           if (names(store.getValue().getDefiningOp(), "nrq_cdmm_arena_create") ||
@@ -966,8 +985,11 @@ class HybridStrategySelectionPass
           if (names(call, "nrq_cdmm_arena_destroy") ||
               names(call, "nrq_cdmm_pool_destroy"))
             return;
+          // A pinned scope names the create result directly, so a `pool_begin`
+          // is a user of the handle even though it never loads the slot.
           for (mlir::Value operand : call.getOperands())
-            if (arena_slot(operand) == slot) outbound = true;
+            if (arena_slot(operand) == slot || operand == handle)
+              outbound = true;
         });
       }
       if (outbound) continue;

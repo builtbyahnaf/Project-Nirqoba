@@ -2412,6 +2412,21 @@ class FunctionTranslator {
     // inside the scope have a cursor to bump. A pool is left alone: its slots
     // come from a free list and carry liveness state a cursor cannot express.
     emit_region_bump_open(index, loc);
+    // A pool's scope is pinned where the pool is created and released on every
+    // edge that destroys it. The pin is the registry lookup plus the pool's own
+    // operation lock; holding it for the scope is what makes the per-site calls
+    // free-list swaps. `nrq_cdmm_pool_destroy` is refused while a pin is held, so
+    // the close in `emit_region_destroy` is what makes the destroy legal rather
+    // than merely tidy.
+    if (region.pooled) {
+      if (mlir::Value scope_slot = region_scope_slot(index, loc)) {
+        auto begin_fn = ensure_runtime_fn(
+            module_, builder_, "nrq_cdmm_pool_begin",
+            builder_.getI32Type(), {pointer, pointer});
+        builder_.create<mlir::LLVM::CallOp>(
+            loc, begin_fn, mlir::ValueRange{create.getResult(), scope_slot});
+      }
+    }
   }
 
   // The context the compiled fast path bumps inside:
@@ -2433,6 +2448,33 @@ class FunctionTranslator {
     region_slots_[index].bump_slot =
         alloca_at_entry(bump_context_type(), loc);
     return region_slots_[index].bump_slot;
+  }
+
+  // The scope a pooled region's sites allocate and release through:
+  //
+  //   { void* pool; void* state; }
+  //
+  // The slot is a frame alloca for the same reason a handle slot is: an alloca
+  // in a loop body would grow the stack once per iteration. It is only read
+  // inside the scope, after `nrq_cdmm_pool_begin` has published the pin.
+  mlir::Type pool_scope_type() {
+    const mlir::Type pointer = llvm_ptr_type(ctx_);
+    return mlir::LLVM::LLVMStructType::getLiteral(ctx_, {pointer, pointer});
+  }
+
+  mlir::Value region_scope_slot(std::size_t index, mlir::Location loc) {
+    if (index >= region_slots_.size()) return {};
+    if (region_slots_[index].scope_slot) return region_slots_[index].scope_slot;
+    region_slots_[index].scope_slot = alloca_at_entry(pool_scope_type(), loc);
+    return region_slots_[index].scope_slot;
+  }
+
+  // Address of the pinned scope. The struct lives in the slot itself, so the
+  // slot's address is the scope pointer `nrq_cdmm_pool_begin` fills and every
+  // site hands back to the runtime; there is no pointer to load out of it.
+  mlir::Value region_pool_scope(std::size_t index) {
+    if (index >= region_slots_.size()) return {};
+    return region_slots_[index].scope_slot;
   }
 
   // Address of one word of the context, at the current insertion point.
@@ -2582,7 +2624,18 @@ class FunctionTranslator {
     if (!handle) return;
     // Close first: the destroy is refused while an operation is in flight, and
     // the close is what commits the cursor and releases the pin.
-    if (!regions_[index].pooled) emit_region_bump_close(index, loc);
+    if (!regions_[index].pooled) {
+      emit_region_bump_close(index, loc);
+    } else if (mlir::Value scope = region_pool_scope(index)) {
+      // The pooled region's sites ran inside this scope, so its pin is still
+      // held. `nrq_cdmm_pool_destroy` refuses a pinned pool, which makes this
+      // close a precondition of the destroy rather than a tidy-up.
+      auto end_fn = ensure_runtime_fn(
+          module_, builder_, "nrq_cdmm_pool_end",
+          mlir::LLVM::LLVMVoidType::get(ctx_), {llvm_ptr_type(ctx_)});
+      builder_.create<mlir::LLVM::CallOp>(loc, end_fn,
+                                          mlir::ValueRange{scope});
+    }
     auto destroy_fn = ensure_runtime_fn(
         module_, builder_,
         regions_[index].pooled ? "nrq_cdmm_pool_destroy"
@@ -6175,12 +6228,20 @@ class FunctionTranslator {
               // Repeated work: the slot comes from a pool whose slots are this
               // exact layout - the group was built from identical ones - and the
               // Drop below hands the slot back, which is what keeps a loop to one
-              // slot per iteration.
+              // slot per iteration. The pool's scope is already pinned at the
+              // region's entry, so the request is a free-list swap: no registry
+              // lookup and no pool lock per slot.
+              mlir::Value scope = region_pool_scope(region->second);
+              if (!scope) {
+                diag_.error("NRQ4005", op.location,
+                            "internal: pooled region has no open scope");
+                return false;
+              }
               auto pool_fn = ensure_runtime_fn(
-                  module_, builder_, "nrq_cdmm_pool_allocate",
+                  module_, builder_, "nrq_cdmm_pool_scope_allocate",
                   llvm_ptr_type(ctx_), {llvm_ptr_type(ctx_)});
               auto call = builder_.create<mlir::LLVM::CallOp>(
-                  loc, pool_fn, mlir::ValueRange{handle});
+                  loc, pool_fn, mlir::ValueRange{scope});
               call->setAttr("nirqoba.hybrid_strategy",
                             builder_.getStringAttr("pool"));
               // A pool hands out one fixed-size slot at a time and never the same
@@ -7336,15 +7397,18 @@ class FunctionTranslator {
         const auto region = region_of_value_.find(op.operand.id);
         if (region != region_of_value_.end() &&
             regions_[region->second].pooled) {
-          mlir::Value handle = region_handle(region->second, loc);
+          // Through the region's pinned scope: the same liveness and double
+          // release checks as the registry entry point, without the registry
+          // lookup or the pool lock it would take to find the pool again.
+          mlir::Value scope = region_pool_scope(region->second);
           mlir::Value slot = get(op.operand);
-          if (handle && slot) {
+          if (scope && slot) {
             auto release_fn = ensure_runtime_fn(
-                module_, builder_, "nrq_cdmm_pool_release",
+                module_, builder_, "nrq_cdmm_pool_scope_release",
                 builder_.getI32Type(),
                 {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)});
             builder_.create<mlir::LLVM::CallOp>(
-                loc, release_fn, mlir::ValueRange{handle, slot});
+                loc, release_fn, mlir::ValueRange{scope, slot});
           }
         }
         return true;
@@ -7759,6 +7823,11 @@ class FunctionTranslator {
     // The bump context an inlined arena site bumps inside. Only an arena region
     // has one; a pool slot is handed out from a free list, not from a cursor.
     mlir::Value bump_slot;
+    // The pinned scope a pooled region's sites go through. Only a pool region
+    // has one: it holds the registry lookup and the pool's operation lock for
+    // the whole scope, so an allocate or a release inside it is a free-list
+    // swap rather than a second acquisition.
+    mlir::Value scope_slot;
   };
   std::vector<RegionSlotState> region_slots_;
   std::unordered_map<int, std::size_t> region_of_site_;
