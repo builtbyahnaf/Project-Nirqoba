@@ -19,6 +19,12 @@ double nrq_cos(double val);
 double nrq_abs(double val);
 double nrq_floor(double val);
 double nrq_ceil(double val);
+// Nearest integer, halfway cases away from zero, as a float (Phase 16b).
+double nrq_round(double val);
+// Floating comparison helpers. The language keeps integer `min`/`max` exact by
+// lowering them to a compare and a select, so only the float forms live here.
+double nrq_min(double left, double right);
+double nrq_max(double left, double right);
 
 #ifdef __cplusplus
 }

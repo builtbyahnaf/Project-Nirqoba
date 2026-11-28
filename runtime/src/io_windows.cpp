@@ -7,6 +7,7 @@
 
 #include "nirqoba/runtime/io.h"
 #include "nirqoba/runtime/fatal.h"
+#include "nirqoba/runtime/file.h"
 
 #include "runtime_buffers.h"
 #include "runtime_shutdown.h"
@@ -14,6 +15,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <mutex>
 
 static HANDLE get_stdout_handle() {
@@ -236,6 +239,51 @@ int32_t nrq_read_line(char* out_buf, size_t max_bytes, size_t* out_bytes_read) {
     out_buf[total] = '\0';
     if (out_bytes_read) *out_bytes_read = total;
     return 0;
+}
+
+// Reads one line, however long, by pulling fixed-size chunks until the reader
+// reports a short chunk (newline or end of input). Only the finished text is
+// handed to the language, so an abandoned read leaves nothing counted behind.
+char* nrq_input_line(const char* prompt) {
+    HANDLE out = get_stdout_handle();
+    if (prompt && out != INVALID_HANDLE_VALUE && out != nullptr) {
+        size_t prompt_bytes = 0;
+        while (prompt[prompt_bytes] != '\0') ++prompt_bytes;
+        if (prompt_bytes > 0)
+            write_all(out, prompt, static_cast<DWORD>(prompt_bytes));
+    }
+
+    size_t capacity = 256;
+    char* buffer = static_cast<char*>(std::malloc(capacity));
+    if (!buffer) return nrq_owned_text_allocate(0);
+    buffer[0] = '\0';
+    size_t length = 0;
+
+    for (;;) {
+        char chunk[1024];
+        size_t got = 0;
+        const int32_t status = nrq_read_line(chunk, sizeof(chunk), &got);
+        if (length + got + 1 > capacity) {
+            size_t wanted = capacity;
+            while (wanted < length + got + 1) wanted *= 2;
+            char* grown = static_cast<char*>(std::realloc(buffer, wanted));
+            if (!grown) {
+                std::free(buffer);
+                return nrq_owned_text_allocate(0);
+            }
+            buffer = grown;
+            capacity = wanted;
+        }
+        std::memcpy(buffer + length, chunk, got);
+        length += got;
+        buffer[length] = '\0';
+        if (status != 0 || got + 1 < sizeof(chunk)) break;
+    }
+
+    char* owned = nrq_owned_text_allocate(static_cast<int64_t>(length));
+    if (owned) std::memcpy(owned, buffer, length);
+    std::free(buffer);
+    return owned;
 }
 
 }  // extern "C"

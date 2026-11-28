@@ -1,0 +1,11 @@
+// `input()` reads one line from stdin without its newline; the optional argument
+// is a prompt written to stdout first. The buffer is owned, so the value is
+// released at the end of the scope like any other string_owned.
+int function main() {
+    var first = input();
+    print(first);
+    print(first.length);
+    var second = input("prompt> ");
+    print(second);
+    return 0;
+}

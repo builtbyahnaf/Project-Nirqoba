@@ -34,5 +34,8 @@ double nrq_cos(double val)   { return std::cos(val); }
 double nrq_abs(double val)   { return std::fabs(val); }
 double nrq_floor(double val) { return std::floor(val); }
 double nrq_ceil(double val)  { return std::ceil(val); }
+double nrq_round(double val) { return std::round(val); }
+double nrq_min(double left, double right) { return std::fmin(left, right); }
+double nrq_max(double left, double right) { return std::fmax(left, right); }
 
 }  // extern "C"

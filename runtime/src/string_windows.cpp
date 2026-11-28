@@ -131,3 +131,90 @@ double nrq_string_to_float(const char* text) {
     if (end == source) return 0.0;
     return value;
 }
+
+// `find` is the single search the language exposes: `contains` and the byte-index
+// answer are the same walk, so an empty needle lands at byte 0 in both.
+int64_t nrq_string_find(const char* text, const char* needle) {
+    const char* source = or_empty(text);
+    const char* found = std::strstr(source, or_empty(needle));
+    if (!found) return -1;
+    return static_cast<int64_t>(found - source);
+}
+
+int32_t nrq_string_contains(const char* text, const char* needle) {
+    return nrq_string_find(text, needle) >= 0 ? 1 : 0;
+}
+
+char* nrq_string_trim(const char* text) {
+    const char* source = or_empty(text);
+    const auto is_space = [](unsigned char byte) {
+        return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r' ||
+               byte == '\f' || byte == '\v';
+    };
+    size_t begin = 0;
+    size_t end = std::strlen(source);
+    while (begin < end && is_space(static_cast<unsigned char>(source[begin]))) ++begin;
+    while (end > begin && is_space(static_cast<unsigned char>(source[end - 1]))) --end;
+    return own_copy(source + begin, end - begin);
+}
+
+// A builder owns its working buffer, length and capacity. Those bytes are plain
+// CRT memory, not counted text: only what `build` copies out becomes a
+// language-owned string, so a builder the program drops early releases nothing
+// the language can still observe.
+struct TextBuilder {
+    char* data;
+    size_t length;
+    size_t capacity;
+};
+
+namespace {
+
+void builder_reserve(TextBuilder* builder, size_t extra) {
+    if (builder->length + extra + 1 <= builder->capacity) return;
+    size_t wanted = builder->capacity == 0 ? 64 : builder->capacity;
+    while (wanted < builder->length + extra + 1) wanted *= 2;
+    char* grown = static_cast<char*>(std::realloc(builder->data, wanted));
+    if (!grown) return;  // Out of memory: keep the bytes already accumulated.
+    builder->data = grown;
+    builder->capacity = wanted;
+}
+
+}  // namespace
+
+void* nrq_string_builder_new(void) {
+    auto* builder = static_cast<TextBuilder*>(std::calloc(1, sizeof(TextBuilder)));
+    if (!builder) return nullptr;
+    builder_reserve(builder, 0);
+    if (!builder->data) {
+        std::free(builder);
+        return nullptr;
+    }
+    builder->data[0] = '\0';
+    return builder;
+}
+
+void nrq_string_builder_append(void* handle, const char* text) {
+    auto* builder = static_cast<TextBuilder*>(handle);
+    if (!builder || !text) return;
+    const size_t chars = std::strlen(text);
+    if (chars == 0) return;
+    builder_reserve(builder, chars);
+    if (builder->length + chars + 1 > builder->capacity) return;
+    std::memcpy(builder->data + builder->length, text, chars);
+    builder->length += chars;
+    builder->data[builder->length] = '\0';
+}
+
+char* nrq_string_builder_build(void* handle) {
+    auto* builder = static_cast<TextBuilder*>(handle);
+    if (!builder || !builder->data) return own_copy("", 0);
+    return own_copy(builder->data, builder->length);
+}
+
+void nrq_string_builder_free(void* handle) {
+    auto* builder = static_cast<TextBuilder*>(handle);
+    if (!builder) return;
+    std::free(builder->data);
+    std::free(builder);
+}

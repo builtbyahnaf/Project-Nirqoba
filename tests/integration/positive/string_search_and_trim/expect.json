@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "Hello, Nirqoba!\n15\ntrue\nfalse\n5\n-1\ntrue\n0\n"
+}

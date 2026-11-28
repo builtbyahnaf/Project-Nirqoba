@@ -1069,8 +1069,13 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "print", "nrq_print_int", "nrq_print_uint", "nrq_print_f64",
       "nrq_print_bool", "nrq_print_char", "nrq_print_string",
       "nrq_print_cstr", "nrq_strlen", "nrq_args_length", "nrq_args_get",
+      "string.contains", "string.find", "string.trim", "string_builder.new",
+      "string_builder.append", "string_builder.build", "string_builder.free",
+      "env.get", "input",
       "math.sqrt", "sqrt", "math.sin", "sin", "math.cos", "cos",
       "math.abs", "abs", "math.floor", "floor", "math.ceil", "ceil",
+      "math.round", "round", "math.pow", "pow", "math.min", "min",
+      "math.max", "max",
       "time.now", "time.cycles", "memory.used_bytes", "memory.total_bytes",
       "memory.device_memory_total_bytes", "memory.device_memory_used_bytes",
       "memory.available_bytes", "memory.cpu_count", "memory.cpu_features",
@@ -7047,6 +7052,42 @@ class FunctionTranslator {
           runtime_sym = "nrq_string_to_float";
           runtime_ret_ty = builder_.getF64Type();
           runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "string.contains") {
+          runtime_sym = "nrq_string_contains";
+          runtime_ret_ty = builder_.getI32Type();
+          runtime_arg_tys = {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)};
+        } else if (callee == "string.find") {
+          runtime_sym = "nrq_string_find";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)};
+        } else if (callee == "string.trim") {
+          runtime_sym = "nrq_string_trim";
+          runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "string_builder.new") {
+          runtime_sym = "nrq_string_builder_new";
+          runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {};
+        } else if (callee == "string_builder.append") {
+          runtime_sym = "nrq_string_builder_append";
+          runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)};
+        } else if (callee == "string_builder.build") {
+          runtime_sym = "nrq_string_builder_build";
+          runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "string_builder.free") {
+          runtime_sym = "nrq_string_builder_free";
+          runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "env.get") {
+          runtime_sym = "nrq_env_get";
+          runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "input") {
+          runtime_sym = "nrq_input_line";
+          runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
         } else if (callee == "memory.array_live_count") {
           runtime_sym = "nrq_array_live_count";
           runtime_ret_ty = builder_.getI32Type();
@@ -7174,6 +7215,46 @@ class FunctionTranslator {
           runtime_sym = "nrq_ceil";
           runtime_ret_ty = builder_.getF64Type();
           runtime_arg_tys = {builder_.getF64Type()};
+        } else if (callee == "math.round" || callee == "round") {
+          runtime_sym = "nrq_round";
+          runtime_ret_ty = builder_.getF64Type();
+          runtime_arg_tys = {builder_.getF64Type()};
+        } else if (callee == "math.pow" || callee == "pow") {
+          runtime_sym = "nrq_pow_f64";
+          runtime_ret_ty = builder_.getF64Type();
+          runtime_arg_tys = {builder_.getF64Type(), builder_.getF64Type()};
+        } else if (callee == "math.min" || callee == "min" ||
+                   callee == "math.max" || callee == "max") {
+          // Two integers of one type need no float round trip: the comparison is
+          // exact and the select is one instruction, so the answer keeps the
+          // operand type the checker gave it.
+          const bool wants_minimum = callee == "math.min" || callee == "min";
+          if (op.result.is_valid() && op.result.type.is_integer() &&
+              args.size() == 2 &&
+              mlir::isa<mlir::IntegerType>(args[0].getType()) &&
+              args[0].getType() == args[1].getType()) {
+            const auto predicate = wants_minimum ? mlir::LLVM::ICmpPredicate::slt
+                                                 : mlir::LLVM::ICmpPredicate::sgt;
+            mlir::Value chosen = builder_
+                                     .create<mlir::LLVM::ICmpOp>(loc, predicate, args[0],
+                                                                 args[1])
+                                     .getResult();
+            set(op.result,
+                builder_.create<mlir::LLVM::SelectOp>(loc, chosen, args[0], args[1])
+                    .getResult());
+            return true;
+          }
+          runtime_sym = wants_minimum ? "nrq_min" : "nrq_max";
+          runtime_ret_ty = builder_.getF64Type();
+          runtime_arg_tys = {builder_.getF64Type(), builder_.getF64Type()};
+        }
+
+        // An absent prompt is still one ABI argument: the runtime reads a null
+        // prompt as "print nothing" rather than as a different signature.
+        if (callee == "input" && args.empty()) {
+          args.push_back(builder_
+                             .create<mlir::LLVM::ZeroOp>(loc, llvm_ptr_type(ctx_))
+                             .getResult());
         }
 
         if (!runtime_sym.empty()) {

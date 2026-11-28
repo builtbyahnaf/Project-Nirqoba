@@ -56,6 +56,29 @@ int64_t nrq_string_to_int(const char* text);
 // Text with no number is 0.0.
 double nrq_string_to_float(const char* text);
 
+// 1 when `needle` occurs anywhere in `text`, 0 otherwise. An empty needle occurs
+// at byte 0, so it is contained in every string including the empty one.
+int32_t nrq_string_contains(const char* text, const char* needle);
+
+// Byte index of the first occurrence of `needle` in `text`, or -1 when it does
+// not occur. `nrq_string_contains` is exactly this answer >= 0.
+int64_t nrq_string_find(const char* text, const char* needle);
+
+// Copy of `text` with leading and trailing ASCII whitespace removed, newly
+// allocated so the language owns it. Text that is all whitespace yields "".
+char* nrq_string_trim(const char* text);
+
+// Text accumulator for building a string from many pieces without the quadratic
+// copying `a + b + c + ...` pays. The working buffer grows geometrically; a build
+// copies the accumulated bytes into a newly allocated owned buffer and leaves the
+// builder usable, so one builder can produce several values. The language holds a
+// builder as an opaque `byte*` handle and releases it with
+// `string_builder.free`.
+void* nrq_string_builder_new(void);
+void nrq_string_builder_append(void* builder, const char* text);
+char* nrq_string_builder_build(void* builder);
+void nrq_string_builder_free(void* builder);
+
 #ifdef __cplusplus
 }
 #endif

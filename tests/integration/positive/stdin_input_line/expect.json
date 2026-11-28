@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "stdin": "alpha\nbeta gamma\n",
+  "expect_exit": 0,
+  "expect_stdout": "alpha\n5\nprompt> beta gamma\n"
+}

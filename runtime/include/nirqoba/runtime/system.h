@@ -33,6 +33,11 @@ uint64_t nrq_system_device_memory_used_bytes(void);
 // estimate of resident memory, not a guarantee about total process footprint.
 uint64_t nrq_system_used_bytes(void);
 
+// Value of the environment variable `name`, borrowed from the process
+// environment: valid for the life of the process and never released by the
+// language. Null when the variable is unset, which the caller reads as "".
+const char* nrq_env_get(const char* name);
+
 // Exits the process with the given exit code.
 void nrq_system_exit(int32_t exit_code);
 

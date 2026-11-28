@@ -1,0 +1,10 @@
+// `env.get` borrows the value the process environment holds, so the answer needs
+// no release and an unset variable reads as the empty string rather than null.
+int function main() {
+    var path = env.get("PATH");
+    print(path.length > 0);
+    var missing = env.get("NRQ_SURELY_UNSET_16B");
+    print(missing.length);
+    print(missing == "");
+    return 0;
+}

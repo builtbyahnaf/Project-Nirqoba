@@ -16,6 +16,7 @@
 // versions, so process working-set reporting needs no extra import library.
 #include <psapi.h>
 #include <intrin.h>
+#include <cstdlib>
 
 
 extern "C" {
@@ -44,6 +45,14 @@ int64_t nrq_time_now_ms(void) {
     unsigned __int64 unix_100ns = uli.QuadPart - kEpochDiff;
     // 10,000 intervals of 100ns = 1 millisecond.
     return static_cast<int64_t>(unix_100ns / 10000ULL);
+}
+
+// The CRT owns the environment block, so the pointer is valid for the life of the
+// process unless the program itself rewrites the environment; the language only
+// reads it, which is why the result is a borrowed `string` and never released.
+const char* nrq_env_get(const char* name) {
+    if (!name) return nullptr;
+    return std::getenv(name);
 }
 
 int32_t nrq_system_cpu_count(void) {

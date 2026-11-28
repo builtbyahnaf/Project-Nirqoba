@@ -293,7 +293,9 @@ static bool expression_creates_owned_pointer(const Expr& expr) {
          callee == "memory.owned_soa" ||
          callee == "memory.owned_array_aligned" || callee == "socket.connect" ||
          callee == "string.concat" || callee == "string.slice" ||
-         callee == "string.from_int" || callee == "string.from_float";
+         callee == "string.from_int" || callee == "string.from_float" ||
+         callee == "string.trim" || callee == "string_builder.new" ||
+         callee == "string_builder.build" || callee == "input";
 }
 
 static std::string cleanup_for_owner_producer(const std::string& callee,
@@ -311,11 +313,16 @@ static std::string cleanup_for_owner_producer(const std::string& callee,
   if (callee == "memory.allocate" || callee == "memory.reallocate")
     return "memory.deallocate";
   if (callee == "mutex.create") return "mutex.destroy";
+  // A builder owns CRT working storage that no language value aliases, so its
+  // release is its own entry point rather than the owned-text release.
+  if (callee == "string_builder.new") return "string_builder.free";
   if (callee == "socket.connect") return "socket.close";
   // The text constructors hand the language a fresh buffer for the same release
   // the owned reader uses, so they are producers of owned text like it is.
   if (callee == "string.concat" || callee == "string.slice" ||
-      callee == "string.from_int" || callee == "string.from_float")
+      callee == "string.from_int" || callee == "string.from_float" ||
+      callee == "string.trim" || callee == "string_builder.build" ||
+      callee == "input")
     return "file.free_text";
   if (callee == "memory.owned_array" ||
       callee == "memory.owned_array_aligned") return "array.owned_release";
@@ -5852,7 +5859,7 @@ Type TypeChecker::check_call(CallExpr& call) {
                            "'input' prompt must be a 'string', not '" + prompt_type.to_string() + "'");
       }
     }
-    return Type::string_type();
+    return Type::owned_string_type();
   }
 
   // Builtin 'length'
@@ -5935,6 +5942,124 @@ Type TypeChecker::check_call(CallExpr& call) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[2]->location(),
                          "'string.slice' end offset must be an integer");
     return Type::owned_string_type();
+  }
+
+  // Text search. `find` answers a byte index and -1 for "absent"; `contains` is
+  // the same walk answered as a bool, so the two always agree, including about
+  // the empty needle, which is found at byte 0 of every string.
+  if (call.callee() == "string.contains" || call.callee() == "string.find") {
+    const Type answer = call.callee() == "string.contains" ? Type::bool_type()
+                                                           : Type::int_type();
+    if (call.arguments().size() != 2) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'" + call.callee() +
+                             "' takes the text and the text to search for, but " +
+                             to_string(call.arguments().size()) + " were given");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return answer;
+    }
+    const Type text_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    const Type needle_type = check_expression(const_cast<Expr&>(*call.arguments()[1]));
+    if (text_type.is_valid() && !text_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'" + call.callee() + "' requires a string to search, not '" +
+                             text_type.to_string() + "'");
+    if (needle_type.is_valid() && !needle_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[1]->location(),
+                         "'" + call.callee() + "' requires a string to search for, not '" +
+                             needle_type.to_string() + "'");
+    return answer;
+  }
+  if (call.callee() == "string.trim") {
+    if (call.arguments().size() != 1) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'string.trim' takes exactly one string, but " +
+                             to_string(call.arguments().size()) + " were given");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::owned_string_type();
+    }
+    const Type text_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    if (text_type.is_valid() && !text_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'string.trim' requires a string, not '" +
+                             text_type.to_string() + "'");
+    return Type::owned_string_type();
+  }
+
+  // A text builder is an opaque runtime handle the language holds as `byte*`,
+  // the same representation `mutex.create` uses, so it needs no new type kind.
+  // Appending grows the buffer geometrically and the final build copies once,
+  // which is what keeps a loop that assembles a long string linear instead of
+  // quadratic in the number of pieces.
+  if (call.callee() == "string_builder.new") {
+    if (!call.arguments().empty()) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'string_builder.new' takes no arguments, but " +
+                             to_string(call.arguments().size()) + " were given");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+    }
+    return Type::pointer_type(Type::byte_type());
+  }
+  if (call.callee() == "string_builder.append") {
+    if (call.arguments().size() != 2) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'string_builder.append' takes a builder and the text to append");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::void_type();
+    }
+    const Type handle_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    const Type piece_type = check_expression(const_cast<Expr&>(*call.arguments()[1]));
+    if (handle_type.is_valid() && !handle_type.is_pointer())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'string_builder.append' requires a builder handle, not '" +
+                             handle_type.to_string() + "'");
+    if (piece_type.is_valid() && !piece_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[1]->location(),
+                         "'string_builder.append' requires a string to append, not '" +
+                             piece_type.to_string() + "'");
+    return Type::void_type();
+  }
+  if (call.callee() == "string_builder.build" || call.callee() == "string_builder.free") {
+    const Type answer = call.callee() == "string_builder.build"
+                            ? Type::owned_string_type()
+                            : Type::void_type();
+    if (call.arguments().size() != 1) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'" + call.callee() + "' takes exactly one builder handle");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return answer;
+    }
+    const Type handle_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    if (handle_type.is_valid() && !handle_type.is_pointer())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'" + call.callee() + "' requires a builder handle, not '" +
+                             handle_type.to_string() + "'");
+    return answer;
+  }
+
+  // An environment variable. The CRT owns the bytes and keeps them for the life
+  // of the process, so the answer is borrowed: nothing in the language releases
+  // it and a value read here stays valid wherever it is passed.
+  if (call.callee() == "env.get") {
+    if (call.arguments().size() != 1) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'env.get' takes exactly one variable name, but " +
+                             to_string(call.arguments().size()) + " were given");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::string_type();
+    }
+    const Type name_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    if (name_type.is_valid() && !name_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'env.get' requires the variable name as a string, not '" +
+                             name_type.to_string() + "'");
+    return Type::string_type();
   }
 
   // The process arguments, as a view over the table the runtime built at startup.
@@ -6743,7 +6868,8 @@ Type TypeChecker::check_call(CallExpr& call) {
     return Type::void_type();
   }
 
-  // Math builtins: sqrt, sin, cos, abs, floor, ceil (and math.<name>)
+  // Math builtins: sqrt, sin, cos, abs, floor, ceil, round, pow, min, max
+  // (and math.<name>)
   string fn_name = call.callee();
   if (fn_name.rfind("math.", 0) == 0) fn_name = fn_name.substr(5);
   // A declaration of the same name is the stronger answer. `extern int function
@@ -6752,26 +6878,46 @@ Type TypeChecker::check_call(CallExpr& call) {
   // the bare name matched the builtin first and the call was typed as the
   // builtin's f64 while the declared ABI stayed integer.
   const bool shadowed_by_declaration = find_function(call.callee()) != nullptr;
+  const bool two_operand_math =
+      fn_name == "pow" || fn_name == "min" || fn_name == "max";
   if (!shadowed_by_declaration &&
       (fn_name == "sqrt" || fn_name == "sin" || fn_name == "cos" ||
-       fn_name == "abs" || fn_name == "floor" || fn_name == "ceil")) {
-    if (call.arguments().size() != 1) {
+       fn_name == "abs" || fn_name == "floor" || fn_name == "ceil" ||
+       fn_name == "round" || two_operand_math)) {
+    const size_t arity = two_operand_math ? 2 : 1;
+    if (call.arguments().size() != arity) {
       diagnostics_.error(diag::kPrintArity, call.location(),
-                         "math function '" + call.callee() + "' takes exactly one argument, but " +
+                         "math function '" + call.callee() + "' takes exactly " +
+                             to_string(arity) +
+                             (arity == 1 ? " argument, but " : " arguments, but ") +
                              to_string(call.arguments().size()) + " were given");
       return Type::f64_type();
     }
-    const Type arg_type = check_expression(const_cast<Expr&>(*call.arguments().front()));
-    if (arg_type.is_valid() && !arg_type.is_numeric()) {
-      diagnostics_.error(diag::kTypeMismatch, call.arguments().front()->location(),
+    Type first_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    if (first_type.is_valid() && !first_type.is_numeric()) {
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
                          "math function '" + call.callee() + "' requires a numeric argument, not '" +
-                             arg_type.to_string() + "'");
+                             first_type.to_string() + "'");
+    }
+    Type second_type = first_type;
+    if (arity == 2) {
+      second_type = check_expression(const_cast<Expr&>(*call.arguments()[1]));
+      if (second_type.is_valid() && !second_type.is_numeric()) {
+        diagnostics_.error(diag::kTypeMismatch, call.arguments()[1]->location(),
+                           "math function '" + call.callee() +
+                               "' requires a numeric argument, not '" +
+                               second_type.to_string() + "'");
+      }
     }
     // Integer absolute value is exact and needs no float round trip, so `abs`
-    // keeps its argument's integer type. The transcendental and rounding
-    // functions are float operations by definition and stay f64.
-    if (fn_name == "abs" && arg_type.is_valid() && arg_type.is_integer())
-      return arg_type;
+    // keeps its argument's integer type. `min`/`max` do the same when both
+    // operands share one integer type, which is what makes them usable on
+    // counters and sizes; every other case is a float operation.
+    const bool keeps_integer = fn_name == "abs" || fn_name == "min" || fn_name == "max";
+    if (keeps_integer && first_type.is_valid() && first_type.is_integer() &&
+        (arity == 1 || (second_type.is_valid() && second_type.is_integer() &&
+                        second_type.to_string() == first_type.to_string())))
+      return first_type;
     return Type::f64_type();
   }
 

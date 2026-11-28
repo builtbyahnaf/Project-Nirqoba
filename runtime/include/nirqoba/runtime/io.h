@@ -37,6 +37,12 @@ int32_t nrq_print_char(uint32_t code_point);
 // Returns 0 on success or a Win32 error code on failure.
 int32_t nrq_read_line(char* out_buf, size_t max_bytes, size_t* out_bytes_read);
 
+// Reads one line from stdin into a newly allocated owned text buffer, stripping
+// the trailing newline, and writes `prompt` to stdout first when it is non-null.
+// At end of input the result is the empty string; the buffer is released by the
+// same `nrq_file_text_release` every owned string uses.
+char* nrq_input_line(const char* prompt);
+
 // Initialises the Nirqoba runtime.
 void nrq_runtime_init(void);
 

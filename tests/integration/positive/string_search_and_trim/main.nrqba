@@ -1,0 +1,16 @@
+// `string.contains` and `string.find` answer the same walk two ways: the bool
+// and the byte index, with -1 for "absent". `string.trim` returns a fresh copy
+// with leading and trailing whitespace removed, so the original is untouched.
+int function main() {
+    var text = "  Hello, Nirqoba!  ";
+    var trimmed = string.trim(text);
+    print(trimmed);
+    print(trimmed.length);
+    print(string.contains(trimmed, "Nirqoba"));
+    print(string.contains(trimmed, "nirqoba"));
+    print(string.find(trimmed, ","));
+    print(string.find(trimmed, "zzz"));
+    print(string.contains(trimmed, ""));
+    print(string.trim("   ").length);
+    return 0;
+}

@@ -1,0 +1,16 @@
+// A builder appends in amortized constant time and copies once at the end, so
+// assembling a string from many pieces stays linear in the number of pieces
+// instead of re-copying the whole prefix on every `+`.
+int function main() {
+    var builder = string_builder.new();
+    var i = 0;
+    while (i < 5) {
+        string_builder.append(builder, string.from_int(i));
+        string_builder.append(builder, "-");
+        i = i + 1;
+    }
+    var text = string_builder.build(builder);
+    print(text);
+    print(text.length);
+    return 0;
+}

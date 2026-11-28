@@ -94,6 +94,8 @@ ProcessResult run_process(const string& executable,
 
   HANDLE hChildRead = INVALID_HANDLE_VALUE;
   HANDLE hChildWrite = INVALID_HANDLE_VALUE;
+  HANDLE hNullInput = INVALID_HANDLE_VALUE;
+  SECURITY_ATTRIBUTES sa_inherit{};
   HANDLE hErrorRead = INVALID_HANDLE_VALUE;
   HANDLE hErrorWrite = INVALID_HANDLE_VALUE;
 
@@ -124,7 +126,19 @@ ProcessResult run_process(const string& executable,
   si.dwFlags |= STARTF_USESTDHANDLES;
   si.hStdOutput = hChildWrite;
   si.hStdError = hErrorWrite;
-  si.hStdInput = INVALID_HANDLE_VALUE;
+  // The child's standard input is this driver's own, so a program launched by
+  // `run` reads the console or pipe the driver was given and `input()` reaches
+  // the terminal instead of meeting an invalid handle. A driver with no stdin of
+  // its own passes the NUL device, which reads as end of input rather than as a
+  // bad-handle failure.
+  sa_inherit = sa;
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  if (si.hStdInput == nullptr || si.hStdInput == INVALID_HANDLE_VALUE) {
+    hNullInput = CreateFileW(L"NUL", GENERIC_READ,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE, &sa_inherit,
+                             OPEN_EXISTING, 0, nullptr);
+    si.hStdInput = hNullInput;
+  }
 
   PROCESS_INFORMATION pi;
   ZeroMemory(&pi, sizeof(pi));
@@ -149,6 +163,7 @@ ProcessResult run_process(const string& executable,
   // Close the write ends in the parent so EOF can be read from both pipes.
   CloseHandle(hChildWrite);
   CloseHandle(hErrorWrite);
+  if (hNullInput != INVALID_HANDLE_VALUE) CloseHandle(hNullInput);
 
   if (!success) {
     CloseHandle(hChildRead);

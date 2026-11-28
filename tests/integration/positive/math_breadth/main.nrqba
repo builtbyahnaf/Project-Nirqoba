@@ -1,0 +1,13 @@
+// pow and round are float operations. min and max keep an integer result exact
+// when both operands share one integer type, and fall back to a float when they
+// do not, so `math.min(3, 9)` is an int while `math.min(2.5, 1.5)` is an f64.
+int function main() {
+    print(math.pow(2.0, 10.0));
+    print(math.round(2.6));
+    print(math.round(2.4));
+    print(math.min(3, 9));
+    print(math.max(3, 9));
+    print(math.min(2.5, 1.5));
+    print(math.max(2.5, 1.5));
+    return 0;
+}

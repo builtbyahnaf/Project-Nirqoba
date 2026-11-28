@@ -15,10 +15,13 @@ import tempfile
 from pathlib import Path
 
 
-def run_command(cmd, cwd=None):
+def run_command(cmd, cwd=None, stdin_text=None):
+    # A fixture that reads stdin declares it as `stdin` in its spec; the text is
+    # handed to the compiler process, which the program it runs inherits.
     proc = subprocess.run(
         cmd,
         cwd=cwd,
+        input=stdin_text,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -338,7 +341,7 @@ def run_case(case_dir, compiler_exe, temp_dir):
     else:
         return False, f"Unknown mode: {mode}"
 
-    code, out, err = run_command(cmd)
+    code, out, err = run_command(cmd, stdin_text=spec.get("stdin"))
 
     if code != expected_exit:
         return False, f"Exit code mismatch: expected {expected_exit}, got {code}.\nStderr: {err}\nStdout: {out}"
