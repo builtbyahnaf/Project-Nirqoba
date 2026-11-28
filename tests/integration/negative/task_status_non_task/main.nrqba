@@ -1,0 +1,5 @@
+int function main() {
+    int st = task.status(123);
+    print(st);
+    return 0;
+}
