@@ -4061,6 +4061,14 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
       // exhaustiveness is asked about variants rather than about numbers.
       bool enum_label = false;
       bool enum_matches = false;
+      const FoldedConstant* folded_label = nullptr;
+      if (label.kind() == Expr::Kind::Name &&
+          static_cast<const NameExpr&>(label).folded_constant().is_valid()) {
+        folded_label = &static_cast<const NameExpr&>(label).folded_constant();
+      } else if (label.kind() == Expr::Kind::MemberAccess &&
+                 static_cast<const MemberAccessExpr&>(label).folded_constant().is_valid()) {
+        folded_label = &static_cast<const MemberAccessExpr&>(label).folded_constant();
+      }
       if (label.kind() == Expr::Kind::MemberAccess &&
           static_cast<const MemberAccessExpr&>(label).is_enum_variant()) {
         const auto& variant = static_cast<const MemberAccessExpr&>(label);
@@ -4069,6 +4077,27 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
         key = "e" + variant.enum_type_name() + "." + variant.enum_variant_name();
         enum_matches = subject_type.is_enum() &&
                        subject_type.enum_name() == variant.enum_type_name();
+      } else if (folded_label != nullptr) {
+        switch (folded_label->kind) {
+          case FoldedConstant::Kind::Int:
+            literal = true;
+            key = "i" + std::to_string(folded_label->int_value);
+            break;
+          case FoldedConstant::Kind::Char:
+            literal = true;
+            key = "c" + std::to_string(folded_label->char_value);
+            break;
+          case FoldedConstant::Kind::Bool:
+            literal = true;
+            key = folded_label->bool_value ? "b1" : "b0";
+            break;
+          case FoldedConstant::Kind::String:
+            literal = true;
+            key = "s" + folded_label->string_value;
+            break;
+          default:
+            break;
+        }
       } else switch (label.kind()) {
         case Expr::Kind::IntegerLiteral: {
           const auto& value = static_cast<const IntegerLiteralExpr&>(label);
@@ -4119,7 +4148,25 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
             "string literal");
       } else {
         bool matches = false;
-        switch (label.kind()) {
+        if (folded_label != nullptr) {
+          switch (folded_label->kind) {
+            case FoldedConstant::Kind::String:
+              matches = string_subject;
+              break;
+            case FoldedConstant::Kind::Char:
+              matches = subject_type.is_char();
+              break;
+            case FoldedConstant::Kind::Bool:
+              matches = subject_type.is_bool();
+              break;
+            case FoldedConstant::Kind::Int:
+              matches = subject_type.is_integer();
+              break;
+            default:
+              matches = false;
+              break;
+          }
+        } else switch (label.kind()) {
           case Expr::Kind::StringLiteral:
             matches = string_subject;
             break;
@@ -4586,8 +4633,14 @@ Type TypeChecker::check_expression(Expr& expr) {
       auto& name = static_cast<NameExpr&>(expr);
       const Symbol* symbol = symbols_.lookup(name.name());
       if (symbol == nullptr) {
-        diagnostics_.error(diag::kUndefinedName, name.location(),
-                           "use of undeclared variable '" + name.name() + "'");
+        if (const ConstInfo* constant = find_const(name.name())) {
+          name.set_folded_constant(constant->value);
+          type = constant->type;
+          name.set_ownership(ValueOwnership::Trivial);
+        } else {
+          diagnostics_.error(diag::kUndefinedName, name.location(),
+                             "use of undeclared variable '" + name.name() + "'");
+        }
       } else {
         type = symbol->type;
         if (symbol->arena_id != 0) {
