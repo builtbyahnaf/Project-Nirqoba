@@ -1325,6 +1325,22 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
           }
           continue;
         }
+        auto cn = consts_.find(qualified);
+        if (cn != consts_.end()) {
+          if (cn->second.visibility == Visibility::Private) {
+            diagnostics_.error(diag::kPrivateAccessViolation, imp->location(),
+                               "cannot import private constant '" + qualified + "'");
+            continue;
+          }
+          auto inserted = consts_.emplace(imp->item_name(), cn->second);
+          if (!inserted.second &&
+              inserted.first->second.module_name != cn->second.module_name) {
+            diagnostics_.error(diag::kImportConflict, imp->location(),
+                               "import of '" + qualified + "' conflicts with an existing '" +
+                                   imp->item_name() + "'");
+          }
+          continue;
+        }
         diagnostics_.error(diag::kUndefinedName, imp->location(),
                            "module '" + module + "' has no public item '" + imp->item_name() + "'");
         continue;
@@ -1350,6 +1366,16 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
         }
         for (const StructInfo& info : module_structs) {
           structs_.emplace(imp->alias() + "." + info.name, info);
+        }
+
+        vector<ConstInfo> module_consts;
+        for (const auto& kv : consts_) {
+          if (kv.second.module_name == module && kv.second.visibility == Visibility::Public) {
+            module_consts.push_back(kv.second);
+          }
+        }
+        for (const ConstInfo& info : module_consts) {
+          consts_.emplace(imp->alias() + "." + info.name, info);
         }
       }
     }
@@ -5373,6 +5399,17 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
                            "enum '" + info->name + "' has no enumerator '" +
                                expr.member() + "'");
         return Type::error();
+      }
+      if (const ConstInfo* constant = find_const(base_name + "." + expr.member())) {
+        if (!constant->module_name.empty() && constant->module_name != current_module_ &&
+            constant->visibility == Visibility::Private) {
+          diagnostics_.error(diag::kPrivateAccessViolation, expr.location(),
+                             "cannot access private constant '" + base_name + "." +
+                                 expr.member() + "'");
+          return Type::error();
+        }
+        expr.set_folded_constant(constant->value);
+        return constant->type;
       }
     }
   }
