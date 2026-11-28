@@ -155,6 +155,7 @@ class TypeChecker {
   void check_if(IfStmt& statement);
   void check_while(WhileStmt& statement);
   void check_for(ForStmt& statement);
+  void check_for_in(ForInStmt& statement);
   void check_switch(SwitchStmt& statement);
   void check_break(BreakStmt& statement);
   void check_continue(ContinueStmt& statement);

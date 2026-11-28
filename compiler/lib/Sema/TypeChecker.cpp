@@ -1302,6 +1302,7 @@ void TypeChecker::check_statement(Stmt& statement) {
       check_for(static_cast<ForStmt&>(statement));
       return;
     case Stmt::Kind::ForIn:
+      check_for_in(static_cast<ForInStmt&>(statement));
       return;
     case Stmt::Kind::Switch:
       check_switch(static_cast<SwitchStmt&>(statement));
@@ -3492,6 +3493,9 @@ void TypeChecker::collect_function_labels(const Stmt& statement) {
       collect_function_labels(loop.body());
       return;
     }
+    case Stmt::Kind::ForIn:
+      collect_function_labels(static_cast<const ForInStmt&>(statement).body());
+      return;
     case Stmt::Kind::Switch: {
       const auto& selector = static_cast<const SwitchStmt&>(statement);
       for (const SwitchCase& arm : selector.cases()) {
@@ -3618,6 +3622,86 @@ void TypeChecker::check_for(ForStmt& statement) {
       diagnostics_.error(diag::kTypeMismatch, statement.location(),
                          "owner '" + name +
                              "' cannot remain moved at a loop back-edge; reinitialize it before the next iteration");
+    const SymbolTable merged = symbols_;
+    symbols_.merge_conditional_ownership(merged, continue_state);
+  }
+  for (const SymbolTable& break_state : break_states) {
+    const SymbolTable merged = symbols_;
+    symbols_.merge_conditional_ownership(merged, break_state);
+  }
+  symbols_.pop_scope();
+}
+
+void TypeChecker::check_for_in(ForInStmt& statement) {
+  const Type container_type = check_expression(const_cast<Expr&>(statement.container()));
+  Type element_type = Type::error();
+  if (container_type.is_valid()) {
+    if (!container_type.is_array() && !container_type.is_dynamic_array() &&
+        !container_type.is_owned_array() && !container_type.is_array_view()) {
+      diagnostics_.error(
+          diag::kTypeMismatch, statement.container().location(),
+          "'for ... in' requires an array, dynamic_array, or array_view, not '" +
+              container_type.to_string() + "'");
+    } else {
+      if (container_type.is_owned_array()) {
+        const Symbol* owner = find_root_symbol(statement.container(), symbols_);
+        if (owner && has_live_mutable_access(owner->allocation_id, {})) {
+          diagnostics_.error(
+              diag::kTypeMismatch, statement.container().location(),
+              "cannot read an owned array while a mutable view is live");
+        }
+      }
+      element_type = resolve_aggregate_type(container_type.element_type());
+      if (element_type.is_owned_array() || contains_owned_array(element_type) ||
+          element_type.is_owned_pointer() || element_type.is_owned_string()) {
+        diagnostics_.error(
+            diag::kTypeMismatch, statement.container().location(),
+            "cannot iterate by value over owned elements of type '" +
+                element_type.to_string() + "'");
+        element_type = Type::error();
+      }
+    }
+  }
+  statement.set_element_type(element_type);
+
+  symbols_.push_scope();
+  Symbol item_symbol{statement.item_name(), element_type, BindingKind::Let,
+                     statement.item_location()};
+  symbols_.declare(std::move(item_symbol));
+
+  const SymbolTable condition_state = symbols_;
+  loop_break_states_.emplace_back();
+  loop_continue_states_.emplace_back();
+  loop_deferred_scope_depths_.push_back(deferred_calls_.size());
+  ++loop_depth_;
+  check_block(const_cast<BlockStmt&>(statement.body()));
+  --loop_depth_;
+  std::vector<SymbolTable> break_states = std::move(loop_break_states_.back());
+  loop_break_states_.pop_back();
+  std::vector<SymbolTable> continue_states = std::move(loop_continue_states_.back());
+  loop_continue_states_.pop_back();
+  loop_deferred_scope_depths_.pop_back();
+
+  const SymbolTable body_state = symbols_;
+  const bool body_falls_through = block_falls_through(statement.body());
+  if (body_falls_through) {
+    for (const string& name : body_state.owners_moved_since(condition_state))
+      diagnostics_.error(
+          diag::kTypeMismatch, statement.body().location(),
+          "owner '" + name +
+              "' cannot remain moved at a loop back-edge; reinitialize it before the next iteration");
+  }
+  for (const SymbolTable& continue_state : continue_states) {
+    for (const string& name : continue_state.owners_moved_since(condition_state))
+      diagnostics_.error(
+          diag::kTypeMismatch, statement.location(),
+          "owner '" + name +
+              "' cannot remain moved at a loop back-edge; reinitialize it before the next iteration");
+  }
+  symbols_ = condition_state;
+  if (body_falls_through)
+    symbols_.merge_conditional_ownership(body_state, condition_state);
+  for (const SymbolTable& continue_state : continue_states) {
     const SymbolTable merged = symbols_;
     symbols_.merge_conditional_ownership(merged, continue_state);
   }
