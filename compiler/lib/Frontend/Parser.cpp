@@ -487,33 +487,288 @@ void desugar_async_function(FunctionDecl& function, Program& program,
 
   // The body is about to be taken apart, so every name it mentions is replaced by
   // the machine field that now holds the binding.
+  std::unordered_map<std::string, Type> hoisted_types;
+  std::vector<std::string> hoisted_task_fields;
+  for (const AsyncMachineField& field : fields) {
+    hoisted_types.emplace(field.name, field.type);
+    if (field.type.is_task()) hoisted_task_fields.push_back(field.name);
+  }
   AsyncBindingRewriter(hoisted).rewrite_block(function.body_ref());
 
   BlockStmt& body = function.body_ref();
   std::vector<StmtPtr>& statements = body.statements();
-  long long suspension_count = 0;
-  for (const StmtPtr& statement : statements) {
-    if (statement && statement->kind() == Stmt::Kind::Expression &&
-        static_cast<const ExprStmt&>(*statement).expr().kind() == Expr::Kind::Await) {
-      ++suspension_count;
+
+  auto emit_release_task_fields = [&](std::vector<StmtPtr>& out,
+                                      const SourceLocation& where) {
+    for (const std::string& task_field : hoisted_task_fields) {
+      std::vector<ExprPtr> rel_args;
+      rel_args.push_back(async_field(where, task_field));
+      out.push_back(std::make_unique<ExprStmt>(
+          where, std::make_unique<CallExpr>(where, "task.release",
+                                            std::move(rel_args))));
+      out.push_back(std::make_unique<AssignmentStmt>(
+          where, async_field(where, task_field),
+          std::make_unique<IntegerLiteralExpr>(where, 0, std::string(),
+                                               /*null_pointer=*/true)));
     }
-  }
+  };
+
+  auto emit_cancel_guard = [&](std::vector<StmtPtr>& out,
+                               const SourceLocation& where,
+                               const std::string& temp_handle_field) {
+    auto cancel_block = std::make_unique<BlockStmt>(where);
+    if (!temp_handle_field.empty()) {
+      std::vector<ExprPtr> rel_args;
+      rel_args.push_back(async_field(where, temp_handle_field));
+      cancel_block->statements().push_back(std::make_unique<ExprStmt>(
+          where, std::make_unique<CallExpr>(where, "task.__release_raw",
+                                            std::move(rel_args))));
+    }
+    emit_release_task_fields(cancel_block->statements(), where);
+    cancel_block->statements().push_back(async_finish_machine(where));
+    cancel_block->statements().push_back(
+        std::make_unique<ReturnStmt>(where, nullptr));
+    out.push_back(std::make_unique<IfStmt>(
+        where,
+        std::make_unique<CallExpr>(where, "task.__check_cancel",
+                                   std::vector<ExprPtr>{}),
+        std::move(cancel_block), nullptr));
+  };
+
+  long long suspension = 0;
+  std::vector<AsyncMachineField> extra_fields;
+
+  auto emit_await_suspension = [&](std::vector<StmtPtr>& out,
+                                   const SourceLocation& where,
+                                   ExprPtr awaited_operand,
+                                   ExprPtr value_target,
+                                   const Type& expected_value_type) {
+    ++suspension;
+    const std::string handle_field =
+        "__await_h_" + std::to_string(suspension);
+    extra_fields.push_back(AsyncMachineField{
+        handle_field, Type::int_type(),
+        std::make_unique<IntegerLiteralExpr>(where, 0)});
+
+    // A temporary Task<T> expression (launch ..., task.sleep(...), etc.) is
+    // owned by this await point and released once resumed or cancelled.
+    const bool owns_temporary =
+        awaited_operand != nullptr &&
+        awaited_operand->kind() != Expr::Kind::Name &&
+        awaited_operand->kind() != Expr::Kind::MemberAccess;
+    const std::string temp_field = owns_temporary ? handle_field : std::string{};
+
+    // 1. Evaluate the operand and obtain its raw handle (or 0 for plain awaits).
+    std::vector<ExprPtr> prep_args;
+    prep_args.push_back(std::move(awaited_operand));
+    ExprPtr prepare_call;
+    if (value_target != nullptr) {
+      prepare_call = std::make_unique<CallExpr>(
+          where, "task.__await_prepare_val", std::move(prep_args),
+          expected_value_type);
+    } else {
+      prepare_call = std::make_unique<CallExpr>(
+          where, "task.__await_prepare_stmt", std::move(prep_args));
+    }
+    out.push_back(std::make_unique<AssignmentStmt>(
+        where, async_field(where, handle_field), std::move(prepare_call)));
+
+    // 2. Register continuation with scheduler if the target is not yet done.
+    std::vector<ExprPtr> susp_args;
+    susp_args.push_back(async_field(where, handle_field));
+    auto suspend_block = std::make_unique<BlockStmt>(where);
+    suspend_block->statements().push_back(std::make_unique<AssignmentStmt>(
+        where, async_field(where, kAsyncStateField),
+        std::make_unique<IntegerLiteralExpr>(where, suspension)));
+    suspend_block->statements().push_back(
+        std::make_unique<ReturnStmt>(where, nullptr));
+    out.push_back(std::make_unique<IfStmt>(
+        where,
+        std::make_unique<CallExpr>(where, "task.__await_suspend",
+                                   std::move(susp_args)),
+        std::move(suspend_block), nullptr));
+
+    // 3. Resumption label, cooperative cancellation check, and result extraction.
+    out.push_back(std::make_unique<LabelStmt>(
+        where, async_resume_label(suspension), nullptr));
+    emit_cancel_guard(out, where, temp_field);
+
+    std::vector<ExprPtr> ext_args;
+    ext_args.push_back(async_field(where, handle_field));
+    if (value_target != nullptr) {
+      out.push_back(std::make_unique<AssignmentStmt>(
+          where, std::move(value_target),
+          std::make_unique<CallExpr>(where, "task.__await_extract",
+                                     std::move(ext_args),
+                                     expected_value_type)));
+    } else {
+      out.push_back(std::make_unique<ExprStmt>(
+          where, std::make_unique<CallExpr>(where, "task.__await_finish",
+                                            std::move(ext_args))));
+    }
+    if (owns_temporary) {
+      std::vector<ExprPtr> rel_args;
+      rel_args.push_back(async_field(where, handle_field));
+      out.push_back(std::make_unique<ExprStmt>(
+          where, std::make_unique<CallExpr>(where, "task.__release_raw",
+                                            std::move(rel_args))));
+    }
+    emit_cancel_guard(out, where, {});
+  };
+
+  std::function<void(std::vector<StmtPtr>&, std::vector<StmtPtr>&, bool, bool)>
+      rewrite_statements = [&](std::vector<StmtPtr>& in,
+                               std::vector<StmtPtr>& out,
+                               bool top_level,
+                               bool allow_suspend) {
+    for (StmtPtr& statement : in) {
+      if (!statement) continue;
+      if (top_level && statement->kind() == Stmt::Kind::VariableDeclaration) {
+        auto& declaration = static_cast<VariableDeclarationStmt&>(*statement);
+        if (allow_suspend && declaration.initializer().kind() == Expr::Kind::Await) {
+          auto& awaited = static_cast<AwaitExpr&>(*declaration.initializer_ref());
+          emit_await_suspension(
+              out, awaited.location(), std::move(awaited.operand_ref()),
+              async_field(declaration.location(), declaration.name()),
+              declaration.annotation());
+          continue;
+        }
+        out.push_back(std::make_unique<AssignmentStmt>(
+            declaration.location(),
+            async_field(declaration.location(), declaration.name()),
+            std::move(declaration.initializer_ref())));
+        continue;
+      }
+      if (statement->kind() == Stmt::Kind::Assignment) {
+        auto& assignment = static_cast<AssignmentStmt&>(*statement);
+        if (allow_suspend && assignment.value().kind() == Expr::Kind::Await) {
+          auto& awaited = static_cast<AwaitExpr&>(*assignment.value_ref());
+          Type expected = Type::error();
+          if (assignment.target().kind() == Expr::Kind::MemberAccess) {
+            const auto& mem = static_cast<const MemberAccessExpr&>(assignment.target());
+            if (mem.base().kind() == Expr::Kind::Name &&
+                static_cast<const NameExpr&>(mem.base()).name() == "self") {
+              auto it = hoisted_types.find(mem.member());
+              if (it != hoisted_types.end()) expected = it->second;
+            }
+          }
+          emit_await_suspension(out, awaited.location(),
+                                std::move(awaited.operand_ref()),
+                                std::move(assignment.target_ref()), expected);
+          continue;
+        }
+        out.push_back(std::move(statement));
+        continue;
+      }
+      if (statement->kind() == Stmt::Kind::Return) {
+        auto& returned = static_cast<ReturnStmt&>(*statement);
+        if (returned.has_value() && has_result) {
+          out.push_back(std::make_unique<AssignmentStmt>(
+              returned.location(), async_field(returned.location(), kAsyncResultField),
+              std::move(returned.value_ref())));
+        }
+        emit_release_task_fields(out, returned.location());
+        out.push_back(async_finish_machine(returned.location()));
+        out.push_back(std::make_unique<ReturnStmt>(returned.location(), nullptr));
+        continue;
+      }
+      if (allow_suspend && statement->kind() == Stmt::Kind::Expression &&
+          static_cast<const ExprStmt&>(*statement).expr().kind() == Expr::Kind::Await) {
+        auto& expression_statement = static_cast<ExprStmt&>(*statement);
+        auto& awaited = static_cast<AwaitExpr&>(*expression_statement.expr_ref());
+        emit_await_suspension(out, awaited.location(),
+                              std::move(awaited.operand_ref()), nullptr,
+                              Type::void_type());
+        continue;
+      }
+      if (statement->kind() == Stmt::Kind::Block) {
+        auto& block = static_cast<BlockStmt&>(*statement);
+        auto rewritten = std::make_unique<BlockStmt>(block.location());
+        rewrite_statements(block.statements(), rewritten->statements(),
+                           /*top_level=*/false, allow_suspend);
+        out.push_back(std::move(rewritten));
+        continue;
+      }
+      if (statement->kind() == Stmt::Kind::If) {
+        auto& branch = static_cast<IfStmt&>(*statement);
+        auto new_then = std::make_unique<BlockStmt>(branch.then_branch().location());
+        rewrite_statements(branch.then_branch_ref()->statements(),
+                           new_then->statements(), /*top_level=*/false,
+                           allow_suspend);
+        branch.then_branch_ref() = std::move(new_then);
+        if (branch.has_else()) {
+          std::vector<StmtPtr> single;
+          single.push_back(std::move(branch.else_branch_ref()));
+          std::vector<StmtPtr> rewritten_else;
+          rewrite_statements(single, rewritten_else, /*top_level=*/false,
+                             allow_suspend);
+          if (!rewritten_else.empty())
+            branch.else_branch_ref() = std::move(rewritten_else.front());
+        }
+        out.push_back(std::move(statement));
+        continue;
+      }
+      if (statement->kind() == Stmt::Kind::While) {
+        auto& loop = static_cast<WhileStmt&>(*statement);
+        auto new_body = std::make_unique<BlockStmt>(loop.body().location());
+        rewrite_statements(loop.body_ref()->statements(), new_body->statements(),
+                           /*top_level=*/false, allow_suspend);
+        loop.body_ref() = std::move(new_body);
+        out.push_back(std::move(statement));
+        continue;
+      }
+      if (statement->kind() == Stmt::Kind::TaskScope) {
+        auto& scope = static_cast<TaskScopeStmt&>(*statement);
+        auto new_body = std::make_unique<BlockStmt>(scope.body().location());
+        rewrite_statements(scope.body_ref()->statements(), new_body->statements(),
+                           /*top_level=*/false, /*allow_suspend=*/false);
+        scope.body_ref() = std::move(new_body);
+        out.push_back(std::move(statement));
+        continue;
+      }
+      if (statement->kind() == Stmt::Kind::For) {
+        auto& loop = static_cast<ForStmt&>(*statement);
+        auto new_body = std::make_unique<BlockStmt>(loop.body().location());
+        rewrite_statements(loop.body_ref()->statements(), new_body->statements(),
+                           /*top_level=*/false, /*allow_suspend=*/false);
+        loop.body_ref() = std::move(new_body);
+        out.push_back(std::move(statement));
+        continue;
+      }
+      if (statement->kind() == Stmt::Kind::ForIn) {
+        auto& loop = static_cast<ForInStmt&>(*statement);
+        auto new_body = std::make_unique<BlockStmt>(loop.body().location());
+        rewrite_statements(loop.body_ref()->statements(), new_body->statements(),
+                           /*top_level=*/false, /*allow_suspend=*/false);
+        loop.body_ref() = std::move(new_body);
+        out.push_back(std::move(statement));
+        continue;
+      }
+      out.push_back(std::move(statement));
+    }
+  };
+
   const bool ends_with_return =
       !statements.empty() && statements.back()->kind() == Stmt::Kind::Return;
 
-  auto resume_body = std::make_unique<BlockStmt>(location);
+  auto rewritten_body_stmts = std::vector<StmtPtr>{};
+  rewrite_statements(statements, rewritten_body_stmts,
+                     /*top_level=*/true, /*allow_suspend=*/true);
+  if (!ends_with_return) {
+    emit_release_task_fields(rewritten_body_stmts, location);
+    rewritten_body_stmts.push_back(async_finish_machine(location));
+  }
+  statements.clear();
 
-  // Resumption dispatch: the state the machine saved names the point to continue
-  // at, and every arm is that jump. State zero means "not started yet", so it
-  // falls through the switch into the body.
-  if (suspension_count > 0) {
+  auto resume_body = std::make_unique<BlockStmt>(location);
+  if (suspension > 0) {
     std::vector<SwitchCase> arms;
-    for (long long suspension = 1; suspension <= suspension_count; ++suspension) {
+    for (long long idx = 1; idx <= suspension; ++idx) {
       SwitchCase arm;
-      arm.label = std::make_unique<IntegerLiteralExpr>(location, suspension);
+      arm.label = std::make_unique<IntegerLiteralExpr>(location, idx);
       arm.body = std::make_unique<BlockStmt>(location);
       arm.body->statements().push_back(std::make_unique<GotoStmt>(
-          location, async_resume_label(suspension)));
+          location, async_resume_label(idx)));
       arms.push_back(std::move(arm));
     }
     SwitchCase fallthrough;
@@ -522,58 +777,9 @@ void desugar_async_function(FunctionDecl& function, Program& program,
     resume_body->statements().push_back(std::make_unique<SwitchStmt>(
         location, async_field(location, kAsyncStateField), std::move(arms)));
   }
-
-  long long suspension = 0;
-  for (StmtPtr& statement : statements) {
-    if (!statement) continue;
-    if (statement->kind() == Stmt::Kind::VariableDeclaration) {
-      auto& declaration = static_cast<VariableDeclarationStmt&>(*statement);
-      // A hoisted binding is a field now: its declaration becomes the store of its
-      // initial value, at the point in the body where it was written.
-      resume_body->statements().push_back(std::make_unique<AssignmentStmt>(
-          declaration.location(),
-          async_field(declaration.location(), declaration.name()),
-          std::move(declaration.initializer_ref())));
-      continue;
-    }
-    if (statement->kind() == Stmt::Kind::Return) {
-      auto& returned = static_cast<ReturnStmt&>(*statement);
-      if (returned.has_value() && has_result) {
-        resume_body->statements().push_back(std::make_unique<AssignmentStmt>(
-            returned.location(), async_field(returned.location(), kAsyncResultField),
-            std::move(returned.value_ref())));
-      }
-      resume_body->statements().push_back(async_finish_machine(returned.location()));
-      resume_body->statements().push_back(
-          std::make_unique<ReturnStmt>(returned.location(), nullptr));
-      continue;
-    }
-    if (statement->kind() == Stmt::Kind::Expression &&
-        static_cast<const ExprStmt&>(*statement).expr().kind() == Expr::Kind::Await) {
-      auto& expression_statement = static_cast<ExprStmt&>(*statement);
-      auto& awaited = static_cast<AwaitExpr&>(*expression_statement.expr_ref());
-      const SourceLocation where = awaited.location();
-      // 1. Evaluate what was awaited, in the body's own order.
-      if (awaited.operand().kind() == Expr::Kind::Call) {
-        resume_body->statements().push_back(
-            std::make_unique<ExprStmt>(where, std::move(awaited.operand_ref())));
-      }
-      // 2. Name the suspension point and give control back to the caller.
-      ++suspension;
-      resume_body->statements().push_back(std::make_unique<AssignmentStmt>(
-          where, async_field(where, kAsyncStateField),
-          std::make_unique<IntegerLiteralExpr>(where, suspension)));
-      resume_body->statements().push_back(std::make_unique<ReturnStmt>(where, nullptr));
-      // 3. The dispatch reaches this label when the machine is resumed.
-      resume_body->statements().push_back(std::make_unique<LabelStmt>(
-          where, async_resume_label(suspension), nullptr));
-      continue;
-    }
-    resume_body->statements().push_back(std::move(statement));
+  for (StmtPtr& st : rewritten_body_stmts) {
+    resume_body->statements().push_back(std::move(st));
   }
-  // A body that runs off its end finishes the machine like a `return;` would.
-  if (!ends_with_return) resume_body->statements().push_back(async_finish_machine(location));
-  statements.clear();
 
   const std::string machine_name = async_state_machine_name(function.name());
 
@@ -583,6 +789,10 @@ void desugar_async_function(FunctionDecl& function, Program& program,
   construction.emplace_back(kAsyncStateField,
                             std::make_unique<IntegerLiteralExpr>(location, 0));
   for (AsyncMachineField& field : fields) {
+    machine_fields.push_back(Parameter{field.name, field.type, location});
+    construction.emplace_back(field.name, std::move(field.initial));
+  }
+  for (AsyncMachineField& field : extra_fields) {
     machine_fields.push_back(Parameter{field.name, field.type, location});
     construction.emplace_back(field.name, std::move(field.initial));
   }
@@ -601,6 +811,69 @@ void desugar_async_function(FunctionDecl& function, Program& program,
   // The method is flattened exactly as a declared one is: `resume` becomes
   // `AsyncState_<function>_resume(&machine)`.
   desugar_class_methods(*machine, program);
+
+  // Generate the scheduler step adapter `__nrq_async_step_<name>(self)` that
+  // drives `self.resume()`, publishes the completion result, and returns the
+  // runtime step status code (`COMPLETED`, `SUSPENDED`, `YIELDED`, `FAILED`,
+  // or `CANCELLED`).
+  const std::string step_name = "__nrq_async_step_" + function.name();
+  auto step_body = std::make_unique<BlockStmt>(location);
+  step_body->statements().push_back(std::make_unique<ExprStmt>(
+      location,
+      std::make_unique<CallExpr>(location,
+                                 std::make_unique<NameExpr>(location, "self"),
+                                 "resume", std::vector<ExprPtr>{})));
+  step_body->statements().push_back(std::make_unique<VariableDeclarationStmt>(
+      location, BindingKind::Let, "__nrq_step_st", /*has_annotation=*/true,
+      Type::int_type(),
+      std::make_unique<CallExpr>(location, "task.__poll_step_status",
+                                 std::vector<ExprPtr>{}),
+      false));
+  {
+    auto err_block = std::make_unique<BlockStmt>(location);
+    err_block->statements().push_back(std::make_unique<ReturnStmt>(
+        location, std::make_unique<NameExpr>(location, "__nrq_step_st")));
+    step_body->statements().push_back(std::make_unique<IfStmt>(
+        location,
+        std::make_unique<BinaryExpr>(
+            location, BinaryOp::Less,
+            std::make_unique<NameExpr>(location, "__nrq_step_st"),
+            std::make_unique<IntegerLiteralExpr>(location, 0)),
+        std::move(err_block), nullptr));
+  }
+  {
+    auto done_block = std::make_unique<BlockStmt>(location);
+    if (has_result) {
+      std::vector<ExprPtr> set_args;
+      set_args.push_back(async_field(location, kAsyncResultField));
+      done_block->statements().push_back(std::make_unique<ExprStmt>(
+          location, std::make_unique<CallExpr>(location, "task.__set_result",
+                                               std::move(set_args))));
+    }
+    done_block->statements().push_back(std::make_unique<ReturnStmt>(
+        location, std::make_unique<IntegerLiteralExpr>(location, 0)));
+    step_body->statements().push_back(std::make_unique<IfStmt>(
+        location,
+        std::make_unique<BinaryExpr>(
+            location, BinaryOp::Equal, async_field(location, kAsyncStateField),
+            std::make_unique<IntegerLiteralExpr>(location, kAsyncFinished)),
+        std::move(done_block), nullptr));
+  }
+  step_body->statements().push_back(std::make_unique<ReturnStmt>(
+      location, std::make_unique<NameExpr>(location, "__nrq_step_st")));
+
+  Parameter step_self;
+  step_self.name = "self";
+  step_self.type = Type::pointer_type(Type::struct_type(machine_name));
+  step_self.location = location;
+  step_self.borrowed = true;
+  step_self.mutable_borrow = true;
+  auto step_fn = std::make_unique<FunctionDecl>(
+      Type::int_type(), step_name, std::vector<Parameter>{step_self},
+      std::move(step_body), location);
+  program.functions().push_back(std::move(step_fn));
+  program.async_links().push_back(Program::AsyncLink{
+      function.name(), machine_name, step_name, result_type});
 
   // The declared function becomes the machine's constructor. Returning the
   // aggregate by value is a move, so the caller owns the state it drives.
