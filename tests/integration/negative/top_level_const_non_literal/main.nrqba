@@ -1,0 +1,11 @@
+// Top-level `const` requires a compile-time constant initializer.
+int function compute() {
+    return 7;
+}
+
+const int BAD = compute();
+
+int function main() {
+    print(BAD);
+    return 0;
+}
