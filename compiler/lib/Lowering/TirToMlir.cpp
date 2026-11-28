@@ -6966,6 +6966,57 @@ class FunctionTranslator {
           return true;
         }
 
+        if (op.callee == "task.__spawn" && args.size() == 2) {
+          mlir::Value frame_val = args[0];
+          mlir::Value pool_kind = args[1];
+          mlir::Type frame_ty = frame_val.getType();
+          const uint64_t frame_bytes = type_size(op.arguments[0].type);
+          mlir::Value one = builder_.create<mlir::LLVM::ConstantOp>(
+              loc, builder_.getI64Type(), builder_.getI64IntegerAttr(1)).getResult();
+          mlir::Value frame_slot = builder_.create<mlir::LLVM::AllocaOp>(
+              loc, llvm_ptr_type(ctx_), frame_ty, one, /*alignment=*/8).getResult();
+          builder_.create<mlir::LLVM::StoreOp>(loc, frame_val, frame_slot);
+          mlir::Value size_val = builder_.create<mlir::LLVM::ConstantOp>(
+              loc, builder_.getI64Type(),
+              builder_.getI64IntegerAttr(static_cast<int64_t>(frame_bytes))).getResult();
+
+          const std::string step_sym = op.string_value;
+          const std::string tramp_sym = "__nrq_trampoline_" + step_sym;
+          auto tramp_fn = module_.lookupSymbol<mlir::LLVM::LLVMFuncOp>(tramp_sym);
+          if (!tramp_fn) {
+            mlir::OpBuilder::InsertionGuard guard(builder_);
+            builder_.setInsertionPointToEnd(module_.getBody());
+            auto tramp_ty = mlir::LLVM::LLVMFunctionType::get(
+                builder_.getI64Type(), {llvm_ptr_type(ctx_)});
+            tramp_fn = builder_.create<mlir::LLVM::LLVMFuncOp>(
+                loc, tramp_sym, tramp_ty, mlir::LLVM::Linkage::Internal);
+            mlir::Block* entry = new mlir::Block();
+            tramp_fn.getBody().push_back(entry);
+            mlir::Value raw_frame = entry->addArgument(llvm_ptr_type(ctx_), loc);
+            builder_.setInsertionPointToStart(entry);
+            auto call_step = builder_.create<mlir::func::CallOp>(
+                loc, step_sym, mlir::TypeRange{builder_.getI64Type()},
+                mlir::ValueRange{raw_frame});
+            builder_.create<mlir::LLVM::ReturnOp>(loc, call_step.getResult(0));
+          }
+          mlir::Value step_ptr = builder_.create<mlir::LLVM::AddressOfOp>(
+              loc, llvm_ptr_type(ctx_), tramp_sym).getResult();
+
+          if (pool_kind.getType() != builder_.getI32Type()) {
+            pool_kind = builder_.create<mlir::LLVM::TruncOp>(
+                loc, builder_.getI32Type(), pool_kind).getResult();
+          }
+          auto spawn_fn = ensure_runtime_fn(
+              module_, builder_, "nrq_task_spawn", llvm_ptr_type(ctx_),
+              {llvm_ptr_type(ctx_), builder_.getI64Type(), llvm_ptr_type(ctx_),
+               builder_.getI32Type()});
+          mlir::Value handle = builder_.create<mlir::LLVM::CallOp>(
+              loc, spawn_fn,
+              mlir::ValueRange{frame_slot, size_val, step_ptr, pool_kind}).getResult();
+          if (op.result.is_valid()) set(op.result, handle);
+          return true;
+        }
+
         // Check if this is a runtime library builtin call:
         llvm::StringRef callee = op.callee;
         std::string runtime_sym;
