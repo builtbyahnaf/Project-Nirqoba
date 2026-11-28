@@ -1,0 +1,32 @@
+async int function delayed_work(int ms, int val) {
+    int out = await task.io_work(ms, val);
+    return out;
+}
+
+async void function fire_and_forget(int ms) {
+    await task.sleep(ms);
+}
+
+int function main() {
+    task.configure(2, 2);
+    int before = task.completed_count();
+    int total = 0;
+
+    task_scope {
+        Task<int> a = launch delayed_work(15, 10);
+        Task<int> b = launch_io delayed_work(20, 20);
+        Task<void> bg1 = launch fire_and_forget(25);
+        Task<void> bg2 = launch_io fire_and_forget(30);
+
+        int ra = await a;
+        int rb = await b;
+        total = ra + rb;
+    }
+
+    int after = task.completed_count();
+    print(total);
+    print(task.active_count());
+    print(task.scope_error());
+    print(after - before >= 4);
+    return 0;
+}
