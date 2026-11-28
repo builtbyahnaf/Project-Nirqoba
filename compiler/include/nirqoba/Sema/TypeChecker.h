@@ -80,6 +80,16 @@ struct EnumInfo {
   std::string module_name;
 };
 
+// A module-level compile-time constant folded during semantic analysis.
+struct ConstInfo {
+  std::string name;
+  Type type;
+  FoldedConstant value;
+  SourceLocation location;
+  std::string module_name;
+  Visibility visibility = Visibility::Public;
+};
+
 // The methods a class declared, keyed by the name written at the call site. Each
 // entry points at the flattened function the method became.
 struct ClassInfo {
@@ -108,10 +118,13 @@ class TypeChecker {
   // Numbers an enum's variants and catalogs the type, so a declared `Color` is an
   // enum wherever a type is resolved and `Color.Red` is its value.
   void register_enums(Program& program, bool register_bare);
+  // Folds module-level `const` declarations so references inline their literals.
+  void register_consts(Program& program, bool register_bare);
   // Registers a class's fields as its instances' shape and links its methods to
   // the ordinary functions they were flattened into.
   void register_classes(Program& program);
   const EnumInfo* find_enum(const std::string& name) const;
+  const ConstInfo* find_const(const std::string& name) const;
   const ClassInfo* find_class(const std::string& name) const;
   // `instance.method(args)` is `Class_method(&instance, args)`: the receiver is
   // the implicit `self` argument, so the written arguments line up after it.
@@ -330,9 +343,12 @@ class TypeChecker {
   // expression is building. Empty when the destination is not a Result.
   Type expected_result_type_;
   std::unordered_map<std::string, StructInfo> structs_;
-  // Enum and class catalogs, both keyed by the name a declaration introduced.
+  // Enum, const and class catalogs, keyed by the name a declaration introduced.
   std::unordered_map<std::string, EnumInfo> enums_;
+  std::unordered_map<std::string, ConstInfo> consts_;
   std::unordered_map<std::string, ClassInfo> classes_;
+  bool evaluate_const_expr(const Expr& expr, const Type& expected_type,
+                           FoldedConstant& out);
   StructFieldTable struct_field_table_;
   std::unordered_set<std::string> cyclic_structs_;
 };

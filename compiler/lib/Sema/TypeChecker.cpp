@@ -617,6 +617,234 @@ const EnumInfo* TypeChecker::find_enum(const std::string& name) const {
   return nullptr;
 }
 
+const ConstInfo* TypeChecker::find_const(const std::string& name) const {
+  if (name.find('.') != std::string::npos) {
+    auto it = consts_.find(name);
+    return it != consts_.end() ? &it->second : nullptr;
+  }
+  if (!current_module_.empty()) {
+    auto local = consts_.find(current_module_ + "." + name);
+    if (local != consts_.end()) return &local->second;
+  }
+  auto it = consts_.find(name);
+  return it != consts_.end() ? &it->second : nullptr;
+}
+
+bool TypeChecker::evaluate_const_expr(const Expr& expr,
+                                       const Type& expected_type,
+                                       FoldedConstant& out) {
+  switch (expr.kind()) {
+    case Expr::Kind::IntegerLiteral: {
+      const auto& lit = static_cast<const IntegerLiteralExpr&>(expr);
+      if (lit.is_null_pointer() || !expected_type.is_integer()) return false;
+      if (!lit.suffix().empty()) {
+        Type suffix_type = Type::error();
+        if (lit.suffix() == "i8") suffix_type = Type::i8_type();
+        else if (lit.suffix() == "i16") suffix_type = Type::i16_type();
+        else if (lit.suffix() == "i32") suffix_type = Type::i32_type();
+        else if (lit.suffix() == "i64") suffix_type = Type::i64_type();
+        else if (lit.suffix() == "u8") suffix_type = Type::u8_type();
+        else if (lit.suffix() == "u16") suffix_type = Type::u16_type();
+        else if (lit.suffix() == "u32") suffix_type = Type::u32_type();
+        else if (lit.suffix() == "u64") suffix_type = Type::u64_type();
+        if (suffix_type.is_valid() && suffix_type != expected_type) return false;
+      }
+      out.kind = FoldedConstant::Kind::Int;
+      out.int_value = lit.value();
+      return true;
+    }
+    case Expr::Kind::FloatLiteral: {
+      const auto& lit = static_cast<const FloatLiteralExpr&>(expr);
+      if (!expected_type.is_float()) return false;
+      if (!lit.suffix().empty()) {
+        Type suffix_type = lit.suffix() == "f32" ? Type::f32_type() : Type::f64_type();
+        if (suffix_type != expected_type) return false;
+      }
+      out.kind = FoldedConstant::Kind::Float;
+      out.float_value = lit.value();
+      return true;
+    }
+    case Expr::Kind::BoolLiteral: {
+      if (!expected_type.is_bool()) return false;
+      out.kind = FoldedConstant::Kind::Bool;
+      out.bool_value = static_cast<const BoolLiteralExpr&>(expr).value();
+      return true;
+    }
+    case Expr::Kind::CharLiteral: {
+      if (!expected_type.is_char()) return false;
+      out.kind = FoldedConstant::Kind::Char;
+      out.char_value = static_cast<const CharLiteralExpr&>(expr).value();
+      return true;
+    }
+    case Expr::Kind::StringLiteral: {
+      if (!expected_type.is_string() || expected_type.is_owned_string()) return false;
+      out.kind = FoldedConstant::Kind::String;
+      out.string_value = static_cast<const StringLiteralExpr&>(expr).value();
+      return true;
+    }
+    case Expr::Kind::Name: {
+      const auto& name = static_cast<const NameExpr&>(expr);
+      const ConstInfo* ref = find_const(name.name());
+      if (!ref || ref->type != expected_type) return false;
+      out = ref->value;
+      return out.is_valid();
+    }
+    case Expr::Kind::MemberAccess: {
+      const auto& mem = static_cast<const MemberAccessExpr&>(expr);
+      if (mem.is_tuple_access() || mem.base().kind() != Expr::Kind::Name) return false;
+      const std::string& base_name = static_cast<const NameExpr&>(mem.base()).name();
+      if (const EnumInfo* info = find_enum(base_name)) {
+        if (!expected_type.is_integer()) return false;
+        if (expected_type.is_enum() && expected_type.enum_name() != info->name) return false;
+        for (const auto& variant : info->variants) {
+          if (variant.first == mem.member()) {
+            out.kind = FoldedConstant::Kind::Int;
+            out.int_value = variant.second;
+            return true;
+          }
+        }
+        return false;
+      }
+      if (const ConstInfo* ref = find_const(base_name + "." + mem.member())) {
+        if (ref->type != expected_type) return false;
+        out = ref->value;
+        return out.is_valid();
+      }
+      return false;
+    }
+    case Expr::Kind::Unary: {
+      const auto& unary = static_cast<const UnaryExpr&>(expr);
+      FoldedConstant operand;
+      if (!evaluate_const_expr(unary.operand(), expected_type, operand)) return false;
+      switch (unary.op()) {
+        case UnaryOp::Plus:
+          if (operand.kind != FoldedConstant::Kind::Int &&
+              operand.kind != FoldedConstant::Kind::Float) return false;
+          out = operand;
+          return true;
+        case UnaryOp::Negate:
+          if (operand.kind == FoldedConstant::Kind::Int) {
+            out = operand;
+            out.int_value = -operand.int_value;
+            return true;
+          }
+          if (operand.kind == FoldedConstant::Kind::Float) {
+            out = operand;
+            out.float_value = -operand.float_value;
+            return true;
+          }
+          return false;
+        case UnaryOp::LogicalNot:
+          if (operand.kind != FoldedConstant::Kind::Bool) return false;
+          out = operand;
+          out.bool_value = !operand.bool_value;
+          return true;
+        case UnaryOp::BitwiseNot:
+          if (operand.kind != FoldedConstant::Kind::Int) return false;
+          out = operand;
+          out.int_value = ~operand.int_value;
+          return true;
+        default:
+          return false;
+      }
+    }
+    case Expr::Kind::Binary: {
+      const auto& bin = static_cast<const BinaryExpr&>(expr);
+      FoldedConstant lhs, rhs;
+      if (!evaluate_const_expr(bin.lhs(), expected_type, lhs)) return false;
+      if (!evaluate_const_expr(bin.rhs(), expected_type, rhs)) return false;
+      if (lhs.kind == FoldedConstant::Kind::Int && rhs.kind == FoldedConstant::Kind::Int) {
+        out.kind = FoldedConstant::Kind::Int;
+        switch (bin.op()) {
+          case BinaryOp::Add: out.int_value = lhs.int_value + rhs.int_value; return true;
+          case BinaryOp::Subtract: out.int_value = lhs.int_value - rhs.int_value; return true;
+          case BinaryOp::Multiply: out.int_value = lhs.int_value * rhs.int_value; return true;
+          case BinaryOp::Divide:
+            if (rhs.int_value == 0) return false;
+            out.int_value = lhs.int_value / rhs.int_value;
+            return true;
+          case BinaryOp::Remainder:
+            if (rhs.int_value == 0) return false;
+            out.int_value = lhs.int_value % rhs.int_value;
+            return true;
+          case BinaryOp::BitwiseAnd: out.int_value = lhs.int_value & rhs.int_value; return true;
+          case BinaryOp::BitwiseOr: out.int_value = lhs.int_value | rhs.int_value; return true;
+          case BinaryOp::BitwiseXor: out.int_value = lhs.int_value ^ rhs.int_value; return true;
+          case BinaryOp::ShiftLeft: out.int_value = lhs.int_value << rhs.int_value; return true;
+          case BinaryOp::ShiftRight: out.int_value = lhs.int_value >> rhs.int_value; return true;
+          default: return false;
+        }
+      }
+      if (lhs.kind == FoldedConstant::Kind::Float && rhs.kind == FoldedConstant::Kind::Float) {
+        out.kind = FoldedConstant::Kind::Float;
+        switch (bin.op()) {
+          case BinaryOp::Add: out.float_value = lhs.float_value + rhs.float_value; return true;
+          case BinaryOp::Subtract: out.float_value = lhs.float_value - rhs.float_value; return true;
+          case BinaryOp::Multiply: out.float_value = lhs.float_value * rhs.float_value; return true;
+          case BinaryOp::Divide:
+            if (rhs.float_value == 0.0) return false;
+            out.float_value = lhs.float_value / rhs.float_value;
+            return true;
+          default: return false;
+        }
+      }
+      if (lhs.kind == FoldedConstant::Kind::Bool && rhs.kind == FoldedConstant::Kind::Bool) {
+        out.kind = FoldedConstant::Kind::Bool;
+        switch (bin.op()) {
+          case BinaryOp::LogicalAnd: out.bool_value = lhs.bool_value && rhs.bool_value; return true;
+          case BinaryOp::LogicalOr: out.bool_value = lhs.bool_value || rhs.bool_value; return true;
+          default: return false;
+        }
+      }
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
+void TypeChecker::register_consts(Program& program, bool register_bare) {
+  for (const auto& decl : program.consts()) {
+    const Type resolved = resolve_aggregate_type(decl->type());
+    decl->set_type(resolved);
+    const bool valid_const_type =
+        resolved.is_integer() || resolved.is_float() || resolved.is_bool() ||
+        resolved.is_char() || (resolved.is_string() && !resolved.is_owned_string());
+    if (!valid_const_type) {
+      diagnostics_.error(
+          diag::kTypeMismatch, decl->location(),
+          "module-level 'const' requires a scalar or 'string' type, not '" +
+              resolved.to_string() + "'");
+      continue;
+    }
+    FoldedConstant folded;
+    if (!evaluate_const_expr(decl->value(), resolved, folded)) {
+      diagnostics_.error(
+          diag::kTypeMismatch, decl->value().location(),
+          "module-level 'const' '" + decl->name() +
+              "' must be initialized with a compile-time constant of type '" +
+              resolved.to_string() + "'");
+      continue;
+    }
+    ConstInfo info;
+    info.name = decl->name();
+    info.type = resolved;
+    info.value = std::move(folded);
+    info.location = decl->location();
+    info.module_name = current_module_;
+    info.visibility = decl->visibility();
+
+    const std::string key =
+        current_module_.empty() ? decl->name() : current_module_ + "." + decl->name();
+    if (!consts_.emplace(key, info).second) {
+      diagnostics_.error(diag::kDuplicateName, decl->location(),
+                         "constant '" + decl->name() + "' is already defined");
+    } else if (register_bare && key != decl->name()) {
+      consts_.emplace(decl->name(), std::move(info));
+    }
+  }
+}
+
 const ClassInfo* TypeChecker::find_class(const std::string& name) const {
   auto it = classes_.find(name);
   return it == classes_.end() ? nullptr : &it->second;
@@ -679,6 +907,7 @@ bool TypeChecker::check(Program& program) {
   structs_.clear();
   current_module_ = program.module_name();
   enums_.clear();
+  consts_.clear();
   classes_.clear();
   const FunctionDecl* main_function = nullptr;
   int main_count = 0;
@@ -686,6 +915,7 @@ bool TypeChecker::check(Program& program) {
   // Enums first: a field or a parameter may name one, and the type it resolves to
   // has to be the enum rather than a struct that no declaration introduced.
   register_enums(program, /*register_bare=*/true);
+  register_consts(program, /*register_bare=*/true);
   register_classes(program);
 
   // Pass 0: Register struct declarations.
@@ -888,6 +1118,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   functions_.clear();
   structs_.clear();
   enums_.clear();
+  consts_.clear();
   classes_.clear();
   current_module_.clear();
   const FunctionDecl* main_function = nullptr;
@@ -944,6 +1175,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     if (!unit || !unit->ast) continue;
     current_module_ = unit->name;
     register_enums(*unit->ast, unit.get() == entry_unit);
+    register_consts(*unit->ast, unit.get() == entry_unit);
     register_classes(*unit->ast);
   }
 
