@@ -12,6 +12,89 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.733-beta
+
+### Summary of Changes (since `0.731-beta`)
+
+Release label `0.731-beta` -> `0.733-beta`. Phase 16b closes the standard-library
+gap the 16a audit found in the "P0" surface a CLI program actually touches: text
+search, trimming and assembly, the process environment, stdin, and the missing
+math entries. The same release synchronizes `docs/LANGUAGE_BASELINE.md`, whose
+body was a `0.670-beta` snapshot that still listed implemented features as absent.
+
+The feature freeze itself is now written down: closures, user generics,
+interfaces and traits, destructors, pattern matching with payloads and variadics
+are recorded as out of scope for V1.0 rather than as gaps to close before it.
+
+#### Text search, trimming and assembly
+
+`string.contains(text, needle)` answers `bool` and `string.find(text, needle)`
+answers the byte index of the first occurrence, `-1` when the needle is absent.
+Both are one walk in the runtime (`nrq_string_find`, with `nrq_string_contains`
+as `find >= 0`), so the empty needle - found at byte 0 - is contained in every
+string including the empty one. `string.trim` returns an owned copy without
+leading or trailing whitespace, and text that is all whitespace trims to `""`.
+
+`string_builder.new()`, `string_builder.append(builder, text)` and
+`string_builder.build(builder)` assemble text without the quadratic copying that
+`a + b + c + ...` pays: appends grow the working buffer geometrically, and `build`
+copies the accumulated bytes into one owned string. `build` leaves the builder
+usable, so one builder can produce several values, and the handle is released by
+`string_builder.free` on every path out of its scope.
+
+The namespace is `string_builder` rather than `string.builder_*` because a
+statement that begins with `string` is parsed as a declaration - `string` is a type
+keyword - so `string.builder_append(b, "-");` reached the parser as a declaration
+and failed on the `.`. `string_builder` starts with an ordinary identifier and
+parses as the qualified call it is, like `file.write_text`.
+
+#### Environment and standard input
+
+`env.get(name)` returns a borrowed `string` over the value the process environment
+holds. The CRT owns those bytes for the life of the process, so the answer is never
+released, and a variable that is not set reads as the empty string rather than as
+a null pointer.
+
+`input([prompt])` reads one line from stdin without its newline and returns a
+`string_owned` buffer, so a program that reads in a loop releases each line at the
+end of its scope. The checker had typed this builtin since Phase 4 but no lowering
+entry existed, so every use failed; it now lowers to `nrq_input_line`, which reads
+arbitrarily long lines and reports end of input as the empty string.
+
+Reading it also exposed a driver defect: `nirqoba run` started the program with
+`si.hStdInput = INVALID_HANDLE_VALUE` under `STARTF_USESTDHANDLES`, so a launched
+program could never read stdin and every read met a bad handle. The child now
+inherits the driver's own standard input, and a driver that has none passes the NUL
+device, which reads as end of input rather than as a failure.
+
+#### Math breadth
+
+`math.pow` uses the runtime's existing `nrq_pow_f64`, and `math.round`,
+`math.min` and `math.max` gained runtime entries. `math.min` and `math.max` keep an
+integer result exact when both operands share one integer type: the lowering emits
+a compare and a select on the operands instead of converting through `double`, the
+same reasoning that already kept `math.abs` on integers exact. Mixed or float
+operands use the `f64` entry points, and `pow`/`round` are `f64` operations.
+
+#### Baseline synchronization
+
+`docs/LANGUAGE_BASELINE.md` gained a §0 that states the current answer where the
+`0.670-beta` body disagrees with it: the implemented features the audit listed as
+absent, the standard library added here, and the six deferred V1.0 features with
+the reason each is out of scope. The keyword list no longer calls `switch` and
+`case` absent, and the B6 and B9 notes record search/trimming and `env.get` as
+closed.
+
+#### Verification
+
+Unit suite `541/541`; integration suite `749/749` - the 744 existing fixtures plus
+five new ones (`positive/string_search_and_trim`, `positive/string_builder_append`,
+`positive/math_breadth`, `positive/env_get`, `positive/stdin_input_line`). The
+integration runner grew a `stdin` spec key so the I/O fixture can feed its program
+the text it reads.
+
+---
+
 ## Version 0.731-beta
 
 ### Summary of Changes (since `0.727-beta`)
