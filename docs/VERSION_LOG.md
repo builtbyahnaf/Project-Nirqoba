@@ -12,6 +12,76 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.747-beta
+
+### Summary of Changes (since `0.739-beta`)
+
+Release label `0.739-beta` -> `0.747-beta`. Phase 10b gives the declarations that
+10a introduced their meaning: C-style enums are values, a class's methods are
+functions, and the two constructs this release will not ship say so where they are
+declared.
+
+#### C-style enums
+
+An `enum` numbers its variants from zero; `= value` sets the number at that
+variant and the next one continues from it. The type is `TypeKind::Enum`, named
+after its declaration and backed by the same 64-bit integer `int` is, so a value
+compares, switches, prints and lowers as the number it is. `Color.Red` resolves in
+the checker - the base is a type name, not a value - and lowers to a constant.
+
+#### Enum exhaustiveness
+
+A switch over an enum has to name every variant or say `default`, the rule the
+`bool` switch already followed. A missing variant is `NRQ3037`, and the message
+names the variants it wants. `case Color.Red` is keyed by variant rather than by
+number, because two variants cannot share a value and the question is about the
+declaration's value set, not about the numbers it happens to use.
+
+#### Class methods
+
+A method is a function whose first parameter is the instance. The class body is
+flattened when it is parsed: the method leaves as the ordinary function
+`Class_method` with an implicit `self` parameter, so Sema, lowering and the ABI all
+meet one ordinary function and no stage needs a second path. Sema links each
+flattened function back to its class, so `instance.method(args)` resolves to that
+symbol, checks the arguments against the parameters after `self`, and requires an
+addressable receiver. Lowering passes `&instance` as the first argument, and
+`self.x` reads and writes through the borrowed pointer, so a method acts on the
+caller's object instead of a copy of it.
+
+`self` is a mutable borrow, and a borrowed *parameter* is the borrow itself. The
+checker now allows a field read through the parameter that holds the borrow while
+still rejecting a second live one; the previous rule treated the parameter's own
+mutability as a conflicting access, which made every `self.field` read impossible
+and left methods unable to read the object they were called on.
+
+The dotted callee the parser produces for `p.sum()` - one name, `p.sum`, which is
+how module-qualified calls also arrive - is split in the checker when its head
+names a variable of a class type, and the receiver node the lowering needs is
+installed there.
+
+#### MVP guardrails
+
+`trait` and `interface` declarations are rejected with `NRQ3036`, which names them
+as reserved for post-1.0, instead of the generic "not implemented yet" gap. Nothing
+is lowered, so no later stage can meet a half-supported dispatch construct.
+
+#### Verification
+
+Unit suite `541/541`; integration suite `767/767` - the 758 of `0.739-beta` plus
+nine data-structure fixtures: `enum_switch_exhaustive`, `enum_values`,
+`class_method_call` and `class_method_mutates` (positive), and
+`enum_switch_missing_variant`, `enum_unknown_enumerator`, `class_unknown_method`,
+`trait_reserved` and `interface_reserved` (negative).
+
+#### Not in this release
+
+Payload-bearing enums, generic or inherited classes, trait and interface dispatch,
+and a method called through a field (`p.inner.method()`), whose receiver is a
+dotted name rather than a variable.
+
+---
+
 ## Version 0.739-beta
 
 ### Summary of Changes (since `0.737-beta`)
