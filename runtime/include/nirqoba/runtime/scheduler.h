@@ -1,0 +1,76 @@
+// runtime/include/nirqoba/runtime/scheduler.h
+// Lazy coroutine task scheduler, configurable CPU/IO worker pools,
+// structured concurrency scopes, and cooperative cancellation.
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Step return codes produced by generated coroutine step adapters.
+#define NRQ_TASK_STEP_COMPLETED  0
+#define NRQ_TASK_STEP_SUSPENDED  1
+#define NRQ_TASK_STEP_YIELDED    2
+#define NRQ_TASK_STEP_FAILED    -1
+#define NRQ_TASK_STEP_CANCELLED -2
+
+// Public task status codes returned by nrq_task_status().
+#define NRQ_TASK_STATUS_ACTIVE    0
+#define NRQ_TASK_STATUS_COMPLETED 1
+#define NRQ_TASK_STATUS_FAILED    2
+#define NRQ_TASK_STATUS_CANCELLED 3
+
+// Pool selectors for nrq_task_spawn().
+#define NRQ_TASK_POOL_CPU 0
+#define NRQ_TASK_POOL_IO  1
+
+typedef int64_t (*nrq_task_step_fn)(void* frame);
+
+// Configuration and telemetry (do not lazily initialize the scheduler).
+void nrq_scheduler_configure(int64_t cpu_workers, int64_t io_workers);
+int64_t nrq_scheduler_is_initialized(void);
+int64_t nrq_scheduler_cpu_worker_count(void);
+int64_t nrq_scheduler_io_worker_count(void);
+int64_t nrq_scheduler_completed_count(void);
+int64_t nrq_scheduler_active_task_count(void);
+void nrq_scheduler_shutdown(void);
+
+// Task spawning and handle lifetime.
+void* nrq_task_spawn(const void* initial_frame, size_t frame_size,
+                     nrq_task_step_fn step_fn, int32_t pool_kind);
+void nrq_task_release(void* handle);
+
+// Non-blocking timer / async I/O tasks backed by the I/O reactor.
+void* nrq_task_sleep(int64_t milliseconds);
+void* nrq_task_io_work(int64_t milliseconds, int64_t payload);
+
+// Coroutine suspension, continuation registration, and awaiting.
+int64_t nrq_task_await_sync(void* handle);
+int32_t nrq_task_suspend_on(void* target_handle);
+void nrq_task_yield_current(void);
+int32_t nrq_task_check_cancel(void);
+void nrq_task_set_current_result(int64_t bits);
+int64_t nrq_task_poll_step_status(void);
+int64_t nrq_task_extract_result(void* target_handle);
+int64_t nrq_task_handle_to_i64(void* handle);
+void* nrq_task_handle_from_i64(int64_t raw);
+
+// Task cancellation, failure, and status queries.
+void nrq_task_cancel(void* handle);
+void nrq_task_fail_current(int64_t error_code);
+int32_t nrq_task_is_cancelled_current(void);
+int64_t nrq_task_status(void* handle);
+int64_t nrq_task_error_code(void* handle);
+
+// Structured concurrency scopes (`task_scope { ... }`).
+void* nrq_scope_enter(void);
+void nrq_scope_exit(void* scope);
+void nrq_scope_cancel_current(void);
+int64_t nrq_scope_last_error(void);
+
+#ifdef __cplusplus
+}
+#endif
