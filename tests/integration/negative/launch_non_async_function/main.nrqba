@@ -1,0 +1,10 @@
+int function sync_helper(int x) {
+    return x + 1;
+}
+
+int function main() {
+    task_scope {
+        Task<int> h = launch sync_helper(5);
+    }
+    return 0;
+}
