@@ -24,6 +24,8 @@ build/
 toolchain/*
 !toolchain/versions.lock.json
 
+benchmarks/stress_test_4/artifacts/st4_15_benchmark_5m.csv
+
 tasks/*
 tasks/
 
