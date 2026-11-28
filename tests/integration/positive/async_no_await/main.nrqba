@@ -1,0 +1,21 @@
+// A body with no suspension point still becomes a machine, so the call site reads
+// the same shape either way: one `resume` runs it to the end. A body that runs off
+// its last statement finishes the machine the way a `return;` does.
+
+void function note() {
+    print(42);
+}
+
+async void function announce() {
+    note();
+}
+
+int function main() {
+    var AsyncState_announce machine = announce();
+    print(machine.async_state);
+
+    machine.resume();
+    print(machine.async_state);
+
+    return 0;
+}

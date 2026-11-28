@@ -1945,6 +1945,12 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       function.add_operation(std::move(merge));
       return load_value(function, conditional.location(), slot);
     }
+    case Expr::Kind::Await: {
+      diagnostics_.error(kUnsupportedExpression, expr.location(),
+                         "internal: 'await' reached lowering outside an async "
+                         "state machine");
+      return {};
+    }
     case Expr::Kind::Cast: {
       const auto& cast = static_cast<const CastExpr&>(expr);
       const tir::Value operand = lower_expression(cast.operand(), function);

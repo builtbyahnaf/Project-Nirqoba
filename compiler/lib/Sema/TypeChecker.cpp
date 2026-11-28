@@ -4096,6 +4096,18 @@ Type TypeChecker::check_expression(Expr& expr) {
     case Expr::Kind::CharLiteral:
       type = Type::char_type();
       break;
+    case Expr::Kind::Await: {
+      // The parser's coroutine transform replaces every `await` it can lower with
+      // a state store, a return and a resumption label. One that reaches the
+      // checker is outside an `async` body or sits where no label can be reached.
+      const auto& awaited = static_cast<const AwaitExpr&>(expr);
+      diagnostics_.error(diag::kInvalidAwait, awaited.location(),
+                         "'await' must be a standalone statement in the body of an "
+                         "'async' function");
+      check_expression(const_cast<Expr&>(awaited.operand()));
+      type = Type::error();
+      break;
+    }
     case Expr::Kind::Cast: {
       auto& cast = static_cast<CastExpr&>(expr);
       const Type op_type = check_expression(const_cast<Expr&>(cast.operand()));

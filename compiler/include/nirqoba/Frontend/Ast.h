@@ -32,7 +32,8 @@ class Expr {
     Unary,
     Binary,
     Cast,
-    Conditional
+    Conditional,
+    Await
   };
 
   Expr(Kind kind, SourceLocation location) : kind_(kind), location_(std::move(location)) {}
@@ -134,6 +135,7 @@ class ArrayLiteralExpr : public Expr {
   ArrayLiteralExpr(SourceLocation location, std::vector<ExprPtr> elements)
       : Expr(Kind::ArrayLiteral, std::move(location)), elements_(std::move(elements)) {}
   const std::vector<ExprPtr>& elements() const { return elements_; }
+  std::vector<ExprPtr>& elements_mut() { return elements_; }
 
  private:
   std::vector<ExprPtr> elements_;
@@ -144,6 +146,7 @@ class TupleLiteralExpr : public Expr {
   TupleLiteralExpr(SourceLocation location, std::vector<ExprPtr> elements)
       : Expr(Kind::TupleLiteral, std::move(location)), elements_(std::move(elements)) {}
   const std::vector<ExprPtr>& elements() const { return elements_; }
+  std::vector<ExprPtr>& elements_mut() { return elements_; }
 
  private:
   std::vector<ExprPtr> elements_;
@@ -155,6 +158,8 @@ class IndexExpr : public Expr {
       : Expr(Kind::Index, std::move(location)), base_(std::move(base)), index_(std::move(index)) {}
   const Expr& base() const { return *base_; }
   const Expr& index() const { return *index_; }
+  ExprPtr& base_ref() { return base_; }
+  ExprPtr& index_ref() { return index_; }
 
  private:
   ExprPtr base_;
@@ -190,6 +195,8 @@ class MemberAccessExpr : public Expr {
   bool is_deref_access() const { return deref_access_; }
   void set_deref_access(bool deref = true) { deref_access_ = deref; }
 
+  ExprPtr& base_ref() { return base_; }
+
  private:
   ExprPtr base_;
   std::string member_;
@@ -223,6 +230,8 @@ class StructInitExpr : public Expr {
   bool is_uninitialized() const { return is_uninitialized_; }
   const std::vector<std::pair<std::string, ExprPtr>>& field_inits() const { return field_inits_; }
   const std::vector<ExprPtr>& positional_inits() const { return positional_inits_; }
+  std::vector<std::pair<std::string, ExprPtr>>& field_inits_mut() { return field_inits_; }
+  std::vector<ExprPtr>& positional_inits_mut() { return positional_inits_; }
 
  private:
   std::string struct_name_;
@@ -259,8 +268,10 @@ class CallExpr : public Expr {
       : Expr(Kind::Call, std::move(location)), callee_(std::move(member)),
         arguments_(std::move(arguments)), receiver_(std::move(receiver)) {}
   const Expr* receiver() const { return receiver_.get(); }
+  ExprPtr& receiver_ref() { return receiver_; }
   const std::string& callee() const { return callee_; }
   const std::vector<ExprPtr>& arguments() const { return arguments_; }
+  std::vector<ExprPtr>& arguments_mut() { return arguments_; }
   bool has_generic_argument() const { return generic_argument_.is_valid(); }
   Type generic_argument() const { return generic_argument_; }
   // The checker rewrites the written type into the one it resolved, so lowering
@@ -364,6 +375,7 @@ class UnaryExpr : public Expr {
       : Expr(Kind::Unary, std::move(location)), op_(op), operand_(std::move(operand)) {}
   UnaryOp op() const { return op_; }
   const Expr& operand() const { return *operand_; }
+  ExprPtr& operand_ref() { return operand_; }
 
  private:
   UnaryOp op_;
@@ -378,6 +390,8 @@ class BinaryExpr : public Expr {
   BinaryOp op() const { return op_; }
   const Expr& lhs() const { return *lhs_; }
   const Expr& rhs() const { return *rhs_; }
+  ExprPtr& lhs_ref() { return lhs_; }
+  ExprPtr& rhs_ref() { return rhs_; }
 
  private:
   BinaryOp op_;
@@ -396,6 +410,9 @@ class ConditionalExpr : public Expr {
   const Expr& condition() const { return *condition_; }
   const Expr& then_value() const { return *then_value_; }
   const Expr& else_value() const { return *else_value_; }
+  ExprPtr& condition_ref() { return condition_; }
+  ExprPtr& then_ref() { return then_value_; }
+  ExprPtr& else_ref() { return else_value_; }
 
  private:
   ExprPtr condition_;
@@ -403,11 +420,27 @@ class ConditionalExpr : public Expr {
   ExprPtr else_value_;
 };
 
+// `await <expr>` suspends the `async` function it appears in. The parser keeps it
+// as a node: the coroutine transform turns each one into a state store, a return
+// and the label control resumes at. An `await` that survives the transform is one
+// no suspension point could be built for, which Sema reports.
+class AwaitExpr : public Expr {
+ public:
+  AwaitExpr(SourceLocation location, ExprPtr operand)
+      : Expr(Kind::Await, std::move(location)), operand_(std::move(operand)) {}
+  const Expr& operand() const { return *operand_; }
+  ExprPtr& operand_ref() { return operand_; }
+
+ private:
+  ExprPtr operand_;
+};
+
 class CastExpr : public Expr {
  public:
   CastExpr(SourceLocation location, ExprPtr operand, Type target_type)
       : Expr(Kind::Cast, std::move(location)), operand_(std::move(operand)), target_type_(target_type) {}
   const Expr& operand() const { return *operand_; }
+  ExprPtr& operand_ref() { return operand_; }
   Type target_type() const { return target_type_; }
 
  private:
@@ -486,6 +519,7 @@ class VariableDeclarationStmt : public Stmt {
     has_annotation_ = true;
   }
   const Expr& initializer() const { return *initializer_; }
+  ExprPtr& initializer_ref() { return initializer_; }
   const std::string& cleanup_callee() const { return cleanup_callee_; }
   void set_cleanup_callee(std::string callee) { cleanup_callee_ = std::move(callee); }
 
@@ -508,6 +542,7 @@ class DestructuringStmt : public Stmt {
   BindingKind binding() const { return binding_; }
   const std::vector<std::string>& names() const { return names_; }
   const Expr& value() const { return *value_; }
+  ExprPtr& value_ref() { return value_; }
 
  private:
   BindingKind binding_;
@@ -530,6 +565,8 @@ class AssignmentStmt : public Stmt {
   Expr& target() { return *target_; }
   const Expr& value() const { return *value_; }
   Expr& value() { return *value_; }
+  ExprPtr& target_ref() { return target_; }
+  ExprPtr& value_ref() { return value_; }
   const std::string& cleanup_callee() const { return cleanup_callee_; }
   void set_cleanup_callee(std::string callee) { cleanup_callee_ = std::move(callee); }
 
@@ -586,6 +623,8 @@ class CompoundAssignmentStmt : public Stmt {
   Expr& target() { return *target_; }
   const Expr& value() const { return *value_; }
   Expr& value() { return *value_; }
+  ExprPtr& target_ref() { return target_; }
+  ExprPtr& value_ref() { return value_; }
 
   bool is_simple_name() const { return target_ != nullptr && target_->kind() == Expr::Kind::Name; }
   const std::string& name() const {
@@ -610,6 +649,9 @@ class IfStmt : public Stmt {
   const BlockStmt& then_branch() const { return *then_branch_; }
   bool has_else() const { return else_branch_ != nullptr; }
   const Stmt* else_branch() const { return else_branch_.get(); }
+  ExprPtr& condition_ref() { return condition_; }
+  std::unique_ptr<BlockStmt>& then_branch_ref() { return then_branch_; }
+  StmtPtr& else_branch_ref() { return else_branch_; }
 
  private:
   ExprPtr condition_;
@@ -623,6 +665,8 @@ class WhileStmt : public Stmt {
       : Stmt(Kind::While, std::move(location)), condition_(std::move(condition)), body_(std::move(body)) {}
   const Expr& condition() const { return *condition_; }
   const BlockStmt& body() const { return *body_; }
+  ExprPtr& condition_ref() { return condition_; }
+  std::unique_ptr<BlockStmt>& body_ref() { return body_; }
 
  private:
   ExprPtr condition_;
@@ -641,6 +685,10 @@ class ForStmt : public Stmt {
   bool has_step() const { return step_ != nullptr; }
   const Stmt* step() const { return step_.get(); }
   const BlockStmt& body() const { return *body_; }
+  StmtPtr& initializer_ref() { return initializer_; }
+  ExprPtr& condition_ref() { return condition_; }
+  StmtPtr& step_ref() { return step_; }
+  std::unique_ptr<BlockStmt>& body_ref() { return body_; }
 
  private:
   StmtPtr initializer_;
@@ -665,6 +713,7 @@ class SwitchStmt : public Stmt {
         cases_(std::move(cases)) {}
   const Expr& subject() const { return *subject_; }
   Expr& subject() { return *subject_; }
+  ExprPtr& subject_ref() { return subject_; }
   const std::vector<SwitchCase>& cases() const { return cases_; }
   std::vector<SwitchCase>& cases() { return cases_; }
 
@@ -680,6 +729,8 @@ class DoWhileStmt : public Stmt {
         condition_(std::move(condition)) {}
   const BlockStmt& body() const { return *body_; }
   const Expr& condition() const { return *condition_; }
+  std::unique_ptr<BlockStmt>& body_ref() { return body_; }
+  ExprPtr& condition_ref() { return condition_; }
 
  private:
   std::unique_ptr<BlockStmt> body_;
@@ -705,6 +756,7 @@ class LabelStmt : public Stmt {
         body_(std::move(body)) {}
   const std::string& name() const { return name_; }
   const Stmt* body() const { return body_.get(); }
+  StmtPtr& body_ref() { return body_; }
 
  private:
   std::string name_;
@@ -727,6 +779,7 @@ class ReturnStmt : public Stmt {
       : Stmt(Kind::Return, std::move(location)), value_(std::move(value)) {}
   bool has_value() const { return value_ != nullptr; }
   const Expr* value() const { return value_.get(); }
+  ExprPtr& value_ref() { return value_; }
 
   // Set when Sema accepted a local aggregate value where the function declares a
   // managed pointer. The binding is promoted to heap storage at this return
@@ -753,6 +806,7 @@ class DeferredCleanupStmt : public Stmt {
   DeferredCleanupStmt(SourceLocation location, ExprPtr expression)
       : Stmt(Kind::DeferredCleanup, std::move(location)), expression_(std::move(expression)) {}
   const Expr& expression() const { return *expression_; }
+  ExprPtr& expression_ref() { return expression_; }
 
  private:
   ExprPtr expression_;
@@ -763,6 +817,7 @@ class ExprStmt : public Stmt {
   ExprStmt(SourceLocation location, ExprPtr expr)
       : Stmt(Kind::Expression, std::move(location)), expr_(std::move(expr)) {}
   const Expr& expr() const { return *expr_; }
+  ExprPtr& expr_ref() { return expr_; }
 
  private:
   ExprPtr expr_;
@@ -873,6 +928,9 @@ class FunctionDecl {
   // first parameter are set once, when the class body is parsed.
   void set_name(std::string name) { name_ = std::move(name); }
   const BlockStmt& body() const { return *body_; }
+  // The coroutine transform rewrites an `async` body in place, so it needs the
+  // block it is replacing rather than a view of it.
+  BlockStmt& body_ref() { return *body_; }
   const SourceLocation& location() const { return location_; }
   Visibility visibility() const { return visibility_; }
   bool is_public() const { return visibility_ == Visibility::Public; }
@@ -888,6 +946,10 @@ class FunctionDecl {
   // emit. Its parameters describe a C ABI, not a Nirqoba scope.
   bool is_external() const { return is_external_; }
   bool has_body() const { return body_ != nullptr; }
+  // An `async` function is lowered into a state machine: the declaration records
+  // the keyword, and the parser's coroutine transform rewrites the body.
+  bool is_async() const { return is_async_; }
+  void set_async(bool async = true) { is_async_ = async; }
 
  private:
   Type return_type_;
@@ -901,6 +963,7 @@ class FunctionDecl {
   std::string return_borrow_parameter_;
   bool returns_mutable_borrow_ = false;
   bool is_external_ = false;
+  bool is_async_ = false;
 };
 
 // One enumerator of an `enum`: a name and, when the program wrote one, the

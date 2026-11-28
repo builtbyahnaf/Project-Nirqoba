@@ -1,0 +1,36 @@
+// What a resumption writes, the next one reads: the bindings an `async` body
+// declares are fields of the machine, not stack slots of a frame that returns at
+// every `await`. The loop before the first suspension runs in one piece, and the
+// value it produced survives both returns.
+
+int function checkpoint() {
+    return 0;
+}
+
+async int function accumulate(int limit) {
+    int total = 0;
+    for (var index = 0; index < limit; index += 1) {
+        total = total + index;
+    }
+    await checkpoint();
+    total = total + 100;
+    await checkpoint();
+    total = total + 1000;
+    return total;
+}
+
+int function main() {
+    var AsyncState_accumulate machine = accumulate(4);
+
+    machine.resume();
+    print(machine.total);
+
+    machine.resume();
+    print(machine.total);
+
+    machine.resume();
+    print(machine.async_result);
+    print(machine.async_state);
+
+    return 0;
+}

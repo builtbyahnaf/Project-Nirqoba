@@ -1,0 +1,12 @@
+int function stage() {
+    return 1;
+}
+
+async int function fetch() {
+    int value = await stage();
+    return value;
+}
+
+int function main() {
+    return 0;
+}

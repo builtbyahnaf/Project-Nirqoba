@@ -1,0 +1,36 @@
+// An `async` function is lowered into a state machine class. The declaration
+// still names one call: `fetch(1)` builds the machine, and each `resume` runs the
+// body up to the next `await`, saving where it stopped in `async_state`. Zero
+// means "not started", the suspension points are numbered, and a finished machine
+// holds the value the body returned.
+
+int function stage() {
+    return 0;
+}
+
+async int function fetch(int seed) {
+    int first = seed + 1;
+    await stage();
+    int second = first + 10;
+    await stage();
+    return second * 2;
+}
+
+int function main() {
+    var AsyncState_fetch machine = fetch(1);
+    print(machine.async_state);
+
+    machine.resume();
+    print(machine.async_state);
+    print(machine.first);
+
+    machine.resume();
+    print(machine.async_state);
+    print(machine.second);
+
+    machine.resume();
+    print(machine.async_result);
+    print(machine.async_state);
+
+    return 0;
+}

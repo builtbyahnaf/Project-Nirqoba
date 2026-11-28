@@ -63,6 +63,13 @@ inline constexpr const char* kReservedAfterMvp = "NRQ3036";
 // A `switch` over a closed value set - a `bool` or an enum - that leaves part of
 // that set unhandled and has no `default` arm.
 inline constexpr const char* kNonExhaustiveSwitch = "NRQ3037";
+// An `await` the coroutine transform could not turn into a suspension point: it is
+// outside an `async` function, or nested where the state machine cannot resume.
+inline constexpr const char* kInvalidAwait = "NRQ3038";
+// An `async` body the MVP lowering does not support: a binding whose lifetime has
+// to cross a suspension point but whose type cannot be stored in the machine, or
+// an `async` declaration on a shape the transform does not cover.
+inline constexpr const char* kAsyncUnsupported = "NRQ3039";
 inline constexpr const char* kMissingSourceFile = "NRQ5001";
 inline constexpr const char* kInvalidCommandLine = "NRQ5002";
 inline constexpr const char* kToolchainUnavailable = "NRQ5003";

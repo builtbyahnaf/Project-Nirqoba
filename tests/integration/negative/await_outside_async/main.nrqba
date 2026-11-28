@@ -1,0 +1,8 @@
+int function stage() {
+    return 1;
+}
+
+int function main() {
+    await stage();
+    return 0;
+}

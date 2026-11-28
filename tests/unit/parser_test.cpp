@@ -40,9 +40,11 @@ TEST(ParserTest, RejectMissingReturnType) {
 
 TEST(ParserTest, RejectPhase2Constructs) {
   DiagnosticEngine diag;
+  // `fn` is still a spelling reserved for a later phase; `async` used to be the
+  // example here and is now part of the grammar.
   SourceFile src("phase2.nrqba",
                  "int function main() {\n"
-                 "  async;\n"
+                 "  fn;\n"
                  "}");
   Lexer lexer(src, diag);
   auto tokens = lexer.tokenize();

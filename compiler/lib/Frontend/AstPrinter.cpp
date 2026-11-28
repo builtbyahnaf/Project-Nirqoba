@@ -368,6 +368,10 @@ class Printer {
         return "(" + expression(binary.lhs()) + " " + std::string(binary_op_spelling(binary.op())) +
                " " + expression(binary.rhs()) + ")";
       }
+      case Expr::Kind::Await: {
+        const auto& awaited = static_cast<const AwaitExpr&>(expr);
+        return "await " + expression(awaited.operand());
+      }
       case Expr::Kind::Cast: {
         const auto& cast = static_cast<const CastExpr&>(expr);
         return "(" + expression(cast.operand()) + " as " + cast.target_type().to_string() + ")";

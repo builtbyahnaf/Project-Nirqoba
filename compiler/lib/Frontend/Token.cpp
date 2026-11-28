@@ -168,8 +168,6 @@ bool is_reserved_future_keyword(TokenKind kind) {
     case TokenKind::KwPublic:
     case TokenKind::KwPrivate:
     case TokenKind::KwProtected:
-    case TokenKind::KwAsync:
-    case TokenKind::KwAwait:
     case TokenKind::KwFn:
       return true;
     default:
