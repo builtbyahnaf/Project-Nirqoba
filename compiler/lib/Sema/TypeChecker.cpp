@@ -463,31 +463,185 @@ static bool statement_can_fall_through(const Stmt& stmt) {
 // 10b gives them types and lowering. Reporting at the declaration means a program
 // that uses one is told it is a gap, instead of the declaration being silently
 // ignored and the program typed as if it had never been written.
+// A trait or an interface is a promise about dispatch that this release does not
+// keep, and its failure would show up at every call through it rather than at the
+// declaration. Naming the reservation here is what keeps the construct from being
+// half-lowered.
 void TypeChecker::report_unimplemented_declarations(const Program& program) {
-  for (const auto& decl : program.enums())
-    diagnostics_.error(diag::kNotImplementedYet, decl->location(),
-                       "enum '" + decl->name() +
-                           "' is parsed but not implemented yet (Phase 10b)");
-  for (const auto& decl : program.classes())
-    diagnostics_.error(diag::kNotImplementedYet, decl->location(),
-                       "class '" + decl->name() +
-                           "' is parsed but not implemented yet (Phase 10b)");
   for (const auto& decl : program.traits())
-    diagnostics_.error(diag::kNotImplementedYet, decl->location(),
+    diagnostics_.error(diag::kReservedAfterMvp, decl->location(),
                        "trait '" + decl->name() +
-                           "' is parsed but not implemented yet (Phase 10b)");
+                           "' is reserved for post-1.0: traits are not part of "
+                           "this release's dispatch model");
   for (const auto& decl : program.interfaces())
-    diagnostics_.error(diag::kNotImplementedYet, decl->location(),
+    diagnostics_.error(diag::kReservedAfterMvp, decl->location(),
                        "interface '" + decl->name() +
-                           "' is parsed but not implemented yet (Phase 10b)");
+                           "' is reserved for post-1.0: interfaces are not part "
+                           "of this release's dispatch model");
+}
+
+// A C-style enum numbers its variants from zero; an explicit `= value` sets the
+// number at that variant and the next one continues from it.
+void TypeChecker::register_enums(Program& program, bool register_bare) {
+  for (const auto& decl : program.enums()) {
+    EnumInfo info;
+    info.name = decl->name();
+    info.location = decl->location();
+    info.module_name = current_module_;
+    unordered_set<string> seen;
+    long long next = 0;
+    for (const Enumerator& enumerator : decl->enumerators()) {
+      if (!seen.insert(enumerator.name).second) {
+        diagnostics_.error(diag::kDuplicateName, enumerator.location,
+                           "enum '" + decl->name() + "' has duplicate enumerator '" +
+                               enumerator.name + "'");
+      }
+      if (enumerator.value) {
+        const Expr& value = *enumerator.value;
+        if (value.kind() == Expr::Kind::IntegerLiteral) {
+          next = static_cast<const IntegerLiteralExpr&>(value).value();
+        } else if (value.kind() == Expr::Kind::Unary &&
+                   static_cast<const UnaryExpr&>(value).op() == UnaryOp::Negate &&
+                   static_cast<const UnaryExpr&>(value).operand().kind() ==
+                       Expr::Kind::IntegerLiteral) {
+          next = -static_cast<const IntegerLiteralExpr&>(
+                     static_cast<const UnaryExpr&>(value).operand()).value();
+        } else {
+          diagnostics_.error(
+              diag::kTypeMismatch, value.location(),
+              "an enumerator value must be an integer literal; expressions and "
+              "references to other enumerators are not implemented yet");
+        }
+      }
+      info.variants.emplace_back(enumerator.name, next);
+      ++next;
+    }
+    if (!current_module_.empty()) {
+      const std::string qualified = current_module_ + "." + decl->name();
+      if (!enums_.emplace(qualified, info).second) {
+        diagnostics_.error(diag::kDuplicateName, decl->location(),
+                           "enum '" + decl->name() + "' is already defined in module '" +
+                               current_module_ + "'");
+      }
+    }
+    if (register_bare && !enums_.emplace(decl->name(), info).second) {
+      diagnostics_.error(diag::kDuplicateName, decl->location(),
+                         "enum '" + decl->name() + "' is already defined");
+    }
+  }
+}
+
+// A class's fields are the shape of its instances, so they register as a struct
+// type; its methods were flattened into program functions when the body was
+// parsed, and this links each one back to the class it belongs to.
+void TypeChecker::register_classes(Program& program) {
+  for (const auto& decl : program.classes()) {
+    unordered_set<string> seen_fields;
+    for (const Parameter& field : decl->fields()) {
+      if (!seen_fields.insert(field.name).second) {
+        diagnostics_.error(diag::kDuplicateName, field.location,
+                           "class '" + decl->name() + "' has duplicate field '" +
+                               field.name + "'");
+      }
+    }
+    StructInfo info;
+    info.name = decl->name();
+    info.fields = decl->fields();
+    info.location = decl->location();
+    info.module_name = current_module_;
+    info.visibility = decl->visibility();
+    if (!current_module_.empty()) structs_.emplace(current_module_ + "." + decl->name(), info);
+    structs_.emplace(decl->name(), info);
+    classes_[decl->name()].name = decl->name();
+  }
+  for (const Program::MethodLink& link : program.methods()) {
+    if (link.declaration == nullptr) continue;
+    ClassInfo& info = classes_[link.class_name];
+    info.name = link.class_name;
+    info.methods[link.method_name] = link.declaration;
+  }
+}
+
+const EnumInfo* TypeChecker::find_enum(const std::string& name) const {
+  auto it = enums_.find(name);
+  if (it != enums_.end()) return &it->second;
+  if (name.find('.') == std::string::npos && !current_module_.empty()) {
+    auto local = enums_.find(current_module_ + "." + name);
+    if (local != enums_.end()) return &local->second;
+  }
+  return nullptr;
+}
+
+const ClassInfo* TypeChecker::find_class(const std::string& name) const {
+  auto it = classes_.find(name);
+  return it == classes_.end() ? nullptr : &it->second;
+}
+
+// The receiver becomes the implicit `self` argument, so the written arguments are
+// checked against the parameters after it and the call keeps the symbol the
+// flattened method is emitted under.
+Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
+                                    const FunctionDecl& method) {
+  const Expr* receiver = call.receiver();
+  // A pointer receiver is already the address the method needs.
+  const bool receiver_is_addressable =
+      receiver != nullptr &&
+      (receiver->type().is_pointer() ||
+       receiver->kind() == Expr::Kind::Name ||
+       receiver->kind() == Expr::Kind::MemberAccess ||
+       receiver->kind() == Expr::Kind::Index ||
+       (receiver->kind() == Expr::Kind::Unary &&
+        static_cast<const UnaryExpr&>(*receiver).op() == UnaryOp::Dereference));
+  if (!receiver_is_addressable) {
+    diagnostics_.error(diag::kTypeMismatch, call.location(),
+                       "'" + call.callee() +
+                           "' is called on the instance it acts on, so the value "
+                           "before the dot must be a variable, a field or an "
+                           "element rather than a temporary");
+  }
+  const vector<Parameter>& parameters = method.parameters();
+  const size_t expected = parameters.empty() ? 0 : parameters.size() - 1;
+  const size_t actual = call.arguments().size();
+  if (actual != expected) {
+    diagnostics_.error(diag::kPrintArity, call.location(),
+                       "method '" + call.callee() + "' of '" +
+                           receiver_type.struct_name() + "' takes " +
+                           std::to_string(expected) + " argument" +
+                           (expected == 1 ? "" : "s") + ", found " +
+                           std::to_string(actual));
+  }
+  for (size_t index = 0; index < actual; ++index) {
+    Expr& argument = const_cast<Expr&>(*call.arguments()[index]);
+    const Type argument_type = check_expression(argument);
+    if (index + 1 >= parameters.size()) continue;
+    const Type& parameter_type = parameters[index + 1].type;
+    if (!argument_type.is_valid() || !parameter_type.is_valid()) continue;
+    if (argument_type != parameter_type) {
+      diagnostics_.error(diag::kTypeMismatch, argument.location(),
+                         "argument " + std::to_string(index + 1) + " of method '" +
+                             call.callee() + "' is a '" +
+                             argument_type.to_string() + "', but the method "
+                             "expects '" + parameter_type.to_string() + "'");
+    }
+  }
+  call.set_resolved_symbol(method.name());
+  call.set_method_call();
+  return method.return_type();
 }
 
 bool TypeChecker::check(Program& program) {
   functions_.clear();
   structs_.clear();
   current_module_ = program.module_name();
+  enums_.clear();
+  classes_.clear();
   const FunctionDecl* main_function = nullptr;
   int main_count = 0;
+
+  // Enums first: a field or a parameter may name one, and the type it resolves to
+  // has to be the enum rather than a struct that no declaration introduced.
+  register_enums(program, /*register_bare=*/true);
+  register_classes(program);
 
   // Pass 0: Register struct declarations.
   for (const auto& decl : program.structs()) {
@@ -688,6 +842,8 @@ void TypeChecker::analyze_struct_types() {
 bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   functions_.clear();
   structs_.clear();
+  enums_.clear();
+  classes_.clear();
   current_module_.clear();
   const FunctionDecl* main_function = nullptr;
   int main_count = 0;
@@ -735,6 +891,15 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
         structs_.emplace(decl->name(), info);
       }
     }
+  }
+
+  // Enums and classes are per module like structs: the entry module owns the
+  // bare names and every module is reachable by its qualified name.
+  for (const auto& unit : modules) {
+    if (!unit || !unit->ast) continue;
+    current_module_ = unit->name;
+    register_enums(*unit->ast, unit.get() == entry_unit);
+    register_classes(*unit->ast);
   }
 
   for (const auto& unit : modules) {
@@ -3488,7 +3653,19 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
 
       bool literal = false;
       std::string key;
-      switch (label.kind()) {
+      // `case Color.Red:` names an enumerator; the variant is the key, because
+      // exhaustiveness is asked about variants rather than about numbers.
+      bool enum_label = false;
+      bool enum_matches = false;
+      if (label.kind() == Expr::Kind::MemberAccess &&
+          static_cast<const MemberAccessExpr&>(label).is_enum_variant()) {
+        const auto& variant = static_cast<const MemberAccessExpr&>(label);
+        enum_label = true;
+        literal = true;
+        key = "e" + variant.enum_type_name() + "." + variant.enum_variant_name();
+        enum_matches = subject_type.is_enum() &&
+                       subject_type.enum_name() == variant.enum_type_name();
+      } else switch (label.kind()) {
         case Expr::Kind::IntegerLiteral: {
           const auto& value = static_cast<const IntegerLiteralExpr&>(label);
           literal = true;
@@ -3548,6 +3725,10 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
           case Expr::Kind::BoolLiteral:
             matches = subject_type.is_bool();
             break;
+          case Expr::Kind::MemberAccess:
+            // An enumerator selects on its own enum and on nothing else.
+            matches = enum_matches;
+            break;
           default:
             // A written integer takes the subject's own integer width.
             matches = subject_type.is_integer();
@@ -3606,6 +3787,28 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
           diag::kTypeMismatch, statement.location(),
           "'switch' on a 'bool' must cover both 'true' and 'false', or have a "
           "'default' arm");
+    }
+  }
+
+  // An enum's variants are its whole value set, so a switch that falls through
+  // has to name all of them or say `default`.
+  if (subject_type.is_enum() && !has_default) {
+    if (const EnumInfo* info = find_enum(subject_type.enum_name())) {
+      std::string missing;
+      for (const auto& variant : info->variants) {
+        const std::string key = "e" + info->name + "." + variant.first;
+        bool covered = false;
+        for (const std::string& seen : seen_labels) covered = covered || seen == key;
+        if (covered) continue;
+        if (!missing.empty()) missing += ", ";
+        missing += variant.first;
+      }
+      if (!missing.empty()) {
+        diagnostics_.error(
+            diag::kNonExhaustiveSwitch, statement.location(),
+            "'switch' on enum '" + info->name + "' does not cover " + missing +
+                "; name every enumerator or add a 'default' arm");
+      }
     }
   }
 
@@ -4520,6 +4723,9 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
   if (!type.is_struct() || !type.struct_fields().empty()) return type;
 
   const string& name = type.struct_name();
+  // An enum is spelled as a type name the way a struct is, so the catalog decides
+  // which of the two the program means.
+  if (find_enum(name) != nullptr) return Type::enum_type(name);
   if (!active.insert(name).second) return type;
   const StructInfo* info = find_struct(name);
   if (info == nullptr) {
@@ -4762,6 +4968,25 @@ Type TypeChecker::check_index_expr(IndexExpr& expr) {
 }
 
 Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
+  // `Color.Red` names an enumerator: the base is a type name rather than a value,
+  // so the variant is resolved here instead of being reported as an undefined name
+  // by the expression check below.
+  if (!expr.is_tuple_access() && expr.base().kind() == Expr::Kind::Name) {
+    const auto& base_name = static_cast<const NameExpr&>(expr.base()).name();
+    if (symbols_.lookup(base_name) == nullptr) {
+      if (const EnumInfo* info = find_enum(base_name)) {
+        for (const auto& variant : info->variants) {
+          if (variant.first != expr.member()) continue;
+          expr.set_enum_variant(info->name, variant.first, variant.second);
+          return Type::enum_type(info->name);
+        }
+        diagnostics_.error(diag::kUnknownField, expr.location(),
+                           "enum '" + info->name + "' has no enumerator '" +
+                               expr.member() + "'");
+        return Type::error();
+      }
+    }
+  }
   // `ps[i].field` is the only way to reach a container element: the element has no
   // address and no value of its own, so the index expression is claimed here rather
   // than being checked as an expression in its own right.
@@ -4769,10 +4994,17 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
   const bool enclosing_aggregate_base = checking_aggregate_base_;
   checking_soa_column_base_ = expr.base().kind() == Expr::Kind::Index;
   checking_aggregate_base_ = true;
-  const Type base_type = check_expression(const_cast<Expr&>(expr.base()));
+  Type base_type = check_expression(const_cast<Expr&>(expr.base()));
   checking_aggregate_base_ = enclosing_aggregate_base;
   checking_soa_column_base_ = enclosing_soa_column;
   if (!base_type.is_valid()) return Type::error();
+  // A pointer to an aggregate answers field access through its pointee: `self.x`
+  // inside a method is the field of the instance the method was handed, so the one
+  // dereference the pointer implies is part of the access.
+  if (base_type.is_pointer() && base_type.element_type().is_struct()) {
+    base_type = base_type.element_type();
+    expr.set_deref_access();
+  }
 
   auto check_mutable_read = [&](const MemberAccessExpr& access) {
     if (checking_lvalue_ || checking_aggregate_base_ || checking_borrow_operand_)
@@ -4781,7 +5013,13 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
     string path;
     if (!field_path(access, root, path)) return;
     const Symbol* owner = symbols_.lookup(root);
-    if (owner &&
+    // A borrowed parameter is the borrow: reading through it observes what it has
+    // exclusive access to, so only a second live borrow conflicts. Method bodies
+    // need this - every field `self` reads is such a read.
+    const bool through_own_borrow =
+        owner != nullptr && owner->explicit_borrow &&
+        current_parameter_indices_.count(owner->name) != 0;
+    if (!through_own_borrow && owner &&
         has_live_mutable_access(owner->allocation_id, BorrowPathSet{path})) {
       diagnostics_.error(
           diag::kTypeMismatch, access.location(),
@@ -5346,6 +5584,19 @@ Type TypeChecker::check_call(CallExpr& call) {
     const Type receiver_type =
         check_expression(const_cast<Expr&>(*call.receiver()));
     if (!receiver_type.is_valid()) return Type::error();
+    // A class method: the receiver is the instance the method acts on, whether it
+    // is the instance itself or a pointer to it.
+    const Type method_owner = receiver_type.is_pointer() && receiver_type.element_type().is_struct()
+                                  ? receiver_type.element_type()
+                                  : receiver_type;
+    if (method_owner.is_struct()) {
+      const ClassInfo* owner = find_class(method_owner.struct_name());
+      if (owner != nullptr) {
+        const auto method = owner->methods.find(call.callee());
+        if (method != owner->methods.end())
+          return check_method_call(call, receiver_type, *method->second);
+      }
+    }
     if (receiver_type.is_result()) {
       register_generated_struct(receiver_type);
       const std::string& member = call.callee();
@@ -5460,6 +5711,34 @@ Type TypeChecker::check_call(CallExpr& call) {
     const std::string receiver = call.callee().substr(0, dot);
     const std::string member = call.callee().substr(dot + 1);
     const Symbol* symbol = symbols_.lookup(receiver);
+    // `instance.method(...)` reaches here as a dotted name, because a name before
+    // a dot is read as part of the call. The head is the instance, so it becomes
+    // the receiver the method call needs.
+    if (symbol != nullptr) {
+      const Type owner = symbol->type.is_pointer() &&
+                                 symbol->type.element_type().is_struct()
+                             ? symbol->type.element_type()
+                             : symbol->type;
+      if (owner.is_struct()) {
+        if (const ClassInfo* info = find_class(owner.struct_name())) {
+          const auto method = info->methods.find(member);
+          if (method != info->methods.end()) {
+            auto receiver_expr = make_unique<NameExpr>(call.location(), receiver);
+            receiver_expr->set_type(symbol->type);
+            call.set_receiver(std::move(receiver_expr));
+            return check_method_call(call, owner, *method->second);
+          }
+          // The receiver's type is a declared class, so a missing member is a
+          // missing method rather than an unknown function.
+          diagnostics_.error(diag::kUnknownField, call.location(),
+                             "class '" + owner.struct_name() + "' has no method '" +
+                                 member + "'");
+          for (const ExprPtr& argument : call.arguments())
+            check_expression(const_cast<Expr&>(*argument));
+          return Type::error();
+        }
+      }
+    }
     if (symbol != nullptr && symbol->type.is_result()) {
       const Type boxed = symbol->type;
       register_generated_struct(boxed);

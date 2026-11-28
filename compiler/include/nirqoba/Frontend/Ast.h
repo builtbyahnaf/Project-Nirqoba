@@ -171,10 +171,34 @@ class MemberAccessExpr : public Expr {
   bool is_tuple_access() const { return tuple_index_ >= 0; }
   int tuple_index() const { return tuple_index_; }
 
+  // `Color.Red` names an enumerator. The base is a type name rather than a value,
+  // so the checker resolves the variant to its integer here and lowering emits a
+  // constant instead of looking for a field on a type.
+  bool is_enum_variant() const { return enum_variant_; }
+  void set_enum_variant(std::string enum_name, std::string variant, long long value) {
+    enum_variant_ = true;
+    enum_type_name_ = std::move(enum_name);
+    enum_variant_name_ = std::move(variant);
+    enum_value_ = value;
+  }
+  const std::string& enum_type_name() const { return enum_type_name_; }
+  const std::string& enum_variant_name() const { return enum_variant_name_; }
+  long long enum_value() const { return enum_value_; }
+
+  // Set when the access was written on a pointer to an aggregate, so the lowering
+  // emits the one dereference the source did not spell.
+  bool is_deref_access() const { return deref_access_; }
+  void set_deref_access(bool deref = true) { deref_access_ = deref; }
+
  private:
   ExprPtr base_;
   std::string member_;
   int tuple_index_;
+  bool enum_variant_ = false;
+  std::string enum_type_name_;
+  std::string enum_variant_name_;
+  long long enum_value_ = 0;
+  bool deref_access_ = false;
 };
 
 class StructInitExpr : public Expr {
@@ -262,6 +286,13 @@ class CallExpr : public Expr {
     external_parameter_types_ = std::move(parameter_types);
     external_out_parameters_ = std::move(out_parameters);
   }
+  // Set when the call names a class method: the receiver is the instance and
+  // becomes the first argument of the flattened function.
+  void set_method_call(bool method = true) { method_call_ = method; }
+  // A dotted callee names its receiver inside the name (`p.sum()`); the checker
+  // splits it and installs the receiver the lowering takes the address of.
+  void set_receiver(ExprPtr receiver) { receiver_ = std::move(receiver); }
+  bool is_method_call() const { return method_call_; }
   bool is_external_call() const { return external_call_; }
   const std::vector<Type>& external_parameter_types() const {
     return external_parameter_types_;
@@ -278,6 +309,7 @@ class CallExpr : public Expr {
   ExprPtr receiver_{};
   Type generic_argument_;
   std::string resolved_symbol_;
+  bool method_call_ = false;
   bool external_call_ = false;
   std::vector<Type> external_parameter_types_;
   std::vector<bool> external_out_parameters_;
@@ -837,6 +869,9 @@ class FunctionDecl {
   // Mutable access for the resolved parameter types (see
   // VariableDeclarationStmt::set_annotation).
   std::vector<Parameter>& parameters() { return parameters_; }
+  // A method is flattened into an ordinary function, so both its symbol and its
+  // first parameter are set once, when the class body is parsed.
+  void set_name(std::string name) { name_ = std::move(name); }
   const BlockStmt& body() const { return *body_; }
   const SourceLocation& location() const { return location_; }
   Visibility visibility() const { return visibility_; }
@@ -909,6 +944,11 @@ class ClassDecl {
   const std::string& name() const { return name_; }
   const std::vector<Parameter>& fields() const { return fields_; }
   const std::vector<std::unique_ptr<FunctionDecl>>& methods() const { return methods_; }
+  // Methods leave the class body when it is parsed: each becomes an ordinary
+  // function, and the class keeps only the data its instances carry.
+  std::vector<std::unique_ptr<FunctionDecl>> take_methods() {
+    return std::move(methods_);
+  }
   const SourceLocation& location() const { return location_; }
   Visibility visibility() const { return visibility_; }
 
@@ -988,6 +1028,16 @@ class Program {
   std::vector<std::unique_ptr<TraitDecl>>& traits() { return traits_; }
   const std::vector<std::unique_ptr<TraitDecl>>& traits() const { return traits_; }
 
+  // The method each class declared, as the ordinary function it became. Sema
+  // answers `instance.method(...)` from this instead of scanning symbol names.
+  struct MethodLink {
+    std::string class_name;
+    std::string method_name;
+    FunctionDecl* declaration = nullptr;
+  };
+  std::vector<MethodLink>& methods() { return methods_; }
+  const std::vector<MethodLink>& methods() const { return methods_; }
+
   std::vector<std::unique_ptr<InterfaceDecl>>& interfaces() { return interfaces_; }
   const std::vector<std::unique_ptr<InterfaceDecl>>& interfaces() const {
     return interfaces_;
@@ -1002,6 +1052,7 @@ class Program {
   std::vector<std::unique_ptr<ClassDecl>> classes_;
   std::vector<std::unique_ptr<TraitDecl>> traits_;
   std::vector<std::unique_ptr<InterfaceDecl>> interfaces_;
+  std::vector<MethodLink> methods_;
 };
 
 }  // namespace nirq

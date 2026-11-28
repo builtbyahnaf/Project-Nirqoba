@@ -253,6 +253,15 @@ Type Type::struct_type(string name, vector<pair<string, Type>> fields) {
   return t;
 }
 
+Type Type::enum_type(string name) {
+  Type t(TypeKind::Enum);
+  t.data_ = make_shared<TypeData>();
+  t.data_->struct_name = move(name);
+  return t;
+}
+
+const string& Type::enum_name() const { return struct_name(); }
+
 Type Type::element_type() const {
   return data_ ? data_->element_type : Type::error();
 }
@@ -323,6 +332,7 @@ string Type::to_string() const {
       return s;
     }
     case TypeKind::Struct:
+    case TypeKind::Enum:
       return struct_name();
     case TypeKind::Error: return "<error>";
   }
@@ -376,6 +386,8 @@ string Type::mangle() const {
     }
     case TypeKind::Struct:
       return "S" + std::to_string(struct_name().size()) + struct_name();
+    case TypeKind::Enum:
+      return "E" + std::to_string(enum_name().size()) + enum_name();
     case TypeKind::Error: return "error";
   }
   return "error";
@@ -417,6 +429,8 @@ bool operator==(const Type& lhs, const Type& rhs) {
     }
     case TypeKind::Struct:
       return lhs.struct_name() == rhs.struct_name();
+    case TypeKind::Enum:
+      return lhs.enum_name() == rhs.enum_name();
     default:
       return true;
   }

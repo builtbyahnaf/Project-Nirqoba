@@ -72,6 +72,21 @@ struct StructInfo {
   Visibility visibility = Visibility::Public;
 };
 
+// A C-style enum: variants numbered from zero, each one an integer constant.
+struct EnumInfo {
+  std::string name;
+  std::vector<std::pair<std::string, long long>> variants;
+  SourceLocation location;
+  std::string module_name;
+};
+
+// The methods a class declared, keyed by the name written at the call site. Each
+// entry points at the flattened function the method became.
+struct ClassInfo {
+  std::string name;
+  std::unordered_map<std::string, const FunctionDecl*> methods;
+};
+
 class TypeChecker {
  public:
   explicit TypeChecker(DiagnosticEngine& diagnostics) : diagnostics_(diagnostics) {}
@@ -90,6 +105,18 @@ class TypeChecker {
   void collect_function_labels(const Stmt& statement);
   // Rejects a forward `goto` that would skip a declaration in its own block.
   void check_jump_initializations(const BlockStmt& block);
+  // Numbers an enum's variants and catalogs the type, so a declared `Color` is an
+  // enum wherever a type is resolved and `Color.Red` is its value.
+  void register_enums(Program& program, bool register_bare);
+  // Registers a class's fields as its instances' shape and links its methods to
+  // the ordinary functions they were flattened into.
+  void register_classes(Program& program);
+  const EnumInfo* find_enum(const std::string& name) const;
+  const ClassInfo* find_class(const std::string& name) const;
+  // `instance.method(args)` is `Class_method(&instance, args)`: the receiver is
+  // the implicit `self` argument, so the written arguments line up after it.
+  Type check_method_call(CallExpr& call, const Type& receiver_type,
+                         const FunctionDecl& method);
 
   // The declared fields of every struct this checker registered, keyed by name,
   // and the struct types whose owning edges can close a cycle. One walk produces
@@ -302,6 +329,9 @@ class TypeChecker {
   // expression is building. Empty when the destination is not a Result.
   Type expected_result_type_;
   std::unordered_map<std::string, StructInfo> structs_;
+  // Enum and class catalogs, both keyed by the name a declaration introduced.
+  std::unordered_map<std::string, EnumInfo> enums_;
+  std::unordered_map<std::string, ClassInfo> classes_;
   StructFieldTable struct_field_table_;
   std::unordered_set<std::string> cyclic_structs_;
 };

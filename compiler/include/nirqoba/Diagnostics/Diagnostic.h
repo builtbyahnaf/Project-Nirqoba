@@ -57,6 +57,12 @@ inline constexpr const char* kNotImplementedYet = "NRQ3034";
 // A `goto` whose target is not a label of the same function, or that would reach
 // a label without initializing what the label's code requires.
 inline constexpr const char* kInvalidGoto = "NRQ3035";
+// A trait or an interface: accepted by the grammar and reserved for the release
+// after 1.0, so the source is well formed and the feature is simply not here yet.
+inline constexpr const char* kReservedAfterMvp = "NRQ3036";
+// A `switch` over a closed value set - a `bool` or an enum - that leaves part of
+// that set unhandled and has no `default` arm.
+inline constexpr const char* kNonExhaustiveSwitch = "NRQ3037";
 inline constexpr const char* kMissingSourceFile = "NRQ5001";
 inline constexpr const char* kInvalidCommandLine = "NRQ5002";
 inline constexpr const char* kToolchainUnavailable = "NRQ5003";

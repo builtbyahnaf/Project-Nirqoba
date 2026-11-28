@@ -1,0 +1,13 @@
+class Point {
+    int x;
+
+    int function sum() {
+        return self.x;
+    }
+}
+
+int function main() {
+    var Point p = Point { x: 3 };
+    print(p.difference());
+    return 0;
+}

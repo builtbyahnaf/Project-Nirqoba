@@ -151,6 +151,33 @@ void Parser::synchronize() {
   }
 }
 
+namespace {
+// A method is a function whose first parameter is the instance it acts on. Moving
+// it out of the class body here means Sema, lowering and the ABI see one ordinary
+// function called `Class_method`, which is the symbol it is emitted under.
+void desugar_class_methods(ClassDecl& decl, Program& program) {
+  const Type self_type = Type::pointer_type(Type::struct_type(decl.name()));
+  for (std::unique_ptr<FunctionDecl>& method : decl.take_methods()) {
+    if (!method) continue;
+    const std::string method_name = method->name();
+    method->set_name(decl.name() + "_" + method_name);
+    Parameter self;
+    self.name = "self";
+    self.type = self_type;
+    self.location = method->location();
+    // The instance belongs to the caller, so the method borrows it rather than
+    // owning a copy: the borrow is what keeps the method from releasing storage
+    // its caller still holds, and the mutability is what lets it write fields.
+    self.borrowed = true;
+    self.mutable_borrow = true;
+    method->parameters().insert(method->parameters().begin(), self);
+    FunctionDecl* flattened = method.get();
+    program.functions().push_back(std::move(method));
+    program.methods().push_back(Program::MethodLink{decl.name(), method_name, flattened});
+  }
+}
+}  // namespace
+
 unique_ptr<Program> Parser::parse_program() {
   auto program = make_unique<Program>();
   // `module` must open the file and every `import` must precede the first
@@ -223,7 +250,10 @@ unique_ptr<Program> Parser::parse_program() {
     if (check(TokenKind::KwClass)) {
       seen_declaration = true;
       unique_ptr<ClassDecl> c = parse_class(vis);
-      if (c) program->classes().push_back(move(c));
+      if (c) {
+        desugar_class_methods(*c, *program);
+        program->classes().push_back(move(c));
+      }
       continue;
     }
     if (check(TokenKind::KwTrait)) {

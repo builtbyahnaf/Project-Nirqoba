@@ -1,0 +1,11 @@
+// An explicit `= value` sets the number at that variant and the next variant
+// continues from it, so Low is 5, High is 6, Critical is 20 and Last is 21.
+enum Priority { Low = 5, High, Critical = 20, Last }
+
+int function main() {
+    print(Priority.Low);
+    print(Priority.High);
+    print(Priority.Critical);
+    print(Priority.Last);
+    return 0;
+}

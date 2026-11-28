@@ -1,0 +1,6 @@
+enum Color { Red, Green, Blue }
+
+int function main() {
+    var Color c = Color.Purple;
+    return 0;
+}

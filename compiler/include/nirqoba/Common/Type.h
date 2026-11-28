@@ -100,6 +100,10 @@ enum class TypeKind {
   ManagedPointer,
   Tuple,
   Struct,
+  // A C-style enum: an integer-backed value whose identity is its declaration and
+  // whose value set is closed. The kind exists so a `switch` can ask which
+  // variants exist; everywhere a value is read it is the integer it is backed by.
+  Enum,
   // Structure of arrays over a struct type: the field set is the struct's, and
   // the payload is one contiguous column per field. Distinct from OwnedArray so
   // no existing path can mistake one for the other.
@@ -161,6 +165,10 @@ class Type {
   static Type managed_pointer_type(Type element_type);
   static Type tuple_type(std::vector<Type> elements);
   static Type struct_type(std::string name, std::vector<std::pair<std::string, Type>> fields = {});
+  // An enum type is named after its declaration. Its variants are not part of the
+  // type: the checker's enum catalog owns them, because exhaustiveness is a
+  // question about the declaration rather than about a value.
+  static Type enum_type(std::string name);
   static Type soa_type(Type element_type);
 
   TypeKind kind() const { return kind_; }
@@ -194,6 +202,7 @@ class Type {
       // records (`int` prints as DA_i64 inside an array element).
       case TypeKind::Int:
       case TypeKind::I64:
+      case TypeKind::Enum:
       case TypeKind::U64:
       case TypeKind::F64:
       case TypeKind::String:
@@ -255,6 +264,9 @@ class Type {
   const std::string& resource_domain() const;
   bool is_tuple() const { return kind_ == TypeKind::Tuple; }
   bool is_struct() const { return kind_ == TypeKind::Struct; }
+  bool is_enum() const { return kind_ == TypeKind::Enum; }
+  // The declared name of an enum type, stored where a struct keeps its own.
+  const std::string& enum_name() const;
   bool is_soa() const { return kind_ == TypeKind::Soa; }
   // The struct whose field set this SoA presents.
   Type soa_element() const { return is_soa() ? element_type() : Type::error(); }
@@ -270,8 +282,11 @@ class Type {
            kind_ == TypeKind::U32 || kind_ == TypeKind::U64;
   }
 
+  // An enum is integer-backed: it compares, switches and prints as its value.
+  // The enum kind is kept for diagnostics and exhaustiveness, not to make the
+  // value unreadable as the integer it is.
   bool is_integer() const {
-    return is_signed_integer() || is_unsigned_integer();
+    return is_signed_integer() || is_unsigned_integer() || is_enum();
   }
 
   bool is_float() const {
@@ -299,6 +314,7 @@ class Type {
       case TypeKind::Char: return 32;
       case TypeKind::Int:
       case TypeKind::I64:
+      case TypeKind::Enum:
       case TypeKind::U64:
       case TypeKind::F64: return 64;
       default: return 0;

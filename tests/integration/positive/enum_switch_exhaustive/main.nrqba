@@ -1,0 +1,19 @@
+// A C-style enum numbers its variants from zero, and naming every variant makes a
+// switch over it complete without a `default` arm.
+enum Color { Red, Green, Blue }
+
+int function name_of(Color c) {
+    switch (c) {
+        case Color.Red: { return 1; }
+        case Color.Green: { return 2; }
+        case Color.Blue: { return 3; }
+    }
+    return 0;
+}
+
+int function main() {
+    var Color c = Color.Green;
+    print(name_of(c));
+    print(name_of(Color.Blue));
+    return 0;
+}

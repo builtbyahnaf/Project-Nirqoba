@@ -2564,6 +2564,19 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       }
 
       std::vector<tir::Value> arg_vals;
+      // `instance.method(...)` is `Class_method(&instance, ...)`: the instance is
+      // the implicit first argument, addressed rather than copied so the method
+      // acts on the object the caller owns.
+      if (call.is_method_call() && call.receiver() != nullptr) {
+        // A pointer receiver already is the instance's address; a value receiver is
+        // addressed by the slot that holds it.
+        const tir::Value self_ptr =
+            call.receiver()->type().is_pointer()
+                ? lower_expression(*call.receiver(), function)
+                : resolve_lvalue_ptr(*call.receiver(), function);
+        if (!self_ptr.is_valid()) return tir::Value{};
+        arg_vals.push_back(self_ptr);
+      }
       const bool release_call = is_release_callee(
           call.has_resolved_symbol() ? call.resolved_symbol() : call.callee());
       const bool previous_release_argument = lowering_release_argument_;
@@ -2864,6 +2877,18 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
     }
     case Expr::Kind::MemberAccess: {
       const auto& mem = static_cast<const MemberAccessExpr&>(expr);
+      // `Color.Red` is a constant: the checker resolved the variant, so no base is
+      // evaluated and no field is addressed.
+      if (mem.is_enum_variant()) {
+        tir::Value constant = function.allocate_value(expr.type());
+        tir::Op op;
+        op.kind = tir::OpKind::ConstantInt;
+        op.location = mem.location();
+        op.integer_value = mem.enum_value();
+        op.result = constant;
+        function.add_operation(std::move(op));
+        return constant;
+      }
       // `ps[i].field` addresses one column element: the column base is scaled by the
       // element count, which only the lowering can read, so the pair is one op.
       if (mem.base().kind() == Expr::Kind::Index) {
@@ -2898,7 +2923,39 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
           return loaded;
         }
       }
-      const tir::Value base_val = lower_expression(mem.base(), function);
+      tir::Value base_val = lower_expression(mem.base(), function);
+      // A field read through a pointer - `self.x` inside a method - addresses the
+      // field inside the pointee and loads it: the one dereference the source did
+      // not spell, and the reason the read is a GEP rather than an extract.
+      if (base_val.is_valid() && base_val.type.is_pointer() &&
+          base_val.type.element_type().is_struct()) {
+        const Type pointee = base_val.type.element_type();
+        const Type field_type = expr.type().is_valid() ? expr.type() : Type::error();
+        int member_index = -1;
+        for (size_t index = 0; index < pointee.struct_fields().size(); ++index) {
+          if (pointee.struct_fields()[index].first == mem.member()) {
+            member_index = static_cast<int>(index);
+            break;
+          }
+        }
+        tir::Value field_ptr = function.allocate_value(field_type);
+        tir::Op gep;
+        gep.kind = tir::OpKind::GetElementPtr;
+        gep.location = mem.location();
+        gep.lhs = base_val;
+        gep.field_index = member_index;
+        gep.string_value = mem.member();
+        gep.result = field_ptr;
+        function.add_operation(std::move(gep));
+        tir::Value loaded = function.allocate_value(field_type);
+        tir::Op load;
+        load.kind = tir::OpKind::Load;
+        load.location = mem.location();
+        load.lhs = field_ptr;
+        load.result = loaded;
+        function.add_operation(std::move(load));
+        return loaded;
+      }
       const Type result_type = expr.type().is_valid() ? expr.type() : Type::error();
       const int field_idx = mem.is_tuple_access() ? mem.tuple_index() : -1;
 
@@ -3200,7 +3257,12 @@ tir::Value TirBuilder::resolve_lvalue_ptr(const Expr& target, tir::Function& fun
         return column_ptr;
       }
     }
-    tir::Value base_ptr = resolve_lvalue_ptr(mem_expr.base(), function);
+    // A pointer base names the instance itself, so it is already the address to
+    // reach through; a value base is addressed by the slot that holds it.
+    tir::Value base_ptr =
+        mem_expr.base().type().is_pointer()
+            ? lower_expression(mem_expr.base(), function)
+            : resolve_lvalue_ptr(mem_expr.base(), function);
     if (!base_ptr.is_valid()) return tir::Value{};
     Type field_type = mem_expr.type().is_valid() ? mem_expr.type() : Type::error();
     tir::Value field_ptr = function.allocate_value(
@@ -3211,8 +3273,10 @@ tir::Value TirBuilder::resolve_lvalue_ptr(const Expr& target, tir::Function& fun
     gep.location = mem_expr.location();
     gep.lhs = base_ptr;
     gep.field_index = mem_expr.is_tuple_access() ? mem_expr.tuple_index() : -1;
-    if (!mem_expr.is_tuple_access() && base_ptr.type.is_struct()) {
-      const auto& fields = base_ptr.type.struct_fields();
+    const Type addressed =
+        base_ptr.type.is_pointer() ? base_ptr.type.element_type() : base_ptr.type;
+    if (!mem_expr.is_tuple_access() && addressed.is_struct()) {
+      const auto& fields = addressed.struct_fields();
       for (std::size_t index = 0; index < fields.size(); ++index) {
         if (fields[index].first == mem_expr.member()) {
           gep.field_index = static_cast<int>(index);
