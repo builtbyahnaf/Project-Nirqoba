@@ -439,6 +439,32 @@ static bool block_falls_through(const BlockStmt& block) {
   return true;
 }
 
+static bool contains_switch_break(const Stmt& stmt) {
+  switch (stmt.kind()) {
+    case Stmt::Kind::Break:
+      return true;
+    case Stmt::Kind::Block: {
+      const auto& block = static_cast<const BlockStmt&>(stmt);
+      for (const StmtPtr& child : block.statements()) {
+        if (contains_switch_break(*child)) return true;
+      }
+      return false;
+    }
+    case Stmt::Kind::If: {
+      const auto& if_stmt = static_cast<const IfStmt&>(stmt);
+      if (contains_switch_break(if_stmt.then_branch())) return true;
+      return if_stmt.has_else() && contains_switch_break(*if_stmt.else_branch());
+    }
+    case Stmt::Kind::Label: {
+      const auto& label = static_cast<const LabelStmt&>(stmt);
+      return label.body() != nullptr && contains_switch_break(*label.body());
+    }
+    // Nested loops and switches own their own `break`.
+    default:
+      return false;
+  }
+}
+
 static bool statement_can_fall_through(const Stmt& stmt) {
   switch (stmt.kind()) {
     case Stmt::Kind::Return:
@@ -451,6 +477,25 @@ static bool statement_can_fall_through(const Stmt& stmt) {
       const bool then_falls = block_falls_through(if_stmt.then_branch());
       const bool else_falls = statement_can_fall_through(*if_stmt.else_branch());
       return then_falls || else_falls;
+    }
+    case Stmt::Kind::Switch: {
+      const auto& sw = static_cast<const SwitchStmt&>(stmt);
+      bool has_default = false;
+      for (const SwitchCase& arm : sw.cases()) {
+        if (!arm.label) has_default = true;
+        if (!arm.body) return true;
+        if (block_falls_through(*arm.body) || contains_switch_break(*arm.body))
+          return true;
+      }
+      return !has_default;
+    }
+    case Stmt::Kind::Expression: {
+      const auto& expr = static_cast<const ExprStmt&>(stmt).expr();
+      if (expr.kind() == Expr::Kind::Call &&
+          static_cast<const CallExpr&>(expr).callee() == "unreachable") {
+        return false;
+      }
+      return true;
     }
     default:
       return true;
