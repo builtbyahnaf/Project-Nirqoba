@@ -50,6 +50,9 @@ class Parser {
   // `var <type> <name> = value;` alternative.
   StmtPtr parse_type_first_declaration(bool nullable, BindingKind binding);
   bool starts_type_first_declaration() const;
+  // Token-level mirror of parse_type_annotation, used only to decide whether a
+  // statement begins with a type. Answers the offset just past the type's tokens.
+  std::size_t skip_type_tokens(std::size_t offset) const;
   StmtPtr parse_destructuring();
   StmtPtr parse_assignment_or_expression();
   StmtPtr parse_if();

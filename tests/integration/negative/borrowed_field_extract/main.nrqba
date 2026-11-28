@@ -1,7 +1,7 @@
 struct Doc { borrow ptr int value; }
 
 int function main() {
-    @Nullable var escaped: ptr int = nullptr;
+    @Nullable var ptr int escaped = nullptr;
     {
         var x = 5;
         var d = Doc { value: &x };

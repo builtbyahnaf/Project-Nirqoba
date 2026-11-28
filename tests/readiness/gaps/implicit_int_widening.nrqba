@@ -4,7 +4,7 @@ struct Counter {
 }
 
 int function main() {
-    var counter: Counter = Counter {0};
+    var Counter counter = Counter {0};
     counter.hits = counter.hits + 1;
     print(counter.hits);
     return 0;

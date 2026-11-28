@@ -5,7 +5,7 @@ struct Doc {
 }
 
 int function main() {
-    var x: int = 5;
+    var int x = 5;
     var d = Doc { tag: 1, value: &x };
     d.value[0] = 9;
     print(x + d.tag);

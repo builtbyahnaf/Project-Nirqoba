@@ -8,7 +8,7 @@
 extern void function nrq_array_free(ptr int buffer);
 
 int function main() {
-    var values: dynamic_array<int> = memory.dynamic_array<int>();
+    var dynamic_array<int> values = memory.dynamic_array<int>();
     memory.array_append(values, 42);
     print(memory.array_live_count());
     nrq_array_free(values);

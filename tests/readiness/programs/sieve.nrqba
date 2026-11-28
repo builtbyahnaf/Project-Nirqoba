@@ -1,6 +1,6 @@
 // Sieve of Eratosthenes: bool arrays, nested loops, accumulation.
 int function main() {
-    var composite: bool[120] = [false, false, false, false, false, false, false, false, false, false,
+    var bool[120] composite = [false, false, false, false, false, false, false, false, false, false,
                                 false, false, false, false, false, false, false, false, false, false,
                                 false, false, false, false, false, false, false, false, false, false,
                                 false, false, false, false, false, false, false, false, false, false,

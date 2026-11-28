@@ -7,6 +7,6 @@ struct S {
 
 int function main() {
     var s = S { a: 1 };
-    var p: ptr S = &s;
+    var ptr S p = &s;
     return 0;
 }

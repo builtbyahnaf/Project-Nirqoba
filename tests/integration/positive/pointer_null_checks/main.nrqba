@@ -2,7 +2,7 @@
 // can be assigned to an existing pointer binding. The literal must be retyped at the
 // destination, otherwise it would compare as integer zero.
 int function main() {
-    var s: int = 5;
+    var int s = 5;
     @Nullable var ptr int p = &s;
     print(p is nullptr);
     p = nullptr;

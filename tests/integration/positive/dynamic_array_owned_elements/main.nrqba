@@ -8,9 +8,9 @@
 int function main() {
     {
         var texts = memory.dynamic_array<string_owned>();
-        var first: string_owned = file.read_text_owned("tests/integration/positive/dynamic_array_owned_elements/a.txt");
-        var second: string_owned = file.read_text_owned("tests/integration/positive/dynamic_array_owned_elements/b.txt");
-        var third: string_owned = file.read_text_owned("tests/integration/positive/dynamic_array_owned_elements/c.txt");
+        var string_owned first = file.read_text_owned("tests/integration/positive/dynamic_array_owned_elements/a.txt");
+        var string_owned second = file.read_text_owned("tests/integration/positive/dynamic_array_owned_elements/b.txt");
+        var string_owned third = file.read_text_owned("tests/integration/positive/dynamic_array_owned_elements/c.txt");
         memory.array_append(texts, first);
         memory.array_append(texts, second);
         memory.array_append(texts, third);

@@ -5,7 +5,7 @@ bool function is_digit(char c) {
 }
 
 int function main() {
-    var input: char[10] = ['1', '2', ' ', '+', ' ', '3', '4', ' ', '*', '2'];
+    var char[10] input = ['1', '2', ' ', '+', ' ', '3', '4', ' ', '*', '2'];
     var numbers = 0;
     var operators = 0;
     var index = 0;

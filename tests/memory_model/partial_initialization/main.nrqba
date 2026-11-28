@@ -5,7 +5,7 @@ struct Holder {
 }
 
 int function main() {
-    var holder: Holder = uninit;
+    var Holder holder = uninit;
     holder.tag = 4;
     holder.data = memory.allocate<int>(1);
     *holder.data = 6;

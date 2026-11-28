@@ -733,7 +733,15 @@ StmtPtr Parser::parse_statement() {
   if (check(TokenKind::LBrace)) return parse_block();
   if ((check(TokenKind::KwLet) || check(TokenKind::KwVar)) &&
       (peek(1).kind == TokenKind::LParen || peek(1).kind == TokenKind::LBracket)) {
-    return parse_destructuring();
+    // `var (int, int) pair = ...` declares a tuple-typed value, while
+    // `var (a, b) = ...` is a destructuring pattern. The two share their first
+    // token, and only a type can be followed by a name and an initializer.
+    const std::size_t after_pattern = skip_type_tokens(1);
+    const bool tuple_typed_declaration =
+        peek(1).kind == TokenKind::LParen &&
+        peek(after_pattern).kind == TokenKind::Identifier &&
+        peek(after_pattern + 1).kind == TokenKind::Equal;
+    if (!tuple_typed_declaration) return parse_destructuring();
   }
   if (check(TokenKind::At)) {
     advance();  // '@'
@@ -840,7 +848,7 @@ StmtPtr Parser::parse_destructuring() {
 
 bool Parser::starts_type_first_declaration() const {
   if (is_type_keyword(peek().kind)) return true;
-  if (!check(TokenKind::Identifier)) return false;
+  if (!check(TokenKind::Identifier) && peek().kind != TokenKind::LParen) return false;
   if (peek().text == "ptr" &&
       (is_type_keyword(peek(1).kind) || peek(1).kind == TokenKind::Identifier))
     return true;
@@ -849,34 +857,79 @@ bool Parser::starts_type_first_declaration() const {
        peek().text == "soa" || peek().text == "Result") &&
       peek(1).kind == TokenKind::Less)
     return true;
-  // A user-defined type starts a declaration only when the name after it opens an
-  // initializer or is the malformed `Point p;` case; otherwise the statement stays an
-  // expression.
-  if (peek(1).kind == TokenKind::Identifier) {
-    const TokenKind after_name = peek(2).kind;
+  // Every other shape - a tuple, an array of a named type, `dynamic_array<T>`, a
+  // qualified name - begins with a token an expression statement can also begin
+  // with, so the declaration is confirmed by scanning the whole type and asking
+  // whether a name and an initializer follow it. `values[0] = 5;` scans as a type
+  // followed by `=`, which fails the name test and stays an expression.
+  const std::size_t after_type = skip_type_tokens(0);
+  if (after_type > 0 && peek(after_type).kind == TokenKind::Identifier) {
+    const TokenKind after_name = peek(after_type + 1).kind;
     return after_name == TokenKind::Equal || after_name == TokenKind::Semicolon;
   }
-  // Qualified type: `module.Point p`, `memory.owned_array<int> a`. Bounded by the
-  // token count so lookahead never scans past EOF.
-  std::size_t lookahead = 1;
-  while (position_ + lookahead + 1 < tokens_.size() &&
-         peek(lookahead).kind == TokenKind::Dot &&
-         peek(lookahead + 1).kind == TokenKind::Identifier)
-    lookahead += 2;
-  if (lookahead > 1) {
-    if (peek(lookahead).kind == TokenKind::Identifier) {
-      const TokenKind after_name = peek(lookahead + 1).kind;
-      return after_name == TokenKind::Equal || after_name == TokenKind::Semicolon;
+  return false;
+}
+
+std::size_t Parser::skip_type_tokens(std::size_t offset) const {
+  if (peek(offset).kind == TokenKind::EndOfFile) return offset;
+
+  if (peek(offset).text == "ptr" &&
+      (is_type_keyword(peek(offset + 1).kind) ||
+       peek(offset + 1).kind == TokenKind::Identifier ||
+       peek(offset + 1).kind == TokenKind::LParen)) {
+    return skip_type_tokens(offset + 1);
+  }
+
+  if (peek(offset).kind == TokenKind::LParen) {
+    // A tuple type: skip to the parenthesis that closes the one we are on.
+    int depth = 0;
+    while (true) {
+      const TokenKind kind = peek(offset).kind;
+      if (kind == TokenKind::EndOfFile) return offset;
+      if (kind == TokenKind::LParen) ++depth;
+      else if (kind == TokenKind::RParen) --depth;
+      ++offset;
+      if (depth == 0) break;
     }
-    // A qualified generic is a type only for the builtin containers; a call such as
-    // `memory.allocate<byte>(1)` starts with the same shape but is an expression.
-    if (peek(lookahead).kind == TokenKind::Less) {
-      const std::string& bare = peek(lookahead - 1).text;
-      return bare == "owned_array" || bare == "array_view" || bare == "soa" ||
-             bare == "managed" || bare == "owned_ptr";
+  } else if (is_type_keyword(peek(offset).kind) ||
+             peek(offset).kind == TokenKind::Identifier) {
+    ++offset;
+    // Generic arguments and qualified names may follow in either order.
+    while (true) {
+      if (peek(offset).kind == TokenKind::Less) {
+        int depth = 0;
+        while (true) {
+          const TokenKind kind = peek(offset).kind;
+          if (kind == TokenKind::EndOfFile) return offset;
+          if (kind == TokenKind::Less) ++depth;
+          else if (kind == TokenKind::Greater) --depth;
+          ++offset;
+          if (depth == 0) break;
+        }
+      } else if (peek(offset).kind == TokenKind::Dot &&
+                 peek(offset + 1).kind == TokenKind::Identifier) {
+        offset += 2;
+      } else {
+        break;
+      }
+    }
+  } else {
+    return offset;
+  }
+
+  // Array suffixes: `[N]`, `[]`, and several of them.
+  while (peek(offset).kind == TokenKind::LBracket) {
+    int depth = 0;
+    while (true) {
+      const TokenKind kind = peek(offset).kind;
+      if (kind == TokenKind::EndOfFile) return offset;
+      if (kind == TokenKind::LBracket) ++depth;
+      else if (kind == TokenKind::RBracket) --depth;
+      ++offset;
+      if (depth == 0) break;
     }
   }
-  return false;
+  return offset;
 }
 
 StmtPtr Parser::parse_type_first_declaration(bool nullable, BindingKind binding) {
@@ -936,24 +989,28 @@ StmtPtr Parser::parse_variable_declaration(bool nullable) {
   const BindingKind binding = keyword.kind == TokenKind::KwLet     ? BindingKind::Let
                               : keyword.kind == TokenKind::KwVar   ? BindingKind::Var
                                                                    : BindingKind::Const;
-  // `var ptr int g = NULL;` is the readable type-first alternative to
-  // `var g: ptr int = NULL;`; both remain valid.
+  // The explicit type is written before the name, so a declaration that starts
+  // with a type is the only form that carries one.
   if (starts_type_first_declaration())
     return parse_type_first_declaration(nullable, binding);
   if (!check(TokenKind::Identifier)) {
     error_at(peek(), diag::kExpectedToken,
-             "expected a variable name after '" + keyword.text + "', found " +
+             "expected a variable name or a type after '" + keyword.text + "', found " +
                  describe_token(peek()));
     synchronize();
     return nullptr;
   }
   const Token name = advance();
 
-  bool has_annotation = false;
-  Type annotation;
-  if (match(TokenKind::Colon)) {
-    has_annotation = true;
-    annotation = parse_type_annotation();
+  // `var x: int = 5;` is the old name-first spelling. It is reported at the colon
+  // rather than parsed, because the type belongs in front of the name.
+  if (check(TokenKind::Colon)) {
+    const Token colon = advance();
+    error_at(colon, diag::kExpectedToken,
+             "explicit types are written before the name: '" + keyword.text +
+                 " <type> " + name.text + " = ...'");
+    synchronize();
+    return nullptr;
   }
 
   if (!check(TokenKind::Equal)) {
@@ -963,20 +1020,10 @@ StmtPtr Parser::parse_variable_declaration(bool nullable) {
     return nullptr;
   }
   advance();  // '='
-  ExprPtr initializer;
-  if (check(TokenKind::Identifier) && peek().text == "uninit") {
-    const Token uninit_token = advance();
-    if (!has_annotation || !annotation.is_struct())
-      error_at(uninit_token, diag::kTypeMismatch,
-               "'uninit' requires an explicit struct type annotation");
-    initializer = make_unique<StructInitExpr>(uninit_token.location,
-                                              annotation.to_string());
-  } else {
-    initializer = parse_expression();
-  }
+  ExprPtr initializer = parse_expression();
   expect(TokenKind::Semicolon, "after the variable initializer");
   return make_unique<VariableDeclarationStmt>(keyword.location, binding, name.text,
-                                              has_annotation, annotation,
+                                              false, Type::error(),
                                               move(initializer), nullable);
 }
 

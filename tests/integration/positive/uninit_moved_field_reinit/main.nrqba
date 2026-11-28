@@ -1,7 +1,7 @@
 // An initialized field can be moved out and reinitialized.
 struct Holder { owned ptr int data; int tag; }
 int function main() {
-    var h: Holder = uninit;
+    var Holder h = uninit;
     h.tag = 1;
     h.data = memory.allocate<int>(1);
     *h.data = 7;

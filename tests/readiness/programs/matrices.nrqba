@@ -1,8 +1,8 @@
 // Matrix multiplication: multidimensional fixed arrays, nested loops.
 int function main() {
-    var a: int[2][3] = [[1, 2, 3], [4, 5, 6]];
-    var b: int[3][2] = [[7, 8], [9, 10], [11, 12]];
-    var c: int[2][2] = [[0, 0], [0, 0]];
+    var int[2][3] a = [[1, 2, 3], [4, 5, 6]];
+    var int[3][2] b = [[7, 8], [9, 10], [11, 12]];
+    var int[2][2] c = [[0, 0], [0, 0]];
 
     for (var row = 0; row < 2; row += 1) {
         for (var col = 0; col < 2; col += 1) {

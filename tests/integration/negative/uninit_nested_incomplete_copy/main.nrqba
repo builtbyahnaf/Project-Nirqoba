@@ -2,8 +2,8 @@
 struct Inner { shared ptr int data; int tag; }
 struct Outer { Inner inner; int extra; }
 int function main() {
-    var o: Outer = uninit;
+    var Outer o = uninit;
     o.inner.data = memory.shared_allocate<int>(1);
-    var copy: Inner = o.inner;
+    var Inner copy = o.inner;
     return 0;
 }

@@ -2,8 +2,8 @@
 // pointer prints NULL so absence is distinguishable from address zero. §8.7: the
 // null pointer literal is `nullptr` and takes its type from the declaration.
 int function main() {
-    var s: int = 41;
-    var p: ptr int = &s;
+    var int s = 41;
+    var ptr int p = &s;
     print(p);
     @Nullable var ptr int q = nullptr;
     print(q);

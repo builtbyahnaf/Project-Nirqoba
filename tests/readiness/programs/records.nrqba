@@ -18,7 +18,7 @@ f64 function inventory_value(Product[4] items) {
 }
 
 int function main() {
-    var items: Product[4] = [
+    var Product[4] items = [
         Product {"bolt", 100, 0.25},
         Product {"nut", 250, 0.10},
         Product {"washer", 40, 0.05},

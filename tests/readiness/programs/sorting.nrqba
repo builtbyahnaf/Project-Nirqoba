@@ -2,7 +2,7 @@
 // Note: array arguments are passed by value, so the sort happens in `main`
 // rather than in a helper (see docs/readiness.md, "aggregate arguments").
 int function main() {
-    var values: int[10] = [9, 4, 7, 1, 8, 2, 6, 3, 5, 0];
+    var int[10] values = [9, 4, 7, 1, 8, 2, 6, 3, 5, 0];
     var i = 1;
     while (i < 10) {
         let key = values[i];

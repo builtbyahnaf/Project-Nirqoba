@@ -11,7 +11,7 @@ int function main() {
     print(text[4]);
     print(text[1] == 'e');
     print(text[text.length - 1]);
-    var owned: string_owned = string.from_int(1234);
+    var string_owned owned = string.from_int(1234);
     print(owned.length);
     print(owned[0]);
     print(owned[owned.length - 1]);

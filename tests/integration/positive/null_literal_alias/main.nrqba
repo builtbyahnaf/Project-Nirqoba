@@ -7,7 +7,7 @@ int function main() {
     if (g is nullptr) {
         print(2);
     }
-    var s: int = 5;
+    var int s = 5;
     @Nullable var ptr int p = &s;
     if (p is not NULL) {
         print(*p);

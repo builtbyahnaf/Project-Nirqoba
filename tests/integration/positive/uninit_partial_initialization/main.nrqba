@@ -1,7 +1,7 @@
 // Fields are initialized individually after `uninit`.
 struct Holder { owned ptr int data; shared ptr int count; int tag; }
 int function main() {
-    var h: Holder = uninit;
+    var Holder h = uninit;
     h.tag = 3;
     h.data = memory.allocate<int>(1);
     *h.data = 4;

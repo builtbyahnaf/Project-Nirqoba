@@ -12,7 +12,7 @@ struct Holder {
 }
 
 int function main() {
-    var holder: Holder = uninit;
+    var Holder holder = uninit;
     holder.rows = memory.owned_soa<Point>(2);
     holder.tag = 4;
     holder.rows[0].x = 8;

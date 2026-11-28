@@ -22,10 +22,10 @@ int function array_sum(int[3] values) {
 }
 
 int function main() {
-    var origin: Point = Point {0, 0};
-    var corner: Point = Point {x: 3, y: 4};
-    var pair: (int, int) = (7, 11);
-    var values: int[3] = [1, 2, 3];
+    var Point origin = Point {0, 0};
+    var Point corner = Point {x: 3, y: 4};
+    var (int, int) pair = (7, 11);
+    var int[3] values = [1, 2, 3];
     print(distance(origin, corner) + pair_sum(pair) + array_sum(values));
     return 0;
 }

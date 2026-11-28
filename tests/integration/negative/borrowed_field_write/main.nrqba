@@ -4,7 +4,7 @@ struct Doc {
 }
 
 int function main() {
-    var x: int = 5;
+    var int x = 5;
     var d = Doc { value: &x };
     d.value[0] = 9;
     return 0;

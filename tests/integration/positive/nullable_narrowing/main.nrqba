@@ -1,6 +1,6 @@
 // A nullable pointer is dereferenced only inside a branch that proves it non-null.
 int function main() {
-    var s: int = 11;
+    var int s = 11;
     @Nullable var ptr int p = &s;
     if (p is not nullptr) {
         print(*p);

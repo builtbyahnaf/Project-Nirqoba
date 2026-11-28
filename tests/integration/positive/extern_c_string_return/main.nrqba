@@ -7,9 +7,9 @@
 extern ptr u8 function strchr(ptr byte text, int ch);
 
 int function main() {
-    var start: string = strchr("nirqoba", 113);
+    var string start = strchr("nirqoba", 113);
     print(start);
-    var missing: ptr u8 = strchr("nirqoba", 122);
+    var ptr u8 missing = strchr("nirqoba", 122);
     print(missing == nullptr);
     return 0;
 }

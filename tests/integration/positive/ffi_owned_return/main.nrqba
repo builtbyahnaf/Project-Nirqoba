@@ -6,7 +6,7 @@
 extern string_owned function get_c_string();
 
 int function main() {
-    var text: string_owned = get_c_string();
+    var string_owned text = get_c_string();
     print(text);
     return 0;
 }

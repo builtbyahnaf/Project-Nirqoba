@@ -2,7 +2,7 @@
 struct Inner { owned ptr int data; }
 struct Outer { Inner inner; shared ptr int extra; int tag; }
 int function main() {
-    var o: Outer = uninit;
+    var Outer o = uninit;
     o.inner = Inner { data: memory.allocate<int>(1) };
     *o.inner.data = 5;
     o.extra = memory.shared_allocate<int>(1);

@@ -1,7 +1,7 @@
 // Returning a partially initialized aggregate is rejected.
 struct Holder { int tag; int other; }
 Holder function make() {
-    var h: Holder = uninit;
+    var Holder h = uninit;
     h.tag = 1;
     return h;
 }

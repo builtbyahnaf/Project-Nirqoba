@@ -36,18 +36,18 @@ int function fill(int[3] buffer, int seed) {
 }
 
 int function main() {
-    var origin: Point = Point {0, 0};
-    var corner: Point = Point {x: 3, y: 4};
+    var Point origin = Point {0, 0};
+    var Point corner = Point {x: 3, y: 4};
     print(distance_squared(origin, corner));
 
-    var points: Point[2] = [Point {1, 2}, Point {7, 8}];
+    var Point[2] points = [Point {1, 2}, Point {7, 8}];
     print(points[1].y);
 
     // Nested array dimensions read left to right: two rows of three.
-    var grid: int[2][3] = [[1, 2, 3], [4, 5, 6]];
+    var int[2][3] grid = [[1, 2, 3], [4, 5, 6]];
     print(grid[1][2]);
 
-    var buffer: int[3] = [0, 0, 0];
+    var int[3] buffer = [0, 0, 0];
     print(fill(buffer, 10));
     print(buffer[0] + buffer[1] + buffer[2]);
 

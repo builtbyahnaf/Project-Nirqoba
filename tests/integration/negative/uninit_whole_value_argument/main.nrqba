@@ -2,7 +2,7 @@
 struct Holder { shared ptr int data; int tag; }
 void function sink(Holder value) { }
 int function main() {
-    var h: Holder = uninit;
+    var Holder h = uninit;
     h.tag = 1;
     sink(h);
     return 0;

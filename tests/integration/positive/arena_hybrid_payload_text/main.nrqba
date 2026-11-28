@@ -12,7 +12,7 @@ struct Node {
 
 Node* function build_chain(int depth) {
     var node = memory.allocate<Node>(32);
-    var text: string_owned = file.read_text_owned("tests/integration/positive/arena_hybrid_payload_text/a.txt");
+    var string_owned text = file.read_text_owned("tests/integration/positive/arena_hybrid_payload_text/a.txt");
     if (depth > 0) {
         var child = build_chain(depth - 1);
         *node = Node { name: text, next: child };

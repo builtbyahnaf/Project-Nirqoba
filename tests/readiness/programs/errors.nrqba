@@ -17,7 +17,7 @@ int function parse_positive(int value) {
 }
 
 int function main() {
-    var status: int[1] = [0];
+    var int[1] status = [0];
     print(divide(10, 2, status));
     print(status[0]);
     print(divide(10, 0, status));

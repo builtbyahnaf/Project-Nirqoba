@@ -17,7 +17,7 @@ int function find(int[12] values, int target) {
 }
 
 int function main() {
-    var values: int[12] = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24];
+    var int[12] values = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24];
     print(find(values, 2));
     print(find(values, 14));
     print(find(values, 24));

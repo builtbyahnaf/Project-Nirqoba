@@ -8,7 +8,7 @@ int function main() {
             print("arm one");
         }
         case 2: {
-            var text: string_owned = string.from_int(42);
+            var string_owned text = string.from_int(42);
             defer print("arm two finished");
             defer file.free_text(text);
             print(text);
@@ -22,7 +22,7 @@ int function main() {
     // A `break` inside an arm runs that arm's cleanups before leaving the switch.
     switch (code) {
         case 2: {
-            var again: string_owned = string.from_int(7);
+            var string_owned again = string.from_int(7);
             defer print("arm two broke out");
             defer file.free_text(again);
             print(again);

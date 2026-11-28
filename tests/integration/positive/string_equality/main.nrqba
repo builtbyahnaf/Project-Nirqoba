@@ -14,7 +14,7 @@ int function main() {
     print(joined == left);
     print(joined != right);
     print(left == "abd");
-    var owned: string_owned = string.from_int(7);
+    var string_owned owned = string.from_int(7);
     print(owned == "7");
     print(owned != left);
     return 0;

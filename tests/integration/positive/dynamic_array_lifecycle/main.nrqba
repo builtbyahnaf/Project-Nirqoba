@@ -4,7 +4,7 @@
 // third words, and the live count is the observable proof that the container's
 // lifecycle starts and ends with nothing outstanding.
 int function main() {
-    var values: dynamic_array<int> = memory.dynamic_array<int>();
+    var dynamic_array<int> values = memory.dynamic_array<int>();
     print(values.length);
     print(values.capacity);
     print(memory.array_live_count());

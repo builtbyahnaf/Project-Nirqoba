@@ -1,6 +1,6 @@
 // A partial aggregate must be mutable so its fields can be initialized.
 struct Holder { owned ptr int data; }
 int function main() {
-    let h: Holder = uninit;
+    let Holder h = uninit;
     return 0;
 }
