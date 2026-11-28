@@ -1,0 +1,1031 @@
+// runtime/src/scheduler.cpp
+// Coroutine runtime, configurable CPU/IO worker pools, non-blocking timer/IO
+// reactor, structured concurrency scopes, and cooperative cancellation.
+//
+// Synchronous isolation: nothing in this translation unit allocates queues or
+// spawns threads until a program explicitly invokes `task_scope`, `launch`,
+// `launch_io`, `task.sleep`, or `task.io_work`. Synchronous programs pay only
+// a single relaxed atomic check at shutdown.
+
+#include "nirqoba/runtime/scheduler.h"
+#include "nirqoba/runtime/fatal.h"
+
+#include "runtime_shutdown.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <queue>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+enum class TaskState : int32_t {
+  Pending = 0,
+  Running = 1,
+  Suspended = 2,
+  Completed = 3,
+  Failed = 4,
+  Cancelled = 5,
+};
+
+// Two-phase atomic execution state preventing concurrent step execution and
+// lost wakeups between coroutine suspension and waiter notification.
+enum ExecState : int32_t {
+  ExecIdle = 0,
+  ExecRunning = 1,
+  ExecSuspended = 2,
+  ExecScheduled = 3,
+  ExecReschedulePending = 4,
+};
+
+struct TaskScope;
+
+struct Task {
+  std::atomic<uint32_t> refs{1};
+  std::mutex mutex;
+  std::condition_variable done_cv;
+
+  TaskState state = TaskState::Pending;
+  std::atomic<int32_t> exec_state{ExecIdle};
+  std::atomic<bool> cancel_requested{false};
+  bool has_started = false;
+
+  int32_t pool_kind = NRQ_TASK_POOL_CPU;
+  void* frame = nullptr;
+  nrq_task_step_fn step_fn = nullptr;
+
+  int64_t result_bits = 0;
+  int64_t error_code = 0;
+
+  TaskScope* parent_scope = nullptr;
+  std::vector<Task*> waiters;
+
+  bool is_terminal() const {
+    return state == TaskState::Completed ||
+           state == TaskState::Failed ||
+           state == TaskState::Cancelled;
+  }
+};
+
+struct TaskScope {
+  std::mutex mutex;
+  std::condition_variable done_cv;
+
+  TaskScope* parent = nullptr;
+  Task* owning_task = nullptr;
+  std::vector<Task*> children;
+  std::vector<TaskScope*> child_scopes;
+  size_t pending_children = 0;
+  int64_t error_code = 0;
+  bool cancelled = false;
+  bool exiting = false;
+};
+
+struct TimerEntry {
+  Clock::time_point deadline;
+  Task* task = nullptr;
+
+  bool operator>(const TimerEntry& other) const {
+    return deadline > other.deadline;
+  }
+};
+
+struct WorkerPool {
+  std::mutex mutex;
+  std::condition_variable cv;
+  std::deque<Task*> queue;
+  std::vector<std::thread> workers;
+  bool stopping = false;
+};
+
+struct Scheduler {
+  std::mutex lifecycle_mutex;
+  std::atomic<bool> initialized{false};
+  int64_t configured_cpu_workers = 0;
+  int64_t configured_io_workers = 0;
+  int64_t active_cpu_workers = 0;
+  int64_t active_io_workers = 0;
+
+  WorkerPool cpu_pool;
+  WorkerPool io_pool;
+
+  std::mutex timer_mutex;
+  std::condition_variable timer_cv;
+  std::priority_queue<TimerEntry, std::vector<TimerEntry>, std::greater<TimerEntry>> timers;
+  std::thread timer_thread;
+  bool timer_stopping = false;
+
+  std::atomic<int64_t> completed_tasks{0};
+  std::atomic<int64_t> active_tasks{0};
+};
+
+Scheduler& scheduler() {
+  static Scheduler instance;
+  return instance;
+}
+
+thread_local Task* tls_current_task = nullptr;
+thread_local TaskScope* tls_current_scope = nullptr;
+thread_local int64_t tls_step_status = NRQ_TASK_STEP_COMPLETED;
+thread_local int64_t tls_last_scope_error = 0;
+thread_local bool tls_is_worker_thread = false;
+
+void retain_task(Task* task) {
+  if (!task) return;
+  task->refs.fetch_add(1, std::memory_order_relaxed);
+}
+
+void release_task(Task* task) {
+  if (!task) return;
+  if (task->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    if (task->frame) std::free(task->frame);
+    delete task;
+  }
+}
+
+void enqueue_task(Task* task);
+void schedule_resume(Task* task);
+void finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
+                 int64_t error_code);
+void cancel_scope_tree(TaskScope* scope, int64_t error_code);
+
+bool scope_is_cancelled(TaskScope* scope) {
+  while (scope != nullptr) {
+    std::lock_guard<std::mutex> lock(scope->mutex);
+    if (scope->cancelled) return true;
+    scope = scope->parent;
+  }
+  return false;
+}
+
+bool task_is_cancelled(Task* task) {
+  if (!task) return false;
+  if (task->cancel_requested.load(std::memory_order_acquire)) return true;
+  if (task->parent_scope && scope_is_cancelled(task->parent_scope)) {
+    task->cancel_requested.store(true, std::memory_order_release);
+    return true;
+  }
+  return false;
+}
+
+void notify_scope_child_done(TaskScope* scope) {
+  if (!scope) return;
+  std::lock_guard<std::mutex> lock(scope->mutex);
+  if (scope->pending_children > 0) --scope->pending_children;
+  if (scope->pending_children == 0) scope->done_cv.notify_all();
+}
+
+void cancel_scope_tree(TaskScope* scope, int64_t error_code) {
+  if (!scope) return;
+  std::vector<Task*> children_to_cancel;
+  std::vector<TaskScope*> subscopes_to_cancel;
+  {
+    std::lock_guard<std::mutex> lock(scope->mutex);
+    if (error_code != 0 && scope->error_code == 0) {
+      scope->error_code = error_code;
+    }
+    scope->cancelled = true;
+    children_to_cancel.reserve(scope->children.size());
+    for (Task* child : scope->children) {
+      retain_task(child);
+      children_to_cancel.push_back(child);
+    }
+    subscopes_to_cancel = scope->child_scopes;
+  }
+  for (TaskScope* sub : subscopes_to_cancel) {
+    cancel_scope_tree(sub, error_code);
+  }
+  for (Task* child : children_to_cancel) {
+    nrq_task_cancel(child);
+    release_task(child);
+  }
+}
+
+void enqueue_task(Task* task) {
+  Scheduler& sched = scheduler();
+  WorkerPool& pool =
+      (task->pool_kind == NRQ_TASK_POOL_IO) ? sched.io_pool : sched.cpu_pool;
+  {
+    std::lock_guard<std::mutex> lock(pool.mutex);
+    if (pool.stopping) {
+      // During shutdown, release the queue reference instead of leaking.
+      release_task(task);
+      return;
+    }
+    pool.queue.push_back(task);
+  }
+  pool.cv.notify_one();
+}
+
+// Transitions a suspended or running task so that it will execute its next step
+// without racing with an in-progress step on another worker thread.
+void schedule_resume(Task* task) {
+  if (!task) return;
+  int32_t expected = task->exec_state.load(std::memory_order_acquire);
+  for (;;) {
+    if (expected == ExecSuspended) {
+      if (task->exec_state.compare_exchange_weak(
+              expected, ExecScheduled, std::memory_order_acq_rel,
+              std::memory_order_acquire)) {
+        retain_task(task);
+        enqueue_task(task);
+        return;
+      }
+    } else if (expected == ExecRunning) {
+      if (task->exec_state.compare_exchange_weak(
+              expected, ExecReschedulePending, std::memory_order_acq_rel,
+              std::memory_order_acquire)) {
+        // The worker finishing the current step will re-enqueue `task`.
+        return;
+      }
+    } else {
+      // ExecScheduled, ExecReschedulePending, or ExecIdle (already done/not suspended).
+      return;
+    }
+  }
+}
+
+void finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
+                 int64_t error_code) {
+  std::vector<Task*> to_wake;
+  TaskScope* scope = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(task->mutex);
+    if (task->is_terminal()) return;
+    task->state = terminal_state;
+    task->result_bits = result_bits;
+    task->error_code = error_code;
+    task->exec_state.store(ExecIdle, std::memory_order_release);
+    to_wake.swap(task->waiters);
+    scope = task->parent_scope;
+  }
+  task->done_cv.notify_all();
+
+  Scheduler& sched = scheduler();
+  sched.active_tasks.fetch_sub(1, std::memory_order_relaxed);
+  sched.completed_tasks.fetch_add(1, std::memory_order_relaxed);
+
+  // If this task failed, immediately initiate cancellation across its parent
+  // scope and all siblings before marking the child completed.
+  if (terminal_state == TaskState::Failed && scope != nullptr) {
+    cancel_scope_tree(scope, error_code != 0 ? error_code : 1);
+  }
+
+  for (Task* waiter : to_wake) {
+    schedule_resume(waiter);
+    release_task(waiter);
+  }
+
+  if (scope != nullptr) {
+    notify_scope_child_done(scope);
+  }
+}
+
+void execute_task_step(Task* task) {
+  if (!task || !task->step_fn) {
+    release_task(task);
+    return;
+  }
+
+  // If already terminal (e.g. cancelled before first run), drop queue ref.
+  {
+    std::lock_guard<std::mutex> lock(task->mutex);
+    if (task->is_terminal()) {
+      task->exec_state.store(ExecIdle, std::memory_order_release);
+      release_task(task);
+      return;
+    }
+    task->state = TaskState::Running;
+  }
+
+  task->exec_state.store(ExecRunning, std::memory_order_release);
+
+  // If cancelled before the coroutine ever started, terminate immediately
+  // without invoking step_fn. Once started, resume step_fn so the coroutine's
+  // cancellation handler can release awaited handles and run cleanup.
+  if (task_is_cancelled(task) && !task->has_started) {
+    finish_task(task, TaskState::Cancelled, 0, 0);
+    release_task(task);
+    return;
+  }
+  task->has_started = true;
+
+  Task* prev_task = tls_current_task;
+  TaskScope* prev_scope = tls_current_scope;
+  int64_t prev_status = tls_step_status;
+
+  tls_current_task = task;
+  tls_current_scope = task->parent_scope;
+  tls_step_status = NRQ_TASK_STEP_COMPLETED;
+
+  const int64_t step_rc = task->step_fn(task->frame);
+  const int64_t status =
+      (step_rc != NRQ_TASK_STEP_COMPLETED) ? step_rc : tls_step_status;
+
+  tls_current_task = prev_task;
+  tls_current_scope = prev_scope;
+  tls_step_status = prev_status;
+
+  if (status == NRQ_TASK_STEP_COMPLETED) {
+    int64_t res = 0;
+    {
+      std::lock_guard<std::mutex> lock(task->mutex);
+      res = task->result_bits;
+    }
+    finish_task(task, TaskState::Completed, res, 0);
+    release_task(task);
+    return;
+  }
+
+  if (status == NRQ_TASK_STEP_FAILED) {
+    int64_t err = 1;
+    {
+      std::lock_guard<std::mutex> lock(task->mutex);
+      err = task->error_code != 0 ? task->error_code : 1;
+    }
+    finish_task(task, TaskState::Failed, 0, err);
+    release_task(task);
+    return;
+  }
+
+  if (status == NRQ_TASK_STEP_CANCELLED) {
+    finish_task(task, TaskState::Cancelled, 0, 0);
+    release_task(task);
+    return;
+  }
+
+  if (status == NRQ_TASK_STEP_YIELDED) {
+    if (task_is_cancelled(task)) {
+      finish_task(task, TaskState::Cancelled, 0, 0);
+      release_task(task);
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(task->mutex);
+      task->state = TaskState::Pending;
+    }
+    task->exec_state.store(ExecScheduled, std::memory_order_release);
+    // Transfer our queue ref straight back into the ready queue.
+    enqueue_task(task);
+    return;
+  }
+
+  // NRQ_TASK_STEP_SUSPENDED: commit two-phase transition so no wakeup is lost.
+  if (task_is_cancelled(task)) {
+    finish_task(task, TaskState::Cancelled, 0, 0);
+    release_task(task);
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(task->mutex);
+    if (!task->is_terminal()) task->state = TaskState::Suspended;
+  }
+  int32_t expected = ExecRunning;
+  if (task->exec_state.compare_exchange_strong(
+          expected, ExecSuspended, std::memory_order_acq_rel,
+          std::memory_order_acquire)) {
+    // Check if cancellation arrived right before we committed ExecSuspended.
+    if (task_is_cancelled(task)) {
+      schedule_resume(task);
+    }
+    release_task(task);
+    return;
+  }
+
+  // Wakeup already arrived while we were returning from step_fn.
+  task->exec_state.store(ExecScheduled, std::memory_order_release);
+  enqueue_task(task);
+}
+
+bool try_help_one_cpu_task() {
+  Scheduler& sched = scheduler();
+  Task* task = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(sched.cpu_pool.mutex);
+    if (!sched.cpu_pool.queue.empty()) {
+      task = sched.cpu_pool.queue.front();
+      sched.cpu_pool.queue.pop_front();
+    }
+  }
+  if (!task) {
+    std::lock_guard<std::mutex> lock(sched.io_pool.mutex);
+    if (!sched.io_pool.queue.empty()) {
+      task = sched.io_pool.queue.front();
+      sched.io_pool.queue.pop_front();
+    }
+  }
+  if (!task) return false;
+  execute_task_step(task);
+  return true;
+}
+
+void worker_loop(WorkerPool* pool) {
+  tls_is_worker_thread = true;
+  for (;;) {
+    Task* task = nullptr;
+    {
+      std::unique_lock<std::mutex> lock(pool->mutex);
+      pool->cv.wait(lock, [&] { return pool->stopping || !pool->queue.empty(); });
+      if (pool->stopping && pool->queue.empty()) break;
+      if (!pool->queue.empty()) {
+        task = pool->queue.front();
+        pool->queue.pop_front();
+      }
+    }
+    if (task) execute_task_step(task);
+  }
+  tls_is_worker_thread = false;
+}
+
+void timer_reactor_loop() {
+  Scheduler& sched = scheduler();
+  for (;;) {
+    std::vector<Task*> ready;
+    {
+      std::unique_lock<std::mutex> lock(sched.timer_mutex);
+      if (sched.timer_stopping && sched.timers.empty()) break;
+      if (sched.timers.empty()) {
+        sched.timer_cv.wait(lock, [&] {
+          return sched.timer_stopping || !sched.timers.empty();
+        });
+        if (sched.timer_stopping && sched.timers.empty()) break;
+      }
+      const Clock::time_point now = Clock::now();
+      while (!sched.timers.empty() && sched.timers.top().deadline <= now) {
+        ready.push_back(sched.timers.top().task);
+        sched.timers.pop();
+      }
+      if (ready.empty() && !sched.timers.empty()) {
+        if (sched.timer_stopping) {
+          // On shutdown, cancel remaining pending timers promptly.
+          while (!sched.timers.empty()) {
+            ready.push_back(sched.timers.top().task);
+            sched.timers.pop();
+          }
+        } else {
+          const Clock::time_point next = sched.timers.top().deadline;
+          sched.timer_cv.wait_until(lock, next);
+        }
+      }
+    }
+    const bool shutting_down = sched.timer_stopping;
+    for (Task* task : ready) {
+      if (shutting_down || task_is_cancelled(task)) {
+        finish_task(task, TaskState::Cancelled, 0, 0);
+      } else {
+        int64_t payload = 0;
+        {
+          std::lock_guard<std::mutex> lock(task->mutex);
+          payload = task->result_bits;
+        }
+        finish_task(task, TaskState::Completed, payload, 0);
+      }
+      release_task(task);
+    }
+  }
+}
+
+void ensure_scheduler_initialized() {
+  Scheduler& sched = scheduler();
+  if (sched.initialized.load(std::memory_order_acquire)) return;
+
+  std::lock_guard<std::mutex> lock(sched.lifecycle_mutex);
+  if (sched.initialized.load(std::memory_order_relaxed)) return;
+
+  int64_t cpu_count = sched.configured_cpu_workers;
+  if (cpu_count <= 0) {
+    const unsigned hw = std::thread::hardware_concurrency();
+    cpu_count = hw >= 4 ? 4 : (hw >= 2 ? static_cast<int64_t>(hw) : 2);
+  }
+  int64_t io_count = sched.configured_io_workers;
+  if (io_count <= 0) io_count = 2;
+
+  sched.active_cpu_workers = cpu_count;
+  sched.active_io_workers = io_count;
+
+  {
+    std::lock_guard<std::mutex> l(sched.cpu_pool.mutex);
+    sched.cpu_pool.stopping = false;
+  }
+  {
+    std::lock_guard<std::mutex> l(sched.io_pool.mutex);
+    sched.io_pool.stopping = false;
+  }
+  {
+    std::lock_guard<std::mutex> l(sched.timer_mutex);
+    sched.timer_stopping = false;
+  }
+
+  sched.cpu_pool.workers.reserve(static_cast<size_t>(cpu_count));
+  for (int64_t i = 0; i < cpu_count; ++i) {
+    sched.cpu_pool.workers.emplace_back(worker_loop, &sched.cpu_pool);
+  }
+
+  sched.io_pool.workers.reserve(static_cast<size_t>(io_count));
+  for (int64_t i = 0; i < io_count; ++i) {
+    sched.io_pool.workers.emplace_back(worker_loop, &sched.io_pool);
+  }
+
+  sched.timer_thread = std::thread(timer_reactor_loop);
+  sched.initialized.store(true, std::memory_order_release);
+}
+
+void attach_task_to_current_scope(Task* task) {
+  TaskScope* scope = tls_current_scope;
+  if (!scope) return;
+  bool already_cancelled = false;
+  {
+    std::lock_guard<std::mutex> lock(scope->mutex);
+    task->parent_scope = scope;
+    retain_task(task);
+    scope->children.push_back(task);
+    ++scope->pending_children;
+    already_cancelled = scope->cancelled;
+  }
+  if (already_cancelled) {
+    task->cancel_requested.store(true, std::memory_order_release);
+  }
+}
+
+void* spawn_timer_task(int64_t milliseconds, int64_t payload) {
+  ensure_scheduler_initialized();
+  if (milliseconds < 0) milliseconds = 0;
+
+  Task* task = new Task();
+  task->pool_kind = NRQ_TASK_POOL_IO;
+  task->result_bits = payload;
+  task->state = TaskState::Suspended;
+  task->exec_state.store(ExecIdle, std::memory_order_release);
+
+  Scheduler& sched = scheduler();
+  sched.active_tasks.fetch_add(1, std::memory_order_relaxed);
+  attach_task_to_current_scope(task);
+
+  // Retain one ref for the timer wheel entry (caller owns the initial ref).
+  retain_task(task);
+  const Clock::time_point deadline =
+      Clock::now() + std::chrono::milliseconds(milliseconds);
+  {
+    std::lock_guard<std::mutex> lock(sched.timer_mutex);
+    sched.timers.push(TimerEntry{deadline, task});
+  }
+  sched.timer_cv.notify_one();
+  return static_cast<void*>(task);
+}
+
+}  // namespace
+
+namespace nirq::runtime {
+
+void shutdown_scheduler(bool wait) noexcept {
+  Scheduler& sched = scheduler();
+  // Synchronous programs never initialize the scheduler: return in one load.
+  if (!sched.initialized.load(std::memory_order_acquire)) return;
+
+  std::unique_lock<std::mutex> lifecycle_lock(sched.lifecycle_mutex, std::defer_lock);
+  if (wait) {
+    lifecycle_lock.lock();
+  } else if (!lifecycle_lock.try_lock()) {
+    return;
+  }
+  if (!sched.initialized.load(std::memory_order_relaxed)) return;
+
+  // Signal timer reactor first so sleeping tasks wake/cancel cleanly.
+  {
+    std::lock_guard<std::mutex> lock(sched.timer_mutex);
+    sched.timer_stopping = true;
+  }
+  sched.timer_cv.notify_all();
+
+  if (wait && sched.timer_thread.joinable()) {
+    sched.timer_thread.join();
+  } else if (sched.timer_thread.joinable()) {
+    sched.timer_thread.detach();
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(sched.cpu_pool.mutex);
+    sched.cpu_pool.stopping = true;
+  }
+  sched.cpu_pool.cv.notify_all();
+
+  {
+    std::lock_guard<std::mutex> lock(sched.io_pool.mutex);
+    sched.io_pool.stopping = true;
+  }
+  sched.io_pool.cv.notify_all();
+
+  for (std::thread& worker : sched.cpu_pool.workers) {
+    if (wait && worker.joinable()) worker.join();
+    else if (worker.joinable()) worker.detach();
+  }
+  sched.cpu_pool.workers.clear();
+
+  for (std::thread& worker : sched.io_pool.workers) {
+    if (wait && worker.joinable()) worker.join();
+    else if (worker.joinable()) worker.detach();
+  }
+  sched.io_pool.workers.clear();
+
+  // Drain any unexecuted queued tasks so no frames leak.
+  {
+    std::lock_guard<std::mutex> lock(sched.cpu_pool.mutex);
+    while (!sched.cpu_pool.queue.empty()) {
+      Task* leftover = sched.cpu_pool.queue.front();
+      sched.cpu_pool.queue.pop_front();
+      finish_task(leftover, TaskState::Cancelled, 0, 0);
+      release_task(leftover);
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(sched.io_pool.mutex);
+    while (!sched.io_pool.queue.empty()) {
+      Task* leftover = sched.io_pool.queue.front();
+      sched.io_pool.queue.pop_front();
+      finish_task(leftover, TaskState::Cancelled, 0, 0);
+      release_task(leftover);
+    }
+  }
+
+  sched.active_cpu_workers = 0;
+  sched.active_io_workers = 0;
+  sched.initialized.store(false, std::memory_order_release);
+}
+
+}  // namespace nirq::runtime
+
+extern "C" {
+
+void nrq_scheduler_configure(int64_t cpu_workers, int64_t io_workers) {
+  Scheduler& sched = scheduler();
+  std::lock_guard<std::mutex> lock(sched.lifecycle_mutex);
+  if (cpu_workers > 0) sched.configured_cpu_workers = cpu_workers;
+  if (io_workers > 0) sched.configured_io_workers = io_workers;
+}
+
+int64_t nrq_scheduler_is_initialized(void) {
+  return scheduler().initialized.load(std::memory_order_acquire) ? 1 : 0;
+}
+
+int64_t nrq_scheduler_cpu_worker_count(void) {
+  Scheduler& sched = scheduler();
+  std::lock_guard<std::mutex> lock(sched.lifecycle_mutex);
+  if (sched.initialized.load(std::memory_order_relaxed)) {
+    return sched.active_cpu_workers;
+  }
+  return sched.configured_cpu_workers > 0 ? sched.configured_cpu_workers : 0;
+}
+
+int64_t nrq_scheduler_io_worker_count(void) {
+  Scheduler& sched = scheduler();
+  std::lock_guard<std::mutex> lock(sched.lifecycle_mutex);
+  if (sched.initialized.load(std::memory_order_relaxed)) {
+    return sched.active_io_workers;
+  }
+  return sched.configured_io_workers > 0 ? sched.configured_io_workers : 0;
+}
+
+int64_t nrq_scheduler_completed_count(void) {
+  return scheduler().completed_tasks.load(std::memory_order_acquire);
+}
+
+int64_t nrq_scheduler_active_task_count(void) {
+  return scheduler().active_tasks.load(std::memory_order_acquire);
+}
+
+void nrq_scheduler_shutdown(void) {
+  nirq::runtime::shutdown_scheduler(true);
+}
+
+void* nrq_task_spawn(const void* initial_frame, size_t frame_size,
+                     nrq_task_step_fn step_fn, int32_t pool_kind) {
+  if (!step_fn) nrq_runtime_fatal("nrq_task_spawn received a null step function");
+  ensure_scheduler_initialized();
+
+  Task* task = new Task();
+  task->pool_kind = (pool_kind == NRQ_TASK_POOL_IO) ? NRQ_TASK_POOL_IO : NRQ_TASK_POOL_CPU;
+  task->step_fn = step_fn;
+  if (frame_size > 0) {
+    task->frame = std::malloc(frame_size);
+    if (!task->frame) nrq_runtime_fatal("nrq_task_spawn failed to allocate coroutine frame");
+    if (initial_frame) {
+      std::memcpy(task->frame, initial_frame, frame_size);
+    } else {
+      std::memset(task->frame, 0, frame_size);
+    }
+  }
+
+  Scheduler& sched = scheduler();
+  sched.active_tasks.fetch_add(1, std::memory_order_relaxed);
+  attach_task_to_current_scope(task);
+
+  // Retain one ref for the worker queue (caller owns the initial ref).
+  retain_task(task);
+  task->exec_state.store(ExecScheduled, std::memory_order_release);
+  enqueue_task(task);
+  return static_cast<void*>(task);
+}
+
+void nrq_task_release(void* handle) {
+  release_task(static_cast<Task*>(handle));
+}
+
+void* nrq_task_sleep(int64_t milliseconds) {
+  return spawn_timer_task(milliseconds, 0);
+}
+
+void* nrq_task_io_work(int64_t milliseconds, int64_t payload) {
+  return spawn_timer_task(milliseconds, payload);
+}
+
+int64_t nrq_task_await_sync(void* handle) {
+  Task* task = static_cast<Task*>(handle);
+  if (!task) return 0;
+
+  if (tls_is_worker_thread) {
+    // Work-helping loop prevents worker pool starvation when a worker waits
+    // synchronously on a child task.
+    for (;;) {
+      {
+        std::lock_guard<std::mutex> lock(task->mutex);
+        if (task->is_terminal()) break;
+      }
+      if (!try_help_one_cpu_task()) {
+        std::unique_lock<std::mutex> lock(task->mutex);
+        task->done_cv.wait_for(lock, std::chrono::milliseconds(1),
+                               [&] { return task->is_terminal(); });
+      }
+    }
+  } else {
+    std::unique_lock<std::mutex> lock(task->mutex);
+    task->done_cv.wait(lock, [&] { return task->is_terminal(); });
+  }
+
+  int64_t res = 0;
+  {
+    std::lock_guard<std::mutex> lock(task->mutex);
+    res = task->result_bits;
+  }
+  return res;
+}
+
+int32_t nrq_task_suspend_on(void* target_handle) {
+  Task* current = tls_current_task;
+  // Manual Phase 10 `.resume()` without a scheduler task: yield to caller.
+  if (!current) return 1;
+
+  if (task_is_cancelled(current)) {
+    tls_step_status = NRQ_TASK_STEP_CANCELLED;
+    return 1;
+  }
+
+  Task* target = static_cast<Task*>(target_handle);
+  if (!target) {
+    // Plain suspension point (e.g. `await stage()` or `await task.yield()`).
+    tls_step_status = NRQ_TASK_STEP_YIELDED;
+    return 1;
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(target->mutex);
+    if (target->is_terminal()) {
+      // Target already completed: no need to suspend or bounce through queue.
+      return 0;
+    }
+    retain_task(current);
+    target->waiters.push_back(current);
+  }
+  tls_step_status = NRQ_TASK_STEP_SUSPENDED;
+  return 1;
+}
+
+void nrq_task_yield_current(void) {
+  if (!tls_current_task) return;
+  if (task_is_cancelled(tls_current_task)) {
+    tls_step_status = NRQ_TASK_STEP_CANCELLED;
+  } else {
+    tls_step_status = NRQ_TASK_STEP_YIELDED;
+  }
+}
+
+int32_t nrq_task_check_cancel(void) {
+  Task* current = tls_current_task;
+  if (!current) return 0;
+  if (tls_step_status == NRQ_TASK_STEP_FAILED ||
+      tls_step_status == NRQ_TASK_STEP_CANCELLED) {
+    return 1;
+  }
+  if (task_is_cancelled(current)) {
+    tls_step_status = NRQ_TASK_STEP_CANCELLED;
+    return 1;
+  }
+  return 0;
+}
+
+void nrq_task_set_current_result(int64_t bits) {
+  Task* current = tls_current_task;
+  if (!current) return;
+  std::lock_guard<std::mutex> lock(current->mutex);
+  current->result_bits = bits;
+}
+
+int64_t nrq_task_poll_step_status(void) {
+  return tls_step_status;
+}
+
+int64_t nrq_task_extract_result(void* target_handle) {
+  Task* target = static_cast<Task*>(target_handle);
+  if (!target) return 0;
+
+  TaskState st = TaskState::Completed;
+  int64_t res = 0;
+  int64_t err = 0;
+  {
+    std::lock_guard<std::mutex> lock(target->mutex);
+    st = target->state;
+    res = target->result_bits;
+    err = target->error_code;
+  }
+
+  Task* current = tls_current_task;
+  if (st == TaskState::Failed) {
+    if (current) {
+      {
+        std::lock_guard<std::mutex> lock(current->mutex);
+        current->error_code = err != 0 ? err : 1;
+      }
+      tls_step_status = NRQ_TASK_STEP_FAILED;
+    }
+    return 0;
+  }
+  if (st == TaskState::Cancelled) {
+    if (current) {
+      tls_step_status = NRQ_TASK_STEP_CANCELLED;
+    }
+    return 0;
+  }
+  return res;
+}
+
+int64_t nrq_task_handle_to_i64(void* handle) {
+  return static_cast<int64_t>(reinterpret_cast<uintptr_t>(handle));
+}
+
+void* nrq_task_handle_from_i64(int64_t raw) {
+  return reinterpret_cast<void*>(static_cast<uintptr_t>(raw));
+}
+
+void nrq_task_cancel(void* handle) {
+  Task* task = static_cast<Task*>(handle);
+  if (!task) return;
+  task->cancel_requested.store(true, std::memory_order_release);
+
+  // If this is a timer/IO task (no step_fn), cancel it immediately so waiting
+  // coroutines wake up without waiting for the deadline.
+  if (!task->step_fn) {
+    finish_task(task, TaskState::Cancelled, 0, 0);
+    return;
+  }
+  schedule_resume(task);
+}
+
+void nrq_task_fail_current(int64_t error_code) {
+  const int64_t code = error_code != 0 ? error_code : 1;
+  Task* current = tls_current_task;
+  if (current) {
+    {
+      std::lock_guard<std::mutex> lock(current->mutex);
+      current->error_code = code;
+    }
+    tls_step_status = NRQ_TASK_STEP_FAILED;
+    if (current->parent_scope) {
+      cancel_scope_tree(current->parent_scope, code);
+    }
+  } else if (tls_current_scope) {
+    cancel_scope_tree(tls_current_scope, code);
+  }
+}
+
+int32_t nrq_task_is_cancelled_current(void) {
+  if (tls_current_task) return task_is_cancelled(tls_current_task) ? 1 : 0;
+  if (tls_current_scope) return scope_is_cancelled(tls_current_scope) ? 1 : 0;
+  return 0;
+}
+
+int64_t nrq_task_status(void* handle) {
+  Task* task = static_cast<Task*>(handle);
+  if (!task) return NRQ_TASK_STATUS_CANCELLED;
+  std::lock_guard<std::mutex> lock(task->mutex);
+  switch (task->state) {
+    case TaskState::Completed: return NRQ_TASK_STATUS_COMPLETED;
+    case TaskState::Failed: return NRQ_TASK_STATUS_FAILED;
+    case TaskState::Cancelled: return NRQ_TASK_STATUS_CANCELLED;
+    default: return NRQ_TASK_STATUS_ACTIVE;
+  }
+}
+
+int64_t nrq_task_error_code(void* handle) {
+  Task* task = static_cast<Task*>(handle);
+  if (!task) return 0;
+  std::lock_guard<std::mutex> lock(task->mutex);
+  return task->error_code;
+}
+
+void* nrq_scope_enter(void) {
+  ensure_scheduler_initialized();
+  TaskScope* scope = new TaskScope();
+  scope->parent = tls_current_scope;
+  scope->owning_task = tls_current_task;
+  if (scope->parent) {
+    std::lock_guard<std::mutex> lock(scope->parent->mutex);
+    scope->parent->child_scopes.push_back(scope);
+    if (scope->parent->cancelled) scope->cancelled = true;
+  }
+  tls_current_scope = scope;
+  return static_cast<void*>(scope);
+}
+
+void nrq_scope_exit(void* raw_scope) {
+  TaskScope* scope = static_cast<TaskScope*>(raw_scope);
+  if (!scope) return;
+
+  // Restore enclosing scope immediately so nested cleanups observe the parent.
+  tls_current_scope = scope->parent;
+
+  // Strict structured concurrency: wait until every launched child completes.
+  if (tls_is_worker_thread) {
+    for (;;) {
+      {
+        std::lock_guard<std::mutex> lock(scope->mutex);
+        if (scope->pending_children == 0) break;
+      }
+      if (!try_help_one_cpu_task()) {
+        std::unique_lock<std::mutex> lock(scope->mutex);
+        scope->done_cv.wait_for(lock, std::chrono::milliseconds(1),
+                                [&] { return scope->pending_children == 0; });
+      }
+    }
+  } else {
+    std::unique_lock<std::mutex> lock(scope->mutex);
+    scope->done_cv.wait(lock, [&] { return scope->pending_children == 0; });
+  }
+
+  int64_t propagated_error = 0;
+  std::vector<Task*> to_release;
+  {
+    std::lock_guard<std::mutex> lock(scope->mutex);
+    scope->exiting = true;
+    propagated_error = scope->error_code;
+    to_release.swap(scope->children);
+  }
+
+  if (scope->parent) {
+    std::lock_guard<std::mutex> lock(scope->parent->mutex);
+    auto& siblings = scope->parent->child_scopes;
+    siblings.erase(std::remove(siblings.begin(), siblings.end(), scope),
+                   siblings.end());
+  }
+
+  for (Task* child : to_release) {
+    release_task(child);
+  }
+
+  tls_last_scope_error = propagated_error;
+  if (propagated_error != 0) {
+    if (scope->parent) {
+      cancel_scope_tree(scope->parent, propagated_error);
+    }
+    if (scope->owning_task) {
+      {
+        std::lock_guard<std::mutex> lock(scope->owning_task->mutex);
+        if (scope->owning_task->error_code == 0)
+          scope->owning_task->error_code = propagated_error;
+      }
+      tls_step_status = NRQ_TASK_STEP_FAILED;
+    }
+  }
+
+  delete scope;
+}
+
+void nrq_scope_cancel_current(void) {
+  if (tls_current_scope) {
+    cancel_scope_tree(tls_current_scope, 0);
+  }
+}
+
+int64_t nrq_scope_last_error(void) {
+  return tls_last_scope_error;
+}
+
+}  // extern "C"
