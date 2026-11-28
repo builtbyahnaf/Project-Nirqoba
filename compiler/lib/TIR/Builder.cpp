@@ -2603,6 +2603,14 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         return tir::Value{};
       }
 
+      if (call.callee() == "unreachable") {
+        tir::Op op;
+        op.kind = tir::OpKind::Unreachable;
+        op.location = call.location();
+        function.add_operation(std::move(op));
+        return tir::Value{};
+      }
+
       // `assert` is control flow, not a call: the condition is evaluated here and
       // a false one branches to a block that reports the failure and ends the
       // function. Keeping it in the builder means the failure path is an ordinary
