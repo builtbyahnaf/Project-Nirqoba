@@ -2260,6 +2260,31 @@ ExprPtr Parser::parse_unary() {
     const Token op_tok = advance();
     return make_unique<AwaitExpr>(op_tok.location, parse_unary());
   }
+  // `launch fn(args...)` / `launch_io fn(args...)` spawns an async task on the
+  // CPU or I/O worker pool and produces a typed `Task<T>` handle.
+  if (check(TokenKind::Identifier) &&
+      (peek().text == "launch" || peek().text == "launch_io") &&
+      peek(1).kind == TokenKind::Identifier) {
+    size_t look = 2;
+    while (peek(look).kind == TokenKind::Dot &&
+           peek(look + 1).kind == TokenKind::Identifier) {
+      look += 2;
+    }
+    if (peek(look).kind == TokenKind::LParen) {
+      const Token kw = advance();
+      const bool io_pool = (kw.text == "launch_io");
+      ExprPtr inner = parse_primary();
+      if (inner && inner->kind() == Expr::Kind::Call) {
+        return make_unique<LaunchExpr>(
+            kw.location,
+            unique_ptr<CallExpr>(static_cast<CallExpr*>(inner.release())),
+            io_pool);
+      }
+      error_at(kw, diag::kExpectedToken,
+               "expected a function call after '" + kw.text + "'");
+      return inner;
+    }
+  }
   // `&` and `*` are unary only in prefix position; `a & b` and `a * b` are handled
   // by the binary levels, which never reach this function for their operators.
   if (check(TokenKind::PlusPlus) || check(TokenKind::MinusMinus)) {
