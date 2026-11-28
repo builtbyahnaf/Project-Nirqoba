@@ -1,0 +1,4 @@
+int function main() {
+    task.cancel(123);
+    return 0;
+}
