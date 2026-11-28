@@ -7784,6 +7784,18 @@ Type TypeChecker::check_call(CallExpr& call) {
     return Type::void_type();
   }
 
+  // `unreachable()` marks a control-flow path that cannot be reached, lowering
+  // directly to `llvm.unreachable`.
+  if (call.callee() == "unreachable") {
+    if (!call.arguments().empty()) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'unreachable' takes no arguments");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+    }
+    return Type::void_type();
+  }
+
   if (call.callee() == "system.exit") {
     if (call.arguments().size() != 1) {
       diagnostics_.error(diag::kPrintArity, call.location(),
