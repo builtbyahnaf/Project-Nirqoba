@@ -1,0 +1,10 @@
+// Parenthesized `for (item in container)` syntax is accepted alongside `for item in container`.
+int function main() {
+    let int[3] vals = [4, 5, 6];
+    var int total = 0;
+    for (v in vals) {
+        total = total + v;
+    }
+    print(total);
+    return 0;
+}
