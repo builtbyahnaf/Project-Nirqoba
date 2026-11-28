@@ -1,0 +1,7 @@
+// Compound assignment on a module-level constant is rejected.
+const int LIMIT = 10;
+
+int function main() {
+    LIMIT += 1;
+    return 0;
+}
