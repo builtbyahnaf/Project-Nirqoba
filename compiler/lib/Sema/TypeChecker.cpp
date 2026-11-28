@@ -4507,11 +4507,10 @@ Type TypeChecker::check_expression(Expr& expr) {
                                "dereference with a stable address");
             type = Type::error();
           } else if (!operand_type.is_numeric() && !operand_type.is_bool() &&
-                     !operand_type.is_pointer()) {
-            // Aggregates, owned containers and managed references are not
-            // addressable yet: a raw alias into them could bypass deterministic
-            // destruction or the collector's write barrier. Rejecting them keeps
-            // the safety claim honest instead of exposing an unchecked pointer.
+                     !operand_type.is_pointer() && !operand_type.is_struct()) {
+            // Owned containers, views, tuples, fixed arrays and managed references
+            // are not addressable yet: a raw alias into them could bypass
+            // deterministic destruction or the collector's write barrier.
             diagnostics_.error(diag::kTypeMismatch, unary.location(),
                                "taking the address of '" + operand_type.to_string() +
                                    "' is not supported yet");
