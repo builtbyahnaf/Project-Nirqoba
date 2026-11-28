@@ -3054,6 +3054,11 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
     return;
   }
   if (symbol == nullptr && assignment.is_simple_name()) {
+    if (find_const(assignment.name()) != nullptr) {
+      diagnostics_.error(diag::kImmutableAssignment, assignment.name_location(),
+                         "cannot assign to module constant '" + assignment.name() + "'");
+      return;
+    }
     diagnostics_.error(diag::kUndefinedName, assignment.name_location(),
                        "assignment to undeclared variable '" + assignment.name() + "'");
     return;
@@ -3467,6 +3472,11 @@ void TypeChecker::check_compound_assignment(CompoundAssignmentStmt& assignment) 
 
   const Symbol* symbol = find_root_symbol(assignment.target(), symbols_);
   if (symbol == nullptr && assignment.is_simple_name()) {
+    if (find_const(assignment.name()) != nullptr) {
+      diagnostics_.error(diag::kImmutableAssignment, assignment.name_location(),
+                         "cannot assign to module constant '" + assignment.name() + "'");
+      return;
+    }
     diagnostics_.error(diag::kUndefinedName, assignment.name_location(),
                        "compound assignment to undeclared variable '" + assignment.name() + "'");
     return;
@@ -4803,6 +4813,13 @@ Type TypeChecker::check_expression(Expr& expr) {
                     : "cannot write through immutable borrowed pointer '" +
                           immutable_subject + "'");
             type = Type::error();
+          } else if (symbol == nullptr && operand_kind == Expr::Kind::Name &&
+                     static_cast<const NameExpr&>(unary.operand()).folded_constant().is_valid()) {
+            diagnostics_.error(
+                diag::kImmutableAssignment, unary.location(),
+                "cannot mutate module constant '" +
+                    static_cast<const NameExpr&>(unary.operand()).name() + "'");
+            type = Type::error();
           } else if (symbol != nullptr && !symbol->is_mutable()) {
             diagnostics_.error(
                 diag::kImmutableAssignment, unary.location(),
@@ -4857,10 +4874,17 @@ Type TypeChecker::check_expression(Expr& expr) {
               (operand_kind == Expr::Kind::Unary &&
                static_cast<const UnaryExpr&>(unary.operand()).op() ==
                    UnaryOp::Dereference);
-          if (!addressable) {
+          const bool is_folded_const =
+              (operand_kind == Expr::Kind::Name &&
+               static_cast<const NameExpr&>(unary.operand()).folded_constant().is_valid()) ||
+              (operand_kind == Expr::Kind::MemberAccess &&
+               static_cast<const MemberAccessExpr&>(unary.operand()).folded_constant().is_valid());
+          if (!addressable || is_folded_const) {
             diagnostics_.error(diag::kTypeMismatch, unary.location(),
-                               "operator '&' requires a variable, field, element or "
-                               "dereference with a stable address");
+                               is_folded_const
+                                   ? "cannot take the address of compile-time constant"
+                                   : "operator '&' requires a variable, field, element or "
+                                     "dereference with a stable address");
             type = Type::error();
           } else if (!operand_type.is_numeric() && !operand_type.is_bool() &&
                      !operand_type.is_pointer() && !operand_type.is_struct()) {
