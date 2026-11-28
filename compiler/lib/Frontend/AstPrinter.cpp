@@ -281,6 +281,13 @@ class Printer {
         out_ << "defer " << expression(deferred.expression()) << "\n";
         return;
       }
+      case Stmt::Kind::TaskScope: {
+        const auto& scope = static_cast<const TaskScopeStmt&>(statement);
+        indent();
+        out_ << "task_scope\n";
+        print_block(scope.body());
+        return;
+      }
       case Stmt::Kind::Expression: {
         const auto& expression_statement = static_cast<const ExprStmt&>(statement);
         indent();
@@ -383,6 +390,11 @@ class Printer {
       case Expr::Kind::Await: {
         const auto& awaited = static_cast<const AwaitExpr&>(expr);
         return "await " + expression(awaited.operand());
+      }
+      case Expr::Kind::Launch: {
+        const auto& launched = static_cast<const LaunchExpr&>(expr);
+        return std::string(launched.is_io_pool() ? "launch_io " : "launch ") +
+               expression(launched.call());
       }
       case Expr::Kind::Cast: {
         const auto& cast = static_cast<const CastExpr&>(expr);
