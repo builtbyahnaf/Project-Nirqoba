@@ -411,6 +411,7 @@ bool TirBuilder::block_terminated(const tir::Function& function) {
     case tir::OpKind::Return:
     case tir::OpKind::Branch:
     case tir::OpKind::BranchCond:
+    case tir::OpKind::Unreachable:
       return true;
     default:
       return false;
