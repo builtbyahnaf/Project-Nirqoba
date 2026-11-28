@@ -516,6 +516,7 @@ class Stmt {
     Label,
     Return,
     DeferredCleanup,
+    TaskScope,
     Expression
   };
 
@@ -885,6 +886,20 @@ class DeferredCleanupStmt : public Stmt {
 
  private:
   ExprPtr expression_;
+};
+
+// `task_scope { ... }` defines a structured concurrency scope: every child task
+// launched within it must finish before the scope exits, and child failure
+// cancels all siblings and propagates the error upward.
+class TaskScopeStmt : public Stmt {
+ public:
+  TaskScopeStmt(SourceLocation location, std::unique_ptr<BlockStmt> body)
+      : Stmt(Kind::TaskScope, std::move(location)), body_(std::move(body)) {}
+  const BlockStmt& body() const { return *body_; }
+  std::unique_ptr<BlockStmt>& body_ref() { return body_; }
+
+ private:
+  std::unique_ptr<BlockStmt> body_;
 };
 
 class ExprStmt : public Stmt {
