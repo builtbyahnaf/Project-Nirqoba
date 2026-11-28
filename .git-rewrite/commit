@@ -1,0 +1,16 @@
+tree 5d04e78eca0620486659fba8525a636972ac516a
+parent 7df3b3fc6019923f84a06df1caf96f1b7bb07429
+author Muhammad Tahmid Ahnaf <this.is.ahnaf101@gmail.com> 1795035780 +0600
+committer Muhammad Tahmid Ahnaf <this.is.ahnaf101@gmail.com> 1795035780 +0600
+
+perf(gc): mark a one-element array through the narrow tracer
+
+The marker sent a narrow record down the same-page child path but sent an array
+of the same geometry down the layout callback, which probes the page directory
+once per edge. A one-element array's payload is its single element and the
+descriptor's offsets are relative to that element, so the offset walk answers it
+exactly; only a longer array needs the callback, because only that path knows the
+element stride.
+
+A live collection of the depth-20 tree both stress-2 workloads build moves from
+69 to 43 ms in the suite's own harness on the same host.

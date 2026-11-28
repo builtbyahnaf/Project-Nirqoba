@@ -1,0 +1,5 @@
+build: release 0.613-beta
+
+The version rule is a bump after three meaningful upgrades, so this is the first
+release label the phase can justify: 8-Chi (marking), 8-Psi (refill, page reuse
+and fragmentation) and 8-Omega (production validation) are all closed.
