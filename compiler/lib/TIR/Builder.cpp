@@ -2334,10 +2334,31 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       return load_value(function, conditional.location(), slot);
     }
     case Expr::Kind::Await: {
-      diagnostics_.error(kUnsupportedExpression, expr.location(),
-                         "internal: 'await' reached lowering outside an async "
-                         "state machine");
-      return {};
+      const auto& awaited = static_cast<const AwaitExpr&>(expr);
+      const tir::Value handle = lower_expression(awaited.operand(), function);
+      const bool owns_temporary =
+          awaited.operand().kind() != Expr::Kind::Name &&
+          awaited.operand().kind() != Expr::Kind::MemberAccess;
+      tir::Value result;
+      if (awaited.type().is_valid() && !awaited.type().is_void()) {
+        result = function.allocate_value(awaited.type());
+      }
+      tir::Op op;
+      op.kind = tir::OpKind::Call;
+      op.location = awaited.location();
+      op.callee = "task.__await_sync";
+      op.arguments.push_back(handle);
+      op.result = result;
+      function.add_operation(std::move(op));
+      if (owns_temporary) {
+        tir::Op rel;
+        rel.kind = tir::OpKind::Call;
+        rel.location = awaited.location();
+        rel.callee = "task.release";
+        rel.arguments.push_back(handle);
+        function.add_operation(std::move(rel));
+      }
+      return result;
     }
     case Expr::Kind::Launch: {
       const auto& launched = static_cast<const LaunchExpr&>(expr);
@@ -3059,6 +3080,22 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
                     current_function_->pending_obligation_for_owner(slot))
               obligation->release = "nrq_ffi_free";
         }
+      }
+
+      // `task.__await_prepare_stmt(expr)` evaluates any operand for side effects;
+      // if it is not a `Task<T>` handle, return 0 so plain Phase 10 awaits stay
+      // scheduler-free when driven manually via `.resume()`.
+      if (call.callee() == "task.__await_prepare_stmt" &&
+          call.arguments().size() == 1 &&
+          !call.arguments()[0]->type().is_task()) {
+        tir::Value zero = function.allocate_value(Type::int_type());
+        tir::Op c0;
+        c0.kind = tir::OpKind::ConstantInt;
+        c0.location = call.location();
+        c0.result = zero;
+        c0.integer_value = 0;
+        function.add_operation(std::move(c0));
+        return zero;
       }
 
       // `length(value)` is the call spelling of the `.length` property.
