@@ -1,0 +1,36 @@
+// Taking the address of a nested struct field (`&outer.inner`) and passing it
+// to `borrow T*` / `borrow mut T*` helpers alongside `for-in` iteration.
+struct Inner {
+    int a;
+    int b;
+}
+
+struct Outer {
+    Inner inner;
+    int tag;
+}
+
+int function read_inner(borrow Inner* p) {
+    return p.a + p.b;
+}
+
+void function scale_inner(borrow mut Inner* p, int k) {
+    p.a = p.a * k;
+    p.b = p.b * k;
+}
+
+int function main() {
+    var Outer box = Outer { inner: Inner { a: 2, b: 3 }, tag: 9 };
+    print(read_inner(&box.inner));
+    scale_inner(&box.inner, 4);
+    print(box.inner.a);
+    print(box.inner.b);
+
+    let Inner[2] items = [Inner { a: 1, b: 2 }, Inner { a: 3, b: 4 }];
+    var int acc = 0;
+    for item in items {
+        acc = acc + read_inner(&item);
+    }
+    print(acc);
+    return 0;
+}
