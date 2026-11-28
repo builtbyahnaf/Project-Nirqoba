@@ -105,6 +105,7 @@ class Parser {
   std::vector<Token> tokens_;
   std::size_t position_ = 0;
   DiagnosticEngine& diagnostics_;
+  bool allow_struct_init_ = true;
 };
 
 std::string_view phase_for_keyword(TokenKind kind);

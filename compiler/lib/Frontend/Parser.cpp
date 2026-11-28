@@ -2359,8 +2359,13 @@ ExprPtr Parser::parse_primary() {
     case TokenKind::KwFalse:
       advance();
       return make_unique<BoolLiteralExpr>(token.location, false);
-    case TokenKind::LBracket:
-      return parse_array_literal();
+    case TokenKind::LBracket: {
+      const bool prev = allow_struct_init_;
+      allow_struct_init_ = true;
+      ExprPtr array = parse_array_literal();
+      allow_struct_init_ = prev;
+      return array;
+    }
     case TokenKind::KwString: {
       // `string` is a type keyword, so `string.from_int(1)` cannot reach the
       // identifier path. A qualified call is unambiguous - no string value has a
@@ -2463,7 +2468,7 @@ ExprPtr Parser::parse_primary() {
         return make_unique<CallExpr>(token.location, token.text + "." + member.text,
                                      move(arguments));
       }
-      if (check(TokenKind::LBrace)) {
+      if (allow_struct_init_ && check(TokenKind::LBrace)) {
         return parse_struct_init(token.text, token.location);
       }
       if (match(TokenKind::LParen)) {
@@ -2475,8 +2480,11 @@ ExprPtr Parser::parse_primary() {
     }
     case TokenKind::LParen: {
       advance();
+      const bool prev = allow_struct_init_;
+      allow_struct_init_ = true;
       if (check(TokenKind::RParen)) {
         advance();
+        allow_struct_init_ = prev;
         return make_unique<TupleLiteralExpr>(token.location, vector<ExprPtr>{});
       }
       ExprPtr first = parse_expression();
@@ -2490,9 +2498,11 @@ ExprPtr Parser::parse_primary() {
           } while (match(TokenKind::Comma));
         }
         expect(TokenKind::RParen, "to close tuple expression");
+        allow_struct_init_ = prev;
         return make_unique<TupleLiteralExpr>(token.location, move(tuple_elements));
       }
       expect(TokenKind::RParen, "to close the parenthesized expression");
+      allow_struct_init_ = prev;
       return first;
     }
     case TokenKind::EndOfFile:
