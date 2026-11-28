@@ -190,6 +190,7 @@ void nrq_runtime_shutdown(void) {
     // still owned at return is nevertheless released here, so process exit is
     // not the owner of last resort. Registries are cleared before their handles
     // are closed, making a stale token invalid rather than race-prone.
+    nirq::runtime::shutdown_scheduler(true);
     nirq::runtime::release_file_resources(true);
     nirq::runtime::release_mapping_resources(true);
     nirq::runtime::release_mutex_resources(true);
@@ -208,6 +209,7 @@ void nrq_runtime_shutdown(void) {
 // read/recv may never release its lock. Registries that can be acquired are
 // retired; the rest are reclaimed by the OS.
 extern "C" void nrq_runtime_shutdown_for_exit(void) {
+    nirq::runtime::shutdown_scheduler(false);
     nirq::runtime::release_file_resources(false);
     nirq::runtime::release_mapping_resources(false);
     nirq::runtime::release_mutex_resources(false);
