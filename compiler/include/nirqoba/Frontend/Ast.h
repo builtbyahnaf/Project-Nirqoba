@@ -1220,6 +1220,17 @@ class Program {
   std::vector<MethodLink>& methods() { return methods_; }
   const std::vector<MethodLink>& methods() const { return methods_; }
 
+  // Records each desugared `async` function so `launch fn(...)` can resolve
+  // the generated coroutine frame type, step adapter symbol, and logical result.
+  struct AsyncLink {
+    std::string function_name;
+    std::string machine_name;
+    std::string step_function_name;
+    Type result_type;
+  };
+  std::vector<AsyncLink>& async_links() { return async_links_; }
+  const std::vector<AsyncLink>& async_links() const { return async_links_; }
+
   std::vector<std::unique_ptr<InterfaceDecl>>& interfaces() { return interfaces_; }
   const std::vector<std::unique_ptr<InterfaceDecl>>& interfaces() const {
     return interfaces_;
@@ -1236,6 +1247,7 @@ class Program {
   std::vector<std::unique_ptr<TraitDecl>> traits_;
   std::vector<std::unique_ptr<InterfaceDecl>> interfaces_;
   std::vector<MethodLink> methods_;
+  std::vector<AsyncLink> async_links_;
 };
 
 }  // namespace nirq
