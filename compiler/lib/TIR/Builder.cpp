@@ -668,6 +668,16 @@ void TirBuilder::emit_deferred_from(size_t scope_depth, tir::Function& function)
         emit_destruction(*deferred, function);
         continue;
       }
+      if (deferred->release_slot_on_exit && deferred->owner_slot.is_valid()) {
+        tir::Value current = load_value(function, deferred->location, deferred->owner_slot);
+        tir::Op rel;
+        rel.kind = tir::OpKind::Call;
+        rel.location = deferred->location;
+        rel.callee = deferred->callee;
+        rel.arguments.push_back(current);
+        function.add_operation(std::move(rel));
+        continue;
+      }
       tir::Op call;
       call.kind = tir::OpKind::Call;
       call.location = deferred->location;
@@ -904,6 +914,18 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         register_obligation(slot, cleanup.callee, declaration.location(),
                             function);
         deferred_expressions_.back().push_back(std::move(cleanup));
+      } else if (slot.type.is_task() &&
+                 (declaration.initializer().kind() == Expr::Kind::Launch ||
+                  declaration.initializer().kind() == Expr::Kind::Call)) {
+        // Local `Task<T>` bindings initialized from a spawn/call own a
+        // reference-counted handle and release it automatically on scope exit
+        // (unless returned). Reads from variables/fields/arrays do not.
+        DeferredCall cleanup;
+        cleanup.callee = "task.release";
+        cleanup.location = declaration.location();
+        cleanup.release_slot_on_exit = true;
+        cleanup.owner_slot = slot;
+        deferred_expressions_.back().push_back(std::move(cleanup));
       }
       return;
     }
@@ -936,10 +958,21 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
                 static_cast<const NameExpr&>(assignment.target()).name())) {
         for (auto& scope : deferred_expressions_) {
           for (auto& pending : scope) {
-            if (!pending.automatic || !pending.active ||
-                !pending.owner_slot.is_valid() ||
+            if (!pending.active || !pending.owner_slot.is_valid() ||
                 pending.owner_slot.id != slot.id)
               continue;
+            if (pending.release_slot_on_exit) {
+              tir::Value old_val = load_value(function, assignment.location(), slot);
+              tir::Op rel;
+              rel.kind = tir::OpKind::Call;
+              rel.location = assignment.location();
+              rel.callee = pending.callee;
+              rel.arguments.push_back(old_val);
+              function.add_operation(std::move(rel));
+              destroys_before_store = true;
+              break;
+            }
+            if (!pending.automatic) continue;
             emit_destruction(pending, function);
             destroys_before_store = true;
             break;
@@ -1762,6 +1795,22 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         function.add_operation(std::move(store));
         op.operand = allocated;
       } else if (return_statement.has_value()) {
+        if (return_statement.value()->kind() == Expr::Kind::Name &&
+            return_statement.value()->type().is_task()) {
+          const tir::Value returned_slot = lookup_slot(
+              static_cast<const NameExpr&>(*return_statement.value()).name());
+          if (returned_slot.is_valid()) {
+            for (auto& scope : deferred_expressions_) {
+              for (auto& pending : scope) {
+                if (pending.release_slot_on_exit && pending.active &&
+                    pending.owner_slot.is_valid() &&
+                    pending.owner_slot.id == returned_slot.id) {
+                  pending.active = false;
+                }
+              }
+            }
+          }
+        }
         TransferContextGuard guard(transfer_context_, tir::TransferKind::Return);
         op.operand = lower_expression(*return_statement.value(), function);
         if (op.operand.is_valid() &&

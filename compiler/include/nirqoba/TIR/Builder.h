@@ -41,6 +41,7 @@ class TirBuilder {
     std::vector<tir::Value> arguments;
     Type result_type;
     bool automatic = false;
+    bool release_slot_on_exit = false;
     bool active = true;
     tir::Value owner_slot;
     bool clear_owner_slot_after_call = false;
