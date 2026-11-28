@@ -50,7 +50,7 @@ static mlir::Type tir_type_to_mlir(const Type& type, mlir::MLIRContext* ctx,
     }
   }
   if (type.is_string()) return mlir::LLVM::LLVMPointerType::get(ctx);
-  if (type.is_pointer() || type.is_managed_pointer())
+  if (type.is_pointer() || type.is_managed_pointer() || type.is_task())
     return mlir::LLVM::LLVMPointerType::get(ctx);
   if (type.is_owned_array()) {
     return mlir::LLVM::LLVMStructType::getLiteral(
@@ -1119,6 +1119,16 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "file.append_text",
       "file.exists", "socket.connect", "socket.close", "socket.send",
       "socket.receive", "system.exit", "panic", "runtime.assert_failed",
+      // Scheduler telemetry, task handle, and coroutine state transitions.
+      "task.configure", "task.is_initialized", "task.cpu_workers",
+      "task.io_workers", "task.completed_count", "task.active_count",
+      "task.shutdown", "task.sleep", "task.io_work", "task.yield",
+      "task.cancel", "task.fail", "task.is_cancelled", "task.status",
+      "task.error_code", "task.cancel_scope", "task.scope_error",
+      "task.release", "task.__await_prepare_stmt", "task.__await_prepare_val",
+      "task.__await_suspend", "task.__check_cancel", "task.__await_extract",
+      "task.__await_finish", "task.__release_raw", "task.__set_result",
+      "task.__poll_step_status", "task.__scope_enter", "task.__spawn",
   };
   return collection_free.count(callee.str()) != 0;
 }
