@@ -1,0 +1,32 @@
+// Module-level `const` declarations are folded during Sema and inlined at
+// use sites without emitting global memory allocations or GC roots.
+const int LIMIT = 5;
+const int OFFSET = -2;
+const int DOUBLED = LIMIT * 2;
+const f64 FACTOR = 2.5;
+const bool ENABLED = true;
+const char TAG = 'K';
+const string BANNER = "nirqoba";
+
+int function match_limit(int v) {
+    switch (v) {
+        case LIMIT: { return 1; }
+        case DOUBLED: { return 2; }
+        default: { return 0; }
+    }
+}
+
+int function main() {
+    if (ENABLED) {
+        print(LIMIT + OFFSET);
+        print(DOUBLED);
+        print((LIMIT as f64) * FACTOR);
+        print(TAG);
+        print(BANNER);
+    }
+    print(match_limit(5));
+    print(match_limit(10));
+    let int LIMIT = 99;
+    print(LIMIT);
+    return 0;
+}

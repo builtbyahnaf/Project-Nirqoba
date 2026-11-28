@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "3\n10\n12.5\nK\nnirqoba\n1\n2\n99\n",
+  "expect_ir_not_contains": ["global i64", "global double"]
+}
