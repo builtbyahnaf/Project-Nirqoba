@@ -710,6 +710,12 @@ unique_ptr<Program> Parser::parse_program() {
       if (i) program->interfaces().push_back(move(i));
       continue;
     }
+    if (check(TokenKind::KwConst)) {
+      seen_declaration = true;
+      unique_ptr<ConstDecl> c = parse_const(vis);
+      if (c) program->consts().push_back(move(c));
+      continue;
+    }
     if (check(TokenKind::KwFunction)) {
       seen_declaration = true;
       error_at(peek(), kUnknownType,
@@ -779,6 +785,23 @@ unique_ptr<ModuleDecl> Parser::parse_module() {
   const Token name_tok = advance();
   expect(TokenKind::Semicolon, "after module declaration");
   return make_unique<ModuleDecl>(name_tok.text, kw.location);
+}
+
+unique_ptr<ConstDecl> Parser::parse_const(Visibility visibility) {
+  const Token kw = advance();  // 'const'
+  Type const_type = parse_type_annotation();
+  if (!check(TokenKind::Identifier)) {
+    error_at(peek(), diag::kExpectedToken,
+             "expected constant name after type in 'const' declaration");
+    synchronize();
+    return nullptr;
+  }
+  const Token name_tok = advance();
+  expect(TokenKind::Equal, "after constant name");
+  ExprPtr value = parse_expression();
+  expect(TokenKind::Semicolon, "after top-level 'const' declaration");
+  return make_unique<ConstDecl>(const_type, name_tok.text, move(value), kw.location,
+                                visibility);
 }
 
 unique_ptr<ImportDecl> Parser::parse_import() {
