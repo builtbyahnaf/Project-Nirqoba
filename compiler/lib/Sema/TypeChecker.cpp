@@ -6200,6 +6200,143 @@ Type TypeChecker::check_call(CallExpr& call) {
     return Type::error();
   }
 
+  // Coroutine scheduler and structured concurrency task builtins (`task.*`).
+  if (call.callee().rfind("task.", 0) == 0) {
+    const std::string& name = call.callee();
+    auto require_arity = [&](size_t expected) -> bool {
+      if (call.arguments().size() == expected) return true;
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'" + name + "' takes " + std::to_string(expected) +
+                             " argument" + (expected == 1 ? "" : "s") +
+                             ", found " + std::to_string(call.arguments().size()));
+      for (const ExprPtr& arg : call.arguments())
+        check_expression(const_cast<Expr&>(*arg));
+      return false;
+    };
+    if (name == "task.configure") {
+      if (!require_arity(2)) return Type::void_type();
+      const Type cpu_t = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+      const Type io_t = check_expression(const_cast<Expr&>(*call.arguments()[1]));
+      if (cpu_t.is_valid() && !cpu_t.is_integer())
+        diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                           "'task.configure' expects integer worker counts");
+      if (io_t.is_valid() && !io_t.is_integer())
+        diagnostics_.error(diag::kTypeMismatch, call.arguments()[1]->location(),
+                           "'task.configure' expects integer worker counts");
+      return Type::void_type();
+    }
+    if (name == "task.is_initialized" || name == "task.is_cancelled" ||
+        name == "task.__check_cancel") {
+      if (!require_arity(0)) return Type::bool_type();
+      return Type::bool_type();
+    }
+    if (name == "task.cpu_workers" || name == "task.io_workers" ||
+        name == "task.completed_count" || name == "task.active_count" ||
+        name == "task.scope_error" || name == "task.__poll_step_status") {
+      if (!require_arity(0)) return Type::int_type();
+      return Type::int_type();
+    }
+    if (name == "task.shutdown" || name == "task.yield" ||
+        name == "task.cancel_scope") {
+      if (!require_arity(0)) return Type::void_type();
+      return Type::void_type();
+    }
+    if (name == "task.sleep") {
+      if (!require_arity(1)) return Type::task_type(Type::void_type());
+      const Type ms_t = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+      if (ms_t.is_valid() && !ms_t.is_integer())
+        diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                           "'task.sleep' expects an integer millisecond duration");
+      return Type::task_type(Type::void_type());
+    }
+    if (name == "task.io_work") {
+      if (!require_arity(2)) return Type::task_type(Type::int_type());
+      const Type ms_t = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+      const Type val_t = check_expression(const_cast<Expr&>(*call.arguments()[1]));
+      if (ms_t.is_valid() && !ms_t.is_integer())
+        diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                           "'task.io_work' expects an integer millisecond duration");
+      if (val_t.is_valid() && !val_t.is_integer())
+        diagnostics_.error(diag::kTypeMismatch, call.arguments()[1]->location(),
+                           "'task.io_work' expects an integer payload");
+      return Type::task_type(Type::int_type());
+    }
+    if (name == "task.fail") {
+      if (!require_arity(1)) return Type::void_type();
+      const Type code_t = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+      if (code_t.is_valid() && !code_t.is_integer())
+        diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                           "'task.fail' expects an integer error code, got '" +
+                               code_t.to_string() + "'");
+      return Type::void_type();
+    }
+    if (name == "task.cancel" || name == "task.release") {
+      if (!require_arity(1)) return Type::void_type();
+      const Type h_t = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+      if (h_t.is_valid() && !h_t.is_task())
+        diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                           "'" + name + "' expects a 'Task<T>' handle, got '" +
+                               h_t.to_string() + "'");
+      return Type::void_type();
+    }
+    if (name == "task.status" || name == "task.error_code") {
+      if (!require_arity(1)) return Type::int_type();
+      const Type h_t = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+      if (h_t.is_valid() && !h_t.is_task())
+        diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                           "'" + name + "' expects a 'Task<T>' handle, got '" +
+                               h_t.to_string() + "'");
+      return Type::int_type();
+    }
+    if (name == "task.__await_prepare_stmt") {
+      if (!require_arity(1)) return Type::int_type();
+      check_expression(const_cast<Expr&>(*call.arguments()[0]));
+      return Type::int_type();
+    }
+    if (name == "task.__await_prepare_val") {
+      if (!require_arity(1)) return Type::int_type();
+      const Type op_t = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+      if (!op_t.is_task()) {
+        if (op_t.is_valid()) {
+          diagnostics_.error(diag::kInvalidAwait, call.location(),
+                             "'await' in a value expression requires a 'Task<T>' handle");
+        }
+        return Type::error();
+      }
+      if (call.has_generic_argument()) {
+        const Type expected = resolve_aggregate_type(call.generic_argument());
+        if (expected.is_valid() && op_t.element_type() != expected) {
+          diagnostics_.error(diag::kTypeMismatch, call.location(),
+                             "awaited task produces '" +
+                                 op_t.element_type().to_string() +
+                                 "', expected '" + expected.to_string() + "'");
+        }
+      }
+      return Type::int_type();
+    }
+    if (name == "task.__await_suspend") {
+      if (!require_arity(1)) return Type::bool_type();
+      check_expression(const_cast<Expr&>(*call.arguments()[0]));
+      return Type::bool_type();
+    }
+    if (name == "task.__await_extract") {
+      if (!require_arity(1)) return Type::error();
+      check_expression(const_cast<Expr&>(*call.arguments()[0]));
+      if (call.has_generic_argument()) {
+        const Type result_t = resolve_aggregate_type(call.generic_argument());
+        call.set_generic_argument(result_t);
+        return result_t;
+      }
+      return Type::int_type();
+    }
+    if (name == "task.__await_finish" || name == "task.__release_raw" ||
+        name == "task.__set_result") {
+      if (!require_arity(1)) return Type::void_type();
+      check_expression(const_cast<Expr&>(*call.arguments()[0]));
+      return Type::void_type();
+    }
+  }
+
   // `result.ok(value)` and `result.err(error)` build a Result whose T and E come
   // from where the value is going - the binding's annotation, or the enclosing
   // function's return type - so neither has to be written at the call.
