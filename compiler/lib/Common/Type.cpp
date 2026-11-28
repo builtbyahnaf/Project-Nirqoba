@@ -142,6 +142,13 @@ Type Type::soa_type(Type element_type) {
   return t;
 }
 
+Type Type::task_type(Type element_type) {
+  Type t(TypeKind::Task);
+  t.data_ = make_shared<TypeData>();
+  t.data_->element_type = element_type;
+  return t;
+}
+
 Type Type::owned_array_type(Type element_type) {
   Type t(TypeKind::OwnedArray);
   t.data_ = make_shared<TypeData>();
@@ -308,6 +315,8 @@ string Type::to_string() const {
       return "owned_array<" + element_type().to_string() + ">";
     case TypeKind::Soa:
       return "soa<" + element_type().to_string() + ">";
+    case TypeKind::Task:
+      return "Task<" + element_type().to_string() + ">";
     case TypeKind::OwnedPointer:
       if (!resource_domain().empty())
         return "owned " + resource_domain() + " ptr " +
@@ -365,6 +374,8 @@ string Type::mangle() const {
       return "OA_" + element_type().mangle();
     case TypeKind::Soa:
       return "SOA_" + element_type().mangle();
+    case TypeKind::Task:
+      return "TK_" + element_type().mangle();
     case TypeKind::ArrayView:
       return "AV_" + element_type().mangle();
     case TypeKind::Pointer:
@@ -417,6 +428,8 @@ bool operator==(const Type& lhs, const Type& rhs) {
     case TypeKind::Pointer:
       return lhs.element_type() == rhs.element_type();
     case TypeKind::ManagedPointer:
+      return lhs.element_type() == rhs.element_type();
+    case TypeKind::Task:
       return lhs.element_type() == rhs.element_type();
     case TypeKind::Tuple: {
       const auto& l = lhs.tuple_elements();
