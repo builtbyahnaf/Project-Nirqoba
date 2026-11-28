@@ -1992,6 +1992,21 @@ bool TypeChecker::write_through_immutable_borrow(const Expr& target,
     if (unary.op() == UnaryOp::Dereference) pointer = &unary.operand();
   } else if (target.kind() == Expr::Kind::Index) {
     pointer = &static_cast<const IndexExpr&>(target).base();
+  } else if (target.kind() == Expr::Kind::MemberAccess) {
+    const Expr* current = &target;
+    while (current->kind() == Expr::Kind::MemberAccess) {
+      const auto& member = static_cast<const MemberAccessExpr&>(*current);
+      if (member.is_deref_access()) {
+        pointer = &member.base();
+        break;
+      }
+      current = &member.base();
+      if (current->kind() == Expr::Kind::Unary &&
+          static_cast<const UnaryExpr&>(*current).op() == UnaryOp::Dereference) {
+        pointer = &static_cast<const UnaryExpr&>(*current).operand();
+        break;
+      }
+    }
   }
   if (pointer == nullptr) return false;
 
