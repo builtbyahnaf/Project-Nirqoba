@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "'for ... in' requires an array, dynamic_array, or array_view, not 'int'"
+}

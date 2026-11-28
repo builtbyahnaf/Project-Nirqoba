@@ -1,0 +1,8 @@
+// `for-in` rejects containers that are not arrays or array views.
+int function main() {
+    let int n = 42;
+    for x in n {
+        print(x);
+    }
+    return 0;
+}
