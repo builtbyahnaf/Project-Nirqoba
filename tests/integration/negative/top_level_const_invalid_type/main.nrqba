@@ -1,0 +1,6 @@
+// Top-level `const` only accepts scalar and borrowed `string` types.
+const int[2] BAD = [1, 2];
+
+int function main() {
+    return 0;
+}
