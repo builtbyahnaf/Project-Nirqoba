@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "10\n20\n100\n200\n",
+  "expect_ir_contains": ["unreachable"]
+}

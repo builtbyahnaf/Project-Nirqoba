@@ -1,0 +1,27 @@
+// `unreachable()` marks exhaustive terminal paths and lowers directly to
+// `llvm.unreachable`, allowing non-void functions to omit dummy returns.
+int function classify_if(int x) {
+    if (x == 0) {
+        return 10;
+    } else if (x == 1) {
+        return 20;
+    } else {
+        unreachable();
+    }
+}
+
+int function classify_switch(int x) {
+    switch (x) {
+        case 1: { return 100; }
+        case 2: { return 200; }
+        default: { unreachable(); }
+    }
+}
+
+int function main() {
+    print(classify_if(0));
+    print(classify_if(1));
+    print(classify_switch(1));
+    print(classify_switch(2));
+    return 0;
+}
