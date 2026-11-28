@@ -12,6 +12,64 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.739-beta
+
+### Summary of Changes (since `0.737-beta`)
+
+Release label `0.737-beta` -> `0.739-beta`. Phase 10b gives the control flow that
+Phase 10a only parsed into semantics and machine code: `do ... while`, labels and
+`goto`, and the exhaustiveness rule `switch` needs before it can select on an
+`enum`.
+
+#### `do ... while`
+
+The body is checked and lowered first and the condition afterwards, which is the
+whole difference from `while`: the body always runs once, and the state the
+condition sees is the state the body and every `continue` leave behind. The loop
+is four blocks - entry, body, condition, exit - so `continue` branches to the
+condition rather than to the body, and `break` leaves through the exit block like
+any other loop. Sema also rejects an owner that the body moves and does not
+reinitialize, because the condition can send control back to the body.
+
+#### Labels and `goto`
+
+`label: statement` is a statement that names the one after it, and `goto name;`
+branches to it. Labels are function-scoped: Sema collects every label in the body
+before checking the first statement, so a `goto` may name a label that appears
+later, and reports `NRQ3035` for an unknown target or a duplicate name. Sema also
+rejects a forward `goto` that jumps over a declaration in the same block, since
+the label's code would then run with a binding that was never initialized. In TIR
+every label gets its block id before lowering starts, so forward and backward
+branches are ordinary branches to an already-known block.
+
+#### A forward `goto` found where blocks come from
+
+`lower_block` stopped emitting at the first terminator, which was right for dead
+code and wrong for a label: a `goto` past a `return` or another branch left the
+target block undefined, and the MLIR conversion crashed on it. Statements after a
+terminator are still dropped, except a label, whose block is a branch target and
+whose position after the branch is exactly the block split it needs.
+
+#### `switch` over `bool` must be complete
+
+A `bool` subject has two values, so a switch that names only one of them and has
+no `default` arm now fails with `NRQ3015` instead of silently doing nothing for
+the other value. Integers, chars and strings stay open because their value sets
+are not finite; `enum` exhaustiveness waits for enums to have semantics.
+
+#### Verification
+
+Unit suite `541/541`; integration suite `758/758` - the 749 of `0.737-beta` plus
+nine control-flow fixtures: `do_while_basic`, `do_while_break_continue`,
+`goto_forward_backward` and `switch_bool_exhaustive` (positive), and
+`do_while_condition_type`, `goto_unknown_label`, `goto_over_initialization`,
+`goto_duplicate_label` and `switch_bool_not_exhaustive` (negative). Crossing a
+function boundary is not a separate fixture: a label is only collected from the
+body of the function being checked, so a `goto` in another function resolves to
+nothing and is rejected by the same `NRQ3035` path.
+
+---
+
 ## Version 0.737-beta
 
 ### Summary of Changes (since `0.733-beta`)
