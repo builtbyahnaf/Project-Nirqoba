@@ -1,0 +1,7 @@
+async void function bad_fail() {
+    task.fail("boom");
+}
+
+int function main() {
+    return 0;
+}
