@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -212,7 +214,7 @@ ExprPtr async_zero_value(const Type& type, const SourceLocation& location) {
   if (type.is_bool()) return std::make_unique<BoolLiteralExpr>(location, false);
   if (type.is_float()) return std::make_unique<FloatLiteralExpr>(location, 0.0);
   if (type.is_integer()) return std::make_unique<IntegerLiteralExpr>(location, 0);
-  if (type.is_pointer()) {
+  if (type.is_pointer() || type.is_task()) {
     return std::make_unique<IntegerLiteralExpr>(location, 0, std::string(),
                                                 /*null_pointer=*/true);
   }
@@ -308,6 +310,9 @@ class AsyncBindingRewriter {
         rewrite_expression(
             static_cast<DeferredCleanupStmt&>(*statement).expression_ref());
         return;
+      case Stmt::Kind::TaskScope:
+        rewrite_block(*static_cast<TaskScopeStmt&>(*statement).body_ref());
+        return;
       case Stmt::Kind::Expression:
         rewrite_expression(static_cast<ExprStmt&>(*statement).expr_ref());
         return;
@@ -330,6 +335,13 @@ class AsyncBindingRewriter {
       case Expr::Kind::Await:
         rewrite_expression(static_cast<AwaitExpr&>(*expression).operand_ref());
         return;
+      case Expr::Kind::Launch: {
+        auto& launched = static_cast<LaunchExpr&>(*expression);
+        rewrite_expression(launched.call_mut().receiver_ref());
+        for (ExprPtr& argument : launched.call_mut().arguments_mut())
+          rewrite_expression(argument);
+        return;
+      }
       case Expr::Kind::Unary:
         rewrite_expression(static_cast<UnaryExpr&>(*expression).operand_ref());
         return;
