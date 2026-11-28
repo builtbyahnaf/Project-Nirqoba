@@ -2339,6 +2339,30 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
                          "state machine");
       return {};
     }
+    case Expr::Kind::Launch: {
+      const auto& launched = static_cast<const LaunchExpr&>(expr);
+      tir::Value frame_val = lower_expression(launched.call(), function);
+      tir::Value pool_val = function.allocate_value(Type::i32_type());
+      {
+        tir::Op pool_op;
+        pool_op.kind = tir::OpKind::ConstantInt;
+        pool_op.location = launched.location();
+        pool_op.result = pool_val;
+        pool_op.integer_value = launched.is_io_pool() ? 1 : 0;
+        function.add_operation(std::move(pool_op));
+      }
+      tir::Value result = function.allocate_value(launched.type());
+      tir::Op spawn;
+      spawn.kind = tir::OpKind::Call;
+      spawn.location = launched.location();
+      spawn.callee = "task.__spawn";
+      spawn.string_value = launched.step_symbol();
+      spawn.arguments.push_back(frame_val);
+      spawn.arguments.push_back(pool_val);
+      spawn.result = result;
+      function.add_operation(std::move(spawn));
+      return result;
+    }
     case Expr::Kind::Cast: {
       const auto& cast = static_cast<const CastExpr&>(expr);
       const tir::Value operand = lower_expression(cast.operand(), function);
