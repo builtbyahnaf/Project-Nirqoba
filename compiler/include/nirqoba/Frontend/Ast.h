@@ -70,6 +70,20 @@ class Expr {
 
 using ExprPtr = std::unique_ptr<Expr>;
 
+// Compile-time value folded by Sema for module-level `const` references so
+// lowering inlines the literal directly at each use site with no global storage.
+struct FoldedConstant {
+  enum class Kind { None, Int, Float, Bool, Char, String };
+  Kind kind = Kind::None;
+  long long int_value = 0;
+  double float_value = 0.0;
+  bool bool_value = false;
+  uint32_t char_value = 0;
+  std::string string_value;
+
+  bool is_valid() const { return kind != Kind::None; }
+};
+
 class IntegerLiteralExpr : public Expr {
  public:
   IntegerLiteralExpr(SourceLocation location, long long value, std::string suffix = "",
@@ -195,6 +209,9 @@ class MemberAccessExpr : public Expr {
   bool is_deref_access() const { return deref_access_; }
   void set_deref_access(bool deref = true) { deref_access_ = deref; }
 
+  const FoldedConstant& folded_constant() const { return folded_constant_; }
+  void set_folded_constant(FoldedConstant value) { folded_constant_ = std::move(value); }
+
   ExprPtr& base_ref() { return base_; }
 
  private:
@@ -206,6 +223,7 @@ class MemberAccessExpr : public Expr {
   std::string enum_variant_name_;
   long long enum_value_ = 0;
   bool deref_access_ = false;
+  FoldedConstant folded_constant_;
 };
 
 class StructInitExpr : public Expr {
@@ -246,9 +264,12 @@ class NameExpr : public Expr {
   NameExpr(SourceLocation location, std::string name)
       : Expr(Kind::Name, std::move(location)), name_(std::move(name)) {}
   const std::string& name() const { return name_; }
+  const FoldedConstant& folded_constant() const { return folded_constant_; }
+  void set_folded_constant(FoldedConstant value) { folded_constant_ = std::move(value); }
 
  private:
   std::string name_;
+  FoldedConstant folded_constant_;
 };
 
 class CallExpr : public Expr {
@@ -1023,6 +1044,32 @@ class EnumDecl {
   Visibility visibility_;
 };
 
+// Module-level `const Type NAME = <literal>;` declaration. Folded during Sema
+// and inlined at use sites with no global memory allocation or GC rooting.
+class ConstDecl {
+ public:
+  ConstDecl(Type type, std::string name, ExprPtr value, SourceLocation location,
+            Visibility visibility = Visibility::Public)
+      : type_(type), name_(std::move(name)), value_(std::move(value)),
+        location_(std::move(location)), visibility_(visibility) {}
+
+  Type type() const { return type_; }
+  void set_type(Type type) { type_ = type; }
+  const std::string& name() const { return name_; }
+  const Expr& value() const { return *value_; }
+  Expr& value_ref() { return *value_; }
+  const SourceLocation& location() const { return location_; }
+  Visibility visibility() const { return visibility_; }
+  bool is_public() const { return visibility_ == Visibility::Public; }
+
+ private:
+  Type type_;
+  std::string name_;
+  ExprPtr value_;
+  SourceLocation location_;
+  Visibility visibility_;
+};
+
 // A class body mixes fields, which are the same type-and-name pair a struct field
 // is, with methods, which are ordinary function declarations.
 class ClassDecl {
@@ -1114,6 +1161,9 @@ class Program {
   std::vector<std::unique_ptr<EnumDecl>>& enums() { return enums_; }
   const std::vector<std::unique_ptr<EnumDecl>>& enums() const { return enums_; }
 
+  std::vector<std::unique_ptr<ConstDecl>>& consts() { return consts_; }
+  const std::vector<std::unique_ptr<ConstDecl>>& consts() const { return consts_; }
+
   std::vector<std::unique_ptr<ClassDecl>>& classes() { return classes_; }
   const std::vector<std::unique_ptr<ClassDecl>>& classes() const { return classes_; }
 
@@ -1141,6 +1191,7 @@ class Program {
   std::vector<std::unique_ptr<StructDecl>> structs_;
   std::vector<std::unique_ptr<FunctionDecl>> functions_;
   std::vector<std::unique_ptr<EnumDecl>> enums_;
+  std::vector<std::unique_ptr<ConstDecl>> consts_;
   std::vector<std::unique_ptr<ClassDecl>> classes_;
   std::vector<std::unique_ptr<TraitDecl>> traits_;
   std::vector<std::unique_ptr<InterfaceDecl>> interfaces_;
