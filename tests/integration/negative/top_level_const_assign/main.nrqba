@@ -1,0 +1,7 @@
+// Top-level `const` bindings are immutable and cannot be assigned to.
+const int LIMIT = 10;
+
+int function main() {
+    LIMIT = 20;
+    return 0;
+}
