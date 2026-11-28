@@ -1,0 +1,52 @@
+// `for item in container` iterates over fixed arrays, dynamic arrays,
+// owned arrays, and array views, binding each element as an immutable local.
+struct Pair {
+    int a;
+    int b;
+}
+
+int function main() {
+    let int[4] fixed = [1, 2, 3, 4];
+    var int sum = 0;
+    for x in fixed {
+        sum = sum + x;
+    }
+    print(sum);
+
+    var rows = memory.dynamic_array<int>();
+    memory.array_append(rows, 10);
+    memory.array_append(rows, 20);
+    memory.array_append(rows, 30);
+    memory.array_append(rows, 40);
+    var int dyn_sum = 0;
+    for v in rows {
+        dyn_sum = dyn_sum + v;
+    }
+    print(dyn_sum);
+
+    let view = memory.array_view<int>(rows, 1, 2);
+    var int view_sum = 0;
+    for v in view {
+        view_sum = view_sum + v;
+    }
+    print(view_sum);
+
+    var owned = memory.owned_array<int>(3);
+    owned[0] = 7;
+    owned[1] = 8;
+    owned[2] = 9;
+    var int owned_sum = 0;
+    for n in owned {
+        owned_sum = owned_sum + n;
+    }
+    print(owned_sum);
+
+    let Pair[2] pairs = [Pair { a: 2, b: 3 }, Pair { a: 4, b: 5 }];
+    var int prod_sum = 0;
+    for p in pairs {
+        prod_sum = prod_sum + p.a * p.b;
+    }
+    print(prod_sum);
+
+    return 0;
+}
