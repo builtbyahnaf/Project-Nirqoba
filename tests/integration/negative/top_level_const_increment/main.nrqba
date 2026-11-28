@@ -1,0 +1,7 @@
+// Incrementing a module-level constant is rejected.
+const int LIMIT = 10;
+
+int function main() {
+    LIMIT++;
+    return 0;
+}
