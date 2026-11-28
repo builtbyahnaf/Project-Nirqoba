@@ -1,0 +1,8 @@
+// The loop item bound by `for-in` is immutable (`let`).
+int function main() {
+    let int[3] nums = [1, 2, 3];
+    for x in nums {
+        x = 99;
+    }
+    return 0;
+}
