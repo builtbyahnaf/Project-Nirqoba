@@ -1,0 +1,37 @@
+async int function add_one(int x) {
+    return x + 1;
+}
+
+int function main() {
+    task.configure(2, 3);
+    print(task.is_initialized());
+
+    int first = 0;
+    task_scope {
+        Task<int> a = launch add_one(10);
+        Task<int> b = launch_io add_one(20);
+        first = (await a) + (await b);
+    }
+
+    print(task.is_initialized());
+    print(task.cpu_workers());
+    print(task.io_workers());
+    print(first);
+    print(task.active_count());
+
+    task.shutdown();
+    print(task.is_initialized());
+
+    // Re-configure and re-initialize cleanly after explicit shutdown.
+    task.configure(3, 1);
+    int second = 0;
+    task_scope {
+        Task<int> c = launch add_one(99);
+        second = await c;
+    }
+    print(task.cpu_workers());
+    print(task.io_workers());
+    print(second);
+    print(task.active_count());
+    return 0;
+}
