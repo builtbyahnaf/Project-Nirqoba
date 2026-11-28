@@ -1266,6 +1266,8 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       pop_scope();
       return;
     }
+    case Stmt::Kind::ForIn:
+      return;
     case Stmt::Kind::Switch: {
       const auto& switch_stmt = static_cast<const SwitchStmt&>(statement);
       const std::size_t case_count = switch_stmt.cases().size();

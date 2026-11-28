@@ -461,6 +461,7 @@ class Stmt {
     If,
     While,
     For,
+    ForIn,
     Break,
     Continue,
     Switch,
@@ -695,6 +696,34 @@ class ForStmt : public Stmt {
   ExprPtr condition_;
   StmtPtr step_;
   std::unique_ptr<BlockStmt> body_;
+};
+
+class ForInStmt : public Stmt {
+ public:
+  ForInStmt(SourceLocation location, std::string item_name,
+            SourceLocation item_location, ExprPtr container,
+            std::unique_ptr<BlockStmt> body)
+      : Stmt(Kind::ForIn, std::move(location)),
+        item_name_(std::move(item_name)),
+        item_location_(std::move(item_location)),
+        container_(std::move(container)),
+        body_(std::move(body)) {}
+
+  const std::string& item_name() const { return item_name_; }
+  const SourceLocation& item_location() const { return item_location_; }
+  const Expr& container() const { return *container_; }
+  ExprPtr& container_ref() { return container_; }
+  const BlockStmt& body() const { return *body_; }
+  std::unique_ptr<BlockStmt>& body_ref() { return body_; }
+  Type element_type() const { return element_type_; }
+  void set_element_type(Type type) { element_type_ = type; }
+
+ private:
+  std::string item_name_;
+  SourceLocation item_location_;
+  ExprPtr container_;
+  std::unique_ptr<BlockStmt> body_;
+  Type element_type_;
 };
 
 // One `case value: { ... }` or `default: { ... }` arm. The body is a block, so an

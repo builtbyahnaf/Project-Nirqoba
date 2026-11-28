@@ -207,6 +207,8 @@ class Printer {
         print_block(for_stmt.body());
         return;
       }
+      case Stmt::Kind::ForIn:
+        return;
       case Stmt::Kind::Switch: {
         const auto& switch_stmt = static_cast<const SwitchStmt&>(statement);
         indent();

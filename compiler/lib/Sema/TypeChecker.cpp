@@ -1301,6 +1301,8 @@ void TypeChecker::check_statement(Stmt& statement) {
     case Stmt::Kind::For:
       check_for(static_cast<ForStmt&>(statement));
       return;
+    case Stmt::Kind::ForIn:
+      return;
     case Stmt::Kind::Switch:
       check_switch(static_cast<SwitchStmt&>(statement));
       return;

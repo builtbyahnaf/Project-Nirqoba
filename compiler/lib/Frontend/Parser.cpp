@@ -277,6 +277,8 @@ class AsyncBindingRewriter {
         rewrite_block(*loop.body_ref());
         return;
       }
+      case Stmt::Kind::ForIn:
+        return;
       case Stmt::Kind::DoWhile: {
         auto& loop = static_cast<DoWhileStmt&>(*statement);
         rewrite_block(*loop.body_ref());
