@@ -1,0 +1,33 @@
+async int function leaf(int x) {
+    int v = await task.io_work(10, x * 3);
+    return v;
+}
+
+async int function branch_worker(int base) {
+    int sum = 0;
+    task_scope {
+        Task<int> a = launch leaf(base);
+        Task<int> b = launch_io leaf(base + 1);
+        sum = (await a) + (await b);
+    }
+    return sum;
+}
+
+int function main() {
+    task.configure(2, 2);
+    int result = 0;
+    task_scope {
+        Task<int> b1 = launch branch_worker(1);
+        Task<int> b2 = launch branch_worker(4);
+        task_scope {
+            Task<int> inner = launch leaf(10);
+            result = result + (await inner);
+        }
+        result = result + (await b1) + (await b2);
+    }
+    // inner: 30, b1: 3+6=9, b2: 12+15=27 => 66
+    print(result);
+    print(task.active_count());
+    print(task.scope_error());
+    return 0;
+}
