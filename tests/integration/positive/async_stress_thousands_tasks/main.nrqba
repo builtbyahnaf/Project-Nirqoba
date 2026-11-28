@@ -1,0 +1,39 @@
+int function tick() {
+    return 0;
+}
+
+async int function lightweight_task(int id) {
+    int acc = id;
+    await tick();
+    acc = acc + 1;
+    await tick();
+    return acc;
+}
+
+int function main() {
+    task.configure(4, 2);
+    int count = 2000;
+    int sum = 0;
+
+    task_scope {
+        var handles = memory.dynamic_array<Task<int>>();
+        for (var i = 1; i <= count; i += 1) {
+            if ((i % 2) == 0) {
+                memory.array_append(handles, launch lightweight_task(i));
+            } else {
+                memory.array_append(handles, launch_io lightweight_task(i));
+            }
+        }
+        for (var i = 0; i < handles.length; i += 1) {
+            Task<int> h = handles[i];
+            sum = sum + (await h);
+            task.release(h);
+        }
+    }
+
+    // Sum_{i=1..2000} (i + 1) = 2000*2001/2 + 2000 = 2003000
+    print(sum);
+    print(task.active_count());
+    print(task.completed_count() >= count);
+    return 0;
+}
