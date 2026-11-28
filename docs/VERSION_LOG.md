@@ -12,6 +12,64 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.737-beta
+
+### Summary of Changes (since `0.733-beta`)
+
+Release label `0.733-beta` -> `0.737-beta`. Phase 10 starts with its prerequisites
+rather than with `async`/`await`: an asynchronous state machine needs control flow
+and aggregate types the language does not have yet. This release corrects the
+declaration grammar and gives `enum`, `class`, `trait`, `interface`, `do ... while`
+and `goto` a token, an AST node and a parser path; Sema and lowering for them
+follow in Phase 10b.
+
+#### Explicit types precede the name, everywhere
+
+The parser accepted both `var x: int = 5;` and `var int x = 5;`. Only the second
+is the language's design, so the name-first form is now reported at its colon,
+with the prefix spelling in the message, instead of being parsed. Inference
+(`let x = 5;`) is untouched.
+
+Prefix typing already existed as an alternative, which hid the real work: the
+lookahead that decides whether a statement starts with a type understood only
+scalar keywords, `ptr`, a few builtin generics and `Type name =`. It now scans the
+type grammar at token level, so `dynamic_array<T>`, tuple types, arrays of named
+types (`Point[2]`) and qualified names start a declaration too, and the
+destructuring dispatch tells `var (int, int) pair = ...` from `var (a, b) = ...`.
+Without that, removing the colon form would have removed the only way to write
+those declarations at all.
+
+92 declarations in 70 fixtures moved to the prefix form, together with the
+`tests/memory_model` and `tests/readiness` programs.
+
+#### Structural primitives: tokens, nodes, parse paths
+
+`enum`, `class`, `trait`, `interface`, `do` and `goto` are keywords now. The AST
+grew `EnumDecl` (with `Enumerator`), `ClassDecl` (fields plus method
+declarations), `TraitDecl`, `InterfaceDecl`, `DoWhileStmt` and `GotoStmt`, and
+`Program` stores the four declaration lists beside its structs and functions. A
+trait or interface member is a signature with no body - the shape an `extern`
+declaration already had - so `parse_function` grew a `prototype` flag that stops
+at the parameter list instead of duplicating the parameter grammar. `switch` and
+`case` needed nothing: they were lexed and parsed in `0.690-beta`.
+
+Sema and TIR report `NRQ3034` for all six constructs instead of lowering them. The
+check runs on both Sema entry points: the driver compiles through
+`check_modules`, so a gap reported only from `check(Program&)` was invisible in a
+real build - the enum parsed and then vanished from the program. The AST dump
+prints the new declarations, which is how that was caught.
+
+#### Verification
+
+Unit suite `541/541`; integration suite `749/749` (the 744 of the `0.731-beta`
+baseline plus the five standard-library fixtures added in `0.733-beta`).
+`stress_test_5` on the nirqoba implementation: ten runs, median 23.0 ms and
+10.7 MiB, all four checksums unchanged, against the 23.64 ms / 11.30 MiB
+baseline. The refactor touches only the front end, so the run is the same workload
+with the same result.
+
+---
+
 ## Version 0.733-beta
 
 ### Summary of Changes (since `0.731-beta`)
