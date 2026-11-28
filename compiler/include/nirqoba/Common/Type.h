@@ -108,6 +108,9 @@ enum class TypeKind {
   // the payload is one contiguous column per field. Distinct from OwnedArray so
   // no existing path can mistake one for the other.
   Soa,
+  // Typed handle to a scheduled coroutine task (`Task<T>`). Represented at
+  // runtime as an opaque pointer to a reference-counted scheduler Task.
+  Task,
 };
 
 class Type;
@@ -170,6 +173,7 @@ class Type {
   // question about the declaration rather than about a value.
   static Type enum_type(std::string name);
   static Type soa_type(Type element_type);
+  static Type task_type(Type element_type);
 
   TypeKind kind() const { return kind_; }
 
@@ -211,6 +215,7 @@ class Type {
       case TypeKind::OwnedPointer:
       case TypeKind::SharedPointer:
       case TypeKind::ManagedPointer:
+      case TypeKind::Task:
         return 8;
       case TypeKind::DynamicArray:
         return 24;
@@ -270,6 +275,7 @@ class Type {
   bool is_soa() const { return kind_ == TypeKind::Soa; }
   // The struct whose field set this SoA presents.
   Type soa_element() const { return is_soa() ? element_type() : Type::error(); }
+  bool is_task() const { return kind_ == TypeKind::Task; }
 
   bool is_signed_integer() const {
     return kind_ == TypeKind::Int || kind_ == TypeKind::I8 ||
