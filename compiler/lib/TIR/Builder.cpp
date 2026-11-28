@@ -2115,6 +2115,40 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
     }
     case Expr::Kind::Name: {
       const auto& name = static_cast<const NameExpr&>(expr);
+      if (name.folded_constant().is_valid()) {
+        const FoldedConstant& fc = name.folded_constant();
+        Type const_type = name.type().is_valid() ? name.type() : Type::int_type();
+        tir::Value result = function.allocate_value(const_type);
+        tir::Op op;
+        op.location = name.location();
+        op.result = result;
+        switch (fc.kind) {
+          case FoldedConstant::Kind::Int:
+            op.kind = tir::OpKind::ConstantInt;
+            op.integer_value = fc.int_value;
+            break;
+          case FoldedConstant::Kind::Float:
+            op.kind = tir::OpKind::ConstantFloat;
+            op.float_value = fc.float_value;
+            break;
+          case FoldedConstant::Kind::Bool:
+            op.kind = tir::OpKind::ConstantInt;
+            op.integer_value = fc.bool_value ? 1 : 0;
+            break;
+          case FoldedConstant::Kind::Char:
+            op.kind = tir::OpKind::ConstantInt;
+            op.integer_value = fc.char_value;
+            break;
+          case FoldedConstant::Kind::String:
+            op.kind = tir::OpKind::ConstantString;
+            op.string_value = fc.string_value;
+            break;
+          case FoldedConstant::Kind::None:
+            return tir::Value{};
+        }
+        function.add_operation(std::move(op));
+        return result;
+      }
       const tir::Value slot = lookup_slot(name.name());
       if (!slot.is_valid()) {
         diagnostics_.error(kUnresolvedSymbol, name.location(),
@@ -3169,6 +3203,40 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         op.location = mem.location();
         op.integer_value = mem.enum_value();
         op.result = constant;
+        function.add_operation(std::move(op));
+        return constant;
+      }
+      if (mem.folded_constant().is_valid()) {
+        const FoldedConstant& fc = mem.folded_constant();
+        Type const_type = expr.type().is_valid() ? expr.type() : Type::int_type();
+        tir::Value constant = function.allocate_value(const_type);
+        tir::Op op;
+        op.location = mem.location();
+        op.result = constant;
+        switch (fc.kind) {
+          case FoldedConstant::Kind::Int:
+            op.kind = tir::OpKind::ConstantInt;
+            op.integer_value = fc.int_value;
+            break;
+          case FoldedConstant::Kind::Float:
+            op.kind = tir::OpKind::ConstantFloat;
+            op.float_value = fc.float_value;
+            break;
+          case FoldedConstant::Kind::Bool:
+            op.kind = tir::OpKind::ConstantInt;
+            op.integer_value = fc.bool_value ? 1 : 0;
+            break;
+          case FoldedConstant::Kind::Char:
+            op.kind = tir::OpKind::ConstantInt;
+            op.integer_value = fc.char_value;
+            break;
+          case FoldedConstant::Kind::String:
+            op.kind = tir::OpKind::ConstantString;
+            op.string_value = fc.string_value;
+            break;
+          case FoldedConstant::Kind::None:
+            return tir::Value{};
+        }
         function.add_operation(std::move(op));
         return constant;
       }
