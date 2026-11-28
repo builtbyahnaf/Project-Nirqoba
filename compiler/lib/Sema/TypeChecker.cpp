@@ -4607,15 +4607,24 @@ Type TypeChecker::check_expression(Expr& expr) {
       type = Type::char_type();
       break;
     case Expr::Kind::Await: {
-      // The parser's coroutine transform replaces every `await` it can lower with
-      // a state store, a return and a resumption label. One that reaches the
-      // checker is outside an `async` body or sits where no label can be reached.
+      // Outside an `async` state machine (or inside a `task_scope`), `await`
+      // is valid on a typed `Task<T>` handle and synchronizes with the
+      // scheduler using work-helping. Awaiting any non-Task value outside an
+      // `async` body remains an error.
       const auto& awaited = static_cast<const AwaitExpr&>(expr);
+      const Type op_type = check_expression(const_cast<Expr&>(awaited.operand()));
+      if (op_type.is_task()) {
+        type = resolve_aggregate_type(op_type.element_type());
+        break;
+      }
       diagnostics_.error(diag::kInvalidAwait, awaited.location(),
                          "'await' must be a standalone statement in the body of an "
-                         "'async' function");
-      check_expression(const_cast<Expr&>(awaited.operand()));
+                         "'async' function or await a 'Task<T>' handle");
       type = Type::error();
+      break;
+    }
+    case Expr::Kind::Launch: {
+      type = check_launch(static_cast<LaunchExpr&>(expr));
       break;
     }
     case Expr::Kind::Cast: {
@@ -6130,6 +6139,22 @@ Type TypeChecker::check_external_call(CallExpr& call,
     }
   }
   return signature.return_type;
+}
+
+Type TypeChecker::check_launch(LaunchExpr& expr) {
+  CallExpr& inner = expr.call_mut();
+  const AsyncInfo* info = find_async_function(inner.callee());
+  const Type machine_type = check_call(inner);
+  inner.set_type(machine_type);
+  if (!info) {
+    diagnostics_.error(diag::kTypeMismatch, expr.location(),
+                       "'" + inner.callee() +
+                           "' is not an 'async' function and cannot be launched");
+    return Type::error();
+  }
+  expr.set_step_symbol(info->step_function_name);
+  expr.set_frame_type(resolve_aggregate_type(machine_type));
+  return Type::task_type(resolve_aggregate_type(info->result_type));
 }
 
 Type TypeChecker::check_call(CallExpr& call) {
