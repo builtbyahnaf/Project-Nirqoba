@@ -252,3 +252,89 @@ TEST(SchedulerTest, ScopeWaitsForUnawaitedChildren) {
   nrq_scheduler_shutdown();
 }
 
+TEST(SchedulerTest, ChildFailureCancelsSiblingsAndPropagatesError) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 2);
+
+  std::atomic<int64_t> completed{0};
+  std::atomic<int64_t> cancelled{0};
+  auto start = std::chrono::steady_clock::now();
+
+  void* scope = nrq_scope_enter();
+  SleepAndCountFrame slow_sibling{0, 5000, nullptr, &completed, &cancelled};
+  void* h_slow1 = nrq_task_spawn(&slow_sibling, sizeof(slow_sibling),
+                                 &sleep_and_count_step, NRQ_TASK_POOL_CPU);
+  void* h_slow2 = nrq_task_spawn(&slow_sibling, sizeof(slow_sibling),
+                                 &sleep_and_count_step, NRQ_TASK_POOL_IO);
+
+  FailAfterDelayFrame failing{0, 20, 77, nullptr};
+  void* h_fail = nrq_task_spawn(&failing, sizeof(failing),
+                                &fail_after_delay_step, NRQ_TASK_POOL_CPU);
+
+  nrq_scope_exit(scope);
+  auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count();
+
+  ASSERT_EQ(nrq_scope_last_error(), int64_t{77});
+  ASSERT_EQ(nrq_task_status(h_fail), int64_t{NRQ_TASK_STATUS_FAILED});
+  ASSERT_EQ(nrq_task_error_code(h_fail), int64_t{77});
+  ASSERT_EQ(nrq_task_status(h_slow1), int64_t{NRQ_TASK_STATUS_CANCELLED});
+  ASSERT_EQ(nrq_task_status(h_slow2), int64_t{NRQ_TASK_STATUS_CANCELLED});
+  ASSERT_EQ(completed.load(), int64_t{0});
+  ASSERT_EQ(cancelled.load(), int64_t{2});
+  // Must cancel promptly instead of waiting 5 seconds for slow siblings.
+  ASSERT_TRUE(elapsed_ms < 2000);
+
+  nrq_task_release(h_slow1);
+  nrq_task_release(h_slow2);
+  nrq_task_release(h_fail);
+  ASSERT_EQ(nrq_scheduler_active_task_count(), int64_t{0});
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, ExplicitTaskCancelWakesSuspendedTask) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 2);
+
+  std::atomic<int64_t> completed{0};
+  std::atomic<int64_t> cancelled{0};
+  SleepAndCountFrame slow{0, 5000, nullptr, &completed, &cancelled};
+  void* h = nrq_task_spawn(&slow, sizeof(slow), &sleep_and_count_step,
+                           NRQ_TASK_POOL_CPU);
+  nrq_task_cancel(h);
+  (void)nrq_task_await_sync(h);
+  ASSERT_EQ(nrq_task_status(h), int64_t{NRQ_TASK_STATUS_CANCELLED});
+  ASSERT_EQ(completed.load(), int64_t{0});
+  nrq_task_release(h);
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, StressThousandsOfLightweightTasks) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(4, 2);
+
+  constexpr int64_t kCount = 4000;
+  std::vector<void*> handles;
+  handles.reserve(kCount);
+
+  void* scope = nrq_scope_enter();
+  for (int64_t i = 0; i < kCount; ++i) {
+    YieldStepsFrame f{0, 4, 0};
+    handles.push_back(
+        nrq_task_spawn(&f, sizeof(f), &yield_steps_step,
+                       (i % 2 == 0) ? NRQ_TASK_POOL_CPU : NRQ_TASK_POOL_IO));
+  }
+  nrq_scope_exit(scope);
+
+  int64_t total = 0;
+  for (void* h : handles) {
+    total += nrq_task_await_sync(h);
+    nrq_task_release(h);
+  }
+  // Each task sums 1+2+3+4 = 10.
+  ASSERT_EQ(total, kCount * 10);
+  ASSERT_EQ(nrq_scheduler_active_task_count(), int64_t{0});
+  ASSERT_TRUE(nrq_scheduler_completed_count() >= kCount);
+  nrq_scheduler_shutdown();
+}
