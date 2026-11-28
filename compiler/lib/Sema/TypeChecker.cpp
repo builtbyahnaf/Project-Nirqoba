@@ -850,6 +850,37 @@ const ClassInfo* TypeChecker::find_class(const std::string& name) const {
   return it == classes_.end() ? nullptr : &it->second;
 }
 
+void TypeChecker::register_async_links(Program& program, bool register_bare) {
+  for (const Program::AsyncLink& link : program.async_links()) {
+    AsyncInfo info;
+    info.function_name = link.function_name;
+    info.machine_name = link.machine_name;
+    info.step_function_name =
+        (!register_bare && !current_module_.empty())
+            ? current_module_ + "." + link.step_function_name
+            : link.step_function_name;
+    info.result_type = link.result_type;
+    info.module_name = current_module_;
+
+    const std::string key = current_module_.empty()
+                                ? link.function_name
+                                : current_module_ + "." + link.function_name;
+    async_functions_[key] = info;
+    if (register_bare && key != link.function_name) {
+      async_functions_[link.function_name] = std::move(info);
+    }
+  }
+}
+
+const AsyncInfo* TypeChecker::find_async_function(const std::string& name) const {
+  if (!current_module_.empty()) {
+    auto qualified = async_functions_.find(current_module_ + "." + name);
+    if (qualified != async_functions_.end()) return &qualified->second;
+  }
+  auto it = async_functions_.find(name);
+  return it == async_functions_.end() ? nullptr : &it->second;
+}
+
 // The receiver becomes the implicit `self` argument, so the written arguments are
 // checked against the parameters after it and the call keeps the symbol the
 // flattened method is emitted under.
@@ -909,6 +940,7 @@ bool TypeChecker::check(Program& program) {
   enums_.clear();
   consts_.clear();
   classes_.clear();
+  async_functions_.clear();
   const FunctionDecl* main_function = nullptr;
   int main_count = 0;
 
@@ -917,6 +949,7 @@ bool TypeChecker::check(Program& program) {
   register_enums(program, /*register_bare=*/true);
   register_consts(program, /*register_bare=*/true);
   register_classes(program);
+  register_async_links(program, /*register_bare=*/true);
 
   // Pass 0: Register struct declarations.
   for (const auto& decl : program.structs()) {
@@ -1120,6 +1153,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   enums_.clear();
   consts_.clear();
   classes_.clear();
+  async_functions_.clear();
   current_module_.clear();
   const FunctionDecl* main_function = nullptr;
   int main_count = 0;
@@ -1177,6 +1211,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     register_enums(*unit->ast, unit.get() == entry_unit);
     register_consts(*unit->ast, unit.get() == entry_unit);
     register_classes(*unit->ast);
+    register_async_links(*unit->ast, unit.get() == entry_unit);
   }
 
   for (const auto& unit : modules) {
