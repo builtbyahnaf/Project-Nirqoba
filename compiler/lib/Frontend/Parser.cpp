@@ -277,8 +277,12 @@ class AsyncBindingRewriter {
         rewrite_block(*loop.body_ref());
         return;
       }
-      case Stmt::Kind::ForIn:
+      case Stmt::Kind::ForIn: {
+        auto& loop = static_cast<ForInStmt&>(*statement);
+        rewrite_expression(loop.container_ref());
+        rewrite_block(*loop.body_ref());
         return;
+      }
       case Stmt::Kind::DoWhile: {
         auto& loop = static_cast<DoWhileStmt&>(*statement);
         rewrite_block(*loop.body_ref());
@@ -1801,6 +1805,43 @@ StmtPtr Parser::parse_while() {
 
 StmtPtr Parser::parse_for() {
   const Token for_tok = advance();
+
+  // `for item in container { body }` (and optional parenthesized `for (item in container) { body }`).
+  if (check(TokenKind::Identifier) &&
+      peek(1).kind == TokenKind::Identifier && peek(1).text == "in") {
+    const Token item_tok = advance();
+    advance();  // 'in'
+    const bool prev_allow_struct_init = allow_struct_init_;
+    allow_struct_init_ = false;
+    ExprPtr container = parse_expression();
+    allow_struct_init_ = prev_allow_struct_init;
+    if (!check(TokenKind::LBrace)) {
+      error_at(peek(), diag::kExpectedToken, "expected '{' to start the 'for' body");
+      synchronize();
+      return nullptr;
+    }
+    auto body = parse_block();
+    return make_unique<ForInStmt>(for_tok.location, item_tok.text, item_tok.location,
+                                  move(container), move(body));
+  }
+  if (check(TokenKind::LParen) &&
+      peek(1).kind == TokenKind::Identifier &&
+      peek(2).kind == TokenKind::Identifier && peek(2).text == "in") {
+    advance();  // '('
+    const Token item_tok = advance();
+    advance();  // 'in'
+    ExprPtr container = parse_expression();
+    expect(TokenKind::RParen, "after the 'for' loop container");
+    if (!check(TokenKind::LBrace)) {
+      error_at(peek(), diag::kExpectedToken, "expected '{' to start the 'for' body");
+      synchronize();
+      return nullptr;
+    }
+    auto body = parse_block();
+    return make_unique<ForInStmt>(for_tok.location, item_tok.text, item_tok.location,
+                                  move(container), move(body));
+  }
+
   expect(TokenKind::LParen, "after 'for'");
 
   StmtPtr initializer = nullptr;
