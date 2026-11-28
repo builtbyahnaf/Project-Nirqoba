@@ -6966,6 +6966,69 @@ class FunctionTranslator {
           return true;
         }
 
+        // Coroutine runtime and structured concurrency lowering (`task.*`).
+        auto pack_to_i64 = [&](mlir::Value val, const Type& src_type) -> mlir::Value {
+          mlir::Type i64 = builder_.getI64Type();
+          if (val.getType() == i64) return val;
+          if (mlir::isa<mlir::LLVM::LLVMPointerType>(val.getType())) {
+            return builder_.create<mlir::LLVM::PtrToIntOp>(loc, i64, val).getResult();
+          }
+          if (val.getType().isF64()) {
+            return builder_.create<mlir::LLVM::BitcastOp>(loc, i64, val).getResult();
+          }
+          if (val.getType().isF32()) {
+            mlir::Value bits32 =
+                builder_.create<mlir::LLVM::BitcastOp>(loc, builder_.getI32Type(), val)
+                    .getResult();
+            return builder_.create<mlir::LLVM::ZExtOp>(loc, i64, bits32).getResult();
+          }
+          if (mlir::isa<mlir::IntegerType>(val.getType())) {
+            const unsigned bits = val.getType().getIntOrFloatBitWidth();
+            if (bits == 64) return val;
+            if (bits < 64) {
+              if (src_type.is_signed_integer()) {
+                return builder_.create<mlir::LLVM::SExtOp>(loc, i64, val).getResult();
+              }
+              return builder_.create<mlir::LLVM::ZExtOp>(loc, i64, val).getResult();
+            }
+            return builder_.create<mlir::LLVM::TruncOp>(loc, i64, val).getResult();
+          }
+          return builder_.create<mlir::LLVM::ConstantOp>(
+                     loc, i64, builder_.getI64IntegerAttr(0))
+              .getResult();
+        };
+
+        auto unpack_from_i64 = [&](mlir::Value bits, const Type& dst_type) -> mlir::Value {
+          if (!dst_type.is_valid() || dst_type.is_void()) return {};
+          mlir::Type dst_mlir = tir_type_to_mlir(dst_type, ctx_, builder_);
+          if (!dst_mlir || dst_mlir == bits.getType()) return bits;
+          if (mlir::isa<mlir::LLVM::LLVMPointerType>(dst_mlir)) {
+            return builder_.create<mlir::LLVM::IntToPtrOp>(loc, dst_mlir, bits).getResult();
+          }
+          if (dst_mlir.isF64()) {
+            return builder_.create<mlir::LLVM::BitcastOp>(loc, dst_mlir, bits).getResult();
+          }
+          if (dst_mlir.isF32()) {
+            mlir::Value lo32 =
+                builder_.create<mlir::LLVM::TruncOp>(loc, builder_.getI32Type(), bits)
+                    .getResult();
+            return builder_.create<mlir::LLVM::BitcastOp>(loc, dst_mlir, lo32).getResult();
+          }
+          if (dst_mlir.isInteger(1)) {
+            mlir::Value zero = builder_.create<mlir::LLVM::ConstantOp>(
+                loc, builder_.getI64Type(), builder_.getI64IntegerAttr(0)).getResult();
+            return builder_.create<mlir::LLVM::ICmpOp>(
+                loc, mlir::LLVM::ICmpPredicate::ne, bits, zero).getResult();
+          }
+          if (mlir::isa<mlir::IntegerType>(dst_mlir)) {
+            const unsigned dst_bits = dst_mlir.getIntOrFloatBitWidth();
+            if (dst_bits < 64) {
+              return builder_.create<mlir::LLVM::TruncOp>(loc, dst_mlir, bits).getResult();
+            }
+          }
+          return bits;
+        };
+
         if (op.callee == "task.__spawn" && args.size() == 2) {
           mlir::Value frame_val = args[0];
           mlir::Value pool_kind = args[1];
@@ -7014,6 +7077,78 @@ class FunctionTranslator {
               loc, spawn_fn,
               mlir::ValueRange{frame_slot, size_val, step_ptr, pool_kind}).getResult();
           if (op.result.is_valid()) set(op.result, handle);
+          return true;
+        }
+
+        if (op.callee == "task.__set_result" && args.size() == 1) {
+          mlir::Value bits = pack_to_i64(args[0], op.arguments[0].type);
+          auto fn = ensure_runtime_fn(module_, builder_, "nrq_task_set_current_result",
+                                      mlir::LLVM::LLVMVoidType::get(ctx_),
+                                      {builder_.getI64Type()});
+          builder_.create<mlir::LLVM::CallOp>(loc, fn, mlir::ValueRange{bits});
+          return true;
+        }
+
+        if (op.callee == "task.__await_sync" && args.size() == 1) {
+          auto fn = ensure_runtime_fn(module_, builder_, "nrq_task_await_sync",
+                                      builder_.getI64Type(), {llvm_ptr_type(ctx_)});
+          mlir::Value bits =
+              builder_.create<mlir::LLVM::CallOp>(loc, fn, mlir::ValueRange{args[0]})
+                  .getResult();
+          if (op.result.is_valid()) {
+            set(op.result, unpack_from_i64(bits, op.result.type));
+          }
+          return true;
+        }
+
+        if ((op.callee == "task.__await_extract" || op.callee == "task.__await_finish") &&
+            args.size() == 1) {
+          auto from_i64 = ensure_runtime_fn(module_, builder_, "nrq_task_handle_from_i64",
+                                            llvm_ptr_type(ctx_),
+                                            {builder_.getI64Type()});
+          mlir::Value handle_ptr =
+              builder_.create<mlir::LLVM::CallOp>(loc, from_i64, mlir::ValueRange{args[0]})
+                  .getResult();
+          auto ext_fn = ensure_runtime_fn(module_, builder_, "nrq_task_extract_result",
+                                          builder_.getI64Type(), {llvm_ptr_type(ctx_)});
+          mlir::Value bits =
+              builder_.create<mlir::LLVM::CallOp>(loc, ext_fn, mlir::ValueRange{handle_ptr})
+                  .getResult();
+          if (op.result.is_valid()) {
+            set(op.result, unpack_from_i64(bits, op.result.type));
+          }
+          return true;
+        }
+
+        if (op.callee == "task.__await_suspend" && args.size() == 1) {
+          auto from_i64 = ensure_runtime_fn(module_, builder_, "nrq_task_handle_from_i64",
+                                            llvm_ptr_type(ctx_),
+                                            {builder_.getI64Type()});
+          mlir::Value handle_ptr =
+              builder_.create<mlir::LLVM::CallOp>(loc, from_i64, mlir::ValueRange{args[0]})
+                  .getResult();
+          auto susp_fn = ensure_runtime_fn(module_, builder_, "nrq_task_suspend_on",
+                                           builder_.getI32Type(), {llvm_ptr_type(ctx_)});
+          mlir::Value rc =
+              builder_.create<mlir::LLVM::CallOp>(loc, susp_fn, mlir::ValueRange{handle_ptr})
+                  .getResult();
+          if (op.result.is_valid()) {
+            set(op.result, adapt_runtime_result(rc, op.result.type, loc));
+          }
+          return true;
+        }
+
+        if (op.callee == "task.__release_raw" && args.size() == 1) {
+          auto from_i64 = ensure_runtime_fn(module_, builder_, "nrq_task_handle_from_i64",
+                                            llvm_ptr_type(ctx_),
+                                            {builder_.getI64Type()});
+          mlir::Value handle_ptr =
+              builder_.create<mlir::LLVM::CallOp>(loc, from_i64, mlir::ValueRange{args[0]})
+                  .getResult();
+          auto rel_fn = ensure_runtime_fn(module_, builder_, "nrq_task_release",
+                                          mlir::LLVM::LLVMVoidType::get(ctx_),
+                                          {llvm_ptr_type(ctx_)});
+          builder_.create<mlir::LLVM::CallOp>(loc, rel_fn, mlir::ValueRange{handle_ptr});
           return true;
         }
 
