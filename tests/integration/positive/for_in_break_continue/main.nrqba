@@ -1,0 +1,22 @@
+// `continue` inside `for-in` routes to the index increment block rather than
+// re-reading the same element, and `break` exits the loop cleanly.
+int function main() {
+    let int[6] nums = [1, 2, 3, 4, 5, 6];
+    for n in nums {
+        if (n == 2) { continue; }
+        if (n == 5) { break; }
+        print(n);
+    }
+
+    var rows = memory.dynamic_array<int>();
+    memory.array_append(rows, 10);
+    memory.array_append(rows, 20);
+    memory.array_append(rows, 30);
+    memory.array_append(rows, 40);
+    for v in rows {
+        if (v == 20) { continue; }
+        if (v == 40) { break; }
+        print(v);
+    }
+    return 0;
+}
