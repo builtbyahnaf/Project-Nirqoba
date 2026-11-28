@@ -12,6 +12,67 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.777-beta
+
+### Summary of Changes (since `0.763-beta`)
+
+Major release bump `0.763-beta` -> `0.777-beta`. Macro Phase 12 delivers the
+coroutine runtime, lazy task scheduler with configurable CPU and I/O worker
+pools, typed `Task<T>` handles, `launch` / `launch_io` execution, non-blocking
+`await` continuation lowering, structured concurrency scopes (`task_scope`),
+and cooperative cancellation with sibling error propagation.
+
+#### Coroutine Runtime & Lazy Task Scheduler
+
+`runtime/src/scheduler.cpp` and `runtime/include/nirqoba/runtime/scheduler.h`
+implement a lazy task scheduler that keeps ordinary synchronous programs free
+of background threads or queue overhead: worker pools initialize only when a
+`task_scope`, `launch`, `launch_io`, `task.sleep`, or `task.io_work` operation
+is invoked. Distinct configurable CPU and I/O worker pools (`task.configure`)
+execute coroutine steps via a race-free two-phase atomic resumption protocol,
+while a dedicated timer/I/O reactor drives non-blocking `task.sleep` and
+`task.io_work` tasks without occupying worker threads. `nrq_scheduler_shutdown`
+is wired into `nrq_runtime_shutdown` and `nrq_runtime_shutdown_for_exit` to
+join workers and reclaim pending frames cleanly at program exit.
+
+#### Task Handles, Explicit Launch, and Non-Blocking `await`
+
+- Added `TypeKind::Task` (`Task<T>`), `LaunchExpr` (`launch` / `launch_io`),
+  and `Program::AsyncLink`.
+- Extended `desugar_async_function` to emit companion scheduler step adapters
+  (`__nrq_async_step_<name>`) and non-blocking `await` suspension points in
+  both statement and value positions while preserving Phase 10 manual
+  `.resume()` state machines untouched.
+- Added MLIR lowering in `TirToMlir.cpp` for `task.__spawn` (frame spill +
+  internal LLVM trampoline + `llvm.mlir.addressof`), `i64` typed result
+  packing/unpacking across `nrq_task_set_current_result` /
+  `nrq_task_extract_result` / `nrq_task_await_sync`, and all `task.*` runtime
+  entry points.
+
+#### Structured Concurrency Scopes & Cancellation
+
+- Added `TaskScopeStmt` (`task_scope { ... }`) lowering to `nrq_scope_enter`
+  and scope-bound deferred `nrq_scope_exit` so parent scopes strictly wait for
+  all launched child tasks on every exit path (`normal`, `return`, `break`,
+  `continue`), using work-helping on worker threads to prevent starvation.
+- Child failures (`task.fail(code)`) trigger `cancel_scope_tree`, immediately
+  cancelling sibling tasks and nested child scopes, waking suspended timers,
+  and propagating error codes upward to `task.scope_error()`.
+
+#### Verification & Documentation
+
+- Added `tests/unit/scheduler_test.cpp` (8 tests covering synchronous
+  isolation, pool configuration, multi-step suspend/resume, non-blocking async
+  I/O concurrency, scope child waiting, sibling failure cancellation, explicit
+  cancellation, and a 4,000-task stress test).
+- Added 14 structured concurrency integration fixtures (10 positive including a
+  2,000-task stress test and non-blocking I/O pool concurrency test, 4 negative)
+  and the Macro Phase 12 report at `reports/phase-12.md`.
+- Verified `549/549` unit tests, `804/804` integration tests, and runtime
+  invariant parity (`171` checks).
+
+---
+
 ## Version 0.763-beta
 
 ### Summary of Changes (since `0.761-beta`)
