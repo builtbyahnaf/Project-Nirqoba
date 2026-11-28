@@ -1,0 +1,31 @@
+async int function async_io_job(int id) {
+    int out = await task.io_work(40, id);
+    return out;
+}
+
+int function main() {
+    // Only 2 CPU workers and 2 I/O workers, yet 24 concurrent 40ms async I/O
+    // jobs must run concurrently without blocking OS worker threads.
+    // Blocking 24 * 40ms / 2 workers would take >= 480ms; non-blocking timer
+    // reactor finishes in ~40-150ms.
+    task.configure(2, 2);
+    int start = time.now();
+    int sum = 0;
+    task_scope {
+        var handles = memory.dynamic_array<Task<int>>();
+        for (var i = 1; i <= 24; i += 1) {
+            memory.array_append(handles, launch async_io_job(i));
+        }
+        for (var i = 0; i < handles.length; i += 1) {
+            Task<int> h = handles[i];
+            sum = sum + (await h);
+            task.release(h);
+        }
+    }
+    int elapsed = time.now() - start;
+    // Sum 1..24 = 300
+    print(sum);
+    print(elapsed < 450);
+    print(task.active_count());
+    return 0;
+}
