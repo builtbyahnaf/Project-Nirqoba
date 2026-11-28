@@ -1,0 +1,38 @@
+int function pure_sync_compute(int n) {
+    int sum = 0;
+    for (var i = 1; i <= n; i += 1) {
+        sum = sum + i;
+    }
+    return sum;
+}
+
+async int function ping() {
+    return 7;
+}
+
+int function main() {
+    // Ordinary synchronous code must never initialize the coroutine scheduler.
+    bool before_sync = task.is_initialized();
+    int total = pure_sync_compute(100);
+    bool after_sync = task.is_initialized();
+
+    // Invoking task_scope / launch initializes it lazily.
+    int async_res = 0;
+    bool during_async = false;
+    task_scope {
+        Task<int> h = launch ping();
+        during_async = task.is_initialized();
+        async_res = await h;
+    }
+
+    task.shutdown();
+    bool after_shutdown = task.is_initialized();
+
+    print(before_sync);
+    print(total);
+    print(after_sync);
+    print(during_async);
+    print(async_res);
+    print(after_shutdown);
+    return 0;
+}
