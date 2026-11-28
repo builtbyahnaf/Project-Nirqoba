@@ -747,8 +747,10 @@ unique_ptr<Program> Parser::parse_program() {
          peek(1).kind == TokenKind::Less) ||
         (check(TokenKind::Identifier) && peek().text == "array_view" &&
          peek(1).kind == TokenKind::Less) ||
-        // `Result<T, E> function name(...)`: a declaration whose type is generic.
-        (check(TokenKind::Identifier) && peek().text == "Result" &&
+        // `Result<T, E> function name(...)` and `Task<T> function name(...)`:
+        // declarations whose return type is generic.
+        (check(TokenKind::Identifier) &&
+         (peek().text == "Result" || peek().text == "Task") &&
          peek(1).kind == TokenKind::Less) ||
         check(TokenKind::KwAsync) || is_type_keyword(peek().kind) ||
         (check(TokenKind::Identifier) &&
@@ -1327,6 +1329,13 @@ Type Parser::parse_type_annotation() {
     Type element_type = parse_type_annotation();
     expect(TokenKind::Greater, "after the array view element type");
     base_type = Type::array_view_type(element_type);
+  } else if (check(TokenKind::Identifier) && peek().text == "Task" &&
+             peek(1).kind == TokenKind::Less) {
+    advance();
+    advance();
+    Type element_type = parse_type_annotation();
+    expect(TokenKind::Greater, "after the Task result type");
+    base_type = Type::task_type(element_type);
   } else if (is_type_keyword(peek().kind)) {
     const Token token = advance();
     base_type = parse_type_name(token.text);
@@ -1367,6 +1376,7 @@ Type Parser::parse_type_annotation() {
       else if (bare == "soa") base_type = Type::soa_type(argument);
       else if (bare == "owned_ptr") base_type = Type::owned_pointer_type(argument);
       else if (bare == "array_view") base_type = Type::array_view_type(argument);
+      else if (bare == "Task") base_type = Type::task_type(argument);
       else if (bare == "managed") base_type = Type::managed_pointer_type(argument);
       else {
         error_at(open, kUnknownType,
@@ -1576,7 +1586,8 @@ bool Parser::starts_type_first_declaration() const {
     return true;
   if (peek().text == "managed" && peek(1).kind == TokenKind::Less) return true;
   if ((peek().text == "owned_array" || peek().text == "array_view" ||
-       peek().text == "soa" || peek().text == "Result") &&
+       peek().text == "soa" || peek().text == "Result" ||
+       peek().text == "Task") &&
       peek(1).kind == TokenKind::Less)
     return true;
   // Every other shape - a tuple, an array of a named type, `dynamic_array<T>`, a
