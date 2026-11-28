@@ -1,0 +1,39 @@
+async int function slow_sibling() {
+    await task.sleep(5000);
+    return 1;
+}
+
+async int function failing_child(int code) {
+    await task.sleep(20);
+    task.fail(code);
+    return 0;
+}
+
+int function main() {
+    task.configure(2, 2);
+    int start = time.now();
+    int slow_status = 0;
+    int fail_status = 0;
+    int fail_code = 0;
+
+    task_scope {
+        Task<int> s1 = launch slow_sibling();
+        Task<int> s2 = launch_io slow_sibling();
+        Task<int> f = launch failing_child(42);
+        int r = await f;
+        int r1 = await s1;
+        int r2 = await s2;
+        slow_status = task.status(s1);
+        fail_status = task.status(f);
+        fail_code = task.error_code(f);
+    }
+
+    int elapsed = time.now() - start;
+    print(task.scope_error());
+    print(fail_status);
+    print(fail_code);
+    print(slow_status);
+    print(elapsed < 2000);
+    print(task.active_count());
+    return 0;
+}
