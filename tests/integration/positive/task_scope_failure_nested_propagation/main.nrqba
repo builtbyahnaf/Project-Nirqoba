@@ -1,0 +1,37 @@
+async int function slow_waiter() {
+    await task.sleep(5000);
+    return 1;
+}
+
+async int function inner_failer() {
+    await task.sleep(20);
+    task.fail(88);
+    return 0;
+}
+
+int function main() {
+    task.configure(2, 2);
+    int start = time.now();
+    int inner_err = 0;
+    int outer_sibling_status = 0;
+
+    task_scope {
+        Task<int> outer_slow = launch slow_waiter();
+        task_scope {
+            Task<int> inner_slow = launch slow_waiter();
+            Task<int> boom = launch inner_failer();
+        }
+        inner_err = task.scope_error();
+        int ignored = await outer_slow;
+        outer_sibling_status = task.status(outer_slow);
+    }
+
+    int outer_err = task.scope_error();
+    int elapsed = time.now() - start;
+    print(inner_err);
+    print(outer_err);
+    print(outer_sibling_status);
+    print(elapsed < 2000);
+    print(task.active_count());
+    return 0;
+}
