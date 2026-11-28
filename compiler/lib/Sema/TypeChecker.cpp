@@ -471,6 +471,8 @@ static bool statement_can_fall_through(const Stmt& stmt) {
       return false;
     case Stmt::Kind::Block:
       return block_falls_through(static_cast<const BlockStmt&>(stmt));
+    case Stmt::Kind::TaskScope:
+      return block_falls_through(static_cast<const TaskScopeStmt&>(stmt).body());
     case Stmt::Kind::If: {
       const auto& if_stmt = static_cast<const IfStmt&>(stmt);
       if (!if_stmt.has_else()) return true;
@@ -1657,6 +1659,9 @@ void TypeChecker::check_statement(Stmt& statement) {
     case Stmt::Kind::DeferredCleanup:
       check_deferred_cleanup(static_cast<DeferredCleanupStmt&>(statement));
       return;
+    case Stmt::Kind::TaskScope:
+      check_task_scope(static_cast<TaskScopeStmt&>(statement));
+      return;
     case Stmt::Kind::DoWhile:
       check_do_while(static_cast<DoWhileStmt&>(statement));
       return;
@@ -1770,9 +1775,10 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
       declaration.set_annotation(boxed);
       binding_type = boxed;
       nullable_scalar_binding = true;
-    } else if (is_null_pointer_literal(declaration.initializer()) && annotation.is_pointer()) {
+    } else if (is_null_pointer_literal(declaration.initializer()) &&
+               (annotation.is_pointer() || annotation.is_task())) {
       // Pointers are non-nullable by default, so holding nullptr requires '@Nullable'.
-      if (!declaration.is_nullable()) {
+      if (annotation.is_pointer() && !declaration.is_nullable()) {
         diagnostics_.error(diag::kTypeMismatch, declaration.initializer().location(),
                            "a non-nullable pointer cannot be initialized with nullptr; "
                            "declare it '@Nullable'");
@@ -3289,8 +3295,9 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
   // Any assignment can change what a name refers to, so no earlier non-null proof
   // survives it.
   nonnull_proven_.clear();
-  if (is_null_pointer_literal(assignment.value()) && target_type.is_pointer()) {
-    // `p = nullptr;` retypes the literal to the destination pointer type.
+  if (is_null_pointer_literal(assignment.value()) &&
+      (target_type.is_pointer() || target_type.is_task())) {
+    // `p = nullptr;` retypes the literal to the destination pointer or task type.
     const_cast<Expr&>(assignment.value()).set_type(target_type);
   } else if (target_type.is_valid() && value_type.is_valid() &&
              target_type != value_type &&
@@ -3859,6 +3866,9 @@ void TypeChecker::collect_function_labels(const Stmt& statement) {
     case Stmt::Kind::ForIn:
       collect_function_labels(static_cast<const ForInStmt&>(statement).body());
       return;
+    case Stmt::Kind::TaskScope:
+      collect_function_labels(static_cast<const TaskScopeStmt&>(statement).body());
+      return;
     case Stmt::Kind::Switch: {
       const auto& selector = static_cast<const SwitchStmt&>(statement);
       for (const SwitchCase& arm : selector.cases()) {
@@ -3993,6 +4003,10 @@ void TypeChecker::check_for(ForStmt& statement) {
     symbols_.merge_conditional_ownership(merged, break_state);
   }
   symbols_.pop_scope();
+}
+
+void TypeChecker::check_task_scope(TaskScopeStmt& statement) {
+  check_block(*statement.body_ref());
 }
 
 void TypeChecker::check_for_in(ForInStmt& statement) {
@@ -5241,6 +5255,8 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
         resolve_aggregate_type(type.element_type(), active));
   if (type.is_array_view())
     return Type::array_view_type(resolve_aggregate_type(type.element_type(), active));
+  if (type.is_task())
+    return Type::task_type(resolve_aggregate_type(type.element_type(), active));
   // A plain pointer's pointee is an aggregate the program dereferences and whose
   // fields must have layouts for member access, so it resolves like an owned or
   // shared pointee. The active-name set is what stops a self-referential struct
@@ -5883,7 +5899,8 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
                  // where the list ends.
                  !(is_null_pointer_literal(*kv.second) &&
                    (resolve_aggregate_type(field_def->type).is_pointer() ||
-                    resolve_aggregate_type(field_def->type).is_managed_pointer())) &&
+                    resolve_aggregate_type(field_def->type).is_managed_pointer() ||
+                    resolve_aggregate_type(field_def->type).is_task())) &&
                  !(resolve_aggregate_type(field_def->type).is_owned_pointer() &&
                    init_type.is_pointer() && !init_type.is_owned_pointer() &&
                    init_type.element_type() ==
@@ -5901,7 +5918,8 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
         // The literal takes the field's type, so the aggregate it is packed into
         // holds a pointer word where the layout expects one.
         const Type field_type = resolve_aggregate_type(field_def->type);
-        if (field_type.is_pointer() || field_type.is_managed_pointer())
+        if (field_type.is_pointer() || field_type.is_managed_pointer() ||
+            field_type.is_task())
           const_cast<Expr&>(*kv.second).set_type(field_type);
       }
       if (field_def)
