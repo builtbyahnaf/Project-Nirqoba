@@ -12,6 +12,56 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.763-beta
+
+### Summary of Changes (since `0.761-beta`)
+
+Release label `0.761-beta` -> `0.763-beta`. Macro Phase 11 closes the remaining
+P1 language features ahead of the V1.0 stabilization freeze: `for-in` iteration
+over arrays and views, taking the address of local structs and classes (`&`),
+the `unreachable()` terminal builtin, and compile-time folded module-level
+`const` declarations.
+
+#### `for-in` iteration
+
+`for item in container { ... }` (and parenthesized `for (item in container)`)
+introduces `ForInStmt` in the AST and parser, guarding struct-initializer syntax
+so `container { ... }` is never misparsed as a struct literal. Semantic analysis
+validates that `container` is a fixed `array`, `dynamic_array`, `owned_array`,
+or `array_view`, resolves its element type, and binds `item` as an immutable
+local within the loop body scope. TIR lowering desugars `for-in` into an
+indexed loop (`var int idx = 0; while (idx < container.length) { ... }`), with
+`break` routing to the loop exit block and `continue` routing to the
+index-increment step block.
+
+#### Address-of local aggregates (`&`)
+
+The unary `&` operator now accepts addressable `struct` and `class` values,
+forcing address-taken locals and parameters into `alloca` stack slots rather
+than promoting them away in `SlotPromotion`. This unblocks `borrow T*` and
+`borrow mut T*` APIs over local structs and nested struct fields. Immutable
+borrowed struct pointers also reject field writes (`p.x = ...` and `(*p).x = ...`)
+at semantic analysis.
+
+#### `unreachable()` and top-level `const`
+
+`unreachable()` is a zero-argument builtin that lowers directly to
+`tir::OpKind::Unreachable` / `llvm.unreachable` and marks basic blocks as
+terminated in both fallthrough analysis (including exhaustive `switch` statements
+with `default`) and TIR lowering. Module-level `const Type NAME = <literal>;`
+declarations (supporting `public`/`private` visibility, selective and aliased
+imports, unary/binary constant expressions, and `switch` case labels) are folded
+during semantic analysis and inlined at every use site with no global memory
+allocation or GC rooting.
+
+#### Verification
+
+Unit suite `541/541`; integration suite `790/790` - the 772 of `0.761-beta` plus
+18 Phase 11 fixtures covering `for-in` iteration, local struct and class borrows,
+`unreachable()` lowering, and top-level constant folding.
+
+---
+
 ## Version 0.761-beta
 
 ### Summary of Changes (since `0.747-beta`)
