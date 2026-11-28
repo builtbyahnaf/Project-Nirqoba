@@ -24,6 +24,11 @@ class Printer {
     for (const auto& decl : program.enums()) {
       print_enum(*decl);
     }
+    for (const auto& decl : program.consts()) {
+      out_ << "  " << visibility_spelling(decl->visibility()) << " const "
+           << decl->type().to_string() << " @" << decl->name() << " = "
+           << expression(decl->value()) << "\n";
+    }
     for (const auto& decl : program.classes()) {
       print_class(*decl);
     }
