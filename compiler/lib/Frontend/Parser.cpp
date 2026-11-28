@@ -214,6 +214,30 @@ unique_ptr<Program> Parser::parse_program() {
       if (s) program->structs().push_back(move(s));
       continue;
     }
+    if (check(TokenKind::KwEnum)) {
+      seen_declaration = true;
+      unique_ptr<EnumDecl> e = parse_enum(vis);
+      if (e) program->enums().push_back(move(e));
+      continue;
+    }
+    if (check(TokenKind::KwClass)) {
+      seen_declaration = true;
+      unique_ptr<ClassDecl> c = parse_class(vis);
+      if (c) program->classes().push_back(move(c));
+      continue;
+    }
+    if (check(TokenKind::KwTrait)) {
+      seen_declaration = true;
+      unique_ptr<TraitDecl> t = parse_trait(vis);
+      if (t) program->traits().push_back(move(t));
+      continue;
+    }
+    if (check(TokenKind::KwInterface)) {
+      seen_declaration = true;
+      unique_ptr<InterfaceDecl> i = parse_interface(vis);
+      if (i) program->interfaces().push_back(move(i));
+      continue;
+    }
     if (check(TokenKind::KwFunction)) {
       seen_declaration = true;
       error_at(peek(), kUnknownType,
@@ -385,7 +409,173 @@ unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility) {
   return make_unique<StructDecl>(name_tok.text, move(fields), struct_tok.location, visibility);
 }
 
-unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool external) {
+unique_ptr<EnumDecl> Parser::parse_enum(Visibility visibility) {
+  const Token enum_tok = advance();  // 'enum'
+  if (!check(TokenKind::Identifier)) {
+    error_at(peek(), diag::kExpectedToken, "expected an enum name after 'enum'");
+    synchronize();
+    return nullptr;
+  }
+  const Token name = advance();
+  expect(TokenKind::LBrace, "to open the enum body");
+
+  vector<Enumerator> enumerators;
+  while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
+    if (!check(TokenKind::Identifier)) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected an enumerator name, found " + describe_token(peek()));
+      synchronize();
+      break;
+    }
+    const Token label = advance();
+    ExprPtr value = nullptr;
+    if (match(TokenKind::Equal)) value = parse_expression();
+    enumerators.push_back(Enumerator{label.text, move(value), label.location});
+    if (!match(TokenKind::Comma)) break;
+  }
+  expect(TokenKind::RBrace, "to close the enum body");
+  return make_unique<EnumDecl>(name.text, move(enumerators), enum_tok.location, visibility);
+}
+
+// Fields and methods differ only after the type, so a member is classified by
+// whether the `function` keyword appears before its terminator.
+unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility) {
+  const Token class_tok = advance();  // 'class'
+  if (!check(TokenKind::Identifier)) {
+    error_at(peek(), diag::kExpectedToken, "expected a class name after 'class'");
+    synchronize();
+    return nullptr;
+  }
+  const Token name = advance();
+  expect(TokenKind::LBrace, "to open the class body");
+
+  vector<Parameter> fields;
+  vector<unique_ptr<FunctionDecl>> methods;
+  while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
+    const size_t before = position_;
+    bool is_method = false;
+    {
+      int depth = 0;
+      for (size_t look = 0; look < 256; ++look) {
+        const TokenKind kind = peek(look).kind;
+        if (kind == TokenKind::EndOfFile) break;
+        if (kind == TokenKind::LParen || kind == TokenKind::LBracket) ++depth;
+        else if (kind == TokenKind::RParen || kind == TokenKind::RBracket) --depth;
+        if (depth > 0) continue;
+        if (kind == TokenKind::KwFunction) {
+          is_method = true;
+          break;
+        }
+        if (kind == TokenKind::Semicolon || kind == TokenKind::LBrace) break;
+      }
+    }
+    if (is_method) {
+      unique_ptr<FunctionDecl> method = parse_function(Visibility::Public, /*external=*/false);
+      if (method) methods.push_back(move(method));
+    } else {
+      const Token field_start = peek();
+      const Type field_type = parse_type_annotation();
+      if (!check(TokenKind::Identifier)) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a field name, found " + describe_token(peek()));
+        synchronize();
+        break;
+      }
+      const Token field_name = advance();
+      fields.push_back(Parameter{field_name.text, field_type, field_start.location});
+      expect(TokenKind::Semicolon, "after the field declaration");
+    }
+    if (position_ == before) advance();
+  }
+  expect(TokenKind::RBrace, "to close the class body");
+  return make_unique<ClassDecl>(name.text, move(fields), move(methods), class_tok.location,
+                                visibility);
+}
+
+vector<unique_ptr<FunctionDecl>> Parser::parse_prototype_members(const char* owner) {
+  vector<unique_ptr<FunctionDecl>> members;
+  while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
+    const size_t before = position_;
+    unique_ptr<FunctionDecl> signature =
+        parse_function(Visibility::Public, /*external=*/false, /*prototype=*/true);
+    if (signature) {
+      members.push_back(move(signature));
+    } else {
+      error_at(peek(), diag::kExpectedToken,
+               std::string("expected a method signature in the ") + owner + " body, found " +
+                   describe_token(peek()));
+      synchronize();
+    }
+    if (position_ == before) advance();
+  }
+  expect(TokenKind::RBrace, std::string("to close the ") + owner + " body");
+  return members;
+}
+
+unique_ptr<TraitDecl> Parser::parse_trait(Visibility visibility) {
+  const Token trait_tok = advance();  // 'trait'
+  if (!check(TokenKind::Identifier)) {
+    error_at(peek(), diag::kExpectedToken, "expected a trait name after 'trait'");
+    synchronize();
+    return nullptr;
+  }
+  const Token name = advance();
+  expect(TokenKind::LBrace, "to open the trait body");
+  vector<unique_ptr<FunctionDecl>> methods = parse_prototype_members("trait");
+  return make_unique<TraitDecl>(name.text, move(methods), trait_tok.location, visibility);
+}
+
+unique_ptr<InterfaceDecl> Parser::parse_interface(Visibility visibility) {
+  const Token interface_tok = advance();  // 'interface'
+  if (!check(TokenKind::Identifier)) {
+    error_at(peek(), diag::kExpectedToken, "expected an interface name after 'interface'");
+    synchronize();
+    return nullptr;
+  }
+  const Token name = advance();
+  expect(TokenKind::LBrace, "to open the interface body");
+  vector<unique_ptr<FunctionDecl>> methods = parse_prototype_members("interface");
+  return make_unique<InterfaceDecl>(name.text, move(methods), interface_tok.location,
+                                    visibility);
+}
+
+// `do { ... } while (cond);`: the body runs once before the condition is read.
+StmtPtr Parser::parse_do_while() {
+  const Token do_tok = advance();  // 'do'
+  if (!check(TokenKind::LBrace)) {
+    error_at(peek(), diag::kExpectedToken, "expected '{' to start the 'do' body");
+    synchronize();
+    return nullptr;
+  }
+  auto body = parse_block();
+  if (!check(TokenKind::KwWhile)) {
+    error_at(peek(), diag::kExpectedToken, "expected 'while' after the 'do' body");
+    synchronize();
+    return nullptr;
+  }
+  advance();  // 'while'
+  expect(TokenKind::LParen, "after 'while'");
+  ExprPtr condition = parse_expression();
+  expect(TokenKind::RParen, "after the 'do/while' condition");
+  expect(TokenKind::Semicolon, "after the 'do/while' statement");
+  return make_unique<DoWhileStmt>(do_tok.location, move(body), move(condition));
+}
+
+StmtPtr Parser::parse_goto() {
+  const Token goto_tok = advance();  // 'goto'
+  if (!check(TokenKind::Identifier)) {
+    error_at(peek(), diag::kExpectedToken,
+             "expected a label name after 'goto', found " + describe_token(peek()));
+    synchronize();
+    return nullptr;
+  }
+  const Token label = advance();
+  expect(TokenKind::Semicolon, "after the goto label");
+  return make_unique<GotoStmt>(goto_tok.location, label.text);
+}
+
+unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool external,
+                                               bool prototype) {
   if (external) advance();  // 'extern'
   const Token& type_token = peek();
   bool returns_shared = false;
@@ -492,11 +682,14 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
   }
 
   // A foreign declaration describes a C ABI and has no body: the symbol is
-  // resolved at link time, so the declaration ends at the parameter list.
-  if (external) {
+  // resolved at link time, so the declaration ends at the parameter list. A trait
+  // or interface member is a signature for the same reason and stops in the same
+  // place; only `extern` marks the declaration as a foreign symbol.
+  if (external || prototype) {
     if (!check(TokenKind::Semicolon)) {
       error_at(peek(), diag::kExpectedToken,
-               "expected ';' after an extern declaration, found " +
+               std::string("expected ';' after ") +
+                   (external ? "an extern declaration" : "a method signature") + ", found " +
                    describe_token(peek()));
       // Consume the body the declaration is not allowed to have, so one mistake
       // does not turn into a cascade of errors reported from inside it.
@@ -512,7 +705,7 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
         return_type, name_token.text, move(parameters), /*body=*/nullptr,
         type_token.location.is_valid() ? type_token.location : name_token.location,
         visibility, returns_shared, return_resource_domain,
-        return_borrow_parameter, returns_mutable_borrow, /*is_external=*/true);
+        return_borrow_parameter, returns_mutable_borrow, /*is_external=*/external);
   }
 
   if (!check(TokenKind::LBrace)) {
@@ -765,6 +958,12 @@ StmtPtr Parser::parse_statement() {
   }
   if (starts_type_first_declaration()) {
     return parse_type_first_declaration(false, BindingKind::Var);
+  }
+  if (check(TokenKind::KwDo)) {
+    return parse_do_while();
+  }
+  if (check(TokenKind::KwGoto)) {
+    return parse_goto();
   }
   if (check(TokenKind::KwIf)) {
     return parse_if();

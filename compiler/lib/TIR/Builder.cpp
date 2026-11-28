@@ -1565,6 +1565,13 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       deferred_expressions_.back().push_back(std::move(lowered));
       return;
     }
+    case Stmt::Kind::DoWhile:
+    case Stmt::Kind::Goto:
+      // Sema refuses both in Phase 10a, so reaching the builder means the
+      // diagnostic pass was bypassed rather than that the construct is supported.
+      diagnostics_.error(kUnresolvedSymbol, statement.location(),
+                         "internal: control-flow construct reached TIR without Sema support");
+      return;
     case Stmt::Kind::Expression: {
       const auto& expression_statement = static_cast<const ExprStmt&>(statement);
       lower_expression(expression_statement.expr(), function);

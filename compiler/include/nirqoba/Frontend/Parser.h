@@ -39,7 +39,8 @@ class Parser {
   // `external`: the declaration names a C symbol, so it ends at `;` instead of
   // opening a body.
   std::unique_ptr<FunctionDecl> parse_function(Visibility visibility = Visibility::Public,
-                                               bool external = false);
+                                               bool external = false,
+                                               bool prototype = false);
   Type parse_type_annotation();
 
   // Statements.
@@ -53,6 +54,16 @@ class Parser {
   // Token-level mirror of parse_type_annotation, used only to decide whether a
   // statement begins with a type. Answers the offset just past the type's tokens.
   std::size_t skip_type_tokens(std::size_t offset) const;
+  // Phase 10 structural primitives. Each builds its node and leaves typing and
+  // lowering to Sema, which reports the gap in the meantime.
+  std::unique_ptr<EnumDecl> parse_enum(Visibility visibility);
+  std::unique_ptr<ClassDecl> parse_class(Visibility visibility);
+  std::unique_ptr<TraitDecl> parse_trait(Visibility visibility);
+  std::unique_ptr<InterfaceDecl> parse_interface(Visibility visibility);
+  // The member list a trait or interface body holds: method signatures only.
+  std::vector<std::unique_ptr<FunctionDecl>> parse_prototype_members(const char* owner);
+  StmtPtr parse_do_while();
+  StmtPtr parse_goto();
   StmtPtr parse_destructuring();
   StmtPtr parse_assignment_or_expression();
   StmtPtr parse_if();

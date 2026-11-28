@@ -80,6 +80,15 @@ enum class TokenKind {
   KwAwait,
   KwFn,
   KwDefer,
+  // Phase 10 structural primitives. `switch` and `case` are parsed since
+  // 0.690-beta; the rest are lexed here so the parser can build their nodes while
+  // Sema and lowering arrive in Phase 10b.
+  KwEnum,
+  KwClass,
+  KwTrait,
+  KwInterface,
+  KwDo,
+  KwGoto,
 
   // Delimiters.
   LParen,

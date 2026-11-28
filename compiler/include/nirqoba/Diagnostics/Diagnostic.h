@@ -51,6 +51,9 @@ inline constexpr const char* kPrivateAccessViolation = "NRQ3030";
 inline constexpr const char* kDuplicateModule = "NRQ3031";
 inline constexpr const char* kImportConflict = "NRQ3032";
 inline constexpr const char* kUseAfterFree = "NRQ3033";
+// A construct the parser accepts but Sema and lowering do not implement yet. It
+// is a gap with a phase attached, not a syntax error: the source is well formed.
+inline constexpr const char* kNotImplementedYet = "NRQ3034";
 inline constexpr const char* kMissingSourceFile = "NRQ5001";
 inline constexpr const char* kInvalidCommandLine = "NRQ5002";
 inline constexpr const char* kToolchainUnavailable = "NRQ5003";

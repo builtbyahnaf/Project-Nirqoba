@@ -459,6 +459,29 @@ static bool statement_can_fall_through(const Stmt& stmt) {
 
 }  // namespace
 
+// Phase 10a parses the structural primitives and refuses them here until Phase
+// 10b gives them types and lowering. Reporting at the declaration means a program
+// that uses one is told it is a gap, instead of the declaration being silently
+// ignored and the program typed as if it had never been written.
+void TypeChecker::report_unimplemented_declarations(const Program& program) {
+  for (const auto& decl : program.enums())
+    diagnostics_.error(diag::kNotImplementedYet, decl->location(),
+                       "enum '" + decl->name() +
+                           "' is parsed but not implemented yet (Phase 10b)");
+  for (const auto& decl : program.classes())
+    diagnostics_.error(diag::kNotImplementedYet, decl->location(),
+                       "class '" + decl->name() +
+                           "' is parsed but not implemented yet (Phase 10b)");
+  for (const auto& decl : program.traits())
+    diagnostics_.error(diag::kNotImplementedYet, decl->location(),
+                       "trait '" + decl->name() +
+                           "' is parsed but not implemented yet (Phase 10b)");
+  for (const auto& decl : program.interfaces())
+    diagnostics_.error(diag::kNotImplementedYet, decl->location(),
+                       "interface '" + decl->name() +
+                           "' is parsed but not implemented yet (Phase 10b)");
+}
+
 bool TypeChecker::check(Program& program) {
   functions_.clear();
   structs_.clear();
@@ -501,6 +524,8 @@ bool TypeChecker::check(Program& program) {
                            "borrowed array views cannot be stored in aggregates");
     }
   }
+
+  report_unimplemented_declarations(program);
 
   // Pass 1: Collect function signatures for forward references & mutual recursion.
   for (const auto& function : program.functions()) {
@@ -679,6 +704,13 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
         ++main_count;
       }
     }
+  }
+
+  // The driver checks through this entry point, not through check(Program&), so
+  // the declaration gaps are reported per module here.
+  for (const auto& unit : modules) {
+    if (!unit || !unit->ast) continue;
+    report_unimplemented_declarations(*unit->ast);
   }
 
   // Pass 0: register every struct under its module-qualified name. The entry
@@ -1113,6 +1145,14 @@ void TypeChecker::check_statement(Stmt& statement) {
       return;
     case Stmt::Kind::DeferredCleanup:
       check_deferred_cleanup(static_cast<DeferredCleanupStmt&>(statement));
+      return;
+    case Stmt::Kind::DoWhile:
+      diagnostics_.error(diag::kNotImplementedYet, statement.location(),
+                         "'do ... while' is parsed but not implemented yet (Phase 10b)");
+      return;
+    case Stmt::Kind::Goto:
+      diagnostics_.error(diag::kNotImplementedYet, statement.location(),
+                         "'goto' is parsed but not implemented yet (Phase 10b)");
       return;
     case Stmt::Kind::Expression:
       check_expression(const_cast<Expr&>(static_cast<ExprStmt&>(statement).expr()));

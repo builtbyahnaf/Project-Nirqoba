@@ -78,6 +78,10 @@ class TypeChecker {
 
   bool check(Program& program);
   bool check_modules(const std::vector<std::unique_ptr<ModuleUnit>>& modules);
+  // Reports the Phase 10 structural primitives the parser accepts but Sema and
+  // lowering do not implement yet. Both entry points call it, so a declaration is
+  // never silently dropped by the one that is not in use.
+  void report_unimplemented_declarations(const Program& program);
 
   // The declared fields of every struct this checker registered, keyed by name,
   // and the struct types whose owning edges can close a cycle. One walk produces

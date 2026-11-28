@@ -21,6 +21,20 @@ class Printer {
     for (const auto& str : program.structs()) {
       print_struct(*str);
     }
+    for (const auto& decl : program.enums()) {
+      print_enum(*decl);
+    }
+    for (const auto& decl : program.classes()) {
+      print_class(*decl);
+    }
+    for (const auto& decl : program.traits()) {
+      print_abstract("trait", decl->name(), decl->methods(), decl->location(),
+                     decl->visibility());
+    }
+    for (const auto& decl : program.interfaces()) {
+      print_abstract("interface", decl->name(), decl->methods(), decl->location(),
+                     decl->visibility());
+    }
     for (const auto& function : program.functions()) {
       print_function(*function);
     }
@@ -30,6 +44,53 @@ class Printer {
  private:
   void indent() {
     for (int level = 0; level < depth_; ++level) out_ << "  ";
+  }
+
+  void print_enum(const EnumDecl& decl) {
+    indent();
+    out_ << visibility_spelling(decl.visibility()) << " enum @" << decl.name() << " ("
+         << decl.location().line << ":" << decl.location().column << ")\n";
+    ++depth_;
+    for (const Enumerator& value : decl.enumerators()) {
+      indent();
+      out_ << value.name;
+      if (value.value) out_ << " = " << expression(*value.value);
+      out_ << "\n";
+    }
+    --depth_;
+  }
+
+  void print_class(const ClassDecl& decl) {
+    indent();
+    out_ << visibility_spelling(decl.visibility()) << " class @" << decl.name() << " ("
+         << decl.location().line << ":" << decl.location().column << ")\n";
+    ++depth_;
+    for (const Parameter& field : decl.fields()) {
+      indent();
+      out_ << field.type.to_string() << " @" << field.name << "\n";
+    }
+    for (const auto& method : decl.methods()) {
+      out_ << "  ";
+      print_function(*method);
+    }
+    --depth_;
+  }
+
+  // A trait or interface body holds signatures only, so the dump names each one
+  // where a class would print a full function.
+  void print_abstract(const char* keyword, const std::string& name,
+                      const std::vector<std::unique_ptr<FunctionDecl>>& methods,
+                      const SourceLocation& location, Visibility visibility) {
+    indent();
+    out_ << visibility_spelling(visibility) << " " << keyword << " @" << name << " ("
+         << location.line << ":" << location.column << ")\n";
+    ++depth_;
+    for (const auto& method : methods) {
+      indent();
+      out_ << "signature @" << method->name() << " : "
+           << method->return_type().to_string() << "\n";
+    }
+    --depth_;
   }
 
   void print_struct(const StructDecl& str) {
@@ -158,6 +219,21 @@ class Printer {
           if (arm.body) print_block(*arm.body);
         }
         --depth_;
+        return;
+      }
+      case Stmt::Kind::DoWhile: {
+        const auto& loop = static_cast<const DoWhileStmt&>(statement);
+        indent();
+        out_ << "do\n";
+        print_block(loop.body());
+        indent();
+        out_ << "while (" << expression(loop.condition()) << ")\n";
+        return;
+      }
+      case Stmt::Kind::Goto: {
+        const auto& jump = static_cast<const GotoStmt&>(statement);
+        indent();
+        out_ << "goto " << jump.label() << "\n";
         return;
       }
       case Stmt::Kind::Break:

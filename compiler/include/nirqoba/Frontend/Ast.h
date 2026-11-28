@@ -399,6 +399,8 @@ class Stmt {
     Break,
     Continue,
     Switch,
+    DoWhile,
+    Goto,
     Return,
     DeferredCleanup,
     Expression
@@ -638,6 +640,29 @@ class SwitchStmt : public Stmt {
   std::vector<SwitchCase> cases_;
 };
 
+class DoWhileStmt : public Stmt {
+ public:
+  DoWhileStmt(SourceLocation location, std::unique_ptr<BlockStmt> body, ExprPtr condition)
+      : Stmt(Kind::DoWhile, std::move(location)), body_(std::move(body)),
+        condition_(std::move(condition)) {}
+  const BlockStmt& body() const { return *body_; }
+  const Expr& condition() const { return *condition_; }
+
+ private:
+  std::unique_ptr<BlockStmt> body_;
+  ExprPtr condition_;
+};
+
+class GotoStmt : public Stmt {
+ public:
+  GotoStmt(SourceLocation location, std::string label)
+      : Stmt(Kind::Goto, std::move(location)), label_(std::move(label)) {}
+  const std::string& label() const { return label_; }
+
+ private:
+  std::string label_;
+};
+
 class BreakStmt : public Stmt {
  public:
   explicit BreakStmt(SourceLocation location) : Stmt(Kind::Break, std::move(location)) {}
@@ -827,6 +852,99 @@ class FunctionDecl {
   bool is_external_ = false;
 };
 
+// One enumerator of an `enum`: a name and, when the program wrote one, the
+// explicit value it stands for. An implicit enumerator carries no expression; the
+// numbering rule belongs to Sema with the rest of the enum work.
+struct Enumerator {
+  std::string name;
+  ExprPtr value;
+  SourceLocation location;
+};
+
+class EnumDecl {
+ public:
+  EnumDecl(std::string name, std::vector<Enumerator> enumerators, SourceLocation location,
+           Visibility visibility = Visibility::Public)
+      : name_(std::move(name)), enumerators_(std::move(enumerators)),
+        location_(std::move(location)), visibility_(visibility) {}
+
+  const std::string& name() const { return name_; }
+  const std::vector<Enumerator>& enumerators() const { return enumerators_; }
+  const SourceLocation& location() const { return location_; }
+  Visibility visibility() const { return visibility_; }
+
+ private:
+  std::string name_;
+  std::vector<Enumerator> enumerators_;
+  SourceLocation location_;
+  Visibility visibility_;
+};
+
+// A class body mixes fields, which are the same type-and-name pair a struct field
+// is, with methods, which are ordinary function declarations.
+class ClassDecl {
+ public:
+  ClassDecl(std::string name, std::vector<Parameter> fields,
+            std::vector<std::unique_ptr<FunctionDecl>> methods, SourceLocation location,
+            Visibility visibility = Visibility::Public)
+      : name_(std::move(name)), fields_(std::move(fields)), methods_(std::move(methods)),
+        location_(std::move(location)), visibility_(visibility) {}
+
+  const std::string& name() const { return name_; }
+  const std::vector<Parameter>& fields() const { return fields_; }
+  const std::vector<std::unique_ptr<FunctionDecl>>& methods() const { return methods_; }
+  const SourceLocation& location() const { return location_; }
+  Visibility visibility() const { return visibility_; }
+
+ private:
+  std::string name_;
+  std::vector<Parameter> fields_;
+  std::vector<std::unique_ptr<FunctionDecl>> methods_;
+  SourceLocation location_;
+  Visibility visibility_;
+};
+
+// Traits and interfaces both declare method signatures and no state, so their
+// members are function declarations with no body - the shape an `extern`
+// declaration already has.
+class TraitDecl {
+ public:
+  TraitDecl(std::string name, std::vector<std::unique_ptr<FunctionDecl>> methods,
+            SourceLocation location, Visibility visibility = Visibility::Public)
+      : name_(std::move(name)), methods_(std::move(methods)),
+        location_(std::move(location)), visibility_(visibility) {}
+
+  const std::string& name() const { return name_; }
+  const std::vector<std::unique_ptr<FunctionDecl>>& methods() const { return methods_; }
+  const SourceLocation& location() const { return location_; }
+  Visibility visibility() const { return visibility_; }
+
+ private:
+  std::string name_;
+  std::vector<std::unique_ptr<FunctionDecl>> methods_;
+  SourceLocation location_;
+  Visibility visibility_;
+};
+
+class InterfaceDecl {
+ public:
+  InterfaceDecl(std::string name, std::vector<std::unique_ptr<FunctionDecl>> methods,
+                SourceLocation location, Visibility visibility = Visibility::Public)
+      : name_(std::move(name)), methods_(std::move(methods)),
+        location_(std::move(location)), visibility_(visibility) {}
+
+  const std::string& name() const { return name_; }
+  const std::vector<std::unique_ptr<FunctionDecl>>& methods() const { return methods_; }
+  const SourceLocation& location() const { return location_; }
+  Visibility visibility() const { return visibility_; }
+
+ private:
+  std::string name_;
+  std::vector<std::unique_ptr<FunctionDecl>> methods_;
+  SourceLocation location_;
+  Visibility visibility_;
+};
+
 class Program {
  public:
   const ModuleDecl* module_decl() const { return module_.get(); }
@@ -845,11 +963,29 @@ class Program {
   std::vector<std::unique_ptr<FunctionDecl>>& functions() { return functions_; }
   const std::vector<std::unique_ptr<FunctionDecl>>& functions() const { return functions_; }
 
+  std::vector<std::unique_ptr<EnumDecl>>& enums() { return enums_; }
+  const std::vector<std::unique_ptr<EnumDecl>>& enums() const { return enums_; }
+
+  std::vector<std::unique_ptr<ClassDecl>>& classes() { return classes_; }
+  const std::vector<std::unique_ptr<ClassDecl>>& classes() const { return classes_; }
+
+  std::vector<std::unique_ptr<TraitDecl>>& traits() { return traits_; }
+  const std::vector<std::unique_ptr<TraitDecl>>& traits() const { return traits_; }
+
+  std::vector<std::unique_ptr<InterfaceDecl>>& interfaces() { return interfaces_; }
+  const std::vector<std::unique_ptr<InterfaceDecl>>& interfaces() const {
+    return interfaces_;
+  }
+
  private:
   std::unique_ptr<ModuleDecl> module_;
   std::vector<std::unique_ptr<ImportDecl>> imports_;
   std::vector<std::unique_ptr<StructDecl>> structs_;
   std::vector<std::unique_ptr<FunctionDecl>> functions_;
+  std::vector<std::unique_ptr<EnumDecl>> enums_;
+  std::vector<std::unique_ptr<ClassDecl>> classes_;
+  std::vector<std::unique_ptr<TraitDecl>> traits_;
+  std::vector<std::unique_ptr<InterfaceDecl>> interfaces_;
 };
 
 }  // namespace nirq
