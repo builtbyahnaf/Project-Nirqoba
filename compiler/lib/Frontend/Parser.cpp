@@ -1492,6 +1492,12 @@ StmtPtr Parser::parse_statement() {
   if (check(TokenKind::Identifier) && peek(1).kind == TokenKind::Colon) {
     return parse_label();
   }
+  if (check(TokenKind::Identifier) && peek().text == "task_scope" &&
+      peek(1).kind == TokenKind::LBrace) {
+    const Token kw = advance();
+    auto body = parse_block();
+    return make_unique<TaskScopeStmt>(kw.location, move(body));
+  }
   if (check(TokenKind::KwDo)) {
     return parse_do_while();
   }
