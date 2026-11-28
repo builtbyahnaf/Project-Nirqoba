@@ -198,3 +198,57 @@ TEST(SchedulerTest, MultiStepSuspendAndResumeWithoutBlocking) {
   nrq_scheduler_shutdown();
 }
 
+TEST(SchedulerTest, AsyncIoDoesNotBlockCpuWorkers) {
+  nrq_scheduler_shutdown();
+  // Intentionally constrain to 2 CPU workers and 2 I/O workers, then run 30
+  // concurrent 40ms timers. If timers blocked workers, 30 * 40ms / 2 = 600ms+.
+  // With the non-blocking timer reactor, all 30 complete concurrently in ~40-150ms.
+  nrq_scheduler_configure(2, 2);
+
+  std::atomic<int64_t> completed{0};
+  auto start = std::chrono::steady_clock::now();
+  void* scope = nrq_scope_enter();
+  std::vector<void*> handles;
+  handles.reserve(30);
+  for (int i = 0; i < 30; ++i) {
+    SleepAndCountFrame f{0, 40, nullptr, &completed, nullptr};
+    handles.push_back(
+        nrq_task_spawn(&f, sizeof(f), &sleep_and_count_step, NRQ_TASK_POOL_CPU));
+  }
+  nrq_scope_exit(scope);
+  auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count();
+
+  for (void* h : handles) {
+    ASSERT_EQ(nrq_task_status(h), int64_t{NRQ_TASK_STATUS_COMPLETED});
+    nrq_task_release(h);
+  }
+  ASSERT_EQ(completed.load(), int64_t{30});
+  ASSERT_TRUE(elapsed_ms < 500);
+  ASSERT_EQ(nrq_scheduler_active_task_count(), int64_t{0});
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, ScopeWaitsForUnawaitedChildren) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 2);
+
+  std::atomic<int64_t> completed{0};
+  void* scope = nrq_scope_enter();
+  for (int i = 0; i < 12; ++i) {
+    SleepAndCountFrame f{0, 20, nullptr, &completed, nullptr};
+    void* h =
+        nrq_task_spawn(&f, sizeof(f), &sleep_and_count_step, NRQ_TASK_POOL_IO);
+    // Intentionally release handle immediately without awaiting; scope must
+    // still hold ownership until child completion.
+    nrq_task_release(h);
+  }
+  nrq_scope_exit(scope);
+
+  ASSERT_EQ(completed.load(), int64_t{12});
+  ASSERT_EQ(nrq_scope_last_error(), int64_t{0});
+  ASSERT_EQ(nrq_scheduler_active_task_count(), int64_t{0});
+  nrq_scheduler_shutdown();
+}
+
