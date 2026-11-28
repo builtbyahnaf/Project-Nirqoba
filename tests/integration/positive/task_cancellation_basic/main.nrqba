@@ -1,0 +1,21 @@
+async int function long_sleep() {
+    await task.sleep(5000);
+    return 99;
+}
+
+int function main() {
+    task.configure(2, 2);
+    int start = time.now();
+    int st = 0;
+    task_scope {
+        Task<int> h = launch long_sleep();
+        task.cancel(h);
+        int ignored = await h;
+        st = task.status(h);
+    }
+    int elapsed = time.now() - start;
+    print(st);
+    print(elapsed < 2000);
+    print(task.active_count());
+    return 0;
+}
