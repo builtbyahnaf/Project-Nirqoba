@@ -1,0 +1,15 @@
+// Passing `&s` to a `borrow mut T*` parameter requires a mutable (`var`) binding.
+struct Point {
+    int x;
+    int y;
+}
+
+void function mutate(borrow mut Point* p) {
+    p.x = 42;
+}
+
+int function main() {
+    let Point pt = Point { x: 1, y: 2 };
+    mutate(&pt);
+    return 0;
+}
