@@ -82,6 +82,14 @@ class TypeChecker {
   // lowering do not implement yet. Both entry points call it, so a declaration is
   // never silently dropped by the one that is not in use.
   void report_unimplemented_declarations(const Program& program);
+  void check_do_while(DoWhileStmt& statement);
+  void check_label(LabelStmt& statement);
+  void check_goto(GotoStmt& statement);
+  // Every label in the function body, collected before the first statement is
+  // checked, so a `goto` may branch forward to a label it has not reached yet.
+  void collect_function_labels(const Stmt& statement);
+  // Rejects a forward `goto` that would skip a declaration in its own block.
+  void check_jump_initializations(const BlockStmt& block);
 
   // The declared fields of every struct this checker registered, keyed by name,
   // and the struct types whose owning edges can close a cycle. One walk produces
@@ -239,6 +247,10 @@ class TypeChecker {
   uint64_t current_return_borrow_allocation_id_ = 0;
   bool current_return_mutable_borrow_ = false;
   int loop_depth_ = 0;
+  // Labels of the function currently being checked. Collected from the whole body
+  // before the first statement is checked, because `goto` may name a label that
+  // appears later in the function.
+  std::vector<std::string> function_labels_;
   // `break` leaves a `switch` as it leaves a loop, while `continue` still needs an
   // enclosing loop: the two depth counts stay separate for that reason.
   int switch_depth_ = 0;

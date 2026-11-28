@@ -1,0 +1,14 @@
+// Inside a `do` block, `continue` belongs to the condition, which is where the
+// next iteration is decided, and `break` leaves without testing it. The values
+// printed show both: 2 is skipped but still counted, and the loop stops at 5.
+int function main() {
+    var int i = 0;
+    do {
+        i = i + 1;
+        if (i == 2) { continue; }
+        if (i > 4) { break; }
+        print(i);
+    } while (i < 10);
+    print(i);
+    return 0;
+}

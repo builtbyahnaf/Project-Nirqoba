@@ -63,6 +63,9 @@ class TirBuilder {
   tir::Value lower_result_operation(const CallExpr& call, const tir::Value& box,
                                     tir::Function& function);
   tir::Value resolve_lvalue_ptr(const Expr& target, tir::Function& function);
+  // Every label in the body gets its block id before the first statement is
+  // lowered, so a `goto` may branch forward and every target already exists.
+  void collect_function_labels(const Stmt& statement, tir::Function& function);
 
   // Removes an automatic cleanup once its owner is proven transferred or
   // destroyed on every path reaching it. Conditional regions keep the cleanup:
@@ -99,6 +102,8 @@ class TirBuilder {
   tir::Function* current_function_ = nullptr;
   std::vector<std::unordered_map<std::string, tir::Value>> scopes_;
   std::vector<LoopContext> loop_stack_;
+  // `label:` name to TIR block id, for the function being lowered.
+  std::unordered_map<std::string, int> function_labels_;
   std::vector<std::vector<DeferredCall>> deferred_expressions_;
   // Number of enclosing branches, loop bodies, loop conditions and short-circuit
   // right-hand sides. A transfer at depth zero dominates the owner's cleanup.

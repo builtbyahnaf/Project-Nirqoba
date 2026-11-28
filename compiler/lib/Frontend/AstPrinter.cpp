@@ -236,6 +236,17 @@ class Printer {
         out_ << "goto " << jump.label() << "\n";
         return;
       }
+      case Stmt::Kind::Label: {
+        const auto& labeled = static_cast<const LabelStmt&>(statement);
+        indent();
+        out_ << labeled.name() << ":\n";
+        if (labeled.body()) {
+          ++depth_;
+          print_statement(*labeled.body());
+          --depth_;
+        }
+        return;
+      }
       case Stmt::Kind::Break:
         indent();
         out_ << "break\n";

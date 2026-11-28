@@ -64,6 +64,7 @@ class Parser {
   std::vector<std::unique_ptr<FunctionDecl>> parse_prototype_members(const char* owner);
   StmtPtr parse_do_while();
   StmtPtr parse_goto();
+  StmtPtr parse_label();
   StmtPtr parse_destructuring();
   StmtPtr parse_assignment_or_expression();
   StmtPtr parse_if();

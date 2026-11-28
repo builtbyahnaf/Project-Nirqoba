@@ -574,6 +574,22 @@ StmtPtr Parser::parse_goto() {
   return make_unique<GotoStmt>(goto_tok.location, label.text);
 }
 
+// `label: statement`: the label names the statement, which runs in place.
+StmtPtr Parser::parse_label() {
+  const Token label = advance();  // name
+  advance();                      // ':'
+  const Token& next = peek();
+  if (next.kind == TokenKind::RBrace || next.kind == TokenKind::EndOfFile) {
+    error_at(next, diag::kExpectedToken,
+             "a label must be followed by the statement it names, found " +
+                 describe_token(next));
+    return nullptr;
+  }
+  StmtPtr body = parse_statement();
+  if (!body) return nullptr;
+  return make_unique<LabelStmt>(label.location, label.text, move(body));
+}
+
 unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool external,
                                                bool prototype) {
   if (external) advance();  // 'extern'
@@ -958,6 +974,12 @@ StmtPtr Parser::parse_statement() {
   }
   if (starts_type_first_declaration()) {
     return parse_type_first_declaration(false, BindingKind::Var);
+  }
+  // `name:` at the start of a statement names the statement after it. A
+  // declaration cannot start this way (`var name: T` was removed), so the shape
+  // is unambiguous.
+  if (check(TokenKind::Identifier) && peek(1).kind == TokenKind::Colon) {
+    return parse_label();
   }
   if (check(TokenKind::KwDo)) {
     return parse_do_while();

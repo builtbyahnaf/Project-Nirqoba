@@ -401,6 +401,7 @@ class Stmt {
     Switch,
     DoWhile,
     Goto,
+    Label,
     Return,
     DeferredCleanup,
     Expression
@@ -661,6 +662,21 @@ class GotoStmt : public Stmt {
 
  private:
   std::string label_;
+};
+
+// `label:` names the statement that follows it. Labels are function-scoped and
+// exist only as `goto` targets; the statement they wrap runs where it stands.
+class LabelStmt : public Stmt {
+ public:
+  LabelStmt(SourceLocation location, std::string name, StmtPtr body)
+      : Stmt(Kind::Label, std::move(location)), name_(std::move(name)),
+        body_(std::move(body)) {}
+  const std::string& name() const { return name_; }
+  const Stmt* body() const { return body_.get(); }
+
+ private:
+  std::string name_;
+  StmtPtr body_;
 };
 
 class BreakStmt : public Stmt {

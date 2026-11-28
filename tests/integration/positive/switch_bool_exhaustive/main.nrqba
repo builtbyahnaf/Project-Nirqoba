@@ -1,0 +1,10 @@
+// `bool` has exactly two values, so naming both makes the switch complete without
+// a `default` arm.
+int function main() {
+    var bool flag = true;
+    switch (flag) {
+        case true: { print(1); }
+        case false: { print(0); }
+    }
+    return 0;
+}

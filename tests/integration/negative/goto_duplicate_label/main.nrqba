@@ -1,0 +1,8 @@
+int function main() {
+    here:
+    print(1);
+    goto here;
+    here:
+    print(2);
+    return 0;
+}

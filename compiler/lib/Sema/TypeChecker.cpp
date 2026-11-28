@@ -962,6 +962,10 @@ void TypeChecker::check_function(FunctionDecl& function) {
   // A foreign declaration has no body. Its parameters are a C ABI, not a
   // Nirqoba scope, so there is no scope to open and no cleanup to prove.
   if (function.is_external()) return;
+  // Labels are function-scoped, so they are collected before the body is checked
+  // rather than when their statement is reached.
+  function_labels_.clear();
+  collect_function_labels(function.body());
   symbols_.push_scope();
   current_return_type_ = function.return_type();
   current_return_shared_ = function.returns_shared();
@@ -1077,6 +1081,7 @@ void TypeChecker::check_function(FunctionDecl& function) {
 }
 
 void TypeChecker::check_block(BlockStmt& block) {
+  check_jump_initializations(block);
   symbols_.push_scope();
   deferred_calls_.emplace_back();
   for (StmtPtr& statement : block.statements()) {
@@ -1147,12 +1152,13 @@ void TypeChecker::check_statement(Stmt& statement) {
       check_deferred_cleanup(static_cast<DeferredCleanupStmt&>(statement));
       return;
     case Stmt::Kind::DoWhile:
-      diagnostics_.error(diag::kNotImplementedYet, statement.location(),
-                         "'do ... while' is parsed but not implemented yet (Phase 10b)");
+      check_do_while(static_cast<DoWhileStmt&>(statement));
       return;
     case Stmt::Kind::Goto:
-      diagnostics_.error(diag::kNotImplementedYet, statement.location(),
-                         "'goto' is parsed but not implemented yet (Phase 10b)");
+      check_goto(static_cast<GotoStmt&>(statement));
+      return;
+    case Stmt::Kind::Label:
+      check_label(static_cast<LabelStmt&>(statement));
       return;
     case Stmt::Kind::Expression:
       check_expression(const_cast<Expr&>(static_cast<ExprStmt&>(statement).expr()));
@@ -3219,6 +3225,169 @@ void TypeChecker::check_while(WhileStmt& statement) {
   }
 }
 
+// `do { ... } while (cond);` runs its body before the condition is read, so the
+// body is checked first and the condition is checked on the state the body and
+// every `continue` leave behind.
+void TypeChecker::check_do_while(DoWhileStmt& statement) {
+  const SymbolTable before_body = symbols_;
+  loop_break_states_.emplace_back();
+  loop_continue_states_.emplace_back();
+  loop_deferred_scope_depths_.push_back(deferred_calls_.size());
+  ++loop_depth_;
+  check_block(const_cast<BlockStmt&>(statement.body()));
+  --loop_depth_;
+  std::vector<SymbolTable> break_states = std::move(loop_break_states_.back());
+  loop_break_states_.pop_back();
+  std::vector<SymbolTable> continue_states = std::move(loop_continue_states_.back());
+  loop_continue_states_.pop_back();
+  loop_deferred_scope_depths_.pop_back();
+
+  for (const SymbolTable& continue_state : continue_states) {
+    const SymbolTable merged = symbols_;
+    symbols_.merge_conditional_ownership(merged, continue_state);
+  }
+  const SymbolTable before_condition = symbols_;
+  const Type cond_type = check_expression(const_cast<Expr&>(statement.condition()));
+  if (cond_type.is_valid() && !cond_type.is_bool()) {
+    diagnostics_.error(diag::kTypeMismatch, statement.condition().location(),
+                       "'do ... while' condition must be 'bool', not '" +
+                           cond_type.to_string() + "'");
+  }
+  const SymbolTable condition_state = symbols_;
+
+  // The condition decides whether the body runs again, so an owner the body moved
+  // and did not reinitialize cannot cross the back edge.
+  for (const string& name : condition_state.owners_moved_since(before_body))
+    diagnostics_.error(diag::kTypeMismatch, statement.body().location(),
+                       "owner '" + name +
+                           "' cannot remain moved at a loop back-edge; reinitialize it "
+                           "before the next iteration");
+
+  // On the way out the body has run at least once, so the state after the
+  // condition is the state after the loop; a `break` leaves earlier and then
+  // merges like any other exit.
+  symbols_ = condition_state;
+  for (const SymbolTable& break_state : break_states) {
+    const SymbolTable merged = symbols_;
+    symbols_.merge_conditional_ownership(merged, break_state);
+  }
+}
+
+void TypeChecker::check_label(LabelStmt& statement) {
+  if (statement.body()) check_statement(const_cast<Stmt&>(*statement.body()));
+}
+
+void TypeChecker::check_goto(GotoStmt& statement) {
+  for (const std::string& label : function_labels_) {
+    if (label == statement.label()) return;
+  }
+  diagnostics_.error(diag::kInvalidGoto, statement.location(),
+                     "goto target '" + statement.label() +
+                         "' is not a label in this function");
+}
+
+void TypeChecker::collect_function_labels(const Stmt& statement) {
+  switch (statement.kind()) {
+    case Stmt::Kind::Label: {
+      const auto& label = static_cast<const LabelStmt&>(statement);
+      for (const std::string& seen : function_labels_) {
+        if (seen != label.name()) continue;
+        diagnostics_.error(diag::kDuplicateName, label.location(),
+                           "label '" + label.name() +
+                               "' is already declared in this function");
+        break;
+      }
+      function_labels_.push_back(label.name());
+      if (label.body()) collect_function_labels(*label.body());
+      return;
+    }
+    case Stmt::Kind::Block: {
+      const auto& block = static_cast<const BlockStmt&>(statement);
+      for (const StmtPtr& child : block.statements()) collect_function_labels(*child);
+      return;
+    }
+    case Stmt::Kind::If: {
+      const auto& branch = static_cast<const IfStmt&>(statement);
+      collect_function_labels(branch.then_branch());
+      if (branch.else_branch()) collect_function_labels(*branch.else_branch());
+      return;
+    }
+    case Stmt::Kind::While:
+      collect_function_labels(static_cast<const WhileStmt&>(statement).body());
+      return;
+    case Stmt::Kind::DoWhile:
+      collect_function_labels(static_cast<const DoWhileStmt&>(statement).body());
+      return;
+    case Stmt::Kind::For: {
+      const auto& loop = static_cast<const ForStmt&>(statement);
+      if (loop.has_initializer()) collect_function_labels(*loop.initializer());
+      if (loop.has_step()) collect_function_labels(*loop.step());
+      collect_function_labels(loop.body());
+      return;
+    }
+    case Stmt::Kind::Switch: {
+      const auto& selector = static_cast<const SwitchStmt&>(statement);
+      for (const SwitchCase& arm : selector.cases()) {
+        if (arm.body) collect_function_labels(*arm.body);
+      }
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+// A `goto` that jumps forward over a declaration would reach the label with a
+// binding that was never initialized. The label is in the same block, so the
+// statements between the jump and the label are exactly the ones it skips.
+void TypeChecker::check_jump_initializations(const BlockStmt& block) {
+  const std::vector<StmtPtr>& statements = block.statements();
+  const auto unwrap = [](const Stmt* statement) {
+    while (statement && statement->kind() == Stmt::Kind::Label)
+      statement = static_cast<const LabelStmt&>(*statement).body();
+    return statement;
+  };
+  const auto labels_at = [&](const Stmt& statement) {
+    std::vector<std::string> names;
+    const Stmt* current = &statement;
+    while (current && current->kind() == Stmt::Kind::Label) {
+      const auto& label = static_cast<const LabelStmt&>(*current);
+      names.push_back(label.name());
+      current = label.body();
+    }
+    return names;
+  };
+
+  for (std::size_t index = 0; index < statements.size(); ++index) {
+    if (statements[index]->kind() != Stmt::Kind::Goto) continue;
+    const auto& jump = static_cast<const GotoStmt&>(*statements[index]);
+    for (std::size_t target = index + 1; target < statements.size(); ++target) {
+      const std::vector<std::string> names = labels_at(*statements[target]);
+      bool matches = false;
+      for (const std::string& name : names) {
+        if (name == jump.label()) matches = true;
+      }
+      if (!matches) continue;
+      for (std::size_t skipped = index + 1; skipped < target; ++skipped) {
+        const Stmt* inner = unwrap(statements[skipped].get());
+        if (!inner) continue;
+        std::string declared;
+        if (inner->kind() == Stmt::Kind::VariableDeclaration) {
+          declared = static_cast<const VariableDeclarationStmt&>(*inner).name();
+        } else if (inner->kind() == Stmt::Kind::Destructuring) {
+          declared = "a destructured binding";
+        }
+        if (declared.empty()) continue;
+        diagnostics_.error(
+            diag::kInvalidGoto, jump.location(),
+            "goto '" + jump.label() + "' jumps over the initialization of '" +
+                declared + "'");
+      }
+      break;
+    }
+  }
+}
+
 void TypeChecker::check_for(ForStmt& statement) {
   symbols_.push_scope();
   if (statement.has_initializer()) {
@@ -3419,6 +3588,25 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
     for (const SymbolTable& break_state : loop_break_states_.back())
       completed.push_back(break_state);
     loop_break_states_.pop_back();
+  }
+
+  // A `bool` subject has exactly two values, so a switch that falls through to
+  // the code after it must name both of them or say `default`. Integers, chars
+  // and strings stay open: their value sets are not finite, so no set of labels
+  // can be proven complete.
+  if (subject_type.is_bool() && !has_default) {
+    bool saw_true = false;
+    bool saw_false = false;
+    for (const std::string& key : seen_labels) {
+      if (key == "b1") saw_true = true;
+      if (key == "b0") saw_false = true;
+    }
+    if (!saw_true || !saw_false) {
+      diagnostics_.error(
+          diag::kTypeMismatch, statement.location(),
+          "'switch' on a 'bool' must cover both 'true' and 'false', or have a "
+          "'default' arm");
+    }
   }
 
   symbols_ = incoming;

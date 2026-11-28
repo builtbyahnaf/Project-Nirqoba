@@ -380,6 +380,8 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
     }
   }
 
+  function_labels_.clear();
+  collect_function_labels(function.body(), *function_ir);
   lower_block(function.body(), *function_ir);
   if (!block_terminated(*function_ir)) {
     emit_end_borrows(*function_ir);
@@ -434,9 +436,12 @@ void TirBuilder::lower_block(const BlockStmt& block, tir::Function& function) {
   borrow_scopes_.emplace_back();
   deferred_expressions_.emplace_back();
   for (const StmtPtr& statement : block.statements()) {
-    // Statements after `return`, `break` or `continue` are unreachable; the
-    // backend cannot represent operations behind a terminator, so skip them.
-    if (block_terminated(function)) break;
+    // Statements after `return`, `break` or `continue` are unreachable and the
+    // backend cannot represent operations behind a terminator, so they are
+    // dropped. A label is the exception: it is a branch target, so its block must
+    // exist even when the code that falls into it is dead. The branch already
+    // ended the previous block, which is exactly the split the label needs.
+    if (block_terminated(function) && statement->kind() != Stmt::Kind::Label) continue;
     lower_statement(*statement, function);
   }
   if (!block_terminated(function)) {
@@ -1565,18 +1570,148 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       deferred_expressions_.back().push_back(std::move(lowered));
       return;
     }
-    case Stmt::Kind::DoWhile:
-    case Stmt::Kind::Goto:
-      // Sema refuses both in Phase 10a, so reaching the builder means the
-      // diagnostic pass was bypassed rather than that the construct is supported.
-      diagnostics_.error(kUnresolvedSymbol, statement.location(),
-                         "internal: control-flow construct reached TIR without Sema support");
+    case Stmt::Kind::DoWhile: {
+      const auto& loop = static_cast<const DoWhileStmt&>(statement);
+      const int body_label = function.allocate_label();
+      const int condition_label = function.allocate_label();
+      const int exit_label = function.allocate_label();
+
+      // The body is entered before the condition is read. `continue` belongs to
+      // the condition, since that is where the next iteration is decided, and
+      // `break` leaves through the exit block like any other loop.
+      loop_stack_.push_back(
+          LoopContext{exit_label, condition_label, deferred_expressions_.size()});
+
+      tir::Op branch_to_body;
+      branch_to_body.kind = tir::OpKind::Branch;
+      branch_to_body.label_id = body_label;
+      function.add_operation(std::move(branch_to_body));
+
+      tir::Op body_block;
+      body_block.kind = tir::OpKind::Label;
+      body_block.label_id = body_label;
+      function.add_operation(std::move(body_block));
+      {
+        ConditionalRegion body_region(conditional_depth_);
+        lower_block(loop.body(), function);
+      }
+      if (!block_terminated(function)) {
+        tir::Op branch_to_condition;
+        branch_to_condition.kind = tir::OpKind::Branch;
+        branch_to_condition.label_id = condition_label;
+        function.add_operation(std::move(branch_to_condition));
+      }
+
+      tir::Op condition_block;
+      condition_block.kind = tir::OpKind::Label;
+      condition_block.label_id = condition_label;
+      function.add_operation(std::move(condition_block));
+      tir::Value condition;
+      {
+        ConditionalRegion condition_region(conditional_depth_);
+        condition = lower_expression(loop.condition(), function);
+      }
+      tir::Op branch_on_condition;
+      branch_on_condition.kind = tir::OpKind::BranchCond;
+      branch_on_condition.location = loop.location();
+      branch_on_condition.operand = condition;
+      branch_on_condition.true_label = body_label;
+      branch_on_condition.false_label = exit_label;
+      function.add_operation(std::move(branch_on_condition));
+
+      tir::Op exit_block;
+      exit_block.kind = tir::OpKind::Label;
+      exit_block.label_id = exit_label;
+      function.add_operation(std::move(exit_block));
+
+      loop_stack_.pop_back();
       return;
+    }
+    case Stmt::Kind::Label: {
+      const auto& label = static_cast<const LabelStmt&>(statement);
+      const auto found = function_labels_.find(label.name());
+      if (found == function_labels_.end()) {
+        diagnostics_.error(kUnresolvedSymbol, label.location(),
+                           "internal: label '" + label.name() + "' has no TIR block");
+        return;
+      }
+      tir::Op label_block;
+      label_block.kind = tir::OpKind::Label;
+      label_block.location = label.location();
+      label_block.label_id = found->second;
+      function.add_operation(std::move(label_block));
+      if (label.body()) lower_statement(*label.body(), function);
+      return;
+    }
+    case Stmt::Kind::Goto: {
+      const auto& jump = static_cast<const GotoStmt&>(statement);
+      const auto found = function_labels_.find(jump.label());
+      if (found == function_labels_.end()) {
+        diagnostics_.error(kUnresolvedSymbol, jump.location(),
+                           "internal: goto target '" + jump.label() +
+                               "' has no TIR block");
+        return;
+      }
+      tir::Op branch;
+      branch.kind = tir::OpKind::Branch;
+      branch.location = jump.location();
+      branch.label_id = found->second;
+      function.add_operation(std::move(branch));
+      return;
+    }
     case Stmt::Kind::Expression: {
       const auto& expression_statement = static_cast<const ExprStmt&>(statement);
       lower_expression(expression_statement.expr(), function);
       return;
     }
+  }
+}
+
+void TirBuilder::collect_function_labels(const Stmt& statement,
+                                        tir::Function& function) {
+  switch (statement.kind()) {
+    case Stmt::Kind::Label: {
+      const auto& label = static_cast<const LabelStmt&>(statement);
+      function_labels_.emplace(label.name(), function.allocate_label());
+      if (label.body()) collect_function_labels(*label.body(), function);
+      return;
+    }
+    case Stmt::Kind::Block: {
+      const auto& block = static_cast<const BlockStmt&>(statement);
+      for (const StmtPtr& child : block.statements())
+        collect_function_labels(*child, function);
+      return;
+    }
+    case Stmt::Kind::If: {
+      const auto& branch = static_cast<const IfStmt&>(statement);
+      collect_function_labels(branch.then_branch(), function);
+      if (branch.else_branch()) collect_function_labels(*branch.else_branch(), function);
+      return;
+    }
+    case Stmt::Kind::While:
+      collect_function_labels(static_cast<const WhileStmt&>(statement).body(),
+                              function);
+      return;
+    case Stmt::Kind::DoWhile:
+      collect_function_labels(static_cast<const DoWhileStmt&>(statement).body(),
+                              function);
+      return;
+    case Stmt::Kind::For: {
+      const auto& loop = static_cast<const ForStmt&>(statement);
+      if (loop.has_initializer()) collect_function_labels(*loop.initializer(), function);
+      if (loop.has_step()) collect_function_labels(*loop.step(), function);
+      collect_function_labels(loop.body(), function);
+      return;
+    }
+    case Stmt::Kind::Switch: {
+      const auto& selector = static_cast<const SwitchStmt&>(statement);
+      for (const SwitchCase& arm : selector.cases()) {
+        if (arm.body) collect_function_labels(*arm.body, function);
+      }
+      return;
+    }
+    default:
+      return;
   }
 }
 

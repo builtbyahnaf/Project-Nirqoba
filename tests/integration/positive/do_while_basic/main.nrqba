@@ -1,0 +1,12 @@
+// A `do ... while` loop reads its condition after the body, so the body runs once
+// even when the condition is false from the start, and the counter reaches the
+// value that made the condition false.
+int function main() {
+    var int i = 0;
+    do {
+        i = i + 1;
+        print(i);
+    } while (i < 3);
+    print(i);
+    return 0;
+}

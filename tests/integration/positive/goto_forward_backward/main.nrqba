@@ -1,0 +1,16 @@
+// A label names the statement that follows it. `goto start` jumps backwards to
+// build the loop, and `goto done` jumps forwards past a statement that therefore
+// never runs; the label's own block still exists and runs when reached.
+int function main() {
+    var int i = 0;
+    start:
+    i = i + 1;
+    if (i < 3) { goto start; }
+    print(i);
+    goto done;
+    print(99);
+    done:
+    print(7);
+    print(i);
+    return 0;
+}

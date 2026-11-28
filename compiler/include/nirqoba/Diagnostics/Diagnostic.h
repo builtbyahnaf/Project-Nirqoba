@@ -54,6 +54,9 @@ inline constexpr const char* kUseAfterFree = "NRQ3033";
 // A construct the parser accepts but Sema and lowering do not implement yet. It
 // is a gap with a phase attached, not a syntax error: the source is well formed.
 inline constexpr const char* kNotImplementedYet = "NRQ3034";
+// A `goto` whose target is not a label of the same function, or that would reach
+// a label without initializing what the label's code requires.
+inline constexpr const char* kInvalidGoto = "NRQ3035";
 inline constexpr const char* kMissingSourceFile = "NRQ5001";
 inline constexpr const char* kInvalidCommandLine = "NRQ5002";
 inline constexpr const char* kToolchainUnavailable = "NRQ5003";
