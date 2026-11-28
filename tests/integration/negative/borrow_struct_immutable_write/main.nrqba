@@ -1,0 +1,15 @@
+// Writing a field through an immutable `borrow T*` parameter is rejected.
+struct Point {
+    int x;
+    int y;
+}
+
+void function bad_write(borrow Point* p) {
+    p.x = 10;
+}
+
+int function main() {
+    var Point pt = Point { x: 1, y: 2 };
+    bad_write(&pt);
+    return 0;
+}
