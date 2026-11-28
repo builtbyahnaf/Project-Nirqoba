@@ -7158,7 +7158,100 @@ class FunctionTranslator {
         mlir::Type runtime_ret_ty;
         std::vector<mlir::Type> runtime_arg_tys;
 
-        if (callee == "mutex.create") {
+        if (callee == "task.configure") {
+          runtime_sym = "nrq_scheduler_configure";
+          runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
+          runtime_arg_tys = {builder_.getI64Type(), builder_.getI64Type()};
+        } else if (callee == "task.is_initialized") {
+          runtime_sym = "nrq_scheduler_is_initialized";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {};
+        } else if (callee == "task.cpu_workers") {
+          runtime_sym = "nrq_scheduler_cpu_worker_count";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {};
+        } else if (callee == "task.io_workers") {
+          runtime_sym = "nrq_scheduler_io_worker_count";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {};
+        } else if (callee == "task.completed_count") {
+          runtime_sym = "nrq_scheduler_completed_count";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {};
+        } else if (callee == "task.active_count") {
+          runtime_sym = "nrq_scheduler_active_task_count";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {};
+        } else if (callee == "task.shutdown") {
+          runtime_sym = "nrq_scheduler_shutdown";
+          runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
+          runtime_arg_tys = {};
+        } else if (callee == "task.sleep") {
+          runtime_sym = "nrq_task_sleep";
+          runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {builder_.getI64Type()};
+        } else if (callee == "task.io_work") {
+          runtime_sym = "nrq_task_io_work";
+          runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {builder_.getI64Type(), builder_.getI64Type()};
+        } else if (callee == "task.yield") {
+          runtime_sym = "nrq_task_yield_current";
+          runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
+          runtime_arg_tys = {};
+        } else if (callee == "task.cancel") {
+          runtime_sym = "nrq_task_cancel";
+          runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "task.fail") {
+          runtime_sym = "nrq_task_fail_current";
+          runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
+          runtime_arg_tys = {builder_.getI64Type()};
+        } else if (callee == "task.is_cancelled") {
+          runtime_sym = "nrq_task_is_cancelled_current";
+          runtime_ret_ty = builder_.getI32Type();
+          runtime_arg_tys = {};
+        } else if (callee == "task.status") {
+          runtime_sym = "nrq_task_status";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "task.error_code") {
+          runtime_sym = "nrq_task_error_code";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "task.cancel_scope") {
+          runtime_sym = "nrq_scope_cancel_current";
+          runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
+          runtime_arg_tys = {};
+        } else if (callee == "task.scope_error") {
+          runtime_sym = "nrq_scope_last_error";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {};
+        } else if (callee == "task.release") {
+          runtime_sym = "nrq_task_release";
+          runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "task.__await_prepare_stmt" ||
+                   callee == "task.__await_prepare_val") {
+          runtime_sym = "nrq_task_handle_to_i64";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "task.__check_cancel") {
+          runtime_sym = "nrq_task_check_cancel";
+          runtime_ret_ty = builder_.getI32Type();
+          runtime_arg_tys = {};
+        } else if (callee == "task.__poll_step_status") {
+          runtime_sym = "nrq_task_poll_step_status";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {};
+        } else if (callee == "task.__scope_enter") {
+          runtime_sym = "nrq_scope_enter";
+          runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {};
+        } else if (callee == "task.__scope_exit") {
+          runtime_sym = "nrq_scope_exit";
+          runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "mutex.create") {
           runtime_sym = "nrq_mutex_create";
           runtime_ret_ty = llvm_ptr_type(ctx_);
           runtime_arg_tys = {};
