@@ -33,7 +33,8 @@ class Expr {
     Binary,
     Cast,
     Conditional,
-    Await
+    Await,
+    Launch
   };
 
   Expr(Kind kind, SourceLocation location) : kind_(kind), location_(std::move(location)) {}
@@ -454,6 +455,30 @@ class AwaitExpr : public Expr {
 
  private:
   ExprPtr operand_;
+};
+
+// `launch fn(args...)` / `launch_io fn(args...)` spawns an `async` function on
+// the coroutine task scheduler and returns a typed `Task<T>` handle.
+class LaunchExpr : public Expr {
+ public:
+  LaunchExpr(SourceLocation location, std::unique_ptr<CallExpr> call,
+             bool io_pool = false)
+      : Expr(Kind::Launch, std::move(location)),
+        call_(std::move(call)),
+        io_pool_(io_pool) {}
+  const CallExpr& call() const { return *call_; }
+  CallExpr& call_mut() { return *call_; }
+  bool is_io_pool() const { return io_pool_; }
+  const std::string& step_symbol() const { return step_symbol_; }
+  void set_step_symbol(std::string symbol) { step_symbol_ = std::move(symbol); }
+  Type frame_type() const { return frame_type_; }
+  void set_frame_type(Type type) { frame_type_ = std::move(type); }
+
+ private:
+  std::unique_ptr<CallExpr> call_;
+  bool io_pool_ = false;
+  std::string step_symbol_;
+  Type frame_type_;
 };
 
 class CastExpr : public Expr {
