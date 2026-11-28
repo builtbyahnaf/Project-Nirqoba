@@ -1,0 +1,7 @@
+// Compile-time module constants have no runtime storage and cannot have their address taken.
+const int LIMIT = 10;
+
+int function main() {
+    var p = &LIMIT;
+    return 0;
+}
