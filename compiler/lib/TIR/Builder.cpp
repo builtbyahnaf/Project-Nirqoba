@@ -1266,8 +1266,271 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       pop_scope();
       return;
     }
-    case Stmt::Kind::ForIn:
+    case Stmt::Kind::ForIn: {
+      const auto& for_in = static_cast<const ForInStmt&>(statement);
+      const Type container_type = for_in.container().type();
+      const Type element_type = for_in.element_type().is_valid()
+                                    ? for_in.element_type()
+                                    : container_type.element_type();
+
+      tir::Value container_val;
+      tir::Value container_ptr;
+      tir::Value length_val;
+
+      if (container_type.is_array()) {
+        container_ptr = resolve_lvalue_ptr(for_in.container(), function);
+        if (!container_ptr.is_valid()) {
+          const tir::Value array_value = lower_expression(for_in.container(), function);
+          container_ptr = function.allocate_value(array_value.type);
+          tir::Op alloca;
+          alloca.kind = tir::OpKind::Alloca;
+          alloca.location = for_in.container().location();
+          alloca.result = container_ptr;
+          alloca.slot_name = "$for_in_arr";
+          function.add_operation(std::move(alloca));
+
+          tir::Op store;
+          store.kind = tir::OpKind::Store;
+          store.location = for_in.container().location();
+          store.lhs = container_ptr;
+          store.operand = array_value;
+          store.result = container_ptr;
+          function.add_operation(std::move(store));
+        }
+        length_val = function.allocate_value(Type::int_type());
+        tir::Op len_op;
+        len_op.kind = tir::OpKind::ConstantInt;
+        len_op.location = for_in.location();
+        len_op.integer_value = static_cast<long long>(container_type.array_length());
+        len_op.result = length_val;
+        function.add_operation(std::move(len_op));
+      } else {
+        container_val = lower_expression(for_in.container(), function);
+        length_val = function.allocate_value(Type::int_type());
+        if (container_type.is_dynamic_array()) {
+          tir::Op extract;
+          extract.kind = tir::OpKind::AggregateExtract;
+          extract.location = for_in.location();
+          extract.operand = container_val;
+          extract.field_index = 1;
+          extract.string_value = "length";
+          extract.result = length_val;
+          function.add_operation(std::move(extract));
+        } else {
+          tir::Op len_op;
+          len_op.kind = tir::OpKind::Length;
+          len_op.location = for_in.location();
+          len_op.operand = container_val;
+          len_op.result = length_val;
+          function.add_operation(std::move(len_op));
+        }
+      }
+
+      // var int idx = 0;
+      tir::Value idx_slot = function.allocate_value(Type::int_type());
+      {
+        tir::Op alloca;
+        alloca.kind = tir::OpKind::Alloca;
+        alloca.location = for_in.location();
+        alloca.result = idx_slot;
+        alloca.slot_name = "$for_in_idx";
+        function.add_operation(std::move(alloca));
+
+        tir::Value zero = function.allocate_value(Type::int_type());
+        tir::Op zero_op;
+        zero_op.kind = tir::OpKind::ConstantInt;
+        zero_op.location = for_in.location();
+        zero_op.integer_value = 0;
+        zero_op.result = zero;
+        function.add_operation(std::move(zero_op));
+
+        tir::Op store;
+        store.kind = tir::OpKind::Store;
+        store.location = for_in.location();
+        store.lhs = idx_slot;
+        store.operand = zero;
+        store.result = idx_slot;
+        function.add_operation(std::move(store));
+      }
+
+      const int header_label = function.allocate_label();
+      const int body_label = function.allocate_label();
+      const int step_label = function.allocate_label();
+      const int exit_label = function.allocate_label();
+
+      // `break` exits the loop and `continue` routes to the index-increment block.
+      loop_stack_.push_back(
+          LoopContext{exit_label, step_label, deferred_expressions_.size()});
+
+      tir::Op br_head;
+      br_head.kind = tir::OpKind::Branch;
+      br_head.label_id = header_label;
+      function.add_operation(std::move(br_head));
+
+      // Header: while (idx < container.length)
+      tir::Op head_lbl;
+      head_lbl.kind = tir::OpKind::Label;
+      head_lbl.label_id = header_label;
+      function.add_operation(std::move(head_lbl));
+      {
+        tir::Value cur_idx = function.allocate_value(Type::int_type());
+        tir::Op load_idx;
+        load_idx.kind = tir::OpKind::Load;
+        load_idx.location = for_in.location();
+        load_idx.lhs = idx_slot;
+        load_idx.result = cur_idx;
+        function.add_operation(std::move(load_idx));
+
+        tir::Value cond = function.allocate_value(Type::bool_type());
+        tir::Op cmp;
+        cmp.kind = tir::OpKind::Binary;
+        cmp.location = for_in.location();
+        cmp.binary_op = tir::BinaryOp::Less;
+        cmp.lhs = cur_idx;
+        cmp.rhs = length_val;
+        cmp.result = cond;
+        function.add_operation(std::move(cmp));
+
+        tir::Op br_cond;
+        br_cond.kind = tir::OpKind::BranchCond;
+        br_cond.location = for_in.location();
+        br_cond.operand = cond;
+        br_cond.true_label = body_label;
+        br_cond.false_label = exit_label;
+        function.add_operation(std::move(br_cond));
+      }
+
+      // Body: let T item = container[idx]; { body }
+      tir::Op body_lbl;
+      body_lbl.kind = tir::OpKind::Label;
+      body_lbl.label_id = body_label;
+      function.add_operation(std::move(body_lbl));
+      {
+        ConditionalRegion body_region(conditional_depth_);
+        push_scope();
+
+        tir::Value cur_idx = function.allocate_value(Type::int_type());
+        tir::Op load_idx;
+        load_idx.kind = tir::OpKind::Load;
+        load_idx.location = for_in.item_location();
+        load_idx.lhs = idx_slot;
+        load_idx.result = cur_idx;
+        function.add_operation(std::move(load_idx));
+
+        tir::Value elem_val;
+        if (container_type.is_array()) {
+          tir::Value elem_ptr = function.allocate_value(
+              element_type, ValueOwnership::Trivial, container_ptr.arena_id,
+              container_ptr.arena_kind);
+          tir::Op gep;
+          gep.kind = tir::OpKind::GetElementPtr;
+          gep.location = for_in.item_location();
+          gep.lhs = container_ptr;
+          gep.operand = cur_idx;
+          gep.field_index = -1;
+          gep.result = elem_ptr;
+          function.add_operation(std::move(gep));
+
+          elem_val = function.allocate_value(element_type);
+          tir::Op load_elem;
+          load_elem.kind = tir::OpKind::Load;
+          load_elem.location = for_in.item_location();
+          load_elem.lhs = elem_ptr;
+          load_elem.result = elem_val;
+          function.add_operation(std::move(load_elem));
+        } else {
+          elem_val = function.allocate_value(element_type);
+          tir::Op idx_op;
+          idx_op.kind = tir::OpKind::DynamicIndex;
+          idx_op.location = for_in.item_location();
+          idx_op.lhs = container_val;
+          idx_op.operand = cur_idx;
+          idx_op.result = elem_val;
+          function.add_operation(std::move(idx_op));
+        }
+
+        tir::Value item_slot = function.allocate_value(element_type);
+        tir::Op item_alloca;
+        item_alloca.kind = tir::OpKind::Alloca;
+        item_alloca.location = for_in.item_location();
+        item_alloca.result = item_slot;
+        item_alloca.slot_name = for_in.item_name();
+        function.add_operation(std::move(item_alloca));
+
+        tir::Op item_store;
+        item_store.kind = tir::OpKind::Store;
+        item_store.location = for_in.item_location();
+        item_store.lhs = item_slot;
+        item_store.operand = elem_val;
+        item_store.result = item_slot;
+        function.add_operation(std::move(item_store));
+
+        scopes_.back()[for_in.item_name()] = item_slot;
+        lower_block(for_in.body(), function);
+        pop_scope();
+      }
+      if (!block_terminated(function)) {
+        tir::Op br_step;
+        br_step.kind = tir::OpKind::Branch;
+        br_step.label_id = step_label;
+        function.add_operation(std::move(br_step));
+      }
+
+      // Step: idx = idx + 1;
+      tir::Op step_lbl;
+      step_lbl.kind = tir::OpKind::Label;
+      step_lbl.label_id = step_label;
+      function.add_operation(std::move(step_lbl));
+      {
+        tir::Value cur_idx = function.allocate_value(Type::int_type());
+        tir::Op load_idx;
+        load_idx.kind = tir::OpKind::Load;
+        load_idx.location = for_in.location();
+        load_idx.lhs = idx_slot;
+        load_idx.result = cur_idx;
+        function.add_operation(std::move(load_idx));
+
+        tir::Value one = function.allocate_value(Type::int_type());
+        tir::Op one_op;
+        one_op.kind = tir::OpKind::ConstantInt;
+        one_op.location = for_in.location();
+        one_op.integer_value = 1;
+        one_op.result = one;
+        function.add_operation(std::move(one_op));
+
+        tir::Value next_idx = function.allocate_value(Type::int_type());
+        tir::Op add;
+        add.kind = tir::OpKind::Binary;
+        add.location = for_in.location();
+        add.binary_op = tir::BinaryOp::Add;
+        add.lhs = cur_idx;
+        add.rhs = one;
+        add.result = next_idx;
+        function.add_operation(std::move(add));
+
+        tir::Op store_idx;
+        store_idx.kind = tir::OpKind::Store;
+        store_idx.location = for_in.location();
+        store_idx.lhs = idx_slot;
+        store_idx.operand = next_idx;
+        store_idx.result = idx_slot;
+        function.add_operation(std::move(store_idx));
+
+        tir::Op br_next;
+        br_next.kind = tir::OpKind::Branch;
+        br_next.label_id = header_label;
+        function.add_operation(std::move(br_next));
+      }
+
+      // Exit block
+      tir::Op exit_lbl;
+      exit_lbl.kind = tir::OpKind::Label;
+      exit_lbl.label_id = exit_label;
+      function.add_operation(std::move(exit_lbl));
+
+      loop_stack_.pop_back();
       return;
+    }
     case Stmt::Kind::Switch: {
       const auto& switch_stmt = static_cast<const SwitchStmt&>(statement);
       const std::size_t case_count = switch_stmt.cases().size();
@@ -1705,6 +1968,9 @@ void TirBuilder::collect_function_labels(const Stmt& statement,
       collect_function_labels(loop.body(), function);
       return;
     }
+    case Stmt::Kind::ForIn:
+      collect_function_labels(static_cast<const ForInStmt&>(statement).body(), function);
+      return;
     case Stmt::Kind::Switch: {
       const auto& selector = static_cast<const SwitchStmt&>(statement);
       for (const SwitchCase& arm : selector.cases()) {
