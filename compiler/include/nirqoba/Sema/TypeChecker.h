@@ -97,6 +97,16 @@ struct ClassInfo {
   std::unordered_map<std::string, const FunctionDecl*> methods;
 };
 
+// Catalog entry for a desugared `async` function so `launch` expressions can
+// resolve its frame type, step adapter symbol, and logical result type.
+struct AsyncInfo {
+  std::string function_name;
+  std::string machine_name;
+  std::string step_function_name;
+  Type result_type;
+  std::string module_name;
+};
+
 class TypeChecker {
  public:
   explicit TypeChecker(DiagnosticEngine& diagnostics) : diagnostics_(diagnostics) {}
@@ -123,9 +133,11 @@ class TypeChecker {
   // Registers a class's fields as its instances' shape and links its methods to
   // the ordinary functions they were flattened into.
   void register_classes(Program& program);
+  void register_async_links(Program& program, bool register_bare);
   const EnumInfo* find_enum(const std::string& name) const;
   const ConstInfo* find_const(const std::string& name) const;
   const ClassInfo* find_class(const std::string& name) const;
+  const AsyncInfo* find_async_function(const std::string& name) const;
   // `instance.method(args)` is `Class_method(&instance, args)`: the receiver is
   // the implicit `self` argument, so the written arguments line up after it.
   Type check_method_call(CallExpr& call, const Type& receiver_type,
@@ -169,6 +181,7 @@ class TypeChecker {
   void check_while(WhileStmt& statement);
   void check_for(ForStmt& statement);
   void check_for_in(ForInStmt& statement);
+  void check_task_scope(TaskScopeStmt& statement);
   void check_switch(SwitchStmt& statement);
   void check_break(BreakStmt& statement);
   void check_continue(ContinueStmt& statement);
@@ -185,6 +198,7 @@ class TypeChecker {
                                const char* action);
 
   Type check_expression(Expr& expr);
+  Type check_launch(LaunchExpr& expr);
   Type check_call(CallExpr& call);
   Type check_external_call(CallExpr& call, const FunctionSignature& signature);
   Type check_array_literal(ArrayLiteralExpr& expr);
@@ -347,6 +361,7 @@ class TypeChecker {
   std::unordered_map<std::string, EnumInfo> enums_;
   std::unordered_map<std::string, ConstInfo> consts_;
   std::unordered_map<std::string, ClassInfo> classes_;
+  std::unordered_map<std::string, AsyncInfo> async_functions_;
   bool evaluate_const_expr(const Expr& expr, const Type& expected_type,
                            FoldedConstant& out);
   StructFieldTable struct_field_table_;
