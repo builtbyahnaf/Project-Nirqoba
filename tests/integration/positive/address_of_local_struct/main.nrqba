@@ -1,0 +1,51 @@
+// Taking the address of a local struct or class (`&s`) forces the local into a
+// stack `alloca` slot and unblocks `borrow T*` and `borrow mut T*` APIs.
+struct Point {
+    int x;
+    int y;
+}
+
+class Counter {
+    int count;
+
+    void function bump() {
+        self.count = self.count + 1;
+    }
+}
+
+int function sum_point(borrow Point* p) {
+    return p.x + p.y;
+}
+
+void function translate(borrow mut Point* p, int dx, int dy) {
+    p.x = p.x + dx;
+    p.y = p.y + dy;
+}
+
+void function add_count(borrow mut Counter* c, int n) {
+    c.count = c.count + n;
+}
+
+int function forward_param(Point pt) {
+    return sum_point(&pt);
+}
+
+int function main() {
+    var Point pt = Point { x: 3, y: 4 };
+    print(sum_point(&pt));
+    translate(&pt, 10, 20);
+    print(pt.x);
+    print(pt.y);
+
+    var ptr Point raw_p = &pt;
+    raw_p.x = raw_p.x + 1;
+    print(pt.x);
+
+    var Counter ctr = Counter { count: 5 };
+    add_count(&ctr, 7);
+    ctr.bump();
+    print(ctr.count);
+
+    print(forward_param(Point { x: 100, y: 23 }));
+    return 0;
+}
