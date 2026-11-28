@@ -1,0 +1,5 @@
+// `unreachable()` takes no arguments.
+int function main() {
+    unreachable(1);
+    return 0;
+}
