@@ -149,7 +149,7 @@ Nirqoba uses a multi-tier compilation pipeline designed to preserve semantic and
 
 ## Development Status & Roadmap
 
-The language is actively progressing through its architectural milestones. Current active version: **`0.621-beta`** (MMM Phase 9 / Optimization, Compatibility, and Stabilization).
+The language is actively progressing through its architectural milestones. Current active version: **`0.777-beta`** (Phase-12)
 
 | Phase | Description | Status |
 |---|---|---|
