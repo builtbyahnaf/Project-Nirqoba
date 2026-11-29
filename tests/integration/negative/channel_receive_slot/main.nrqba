@@ -1,0 +1,6 @@
+int function main() {
+    var ch = channel.create<int>(1);
+    defer channel.release(ch);
+    bool got = await channel.receive(ch, 1);
+    return 0;
+}

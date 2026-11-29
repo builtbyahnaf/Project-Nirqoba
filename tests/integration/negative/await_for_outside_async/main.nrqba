@@ -1,0 +1,8 @@
+int function main() {
+    var s = stream.create<int>(1);
+    defer stream.release(s);
+    await for item in s {
+        print(item);
+    }
+    return 0;
+}

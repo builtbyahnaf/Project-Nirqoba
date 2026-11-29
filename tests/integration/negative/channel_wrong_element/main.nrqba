@@ -1,0 +1,10 @@
+async int function producer(Channel<int> ch) {
+    bool ok = await channel.send(ch, "not an int");
+    return 0;
+}
+
+int function main() {
+    var ch = channel.create<int>(1);
+    defer channel.release(ch);
+    return 0;
+}

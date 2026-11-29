@@ -1,0 +1,27 @@
+async int function worker(Mutex m, Semaphore sem, int id) {
+    await mutex.lock(m);
+    mutex.unlock(m);
+    await semaphore.acquire(sem);
+    semaphore.release(sem);
+    return id;
+}
+
+int function main() {
+    var m = Mutex.create();
+    var sem = Semaphore.create(1);
+    defer mutex.release(m);
+    defer semaphore.destroy(sem);
+    await mutex.lock(m);
+    print(mutex.is_locked(m));
+    mutex.unlock(m);
+    print(mutex.is_locked(m));
+    print(semaphore.count(sem));
+    task_scope {
+        Task<int> a = launch worker(m, sem, 1);
+        Task<int> b = launch worker(m, sem, 2);
+        int first = await a;
+        int second = await b;
+        print(first + second);
+    }
+    return 0;
+}

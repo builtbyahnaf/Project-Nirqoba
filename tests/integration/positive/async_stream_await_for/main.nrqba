@@ -1,0 +1,33 @@
+async int function producer(Stream<int> s) {
+    await stream.push(s, 1);
+    await stream.push(s, 2);
+    await stream.push(s, 3);
+    stream.close(s);
+    return 0;
+}
+
+async int function consumer(Stream<int> s) {
+    var int total = 0;
+    await for item in s {
+        total = total + item;
+        print(item);
+    }
+    print(total);
+    return total;
+}
+
+int function main() {
+    var s = stream.create<int>(1);
+    defer stream.release(s);
+    var sum = 0;
+    task_scope {
+        Task<int> p = launch producer(s);
+        Task<int> c = launch consumer(s);
+        int csum = await c;
+        int pcode = await p;
+        sum = csum;
+        print(pcode);
+    }
+    print(sum);
+    return 0;
+}

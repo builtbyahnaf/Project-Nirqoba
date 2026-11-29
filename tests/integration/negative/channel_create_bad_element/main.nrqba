@@ -1,0 +1,5 @@
+int function main() {
+    var ch = channel.create<string>(1);
+    defer channel.release(ch);
+    return 0;
+}
