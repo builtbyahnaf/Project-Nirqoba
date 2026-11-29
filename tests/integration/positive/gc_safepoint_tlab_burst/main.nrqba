@@ -1,0 +1,36 @@
+struct Node {
+    int value;
+    managed<Node> next;
+}
+
+// Allocation, a safepoint and a root update inside one loop: the frame is opened
+// once for the activation, and the chain the loop keeps in `head` has to survive
+// every collection it asks for. A root hoisted past a safepoint, or a stale TLAB
+// handing out storage the sweep already reclaimed, shows up as a wrong value in
+// the newest links.
+int function churn(int rounds) {
+    var head = array.allocate<Node>(1);
+    head[0].value = 1;
+    for (var i = 2; i <= rounds; i += 1) {
+        var node = array.allocate<Node>(1);
+        node[0].value = i;
+        node[0].next = head;
+        head = node;
+        if (i % 64 == 0) {
+            gc.collect();
+        }
+    }
+    gc.collect();
+    return head[0].value + head[0].next[0].value + head[0].next[0].next[0].value
+        + head[0].next[0].next[0].next[0].value;
+}
+
+int function main() {
+    gc.set_threshold(1);
+    gc.enable();
+    var total = churn(512);
+    gc.collect();
+    gc.disable();
+    print(total);
+    return 0;
+}

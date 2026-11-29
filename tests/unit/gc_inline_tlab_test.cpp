@@ -5,6 +5,7 @@
 
 #include "test_harness.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -788,4 +789,77 @@ TEST(GcInlineTlabTest, TlabDiagClassifiesInlineHitsRefillsAndFallbackReasons) {
 
   nrq_gc_set_adaptive(1);
   nrq_gc_mutator_leave();
+}
+
+// The inline bump is a bounds-checked cursor. When the slab runs out the fast
+// path must decline instead of writing past its end, the runtime entry point
+// must still serve the request, and the refilled slab must serve the next
+// inline request. Every object either path returns is aligned and distinct.
+TEST(GcInlineTlabTest, ExhaustedH0SlabDeclinesThenResumesAfterTheSlowPath) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  nrq_gc_collect();
+
+  nrq_gc_mutator_enter();
+  void* root = nullptr;
+  nrq_gc_root_register(&root);
+
+  constexpr size_t kPayload = 64;
+  const size_t kSlot = align_span(0, kPayload);
+  void* cache = nullptr;
+  void* first = nrq_gc_allocate_planned(&root, kPayload, nullptr, 0, &cache, 0);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(cache, nullptr);
+
+  std::vector<void*> objects;
+  objects.push_back(first);
+  size_t declines = 0;
+  bool declined = false;
+  bool resumed_after_decline = false;
+  for (int step = 0; step < 4000; ++step) {
+    void* object = nrq_gc_inline_try_allocate_h0(cache, kPayload, kSlot, &root);
+    if (object == nullptr) {
+      ++declines;
+      declined = true;
+      // The documented fallback: the runtime entry point serves the request the
+      // exhausted slab declined instead of writing past the slab's end.
+      object = nrq_gc_allocate_planned(&root, kPayload, nullptr, 0, &cache, 0);
+      ASSERT_NE(object, nullptr);
+      ASSERT_EQ(root, object);
+    } else if (declined) {
+      resumed_after_decline = true;
+    }
+    ASSERT_NE(object, nullptr);
+    const uintptr_t address = reinterpret_cast<uintptr_t>(object);
+    ASSERT_EQ(address & (NRQ_GC_INLINE_SPAN_ALIGNMENT - 1), uintptr_t{0});
+    std::memset(object, 0, kPayload);
+    objects.push_back(object);
+  }
+  // Four thousand 64-byte objects cannot fit one slab, so the boundary was
+  // crossed at least once and the fallback was exercised.
+  ASSERT_TRUE(declines >= size_t{1});
+  // The slab is refilled rather than abandoned: an inline request succeeds again
+  // after a decline.
+  ASSERT_TRUE(resumed_after_decline);
+
+  // Addresses are distinct while the objects are live.
+  std::vector<void*> sorted = objects;
+  std::sort(sorted.begin(), sorted.end());
+  ASSERT_TRUE(std::adjacent_find(sorted.begin(), sorted.end()) ==
+              sorted.end());
+
+  // Everything but the last object is unreachable after the collection and is
+  // reclaimed; the rooted one keeps its payload.
+  auto* last = static_cast<unsigned char*>(objects.back());
+  const unsigned char marker = 0x5a;
+  last[0] = marker;
+  nrq_gc_collect();
+  ASSERT_TRUE(nrq_gc_get_live_objects() >= uint64_t{1});
+  ASSERT_EQ(static_cast<unsigned char*>(objects.back())[0], marker);
+
+  nrq_gc_root_unregister(&root);
+  nrq_gc_mutator_leave();
+  nrq_gc_collect();
+  nrq_gc_collect();
+  nrq_gc_enable();
 }

@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "expect_stdout_contains": [
+    "2042"
+  ]
+}

@@ -12,6 +12,75 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.791-beta
+
+### Summary of Changes (since `0.784-beta`)
+
+Release label `0.784-beta` -> `0.791-beta`. Macro Phase 14 is a measured memory and
+collector pass over the V1.0 runtime. The phase kept one optimization that moved the
+needle and recorded two that did not: shared-field registration no longer takes two
+locks per object, the H0 thread-local allocation buffer stays off the allocation path
+because it loses to the locked path on this tree, and the adaptive nursery keeps its
+4 MiB floor without the burst-shaped refinement that turned out to disturb publication
+timing for no measurable gain.
+
+#### Shared-field registration fast path
+
+`nrq_gc_register_shared_fields` took the registry lock (interning the offset table) and
+the heap lock (resolving the object's page) for **every** object, because the compiler
+emits one call per allocated collected object. A headerless page carries one table for
+all of its objects, so a repeat on the same page is a no-op. The publishing thread now
+remembers the last page it published a table on and answers repeats from that record
+without either lock; the record is retired by the page generation and by the page
+address, and it is only stamped for a page whose storage really carries the table.
+
+Measured on the GC-phase probe (40 000 collected allocations in one loop, 16 interleaved
+repetitions): 22.28 ms -> 20.73 ms for the allocate-and-append phase, and 25.52 ms ->
+22.68 ms for the whole phase including two collections.
+
+#### Recycled pages no longer keep a shared-field table
+
+`reset_page_gc_metadata_locked` resets every fact the collector derives from a page, and
+the shared-field table was missing from that list. A page reused for a different payload
+kept releasing shared references with the previous payload's offsets. It is now cleared
+with the rest of the page's metadata.
+
+#### H0 TLAB: reachability implemented, rejected on measurement
+
+The lowering now detects allocation sites that need collector storage even when the
+function's own field is a `shared ptr` (KD-002's root cause: `function_uses_gc` misses
+it, so `gc_phase` had no mutator region at all and every allocation took the locked
+path). With the region open, the TLAB handled all 40 000 allocations
+(`slow_tlab=40000`, `slow_locked=0`) and was still **slower**: 29.86 ms against
+25.50 ms for the allocate-and-append probe, and 31.82 ms against 26.52 ms with
+collections. The redesign gate in `docs/KNOWN_DEFECTS.md` KD-002 is therefore still not
+met, and the change was reverted; the locked path stays.
+
+#### Adaptive nursery
+
+`adapt_collection_policy_locked` keeps its 4 MiB floor, so a cycle that reclaimed almost
+everything cannot start another one a few hundred kilobytes later. A burst-following
+floor (double the previous window, capped at 16 MiB, decaying when a cycle finds almost
+everything dead) was implemented, measured, and reverted: it changed when objects are
+published enough to alter existing tests, and it produced no measurable improvement on
+`stress_test_5`.
+
+#### Tests
+
+`GcTest.RepeatedSharedFieldRegistrationOnOnePageStaysIdempotent`,
+`GcInlineTlabTest.ExhaustedH0SlabDeclinesThenResumesAfterTheSlowPath` (unit) and
+`positive/gc_safepoint_tlab_burst` (integration: a loop that allocates, collects and
+re-roots a managed chain, verifying one frame per activation and that a stale slab never
+hands out reclaimed storage).
+
+#### Benchmark
+
+`stress_test_5` remains dominated by the ~18-19 ms process-creation floor on this host
+(an empty Nirqoba program and an empty C program both measure that), so the reached
+figure is reported with the floor stated explicitly in `reports/phase-14.md`.
+
+---
+
 ## Version 0.784-beta
 
 ### Summary of Changes (since `0.777-beta`)

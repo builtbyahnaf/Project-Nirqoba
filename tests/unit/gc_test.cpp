@@ -2973,3 +2973,57 @@ TEST(GcTest, LargeObjectsAreSweptThroughTheirOwnList) {
   nrq_gc_enable();
   (void)baseline_pages;
 }
+
+namespace {
+// A payload whose managed child is published through the shared-field table
+// instead of a per-object reference list, which is what the compiler emits for
+// a record with shared fields.
+struct SharedChildRecord {
+  void* child;
+};
+}  // namespace
+
+// The compiler registers shared fields once per allocated object, so an object
+// loop repeats the call for every element. A published page carries one table for
+// all of its objects: the repeats are answered from the publishing thread's memo,
+// and the registry does not grow with them.
+TEST(GcTest, RepeatedSharedFieldRegistrationOnOnePageStaysIdempotent) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const size_t before = nrq_gc_shared_field_registrations();
+
+  const size_t child_offsets[1] = {0};
+  constexpr size_t kRecords = 4;
+  void* records[kRecords] = {nullptr, nullptr, nullptr, nullptr};
+  for (size_t index = 0; index < kRecords; ++index) {
+    records[index] = nrq_gc_allocate(sizeof(SharedChildRecord), nullptr);
+    ASSERT_NE(records[index], nullptr);
+    nrq_gc_root_register(&records[index]);
+  }
+  // Publishing the page is what gives the registration a page to name.
+  nrq_gc_collect();
+
+  for (size_t index = 0; index < kRecords; ++index)
+    for (int repeat = 0; repeat < 8; ++repeat)
+      nrq_gc_register_shared_fields(records[index], child_offsets, 1);
+  // One interned table, no per-object entries: the page's table covers the rest.
+  ASSERT_EQ(nrq_gc_shared_field_registrations(), before + 1);
+
+  // A second payload shape on its own page interns a second table and still adds
+  // no per-object entry.
+  const size_t wide_offsets[2] = {0, sizeof(void*)};
+  void* wide = nrq_gc_allocate(32, nullptr);
+  ASSERT_NE(wide, nullptr);
+  nrq_gc_root_register(&wide);
+  nrq_gc_collect();
+  for (int repeat = 0; repeat < 8; ++repeat)
+    nrq_gc_register_shared_fields(wide, wide_offsets, 2);
+  ASSERT_EQ(nrq_gc_shared_field_registrations(), before + 2);
+
+  nrq_gc_root_unregister(&wide);
+  for (size_t index = 0; index < kRecords; ++index)
+    nrq_gc_root_unregister(&records[index]);
+  nrq_gc_collect();
+  nrq_gc_collect();
+  nrq_gc_enable();
+}

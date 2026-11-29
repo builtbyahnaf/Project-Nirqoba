@@ -5513,6 +5513,11 @@ void reset_page_gc_metadata_locked(GcPage& page) {
   page.pending_start_count = 0;
   page.starts_pending = false;
   page.uncommitted_objects.store(0, std::memory_order_relaxed);
+  // The objects that named this page's shared-field table are gone with them. A
+  // table that survived into the new class would release the shared references
+  // of payloads it never described, and it would keep the page out of whole-page
+  // reclamation for the rest of the run.
+  page.shared_table.store(nullptr, std::memory_order_release);
   if (!page.grown_bitmaps && page.mark_words != 0) {
     std::memset(page.inline_bitmaps.data(), 0,
                 4 * page.mark_words * sizeof(uint64_t));
@@ -5798,6 +5803,8 @@ void adapt_collection_policy_locked() {
   // The adapted trigger never drops below the nursery floor: a cycle that
   // reclaimed almost everything leaves a small live set, and a small live set
   // must not make the next cycle happen again a few hundred kilobytes later.
+  // It never drops below the nursery minimum, so a cycle that reclaimed almost
+  // everything cannot start a collection again a few hundred kilobytes later.
   threshold = std::max(threshold, kMinimumNurseryBytes);
 
   allocation_accounting.collection_threshold.store(threshold,
@@ -7562,11 +7569,41 @@ void release_shared_fields_in(void* payload, const void* page) {
   release_shared_fields_page(payload, page);
 }
 
+namespace {
+// The last page whose table this thread published. The compiler emits one
+// registration per collected object, so an object loop over a shared-field
+// payload calls this once per iteration: interning takes the registry lock and
+// the page lookup takes the heap lock, and both are pure overhead after the
+// first object of a headerless page. A headerless page holds one layout and one
+// table, so a repeat on the same page is a no-op until that page is recycled.
+//
+// The offsets table is the compiler's immutable, per-payload-type constant, so
+// it identifies the table without interning. `gc_page_generation` changes when a
+// page is recycled, which retires the answer even if a new page lands at the same
+// address with a different payload type.
+struct SharedRegistrationMemo {
+  void* page_base = nullptr;
+  const size_t* offsets = nullptr;
+  size_t count = 0;
+  uint64_t generation = 0;
+};
+thread_local SharedRegistrationMemo shared_registration_memo;
+}  // namespace
+
 void nrq_gc_register_shared_fields(void* object, const size_t* offsets,
                                    size_t count) {
   if (object == nullptr || offsets == nullptr || count == 0) return;
   for (size_t index = 0; index < count; ++index)
     if (offsets[index] > UINT32_MAX) return;
+  const uint64_t generation =
+      gc_page_generation.load(std::memory_order_acquire);
+  void* const page_base = reinterpret_cast<void*>(
+      reinterpret_cast<uintptr_t>(object) & ~uintptr_t(kGcPageBytes - 1));
+  if (shared_registration_memo.page_base == page_base &&
+      shared_registration_memo.offsets == offsets &&
+      shared_registration_memo.count == count &&
+      shared_registration_memo.generation == generation)
+    return;
   const SharedTable* table = intern_shared_table(offsets, count);
   if (table == nullptr) return;
   ObjectRef ref;
@@ -7579,11 +7616,18 @@ void nrq_gc_register_shared_fields(void* object, const size_t* offsets,
   // cost a compare instead of a registry entry.
   if (ref.valid() && ref.page->kind == PageKind::Headerless) {
     const SharedTable* expected = nullptr;
-    if (ref.page->shared_table.compare_exchange_strong(
-            expected, table, std::memory_order_acq_rel,
-            std::memory_order_acquire))
+    const bool published = ref.page->shared_table.compare_exchange_strong(
+        expected, table, std::memory_order_acq_rel,
+        std::memory_order_acquire);
+    if (published || expected == table) {
+      // Only a page that carries the table can answer later objects from the
+      // memo. A page that already held a different table keeps its per-object
+      // entries, so it must not be remembered here.
+      if (static_cast<void*>(ref.page->storage) == page_base)
+        shared_registration_memo =
+            SharedRegistrationMemo{page_base, offsets, count, generation};
       return;
-    if (expected == table) return;
+    }
   }
   SharedFieldRegistrations& registry = shared_field_registrations();
   std::lock_guard<std::mutex> lock(registry.mutex);
@@ -8875,6 +8919,7 @@ void nrq_gc_safepoint(void) {
 }
 
 void nrq_gc_set_threshold(size_t bytes) {
+
   // An explicit threshold is a policy decision by the program, so automatic
   // adaptation stops here until it is turned back on.
   {
