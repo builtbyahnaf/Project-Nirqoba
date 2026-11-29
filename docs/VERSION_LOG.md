@@ -12,6 +12,76 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.847-beta
+
+### Summary of Changes (since `0.831-beta`)
+
+Release label `0.831-beta` -> `0.847-beta`. Macro Phase 15 delivers full closures,
+first-class functions, CDMM-integrated environment capture, and C-FFI function pointer
+degradation.
+
+#### Syntax, AST, and Function Types
+
+- Anonymous functions parse in both block-function and pipe forms:
+  `fn(a: int, b: int) -> int { ... }`, `fn(int a, int b) -> int { ... }`,
+  `|a: int, b: int| -> int { ... }`, and `|| { ... }`, lowered into `ClosureExpr`.
+- First-class function types (`TypeKind::Function`) carry parameter and return types and
+  are written as `fn(T1, T2) -> R` (or `fn(T1, T2)` for void return). Raw C function
+  pointer types parse as `ptr fn(T1, T2) -> R` and `ptr function`.
+- Postfix indirect calls (`callee(args...)`) work uniformly on local function variables,
+  closure-returning expressions, struct fields, and C function pointers.
+
+#### Semantic Analysis and Environment Capture
+
+- Enclosing-frame lookup detects free variables referenced inside a `ClosureExpr` across
+  nested scopes and synthesizes an implicit environment struct (`ClosureEnv_N`) plus an
+  implicit body function (`__nrq_closure_N`) taking a leading `ptr ClosureEnv_N __env`.
+- Immutable/unmutated captures are copied by value into `ClosureEnv_N`. Mutable `var`
+  captures (or mutable parameters) modified by the closure or enclosing scope are boxed
+  into shared CDMM capture cells (`__cell_<name>`) so mutations remain visible across the
+  enclosing scope and sibling/escaping closures. Mutating an immutable `let` capture is
+  rejected with a compile-time diagnostic.
+- Named functions degrade into first-class function values via synthesized wrapper thunks
+  (`__nrq_fn_thunk_<sym>`) so they interoperate seamlessly with closure variables.
+
+#### CDMM Lowering and Fat Pointers
+
+- Closures lower to a 16-byte `{ ptr code_ptr, ptr env_ptr }` fat pointer via new TIR
+  operations `tir.closure.new`, `tir.function.ref`, and `tir.call_indirect`.
+- `LifetimeAnalysis` tracks `closure.alloc_env` and `closure.alloc_cell` allocations and
+  models acyclic environment-to-cell containment. Non-escaping closures and their capture
+  cells are placed in bounded frame arenas; escaping closures (returned, stored in
+  escaping structures, or passed to indirect callees) and their captured cells are routed
+  to the garbage collector (`nrq_gc_allocate_planned`) with exact reference offset tables
+  covering both fat-pointer `env_ptr` slots and `__cell_*` fields.
+- Indirect calls lower via internal `LLVM::LLVMFuncOp` trampolines and `LLVM::CallOp`
+  through the unpacked `code_ptr`, passing `env_ptr` as the implicit first argument.
+
+#### C-FFI Function Pointers
+
+- Capture-free closures and named functions degrade cleanly to raw C function pointers
+  (`ptr function` / `ptr fn(...) -> R`) when assigned to C function pointer variables or
+  passed to `extern` C callbacks (such as `qsort`), emitting a direct C-ABI symbol without
+  an environment parameter.
+- Passing a capturing closure to a C-FFI callback is rejected at compile time with
+  `NRQ3040`.
+
+#### Tests
+
+- Unit tests: `ParserTest.FunctionTypeAnnotationsAndPipeClosuresParse`,
+  `SemaTest.ClosureCaptureSynthesizesEnvAndFunction`,
+  `SemaTest.ClosureRejectsMutatingImmutableCapture`,
+  `SemaTest.ClosureRejectsCapturingCallbackToFFI`,
+  `LifetimeAnalysisTest.NonEscapingClosureEnvIsBounded`, and
+  `LifetimeAnalysisTest.EscapingClosureEnvAndCellEscape` (`575/575`).
+- Integration tests: `positive/closure_non_escaping_arena`,
+  `positive/closure_escaping_gc`, `positive/closure_capture_mutation`,
+  `positive/closure_ffi_qsort`, `positive/closure_nested_and_first_class`,
+  `negative/closure_capturing_to_ffi`, and
+  `negative/closure_immutable_capture_mutation` (`822/822`).
+
+---
+
 ## Version 0.831-beta
 
 ### Summary of Changes (since `0.784-beta`)
