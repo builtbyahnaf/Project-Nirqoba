@@ -111,6 +111,13 @@ enum class TypeKind {
   // Typed handle to a scheduled coroutine task (`Task<T>`). Represented at
   // runtime as an opaque pointer to a reference-counted scheduler Task.
   Task,
+  // A typed message queue (`Channel<T>`) and its one-way sibling (`Stream<T>`),
+  // plus the coroutine-safe mutex. All three are opaque runtime handles: one
+  // pointer wide, never owning the messages they carry, and never printable.
+  Channel,
+  Stream,
+  AsyncMutex,
+  AsyncSemaphore,
 };
 
 class Type;
@@ -174,6 +181,10 @@ class Type {
   static Type enum_type(std::string name);
   static Type soa_type(Type element_type);
   static Type task_type(Type element_type);
+  static Type channel_type(Type element_type);
+  static Type stream_type(Type element_type);
+  static Type async_mutex_type();
+  static Type async_semaphore_type();
 
   TypeKind kind() const { return kind_; }
 
@@ -216,6 +227,10 @@ class Type {
       case TypeKind::SharedPointer:
       case TypeKind::ManagedPointer:
       case TypeKind::Task:
+      case TypeKind::Channel:
+      case TypeKind::Stream:
+      case TypeKind::AsyncMutex:
+      case TypeKind::AsyncSemaphore:
         return 8;
       case TypeKind::DynamicArray:
         return 24;
@@ -276,6 +291,22 @@ class Type {
   // The struct whose field set this SoA presents.
   Type soa_element() const { return is_soa() ? element_type() : Type::error(); }
   bool is_task() const { return kind_ == TypeKind::Task; }
+  bool is_channel() const { return kind_ == TypeKind::Channel; }
+  bool is_stream() const { return kind_ == TypeKind::Stream; }
+  bool is_async_mutex() const { return kind_ == TypeKind::AsyncMutex; }
+  bool is_async_semaphore() const { return kind_ == TypeKind::AsyncSemaphore; }
+  // The type of one message in a channel or stream, or an invalid type for
+  // anything else.
+  Type message_type() const {
+    return (is_channel() || is_stream()) ? element_type() : Type::error();
+  }
+  // True for the element types a message can carry. A message travels as its
+  // 64-bit representation, so the payload has to fit in one word and must not
+  // own storage the queue would then have to release.
+  static bool is_message_element(const Type& type) {
+    return type.is_integer() || type.is_bool() || type.is_float() ||
+           type.is_pointer();
+  }
 
   bool is_signed_integer() const {
     return kind_ == TypeKind::Int || kind_ == TypeKind::I8 ||

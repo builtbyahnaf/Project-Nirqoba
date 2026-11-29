@@ -149,6 +149,24 @@ Type Type::task_type(Type element_type) {
   return t;
 }
 
+Type Type::channel_type(Type element_type) {
+  Type t(TypeKind::Channel);
+  t.data_ = make_shared<TypeData>();
+  t.data_->element_type = element_type;
+  return t;
+}
+
+Type Type::stream_type(Type element_type) {
+  Type t(TypeKind::Stream);
+  t.data_ = make_shared<TypeData>();
+  t.data_->element_type = element_type;
+  return t;
+}
+
+Type Type::async_mutex_type() { return Type(TypeKind::AsyncMutex); }
+
+Type Type::async_semaphore_type() { return Type(TypeKind::AsyncSemaphore); }
+
 Type Type::owned_array_type(Type element_type) {
   Type t(TypeKind::OwnedArray);
   t.data_ = make_shared<TypeData>();
@@ -317,6 +335,14 @@ string Type::to_string() const {
       return "soa<" + element_type().to_string() + ">";
     case TypeKind::Task:
       return "Task<" + element_type().to_string() + ">";
+    case TypeKind::Channel:
+      return "Channel<" + element_type().to_string() + ">";
+    case TypeKind::Stream:
+      return "Stream<" + element_type().to_string() + ">";
+    case TypeKind::AsyncMutex:
+      return "Mutex";
+    case TypeKind::AsyncSemaphore:
+      return "Semaphore";
     case TypeKind::OwnedPointer:
       if (!resource_domain().empty())
         return "owned " + resource_domain() + " ptr " +
@@ -376,6 +402,14 @@ string Type::mangle() const {
       return "SOA_" + element_type().mangle();
     case TypeKind::Task:
       return "TK_" + element_type().mangle();
+    case TypeKind::Channel:
+      return "CH_" + element_type().mangle();
+    case TypeKind::Stream:
+      return "ST_" + element_type().mangle();
+    case TypeKind::AsyncMutex:
+      return "AM";
+    case TypeKind::AsyncSemaphore:
+      return "AS";
     case TypeKind::ArrayView:
       return "AV_" + element_type().mangle();
     case TypeKind::Pointer:
@@ -430,6 +464,8 @@ bool operator==(const Type& lhs, const Type& rhs) {
     case TypeKind::ManagedPointer:
       return lhs.element_type() == rhs.element_type();
     case TypeKind::Task:
+    case TypeKind::Channel:
+    case TypeKind::Stream:
       return lhs.element_type() == rhs.element_type();
     case TypeKind::Tuple: {
       const auto& l = lhs.tuple_elements();

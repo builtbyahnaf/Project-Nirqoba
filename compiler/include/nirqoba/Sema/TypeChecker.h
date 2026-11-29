@@ -182,6 +182,8 @@ class TypeChecker {
   void check_for(ForStmt& statement);
   void check_for_in(ForInStmt& statement);
   void check_task_scope(TaskScopeStmt& statement);
+  void check_stream_for(StreamForStmt& statement);
+  void check_timeout(TimeoutStmt& statement);
   void check_switch(SwitchStmt& statement);
   void check_break(BreakStmt& statement);
   void check_continue(ContinueStmt& statement);

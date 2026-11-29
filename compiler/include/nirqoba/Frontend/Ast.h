@@ -517,6 +517,8 @@ class Stmt {
     Return,
     DeferredCleanup,
     TaskScope,
+    StreamFor,
+    Timeout,
     Expression
   };
 
@@ -899,6 +901,52 @@ class TaskScopeStmt : public Stmt {
   std::unique_ptr<BlockStmt>& body_ref() { return body_; }
 
  private:
+  std::unique_ptr<BlockStmt> body_;
+};
+
+// `await for item in stream { ... }`. The stream operand is a name so the
+// expansion can mention it twice without evaluating it twice.
+class StreamForStmt : public Stmt {
+ public:
+  StreamForStmt(SourceLocation location, std::string item_name,
+                SourceLocation item_location, std::string stream_name,
+                std::unique_ptr<BlockStmt> body)
+      : Stmt(Kind::StreamFor, std::move(location)),
+        item_name_(std::move(item_name)),
+        item_location_(std::move(item_location)),
+        stream_name_(std::move(stream_name)),
+        body_(std::move(body)) {}
+
+  const std::string& item_name() const { return item_name_; }
+  const SourceLocation& item_location() const { return item_location_; }
+  const std::string& stream_name() const { return stream_name_; }
+  const BlockStmt& body() const { return *body_; }
+  std::unique_ptr<BlockStmt>& body_ref() { return body_; }
+
+ private:
+  std::string item_name_;
+  SourceLocation item_location_;
+  std::string stream_name_;
+  std::unique_ptr<BlockStmt> body_;
+};
+
+// `with_timeout(milliseconds) { ... }`. Expiry cancels the enclosing task
+// scope, so the region unwinds exactly like a cancelled coroutine.
+class TimeoutStmt : public Stmt {
+ public:
+  TimeoutStmt(SourceLocation location, ExprPtr duration,
+              std::unique_ptr<BlockStmt> body)
+      : Stmt(Kind::Timeout, std::move(location)),
+        duration_(std::move(duration)),
+        body_(std::move(body)) {}
+
+  const Expr& duration() const { return *duration_; }
+  ExprPtr& duration_ref() { return duration_; }
+  const BlockStmt& body() const { return *body_; }
+  std::unique_ptr<BlockStmt>& body_ref() { return body_; }
+
+ private:
+  ExprPtr duration_;
   std::unique_ptr<BlockStmt> body_;
 };
 

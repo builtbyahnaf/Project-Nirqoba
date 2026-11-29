@@ -214,7 +214,11 @@ ExprPtr async_zero_value(const Type& type, const SourceLocation& location) {
   if (type.is_bool()) return std::make_unique<BoolLiteralExpr>(location, false);
   if (type.is_float()) return std::make_unique<FloatLiteralExpr>(location, 0.0);
   if (type.is_integer()) return std::make_unique<IntegerLiteralExpr>(location, 0);
-  if (type.is_pointer() || type.is_task()) {
+  if (type.is_pointer() || type.is_task() || type.is_channel() ||
+      type.is_stream() || type.is_async_mutex() ||
+      type.is_async_semaphore()) {
+    // A task or a queue handle is one word wide, so a machine that keeps one
+    // across a suspension keeps a null handle until it is assigned.
     return std::make_unique<IntegerLiteralExpr>(location, 0, std::string(),
                                                 /*null_pointer=*/true);
   }
@@ -313,6 +317,15 @@ class AsyncBindingRewriter {
       case Stmt::Kind::TaskScope:
         rewrite_block(*static_cast<TaskScopeStmt&>(*statement).body_ref());
         return;
+      case Stmt::Kind::StreamFor:
+        rewrite_block(*static_cast<StreamForStmt&>(*statement).body_ref());
+        return;
+      case Stmt::Kind::Timeout: {
+        auto& region = static_cast<TimeoutStmt&>(*statement);
+        rewrite_expression(region.duration_ref());
+        rewrite_block(*region.body_ref());
+        return;
+      }
       case Stmt::Kind::Expression:
         rewrite_expression(static_cast<ExprStmt&>(*statement).expr_ref());
         return;
@@ -498,8 +511,25 @@ void desugar_async_function(FunctionDecl& function, Program& program,
   BlockStmt& body = function.body_ref();
   std::vector<StmtPtr>& statements = body.statements();
 
+  // Timed regions opened by this machine, in creation order.
+  std::vector<std::string> timeout_fields;
+
   auto emit_release_task_fields = [&](std::vector<StmtPtr>& out,
                                       const SourceLocation& where) {
+    // Every open timed region closes before the machine finishes, so an early
+    // return or a cancelled suspension still propagates its deadline. Exiting a
+    // region that was already closed (null handle) is a no-op.
+    for (const std::string& region_field : timeout_fields) {
+      std::vector<ExprPtr> exit_args;
+      exit_args.push_back(async_field(where, region_field));
+      out.push_back(std::make_unique<ExprStmt>(
+          where, std::make_unique<CallExpr>(where, "task.__timeout_exit",
+                                            std::move(exit_args))));
+      out.push_back(std::make_unique<AssignmentStmt>(
+          where, async_field(where, region_field),
+          std::make_unique<IntegerLiteralExpr>(where, 0, std::string(),
+                                              /*null_pointer=*/true)));
+    }
     for (const std::string& task_field : hoisted_task_fields) {
       std::vector<ExprPtr> rel_args;
       rel_args.push_back(async_field(where, task_field));
@@ -536,6 +566,9 @@ void desugar_async_function(FunctionDecl& function, Program& program,
   };
 
   long long suspension = 0;
+  long long stream_for_states = 0;
+  long long timeout_regions = 0;
+  const auto where_of = [](const Stmt& statement) { return statement.location(); };
   std::vector<AsyncMachineField> extra_fields;
 
   auto emit_await_suspension = [&](std::vector<StmtPtr>& out,
@@ -724,6 +757,84 @@ void desugar_async_function(FunctionDecl& function, Program& program,
                            /*top_level=*/false, /*allow_suspend=*/false);
         scope.body_ref() = std::move(new_body);
         out.push_back(std::move(statement));
+        continue;
+      }
+      if (statement->kind() == Stmt::Kind::StreamFor) {
+        auto& loop = static_cast<StreamForStmt&>(*statement);
+        const std::string state_field =
+            "__stream_more_" + std::to_string(++stream_for_states);
+        extra_fields.push_back(AsyncMachineField{
+            state_field, Type::bool_type(),
+            std::make_unique<BoolLiteralExpr>(where_of(loop), true)});
+        // `self.__stream_more_N = true;`
+        out.push_back(std::make_unique<AssignmentStmt>(
+            loop.location(), async_field(loop.location(), state_field),
+            std::make_unique<BoolLiteralExpr>(loop.location(), true)));
+        // `while (self.__stream_more_N) { more = await stream.ready(s); ... }`
+        auto body = std::make_unique<BlockStmt>(loop.location());
+        // The binding rewriter has already run, so a hoisted stream name is read
+        // back through its machine field.
+        const auto stream_operand = [&]() -> ExprPtr {
+          if (hoisted_types.count(loop.stream_name()) != 0)
+            return async_field(loop.location(), loop.stream_name());
+          return std::make_unique<NameExpr>(loop.location(), loop.stream_name());
+        };
+        std::vector<ExprPtr> ready_args;
+        ready_args.push_back(stream_operand());
+        emit_await_suspension(
+            body->statements(), loop.location(),
+            std::make_unique<CallExpr>(loop.location(), "stream.ready",
+                                       std::move(ready_args)),
+            async_field(loop.location(), state_field), Type::bool_type());
+        auto guarded = std::make_unique<BlockStmt>(loop.location());
+        std::vector<ExprPtr> take_args;
+        take_args.push_back(stream_operand());
+        guarded->statements().push_back(std::make_unique<VariableDeclarationStmt>(
+            loop.item_location(), BindingKind::Let, loop.item_name(),
+            /*has_annotation=*/false, Type::error(),
+            std::make_unique<CallExpr>(loop.location(), "stream.take_value",
+                                       std::move(take_args)),
+            false));
+        for (StmtPtr& child : loop.body_ref()->statements())
+          guarded->statements().push_back(std::move(child));
+        body->statements().push_back(std::make_unique<IfStmt>(
+            loop.location(), async_field(loop.location(), state_field),
+            std::move(guarded), nullptr));
+        out.push_back(std::make_unique<WhileStmt>(
+            loop.location(), async_field(loop.location(), state_field),
+            std::move(body)));
+        continue;
+      }
+      if (statement->kind() == Stmt::Kind::Timeout) {
+        // The region handle is a machine field: a coroutine that suspends inside
+        // the region may resume on any worker, so the handle must live in the
+        // state machine rather than in a stack value.
+        auto& region = static_cast<TimeoutStmt&>(*statement);
+        const std::string handle_field =
+            "__timeout_h_" + std::to_string(++timeout_regions);
+        extra_fields.push_back(AsyncMachineField{
+            handle_field, Type::pointer_type(Type::void_type()),
+            std::make_unique<IntegerLiteralExpr>(
+                region.location(), 0, std::string(), /*null_pointer=*/true)});
+        timeout_fields.push_back(handle_field);
+        std::vector<ExprPtr> enter_args;
+        enter_args.push_back(std::move(region.duration_ref()));
+        out.push_back(std::make_unique<AssignmentStmt>(
+            region.location(), async_field(region.location(), handle_field),
+            std::make_unique<CallExpr>(region.location(), "task.__timeout_enter",
+                                       std::move(enter_args))));
+        rewrite_statements(region.body_ref()->statements(), out,
+                           /*top_level=*/false, allow_suspend);
+        std::vector<ExprPtr> exit_args;
+        exit_args.push_back(async_field(region.location(), handle_field));
+        out.push_back(std::make_unique<ExprStmt>(
+            region.location(),
+            std::make_unique<CallExpr>(region.location(), "task.__timeout_exit",
+                                       std::move(exit_args))));
+        out.push_back(std::make_unique<AssignmentStmt>(
+            region.location(), async_field(region.location(), handle_field),
+            std::make_unique<IntegerLiteralExpr>(
+                region.location(), 0, std::string(), /*null_pointer=*/true)));
         continue;
       }
       if (statement->kind() == Stmt::Kind::For) {
@@ -1324,6 +1435,55 @@ unique_ptr<InterfaceDecl> Parser::parse_interface(Visibility visibility) {
 }
 
 // `do { ... } while (cond);`: the body runs once before the condition is read.
+StmtPtr Parser::parse_stream_for() {
+  const Token await_token = advance();
+  advance();  // `for`
+  const bool parenthesised = match(TokenKind::LParen);
+  Token item;
+  if (!check(TokenKind::Identifier)) {
+    error_at(peek(), diag::kExpectedToken,
+             "'await for' expects the name of the element binding");
+    item = peek();
+  } else {
+    item = advance();
+  }
+  if (!(check(TokenKind::Identifier) && peek().text == "in")) {
+    error_at(peek(), diag::kExpectedToken,
+             "'await for' expects 'in' after the element binding");
+  } else {
+    advance();
+  }
+  // The operand must be a name: the expansion reads it more than once.
+  Token stream;
+  if (!check(TokenKind::Identifier)) {
+    error_at(peek(), diag::kExpectedToken,
+             "'await for' expects a stream variable after 'in'");
+    stream = peek();
+  } else {
+    stream = advance();
+    if (check(TokenKind::Dot)) {
+      error_at(peek(), diag::kUnexpectedToken,
+               "'await for' iterates a stream variable; bind the stream to a "
+               "local first");
+    }
+  }
+  if (parenthesised) expect(TokenKind::RParen, "')' after the stream name");
+  auto body = parse_block();
+  return make_unique<StreamForStmt>(await_token.location, item.text,
+                                    item.location, stream.text, move(body));
+}
+
+StmtPtr Parser::parse_with_timeout() {
+  const Token keyword = advance();  // `with_timeout`
+  expect(TokenKind::LParen, "'(' after 'with_timeout'");
+  ExprPtr duration = parse_expression();
+  expect(TokenKind::RParen, "')' after the timeout");
+  auto body = parse_block();
+  auto statement =
+      make_unique<TimeoutStmt>(keyword.location, move(duration), move(body));
+  return statement;
+}
+
 StmtPtr Parser::parse_do_while() {
   const Token do_tok = advance();  // 'do'
   if (!check(TokenKind::LBrace)) {
@@ -1614,6 +1774,20 @@ Type Parser::parse_type_annotation() {
     Type element_type = parse_type_annotation();
     expect(TokenKind::Greater, "after the array view element type");
     base_type = Type::array_view_type(element_type);
+  } else if (check(TokenKind::Identifier) && peek().text == "Channel" &&
+             peek(1).kind == TokenKind::Less) {
+    advance();
+    advance();
+    Type element_type = parse_type_annotation();
+    expect(TokenKind::Greater, "after the channel message type");
+    base_type = Type::channel_type(element_type);
+  } else if (check(TokenKind::Identifier) && peek().text == "Stream" &&
+             peek(1).kind == TokenKind::Less) {
+    advance();
+    advance();
+    Type element_type = parse_type_annotation();
+    expect(TokenKind::Greater, "after the stream element type");
+    base_type = Type::stream_type(element_type);
   } else if (check(TokenKind::Identifier) && peek().text == "Task" &&
              peek(1).kind == TokenKind::Less) {
     advance();
@@ -1662,12 +1836,20 @@ Type Parser::parse_type_annotation() {
       else if (bare == "owned_ptr") base_type = Type::owned_pointer_type(argument);
       else if (bare == "array_view") base_type = Type::array_view_type(argument);
       else if (bare == "Task") base_type = Type::task_type(argument);
+      else if (bare == "Channel") base_type = Type::channel_type(argument);
+      else if (bare == "Stream") base_type = Type::stream_type(argument);
       else if (bare == "managed") base_type = Type::managed_pointer_type(argument);
       else {
         error_at(open, kUnknownType,
                  "unsupported qualified generic type '" + name + "'");
         base_type = Type::error();
       }
+    } else if (name == "Semaphore") {
+      base_type = Type::async_semaphore_type();
+    } else if (name == "Mutex") {
+      // The coroutine-safe lock is a runtime handle with no fields to resolve,
+      // so its spelling is a keyword rather than a struct reference.
+      base_type = Type::async_mutex_type();
     } else {
       base_type = Type::struct_type(name);
     }
@@ -1782,6 +1964,13 @@ StmtPtr Parser::parse_statement() {
     const Token kw = advance();
     auto body = parse_block();
     return make_unique<TaskScopeStmt>(kw.location, move(body));
+  }
+  if (check(TokenKind::KwAwait) && peek(1).kind == TokenKind::KwFor) {
+    return parse_stream_for();
+  }
+  if (check(TokenKind::Identifier) && peek().text == "with_timeout" &&
+      peek(1).kind == TokenKind::LParen) {
+    return parse_with_timeout();
   }
   if (check(TokenKind::KwDo)) {
     return parse_do_while();
@@ -2819,6 +3008,24 @@ ExprPtr Parser::parse_primary() {
         return make_unique<CallExpr>(token.location,
                                      token.text + "." + operation.text,
                                      move(arguments), allocated_type);
+      }
+      // `channel.create<int>(capacity)` and `stream.create<int>(capacity)` name
+      // the element type at the call, the way a typed allocation does.
+      if ((token.text == "channel" || token.text == "stream") &&
+          peek().kind == TokenKind::Dot &&
+          peek(1).kind == TokenKind::Identifier && peek(1).text == "create" &&
+          peek(2).kind == TokenKind::Less) {
+        advance();  // '.'
+        const Token operation = advance();
+        advance();  // '<'
+        Type element_type = parse_type_annotation();
+        expect(TokenKind::Greater, "after the element type");
+        expect(TokenKind::LParen, "after the typed create operation");
+        vector<ExprPtr> arguments = parse_argument_list();
+        expect(TokenKind::RParen, "to close the create operation");
+        return make_unique<CallExpr>(token.location,
+                                     token.text + "." + operation.text,
+                                     move(arguments), element_type);
       }
       // A dotted callable such as memory.profiler.capture() is distinguished
       // from member access by the final parenthesis. Preserve the complete

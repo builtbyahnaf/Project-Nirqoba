@@ -1826,6 +1826,40 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       function.add_operation(std::move(op));
       return;
     }
+    case Stmt::Kind::Timeout: {
+      const auto& region = static_cast<const TimeoutStmt&>(statement);
+      tir::Op enter;
+      enter.kind = tir::OpKind::Call;
+      enter.callee = "task.__timeout_enter";
+      enter.location = region.location();
+      enter.arguments.push_back(lower_expression(region.duration(), function));
+      enter.result = function.allocate_value(Type::pointer_type(Type::void_type()));
+      function.add_operation(std::move(enter));
+
+      push_scope();
+      borrow_scopes_.emplace_back();
+      deferred_expressions_.emplace_back();
+
+      DeferredCall exit_call;
+      exit_call.callee = "task.__timeout_exit";
+      exit_call.location = region.location();
+      exit_call.result_type = Type::void_type();
+      exit_call.arguments.push_back(enter.result);
+      deferred_expressions_.back().push_back(std::move(exit_call));
+
+      for (const StmtPtr& child : region.body().statements()) {
+        if (block_terminated(function) && child->kind() != Stmt::Kind::Label) continue;
+        lower_statement(*child, function);
+      }
+      if (!block_terminated(function)) {
+        emit_end_borrows(function);
+        emit_deferred_from(deferred_expressions_.size() - 1, function);
+      }
+      deferred_expressions_.pop_back();
+      borrow_scopes_.pop_back();
+      pop_scope();
+      return;
+    }
     case Stmt::Kind::TaskScope: {
       const auto& scope = static_cast<const TaskScopeStmt&>(statement);
       tir::Op enter;
@@ -2056,6 +2090,10 @@ void TirBuilder::collect_function_labels(const Stmt& statement,
       return;
     case Stmt::Kind::TaskScope:
       collect_function_labels(static_cast<const TaskScopeStmt&>(statement).body(), function);
+      return;
+    case Stmt::Kind::Timeout:
+      collect_function_labels(static_cast<const TimeoutStmt&>(statement).body(), function);
+      return;
       return;
     case Stmt::Kind::Switch: {
       const auto& selector = static_cast<const SwitchStmt&>(statement);

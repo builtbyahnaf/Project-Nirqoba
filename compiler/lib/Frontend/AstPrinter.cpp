@@ -198,6 +198,21 @@ class Printer {
         }
         return;
       }
+      case Stmt::Kind::StreamFor: {
+        const auto& loop = static_cast<const StreamForStmt&>(statement);
+        indent();
+        out_ << "await for " << loop.item_name() << " in " << loop.stream_name()
+             << "\n";
+        print_block(loop.body());
+        return;
+      }
+      case Stmt::Kind::Timeout: {
+        const auto& region = static_cast<const TimeoutStmt&>(statement);
+        indent();
+        out_ << "with_timeout(" << expression(region.duration()) << ")\n";
+        print_block(region.body());
+        return;
+      }
       case Stmt::Kind::While: {
         const auto& while_stmt = static_cast<const WhileStmt&>(statement);
         indent();
