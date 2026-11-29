@@ -1108,15 +1108,25 @@ bool TypeChecker::check(Program& program) {
   analyze_struct_types();
 
   // Pass 2: Type-check each function body.
+  current_program_ = &program;
+  pending_closure_functions_.clear();
+  generated_fn_thunks_.clear();
   for (const auto& function : program.functions()) {
     check_function(*function);
   }
+  for (auto& generated : pending_closure_functions_) {
+    program.functions().push_back(std::move(generated));
+  }
+  pending_closure_functions_.clear();
+  current_program_ = nullptr;
 
   return !diagnostics_.has_errors();
 }
 
 void TypeChecker::register_generated_struct(const Type& boxed) {
-  if (!boxed.is_nullable_scalar() && !boxed.is_result()) return;
+  const bool is_closure_env =
+      boxed.is_struct() && boxed.struct_name().rfind("ClosureEnv_", 0) == 0;
+  if (!boxed.is_nullable_scalar() && !boxed.is_result() && !is_closure_env) return;
   const std::string name = boxed.struct_name();
   if (structs_.count(name) != 0) return;
   StructInfo info;
@@ -1463,9 +1473,17 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   for (const auto& unit : modules) {
     if (!unit || !unit->ast) continue;
     current_module_ = unit->name;
+    current_program_ = unit->ast.get();
+    pending_closure_functions_.clear();
+    generated_fn_thunks_.clear();
     for (const auto& function : unit->ast->functions()) {
       check_function(*function);
     }
+    for (auto& generated : pending_closure_functions_) {
+      unit->ast->functions().push_back(std::move(generated));
+    }
+    pending_closure_functions_.clear();
+    current_program_ = nullptr;
   }
 
   return !diagnostics_.has_errors();
@@ -1475,6 +1493,8 @@ void TypeChecker::check_function(FunctionDecl& function) {
   // A foreign declaration has no body. Its parameters are a C ABI, not a
   // Nirqoba scope, so there is no scope to open and no cleanup to prove.
   if (function.is_external()) return;
+  const BlockStmt* previous_body = current_function_body_;
+  current_function_body_ = &function.body();
   // Labels are function-scoped, so they are collected before the body is checked
   // rather than when their statement is reached.
   function_labels_.clear();
@@ -1519,7 +1539,7 @@ void TypeChecker::check_function(FunctionDecl& function) {
   loop_continue_states_.clear();
   loop_deferred_scope_depths_.clear();
 
-  for (const Parameter& parameter : function.parameters()) {
+  for (Parameter& parameter : function.parameters()) {
     // Parameters are assignable inside the body. Nothing in the specification
     // makes them `let`, and there is no syntax to opt into mutability; treating
     // them as immutable would make it impossible to modify an array or struct
@@ -1549,7 +1569,9 @@ void TypeChecker::check_function(FunctionDecl& function) {
                   parameter.borrowed && !parameter.mutable_borrow
                       ? BindingKind::Let : BindingKind::Var,
                   parameter.location};
-    if (parameter.type.is_pointer() || parameter.type.is_owned_array() ||
+    symbol.param_node = &parameter;
+    if ((parameter.type.is_pointer() && !parameter.type.is_c_function_pointer()) ||
+        parameter.type.is_owned_array() ||
         contains_owned_array(parameter.type) || parameter.type.is_array_view() ||
         parameter.type.is_dynamic_array()) {
       symbol.allocation_id = next_allocation_id_++;
@@ -1591,6 +1613,7 @@ void TypeChecker::check_function(FunctionDecl& function) {
   tracking_function_effects_ = false;
   current_parameter_effects_.clear();
   current_parameter_indices_.clear();
+  current_function_body_ = previous_body;
 }
 
 void TypeChecker::check_block(BlockStmt& block) {
@@ -1824,6 +1847,11 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
         const_cast<Expr&>(declaration.initializer())
             .set_ownership(ValueOwnership::Borrowed);
         foreign_c_string_binding = true;
+      } else if (annotation.is_c_function_pointer() &&
+                 (initializer_type.is_function() ||
+                  initializer_type.is_c_function_pointer())) {
+        try_degrade_to_c_fn_ptr(const_cast<Expr&>(declaration.initializer()),
+                                annotation, declaration.initializer().location());
       } else {
         diagnostics_.error(diag::kTypeMismatch, declaration.initializer().location(),
                            "cannot initialize '" + declaration.name() + "' of type '" +
@@ -1848,6 +1876,18 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
 
   Symbol symbol{declaration.name(), binding_type, declaration.binding(),
                 declaration.location()};
+  symbol.decl_node = &declaration;
+  if (declaration.initializer().kind() == Expr::Kind::Closure) {
+    const auto& cl = static_cast<const ClosureExpr&>(declaration.initializer());
+    if (cl.captures().empty()) symbol.capture_free_c_symbol = cl.c_function_symbol();
+  } else if (declaration.initializer().kind() == Expr::Kind::Name) {
+    const auto& init_name = static_cast<const NameExpr&>(declaration.initializer());
+    if (init_name.is_function_ref()) {
+      symbol.capture_free_c_symbol = init_name.c_fn_symbol();
+    } else if (const Symbol* src = symbols_.lookup(init_name.name())) {
+      symbol.capture_free_c_symbol = src->capture_free_c_symbol;
+    }
+  }
   if (foreign_c_string_binding) {
     symbol.borrowed = true;
     symbol.owns_allocation = false;
@@ -1884,7 +1924,8 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
   // buffer exactly like one, so it has to reach the cleanup bookkeeping below.
   // A dynamic array reaches it the same way: the binding releases the buffer it
   // owns once, at this scope's exit.
-  if (binding_type.is_pointer() || binding_type.is_owned_array() ||
+  if ((binding_type.is_pointer() && !binding_type.is_c_function_pointer()) ||
+      binding_type.is_owned_array() ||
       contains_owned_array(binding_type) || binding_type.is_owned_string() ||
       binding_type.is_dynamic_array()) {
     symbol.owns_allocation = expression_creates_owned_pointer(declaration.initializer());
@@ -2849,7 +2890,7 @@ static const MemberAccessExpr* read_only_array_property(const Expr& target) {
 
 void TypeChecker::check_assignment(AssignmentStmt& assignment) {
   if (assignment.is_simple_name()) {
-    const Symbol* target = symbols_.lookup(assignment.name());
+    const Symbol* target = lookup_symbol_or_capture(assignment.name());
     if (target) {
       record_parameter_use(assignment.target(), BorrowEffectWrite);
     }
@@ -2858,8 +2899,8 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
   const bool was_checking_lvalue = checking_lvalue_;
   checking_lvalue_ = true;
   const Type target_type = assignment.is_simple_name()
-      ? (symbols_.lookup(assignment.name())
-             ? symbols_.lookup(assignment.name())->type : Type::error())
+      ? (lookup_symbol_or_capture(assignment.name())
+             ? lookup_symbol_or_capture(assignment.name())->type : Type::error())
       : check_expression(const_cast<Expr&>(assignment.target()));
   checking_lvalue_ = was_checking_lvalue;
 
@@ -3313,6 +3354,10 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
       (target_type.is_pointer() || target_type.is_task())) {
     // `p = nullptr;` retypes the literal to the destination pointer or task type.
     const_cast<Expr&>(assignment.value()).set_type(target_type);
+  } else if (target_type.is_c_function_pointer() &&
+             (value_type.is_function() || value_type.is_c_function_pointer())) {
+    try_degrade_to_c_fn_ptr(const_cast<Expr&>(assignment.value()), target_type,
+                            assignment.value().location());
   } else if (target_type.is_valid() && value_type.is_valid() &&
              target_type != value_type &&
              !(target_type.is_shared_pointer() && value_type.is_pointer() &&
@@ -3322,9 +3367,25 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
                        "cannot assign a value of type '" + value_type.to_string() +
                            "' to target of type '" + target_type.to_string() + "'");
   }
+  if (assignment.is_simple_name() && target_type.is_function()) {
+    std::string c_sym;
+    if (assignment.value().kind() == Expr::Kind::Closure) {
+      const auto& cl = static_cast<const ClosureExpr&>(assignment.value());
+      if (cl.captures().empty()) c_sym = cl.c_function_symbol();
+    } else if (assignment.value().kind() == Expr::Kind::Name) {
+      const auto& val_name = static_cast<const NameExpr&>(assignment.value());
+      if (val_name.is_function_ref()) {
+        c_sym = val_name.c_fn_symbol();
+      } else if (const Symbol* src = symbols_.lookup(val_name.name())) {
+        c_sym = src->capture_free_c_symbol;
+      }
+    }
+    symbols_.set_capture_free_c_symbol(assignment.name(), std::move(c_sym));
+  }
   consume_field_move(const_cast<Expr&>(assignment.value()), target_type);
   if (assignment.is_simple_name() && symbol && symbol->is_mutable() &&
-      (target_type.is_pointer() || target_type.is_owned_array() ||
+      ((target_type.is_pointer() && !target_type.is_c_function_pointer()) ||
+       target_type.is_owned_array() ||
        contains_owned_array(target_type) || target_type.is_dynamic_array())) {
     uint64_t allocation_id = 0;
     const Symbol* source = nullptr;
@@ -4449,7 +4510,16 @@ bool TypeChecker::promote_returned_local(ReturnStmt& statement) {
 }
 
 void TypeChecker::check_return(ReturnStmt& statement) {
-  if (!current_return_type_.is_valid()) return;
+  if (!current_return_type_.is_valid()) {
+    if (!inferring_closure_return_) return;
+    if (!statement.has_value()) {
+      current_return_type_ = Type::void_type();
+      return;
+    }
+    const Type inferred = check_expression(const_cast<Expr&>(*statement.value()));
+    if (inferred.is_valid()) current_return_type_ = inferred;
+    return;
+  }
 
   if (!statement.has_value()) {
     if (!current_return_type_.is_void()) {
@@ -4496,9 +4566,16 @@ void TypeChecker::check_return(ReturnStmt& statement) {
     return;
   }
   if (value_type.is_valid() && current_return_type_ != value_type) {
-    diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
-                       "function returns '" + current_return_type_.to_string() +
-                           "' but this 'return' yields '" + value_type.to_string() + "'");
+    if (current_return_type_.is_c_function_pointer() &&
+        (value_type.is_function() || value_type.is_c_function_pointer())) {
+      try_degrade_to_c_fn_ptr(const_cast<Expr&>(*statement.value()),
+                              current_return_type_,
+                              statement.value()->location());
+    } else {
+      diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
+                         "function returns '" + current_return_type_.to_string() +
+                             "' but this 'return' yields '" + value_type.to_string() + "'");
+    }
   }
   const bool returns_borrowed = !current_return_borrow_parameter_.empty();
   if (contains_borrowed_field(value_type) && !returns_borrowed) {
@@ -4580,7 +4657,9 @@ void TypeChecker::check_return(ReturnStmt& statement) {
   } else if (!current_return_shared_ && value_is_shared) {
     diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                        "shared references require a shared return type");
-  } else if ((current_return_type_.is_pointer() || current_return_type_.is_owned_array() ||
+  } else if (((current_return_type_.is_pointer() &&
+               !current_return_type_.is_c_function_pointer()) ||
+              current_return_type_.is_owned_array() ||
               contains_owned_array(current_return_type_)) &&
              !current_return_shared_ &&
              !returns_borrowed &&
@@ -4667,15 +4746,7 @@ Type TypeChecker::check_expression(Expr& expr) {
       break;
     }
     case Expr::Kind::Closure: {
-      // The declaration is read so the diagnostic carries the closure's own
-      // location; typing its body needs the environment struct this phase does
-      // not synthesize yet.
-      const auto& closure = static_cast<const ClosureExpr&>(expr);
-      diagnostics_.error(diag::kClosureNotLowered, closure.location(),
-                         "closures are not implemented yet: an anonymous function "
-                         "needs its captured environment and a code pointer, which "
-                         "the Phase 15b lowering adds");
-      type = Type::error();
+      type = check_closure(static_cast<ClosureExpr&>(expr));
       break;
     }
     case Expr::Kind::Cast: {
@@ -4750,12 +4821,27 @@ Type TypeChecker::check_expression(Expr& expr) {
       break;
     case Expr::Kind::Name: {
       auto& name = static_cast<NameExpr&>(expr);
-      const Symbol* symbol = symbols_.lookup(name.name());
+      const Symbol* symbol = lookup_symbol_or_capture(name.name());
       if (symbol == nullptr) {
         if (const ConstInfo* constant = find_const(name.name())) {
           name.set_folded_constant(constant->value);
           type = constant->type;
           name.set_ownership(ValueOwnership::Trivial);
+        } else if (const FunctionSignature* fn_sig = find_function(name.name())) {
+          if (!current_module_.empty() && !fn_sig->module_name.empty() &&
+              current_module_ != fn_sig->module_name &&
+              fn_sig->visibility == Visibility::Private) {
+            diagnostics_.error(diag::kPrivateAccessViolation, name.location(),
+                               "cannot access private function '" + fn_sig->name +
+                                   "' from outside module '" + fn_sig->module_name + "'");
+            type = Type::error();
+          } else {
+            name.set_function_ref_symbol(
+                ensure_function_ref_thunk(*fn_sig, name.location()));
+            name.set_c_fn_symbol(fn_sig->symbol);
+            type = Type::function_type(fn_sig->parameter_types, fn_sig->return_type);
+            name.set_ownership(ValueOwnership::Trivial);
+          }
         } else {
           diagnostics_.error(diag::kUndefinedName, name.location(),
                              "use of undeclared variable '" + name.name() + "'");
@@ -6068,6 +6154,10 @@ Type TypeChecker::check_external_call(CallExpr& call,
   std::vector<Type> abi_parameter_types = signature.parameter_types;
   std::vector<bool> out_parameters(abi_parameter_types.size(), false);
   for (size_t i = 0; i < abi_parameter_types.size(); ++i) {
+    if (abi_parameter_types[i].is_function() ||
+        abi_parameter_types[i].is_c_function_pointer()) {
+      abi_parameter_types[i] = Type::pointer_type(Type::void_type());
+    }
     if (i >= signature.parameter_out.size() || !signature.parameter_out[i]) continue;
     out_parameters[i] = true;
     if (abi_parameter_types[i].is_dynamic_array())
@@ -6080,6 +6170,16 @@ Type TypeChecker::check_external_call(CallExpr& call,
     const Type argument_type = check_expression(argument);
     const Type& parameter_type = signature.parameter_types[i];
     if (!argument_type.is_valid()) continue;
+
+    // C-FFI callback parameter: degrade capture-free closures or named functions
+    // to raw C function pointers; reject capturing closures.
+    if (parameter_type.is_function() || parameter_type.is_c_function_pointer()) {
+      const Type expected_c = parameter_type.is_c_function_pointer()
+                                  ? parameter_type
+                                  : Type::pointer_type(parameter_type);
+      try_degrade_to_c_fn_ptr(argument, expected_c, argument.location());
+      continue;
+    }
 
     // `out`: C constructs the value in the caller's own storage. Nothing leaves
     // Nirqoba, so the binding stays the owner; only its release changes, because
@@ -6223,6 +6323,9 @@ Type TypeChecker::check_launch(LaunchExpr& expr) {
 }
 
 Type TypeChecker::check_call(CallExpr& call) {
+  if (call.callee_expr() != nullptr) {
+    return check_indirect_call(call);
+  }
   // `value.operation(...)` names an operation on the value in front of the dot.
   // Only a `Result` has operations - the language has no methods - so the
   // receiver's type is what decides whether the call means anything.
@@ -6241,6 +6344,20 @@ Type TypeChecker::check_call(CallExpr& call) {
         const auto method = owner->methods.find(call.callee());
         if (method != owner->methods.end())
           return check_method_call(call, receiver_type, *method->second);
+      }
+      // Struct field holding a closure or C function pointer: `obj.cb(args)`.
+      if (const StructInfo* sinfo = find_struct(method_owner.struct_name())) {
+        for (const Parameter& field : sinfo->fields) {
+          if (field.name == call.callee()) {
+            const Type resolved_field = resolve_aggregate_type(field.type);
+            if (resolved_field.is_function() || resolved_field.is_c_function_pointer()) {
+              auto member = make_unique<MemberAccessExpr>(
+                  call.location(), move(call.receiver_ref()), call.callee());
+              call.set_callee_expr(move(member));
+              return check_indirect_call(call);
+            }
+          }
+        }
       }
     }
     if (receiver_type.is_result()) {
@@ -8839,6 +8956,45 @@ Type TypeChecker::check_call(CallExpr& call) {
     return Type::void_type();
   }
 
+  // Local/captured closure variable or C function pointer call: `cb(args)`.
+  if (const Symbol* var_callee = lookup_symbol_or_capture(call.callee())) {
+    if (var_callee->type.is_function() || var_callee->type.is_c_function_pointer()) {
+      call.set_callee_expr(make_unique<NameExpr>(call.location(), call.callee()));
+      return check_indirect_call(call);
+    }
+  }
+  // Dotted struct-field closure call: `obj.cb(args)` where `obj` is a local or
+  // captured binding with a function-typed field.
+  if (const size_t dot = call.callee().find('.'); dot != string::npos) {
+    const string root_name = call.callee().substr(0, dot);
+    const string member_name = call.callee().substr(dot + 1);
+    if (member_name.find('.') == string::npos) {
+      if (const Symbol* root_sym = lookup_symbol_or_capture(root_name)) {
+        const Type owner = root_sym->type.is_pointer() &&
+                                   root_sym->type.element_type().is_struct()
+                               ? root_sym->type.element_type()
+                               : root_sym->type;
+        if (owner.is_struct()) {
+          if (const StructInfo* sinfo = find_struct(owner.struct_name())) {
+            for (const Parameter& field : sinfo->fields) {
+              if (field.name == member_name) {
+                const Type ft = resolve_aggregate_type(field.type);
+                if (ft.is_function() || ft.is_c_function_pointer()) {
+                  auto member = make_unique<MemberAccessExpr>(
+                      call.location(),
+                      make_unique<NameExpr>(call.location(), root_name),
+                      member_name);
+                  call.set_callee_expr(move(member));
+                  return check_indirect_call(call);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   // User-defined function call
   const FunctionSignature* resolved = find_function(call.callee());
   if (resolved == nullptr) {
@@ -8885,10 +9041,17 @@ Type TypeChecker::check_call(CallExpr& call) {
                          "an aggregate holding borrowed references cannot escape through a call");
     }
     if (arg_type.is_valid() && arg_type != sig.parameter_types[i]) {
-      diagnostics_.error(diag::kTypeMismatch, call.arguments()[i]->location(),
-                         "argument " + to_string(i + 1) + " of '" + call.callee() +
-                             "' must be of type '" + sig.parameter_types[i].to_string() +
-                             "', not '" + arg_type.to_string() + "'");
+      if (sig.parameter_types[i].is_c_function_pointer() &&
+          (arg_type.is_function() || arg_type.is_c_function_pointer())) {
+        try_degrade_to_c_fn_ptr(const_cast<Expr&>(*call.arguments()[i]),
+                                sig.parameter_types[i],
+                                call.arguments()[i]->location());
+      } else {
+        diagnostics_.error(diag::kTypeMismatch, call.arguments()[i]->location(),
+                           "argument " + to_string(i + 1) + " of '" + call.callee() +
+                               "' must be of type '" + sig.parameter_types[i].to_string() +
+                               "', not '" + arg_type.to_string() + "'");
+      }
     }
     if (sig.returns_borrowed &&
         call.arguments()[i]->ownership() == ValueOwnership::ArenaBound) {
@@ -9013,7 +9176,9 @@ Type TypeChecker::check_call(CallExpr& call) {
       continue;
     }
 
-    if (!sig.parameter_types[i].is_pointer()) continue;
+    if (!sig.parameter_types[i].is_pointer() ||
+        sig.parameter_types[i].is_c_function_pointer())
+      continue;
     const bool direct_address_of =
         call.arguments()[i]->kind() == Expr::Kind::Unary &&
         static_cast<const UnaryExpr&>(*call.arguments()[i]).op() ==
@@ -9260,6 +9425,901 @@ void TypeChecker::require_type(const Expr& expr, Type expected, const char* cont
 
 bool TypeChecker::block_can_fall_through(const BlockStmt& block) const {
   return block_falls_through(block);
+}
+
+namespace {
+
+bool is_root_name(const Expr& expr, const std::string& name) {
+  const Expr* cur = &expr;
+  while (cur != nullptr) {
+    if (cur->kind() == Expr::Kind::Name) {
+      return static_cast<const NameExpr&>(*cur).name() == name;
+    }
+    if (cur->kind() == Expr::Kind::MemberAccess) {
+      cur = &static_cast<const MemberAccessExpr&>(*cur).base();
+      continue;
+    }
+    if (cur->kind() == Expr::Kind::Index) {
+      cur = &static_cast<const IndexExpr&>(*cur).base();
+      continue;
+    }
+    break;
+  }
+  return false;
+}
+
+bool expr_mutates_variable(const std::string& name, const Expr& expr);
+bool block_mutates_variable(const std::string& name, const BlockStmt& block);
+
+bool stmt_mutates_variable(const std::string& name, const Stmt& stmt) {
+  switch (stmt.kind()) {
+    case Stmt::Kind::Block:
+      return block_mutates_variable(name, static_cast<const BlockStmt&>(stmt));
+    case Stmt::Kind::VariableDeclaration: {
+      const auto& decl = static_cast<const VariableDeclarationStmt&>(stmt);
+      return expr_mutates_variable(name, decl.initializer());
+    }
+    case Stmt::Kind::Destructuring:
+      return expr_mutates_variable(name, static_cast<const DestructuringStmt&>(stmt).value());
+    case Stmt::Kind::Assignment: {
+      const auto& assign = static_cast<const AssignmentStmt&>(stmt);
+      if (is_root_name(assign.target(), name)) return true;
+      return expr_mutates_variable(name, assign.target()) ||
+             expr_mutates_variable(name, assign.value());
+    }
+    case Stmt::Kind::CompoundAssignment: {
+      const auto& assign = static_cast<const CompoundAssignmentStmt&>(stmt);
+      if (is_root_name(assign.target(), name)) return true;
+      return expr_mutates_variable(name, assign.target()) ||
+             expr_mutates_variable(name, assign.value());
+    }
+    case Stmt::Kind::If: {
+      const auto& s = static_cast<const IfStmt&>(stmt);
+      if (expr_mutates_variable(name, s.condition())) return true;
+      if (block_mutates_variable(name, s.then_branch())) return true;
+      if (s.has_else() && stmt_mutates_variable(name, *s.else_branch())) return true;
+      return false;
+    }
+    case Stmt::Kind::While: {
+      const auto& s = static_cast<const WhileStmt&>(stmt);
+      return expr_mutates_variable(name, s.condition()) ||
+             block_mutates_variable(name, s.body());
+    }
+    case Stmt::Kind::DoWhile: {
+      const auto& s = static_cast<const DoWhileStmt&>(stmt);
+      return block_mutates_variable(name, s.body()) ||
+             expr_mutates_variable(name, s.condition());
+    }
+    case Stmt::Kind::For: {
+      const auto& s = static_cast<const ForStmt&>(stmt);
+      if (s.has_initializer()) {
+        if (s.initializer()->kind() == Stmt::Kind::VariableDeclaration &&
+            static_cast<const VariableDeclarationStmt&>(*s.initializer()).name() == name) {
+          return expr_mutates_variable(
+              name, static_cast<const VariableDeclarationStmt&>(*s.initializer()).initializer());
+        }
+        if (stmt_mutates_variable(name, *s.initializer())) return true;
+      }
+      if (s.has_condition() && expr_mutates_variable(name, *s.condition())) return true;
+      if (block_mutates_variable(name, s.body())) return true;
+      if (s.has_step() && stmt_mutates_variable(name, *s.step())) return true;
+      return false;
+    }
+    case Stmt::Kind::ForIn: {
+      const auto& s = static_cast<const ForInStmt&>(stmt);
+      if (expr_mutates_variable(name, s.container())) return true;
+      if (s.item_name() == name) return false;
+      return block_mutates_variable(name, s.body());
+    }
+    case Stmt::Kind::Switch: {
+      const auto& s = static_cast<const SwitchStmt&>(stmt);
+      if (expr_mutates_variable(name, s.subject())) return true;
+      for (const SwitchCase& arm : s.cases()) {
+        if (arm.label && expr_mutates_variable(name, *arm.label)) return true;
+        if (arm.body && block_mutates_variable(name, *arm.body)) return true;
+      }
+      return false;
+    }
+    case Stmt::Kind::Return: {
+      const auto& s = static_cast<const ReturnStmt&>(stmt);
+      return s.has_value() && expr_mutates_variable(name, *s.value());
+    }
+    case Stmt::Kind::Expression:
+      return expr_mutates_variable(name, static_cast<const ExprStmt&>(stmt).expr());
+    case Stmt::Kind::DeferredCleanup:
+      return expr_mutates_variable(name, static_cast<const DeferredCleanupStmt&>(stmt).expression());
+    case Stmt::Kind::Label: {
+      const auto& s = static_cast<const LabelStmt&>(stmt);
+      return s.body() && stmt_mutates_variable(name, *s.body());
+    }
+    case Stmt::Kind::TaskScope:
+      return block_mutates_variable(name, static_cast<const TaskScopeStmt&>(stmt).body());
+    case Stmt::Kind::Timeout: {
+      const auto& s = static_cast<const TimeoutStmt&>(stmt);
+      return expr_mutates_variable(name, s.duration()) ||
+             block_mutates_variable(name, s.body());
+    }
+    default:
+      return false;
+  }
+}
+
+bool block_mutates_variable(const std::string& name, const BlockStmt& block) {
+  for (const StmtPtr& stmt : block.statements()) {
+    if (!stmt) continue;
+    if (stmt->kind() == Stmt::Kind::VariableDeclaration) {
+      const auto& decl = static_cast<const VariableDeclarationStmt&>(*stmt);
+      if (expr_mutates_variable(name, decl.initializer())) return true;
+      if (decl.name() == name) return false;  // shadowed for rest of block
+      continue;
+    }
+    if (stmt->kind() == Stmt::Kind::Destructuring) {
+      const auto& dest = static_cast<const DestructuringStmt&>(*stmt);
+      if (expr_mutates_variable(name, dest.value())) return true;
+      for (const auto& n : dest.names())
+        if (n == name) return false;
+      continue;
+    }
+    if (stmt_mutates_variable(name, *stmt)) return true;
+  }
+  return false;
+}
+
+bool expr_mutates_variable(const std::string& name, const Expr& expr) {
+  switch (expr.kind()) {
+    case Expr::Kind::Unary: {
+      const auto& u = static_cast<const UnaryExpr&>(expr);
+      if ((u.op() == UnaryOp::PreIncrement || u.op() == UnaryOp::PostIncrement ||
+           u.op() == UnaryOp::PreDecrement || u.op() == UnaryOp::PostDecrement ||
+           u.op() == UnaryOp::AddressOf) &&
+          is_root_name(u.operand(), name)) {
+        return true;
+      }
+      return expr_mutates_variable(name, u.operand());
+    }
+    case Expr::Kind::Binary: {
+      const auto& b = static_cast<const BinaryExpr&>(expr);
+      return expr_mutates_variable(name, b.lhs()) ||
+             expr_mutates_variable(name, b.rhs());
+    }
+    case Expr::Kind::Call: {
+      const auto& c = static_cast<const CallExpr&>(expr);
+      if (c.callee_expr() && expr_mutates_variable(name, *c.callee_expr())) return true;
+      if (c.receiver() && expr_mutates_variable(name, *c.receiver())) return true;
+      for (const ExprPtr& arg : c.arguments())
+        if (arg && expr_mutates_variable(name, *arg)) return true;
+      return false;
+    }
+    case Expr::Kind::Conditional: {
+      const auto& c = static_cast<const ConditionalExpr&>(expr);
+      return expr_mutates_variable(name, c.condition()) ||
+             expr_mutates_variable(name, c.then_value()) ||
+             expr_mutates_variable(name, c.else_value());
+    }
+    case Expr::Kind::Cast:
+      return expr_mutates_variable(name, static_cast<const CastExpr&>(expr).operand());
+    case Expr::Kind::Await:
+      return expr_mutates_variable(name, static_cast<const AwaitExpr&>(expr).operand());
+    case Expr::Kind::Launch:
+      return expr_mutates_variable(name, static_cast<const LaunchExpr&>(expr).call());
+    case Expr::Kind::Index: {
+      const auto& idx = static_cast<const IndexExpr&>(expr);
+      return expr_mutates_variable(name, idx.base()) ||
+             expr_mutates_variable(name, idx.index());
+    }
+    case Expr::Kind::MemberAccess:
+      return expr_mutates_variable(name, static_cast<const MemberAccessExpr&>(expr).base());
+    case Expr::Kind::ArrayLiteral:
+      for (const ExprPtr& e : static_cast<const ArrayLiteralExpr&>(expr).elements())
+        if (e && expr_mutates_variable(name, *e)) return true;
+      return false;
+    case Expr::Kind::TupleLiteral:
+      for (const ExprPtr& e : static_cast<const TupleLiteralExpr&>(expr).elements())
+        if (e && expr_mutates_variable(name, *e)) return true;
+      return false;
+    case Expr::Kind::StructInit: {
+      const auto& init = static_cast<const StructInitExpr&>(expr);
+      for (const auto& f : init.field_inits())
+        if (f.second && expr_mutates_variable(name, *f.second)) return true;
+      for (const ExprPtr& p : init.positional_inits())
+        if (p && expr_mutates_variable(name, *p)) return true;
+      return false;
+    }
+    case Expr::Kind::Closure: {
+      const auto& cl = static_cast<const ClosureExpr&>(expr);
+      for (const Parameter& p : cl.parameters())
+        if (p.name == name) return false;
+      return cl.has_body() && block_mutates_variable(name, cl.body());
+    }
+    default:
+      return false;
+  }
+}
+
+class ClosureBodyRewriter {
+ public:
+  ClosureBodyRewriter(const std::vector<ClosureExpr::Capture>& captures,
+                      const Type& env_ptr_type,
+                      const std::vector<Parameter>& parameters)
+      : env_ptr_type_(env_ptr_type) {
+    for (const auto& cap : captures) {
+      captures_.emplace(cap.name, cap);
+    }
+    scopes_.emplace_back();
+    for (const Parameter& param : parameters) {
+      scopes_.back().insert(param.name);
+    }
+  }
+
+  void rewrite_block(BlockStmt& block) {
+    scopes_.emplace_back();
+    for (StmtPtr& stmt : block.statements()) {
+      rewrite_statement(stmt);
+    }
+    scopes_.pop_back();
+  }
+
+ private:
+  bool is_shadowed(const std::string& name) const {
+    for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
+      if (it->count(name) != 0) return true;
+    }
+    return false;
+  }
+
+  ExprPtr make_capture_access(const ClosureExpr::Capture& cap,
+                              const SourceLocation& loc) const {
+    auto env_name = std::make_unique<NameExpr>(loc, "__env");
+    env_name->set_type(env_ptr_type_);
+    env_name->set_ownership(ValueOwnership::MutableBorrowed);
+    auto field = std::make_unique<MemberAccessExpr>(loc, std::move(env_name), cap.field_name);
+    field->set_deref_access();
+    if (cap.by_cell) {
+      field->set_type(Type::pointer_type(cap.type));
+      auto deref = std::make_unique<UnaryExpr>(loc, UnaryOp::Dereference, std::move(field));
+      deref->set_type(cap.type);
+      return deref;
+    }
+    field->set_type(cap.type);
+    return field;
+  }
+
+  void rewrite_statement(StmtPtr& stmt) {
+    if (!stmt) return;
+    switch (stmt->kind()) {
+      case Stmt::Kind::Block:
+        rewrite_block(static_cast<BlockStmt&>(*stmt));
+        return;
+      case Stmt::Kind::VariableDeclaration: {
+        auto& decl = static_cast<VariableDeclarationStmt&>(*stmt);
+        rewrite_expression(decl.initializer_ref());
+        scopes_.back().insert(decl.name());
+        return;
+      }
+      case Stmt::Kind::Destructuring: {
+        auto& dest = static_cast<DestructuringStmt&>(*stmt);
+        rewrite_expression(dest.value_ref());
+        for (const std::string& n : dest.names()) scopes_.back().insert(n);
+        return;
+      }
+      case Stmt::Kind::Assignment: {
+        auto& assign = static_cast<AssignmentStmt&>(*stmt);
+        rewrite_expression(assign.target_ref());
+        rewrite_expression(assign.value_ref());
+        return;
+      }
+      case Stmt::Kind::CompoundAssignment: {
+        auto& assign = static_cast<CompoundAssignmentStmt&>(*stmt);
+        rewrite_expression(assign.target_ref());
+        rewrite_expression(assign.value_ref());
+        return;
+      }
+      case Stmt::Kind::If: {
+        auto& s = static_cast<IfStmt&>(*stmt);
+        rewrite_expression(s.condition_ref());
+        rewrite_block(const_cast<BlockStmt&>(s.then_branch()));
+        if (s.has_else()) rewrite_statement(s.else_branch_ref());
+        return;
+      }
+      case Stmt::Kind::While: {
+        auto& s = static_cast<WhileStmt&>(*stmt);
+        rewrite_expression(s.condition_ref());
+        rewrite_block(const_cast<BlockStmt&>(s.body()));
+        return;
+      }
+      case Stmt::Kind::DoWhile: {
+        auto& s = static_cast<DoWhileStmt&>(*stmt);
+        rewrite_block(const_cast<BlockStmt&>(s.body()));
+        rewrite_expression(s.condition_ref());
+        return;
+      }
+      case Stmt::Kind::For: {
+        auto& s = static_cast<ForStmt&>(*stmt);
+        scopes_.emplace_back();
+        if (s.has_initializer()) rewrite_statement(s.initializer_ref());
+        if (s.has_condition()) rewrite_expression(s.condition_ref());
+        rewrite_block(const_cast<BlockStmt&>(s.body()));
+        if (s.has_step()) rewrite_statement(s.step_ref());
+        scopes_.pop_back();
+        return;
+      }
+      case Stmt::Kind::ForIn: {
+        auto& s = static_cast<ForInStmt&>(*stmt);
+        rewrite_expression(s.container_ref());
+        scopes_.emplace_back();
+        scopes_.back().insert(s.item_name());
+        rewrite_block(const_cast<BlockStmt&>(s.body()));
+        scopes_.pop_back();
+        return;
+      }
+      case Stmt::Kind::Switch: {
+        auto& s = static_cast<SwitchStmt&>(*stmt);
+        rewrite_expression(s.subject_ref());
+        for (SwitchCase& arm : s.cases()) {
+          if (arm.label) rewrite_expression(arm.label);
+          if (arm.body) rewrite_block(*arm.body);
+        }
+        return;
+      }
+      case Stmt::Kind::Return: {
+        auto& s = static_cast<ReturnStmt&>(*stmt);
+        if (s.has_value()) rewrite_expression(s.value_ref());
+        return;
+      }
+      case Stmt::Kind::Expression:
+        rewrite_expression(static_cast<ExprStmt&>(*stmt).expr_ref());
+        return;
+      case Stmt::Kind::DeferredCleanup:
+        rewrite_expression(static_cast<DeferredCleanupStmt&>(*stmt).expression_ref());
+        return;
+      case Stmt::Kind::Label:
+        rewrite_statement(static_cast<LabelStmt&>(*stmt).body_ref());
+        return;
+      case Stmt::Kind::TaskScope:
+        rewrite_block(*static_cast<TaskScopeStmt&>(*stmt).body_ref());
+        return;
+      case Stmt::Kind::Timeout: {
+        auto& s = static_cast<TimeoutStmt&>(*stmt);
+        rewrite_expression(s.duration_ref());
+        rewrite_block(*s.body_ref());
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  void rewrite_expression(ExprPtr& expr) {
+    if (!expr) return;
+    switch (expr->kind()) {
+      case Expr::Kind::Name: {
+        const auto& name_expr = static_cast<const NameExpr&>(*expr);
+        if (!name_expr.is_function_ref() && !is_shadowed(name_expr.name())) {
+          const auto found = captures_.find(name_expr.name());
+          if (found != captures_.end()) {
+            const SourceLocation loc = name_expr.location();
+            expr = make_capture_access(found->second, loc);
+          }
+        }
+        return;
+      }
+      case Expr::Kind::Unary:
+        rewrite_expression(static_cast<UnaryExpr&>(*expr).operand_ref());
+        return;
+      case Expr::Kind::Binary: {
+        auto& b = static_cast<BinaryExpr&>(*expr);
+        rewrite_expression(b.lhs_ref());
+        rewrite_expression(b.rhs_ref());
+        return;
+      }
+      case Expr::Kind::Call: {
+        auto& c = static_cast<CallExpr&>(*expr);
+        if (c.callee_expr_ref()) rewrite_expression(c.callee_expr_ref());
+        if (c.receiver_ref()) rewrite_expression(c.receiver_ref());
+        for (ExprPtr& arg : c.arguments_mut()) rewrite_expression(arg);
+        return;
+      }
+      case Expr::Kind::Conditional: {
+        auto& c = static_cast<ConditionalExpr&>(*expr);
+        rewrite_expression(c.condition_ref());
+        rewrite_expression(c.then_ref());
+        rewrite_expression(c.else_ref());
+        return;
+      }
+      case Expr::Kind::Cast:
+        rewrite_expression(static_cast<CastExpr&>(*expr).operand_ref());
+        return;
+      case Expr::Kind::Await:
+        rewrite_expression(static_cast<AwaitExpr&>(*expr).operand_ref());
+        return;
+      case Expr::Kind::Launch: {
+        auto& l = static_cast<LaunchExpr&>(*expr);
+        for (ExprPtr& arg : l.call_mut().arguments_mut()) rewrite_expression(arg);
+        return;
+      }
+      case Expr::Kind::Index: {
+        auto& idx = static_cast<IndexExpr&>(*expr);
+        rewrite_expression(idx.base_ref());
+        rewrite_expression(idx.index_ref());
+        return;
+      }
+      case Expr::Kind::MemberAccess: {
+        auto& mem = static_cast<MemberAccessExpr&>(*expr);
+        if (!mem.is_enum_variant() && !mem.folded_constant().is_valid()) {
+          rewrite_expression(mem.base_ref());
+        }
+        return;
+      }
+      case Expr::Kind::ArrayLiteral:
+        for (ExprPtr& el : static_cast<ArrayLiteralExpr&>(*expr).elements_mut())
+          rewrite_expression(el);
+        return;
+      case Expr::Kind::TupleLiteral:
+        for (ExprPtr& el : static_cast<TupleLiteralExpr&>(*expr).elements_mut())
+          rewrite_expression(el);
+        return;
+      case Expr::Kind::StructInit: {
+        auto& init = static_cast<StructInitExpr&>(*expr);
+        for (auto& f : init.field_inits_mut()) rewrite_expression(f.second);
+        for (ExprPtr& p : init.positional_inits_mut()) rewrite_expression(p);
+        return;
+      }
+      case Expr::Kind::Closure:
+        // Nested closure body has already been moved into its own FunctionDecl.
+        return;
+      default:
+        return;
+    }
+  }
+
+  std::unordered_map<std::string, ClosureExpr::Capture> captures_;
+  Type env_ptr_type_;
+  std::vector<std::unordered_set<std::string>> scopes_;
+};
+
+}  // namespace
+
+const Symbol* TypeChecker::lookup_symbol_or_capture(const string& name) {
+  if (const Symbol* local = symbols_.lookup(name)) return local;
+  if (enclosing_frames_.empty()) return nullptr;
+
+  for (size_t idx = enclosing_frames_.size(); idx-- > 0;) {
+    const Symbol* outer = enclosing_frames_[idx].symbols.lookup(name);
+    if (outer == nullptr) continue;
+
+    bool by_cell = (outer->decl_node && outer->decl_node->is_boxed_capture()) ||
+                   (outer->param_node && outer->param_node->boxed_capture);
+    if (!by_cell && outer->is_mutable()) {
+      if (current_function_body_ && block_mutates_variable(name, *current_function_body_))
+        by_cell = true;
+      for (size_t k = idx; !by_cell && k < enclosing_frames_.size(); ++k) {
+        if (enclosing_frames_[k].body &&
+            block_mutates_variable(name, *enclosing_frames_[k].body))
+          by_cell = true;
+      }
+    }
+    if (by_cell) {
+      if (outer->decl_node) outer->decl_node->set_boxed_capture(true);
+      if (outer->param_node) outer->param_node->boxed_capture = true;
+    }
+
+    ClosureExpr::Capture cap;
+    cap.name = name;
+    cap.field_name = by_cell ? ("__cell_" + name) : name;
+    cap.type = outer->type;
+    cap.by_cell = by_cell;
+
+    // Record the capture on every intermediate active closure from idx up to
+    // the innermost closure currently being checked.
+    for (size_t c = idx; c < active_closures_.size(); ++c) {
+      if (active_closures_[c].captured_names.insert(name).second) {
+        active_closures_[c].captures.push_back(cap);
+      }
+      // Also mirror into intermediate frames' base scopes so nested sibling
+      // lookups find it with identical mutability and type.
+      if (c + 1 < enclosing_frames_.size()) {
+        Symbol mid{name, outer->type, outer->binding, outer->location};
+        mid.is_captured = true;
+        mid.decl_node = outer->decl_node;
+        mid.param_node = outer->param_node;
+        mid.capture_free_c_symbol = outer->capture_free_c_symbol;
+        enclosing_frames_[c + 1].symbols.declare_in_base_scope(move(mid));
+      }
+    }
+
+    Symbol mirror{name, outer->type, outer->binding, outer->location};
+    mirror.is_captured = true;
+    mirror.decl_node = outer->decl_node;
+    mirror.param_node = outer->param_node;
+    mirror.capture_free_c_symbol = outer->capture_free_c_symbol;
+    return symbols_.declare_in_base_scope(move(mirror));
+  }
+  return nullptr;
+}
+
+bool TypeChecker::try_degrade_to_c_fn_ptr(Expr& expr,
+                                          const Type& expected_c_fn_type,
+                                          const SourceLocation& location) {
+  const Type expected_fn = expected_c_fn_type.element_type();
+  const Type actual_type = expr.type();
+  if (!actual_type.is_valid()) return false;
+
+  // Already a raw C function pointer (`ptr fn(...) -> R` or `ptr function`).
+  if (actual_type.is_c_function_pointer()) {
+    const Type actual_fn = actual_type.element_type();
+    if (!expected_fn.is_any_function() && !actual_fn.is_any_function() &&
+        actual_fn != expected_fn) {
+      diagnostics_.error(diag::kTypeMismatch, location,
+                         "C function pointer of type '" + actual_type.to_string() +
+                             "' does not match expected '" +
+                             expected_c_fn_type.to_string() + "'");
+      return false;
+    }
+    return true;
+  }
+
+  if (!actual_type.is_function()) {
+    diagnostics_.error(diag::kTypeMismatch, location,
+                       "expected a C function pointer '" +
+                           expected_c_fn_type.to_string() + "', not '" +
+                           actual_type.to_string() + "'");
+    return false;
+  }
+
+  if (!expected_fn.is_any_function() && actual_type != expected_fn) {
+    diagnostics_.error(diag::kTypeMismatch, location,
+                       "closure of type '" + actual_type.to_string() +
+                           "' does not match expected C callback signature '" +
+                           expected_fn.to_string() + "'");
+    return false;
+  }
+
+  if (expr.kind() == Expr::Kind::Closure) {
+    auto& closure = static_cast<ClosureExpr&>(expr);
+    if (!closure.captures().empty()) {
+      diagnostics_.error(diag::kTypeMismatch, location,
+                         "capturing closure cannot degrade to a C function pointer; "
+                         "only capture-free closures can be passed to C-FFI");
+      return false;
+    }
+    closure.set_degrade_to_c_fn_ptr(true);
+    expr.set_type(expected_c_fn_type);
+    return true;
+  }
+
+  if (expr.kind() == Expr::Kind::Name) {
+    auto& name = static_cast<NameExpr&>(expr);
+    if (name.is_function_ref()) {
+      name.set_degrade_to_c_fn_ptr(true);
+      expr.set_type(expected_c_fn_type);
+      return true;
+    }
+    if (const Symbol* sym = lookup_symbol_or_capture(name.name())) {
+      if (!sym->capture_free_c_symbol.empty()) {
+        name.set_degrade_to_c_fn_ptr(true);
+        name.set_c_fn_symbol(sym->capture_free_c_symbol);
+        expr.set_type(expected_c_fn_type);
+        return true;
+      }
+    }
+    diagnostics_.error(diag::kTypeMismatch, location,
+                       "capturing closure '" + name.name() +
+                           "' cannot degrade to a C function pointer; "
+                           "only capture-free closures can be passed to C-FFI");
+    return false;
+  }
+
+  diagnostics_.error(diag::kTypeMismatch, location,
+                     "only a capture-free closure or function can degrade to a C function pointer");
+  return false;
+}
+
+Type TypeChecker::check_indirect_call(CallExpr& call) {
+  const Type callee_type = check_expression(*call.callee_expr_ref());
+  if (!callee_type.is_valid()) {
+    for (const ExprPtr& arg : call.arguments())
+      check_expression(const_cast<Expr&>(*arg));
+    return Type::error();
+  }
+
+  Type fn_type = Type::error();
+  bool is_c_ptr = false;
+  if (callee_type.is_function()) {
+    fn_type = callee_type;
+  } else if (callee_type.is_c_function_pointer()) {
+    fn_type = callee_type.element_type();
+    is_c_ptr = true;
+  } else {
+    diagnostics_.error(diag::kTypeMismatch, call.location(),
+                       "cannot call a value of non-function type '" +
+                           callee_type.to_string() + "'");
+    for (const ExprPtr& arg : call.arguments())
+      check_expression(const_cast<Expr&>(*arg));
+    return Type::error();
+  }
+
+  if (fn_type.is_any_function()) {
+    diagnostics_.error(diag::kTypeMismatch, call.location(),
+                       "cannot call an untyped 'ptr function' directly without a signature");
+    for (const ExprPtr& arg : call.arguments())
+      check_expression(const_cast<Expr&>(*arg));
+    return Type::error();
+  }
+
+  call.set_indirect_call(true);
+  call.set_c_function_pointer_call(is_c_ptr);
+
+  const auto& expected_params = fn_type.function_parameters();
+  if (call.arguments().size() != expected_params.size()) {
+    diagnostics_.error(diag::kPrintArity, call.location(),
+                       "closure expects " + to_string(expected_params.size()) +
+                           " argument" + (expected_params.size() == 1 ? "" : "s") +
+                           ", but " + to_string(call.arguments().size()) +
+                           " were given");
+  }
+  const size_t count = min(call.arguments().size(), expected_params.size());
+  for (size_t i = 0; i < count; ++i) {
+    const Type arg_type = check_expression(const_cast<Expr&>(*call.arguments()[i]));
+    if (arg_type.is_valid() && arg_type != expected_params[i]) {
+      if (expected_params[i].is_c_function_pointer() &&
+          (arg_type.is_function() || arg_type.is_c_function_pointer())) {
+        try_degrade_to_c_fn_ptr(const_cast<Expr&>(*call.arguments()[i]),
+                                expected_params[i],
+                                call.arguments()[i]->location());
+      } else {
+        diagnostics_.error(diag::kTypeMismatch, call.arguments()[i]->location(),
+                           "argument " + to_string(i + 1) + " of closure call must be of type '" +
+                               expected_params[i].to_string() + "', not '" +
+                               arg_type.to_string() + "'");
+      }
+    }
+  }
+  for (size_t i = count; i < call.arguments().size(); ++i) {
+    check_expression(const_cast<Expr&>(*call.arguments()[i]));
+  }
+  return fn_type.function_return_type();
+}
+
+Type TypeChecker::check_closure(ClosureExpr& closure) {
+  if (!closure.has_body()) return Type::error();
+
+  // Resolve parameter types and optional return type before pushing a new frame.
+  vector<Type> param_types;
+  param_types.reserve(closure.parameters().size());
+  for (Parameter& param : closure.parameters_mut()) {
+    param.type = resolve_aggregate_type(param.type);
+    param_types.push_back(param.type);
+  }
+  const bool had_return_annotation = closure.has_return_annotation();
+  Type declared_return = had_return_annotation
+                             ? resolve_aggregate_type(closure.return_type())
+                             : Type::error();
+
+  // Save enclosing function/closure frame onto the stack.
+  EnclosingFrame saved;
+  saved.symbols = move(symbols_);
+  saved.body = current_function_body_;
+  saved.return_type = current_return_type_;
+  saved.return_shared = current_return_shared_;
+  saved.return_resource_domain = move(current_return_resource_domain_);
+  saved.return_borrow_parameter = move(current_return_borrow_parameter_);
+  saved.return_borrow_allocation_id = current_return_borrow_allocation_id_;
+  saved.return_mutable_borrow = current_return_mutable_borrow_;
+  saved.inferring_closure_return = inferring_closure_return_;
+  saved.loop_depth = loop_depth_;
+  saved.switch_depth = switch_depth_;
+  saved.function_labels = move(function_labels_);
+  saved.deferred_calls = move(deferred_calls_);
+  saved.tracking_function_effects = tracking_function_effects_;
+  saved.parameter_effects = move(current_parameter_effects_);
+  saved.parameter_indices = move(current_parameter_indices_);
+  saved.nonnull_proven = move(nonnull_proven_);
+  saved.is_closure = !enclosing_frames_.empty();
+  enclosing_frames_.push_back(move(saved));
+  active_closures_.emplace_back();
+
+  // Enter fresh closure checking environment.
+  symbols_ = SymbolTable{};
+  symbols_.push_scope();
+  current_function_body_ = &closure.body();
+  current_return_type_ = declared_return;
+  current_return_shared_ = false;
+  current_return_resource_domain_.clear();
+  current_return_borrow_parameter_.clear();
+  current_return_borrow_allocation_id_ = 0;
+  current_return_mutable_borrow_ = false;
+  inferring_closure_return_ = !had_return_annotation;
+  loop_depth_ = 0;
+  switch_depth_ = 0;
+  function_labels_.clear();
+  collect_function_labels(closure.body());
+  deferred_calls_.clear();
+  tracking_function_effects_ = false;
+  current_parameter_effects_.clear();
+  current_parameter_indices_.clear();
+  nonnull_proven_.clear();
+
+  for (Parameter& param : closure.parameters_mut()) {
+    Symbol sym{param.name, param.type, BindingKind::Var, param.location};
+    sym.param_node = &param;
+    if (!symbols_.declare(move(sym))) {
+      diagnostics_.error(diag::kDuplicateName, param.location,
+                         "closure parameter '" + param.name + "' is already declared");
+    }
+  }
+
+  check_block(closure.body_ref());
+
+  Type final_return = current_return_type_;
+  if (!final_return.is_valid()) final_return = Type::void_type();
+  closure.set_return_type(final_return);
+
+  if (!final_return.is_void() && block_can_fall_through(closure.body())) {
+    diagnostics_.error(diag::kMissingReturn, closure.location(),
+                       "closure returns '" + final_return.to_string() +
+                           "' but control can reach the end of its body without returning a value");
+  }
+
+  // Extract discovered captures and restore enclosing frame.
+  vector<ClosureExpr::Capture> captures = move(active_closures_.back().captures);
+  active_closures_.pop_back();
+
+  EnclosingFrame restored = move(enclosing_frames_.back());
+  enclosing_frames_.pop_back();
+  symbols_ = move(restored.symbols);
+  current_function_body_ = restored.body;
+  current_return_type_ = restored.return_type;
+  current_return_shared_ = restored.return_shared;
+  current_return_resource_domain_ = move(restored.return_resource_domain);
+  current_return_borrow_parameter_ = move(restored.return_borrow_parameter);
+  current_return_borrow_allocation_id_ = restored.return_borrow_allocation_id;
+  current_return_mutable_borrow_ = restored.return_mutable_borrow;
+  inferring_closure_return_ = restored.inferring_closure_return;
+  loop_depth_ = restored.loop_depth;
+  switch_depth_ = restored.switch_depth;
+  function_labels_ = move(restored.function_labels);
+  deferred_calls_ = move(restored.deferred_calls);
+  tracking_function_effects_ = restored.tracking_function_effects;
+  current_parameter_effects_ = move(restored.parameter_effects);
+  current_parameter_indices_ = move(restored.parameter_indices);
+  nonnull_proven_ = move(restored.nonnull_proven);
+
+  // Synthesize the closure's implicit function(s) and ClosureEnv_N struct.
+  const uint64_t closure_id = next_closure_id_++;
+  const string prefix = current_module_.empty() ? "" : (current_module_ + "_");
+  const string fn_symbol = "__nrq_closure_" + prefix + to_string(closure_id);
+  closure.set_generated_symbol(fn_symbol);
+
+  if (captures.empty()) {
+    // Capture-free closure: emit a direct C-ABI function (`__nrq_closure_N_c`)
+    // plus a tiny closure-ABI forwarding thunk (`__nrq_closure_N(ptr __env, ...)`).
+    const string c_symbol = fn_symbol + "_c";
+    closure.set_c_function_symbol(c_symbol);
+    closure.set_env_struct_type(Type::error());
+    closure.set_captures({});
+
+    // Build wrapper body calling c_symbol(params...).
+    auto thunk_body = make_unique<BlockStmt>(closure.location());
+    vector<ExprPtr> forward_args;
+    forward_args.reserve(closure.parameters().size());
+    for (const Parameter& p : closure.parameters()) {
+      auto arg = make_unique<NameExpr>(p.location, p.name);
+      arg->set_type(p.type);
+      forward_args.push_back(move(arg));
+    }
+    auto forward_call = make_unique<CallExpr>(closure.location(), c_symbol,
+                                              move(forward_args));
+    forward_call->set_resolved_symbol(c_symbol);
+    forward_call->set_type(final_return);
+    if (final_return.is_void()) {
+      thunk_body->statements().push_back(
+          make_unique<ExprStmt>(closure.location(), move(forward_call)));
+    } else {
+      thunk_body->statements().push_back(
+          make_unique<ReturnStmt>(closure.location(), move(forward_call)));
+    }
+
+    // 1. Direct C-ABI function owning the closure body.
+    vector<Parameter> c_params = closure.parameters();
+    auto c_decl = make_unique<FunctionDecl>(
+        final_return, c_symbol, move(c_params), closure.take_body(),
+        closure.location(), Visibility::Private);
+    pending_closure_functions_.push_back(move(c_decl));
+
+    // 2. Closure-ABI thunk taking leading `ptr void __env`.
+    vector<Parameter> thunk_params;
+    thunk_params.reserve(closure.parameters().size() + 1);
+    Parameter env_param;
+    env_param.name = "__env";
+    env_param.type = Type::pointer_type(Type::void_type());
+    env_param.location = closure.location();
+    thunk_params.push_back(move(env_param));
+    for (const Parameter& p : closure.parameters()) thunk_params.push_back(p);
+    auto thunk_decl = make_unique<FunctionDecl>(
+        final_return, fn_symbol, move(thunk_params), move(thunk_body),
+        closure.location(), Visibility::Private);
+    pending_closure_functions_.push_back(move(thunk_decl));
+  } else {
+    // Capturing closure: synthesize `ClosureEnv_N` and rewrite body references.
+    const string env_name = "ClosureEnv_" + prefix + to_string(closure_id);
+    vector<pair<string, Type>> env_fields;
+    env_fields.reserve(captures.size());
+    for (const auto& cap : captures) {
+      env_fields.emplace_back(cap.field_name,
+                              cap.by_cell ? Type::pointer_type(cap.type) : cap.type);
+    }
+    const Type env_struct = Type::struct_type(env_name, move(env_fields));
+    register_generated_struct(env_struct);
+    const Type env_ptr_type = Type::pointer_type(env_struct);
+    closure.set_env_struct_type(env_struct);
+
+    ClosureBodyRewriter rewriter(captures, env_ptr_type, closure.parameters());
+    rewriter.rewrite_block(closure.body_ref());
+
+    vector<Parameter> impl_params;
+    impl_params.reserve(closure.parameters().size() + 1);
+    Parameter env_param;
+    env_param.name = "__env";
+    env_param.type = env_ptr_type;
+    env_param.location = closure.location();
+    env_param.borrowed = true;
+    env_param.mutable_borrow = true;
+    impl_params.push_back(move(env_param));
+    for (const Parameter& p : closure.parameters()) impl_params.push_back(p);
+
+    auto impl_decl = make_unique<FunctionDecl>(
+        final_return, fn_symbol, move(impl_params), closure.take_body(),
+        closure.location(), Visibility::Private);
+    pending_closure_functions_.push_back(move(impl_decl));
+    closure.set_captures(move(captures));
+  }
+
+  return Type::function_type(move(param_types), final_return);
+}
+
+std::string TypeChecker::ensure_function_ref_thunk(const FunctionSignature& sig,
+                                                   const SourceLocation& location) {
+  string thunk_sym = "__nrq_fn_thunk_" + sig.symbol;
+  if (!generated_fn_thunks_.insert(thunk_sym).second) return thunk_sym;
+
+  vector<Parameter> params;
+  params.reserve(sig.parameter_types.size() + 1);
+  Parameter env_param;
+  env_param.name = "__env";
+  env_param.type = Type::pointer_type(Type::void_type());
+  env_param.location = location;
+  params.push_back(move(env_param));
+
+  vector<ExprPtr> call_args;
+  call_args.reserve(sig.parameter_types.size());
+  for (size_t i = 0; i < sig.parameter_types.size(); ++i) {
+    const string pname = "__arg" + to_string(i);
+    Parameter p;
+    p.name = pname;
+    p.type = sig.parameter_types[i];
+    p.location = location;
+    params.push_back(move(p));
+
+    auto arg = make_unique<NameExpr>(location, pname);
+    arg->set_type(sig.parameter_types[i]);
+    call_args.push_back(move(arg));
+  }
+
+  auto forward = make_unique<CallExpr>(location, sig.symbol, move(call_args));
+  forward->set_resolved_symbol(sig.symbol);
+  forward->set_type(sig.return_type);
+
+  auto body = make_unique<BlockStmt>(location);
+  if (sig.return_type.is_void()) {
+    body->statements().push_back(make_unique<ExprStmt>(location, move(forward)));
+  } else {
+    body->statements().push_back(make_unique<ReturnStmt>(location, move(forward)));
+  }
+
+  pending_closure_functions_.push_back(make_unique<FunctionDecl>(
+      sig.return_type, thunk_sym, move(params), move(body), location,
+      Visibility::Private));
+  return thunk_sym;
 }
 
 }  // namespace nirq

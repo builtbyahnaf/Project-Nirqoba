@@ -132,6 +132,14 @@ struct Symbol {
   // Nested aggregates with some, but not all, fields initialized. Assigning the
   // whole field would overwrite the initialized parts without destroying them.
   std::unordered_set<std::string> partially_initialized_fields;
+  // Links back to the AST declaration or parameter that introduced this binding,
+  // so closure capture analysis can mark mutable captured bindings as boxed.
+  VariableDeclarationStmt* decl_node = nullptr;
+  Parameter* param_node = nullptr;
+  // Non-empty when this function-typed binding is statically known to hold a
+  // capture-free closure or top-level function, enabling C-FFI degradation.
+  std::string capture_free_c_symbol;
+  bool is_captured = false;
 
   bool is_mutable() const { return binding == BindingKind::Var; }
 };
@@ -145,6 +153,10 @@ class SymbolTable {
 
   // Returns false when `name` already exists in the current scope.
   bool declare(Symbol symbol);
+  // Declares a captured outer binding in the outermost (parameter) scope of
+  // the current closure so inner blocks can still shadow it.
+  const Symbol* declare_in_base_scope(Symbol symbol);
+  void set_capture_free_c_symbol(const std::string& name, std::string symbol);
 
   // Innermost binding of `name`, or nullptr.
   const Symbol* lookup(const std::string& name) const;

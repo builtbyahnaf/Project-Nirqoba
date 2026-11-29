@@ -78,6 +78,26 @@ bool SymbolTable::declare(Symbol symbol) {
   return inserted;
 }
 
+const Symbol* SymbolTable::declare_in_base_scope(Symbol symbol) {
+  if (scopes_.empty()) scopes_.emplace_back();
+  auto& scope = scopes_.front();
+  const string name = symbol.name;
+  symbol.scope_depth = 1;
+  auto [iterator, inserted] = scope.emplace(name, move(symbol));
+  (void)inserted;
+  return &iterator->second;
+}
+
+void SymbolTable::set_capture_free_c_symbol(const string& name, string symbol) {
+  for (auto scope = scopes_.rbegin(); scope != scopes_.rend(); ++scope) {
+    auto found = scope->find(name);
+    if (found != scope->end()) {
+      found->second.capture_free_c_symbol = move(symbol);
+      return;
+    }
+  }
+}
+
 const Symbol* SymbolTable::lookup(const string& name) const {
   for (auto scope = scopes_.rbegin(); scope != scopes_.rend(); ++scope) {
     const auto found = scope->find(name);

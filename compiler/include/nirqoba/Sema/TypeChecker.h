@@ -200,6 +200,11 @@ class TypeChecker {
                                const char* action);
 
   Type check_expression(Expr& expr);
+  Type check_closure(ClosureExpr& closure);
+  Type check_indirect_call(CallExpr& call);
+  const Symbol* lookup_symbol_or_capture(const std::string& name);
+  bool try_degrade_to_c_fn_ptr(Expr& expr, const Type& expected_c_fn_type,
+                               const SourceLocation& location);
   Type check_launch(LaunchExpr& expr);
   Type check_call(CallExpr& call);
   Type check_external_call(CallExpr& call, const FunctionSignature& signature);
@@ -368,6 +373,43 @@ class TypeChecker {
                            FoldedConstant& out);
   StructFieldTable struct_field_table_;
   std::unordered_set<std::string> cyclic_structs_;
+
+  // Active AST Program receiving synthesized closure functions and env structs.
+  Program* current_program_ = nullptr;
+  const BlockStmt* current_function_body_ = nullptr;
+  uint64_t next_closure_id_ = 0;
+  bool inferring_closure_return_ = false;
+  std::vector<std::unique_ptr<FunctionDecl>> pending_closure_functions_;
+  std::unordered_set<std::string> generated_fn_thunks_;
+  std::string ensure_function_ref_thunk(const FunctionSignature& sig,
+                                        const SourceLocation& location);
+
+  struct EnclosingFrame {
+    SymbolTable symbols;
+    const BlockStmt* body = nullptr;
+    Type return_type;
+    bool return_shared = false;
+    std::string return_resource_domain;
+    std::string return_borrow_parameter;
+    uint64_t return_borrow_allocation_id = 0;
+    bool return_mutable_borrow = false;
+    bool inferring_closure_return = false;
+    int loop_depth = 0;
+    int switch_depth = 0;
+    std::vector<std::string> function_labels;
+    std::vector<std::vector<DeferredCleanup>> deferred_calls;
+    bool tracking_function_effects = false;
+    std::vector<uint8_t> parameter_effects;
+    std::unordered_map<std::string, size_t> parameter_indices;
+    std::unordered_set<std::string> nonnull_proven;
+    bool is_closure = false;
+  };
+  struct ActiveClosure {
+    std::vector<ClosureExpr::Capture> captures;
+    std::unordered_set<std::string> captured_names;
+  };
+  std::vector<EnclosingFrame> enclosing_frames_;
+  std::vector<ActiveClosure> active_closures_;
 };
 
 }  // namespace nirq
