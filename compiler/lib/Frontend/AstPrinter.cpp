@@ -406,6 +406,19 @@ class Printer {
         const auto& awaited = static_cast<const AwaitExpr&>(expr);
         return "await " + expression(awaited.operand());
       }
+      case Expr::Kind::Closure: {
+        const auto& closure = static_cast<const ClosureExpr&>(expr);
+        std::string text = "fn (";
+        for (std::size_t index = 0; index < closure.parameters().size(); ++index) {
+          if (index != 0) text += ", ";
+          text += closure.parameters()[index].name + ": " +
+                  closure.parameters()[index].type.to_string();
+        }
+        text += ")";
+        if (closure.has_return_annotation())
+          text += " -> " + closure.return_type().to_string();
+        return text + " { ... }";
+      }
       case Expr::Kind::Launch: {
         const auto& launched = static_cast<const LaunchExpr&>(expr);
         return std::string(launched.is_io_pool() ? "launch_io " : "launch ") +

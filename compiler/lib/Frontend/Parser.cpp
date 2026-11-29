@@ -50,7 +50,10 @@ bool is_type_keyword(TokenKind kind) {
 string_view phase_for_keyword(TokenKind kind) {
   switch (kind) {
     case TokenKind::KwFn:
-      return "Phase 3 (use 'function', not 'fn')";
+      // `fn` introduces a closure expression, so it is only valid where a value
+      // is expected. Naming the phase keeps the message accurate at a position
+      // that is not an expression.
+      return "Phase 15 (closures)";
     case TokenKind::KwModule:
     case TokenKind::KwImport:
     case TokenKind::KwPublic:
@@ -2917,6 +2920,38 @@ ExprPtr Parser::parse_struct_init(string struct_name, SourceLocation location) {
   }
 }
 
+// `fn (a: int, b: int) -> int { ... }`. Parsing stops at the node: the parameter
+// list, the return type and the block are what the source said, and turning them
+// into a function with a captured environment is semantic analysis' decision.
+ExprPtr Parser::parse_closure() {
+  const Token fn_token = advance();  // 'fn'
+  expect(TokenKind::LParen, "after 'fn'");
+  vector<Parameter> parameters;
+  if (!check(TokenKind::RParen)) {
+    do {
+      const Token name = expect(TokenKind::Identifier, "to name the closure parameter");
+      expect(TokenKind::Colon, "after the closure parameter name");
+      Parameter parameter;
+      parameter.name = name.text;
+      parameter.location = name.location;
+      parameter.type = parse_type_annotation();
+      parameters.push_back(move(parameter));
+    } while (match(TokenKind::Comma));
+  }
+  expect(TokenKind::RParen, "to close the closure parameter list");
+  Type return_type = Type::error();
+  if (match(TokenKind::Arrow)) return_type = parse_type_annotation();
+  if (!check(TokenKind::LBrace)) {
+    error_at(peek(), diag::kClosureNotLowered,
+             "a closure body must be a block: 'fn (a: int) -> int { ... }'");
+    return make_unique<ClosureExpr>(fn_token.location, move(parameters),
+                                    return_type, nullptr);
+  }
+  auto body = parse_block();
+  return make_unique<ClosureExpr>(fn_token.location, move(parameters), return_type,
+                                  move(body));
+}
+
 ExprPtr Parser::parse_primary() {
   const Token token = peek();
   switch (token.kind) {
@@ -2936,6 +2971,8 @@ ExprPtr Parser::parse_primary() {
     case TokenKind::KwTrue:
       advance();
       return make_unique<BoolLiteralExpr>(token.location, true);
+    case TokenKind::KwFn:
+      return parse_closure();
     case TokenKind::KwFalse:
       advance();
       return make_unique<BoolLiteralExpr>(token.location, false);

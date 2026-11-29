@@ -34,7 +34,8 @@ class Expr {
     Cast,
     Conditional,
     Await,
-    Launch
+    Launch,
+    Closure
   };
 
   Expr(Kind kind, SourceLocation location) : kind_(kind), location_(std::move(location)) {}
@@ -1296,6 +1297,33 @@ class Program {
   std::vector<std::unique_ptr<InterfaceDecl>> interfaces_;
   std::vector<MethodLink> methods_;
   std::vector<AsyncLink> async_links_;
+};
+
+// An anonymous function written where a value is expected:
+// `fn (a: int, b: int) -> int { ... }`. The node carries only what the source
+// wrote; the implicit function it becomes, and the environment that function
+// closes over, are semantic-analysis results, so the AST stays a faithful record
+// of the program.
+class ClosureExpr : public Expr {
+ public:
+  ClosureExpr(SourceLocation location, std::vector<Parameter> parameters,
+              Type return_type, std::unique_ptr<BlockStmt> body)
+      : Expr(Kind::Closure, std::move(location)),
+        parameters_(std::move(parameters)),
+        return_type_(return_type),
+        body_(std::move(body)) {}
+
+  const std::vector<Parameter>& parameters() const { return parameters_; }
+  // Invalid when the source left the return type out: `fn (a: int) { ... }`.
+  Type return_type() const { return return_type_; }
+  bool has_return_annotation() const { return return_type_.is_valid(); }
+  const BlockStmt& body() const { return *body_; }
+  BlockStmt& body_ref() { return *body_; }
+
+ private:
+  std::vector<Parameter> parameters_;
+  Type return_type_;
+  std::unique_ptr<BlockStmt> body_;
 };
 
 }  // namespace nirq

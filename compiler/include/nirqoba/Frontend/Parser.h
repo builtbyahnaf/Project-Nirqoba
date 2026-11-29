@@ -101,6 +101,8 @@ class Parser {
   ExprPtr parse_unary();
   ExprPtr parse_postfix();
   ExprPtr parse_primary();
+  // `fn (a: int, b: int) -> int { ... }`: an anonymous function as an expression.
+  ExprPtr parse_closure();
   ExprPtr parse_array_literal();
   ExprPtr parse_struct_init(std::string struct_name, SourceLocation location);
   std::vector<ExprPtr> parse_argument_list();

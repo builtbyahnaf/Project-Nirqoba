@@ -4666,6 +4666,18 @@ Type TypeChecker::check_expression(Expr& expr) {
       type = check_launch(static_cast<LaunchExpr&>(expr));
       break;
     }
+    case Expr::Kind::Closure: {
+      // The declaration is read so the diagnostic carries the closure's own
+      // location; typing its body needs the environment struct this phase does
+      // not synthesize yet.
+      const auto& closure = static_cast<const ClosureExpr&>(expr);
+      diagnostics_.error(diag::kClosureNotLowered, closure.location(),
+                         "closures are not implemented yet: an anonymous function "
+                         "needs its captured environment and a code pointer, which "
+                         "the Phase 15b lowering adds");
+      type = Type::error();
+      break;
+    }
     case Expr::Kind::Cast: {
       auto& cast = static_cast<CastExpr&>(expr);
       const Type op_type = check_expression(const_cast<Expr&>(cast.operand()));
