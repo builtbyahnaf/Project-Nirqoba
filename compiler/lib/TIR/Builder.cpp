@@ -14,6 +14,50 @@ namespace {
 constexpr const char* kUnresolvedSymbol = "NRQ4001";
 constexpr const char* kUnsupportedExpression = "NRQ4002";
 
+bool adt_owns_resources_tir(const Type& type,
+                            std::unordered_set<std::string>& active) {
+  if (!type.is_valid()) return false;
+  if (type.is_owned_pointer() || type.is_owned_array() ||
+      type.is_owned_string() || type.is_dynamic_array() ||
+      type.is_shared_pointer() || type.is_soa())
+    return true;
+  if (type.is_array()) return adt_owns_resources_tir(type.element_type(), active);
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (adt_owns_resources_tir(element, active)) return true;
+  }
+  if (type.is_struct()) {
+    const std::string key = "s:" + type.struct_name();
+    if (!active.insert(key).second) return false;
+    bool found = false;
+    for (const auto& field : type.struct_fields()) {
+      if (adt_owns_resources_tir(field.second, active)) {
+        found = true;
+        break;
+      }
+    }
+    active.erase(key);
+    return found;
+  }
+  if (type.is_adt()) {
+    const std::string key = "a:" + type.adt_name();
+    if (!active.insert(key).second) return false;
+    bool found = false;
+    for (const AdtVariant& v : type.adt_variants()) {
+      for (const Type& p : v.payload_types) {
+        if (adt_owns_resources_tir(p, active)) {
+          found = true;
+          break;
+        }
+      }
+      if (found) break;
+    }
+    active.erase(key);
+    return found;
+  }
+  return false;
+}
+
 bool contains_owned_array(const Type& type) {
   if (type.is_owned_array() || type.is_owned_pointer()) return true;
   if (type.is_array()) return contains_owned_array(type.element_type());
@@ -24,6 +68,10 @@ bool contains_owned_array(const Type& type) {
   if (type.is_struct()) {
     for (const auto& field : type.struct_fields())
       if (contains_owned_array(field.second)) return true;
+  }
+  if (type.is_adt()) {
+    std::unordered_set<std::string> active;
+    return adt_owns_resources_tir(type, active);
   }
   return false;
 }
@@ -495,18 +543,33 @@ bool TirBuilder::block_terminated(const tir::Function& function) {
   }
 }
 
-static bool contains_shared_pointer(const Type& type) {
+static bool contains_shared_pointer_impl(const Type& type,
+                                         std::unordered_set<std::string>& active) {
   if (type.is_shared_pointer()) return true;
-  if (type.is_array()) return contains_shared_pointer(type.element_type());
+  if (type.is_array()) return contains_shared_pointer_impl(type.element_type(), active);
   if (type.is_tuple()) {
     for (const Type& element : type.tuple_elements())
-      if (contains_shared_pointer(element)) return true;
+      if (contains_shared_pointer_impl(element, active)) return true;
   }
   if (type.is_struct()) {
+    const std::string key = "s:" + type.struct_name();
+    if (!active.insert(key).second) return false;
     for (const auto& field : type.struct_fields())
-      if (contains_shared_pointer(field.second)) return true;
+      if (contains_shared_pointer_impl(field.second, active)) return true;
+  }
+  if (type.is_adt()) {
+    const std::string key = "a:" + type.adt_name();
+    if (!active.insert(key).second) return false;
+    for (const AdtVariant& v : type.adt_variants())
+      for (const Type& p : v.payload_types)
+        if (contains_shared_pointer_impl(p, active)) return true;
   }
   return false;
+}
+
+static bool contains_shared_pointer(const Type& type) {
+  std::unordered_set<std::string> active;
+  return contains_shared_pointer_impl(type, active);
 }
 
 void TirBuilder::lower_block(const BlockStmt& block, tir::Function& function) {
@@ -1722,6 +1785,42 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       const tir::Value subject =
           lower_expression(switch_stmt.subject(), function);
       const Type subject_type = switch_stmt.subject().type();
+      const bool adt_subject = subject_type.is_adt();
+
+      if (adt_subject && switch_stmt.consumes_adt_subject() &&
+          switch_stmt.subject().kind() == Expr::Kind::Name) {
+        const tir::Value slot = lookup_slot(
+            static_cast<const NameExpr&>(switch_stmt.subject()).name());
+        if (slot.is_valid()) {
+          if (conditional_depth_ == 0) suppress_automatic_cleanup(slot);
+          if (!switch_stmt.subject().transfers_ownership()) {
+            tir::Value null_value = function.allocate_value(slot.type);
+            tir::Op null_op;
+            null_op.kind = tir::OpKind::ConstantNull;
+            null_op.location = switch_stmt.subject().location();
+            null_op.result = null_value;
+            function.add_operation(std::move(null_op));
+            tir::Op clear;
+            clear.kind = tir::OpKind::Store;
+            clear.location = switch_stmt.subject().location();
+            clear.lhs = slot;
+            clear.operand = null_value;
+            clear.result = slot;
+            function.add_operation(std::move(clear));
+          }
+        }
+      }
+
+      tir::Value subject_tag;
+      if (adt_subject) {
+        subject_tag = function.allocate_value(Type::i32_type());
+        tir::Op tag_op;
+        tag_op.kind = tir::OpKind::AdtTag;
+        tag_op.location = switch_stmt.subject().location();
+        tag_op.operand = subject;
+        tag_op.result = subject_tag;
+        function.add_operation(std::move(tag_op));
+      }
 
       // The switch owns a cleanup scope so `break` can unwind the arm it leaves.
       // Each arm's block has its own scope on top of this one.
@@ -1735,13 +1834,16 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         body_labels[index] = function.allocate_label();
       bool has_test = false;
       for (std::size_t index = 0; index < case_count; ++index) {
-        if (!switch_stmt.cases()[index].label) continue;
+        const SwitchCase& arm = switch_stmt.cases()[index];
+        if (!arm.is_adt_pattern && !arm.label) continue;
         test_labels[index] = function.allocate_label();
         has_test = true;
       }
       int default_label = exit_label;
-      for (std::size_t index = 0; index < case_count; ++index)
-        if (!switch_stmt.cases()[index].label) default_label = body_labels[index];
+      for (std::size_t index = 0; index < case_count; ++index) {
+        const SwitchCase& arm = switch_stmt.cases()[index];
+        if (!arm.is_adt_pattern && !arm.label) default_label = body_labels[index];
+      }
 
       // Every comparison is emitted first and targets its arm's block, so the
       // order the arms were written in never decides which arm runs next: there is
@@ -1760,7 +1862,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       }
       for (std::size_t index = 0; index < case_count; ++index) {
         const SwitchCase& arm = switch_stmt.cases()[index];
-        if (!arm.label) continue;
+        if (test_labels[index] < 0) continue;
         tir::Op start;
         start.kind = tir::OpKind::Label;
         start.label_id = test_labels[index];
@@ -1773,34 +1875,57 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
             break;
           }
 
-        const tir::Value label_value =
-            lower_expression(*arm.label, function);
         tir::Value matches;
-        if (subject_type.is_string() && !subject_type.is_owned_string()) {
-          // Text compares by content, so the runtime answers equality.
-          matches = function.allocate_value(Type::bool_type());
-          tir::Op compare;
-          compare.kind = tir::OpKind::Call;
-          compare.location = arm.label->location();
-          compare.callee = "string.equals";
-          compare.arguments = {subject, label_value};
-          compare.result = matches;
-          function.add_operation(std::move(compare));
-        } else {
+        SourceLocation test_loc =
+            arm.label ? arm.label->location() : arm.pattern_location;
+        if (adt_subject) {
+          const int arm_tag = arm.resolved_adt_tag >= 0 ? arm.resolved_adt_tag : 0;
+          tir::Value expected_tag = function.allocate_value(Type::i32_type());
+          tir::Op tag_c;
+          tag_c.kind = tir::OpKind::ConstantInt;
+          tag_c.location = test_loc;
+          tag_c.integer_value = arm_tag;
+          tag_c.result = expected_tag;
+          function.add_operation(std::move(tag_c));
+
           matches = function.allocate_value(Type::bool_type());
           tir::Op compare;
           compare.kind = tir::OpKind::Binary;
-          compare.location = arm.label->location();
+          compare.location = test_loc;
           compare.binary_op = tir::BinaryOp::Equal;
-          compare.lhs = subject;
-          compare.rhs = label_value;
+          compare.lhs = subject_tag;
+          compare.rhs = expected_tag;
           compare.result = matches;
           function.add_operation(std::move(compare));
+        } else {
+          const tir::Value label_value =
+              lower_expression(*arm.label, function);
+          if (subject_type.is_string() && !subject_type.is_owned_string()) {
+            // Text compares by content, so the runtime answers equality.
+            matches = function.allocate_value(Type::bool_type());
+            tir::Op compare;
+            compare.kind = tir::OpKind::Call;
+            compare.location = arm.label->location();
+            compare.callee = "string.equals";
+            compare.arguments = {subject, label_value};
+            compare.result = matches;
+            function.add_operation(std::move(compare));
+          } else {
+            matches = function.allocate_value(Type::bool_type());
+            tir::Op compare;
+            compare.kind = tir::OpKind::Binary;
+            compare.location = arm.label->location();
+            compare.binary_op = tir::BinaryOp::Equal;
+            compare.lhs = subject;
+            compare.rhs = label_value;
+            compare.result = matches;
+            function.add_operation(std::move(compare));
+          }
         }
 
         tir::Op branch;
         branch.kind = tir::OpKind::BranchCond;
-        branch.location = arm.label->location();
+        branch.location = test_loc;
         branch.operand = matches;
         branch.true_label = body_labels[index];
         branch.false_label = next_label;
@@ -1828,7 +1953,80 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
                                           switch_cleanup_scope, /*is_loop=*/false});
         {
           ConditionalRegion arm_region(conditional_depth_);
-          lower_block(*arm.body, function);
+          if (adt_subject) {
+            push_scope();
+            deferred_expressions_.emplace_back();
+            const std::size_t pattern_scope = deferred_expressions_.size() - 1;
+            if (arm.is_adt_pattern) {
+              for (std::size_t p_idx = 0; p_idx < arm.pattern_bindings.size();
+                   ++p_idx) {
+                const SwitchPatternBinding& binding = arm.pattern_bindings[p_idx];
+                ValueOwnership proj_own = ValueOwnership::Trivial;
+                if (!binding.cleanup_callee.empty()) {
+                  proj_own = binding.type.is_shared_pointer()
+                                 ? ValueOwnership::Shared
+                                 : ValueOwnership::Owned;
+                }
+                tir::Value projected =
+                    function.allocate_value(binding.type, proj_own);
+                tir::Op proj;
+                proj.kind = tir::OpKind::AdtProject;
+                proj.location = binding.location;
+                proj.operand = subject;
+                proj.integer_value =
+                    arm.resolved_adt_tag >= 0 ? arm.resolved_adt_tag : 0;
+                proj.field_index = static_cast<int>(p_idx);
+                proj.result = projected;
+                function.add_operation(std::move(proj));
+
+                tir::Value b_slot = function.allocate_value(binding.type);
+                tir::Op alloca;
+                alloca.kind = tir::OpKind::Alloca;
+                alloca.location = binding.location;
+                alloca.slot_name = binding.name;
+                alloca.result = b_slot;
+                function.add_operation(std::move(alloca));
+
+                tir::Op store;
+                store.kind = tir::OpKind::Store;
+                store.location = binding.location;
+                store.lhs = b_slot;
+                store.operand = projected;
+                store.result = b_slot;
+                function.add_operation(std::move(store));
+
+                if (binding.name != "_") {
+                  scopes_.back().emplace(binding.name, b_slot);
+                }
+                if (!binding.cleanup_callee.empty()) {
+                  DeferredCall cleanup;
+                  cleanup.callee = binding.cleanup_callee;
+                  cleanup.location = binding.location;
+                  cleanup.automatic = true;
+                  cleanup.owner_slot = b_slot;
+                  register_obligation(b_slot, cleanup.callee, binding.location,
+                                      function);
+                  deferred_expressions_.back().push_back(std::move(cleanup));
+                }
+              }
+            } else if (!arm.label && switch_stmt.consumes_adt_subject()) {
+              tir::Op drop_subj;
+              drop_subj.kind = tir::OpKind::Call;
+              drop_subj.location =
+                  arm.body ? arm.body->location() : switch_stmt.location();
+              drop_subj.callee = "aggregate.owned_drop";
+              drop_subj.arguments = {subject};
+              function.add_operation(std::move(drop_subj));
+            }
+            lower_block(*arm.body, function);
+            if (!block_terminated(function)) {
+              emit_deferred_from(pattern_scope, function);
+            }
+            deferred_expressions_.pop_back();
+            pop_scope();
+          } else {
+            lower_block(*arm.body, function);
+          }
         }
         loop_stack_.pop_back();
         if (!block_terminated(function)) {
@@ -2194,7 +2392,17 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
     }
     case Stmt::Kind::Expression: {
       const auto& expression_statement = static_cast<const ExprStmt&>(statement);
-      lower_expression(expression_statement.expr(), function);
+      const tir::Value value = lower_expression(expression_statement.expr(), function);
+      if (value.is_valid() && value.type.is_adt() &&
+          contains_owned_array(value.type) &&
+          expression_statement.expr().kind() != Expr::Kind::Name) {
+        tir::Op drop;
+        drop.kind = tir::OpKind::Call;
+        drop.location = expression_statement.location();
+        drop.callee = "aggregate.owned_drop";
+        drop.arguments = {value};
+        function.add_operation(std::move(drop));
+      }
       return;
     }
   }
@@ -2323,6 +2531,283 @@ tir::Value TirBuilder::lower_result_operation(const CallExpr& call,
   function.add_operation(std::move(present));
   return extract_field(function, call.location(), box, wants_ok ? 1 : 2,
                        payload_type);
+}
+
+tir::Value TirBuilder::lower_adt_method_call(const CallExpr& call,
+                                             tir::Function& function) {
+  if (!call.receiver()) return tir::Value{};
+  const tir::Value box = lower_expression(*call.receiver(), function);
+  if (!box.is_valid() || !box.type.is_adt()) return tir::Value{};
+  const std::string& method = call.adt_builtin_method();
+
+  if ((method == "unwrap" || method == "unwrap_err" || method == "unwrap_or") &&
+      contains_owned_array(box.type) &&
+      call.receiver()->kind() == Expr::Kind::Name) {
+    const tir::Value slot =
+        lookup_slot(static_cast<const NameExpr&>(*call.receiver()).name());
+    if (slot.is_valid()) {
+      if (conditional_depth_ == 0) suppress_automatic_cleanup(slot);
+      if (!call.receiver()->transfers_ownership()) {
+        tir::Value null_value = function.allocate_value(slot.type);
+        tir::Op null_op;
+        null_op.kind = tir::OpKind::ConstantNull;
+        null_op.location = call.location();
+        null_op.result = null_value;
+        function.add_operation(std::move(null_op));
+        tir::Op clear;
+        clear.kind = tir::OpKind::Store;
+        clear.location = call.location();
+        clear.lhs = slot;
+        clear.operand = null_value;
+        clear.result = slot;
+        function.add_operation(std::move(clear));
+      }
+    }
+  }
+
+  auto resolve_variant_tag = [&](const char* primary,
+                                 const char* secondary) -> int {
+    for (const AdtVariant& v : box.type.adt_variants())
+      if (v.name == primary) return v.tag;
+    if (secondary != nullptr) {
+      for (const AdtVariant& v : box.type.adt_variants())
+        if (v.name == secondary) return v.tag;
+    }
+    return 0;
+  };
+
+  auto emit_value_release = [&](const Type& value_type, const tir::Value& val) {
+    std::string rel;
+    if (value_type.is_owned_string()) rel = "file.free_text";
+    else if (value_type.is_dynamic_array()) rel = "nrq_array_free";
+    else if (value_type.is_owned_array()) rel = "array.owned_release";
+    else if (value_type.is_soa()) rel = "soa.owned_release";
+    else if (value_type.is_shared_pointer()) rel = "memory.shared_release";
+    else if (value_type.is_owned_pointer()) {
+      rel = value_type.is_resource_pointer()
+                ? cleanup_for_resource_domain(value_type.resource_domain())
+                : "memory.deallocate";
+    } else if (value_type.is_adt() || contains_owned_array(value_type) ||
+               value_type.is_struct() || value_type.is_tuple() ||
+               value_type.is_array()) {
+      rel = "aggregate.owned_drop";
+    }
+    if (!rel.empty()) {
+      tir::Op r;
+      r.kind = tir::OpKind::Call;
+      r.location = call.location();
+      r.callee = rel;
+      r.arguments = {val};
+      function.add_operation(std::move(r));
+    }
+  };
+
+  tir::Value tag = function.allocate_value(Type::i32_type());
+  tir::Op tag_op;
+  tag_op.kind = tir::OpKind::AdtTag;
+  tag_op.location = call.location();
+  tag_op.operand = box;
+  tag_op.result = tag;
+  function.add_operation(std::move(tag_op));
+
+  auto compare_tag = [&](int target_tag) -> tir::Value {
+    tir::Value expected = function.allocate_value(Type::i32_type());
+    tir::Op c;
+    c.kind = tir::OpKind::ConstantInt;
+    c.location = call.location();
+    c.integer_value = target_tag;
+    c.result = expected;
+    function.add_operation(std::move(c));
+
+    tir::Value eq = function.allocate_value(Type::bool_type());
+    tir::Op cmp;
+    cmp.kind = tir::OpKind::Binary;
+    cmp.location = call.location();
+    cmp.binary_op = tir::BinaryOp::Equal;
+    cmp.lhs = tag;
+    cmp.rhs = expected;
+    cmp.result = eq;
+    function.add_operation(std::move(cmp));
+    return eq;
+  };
+
+  if (method == "is_some" || method == "is_ok" ||
+      method == "is_none" || method == "is_err") {
+    const int want_tag =
+        (method == "is_some" || method == "is_ok")
+            ? resolve_variant_tag("Some", "Ok")
+            : resolve_variant_tag("None", "Err");
+    const tir::Value cond = compare_tag(want_tag);
+    if (call.receiver()->kind() != Expr::Kind::Name &&
+        contains_owned_array(box.type)) {
+      emit_value_release(box.type, box);
+    }
+    return cond;
+  }
+
+  const Type res_type = call.type();
+  ValueOwnership proj_own = ValueOwnership::Trivial;
+  if (res_type.is_owned_pointer() || res_type.is_owned_array() ||
+      res_type.is_owned_string() || res_type.is_dynamic_array() ||
+      res_type.is_soa() || contains_owned_array(res_type)) {
+    proj_own = ValueOwnership::Owned;
+  } else if (res_type.is_shared_pointer()) {
+    proj_own = ValueOwnership::Shared;
+  }
+
+  if (method == "unwrap_or") {
+    const int some_tag = resolve_variant_tag("Some", "Ok");
+    tir::Value fallback_val;
+    if (!call.arguments().empty()) {
+      TransferContextGuard guard(transfer_context_, tir::TransferKind::Argument);
+      fallback_val = lower_expression(*call.arguments()[0], function);
+      if (call.arguments()[0]->transfers_ownership() &&
+          call.arguments()[0]->kind() == Expr::Kind::Name) {
+        const tir::Value fb_slot = lookup_slot(
+            static_cast<const NameExpr&>(*call.arguments()[0]).name());
+        if (fb_slot.is_valid() && conditional_depth_ == 0) {
+          suppress_automatic_cleanup(fb_slot);
+        }
+      }
+    } else {
+      fallback_val = zero_value(function, call.location(), res_type);
+    }
+
+    tir::Value res_slot = function.allocate_value(res_type);
+    tir::Op alloca;
+    alloca.kind = tir::OpKind::Alloca;
+    alloca.location = call.location();
+    alloca.slot_name = "$adt_unwrap_or";
+    alloca.result = res_slot;
+    function.add_operation(std::move(alloca));
+
+    const int some_label = function.allocate_label();
+    const int none_label = function.allocate_label();
+    const int merge_label = function.allocate_label();
+
+    const tir::Value is_some = compare_tag(some_tag);
+    tir::Op br;
+    br.kind = tir::OpKind::BranchCond;
+    br.location = call.location();
+    br.operand = is_some;
+    br.true_label = some_label;
+    br.false_label = none_label;
+    function.add_operation(std::move(br));
+
+    tir::Op s_lbl;
+    s_lbl.kind = tir::OpKind::Label;
+    s_lbl.label_id = some_label;
+    function.add_operation(std::move(s_lbl));
+    {
+      tir::Value projected = function.allocate_value(res_type, proj_own);
+      tir::Op proj;
+      proj.kind = tir::OpKind::AdtProject;
+      proj.location = call.location();
+      proj.operand = box;
+      proj.integer_value = some_tag;
+      proj.field_index = 0;
+      proj.result = projected;
+      function.add_operation(std::move(proj));
+
+      tir::Op st;
+      st.kind = tir::OpKind::Store;
+      st.location = call.location();
+      st.lhs = res_slot;
+      st.operand = projected;
+      st.result = res_slot;
+      function.add_operation(std::move(st));
+
+      if (proj_own != ValueOwnership::Trivial && fallback_val.is_valid()) {
+        emit_value_release(res_type, fallback_val);
+      }
+
+      tir::Op j;
+      j.kind = tir::OpKind::Branch;
+      j.label_id = merge_label;
+      function.add_operation(std::move(j));
+    }
+
+    tir::Op n_lbl;
+    n_lbl.kind = tir::OpKind::Label;
+    n_lbl.label_id = none_label;
+    function.add_operation(std::move(n_lbl));
+    {
+      if (contains_owned_array(box.type)) {
+        emit_value_release(box.type, box);
+      }
+      tir::Op st;
+      st.kind = tir::OpKind::Store;
+      st.location = call.location();
+      st.lhs = res_slot;
+      st.operand = fallback_val;
+      st.result = res_slot;
+      function.add_operation(std::move(st));
+
+      tir::Op j;
+      j.kind = tir::OpKind::Branch;
+      j.label_id = merge_label;
+      function.add_operation(std::move(j));
+    }
+
+    tir::Op m_lbl;
+    m_lbl.kind = tir::OpKind::Label;
+    m_lbl.label_id = merge_label;
+    function.add_operation(std::move(m_lbl));
+    tir::Value out = function.allocate_value(res_type, proj_own);
+    tir::Op ld;
+    ld.kind = tir::OpKind::Load;
+    ld.location = call.location();
+    ld.lhs = res_slot;
+    ld.result = out;
+    function.add_operation(std::move(ld));
+    return out;
+  }
+
+  const bool wants_err = (method == "unwrap_err");
+  const int want_tag = wants_err ? resolve_variant_tag("Err", "None")
+                                 : resolve_variant_tag("Some", "Ok");
+  const int present_label = function.allocate_label();
+  const int abort_label = function.allocate_label();
+  const tir::Value cond = compare_tag(want_tag);
+  tir::Op branch;
+  branch.kind = tir::OpKind::BranchCond;
+  branch.location = call.location();
+  branch.operand = cond;
+  branch.true_label = present_label;
+  branch.false_label = abort_label;
+  function.add_operation(std::move(branch));
+
+  tir::Op abort;
+  abort.kind = tir::OpKind::Label;
+  abort.label_id = abort_label;
+  function.add_operation(std::move(abort));
+  tir::Op report;
+  report.kind = tir::OpKind::Call;
+  report.location = call.location();
+  report.callee = "panic";
+  report.arguments = {constant_text(
+      function, call.location(),
+      wants_err ? "unwrap_err on a valid value" : "unwrap on an empty or error value")};
+  function.add_operation(std::move(report));
+  tir::Op unreachable;
+  unreachable.kind = tir::OpKind::Unreachable;
+  unreachable.location = call.location();
+  function.add_operation(std::move(unreachable));
+
+  tir::Op present;
+  present.kind = tir::OpKind::Label;
+  present.label_id = present_label;
+  function.add_operation(std::move(present));
+  tir::Value projected = function.allocate_value(res_type, proj_own);
+  tir::Op proj;
+  proj.kind = tir::OpKind::AdtProject;
+  proj.location = call.location();
+  proj.operand = box;
+  proj.integer_value = want_tag;
+  proj.field_index = 0;
+  proj.result = projected;
+  function.add_operation(std::move(proj));
+  return projected;
 }
 
 tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& function) {
@@ -3216,6 +3701,58 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         }
       }
 
+      if (call.is_adt_constructor()) {
+        std::vector<tir::Value> payload_vals;
+        payload_vals.reserve(call.arguments().size());
+        for (const ExprPtr& arg : call.arguments()) {
+          TransferContextGuard guard(transfer_context_, tir::TransferKind::Field);
+          const tir::Value v = lower_expression(*arg, function);
+          const bool moves_resource =
+              arg->transfers_ownership() || arg->type().is_owned_string() ||
+              arg->type().is_dynamic_array() || contains_owned_array(arg->type());
+          if (moves_resource && arg->kind() == Expr::Kind::Name) {
+            const tir::Value slot =
+                lookup_slot(static_cast<const NameExpr&>(*arg).name());
+            if (slot.is_valid()) {
+              if (conditional_depth_ == 0) suppress_automatic_cleanup(slot);
+              if (!arg->transfers_ownership()) {
+                tir::Value null_value = function.allocate_value(slot.type);
+                tir::Op null_op;
+                null_op.kind = tir::OpKind::ConstantNull;
+                null_op.location = arg->location();
+                null_op.result = null_value;
+                function.add_operation(std::move(null_op));
+                tir::Op clear;
+                clear.kind = tir::OpKind::Store;
+                clear.location = arg->location();
+                clear.lhs = slot;
+                clear.operand = null_value;
+                clear.result = slot;
+                function.add_operation(std::move(clear));
+              }
+            }
+          }
+          payload_vals.push_back(v);
+        }
+        const Type adt_ty = call.adt_type();
+        tir::Value result = function.allocate_value(
+            adt_ty,
+            contains_owned_array(adt_ty) ? ValueOwnership::Owned
+                                         : ValueOwnership::Trivial);
+        tir::Op op;
+        op.kind = tir::OpKind::AdtConstruct;
+        op.location = call.location();
+        op.integer_value = call.adt_variant_tag();
+        op.aggregate_elements = std::move(payload_vals);
+        op.result = result;
+        function.add_operation(std::move(op));
+        return result;
+      }
+
+      if (call.is_adt_builtin_method()) {
+        return lower_adt_method_call(call, function);
+      }
+
       // `r.is_ok()`, `r.is_err()`, `r.unwrap()` and `r.unwrap_err()` read the box
       // in place. The last two abort through the panic path when the half they
       // want is not the live one, which is why they need no error handling of
@@ -3625,6 +4162,17 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         op.result = constant;
         function.add_operation(std::move(op));
         return constant;
+      }
+      if (mem.is_adt_unit_variant()) {
+        const Type adt_ty = mem.adt_type();
+        tir::Value constructed = function.allocate_value(adt_ty);
+        tir::Op op;
+        op.kind = tir::OpKind::AdtConstruct;
+        op.location = mem.location();
+        op.integer_value = mem.adt_variant_tag();
+        op.result = constructed;
+        function.add_operation(std::move(op));
+        return constructed;
       }
       if (mem.folded_constant().is_valid()) {
         const FoldedConstant& fc = mem.folded_constant();

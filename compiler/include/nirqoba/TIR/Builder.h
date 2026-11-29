@@ -63,6 +63,8 @@ class TirBuilder {
   // is_ok/is_err/unwrap/unwrap_err over an already-lowered Result box.
   tir::Value lower_result_operation(const CallExpr& call, const tir::Value& box,
                                     tir::Function& function);
+  // is_some/is_none/is_ok/is_err/unwrap/unwrap_err/unwrap_or over an ADT value.
+  tir::Value lower_adt_method_call(const CallExpr& call, tir::Function& function);
   tir::Value resolve_lvalue_ptr(const Expr& target, tir::Function& function);
   // Every label in the body gets its block id before the first statement is
   // lowered, so a `goto` may branch forward and every target already exists.

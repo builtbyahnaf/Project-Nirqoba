@@ -4802,11 +4802,10 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
     bool binds_owning = false;
     for (const SwitchCase& arm : statement.cases()) {
       if (!arm.is_adt_pattern) continue;
-      for (const SwitchPatternBinding& b : arm.pattern_bindings) {
+      if (!arm.pattern_bindings.empty()) {
         binds_owning = true;
         break;
       }
-      if (binds_owning) break;
     }
     if (statement.subject().kind() != Expr::Kind::Name || binds_owning) {
       consumes_adt = true;

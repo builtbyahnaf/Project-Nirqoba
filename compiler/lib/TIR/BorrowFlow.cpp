@@ -224,7 +224,8 @@ void collect_maps(const tir::Function& function, FunctionMaps& maps) {
     } else if (op.kind == tir::OpKind::Store) {
       if (op.result.is_valid())
         maps.root[op.result.id] = root_of(maps, op.lhs.id);
-    } else if (op.kind == tir::OpKind::AggregateExtract) {
+    } else if (op.kind == tir::OpKind::AggregateExtract ||
+               op.kind == tir::OpKind::AdtProject) {
       if (op.result.is_valid())
         maps.root[op.result.id] = root_of(maps, op.operand.id);
     }
@@ -239,7 +240,8 @@ void collect_maps(const tir::Function& function, FunctionMaps& maps) {
       maps.contains_borrow.insert(op.result.id);
       continue;
     }
-    if (op.kind == tir::OpKind::AggregatePack) {
+    if (op.kind == tir::OpKind::AggregatePack ||
+        op.kind == tir::OpKind::AdtConstruct) {
       for (const tir::Value element : op.aggregate_elements)
         if (maps.contains_borrow.count(element.id) != 0) {
           maps.contains_borrow.insert(op.result.id);

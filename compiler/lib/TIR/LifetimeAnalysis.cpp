@@ -448,6 +448,7 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
       case OpKind::BranchCond:
       case OpKind::Unreachable:
       case OpKind::Length:
+      case OpKind::AdtTag:
         break;
       case OpKind::Load:
         // A load through the storage reads data out of it; a load of the slot

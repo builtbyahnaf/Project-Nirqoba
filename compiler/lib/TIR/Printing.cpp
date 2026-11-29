@@ -207,6 +207,21 @@ string print_tir(const tir::Module& module) {
           }
           out << ")";
           break;
+        case tir::OpKind::AdtConstruct:
+          out << " tag=" << op.integer_value << " (";
+          for (size_t i = 0; i < op.aggregate_elements.size(); ++i) {
+            if (i > 0) out << ", ";
+            out << value_name(op.aggregate_elements[i]);
+          }
+          out << ") : " << op.result.type.mangle();
+          break;
+        case tir::OpKind::AdtTag:
+          out << " " << value_name(op.operand) << " : " << op.result.type.mangle();
+          break;
+        case tir::OpKind::AdtProject:
+          out << " " << value_name(op.operand) << " tag=" << op.integer_value
+              << " field=" << op.field_index << " : " << op.result.type.mangle();
+          break;
       }
       if (op.result.is_valid() && op.result.arena_id != 0)
         out << " arena=" << op.result.arena_id;

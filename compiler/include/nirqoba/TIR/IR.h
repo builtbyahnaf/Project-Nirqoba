@@ -122,6 +122,10 @@ enum class OpKind {
   ClosureNew,        // result = { @callee, operand (env_ptr or null) } : fn(...) -> R
   FunctionRef,       // result = raw C function pointer @callee : ptr fn(...) -> R
   CallIndirect,      // result = operand(arguments...) through fat pointer or C fn ptr
+  // Phase 16a algebraic data types:
+  AdtConstruct,      // result = variant tag (integer_value) with aggregate_elements
+  AdtTag,            // result = discriminator tag (i32) of operand
+  AdtProject,        // result = field_index payload of variant integer_value from operand
 };
 
 enum class UnaryOp {

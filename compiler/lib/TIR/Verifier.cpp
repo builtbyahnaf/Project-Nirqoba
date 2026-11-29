@@ -40,7 +40,7 @@ bool is_borrowed(ValueOwnership ownership) {
 
 bool is_aggregate_type(const Type& type) {
   return type.is_array() || type.is_dynamic_array() || type.is_tuple() ||
-         type.is_struct();
+         type.is_struct() || type.is_adt();
 }
 
 // A TIR allocation contract must reject a tracked arena/pool block whose
@@ -68,6 +68,22 @@ bool contains_managed_reference(const Type& type,
         break;
       }
     active.erase(name);
+    return found;
+  }
+  if (type.is_adt()) {
+    const std::string& key = "adt:" + type.adt_name();
+    if (!active.insert(key).second) return false;
+    bool found = false;
+    for (const AdtVariant& variant : type.adt_variants()) {
+      for (const Type& payload : variant.payload_types) {
+        if (contains_managed_reference(payload, active)) {
+          found = true;
+          break;
+        }
+      }
+      if (found) break;
+    }
+    active.erase(key);
     return found;
   }
   return false;
@@ -708,6 +724,9 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
         case tir::OpKind::ClosureNew:
         case tir::OpKind::FunctionRef:
         case tir::OpKind::CallIndirect:
+        case tir::OpKind::AdtConstruct:
+        case tir::OpKind::AdtTag:
+        case tir::OpKind::AdtProject:
         case tir::OpKind::AggregateFieldDestroy:
           break;
         case tir::OpKind::ArrayAppend: {
