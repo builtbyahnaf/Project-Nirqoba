@@ -10220,7 +10220,15 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
     }
 
     // 1. Direct C-ABI function owning the closure body.
+    // Pointer parameters of a closure are non-owning (neither C-FFI callbacks
+    // nor indirect closure calls transfer Nirqoba owned-pointer cleanup).
     vector<Parameter> c_params = closure.parameters();
+    for (Parameter& p : c_params) {
+      if (p.type.is_pointer() && !p.type.is_c_function_pointer()) {
+        p.borrowed = true;
+        p.mutable_borrow = true;
+      }
+    }
     auto c_decl = make_unique<FunctionDecl>(
         final_return, c_symbol, move(c_params), closure.take_body(),
         closure.location(), Visibility::Private);
@@ -10233,8 +10241,16 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
     env_param.name = "__env";
     env_param.type = Type::pointer_type(Type::void_type());
     env_param.location = closure.location();
+    env_param.borrowed = true;
+    env_param.mutable_borrow = true;
     thunk_params.push_back(move(env_param));
-    for (const Parameter& p : closure.parameters()) thunk_params.push_back(p);
+    for (Parameter p : closure.parameters()) {
+      if (p.type.is_pointer() && !p.type.is_c_function_pointer()) {
+        p.borrowed = true;
+        p.mutable_borrow = true;
+      }
+      thunk_params.push_back(move(p));
+    }
     auto thunk_decl = make_unique<FunctionDecl>(
         final_return, fn_symbol, move(thunk_params), move(thunk_body),
         closure.location(), Visibility::Private);
@@ -10265,7 +10281,13 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
     env_param.borrowed = true;
     env_param.mutable_borrow = true;
     impl_params.push_back(move(env_param));
-    for (const Parameter& p : closure.parameters()) impl_params.push_back(p);
+    for (Parameter p : closure.parameters()) {
+      if (p.type.is_pointer() && !p.type.is_c_function_pointer()) {
+        p.borrowed = true;
+        p.mutable_borrow = true;
+      }
+      impl_params.push_back(move(p));
+    }
 
     auto impl_decl = make_unique<FunctionDecl>(
         final_return, fn_symbol, move(impl_params), closure.take_body(),
@@ -10288,6 +10310,8 @@ std::string TypeChecker::ensure_function_ref_thunk(const FunctionSignature& sig,
   env_param.name = "__env";
   env_param.type = Type::pointer_type(Type::void_type());
   env_param.location = location;
+  env_param.borrowed = true;
+  env_param.mutable_borrow = true;
   params.push_back(move(env_param));
 
   vector<ExprPtr> call_args;
@@ -10298,6 +10322,13 @@ std::string TypeChecker::ensure_function_ref_thunk(const FunctionSignature& sig,
     p.name = pname;
     p.type = sig.parameter_types[i];
     p.location = location;
+    if (i < sig.parameter_borrowed.size()) p.borrowed = sig.parameter_borrowed[i];
+    if (i < sig.parameter_mutable_borrow.size())
+      p.mutable_borrow = sig.parameter_mutable_borrow[i];
+    if (p.type.is_pointer() && !p.type.is_c_function_pointer() && !p.borrowed) {
+      p.borrowed = true;
+      p.mutable_borrow = true;
+    }
     params.push_back(move(p));
 
     auto arg = make_unique<NameExpr>(location, pname);

@@ -995,6 +995,11 @@ static bool function_uses_gc(const tir::Function& function) {
   for (const tir::Function::Parameter& parameter : function.parameters())
     if (type_uses_gc(parameter.type)) return true;
   for (const tir::Op& op : function.operations()) {
+    if (op.kind == tir::OpKind::Call && op.result.is_valid() &&
+        op.result.type.is_pointer() &&
+        (op.callee == "closure.alloc_env" || op.callee == "closure.alloc_cell"))
+      return true;
+    if (op.kind == tir::OpKind::CallIndirect) return true;
     // Explicit storage can sit outside the GC heap while containing managed
     // references. Such a function still needs the mutator region: a callee can
     // collect while the owned block is its only root.
@@ -1175,6 +1180,11 @@ static CollectionSummary summarize_collections(const tir::Module& module) {
     for (const auto& function : module.functions()) {
       if (summary.collecting_functions.count(function->name())) continue;
       for (const tir::Op& op : function->operations()) {
+        if (op.kind == tir::OpKind::CallIndirect) {
+          summary.collecting_functions.insert(function->name());
+          changed = true;
+          break;
+        }
         if (op.kind != tir::OpKind::Call) continue;
         if (!summary.call_may_collect(op.callee)) continue;
         summary.collecting_functions.insert(function->name());
@@ -1464,9 +1474,19 @@ static GcRootPlan analyze_gc_root_plan(
   bool has_managed_call_results = false;
   bool has_owned_storage_roots = false;
   GcRootPlan plan;
+  std::unordered_set<int> collector_cell_slots;
+  if (collector_sites != nullptr && !collector_sites->empty()) {
+    for (const tir::Op& op : operations) {
+      if (op.kind == tir::OpKind::Store && op.lhs.is_valid() &&
+          op.operand.is_valid() && collector_sites->count(op.operand.id) != 0) {
+        collector_cell_slots.insert(op.lhs.id);
+      }
+    }
+  }
   for (const tir::Op& op : operations) {
     if (op.kind == tir::OpKind::Alloca && op.result.is_valid() &&
-        collect_has_managed_reference(op.result.type))
+        (collect_has_managed_reference(op.result.type) ||
+         collector_cell_slots.count(op.result.id) != 0))
       has_managed_slots = true;
     if (op.kind == tir::OpKind::Call && op.result.is_valid() &&
         collect_has_managed_reference(op.result.type) &&
@@ -1521,6 +1541,10 @@ static GcRootPlan analyze_gc_root_plan(
   std::vector<std::size_t> collection_points;
   for (std::size_t index = 0; index < operations.size(); ++index) {
     const tir::Op& op = operations[index];
+    if (op.kind == tir::OpKind::CallIndirect) {
+      collection_points.push_back(index);
+      continue;
+    }
     if (op.kind == tir::OpKind::Call) {
       if (summary.call_may_collect(op.callee)) collection_points.push_back(index);
       continue;
@@ -1551,7 +1575,9 @@ static GcRootPlan analyze_gc_root_plan(
   std::unordered_map<int, int> slot_of_address;
   for (const tir::Op& op : operations) {
     if (!op.result.is_valid()) continue;
-    if (op.kind == tir::OpKind::Alloca && collect_has_managed_reference(op.result.type)) {
+    if (op.kind == tir::OpKind::Alloca &&
+        (collect_has_managed_reference(op.result.type) ||
+         collector_cell_slots.count(op.result.id) != 0)) {
       slot_of_address.emplace(op.result.id, op.result.id);
       continue;
     }
@@ -1695,6 +1721,19 @@ static SlotPromotion analyze_promoted_slots(const tir::Function& function) {
     if (!holds_no_managed_reference(slot.result.type)) continue;
     if (init.kind != tir::OpKind::Store || init.lhs.id != slot.result.id) continue;
     if (!init.operand.is_valid() || init.lhs.id == init.operand.id) continue;
+    // Never promote a slot that holds a closure cell pointer, as escaping
+    // cells may be registered as GC roots at that slot.
+    if (slot.result.type.is_pointer()) {
+      bool from_cell = false;
+      for (const tir::Op& def : operations) {
+        if (def.result.is_valid() && def.result.id == init.operand.id &&
+            def.kind == tir::OpKind::Call && def.callee == "closure.alloc_cell") {
+          from_cell = true;
+          break;
+        }
+      }
+      if (from_cell) continue;
+    }
 
     // The slot is spill only if nothing else ever writes it or takes its
     // address; a single unexpected use disqualifies it.
@@ -1804,7 +1843,9 @@ class FunctionTranslator {
                      bool activation_handle_guaranteed,
                      std::unordered_map<std::string, PayloadTeardowns>
                          payload_field_releases,
-                     const StructFieldTable* struct_types)
+                     const StructFieldTable* struct_types,
+                     const std::unordered_map<std::string, const tir::Function*>&
+                         module_functions)
       : module_(module), tir_fn_(tir_fn), func_op_(func_op),
         builder_(builder), ctx_(ctx), diag_(diag), fast_math_(fast_math),
         configuration_(configuration),
@@ -1823,6 +1864,7 @@ class FunctionTranslator {
         activation_handle_guaranteed_(activation_handle_guaranteed),
         payload_field_releases_(std::move(payload_field_releases)),
         struct_types_(struct_types),
+        module_functions_(module_functions),
         gc_roots_(analyze_gc_root_plan(tir_fn, collections,
                                        !collector_sites_.empty(),
                                        &collector_sites_)),
@@ -5097,25 +5139,24 @@ class FunctionTranslator {
         record_pointer_alignment(op.result, type_alignment(op.result.type));
         std::vector<uint64_t> root_offsets;
         collect_managed_reference_offsets(op.result.type, 0, root_offsets);
-        if (!root_offsets.empty()) {
+        const bool rooted_cell_slot =
+            root_offsets.empty() && op.result.type.is_pointer() &&
+            gc_roots_.rooted_slots.count(op.result.id) != 0;
+        if (!root_offsets.empty() || rooted_cell_slot) {
           const bool rooted = gc_roots_.rooted_slots.count(op.result.id) != 0;
-          // A slot whose contents no collection can observe still gets a
-          // deterministic zero value, but it is not registered as a root: the
-          // slot is then only reached by plain loads and stores, so mem2reg and
-          // SROA can promote it like an ordinary local.
-          //
-          // A rooted slot is different: the frame preamble clears every pending
-          // root slot before it publishes the frame, and the slot is fresh, so
-          // nothing can have written it before that preamble. Zeroing it again
-          // here repeats a store whose effect is already in the slot; the only
-          // earlier write is the preamble's, which dominates every block.
-          // Without a frame the preamble does not run, so the store stays.
           if (!rooted || !gc_root_frame_marker_) {
             mlir::Value zero_value = builder_.create<mlir::LLVM::ZeroOp>(
                 loc, elem_type).getResult();
             builder_.create<mlir::LLVM::StoreOp>(loc, zero_value, slot);
           }
-          if (rooted) register_gc_root(slot, op.result.type, loc);
+          if (rooted) {
+            register_gc_root(
+                slot,
+                rooted_cell_slot
+                    ? Type::managed_pointer_type(op.result.type.element_type())
+                    : op.result.type,
+                loc);
+          }
         }
         set(op.result, slot);
         return true;
@@ -6129,8 +6170,10 @@ class FunctionTranslator {
           set(op.result, result);
           return true;
         }
-        if (op.callee == "memory.allocate" && op.result.is_valid() &&
-            op.result.type.is_pointer()) {
+        if ((op.callee == "memory.allocate" ||
+             op.callee == "closure.alloc_env" ||
+             op.callee == "closure.alloc_cell") &&
+            op.result.is_valid() && op.result.type.is_pointer()) {
           const auto stack_alloc = stack_allocations_.find(op.result.id);
           if (stack_alloc != stack_allocations_.end() &&
               stack_alloc->second.kind == StackAllocationLayout::Kind::RawPointer) {
@@ -6311,6 +6354,21 @@ class FunctionTranslator {
             const Type root_type = Type::managed_pointer_type(payload);
             std::vector<uint64_t> reference_offsets;
             collect_managed_reference_offsets(payload, 0, reference_offsets);
+            if (payload.is_struct() &&
+                payload.struct_name().rfind("ClosureEnv_", 0) == 0) {
+              uint64_t field_offset = 0;
+              const auto order = aggregate_physical_order(payload);
+              for (std::size_t decl_idx : order) {
+                const auto& field = payload.struct_fields()[decl_idx];
+                const uint64_t alignment = type_alignment(field.second);
+                field_offset = (field_offset + alignment - 1) & ~(alignment - 1);
+                if (field.first.rfind("__cell_", 0) == 0 &&
+                    field.second.is_pointer()) {
+                  reference_offsets.push_back(field_offset);
+                }
+                field_offset += type_size(field.second);
+              }
+            }
             mlir::Value root_slot = alloca_at_entry(llvm_ptr_type(ctx_), loc);
             if (!root_slot) {
               diag_.error("NRQ4005", op.location,
@@ -8429,6 +8487,142 @@ class FunctionTranslator {
         set(op.result, adapt_runtime_result(new_length, op.result.type, loc));
         return true;
       }
+
+      case tir::OpKind::ClosureNew:
+      case tir::OpKind::FunctionRef: {
+        // Emit or reuse an internal LLVMFuncOp trampoline wrapping the target
+        // func::FuncOp so `llvm.mlir.addressof` yields a valid function pointer.
+        const std::string& target_sym = op.callee;
+        const std::string tramp_sym = "__nrq_trampoline_" + target_sym;
+        auto tramp_fn = module_.lookupSymbol<mlir::LLVM::LLVMFuncOp>(tramp_sym);
+        if (!tramp_fn) {
+          const auto found_fn = module_functions_.find(target_sym);
+          if (found_fn == module_functions_.end() || found_fn->second == nullptr) {
+            diag_.error("NRQ4005", op.location,
+                        "internal: unresolved closure/function symbol '" + target_sym + "'");
+            return false;
+          }
+          const tir::Function& target_fn = *found_fn->second;
+          mlir::Type ret_mlir;
+          if (target_fn.return_type().is_void()) {
+            ret_mlir = mlir::LLVM::LLVMVoidType::get(ctx_);
+          } else {
+            ret_mlir = tir_type_to_mlir(target_fn.return_type(), ctx_, builder_);
+            if (!ret_mlir) {
+              diag_.error("NRQ4005", op.location,
+                          "internal: unsupported closure return type for '" + target_sym + "'");
+              return false;
+            }
+          }
+          std::vector<mlir::Type> param_mlir;
+          param_mlir.reserve(target_fn.parameters().size());
+          for (const auto& p : target_fn.parameters()) {
+            mlir::Type pty = tir_type_to_mlir(p.type, ctx_, builder_);
+            if (!pty) {
+              diag_.error("NRQ4005", op.location,
+                          "internal: unsupported closure parameter type for '" + target_sym + "'");
+              return false;
+            }
+            param_mlir.push_back(pty);
+          }
+
+          mlir::OpBuilder::InsertionGuard guard(builder_);
+          builder_.setInsertionPointToEnd(module_.getBody());
+          auto tramp_ty = mlir::LLVM::LLVMFunctionType::get(ret_mlir, param_mlir);
+          tramp_fn = builder_.create<mlir::LLVM::LLVMFuncOp>(
+              loc, tramp_sym, tramp_ty, mlir::LLVM::Linkage::Internal);
+          mlir::Block* entry = new mlir::Block();
+          tramp_fn.getBody().push_back(entry);
+          llvm::SmallVector<mlir::Value> fwd_args;
+          fwd_args.reserve(param_mlir.size());
+          for (mlir::Type pty : param_mlir) {
+            fwd_args.push_back(entry->addArgument(pty, loc));
+          }
+          builder_.setInsertionPointToStart(entry);
+          if (target_fn.return_type().is_void()) {
+            builder_.create<mlir::func::CallOp>(
+                loc, target_sym, mlir::TypeRange{}, fwd_args);
+            builder_.create<mlir::LLVM::ReturnOp>(loc, mlir::ValueRange{});
+          } else {
+            auto call_target = builder_.create<mlir::func::CallOp>(
+                loc, target_sym, mlir::TypeRange{ret_mlir}, fwd_args);
+            builder_.create<mlir::LLVM::ReturnOp>(loc, call_target.getResult(0));
+          }
+        }
+
+        mlir::Value code_ptr = builder_.create<mlir::LLVM::AddressOfOp>(
+            loc, llvm_ptr_type(ctx_), tramp_sym).getResult();
+
+        if (op.kind == tir::OpKind::FunctionRef) {
+          set(op.result, code_ptr);
+          return true;
+        }
+
+        mlir::Value env_ptr = op.operand.is_valid()
+            ? get(op.operand)
+            : builder_.create<mlir::LLVM::ZeroOp>(loc, llvm_ptr_type(ctx_)).getResult();
+        mlir::Type fat_ty = tir_type_to_mlir(op.result.type, ctx_, builder_);
+        mlir::Value fat = builder_.create<mlir::LLVM::UndefOp>(loc, fat_ty).getResult();
+        fat = builder_.create<mlir::LLVM::InsertValueOp>(
+            loc, fat, code_ptr, builder_.getDenseI64ArrayAttr({0})).getResult();
+        fat = builder_.create<mlir::LLVM::InsertValueOp>(
+            loc, fat, env_ptr, builder_.getDenseI64ArrayAttr({1})).getResult();
+        set(op.result, fat);
+        return true;
+      }
+
+      case tir::OpKind::CallIndirect: {
+        mlir::Value callee_val = get(op.operand);
+        if (!callee_val) return false;
+        const bool is_fat_closure = op.operand.type.is_function();
+        const Type fn_sig = is_fat_closure ? op.operand.type
+                                           : op.operand.type.element_type();
+
+        mlir::Value code_ptr;
+        llvm::SmallVector<mlir::Value> call_operands;
+        std::vector<mlir::Type> param_types;
+
+        if (is_fat_closure) {
+          code_ptr = builder_.create<mlir::LLVM::ExtractValueOp>(
+              loc, callee_val, builder_.getDenseI64ArrayAttr({0})).getResult();
+          mlir::Value env_ptr = builder_.create<mlir::LLVM::ExtractValueOp>(
+              loc, callee_val, builder_.getDenseI64ArrayAttr({1})).getResult();
+          call_operands.push_back(code_ptr);
+          call_operands.push_back(env_ptr);
+          param_types.push_back(llvm_ptr_type(ctx_));
+        } else {
+          code_ptr = callee_val;
+          call_operands.push_back(code_ptr);
+        }
+
+        for (std::size_t i = 0; i < op.arguments.size(); ++i) {
+          mlir::Value arg_val = get(op.arguments[i]);
+          if (!arg_val) return false;
+          call_operands.push_back(arg_val);
+          const Type ptype = i < fn_sig.function_parameters().size()
+                                 ? fn_sig.function_parameters()[i]
+                                 : op.arguments[i].type;
+          mlir::Type p_mlir = tir_type_to_mlir(ptype, ctx_, builder_);
+          if (!p_mlir) p_mlir = arg_val.getType();
+          param_types.push_back(p_mlir);
+        }
+
+        const bool returns_void = !op.result.is_valid() || op.result.type.is_void();
+        mlir::Type ret_ty = returns_void
+            ? mlir::Type(mlir::LLVM::LLVMVoidType::get(ctx_))
+            : tir_type_to_mlir(op.result.type, ctx_, builder_);
+        auto llvm_fn_ty = mlir::LLVM::LLVMFunctionType::get(ret_ty, param_types);
+        auto indirect_call = builder_.create<mlir::LLVM::CallOp>(
+            loc, llvm_fn_ty, call_operands);
+        if (!returns_void && indirect_call->getNumResults() != 0) {
+          mlir::Value result = indirect_call.getResult();
+          root_managed_references_and_release_handoffs(
+              result, op.result.type, loc,
+              gc_roots_.rooted_call_results.count(op.result.id) != 0);
+          set(op.result, result);
+        }
+        return true;
+      }
     }
     return true;
   }
@@ -8498,6 +8692,7 @@ class FunctionTranslator {
   // TIR have their pointer ownership erased, so a store through a field address or
   // a collected payload's reference counts are read from here.
   const StructFieldTable* struct_types_ = nullptr;
+  const std::unordered_map<std::string, const tir::Function*>& module_functions_;
   // TIR value ids that name a field the catalog declares as a shared pointer. A
   // GEP's own type has that erased, so the ids are recorded where the field is
   // addressed and read where it is written.
@@ -9286,6 +9481,13 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
       if (op.kind == tir::OpKind::Call && op.callee == "env.args")
         module_reads_process_arguments = true;
 
+  // Map function symbol names to their TIR declarations so closure/function
+  // trampolines can inspect exact parameter and return types.
+  std::unordered_map<std::string, const tir::Function*> module_functions;
+  for (const auto& tir_fn : tir_module.functions()) {
+    if (tir_fn) module_functions.emplace(tir_fn->name(), tir_fn.get());
+  }
+
   for (const auto& tir_fn : tir_module.functions()) {
     mlir::Type ret_type;
     if (tir_fn->return_type().is_void()) {
@@ -9464,15 +9666,34 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
     // strategies first; suppressing its Drop here is what already happens there.
     std::unordered_set<int> collector_sites;
     std::unordered_set<int> collector_owned;
-    if (struct_types) {
+    {
       const tir::LifetimeAnalysis collector_lifetimes =
           tir::LifetimeAnalysis::analyze(lowered_fn, struct_types);
       for (const auto& entry : collector_lifetimes.sites()) {
-        if (!entry.second.cyclic_payload) continue;
-        collector_sites.insert(entry.first);
-        collector_owned.insert(entry.first);
-        collector_owned.insert(entry.second.aliases.begin(),
-                               entry.second.aliases.end());
+        if (struct_types && entry.second.cyclic_payload) {
+          collector_sites.insert(entry.first);
+          collector_owned.insert(entry.first);
+          collector_owned.insert(entry.second.aliases.begin(),
+                                 entry.second.aliases.end());
+          continue;
+        }
+      }
+      // Every closure environment / captured-cell allocation that was NOT
+      // claimed by a bounded arena/pool region must be GC-allocated (e.g.
+      // escaping closures returned from functions, or envs holding managed
+      // references).
+      for (const tir::Op& op : lowered_fn.operations()) {
+        if (op.kind == tir::OpKind::Call && op.result.is_valid() &&
+            (op.callee == "closure.alloc_env" ||
+             op.callee == "closure.alloc_cell") &&
+            selection.region_aliases.count(op.result.id) == 0 &&
+            selection.pool_aliases.count(op.result.id) == 0) {
+          collector_sites.insert(op.result.id);
+          collector_owned.insert(op.result.id);
+          if (const tir::AllocationSite* site = collector_lifetimes.site(op.result.id)) {
+            collector_owned.insert(site->aliases.begin(), site->aliases.end());
+          }
+        }
       }
     }
     // Both region kinds own the storage, so neither may also see a per-binding
@@ -9540,7 +9761,8 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
         std::move(selection.arena_call_regions),
         arena_plan.promoted_callees, std::move(forwarded_call_results),
         std::move(selection.activation_sites), std::move(collector_sites),
-        serves_from_caller, payload_field_releases, struct_types);
+        serves_from_caller, payload_field_releases, struct_types,
+        module_functions);
     if (!translator.translate()) return nullptr;
 
     builder.setInsertionPointAfter(func_op);

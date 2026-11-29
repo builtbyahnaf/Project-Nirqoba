@@ -620,6 +620,7 @@ class MarkTailCallsPass
 
       auto caller = call->getParentOfType<mlir::LLVM::LLVMFuncOp>();
       if (!caller || caller.isExternal()) return;
+      if (!call.getCalleeAttr()) return;
       auto callee = mlir::SymbolTable::lookupNearestSymbolFrom<
           mlir::LLVM::LLVMFuncOp>(call, call.getCalleeAttr());
       if (!callee || callee.isExternal()) return;
