@@ -386,7 +386,9 @@ class Printer {
         return static_cast<const NameExpr&>(expr).name();
       case Expr::Kind::Call: {
         const auto& call = static_cast<const CallExpr&>(expr);
-        std::string text = call.callee() + "(";
+        std::string text = call.callee_expr()
+                               ? expression(*call.callee_expr()) + "("
+                               : call.callee() + "(";
         for (std::size_t index = 0; index < call.arguments().size(); ++index) {
           if (index != 0) text += ", ";
           text += expression(*call.arguments()[index]);

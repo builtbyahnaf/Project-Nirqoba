@@ -116,3 +116,39 @@ TEST(ParserTest, ClosureWithoutABlockIsRejected) {
 
   ASSERT_TRUE(diag.has_errors());
 }
+
+TEST(ParserTest, FunctionTypeAnnotationsAndPipeClosuresParse) {
+  DiagnosticEngine diag;
+  SourceFile src("fn_types.nrqba",
+                 "extern void function qsort(ptr void base, u64 n, u64 sz, ptr function cmp);\n"
+                 "fn(int) -> int function make_adder(int n) {\n"
+                 "  let fn(int) -> int cb = |x: int| -> int { return x + n; };\n"
+                 "  return cb;\n"
+                 "}\n"
+                 "int function main() {\n"
+                 "  var v = make_adder(5)(10);\n"
+                 "  return v;\n"
+                 "}");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+  Parser parser(std::move(tokens), diag);
+  auto program = parser.parse_program();
+
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(program != nullptr);
+  ASSERT_EQ(program->functions().size(), 3u);
+  // extern qsort has ptr function as 4th parameter
+  ASSERT_TRUE(program->functions()[0]->parameters()[3].type.is_c_function_pointer());
+  ASSERT_TRUE(program->functions()[0]->parameters()[3].type.element_type().is_any_function());
+  // make_adder returns fn(int) -> int
+  ASSERT_TRUE(program->functions()[1]->return_type().is_function());
+  ASSERT_EQ(program->functions()[1]->return_type().function_parameters().size(), 1u);
+  ASSERT_TRUE(program->functions()[1]->return_type().function_return_type().is_int());
+  // main calls make_adder(5)(10) as an indirect call
+  const auto& main_decl =
+      static_cast<const VariableDeclarationStmt&>(*program->functions()[2]->body().statements()[0]);
+  ASSERT_EQ(main_decl.initializer().kind(), Expr::Kind::Call);
+  const auto& outer_call = static_cast<const CallExpr&>(main_decl.initializer());
+  ASSERT_TRUE(outer_call.is_indirect_call());
+  ASSERT_TRUE(outer_call.callee_expr() != nullptr);
+}

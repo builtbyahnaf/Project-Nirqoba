@@ -416,6 +416,7 @@ class AsyncBindingRewriter {
       case Expr::Kind::CharLiteral:
       case Expr::Kind::StringLiteral:
       case Expr::Kind::BoolLiteral:
+      case Expr::Kind::Closure:
         return;
     }
   }
@@ -1152,6 +1153,9 @@ unique_ptr<Program> Parser::parse_program() {
          (peek().text == "Result" || peek().text == "Task") &&
          peek(1).kind == TokenKind::Less) ||
         check(TokenKind::KwAsync) || is_type_keyword(peek().kind) ||
+        (check(TokenKind::KwFn) && peek(1).kind == TokenKind::LParen) ||
+        (check(TokenKind::Identifier) && peek().text == "ptr" &&
+         (peek(1).kind == TokenKind::KwFn || peek(1).kind == TokenKind::KwFunction)) ||
         (check(TokenKind::Identifier) &&
          (peek(1).kind == TokenKind::KwFunction || pointer_return_type_ahead() ||
           (peek().text == "managed" && peek(1).kind == TokenKind::Less)))) {
@@ -1715,10 +1719,31 @@ Type Parser::parse_type_annotation() {
   // the specification's form. The recursion consumes the complete inner type,
   // including its array suffixes, so `ptr int[4]` is a pointer to an array.
   if (check(TokenKind::Identifier) && peek().text == "ptr" &&
+      peek(1).kind == TokenKind::KwFunction) {
+    advance();  // 'ptr'
+    advance();  // 'function'
+    base_type = Type::pointer_type(Type::any_function_type());
+  } else if (check(TokenKind::Identifier) && peek().text == "ptr" &&
       (is_type_keyword(peek(1).kind) || peek(1).kind == TokenKind::Identifier ||
-       peek(1).kind == TokenKind::LParen)) {
+       peek(1).kind == TokenKind::LParen || peek(1).kind == TokenKind::KwFn)) {
     advance();  // 'ptr'
     base_type = Type::pointer_type(parse_type_annotation());
+  } else if (check(TokenKind::KwFn)) {
+    advance();  // 'fn'
+    expect(TokenKind::LParen, "after 'fn' in function type");
+    vector<Type> param_types;
+    if (!check(TokenKind::RParen)) {
+      do {
+        if (check(TokenKind::RParen)) break;
+        param_types.push_back(parse_type_annotation());
+      } while (match(TokenKind::Comma));
+    }
+    expect(TokenKind::RParen, "to close function type parameter list");
+    Type ret_type = Type::void_type();
+    if (match(TokenKind::Arrow)) {
+      ret_type = parse_type_annotation();
+    }
+    base_type = Type::function_type(move(param_types), ret_type);
   } else
   if (check(TokenKind::Identifier) && peek().text == "managed" &&
       peek(1).kind == TokenKind::Less) {
@@ -2063,9 +2088,18 @@ StmtPtr Parser::parse_destructuring() {
 
 bool Parser::starts_type_first_declaration() const {
   if (is_type_keyword(peek().kind)) return true;
+  if (peek().kind == TokenKind::KwFn && peek(1).kind == TokenKind::LParen) {
+    const std::size_t after_type = skip_type_tokens(0);
+    if (after_type > 0 && peek(after_type).kind == TokenKind::Identifier) {
+      const TokenKind after_name = peek(after_type + 1).kind;
+      return after_name == TokenKind::Equal || after_name == TokenKind::Semicolon;
+    }
+    return false;
+  }
   if (!check(TokenKind::Identifier) && peek().kind != TokenKind::LParen) return false;
   if (peek().text == "ptr" &&
-      (is_type_keyword(peek(1).kind) || peek(1).kind == TokenKind::Identifier))
+      (is_type_keyword(peek(1).kind) || peek(1).kind == TokenKind::Identifier ||
+       peek(1).kind == TokenKind::KwFn || peek(1).kind == TokenKind::KwFunction))
     return true;
   if (peek().text == "managed" && peek(1).kind == TokenKind::Less) return true;
   if ((peek().text == "owned_array" || peek().text == "array_view" ||
@@ -2089,14 +2123,30 @@ bool Parser::starts_type_first_declaration() const {
 std::size_t Parser::skip_type_tokens(std::size_t offset) const {
   if (peek(offset).kind == TokenKind::EndOfFile) return offset;
 
-  if (peek(offset).text == "ptr" &&
+  if (peek(offset).text == "ptr" && peek(offset + 1).kind == TokenKind::KwFunction) {
+    offset += 2;
+  } else if (peek(offset).text == "ptr" &&
       (is_type_keyword(peek(offset + 1).kind) ||
        peek(offset + 1).kind == TokenKind::Identifier ||
-       peek(offset + 1).kind == TokenKind::LParen)) {
+       peek(offset + 1).kind == TokenKind::LParen ||
+       peek(offset + 1).kind == TokenKind::KwFn)) {
     return skip_type_tokens(offset + 1);
-  }
-
-  if (peek(offset).kind == TokenKind::LParen) {
+  } else if (peek(offset).kind == TokenKind::KwFn &&
+             peek(offset + 1).kind == TokenKind::LParen) {
+    ++offset;  // 'fn'
+    int depth = 0;
+    while (true) {
+      const TokenKind kind = peek(offset).kind;
+      if (kind == TokenKind::EndOfFile) return offset;
+      if (kind == TokenKind::LParen) ++depth;
+      else if (kind == TokenKind::RParen) --depth;
+      ++offset;
+      if (depth == 0) break;
+    }
+    if (peek(offset).kind == TokenKind::Arrow) {
+      offset = skip_type_tokens(offset + 1);
+    }
+  } else if (peek(offset).kind == TokenKind::LParen) {
     // A tuple type: skip to the parenthesis that closes the one we are on.
     int depth = 0;
     while (true) {
@@ -2824,6 +2874,10 @@ ExprPtr Parser::parse_postfix() {
       ExprPtr index = parse_expression();
       expect(TokenKind::RBracket, "to close array index");
       expr = make_unique<IndexExpr>(expr->location(), move(expr), move(index));
+    } else if (match(TokenKind::LParen)) {
+      vector<ExprPtr> arguments = parse_argument_list();
+      expect(TokenKind::RParen, "to close the call");
+      expr = make_unique<CallExpr>(expr->location(), move(expr), move(arguments));
     } else if (match(TokenKind::PlusPlus)) {
       expr = make_unique<UnaryExpr>(expr->location(), UnaryOp::PostIncrement,
                                     move(expr));
@@ -2920,21 +2974,31 @@ ExprPtr Parser::parse_struct_init(string struct_name, SourceLocation location) {
   }
 }
 
-// `fn (a: int, b: int) -> int { ... }`. Parsing stops at the node: the parameter
-// list, the return type and the block are what the source said, and turning them
-// into a function with a captured environment is semantic analysis' decision.
+// `fn (a: int, b: int) -> int { ... }` or `fn (int a, int b) -> int { ... }`.
+// Parsing stops at the node: the parameter list, the return type and the block
+// are what the source said, and turning them into a function with a captured
+// environment is semantic analysis' decision.
 ExprPtr Parser::parse_closure() {
   const Token fn_token = advance();  // 'fn'
   expect(TokenKind::LParen, "after 'fn'");
   vector<Parameter> parameters;
   if (!check(TokenKind::RParen)) {
     do {
-      const Token name = expect(TokenKind::Identifier, "to name the closure parameter");
-      expect(TokenKind::Colon, "after the closure parameter name");
+      if (check(TokenKind::RParen)) break;
       Parameter parameter;
-      parameter.name = name.text;
-      parameter.location = name.location;
-      parameter.type = parse_type_annotation();
+      if (check(TokenKind::Identifier) && peek(1).kind == TokenKind::Colon) {
+        const Token name = advance();
+        advance();  // ':'
+        parameter.name = name.text;
+        parameter.location = name.location;
+        parameter.type = parse_type_annotation();
+      } else {
+        const Token start = peek();
+        parameter.type = parse_type_annotation();
+        const Token name = expect(TokenKind::Identifier, "to name the closure parameter");
+        parameter.name = name.text;
+        parameter.location = start.location;
+      }
       parameters.push_back(move(parameter));
     } while (match(TokenKind::Comma));
   }
@@ -2949,6 +3013,46 @@ ExprPtr Parser::parse_closure() {
   }
   auto body = parse_block();
   return make_unique<ClosureExpr>(fn_token.location, move(parameters), return_type,
+                                  move(body));
+}
+
+// `|a: int, b: int| -> int { ... }` or `|| -> int { ... }`.
+ExprPtr Parser::parse_pipe_closure() {
+  const Token start = advance();  // '|' or '||'
+  vector<Parameter> parameters;
+  if (start.kind == TokenKind::Pipe && !check(TokenKind::Pipe)) {
+    do {
+      if (check(TokenKind::Pipe)) break;
+      Parameter parameter;
+      if (check(TokenKind::Identifier) && peek(1).kind == TokenKind::Colon) {
+        const Token name = advance();
+        advance();  // ':'
+        parameter.name = name.text;
+        parameter.location = name.location;
+        parameter.type = parse_type_annotation();
+      } else {
+        const Token param_start = peek();
+        parameter.type = parse_type_annotation();
+        const Token name = expect(TokenKind::Identifier, "to name the closure parameter");
+        parameter.name = name.text;
+        parameter.location = param_start.location;
+      }
+      parameters.push_back(move(parameter));
+    } while (match(TokenKind::Comma));
+  }
+  if (start.kind == TokenKind::Pipe) {
+    expect(TokenKind::Pipe, "to close the closure parameter list");
+  }
+  Type return_type = Type::error();
+  if (match(TokenKind::Arrow)) return_type = parse_type_annotation();
+  if (!check(TokenKind::LBrace)) {
+    error_at(peek(), diag::kClosureNotLowered,
+             "a closure body must be a block: '|a: int| -> int { ... }'");
+    return make_unique<ClosureExpr>(start.location, move(parameters),
+                                    return_type, nullptr);
+  }
+  auto body = parse_block();
+  return make_unique<ClosureExpr>(start.location, move(parameters), return_type,
                                   move(body));
 }
 
@@ -2973,6 +3077,9 @@ ExprPtr Parser::parse_primary() {
       return make_unique<BoolLiteralExpr>(token.location, true);
     case TokenKind::KwFn:
       return parse_closure();
+    case TokenKind::Pipe:
+    case TokenKind::PipePipe:
+      return parse_pipe_closure();
     case TokenKind::KwFalse:
       advance();
       return make_unique<BoolLiteralExpr>(token.location, false);

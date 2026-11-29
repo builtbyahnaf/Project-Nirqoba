@@ -268,10 +268,24 @@ class NameExpr : public Expr {
   const std::string& name() const { return name_; }
   const FoldedConstant& folded_constant() const { return folded_constant_; }
   void set_folded_constant(FoldedConstant value) { folded_constant_ = std::move(value); }
+  // When a name refers to a top-level function used as a first-class value,
+  // Sema records its resolved link symbol here.
+  const std::string& function_ref_symbol() const { return function_ref_symbol_; }
+  void set_function_ref_symbol(std::string symbol) { function_ref_symbol_ = std::move(symbol); }
+  bool is_function_ref() const { return !function_ref_symbol_.empty(); }
+  // When a capture-free closure binding or named function degrades to a raw
+  // C function pointer at an FFI or `ptr fn` boundary.
+  bool degrades_to_c_fn_ptr() const { return degrade_to_c_fn_ptr_; }
+  void set_degrade_to_c_fn_ptr(bool degrade = true) { degrade_to_c_fn_ptr_ = degrade; }
+  const std::string& c_fn_symbol() const { return c_fn_symbol_; }
+  void set_c_fn_symbol(std::string symbol) { c_fn_symbol_ = std::move(symbol); }
 
  private:
   std::string name_;
   FoldedConstant folded_constant_;
+  std::string function_ref_symbol_;
+  bool degrade_to_c_fn_ptr_ = false;
+  std::string c_fn_symbol_;
 };
 
 class CallExpr : public Expr {
@@ -290,8 +304,24 @@ class CallExpr : public Expr {
            std::vector<ExprPtr> arguments)
       : Expr(Kind::Call, std::move(location)), callee_(std::move(member)),
         arguments_(std::move(arguments)), receiver_(std::move(receiver)) {}
+  // An indirect call through a value expression: `make_adder(5)(10)` or `cb(x)`.
+  CallExpr(SourceLocation location, ExprPtr callee_expr, std::vector<ExprPtr> arguments)
+      : Expr(Kind::Call, std::move(location)),
+        arguments_(std::move(arguments)),
+        callee_expr_(std::move(callee_expr)),
+        indirect_call_(true) {}
   const Expr* receiver() const { return receiver_.get(); }
   ExprPtr& receiver_ref() { return receiver_; }
+  const Expr* callee_expr() const { return callee_expr_.get(); }
+  ExprPtr& callee_expr_ref() { return callee_expr_; }
+  void set_callee_expr(ExprPtr expr) {
+    callee_expr_ = std::move(expr);
+    indirect_call_ = callee_expr_ != nullptr;
+  }
+  bool is_indirect_call() const { return indirect_call_; }
+  void set_indirect_call(bool indirect = true) { indirect_call_ = indirect; }
+  bool is_c_function_pointer_call() const { return c_fn_ptr_call_; }
+  void set_c_function_pointer_call(bool c_call = true) { c_fn_ptr_call_ = c_call; }
   const std::string& callee() const { return callee_; }
   const std::vector<ExprPtr>& arguments() const { return arguments_; }
   std::vector<ExprPtr>& arguments_mut() { return arguments_; }
@@ -341,9 +371,12 @@ class CallExpr : public Expr {
   std::string callee_;
   std::vector<ExprPtr> arguments_;
   ExprPtr receiver_{};
+  ExprPtr callee_expr_{};
   Type generic_argument_;
   std::string resolved_symbol_;
   bool method_call_ = false;
+  bool indirect_call_ = false;
+  bool c_fn_ptr_call_ = false;
   bool external_call_ = false;
   std::vector<Type> external_parameter_types_;
   std::vector<bool> external_out_parameters_;
@@ -573,6 +606,8 @@ class VariableDeclarationStmt : public Stmt {
   ExprPtr& initializer_ref() { return initializer_; }
   const std::string& cleanup_callee() const { return cleanup_callee_; }
   void set_cleanup_callee(std::string callee) { cleanup_callee_ = std::move(callee); }
+  bool is_boxed_capture() const { return boxed_capture_; }
+  void set_boxed_capture(bool boxed = true) { boxed_capture_ = boxed; }
 
  private:
   BindingKind binding_;
@@ -582,6 +617,7 @@ class VariableDeclarationStmt : public Stmt {
   ExprPtr initializer_;
   std::string cleanup_callee_;
   bool nullable_ = false;
+  bool boxed_capture_ = false;
 };
 
 class DestructuringStmt : public Stmt {
@@ -1016,6 +1052,9 @@ struct Parameter {
   // an `extern` parameter uses it, where it is the address of the caller's own
   // storage.
   bool out = false;
+  // Set by Sema when a mutable parameter is captured by a closure and needs
+  // a shared cell so mutations stay visible across the closure and its frame.
+  bool boxed_capture = false;
 };
 
 class StructDecl {
@@ -1306,6 +1345,15 @@ class Program {
 // of the program.
 class ClosureExpr : public Expr {
  public:
+  struct Capture {
+    std::string name;
+    std::string field_name;
+    Type type;
+    // True when the captured outer binding is a mutable `var` stored in a
+    // CDMM-allocated cell pointer (`ptr T`) so mutations are shared.
+    bool by_cell = false;
+  };
+
   ClosureExpr(SourceLocation location, std::vector<Parameter> parameters,
               Type return_type, std::unique_ptr<BlockStmt> body)
       : Expr(Kind::Closure, std::move(location)),
@@ -1314,16 +1362,36 @@ class ClosureExpr : public Expr {
         body_(std::move(body)) {}
 
   const std::vector<Parameter>& parameters() const { return parameters_; }
+  std::vector<Parameter>& parameters_mut() { return parameters_; }
   // Invalid when the source left the return type out: `fn (a: int) { ... }`.
   Type return_type() const { return return_type_; }
+  void set_return_type(Type type) { return_type_ = type; }
   bool has_return_annotation() const { return return_type_.is_valid(); }
   const BlockStmt& body() const { return *body_; }
   BlockStmt& body_ref() { return *body_; }
+  std::unique_ptr<BlockStmt> take_body() { return std::move(body_); }
+  bool has_body() const { return body_ != nullptr; }
+
+  const std::string& generated_symbol() const { return generated_symbol_; }
+  void set_generated_symbol(std::string symbol) { generated_symbol_ = std::move(symbol); }
+  const std::string& c_function_symbol() const { return c_function_symbol_; }
+  void set_c_function_symbol(std::string symbol) { c_function_symbol_ = std::move(symbol); }
+  Type env_struct_type() const { return env_struct_type_; }
+  void set_env_struct_type(Type type) { env_struct_type_ = type; }
+  const std::vector<Capture>& captures() const { return captures_; }
+  void set_captures(std::vector<Capture> captures) { captures_ = std::move(captures); }
+  bool degrades_to_c_fn_ptr() const { return degrade_to_c_fn_ptr_; }
+  void set_degrade_to_c_fn_ptr(bool degrade = true) { degrade_to_c_fn_ptr_ = degrade; }
 
  private:
   std::vector<Parameter> parameters_;
   Type return_type_;
   std::unique_ptr<BlockStmt> body_;
+  std::string generated_symbol_;
+  std::string c_function_symbol_;
+  Type env_struct_type_;
+  std::vector<Capture> captures_;
+  bool degrade_to_c_fn_ptr_ = false;
 };
 
 }  // namespace nirq
