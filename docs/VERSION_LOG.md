@@ -12,11 +12,11 @@ recorded below is made under that authority.
 
 ---
 
-## Version 0.791-beta
+## Version 0.831-beta
 
 ### Summary of Changes (since `0.784-beta`)
 
-Release label `0.784-beta` -> `0.791-beta`. Macro Phase 14 is a measured memory and
+Release label `0.784-beta` -> `0.831-beta`. Macro Phase 14 is a measured memory and
 collector pass over the V1.0 runtime. The phase kept one optimization that moved the
 needle and recorded two that did not: shared-field registration no longer takes two
 locks per object, the H0 thread-local allocation buffer stays off the allocation path

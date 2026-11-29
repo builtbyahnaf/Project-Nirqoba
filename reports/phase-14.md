@@ -1,6 +1,6 @@
 # Macro Phase 14 — Measured Memory and Collector Optimization
 
-**Version:** `0.791-beta`
+**Version:** `0.831-beta`
 **Baseline:** `0.784-beta` (Macro Phase 13 — channels, streams, coroutine locks, timeouts)
 **Starting commit:** `a07abf8d`
 **Date:** 29 November 2026
@@ -17,7 +17,7 @@ the V1.0 language and coroutine runtime in place. The brief was:
 | H0 TLAB redesign addressing KD-002 | Reachability implemented and probed; the regime still loses to the locked path, so it was reverted | Rejected on measurement |
 | Verification | 2 new unit tests, 1 new integration fixture, full suites re-run | Done |
 | `stress_test_5` measurement | Wall clock and peak RSS against the pre-optimization baseline | Done |
-| Version bump | `0.791-beta`, phase identifier `14` | Done |
+| Version bump | `0.831-beta`, phase identifier `14` | Done |
 
 The phase was run measurement-first. Every optimization below is either shipped with a
 measured win or rejected with the numbers that rejected it.
@@ -209,7 +209,7 @@ plus the pre-optimization baseline recorded at the start of the phase:
 |---|---|---|---|
 | Baseline (`0.784-beta`, start of phase) | 24.4 ms | 10.6 MiB | 1.04x |
 | C reference (start of phase) | 23.4 ms | 10.3 MiB | 1.00x |
-| **Phase 14 (`0.791-beta`)** | 23.7 ms | 10.8 MiB | **1.26x** |
+| **Phase 14 (`0.831-beta`)** | 23.7 ms | 10.8 MiB | **1.26x** |
 | C reference (end of phase) | 18.4 ms | 10.3 MiB | 1.00x |
 
 Peak RSS is unchanged within noise (10.8 vs 10.6 MiB, +0.2 MiB, no regression in the
@@ -246,8 +246,8 @@ claimed as done here.
 | `tests/unit/gc_test.cpp` | `RepeatedSharedFieldRegistrationOnOnePageStaysIdempotent` |
 | `tests/unit/gc_inline_tlab_test.cpp` | `ExhaustedH0SlabDeclinesThenResumesAfterTheSlowPath` |
 | `tests/integration/positive/gc_safepoint_tlab_burst/` | new fixture (program + expectations) |
-| `CMakeLists.txt`, `compiler/include/nirqoba/Version.h.in` | `0.791-beta`, phase `14` |
-| `docs/VERSION_LOG.md` | `0.791-beta` entry |
+| `CMakeLists.txt`, `compiler/include/nirqoba/Version.h.in` | `0.831-beta`, phase `14` |
+| `docs/VERSION_LOG.md` | `0.831-beta` entry |
 
 ## 11. Ready for Phase 15
 
