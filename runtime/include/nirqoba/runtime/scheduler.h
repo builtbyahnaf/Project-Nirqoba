@@ -47,6 +47,30 @@ void nrq_task_release(void* handle);
 void* nrq_task_sleep(int64_t milliseconds);
 void* nrq_task_io_work(int64_t milliseconds, int64_t payload);
 
+// A pending completion token: a suspended task with no step of its own that a
+// runtime subsystem (channel, stream, async mutex) resolves once the operation
+// it stands for can finish. The waiting coroutine suspends on it exactly like on
+// a spawned task, so cancellation and structured-concurrency scopes apply to a
+// pending operation with no extra machinery.
+//
+// The token is created already suspended and holds one reference for the
+// resolver: `nrq_task_resolve` completes it with a packed result and drops that
+// reference, and calling it again on the same token is a use-after-release.
+void* nrq_task_pending(void);
+void nrq_task_resolve(void* handle, int64_t result_bits);
+void nrq_task_resolve_cancelled(void* handle);
+
+// Timeout regions (`with_timeout(duration) { ... }`). Entering one opens a child
+// scope and arms a timer against the I/O reactor; expiry cancels the scope, so
+// every suspension point inside aborts and the deadline error propagates out of
+// the region's exit like any other scope failure.
+#define NRQ_TIMEOUT_ERROR 124
+
+void* nrq_timeout_enter(int64_t milliseconds);
+// Disarms the timer, closes the region's scope, and reports 1 when the deadline
+// had already expired.
+int32_t nrq_timeout_exit(void* state);
+
 // Coroutine suspension, continuation registration, and awaiting.
 int64_t nrq_task_await_sync(void* handle);
 int32_t nrq_task_suspend_on(void* target_handle);

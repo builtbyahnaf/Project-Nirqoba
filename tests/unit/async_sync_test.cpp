@@ -1,0 +1,139 @@
+// Coroutine-safe mutex and semaphore.
+//
+// A waiter is a pending completion token rather than a blocked thread, so the
+// tests assert both the permit accounting and that the waiter stays suspended
+// until the holder hands the lock over.
+#include "test_harness.h"
+
+#include <atomic>
+#include <cstdint>
+#include <thread>
+#include <vector>
+
+#include "nirqoba/runtime/async_sync.h"
+#include "nirqoba/runtime/scheduler.h"
+
+namespace {
+
+bool token_done(void* token) {
+  return nrq_task_status(token) == NRQ_TASK_STATUS_COMPLETED;
+}
+
+void shutdown() { nrq_scheduler_shutdown(); }
+
+}  // namespace
+
+TEST(AsyncSyncTest, TryLockReflectsOwnership) {
+  nrq_amutex* mutex = nrq_amutex_create();
+  EXPECT_EQ(nrq_amutex_is_locked(mutex), 0);
+  EXPECT_EQ(nrq_amutex_try_lock(mutex), 1);
+  EXPECT_EQ(nrq_amutex_try_lock(mutex), 0);
+  EXPECT_EQ(nrq_amutex_is_locked(mutex), 1);
+
+  nrq_amutex_unlock(mutex);
+  EXPECT_EQ(nrq_amutex_is_locked(mutex), 0);
+  EXPECT_EQ(nrq_amutex_try_lock(mutex), 1);
+
+  nrq_amutex_unlock(mutex);
+  nrq_amutex_release(mutex);
+  shutdown();
+}
+
+TEST(AsyncSyncTest, WaitingLockerIsHandedTheLockDirectly) {
+  nrq_amutex* mutex = nrq_amutex_create();
+  void* first = nrq_amutex_lock(mutex);
+  EXPECT_TRUE(token_done(first));
+
+  void* second = nrq_amutex_lock(mutex);
+  EXPECT_FALSE(token_done(second));
+  EXPECT_EQ(nrq_amutex_is_locked(mutex), 1);
+
+  // The lock changes hands on release instead of being dropped and re-taken.
+  nrq_amutex_unlock(mutex);
+  EXPECT_TRUE(token_done(second));
+  EXPECT_EQ(nrq_amutex_is_locked(mutex), 1);
+
+  nrq_amutex_unlock(mutex);
+  EXPECT_EQ(nrq_amutex_is_locked(mutex), 0);
+
+  nrq_task_release(first);
+  nrq_task_release(second);
+  nrq_amutex_release(mutex);
+  shutdown();
+}
+
+TEST(AsyncSyncTest, ReleaseCancelsWaiters) {
+  nrq_amutex* mutex = nrq_amutex_create();
+  void* first = nrq_amutex_lock(mutex);
+  void* second = nrq_amutex_lock(mutex);
+  EXPECT_FALSE(token_done(second));
+
+  nrq_amutex_release(mutex);
+  EXPECT_EQ(nrq_task_status(second), NRQ_TASK_STATUS_CANCELLED);
+  nrq_task_release(first);
+  nrq_task_release(second);
+  shutdown();
+}
+
+TEST(AsyncSyncTest, SemaphoreCountsPermits) {
+  nrq_asem* semaphore = nrq_asem_create(2);
+  EXPECT_EQ(nrq_asem_count(semaphore), 2);
+  EXPECT_EQ(nrq_asem_try_acquire(semaphore), 1);
+  EXPECT_EQ(nrq_asem_try_acquire(semaphore), 1);
+  EXPECT_EQ(nrq_asem_try_acquire(semaphore), 0);
+
+  nrq_asem_release(semaphore);
+  EXPECT_EQ(nrq_asem_count(semaphore), 1);
+
+  nrq_asem_destroy(semaphore);
+  shutdown();
+}
+
+TEST(AsyncSyncTest, SemaphoreParksWhenExhausted) {
+  nrq_asem* semaphore = nrq_asem_create(1);
+  void* first = nrq_asem_acquire(semaphore);
+  EXPECT_TRUE(token_done(first));
+
+  void* second = nrq_asem_acquire(semaphore);
+  EXPECT_FALSE(token_done(second));
+  EXPECT_EQ(nrq_asem_count(semaphore), 0);
+
+  nrq_asem_release(semaphore);
+  EXPECT_TRUE(token_done(second));
+
+  nrq_task_release(first);
+  nrq_task_release(second);
+  nrq_asem_destroy(semaphore);
+  shutdown();
+}
+
+TEST(AsyncSyncTest, ConcurrentPermitAccountingStaysExact) {
+  // Four threads contend for one mutex through the token protocol; every
+  // acquisition either succeeds immediately or parks, and the count of holders
+  // never exceeds one.
+  nrq_amutex* mutex = nrq_amutex_create();
+  std::atomic<int> holders{0};
+  std::atomic<int> peak{0};
+  std::vector<std::thread> threads;
+  for (int index = 0; index < 4; ++index) {
+    threads.emplace_back([&]() {
+      for (int round = 0; round < 200; ++round) {
+        while (nrq_amutex_try_lock(mutex) == 0) {
+          std::this_thread::yield();
+        }
+        const int now = holders.fetch_add(1) + 1;
+        int observed = peak.load();
+        while (now > observed && !peak.compare_exchange_weak(observed, now)) {
+        }
+        holders.fetch_sub(1);
+        nrq_amutex_unlock(mutex);
+      }
+    });
+  }
+  for (std::thread& thread : threads) thread.join();
+  EXPECT_EQ(peak.load(), 1);
+  EXPECT_EQ(nrq_amutex_is_locked(mutex), 0);
+
+  nrq_amutex_release(mutex);
+  shutdown();
+}

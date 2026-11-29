@@ -1,0 +1,156 @@
+// Coroutine-safe mutex and semaphore.
+//
+// Waiting is expressed as a pending completion token rather than a thread block,
+// so a coroutine queued for a lock releases its worker immediately and is woken
+// by the holder. The lock itself is passed straight from the releasing task to
+// the longest waiter, which keeps acquisition in arrival order without a
+// thundering herd of retries.
+#include "nirqoba/runtime/async_sync.h"
+
+#include <deque>
+#include <mutex>
+
+#include "nirqoba/runtime/scheduler.h"
+
+struct nrq_amutex {
+  std::mutex mutex;
+  std::deque<void*> waiters;
+  bool locked = false;
+};
+
+struct nrq_asem {
+  std::mutex mutex;
+  std::deque<void*> waiters;
+  int64_t permits = 0;
+};
+
+extern "C" {
+
+nrq_amutex* nrq_amutex_create(void) { return new nrq_amutex(); }
+
+void* nrq_amutex_lock(nrq_amutex* mutex) {
+  if (mutex == nullptr) return nullptr;
+  void* token = nrq_task_pending();
+  bool acquired = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex->mutex);
+    if (!mutex->locked) {
+      mutex->locked = true;
+      acquired = true;
+    } else {
+      mutex->waiters.push_back(token);
+    }
+  }
+  if (acquired) nrq_task_resolve(token, 1);
+  return token;
+}
+
+int32_t nrq_amutex_try_lock(nrq_amutex* mutex) {
+  if (mutex == nullptr) return 0;
+  std::lock_guard<std::mutex> lock(mutex->mutex);
+  if (mutex->locked) return 0;
+  mutex->locked = true;
+  return 1;
+}
+
+void nrq_amutex_unlock(nrq_amutex* mutex) {
+  if (mutex == nullptr) return;
+  void* next = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex->mutex);
+    if (!mutex->locked) return;
+    if (!mutex->waiters.empty()) {
+      next = mutex->waiters.front();
+      mutex->waiters.pop_front();
+      // The lock stays held: it simply changes hands.
+    } else {
+      mutex->locked = false;
+    }
+  }
+  if (next != nullptr) nrq_task_resolve(next, 1);
+}
+
+int32_t nrq_amutex_is_locked(nrq_amutex* mutex) {
+  if (mutex == nullptr) return 0;
+  std::lock_guard<std::mutex> lock(mutex->mutex);
+  return mutex->locked ? 1 : 0;
+}
+
+void nrq_amutex_release(nrq_amutex* mutex) {
+  if (mutex == nullptr) return;
+  std::deque<void*> waiters;
+  {
+    std::lock_guard<std::mutex> lock(mutex->mutex);
+    waiters.swap(mutex->waiters);
+    mutex->locked = false;
+  }
+  for (void* waiter : waiters) nrq_task_resolve_cancelled(waiter);
+  delete mutex;
+}
+
+nrq_asem* nrq_asem_create(int64_t permits) {
+  auto* semaphore = new nrq_asem();
+  semaphore->permits = permits > 0 ? permits : 0;
+  return semaphore;
+}
+
+void* nrq_asem_acquire(nrq_asem* semaphore) {
+  if (semaphore == nullptr) return nullptr;
+  void* token = nrq_task_pending();
+  bool acquired = false;
+  {
+    std::lock_guard<std::mutex> lock(semaphore->mutex);
+    if (semaphore->permits > 0) {
+      --semaphore->permits;
+      acquired = true;
+    } else {
+      semaphore->waiters.push_back(token);
+    }
+  }
+  if (acquired) nrq_task_resolve(token, 1);
+  return token;
+}
+
+int32_t nrq_asem_try_acquire(nrq_asem* semaphore) {
+  if (semaphore == nullptr) return 0;
+  std::lock_guard<std::mutex> lock(semaphore->mutex);
+  if (semaphore->permits <= 0) return 0;
+  --semaphore->permits;
+  return 1;
+}
+
+void nrq_asem_release(nrq_asem* semaphore) {
+  if (semaphore == nullptr) return;
+  void* next = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(semaphore->mutex);
+    if (!semaphore->waiters.empty()) {
+      next = semaphore->waiters.front();
+      semaphore->waiters.pop_front();
+      // The permit goes straight to the waiter instead of being counted first.
+    } else {
+      ++semaphore->permits;
+    }
+  }
+  if (next != nullptr) nrq_task_resolve(next, 1);
+}
+
+int64_t nrq_asem_count(nrq_asem* semaphore) {
+  if (semaphore == nullptr) return 0;
+  std::lock_guard<std::mutex> lock(semaphore->mutex);
+  return semaphore->permits;
+}
+
+void nrq_asem_destroy(nrq_asem* semaphore) {
+  if (semaphore == nullptr) return;
+  std::deque<void*> waiters;
+  {
+    std::lock_guard<std::mutex> lock(semaphore->mutex);
+    waiters.swap(semaphore->waiters);
+    semaphore->permits = 0;
+  }
+  for (void* waiter : waiters) nrq_task_resolve_cancelled(waiter);
+  delete semaphore;
+}
+
+}  // extern "C"
