@@ -51,6 +51,9 @@ std::string_view op_name(OpKind kind) {
     case OpKind::Drop: return "drop";
     case OpKind::AggregateFieldDestroy: return "aggregate_field_destroy";
     case OpKind::Unreachable: return "unreachable";
+    case OpKind::ClosureNew: return "closure_new";
+    case OpKind::FunctionRef: return "function_ref";
+    case OpKind::CallIndirect: return "call_indirect";
   }
   return "unknown";
 }

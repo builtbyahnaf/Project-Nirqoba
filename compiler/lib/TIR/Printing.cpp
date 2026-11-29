@@ -192,6 +192,21 @@ string print_tir(const tir::Module& module) {
           break;
         case tir::OpKind::Unreachable:
           break;
+        case tir::OpKind::ClosureNew:
+          out << " @" << op.callee << ", " << value_name(op.operand)
+              << " : " << op.result.type.mangle();
+          break;
+        case tir::OpKind::FunctionRef:
+          out << " @" << op.callee << " : " << op.result.type.mangle();
+          break;
+        case tir::OpKind::CallIndirect:
+          out << " " << value_name(op.operand) << "(";
+          for (size_t i = 0; i < op.arguments.size(); ++i) {
+            if (i > 0) out << ", ";
+            out << value_name(op.arguments[i]);
+          }
+          out << ")";
+          break;
       }
       if (op.result.is_valid() && op.result.arena_id != 0)
         out << " arena=" << op.result.arena_id;

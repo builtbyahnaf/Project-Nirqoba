@@ -347,7 +347,7 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
     for (const tir::Op& op : operations) {
       if (op.kind == tir::OpKind::Return && op.operand.is_valid())
         returned_values.insert(op.operand.id);
-      if (op.kind == tir::OpKind::Call)
+      if (op.kind == tir::OpKind::Call || op.kind == tir::OpKind::CallIndirect)
         for (const tir::Value argument : op.arguments)
           if (argument.is_valid()) passed_arguments.insert(argument.id);
       if (!op.result.is_valid()) continue;
@@ -705,6 +705,10 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
         case tir::OpKind::Length:
         case tir::OpKind::DynamicIndex:
         case tir::OpKind::Unreachable:
+        case tir::OpKind::ClosureNew:
+        case tir::OpKind::FunctionRef:
+        case tir::OpKind::CallIndirect:
+        case tir::OpKind::AggregateFieldDestroy:
           break;
         case tir::OpKind::ArrayAppend: {
           // The operation mutates the array in place, so the slot stays the

@@ -118,6 +118,10 @@ enum class OpKind {
   // passing the storage to a callee.
   AggregateFieldDestroy,
   Unreachable,       // marks a block control never reaches (emitted at a dead merge point)
+  // Phase 15 closures & first-class functions:
+  ClosureNew,        // result = { @callee, operand (env_ptr or null) } : fn(...) -> R
+  FunctionRef,       // result = raw C function pointer @callee : ptr fn(...) -> R
+  CallIndirect,      // result = operand(arguments...) through fat pointer or C fn ptr
 };
 
 enum class UnaryOp {

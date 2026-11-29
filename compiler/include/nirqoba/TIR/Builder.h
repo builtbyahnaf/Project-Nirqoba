@@ -102,6 +102,9 @@ class TirBuilder {
   // destruction obligation as transferred rather than discharged.
   tir::Function* current_function_ = nullptr;
   std::vector<std::unordered_map<std::string, tir::Value>> scopes_;
+  // Alloca slot ids that hold a CDMM-allocated cell pointer (`ptr T`) for a
+  // mutable variable captured by a closure.
+  std::unordered_set<int> boxed_slots_;
   std::vector<LoopContext> loop_stack_;
   // `label:` name to TIR block id, for the function being lowered.
   std::unordered_map<std::string, int> function_labels_;

@@ -298,6 +298,7 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
   current_function_ = function_ir;
 
   scopes_.clear();
+  boxed_slots_.clear();
   loop_stack_.clear();
   deferred_expressions_.clear();
   conditional_depth_ = 0;
@@ -316,7 +317,8 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
                                     : ValueOwnership::Borrowed)
         : parameter.type.is_array_view()
         ? ValueOwnership::Borrowed
-        : ((parameter.type.is_pointer() || parameter.type.is_owned_array() ||
+        : (((parameter.type.is_pointer() && !parameter.type.is_c_function_pointer()) ||
+            parameter.type.is_owned_array() ||
             contains_owned_array(parameter.type) ||
             parameter.type.is_owned_string() ||
             parameter.type.is_dynamic_array())
@@ -337,6 +339,80 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
       function_ir->add_lifetime(std::move(lifetime));
     }
 
+    if (parameter.boxed_capture) {
+      const Type cell_ptr_type = Type::pointer_type(parameter.type);
+      tir::Value sz_val = function_ir->allocate_value(Type::u64_type());
+      {
+        tir::Op sz_op;
+        sz_op.kind = tir::OpKind::ConstantInt;
+        sz_op.location = parameter.location;
+        sz_op.result = sz_val;
+        sz_op.integer_value = static_cast<long long>(
+            std::max<uint64_t>(1, nirq::type_size(parameter.type)));
+        function_ir->add_operation(move(sz_op));
+      }
+      tir::Value cell_ptr = function_ir->allocate_value(cell_ptr_type);
+      {
+        tir::Op alloc_op;
+        alloc_op.kind = tir::OpKind::Call;
+        alloc_op.location = parameter.location;
+        alloc_op.callee = "closure.alloc_cell";
+        alloc_op.arguments.push_back(sz_val);
+        alloc_op.result = cell_ptr;
+        function_ir->add_operation(move(alloc_op));
+      }
+      tir::Value zero = function_ir->allocate_value(Type::u64_type());
+      {
+        tir::Op z;
+        z.kind = tir::OpKind::ConstantInt;
+        z.location = parameter.location;
+        z.result = zero;
+        z.integer_value = 0;
+        function_ir->add_operation(move(z));
+      }
+      tir::Value elem_ptr = function_ir->allocate_value(parameter.type);
+      {
+        tir::Op gep;
+        gep.kind = tir::OpKind::GetElementPtr;
+        gep.location = parameter.location;
+        gep.lhs = cell_ptr;
+        gep.operand = zero;
+        gep.field_index = -1;
+        gep.result = elem_ptr;
+        function_ir->add_operation(move(gep));
+      }
+      {
+        tir::Op init_store;
+        init_store.kind = tir::OpKind::Store;
+        init_store.location = parameter.location;
+        init_store.lhs = elem_ptr;
+        init_store.operand = param_val;
+        init_store.result = elem_ptr;
+        function_ir->add_operation(move(init_store));
+      }
+      tir::Value slot = function_ir->allocate_value(cell_ptr_type);
+      {
+        tir::Op alloca;
+        alloca.kind = tir::OpKind::Alloca;
+        alloca.location = parameter.location;
+        alloca.result = slot;
+        alloca.slot_name = parameter.name;
+        function_ir->add_operation(move(alloca));
+      }
+      {
+        tir::Op store;
+        store.kind = tir::OpKind::Store;
+        store.location = parameter.location;
+        store.lhs = slot;
+        store.operand = cell_ptr;
+        store.result = slot;
+        function_ir->add_operation(move(store));
+      }
+      boxed_slots_.insert(slot.id);
+      scopes_.back().emplace(parameter.name, slot);
+      continue;
+    }
+
     tir::Value slot = function_ir->allocate_value(parameter.type);
     tir::Op alloca;
     alloca.kind = tir::OpKind::Alloca;
@@ -354,7 +430,8 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
     function_ir->add_operation(move(store));
 
     scopes_.back().emplace(parameter.name, slot);
-    if ((parameter.type.is_pointer() || parameter.type.is_owned_array() ||
+    if (((parameter.type.is_pointer() && !parameter.type.is_c_function_pointer()) ||
+         parameter.type.is_owned_array() ||
          contains_owned_array(parameter.type) ||
          parameter.type.is_owned_string() ||
          parameter.type.is_dynamic_array()) &&
@@ -841,6 +918,80 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
             !(declaration.initializer().kind() == Expr::Kind::IntegerLiteral &&
               static_cast<const IntegerLiteralExpr&>(declaration.initializer())
                   .is_null_pointer()));
+      }
+
+      if (declaration.is_boxed_capture()) {
+        const Type cell_ptr_type = Type::pointer_type(slot_type);
+        tir::Value sz_val = function.allocate_value(Type::u64_type());
+        {
+          tir::Op sz_op;
+          sz_op.kind = tir::OpKind::ConstantInt;
+          sz_op.location = declaration.location();
+          sz_op.result = sz_val;
+          sz_op.integer_value = static_cast<long long>(
+              std::max<uint64_t>(1, nirq::type_size(slot_type)));
+          function.add_operation(std::move(sz_op));
+        }
+        tir::Value cell_ptr = function.allocate_value(cell_ptr_type);
+        {
+          tir::Op alloc_op;
+          alloc_op.kind = tir::OpKind::Call;
+          alloc_op.location = declaration.location();
+          alloc_op.callee = "closure.alloc_cell";
+          alloc_op.arguments.push_back(sz_val);
+          alloc_op.result = cell_ptr;
+          function.add_operation(std::move(alloc_op));
+        }
+        tir::Value zero = function.allocate_value(Type::u64_type());
+        {
+          tir::Op z;
+          z.kind = tir::OpKind::ConstantInt;
+          z.location = declaration.location();
+          z.result = zero;
+          z.integer_value = 0;
+          function.add_operation(std::move(z));
+        }
+        tir::Value elem_ptr = function.allocate_value(slot_type);
+        {
+          tir::Op gep;
+          gep.kind = tir::OpKind::GetElementPtr;
+          gep.location = declaration.location();
+          gep.lhs = cell_ptr;
+          gep.operand = zero;
+          gep.field_index = -1;
+          gep.result = elem_ptr;
+          function.add_operation(std::move(gep));
+        }
+        {
+          tir::Op init_store;
+          init_store.kind = tir::OpKind::Store;
+          init_store.location = declaration.location();
+          init_store.lhs = elem_ptr;
+          init_store.operand = initial;
+          init_store.result = elem_ptr;
+          function.add_operation(std::move(init_store));
+        }
+        tir::Value slot = function.allocate_value(cell_ptr_type);
+        {
+          tir::Op alloca;
+          alloca.kind = tir::OpKind::Alloca;
+          alloca.location = declaration.location();
+          alloca.result = slot;
+          alloca.slot_name = declaration.name();
+          function.add_operation(std::move(alloca));
+        }
+        {
+          tir::Op store;
+          store.kind = tir::OpKind::Store;
+          store.location = declaration.location();
+          store.lhs = slot;
+          store.operand = cell_ptr;
+          store.result = slot;
+          function.add_operation(std::move(store));
+        }
+        boxed_slots_.insert(slot.id);
+        scopes_.back().emplace(declaration.name(), slot);
+        return;
       }
 
       tir::Value slot = function.allocate_value(slot_type);
@@ -2272,11 +2423,75 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         function.add_operation(std::move(op));
         return result;
       }
+      if (name.degrades_to_c_fn_ptr()) {
+        tir::Value result = function.allocate_value(name.type());
+        tir::Op op;
+        op.kind = tir::OpKind::FunctionRef;
+        op.location = name.location();
+        op.callee = name.c_fn_symbol();
+        op.result = result;
+        function.add_operation(std::move(op));
+        return result;
+      }
+      if (name.is_function_ref()) {
+        tir::Value result = function.allocate_value(name.type());
+        tir::Op op;
+        op.kind = tir::OpKind::ClosureNew;
+        op.location = name.location();
+        op.callee = name.function_ref_symbol();
+        op.result = result;
+        function.add_operation(std::move(op));
+        return result;
+      }
       const tir::Value slot = lookup_slot(name.name());
       if (!slot.is_valid()) {
         diagnostics_.error(kUnresolvedSymbol, name.location(),
                            "internal: variable '" + name.name() + "' has no TIR slot");
         return tir::Value{};
+      }
+      if (boxed_slots_.count(slot.id) != 0) {
+        tir::Value cell_ptr = function.allocate_value(slot.type);
+        {
+          tir::Op load_ptr;
+          load_ptr.kind = tir::OpKind::Load;
+          load_ptr.location = name.location();
+          load_ptr.result = cell_ptr;
+          load_ptr.lhs = slot;
+          function.add_operation(std::move(load_ptr));
+        }
+        tir::Value zero = function.allocate_value(Type::u64_type());
+        {
+          tir::Op z;
+          z.kind = tir::OpKind::ConstantInt;
+          z.location = name.location();
+          z.result = zero;
+          z.integer_value = 0;
+          function.add_operation(std::move(z));
+        }
+        const Type elem_type = slot.type.element_type();
+        tir::Value elem_ptr = function.allocate_value(elem_type);
+        {
+          tir::Op gep;
+          gep.kind = tir::OpKind::GetElementPtr;
+          gep.location = name.location();
+          gep.lhs = cell_ptr;
+          gep.operand = zero;
+          gep.field_index = -1;
+          gep.result = elem_ptr;
+          function.add_operation(std::move(gep));
+        }
+        tir::Value result = function.allocate_value(elem_type, name.ownership(),
+                                                    name.arena_id(),
+                                                    name.arena_kind());
+        {
+          tir::Op load_val;
+          load_val.kind = tir::OpKind::Load;
+          load_val.location = name.location();
+          load_val.result = result;
+          load_val.lhs = elem_ptr;
+          function.add_operation(std::move(load_val));
+        }
+        return result;
       }
       tir::Value result = function.allocate_value(slot.type, name.ownership(),
                                                   name.arena_id(),
@@ -2766,6 +2981,27 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
     }
     case Expr::Kind::Call: {
       const auto& call = static_cast<const CallExpr&>(expr);
+      if (call.is_indirect_call() && call.callee_expr() != nullptr) {
+        const tir::Value callee_val = lower_expression(*call.callee_expr(), function);
+        std::vector<tir::Value> arg_vals;
+        arg_vals.reserve(call.arguments().size());
+        for (const ExprPtr& arg : call.arguments()) {
+          arg_vals.push_back(lower_expression(*arg, function));
+        }
+        tir::Value result;
+        if (call.type().is_valid() && !call.type().is_void()) {
+          result = function.allocate_value(call.type(), call.ownership(),
+                                           call.arena_id(), call.arena_kind());
+        }
+        tir::Op op;
+        op.kind = tir::OpKind::CallIndirect;
+        op.location = call.location();
+        op.operand = callee_val;
+        op.arguments = std::move(arg_vals);
+        op.result = result;
+        function.add_operation(std::move(op));
+        return result;
+      }
       // `sizeof(T)` is a constant by construction: the checker resolved the type
       // and the layout has already been computed for it, so lowering folds the
       // byte count into the instruction stream instead of calling anything.
@@ -3662,6 +3898,151 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       function.add_operation(std::move(pack));
       return result;
     }
+    case Expr::Kind::Closure: {
+      const auto& closure = static_cast<const ClosureExpr&>(expr);
+      if (closure.degrades_to_c_fn_ptr()) {
+        tir::Value result = function.allocate_value(closure.type());
+        tir::Op op;
+        op.kind = tir::OpKind::FunctionRef;
+        op.location = closure.location();
+        op.callee = closure.c_function_symbol();
+        op.result = result;
+        function.add_operation(std::move(op));
+        return result;
+      }
+      if (closure.captures().empty()) {
+        tir::Value result = function.allocate_value(closure.type());
+        tir::Op op;
+        op.kind = tir::OpKind::ClosureNew;
+        op.location = closure.location();
+        op.callee = closure.generated_symbol();
+        op.result = result;
+        function.add_operation(std::move(op));
+        return result;
+      }
+
+      const Type env_struct = closure.env_struct_type();
+      const Type env_ptr_type = Type::pointer_type(env_struct);
+      tir::Value sz_val = function.allocate_value(Type::u64_type());
+      {
+        tir::Op sz_op;
+        sz_op.kind = tir::OpKind::ConstantInt;
+        sz_op.location = closure.location();
+        sz_op.result = sz_val;
+        sz_op.integer_value = static_cast<long long>(
+            std::max<uint64_t>(1, nirq::type_size(env_struct)));
+        function.add_operation(std::move(sz_op));
+      }
+      tir::Value env_ptr = function.allocate_value(env_ptr_type);
+      {
+        tir::Op alloc_op;
+        alloc_op.kind = tir::OpKind::Call;
+        alloc_op.location = closure.location();
+        alloc_op.callee = "closure.alloc_env";
+        alloc_op.arguments.push_back(sz_val);
+        alloc_op.result = env_ptr;
+        function.add_operation(std::move(alloc_op));
+      }
+
+      const auto& captures = closure.captures();
+      for (std::size_t i = 0; i < captures.size(); ++i) {
+        const auto& cap = captures[i];
+        const Type stored_type = cap.by_cell ? Type::pointer_type(cap.type) : cap.type;
+        tir::Value captured_val;
+        const tir::Value local_slot = lookup_slot(cap.name);
+        if (local_slot.is_valid()) {
+          // If cap.by_cell, local_slot holds `ptr T` (in boxed_slots_) so loading
+          // it directly yields the shared cell pointer; otherwise it holds `T`.
+          captured_val = function.allocate_value(stored_type);
+          tir::Op load;
+          load.kind = tir::OpKind::Load;
+          load.location = closure.location();
+          load.lhs = local_slot;
+          load.result = captured_val;
+          function.add_operation(std::move(load));
+        } else {
+          // Nested closure capturing a variable from an enclosing closure's `__env`.
+          const tir::Value outer_env_slot = lookup_slot("__env");
+          if (outer_env_slot.is_valid() && outer_env_slot.type.is_pointer() &&
+              outer_env_slot.type.element_type().is_struct()) {
+            tir::Value outer_env = function.allocate_value(outer_env_slot.type);
+            {
+              tir::Op load_env;
+              load_env.kind = tir::OpKind::Load;
+              load_env.location = closure.location();
+              load_env.lhs = outer_env_slot;
+              load_env.result = outer_env;
+              function.add_operation(std::move(load_env));
+            }
+            const auto& outer_fields =
+                outer_env_slot.type.element_type().struct_fields();
+            int outer_idx = -1;
+            for (std::size_t f = 0; f < outer_fields.size(); ++f) {
+              if (outer_fields[f].first == cap.field_name) {
+                outer_idx = static_cast<int>(f);
+                break;
+              }
+            }
+            if (outer_idx >= 0) {
+              tir::Value outer_field_ptr = function.allocate_value(stored_type);
+              {
+                tir::Op gep;
+                gep.kind = tir::OpKind::GetElementPtr;
+                gep.location = closure.location();
+                gep.lhs = outer_env;
+                gep.field_index = outer_idx;
+                gep.string_value = cap.field_name;
+                gep.result = outer_field_ptr;
+                function.add_operation(std::move(gep));
+              }
+              captured_val = function.allocate_value(stored_type);
+              {
+                tir::Op load_val;
+                load_val.kind = tir::OpKind::Load;
+                load_val.location = closure.location();
+                load_val.lhs = outer_field_ptr;
+                load_val.result = captured_val;
+                function.add_operation(std::move(load_val));
+              }
+            }
+          }
+        }
+        if (!captured_val.is_valid()) continue;
+
+        tir::Value field_ptr = function.allocate_value(stored_type);
+        {
+          tir::Op gep;
+          gep.kind = tir::OpKind::GetElementPtr;
+          gep.location = closure.location();
+          gep.lhs = env_ptr;
+          gep.field_index = static_cast<int>(i);
+          gep.string_value = cap.field_name;
+          gep.result = field_ptr;
+          function.add_operation(std::move(gep));
+        }
+        {
+          tir::Op store;
+          store.kind = tir::OpKind::Store;
+          store.location = closure.location();
+          store.lhs = field_ptr;
+          store.operand = captured_val;
+          store.result = field_ptr;
+          function.add_operation(std::move(store));
+        }
+      }
+
+      tir::Value result = function.allocate_value(closure.type());
+      {
+        tir::Op pack;
+        pack.kind = tir::OpKind::ClosureNew;
+        pack.location = closure.location();
+        pack.callee = closure.generated_symbol();
+        pack.operand = env_ptr;
+        pack.result = result;
+        function.add_operation(std::move(pack));
+      }
+      return result;
+    }
   }
   return tir::Value{};
 }
@@ -3677,7 +4058,41 @@ tir::Value TirBuilder::lookup_slot(const std::string& name) const {
 tir::Value TirBuilder::resolve_lvalue_ptr(const Expr& target, tir::Function& function) {
   if (target.kind() == Expr::Kind::Name) {
     const auto& name_expr = static_cast<const NameExpr&>(target);
-    return lookup_slot(name_expr.name());
+    const tir::Value slot = lookup_slot(name_expr.name());
+    if (slot.is_valid() && boxed_slots_.count(slot.id) != 0) {
+      tir::Value cell_ptr = function.allocate_value(slot.type);
+      {
+        tir::Op load_ptr;
+        load_ptr.kind = tir::OpKind::Load;
+        load_ptr.location = name_expr.location();
+        load_ptr.lhs = slot;
+        load_ptr.result = cell_ptr;
+        function.add_operation(std::move(load_ptr));
+      }
+      tir::Value zero = function.allocate_value(Type::u64_type());
+      {
+        tir::Op z;
+        z.kind = tir::OpKind::ConstantInt;
+        z.location = name_expr.location();
+        z.result = zero;
+        z.integer_value = 0;
+        function.add_operation(std::move(z));
+      }
+      const Type elem_type = slot.type.element_type();
+      tir::Value elem_ptr = function.allocate_value(elem_type);
+      {
+        tir::Op gep;
+        gep.kind = tir::OpKind::GetElementPtr;
+        gep.location = name_expr.location();
+        gep.lhs = cell_ptr;
+        gep.operand = zero;
+        gep.field_index = -1;
+        gep.result = elem_ptr;
+        function.add_operation(std::move(gep));
+      }
+      return elem_ptr;
+    }
+    return slot;
   }
   if (target.kind() == Expr::Kind::Index) {
     const auto& idx_expr = static_cast<const IndexExpr&>(target);
