@@ -78,6 +78,43 @@ struct EnumInfo {
   std::vector<std::pair<std::string, long long>> variants;
   SourceLocation location;
   std::string module_name;
+  Visibility visibility = Visibility::Public;
+};
+
+struct GenericStructInfo {
+  std::string name;
+  std::vector<std::string> type_parameters;
+  std::vector<Parameter> fields;
+  SourceLocation location;
+  std::string module_name;
+  Visibility visibility = Visibility::Public;
+};
+
+struct GenericEnumVariant {
+  std::string name;
+  std::vector<Type> payload_types;
+  bool has_payload = false;
+  bool has_explicit_value = false;
+  SourceLocation location;
+};
+
+struct GenericEnumInfo {
+  std::string name;
+  std::vector<std::string> type_parameters;
+  std::vector<GenericEnumVariant> variants;
+  SourceLocation location;
+  std::string module_name;
+  Visibility visibility = Visibility::Public;
+};
+
+struct AdtInfo {
+  std::string name;
+  std::vector<AdtVariant> variants;
+  SourceLocation location;
+  std::string module_name;
+  Visibility visibility = Visibility::Public;
+  std::string generic_base_name;
+  std::vector<Type> type_arguments;
 };
 
 // A module-level compile-time constant folded during semantic analysis.
@@ -135,6 +172,9 @@ class TypeChecker {
   void register_classes(Program& program);
   void register_async_links(Program& program, bool register_bare);
   const EnumInfo* find_enum(const std::string& name) const;
+  const AdtInfo* find_adt(const std::string& name) const;
+  const GenericStructInfo* find_generic_struct(const std::string& name) const;
+  const GenericEnumInfo* find_generic_enum(const std::string& name) const;
   const ConstInfo* find_const(const std::string& name) const;
   const ClassInfo* find_class(const std::string& name) const;
   const AsyncInfo* find_async_function(const std::string& name) const;
@@ -283,6 +323,22 @@ class TypeChecker {
   // first resolves against the module currently being checked, then against the
   // root module's catalog.
   const StructInfo* find_struct(const std::string& name) const;
+  Type instantiate_generic_struct(const GenericStructInfo& info,
+                                  const std::vector<Type>& type_args,
+                                  const SourceLocation& location,
+                                  std::unordered_set<std::string>& active,
+                                  bool behind_pointer);
+  Type instantiate_generic_enum(const GenericEnumInfo& info,
+                                const std::vector<Type>& type_args,
+                                const SourceLocation& location,
+                                std::unordered_set<std::string>& active,
+                                bool behind_pointer);
+  void resolve_non_generic_adts(const Program& program,
+                                const std::string& module_name,
+                                bool register_bare);
+  Type check_adt_constructor(CallExpr& call, const std::string& base_name,
+                             const std::string& variant_name);
+  Type check_adt_method_call(CallExpr& call, const Type& receiver_type);
 
   // Expands struct names in an annotation into structs carrying their field
   // layout, recursively through arrays and tuples. A struct parsed from source
@@ -290,7 +346,8 @@ class TypeChecker {
   // fields; resolving here keeps the parser free of catalog knowledge.
   Type resolve_aggregate_type(const Type& type);
   Type resolve_aggregate_type(const Type& type,
-                              std::unordered_set<std::string>& active);
+                              std::unordered_set<std::string>& active,
+                              bool behind_pointer = false);
 
   // Resolves a declaration's annotation and records it back on the AST node so
   // lowering sees the same type semantic analysis checked.
@@ -363,9 +420,17 @@ class TypeChecker {
   // The `Result<T, E>` a constructor in the current initializer or return
   // expression is building. Empty when the destination is not a Result.
   Type expected_result_type_;
+  // Expected type of the expression currently being checked (for inferring
+  // generic struct/ADT type arguments from a variable annotation or return type).
+  Type expected_value_type_;
   std::unordered_map<std::string, StructInfo> structs_;
-  // Enum, const and class catalogs, keyed by the name a declaration introduced.
+  std::unordered_map<std::string, GenericStructInfo> generic_structs_;
+  // Enum, ADT, const and class catalogs, keyed by the name a declaration introduced.
   std::unordered_map<std::string, EnumInfo> enums_;
+  std::unordered_map<std::string, GenericEnumInfo> generic_enums_;
+  std::unordered_map<std::string, AdtInfo> adts_;
+  std::unordered_set<std::string> instantiating_structs_;
+  std::unordered_set<std::string> instantiating_adts_;
   std::unordered_map<std::string, ConstInfo> consts_;
   std::unordered_map<std::string, ClassInfo> classes_;
   std::unordered_map<std::string, AsyncInfo> async_functions_;

@@ -48,9 +48,212 @@ namespace {
 
 constexpr const char* kPrintBuiltin = "print";
 
+static bool type_needs_deterministic_drop(const Type& type,
+                                        unordered_set<string>& active);
+static bool adt_owns_resources(const Type& type,
+                               unordered_set<string>& active);
+
+static bool adt_owns_resources(const Type& type,
+                               unordered_set<string>& active) {
+  if (!type.is_valid()) return false;
+  if (type.is_adt()) {
+    const string& name = type.adt_name();
+    if (!name.empty() && !active.insert(name).second) return false;
+    bool found = false;
+    for (const AdtVariant& variant : type.adt_variants()) {
+      for (const Type& payload : variant.payload_types) {
+        if (type_needs_deterministic_drop(payload, active)) {
+          found = true;
+          break;
+        }
+      }
+      if (found) break;
+    }
+    if (!name.empty()) active.erase(name);
+    return found;
+  }
+  if (type.is_array()) return adt_owns_resources(type.element_type(), active);
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (adt_owns_resources(element, active)) return true;
+    return false;
+  }
+  if (type.is_struct() && !type.struct_fields().empty() &&
+      active.insert(type.struct_name()).second) {
+    bool found = false;
+    for (const auto& field : type.struct_fields()) {
+      if (adt_owns_resources(field.second, active)) {
+        found = true;
+        break;
+      }
+    }
+    active.erase(type.struct_name());
+    return found;
+  }
+  return false;
+}
+
+static bool adt_owns_resources(const Type& type) {
+  unordered_set<string> active;
+  return adt_owns_resources(type, active);
+}
+
+static bool type_needs_deterministic_drop(const Type& type,
+                                        unordered_set<string>& active) {
+  if (!type.is_valid()) return false;
+  if (type.is_owned_string() || type.is_dynamic_array() ||
+      type.is_owned_array() || type.is_owned_pointer() ||
+      type.is_shared_pointer() || type.is_soa())
+    return true;
+  if (type.is_adt()) return adt_owns_resources(type, active);
+  if (type.is_array()) return type_needs_deterministic_drop(type.element_type(), active);
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (type_needs_deterministic_drop(element, active)) return true;
+    return false;
+  }
+  if (type.is_struct() && !type.struct_fields().empty() &&
+      active.insert(type.struct_name()).second) {
+    bool found = false;
+    for (const auto& field : type.struct_fields()) {
+      if (type_needs_deterministic_drop(field.second, active)) {
+        found = true;
+        break;
+      }
+    }
+    active.erase(type.struct_name());
+    return found;
+  }
+  return false;
+}
+
+static bool type_needs_deterministic_drop(const Type& type) {
+  unordered_set<string> active;
+  return type_needs_deterministic_drop(type, active);
+}
+
+static Type substitute_type(const Type& type,
+                            const unordered_map<string, Type>& subst) {
+  if (!type.is_valid()) return type;
+  if (type.is_struct() && !type.has_type_arguments() &&
+      type.struct_fields().empty()) {
+    auto it = subst.find(type.struct_name());
+    if (it != subst.end()) return it->second;
+    return type;
+  }
+  if (type.has_type_arguments()) {
+    vector<Type> new_args;
+    new_args.reserve(type.type_arguments().size());
+    for (const Type& arg : type.type_arguments())
+      new_args.push_back(substitute_type(arg, subst));
+    return Type::generic_type(type.generic_base_name(), std::move(new_args));
+  }
+  if (type.is_array())
+    return Type::array_type(substitute_type(type.element_type(), subst),
+                            type.array_length());
+  if (type.is_dynamic_array())
+    return Type::dynamic_array_type(substitute_type(type.element_type(), subst));
+  if (type.is_owned_array())
+    return Type::owned_array_type(substitute_type(type.element_type(), subst));
+  if (type.is_owned_pointer())
+    return type.resource_domain().empty()
+               ? Type::owned_pointer_type(
+                     substitute_type(type.element_type(), subst))
+               : Type::owned_pointer_type(
+                     substitute_type(type.element_type(), subst),
+                     type.resource_domain());
+  if (type.is_shared_pointer())
+    return Type::shared_pointer_type(substitute_type(type.element_type(), subst));
+  if (type.is_array_view())
+    return Type::array_view_type(substitute_type(type.element_type(), subst));
+  if (type.is_pointer())
+    return Type::pointer_type(substitute_type(type.element_type(), subst));
+  if (type.is_managed_pointer())
+    return Type::managed_pointer_type(substitute_type(type.element_type(), subst));
+  if (type.is_soa())
+    return Type::soa_type(substitute_type(type.element_type(), subst));
+  if (type.is_task())
+    return Type::task_type(substitute_type(type.element_type(), subst));
+  if (type.is_channel())
+    return Type::channel_type(substitute_type(type.element_type(), subst));
+  if (type.is_stream())
+    return Type::stream_type(substitute_type(type.element_type(), subst));
+  if (type.is_tuple()) {
+    vector<Type> elems;
+    elems.reserve(type.tuple_elements().size());
+    for (const Type& el : type.tuple_elements())
+      elems.push_back(substitute_type(el, subst));
+    return Type::tuple_type(std::move(elems));
+  }
+  if (type.is_function() && !type.is_any_function()) {
+    vector<Type> params;
+    params.reserve(type.function_parameters().size());
+    for (const Type& p : type.function_parameters())
+      params.push_back(substitute_type(p, subst));
+    return Type::function_type(
+        std::move(params), substitute_type(type.function_return_type(), subst));
+  }
+  return type;
+}
+
+static bool unify_generic_type(const Type& pattern, const Type& actual,
+                               const unordered_set<string>& params,
+                               unordered_map<string, Type>& inferred) {
+  if (!pattern.is_valid() || !actual.is_valid()) return false;
+  if (pattern.is_struct() && !pattern.has_type_arguments() &&
+      pattern.struct_fields().empty() &&
+      params.count(pattern.struct_name()) != 0) {
+    const string& pname = pattern.struct_name();
+    auto it = inferred.find(pname);
+    if (it == inferred.end()) {
+      inferred.emplace(pname, actual);
+      return true;
+    }
+    return it->second == actual;
+  }
+  if (pattern.has_type_arguments()) {
+    if (actual.generic_base_name() == pattern.generic_base_name() &&
+        actual.type_arguments().size() == pattern.type_arguments().size()) {
+      for (size_t i = 0; i < pattern.type_arguments().size(); ++i) {
+        unify_generic_type(pattern.type_arguments()[i],
+                           actual.type_arguments()[i], params, inferred);
+      }
+      return true;
+    }
+    return false;
+  }
+  if (pattern.is_pointer() && actual.is_pointer())
+    return unify_generic_type(pattern.element_type(), actual.element_type(),
+                              params, inferred);
+  if (pattern.is_managed_pointer() && actual.is_managed_pointer())
+    return unify_generic_type(pattern.element_type(), actual.element_type(),
+                              params, inferred);
+  if (pattern.is_array() && actual.is_array())
+    return unify_generic_type(pattern.element_type(), actual.element_type(),
+                              params, inferred);
+  if (pattern.is_dynamic_array() && actual.is_dynamic_array())
+    return unify_generic_type(pattern.element_type(), actual.element_type(),
+                              params, inferred);
+  if (pattern.is_owned_array() && actual.is_owned_array())
+    return unify_generic_type(pattern.element_type(), actual.element_type(),
+                              params, inferred);
+  if (pattern.is_array_view() && actual.is_array_view())
+    return unify_generic_type(pattern.element_type(), actual.element_type(),
+                              params, inferred);
+  if (pattern.is_tuple() && actual.is_tuple() &&
+      pattern.tuple_elements().size() == actual.tuple_elements().size()) {
+    for (size_t i = 0; i < pattern.tuple_elements().size(); ++i)
+      unify_generic_type(pattern.tuple_elements()[i],
+                         actual.tuple_elements()[i], params, inferred);
+    return true;
+  }
+  return pattern == actual;
+}
+
 static bool contains_owned_array(const Type& type,
                                  unordered_set<string>& active_structs) {
   if (type.is_owned_array() || type.is_owned_pointer() || type.is_soa()) return true;
+  if (type.is_adt()) return adt_owns_resources(type, active_structs);
   if (type.is_array() || type.is_tuple()) {
     if (type.is_array()) return contains_owned_array(type.element_type(), active_structs);
     for (const Type& element : type.tuple_elements())
@@ -79,18 +282,40 @@ static bool contains_nested_owned_array(const Type& type,
 // True when an aggregate owns reference-counted pointer fields at any depth.
 // Shared fields retain on copy and release on destruction, so aggregates holding
 // them are copyable rather than move-only.
-static bool contains_shared_pointer(const Type& type) {
+static bool contains_shared_pointer(const Type& type,
+                                    unordered_set<string>& active) {
   if (type.is_shared_pointer()) return true;
-  if (type.is_array()) return contains_shared_pointer(type.element_type());
+  if (type.is_array()) return contains_shared_pointer(type.element_type(), active);
   if (type.is_tuple()) {
     for (const Type& element : type.tuple_elements())
-      if (contains_shared_pointer(element)) return true;
+      if (contains_shared_pointer(element, active)) return true;
   }
-  if (type.is_struct()) {
+  if (type.is_struct() && !type.struct_fields().empty() &&
+      active.insert(type.struct_name()).second) {
     for (const auto& field : type.struct_fields())
-      if (contains_shared_pointer(field.second)) return true;
+      if (contains_shared_pointer(field.second, active)) {
+        active.erase(type.struct_name());
+        return true;
+      }
+    active.erase(type.struct_name());
+  }
+  if (type.is_adt() && active.insert(type.adt_name()).second) {
+    for (const AdtVariant& variant : type.adt_variants()) {
+      for (const Type& payload : variant.payload_types) {
+        if (contains_shared_pointer(payload, active)) {
+          active.erase(type.adt_name());
+          return true;
+        }
+      }
+    }
+    active.erase(type.adt_name());
   }
   return false;
+}
+
+static bool contains_shared_pointer(const Type& type) {
+  unordered_set<string> active;
+  return contains_shared_pointer(type, active);
 }
 
 // The nested-allocation restriction applies to owned arrays (and aggregates holding
@@ -117,6 +342,7 @@ static bool contains_owned_array_with_owning_elements(const Type& type,
     active.erase(type.struct_name());
     return found;
   }
+  if (type.is_adt()) return adt_owns_resources(type, active);
   return false;
 }
 
@@ -143,6 +369,7 @@ static bool contains_nested_owned_array(const Type& type,
       }
     active_structs.erase(type.struct_name());
   }
+  if (type.is_adt()) return adt_owns_resources(type, active_structs);
   return false;
 }
 
@@ -169,6 +396,17 @@ static bool contains_array_view(const Type& type,
         return true;
       }
     active_structs.erase(type.struct_name());
+  }
+  if (type.is_adt() && active_structs.insert(type.adt_name()).second) {
+    for (const AdtVariant& variant : type.adt_variants()) {
+      for (const Type& payload : variant.payload_types) {
+        if (contains_array_view(payload, active_structs)) {
+          active_structs.erase(type.adt_name());
+          return true;
+        }
+      }
+    }
+    active_structs.erase(type.adt_name());
   }
   return false;
 }
@@ -536,13 +774,101 @@ void TypeChecker::report_unimplemented_declarations(const Program& program) {
 }
 
 // A C-style enum numbers its variants from zero; an explicit `= value` sets the
-// number at that variant and the next one continues from it.
+// number at that variant and the next one continues from it. Generic enums and
+// payload-bearing enums register into `generic_enums_` / `adts_` instead.
 void TypeChecker::register_enums(Program& program, bool register_bare) {
   for (const auto& decl : program.enums()) {
+    if (!decl->type_parameters().empty()) {
+      unordered_set<string> seen_params;
+      for (const string& param : decl->type_parameters()) {
+        if (!seen_params.insert(param).second) {
+          diagnostics_.error(diag::kDuplicateName, decl->location(),
+                             "generic enum '" + decl->name() +
+                                 "' declares duplicate type parameter '" + param + "'");
+        }
+      }
+      GenericEnumInfo ginfo;
+      ginfo.name = decl->name();
+      ginfo.type_parameters = decl->type_parameters();
+      ginfo.location = decl->location();
+      ginfo.module_name = current_module_;
+      ginfo.visibility = decl->visibility();
+      unordered_set<string> seen_variants;
+      for (const Enumerator& enumerator : decl->enumerators()) {
+        if (!seen_variants.insert(enumerator.name).second) {
+          diagnostics_.error(diag::kDuplicateName, enumerator.location,
+                             "enum '" + decl->name() + "' has duplicate variant '" +
+                                 enumerator.name + "'");
+        }
+        if (enumerator.value) {
+          diagnostics_.error(diag::kTypeMismatch, enumerator.location,
+                             "generic enum '" + decl->name() +
+                                 "' cannot assign explicit integer discriminants");
+        }
+        ginfo.variants.push_back(GenericEnumVariant{
+            enumerator.name, enumerator.payload_types, enumerator.has_payload,
+            enumerator.value != nullptr, enumerator.location});
+      }
+      if (!current_module_.empty()) {
+        const string qualified = current_module_ + "." + decl->name();
+        if (!generic_enums_.emplace(qualified, ginfo).second) {
+          diagnostics_.error(diag::kDuplicateName, decl->location(),
+                             "enum '" + decl->name() +
+                                 "' is already defined in module '" +
+                                 current_module_ + "'");
+        }
+      }
+      if (register_bare && !generic_enums_.emplace(decl->name(), ginfo).second) {
+        diagnostics_.error(diag::kDuplicateName, decl->location(),
+                           "enum '" + decl->name() + "' is already defined");
+      }
+      continue;
+    }
+
+    if (decl->has_payload_variants()) {
+      AdtInfo info;
+      info.name = decl->name();
+      info.location = decl->location();
+      info.module_name = current_module_;
+      info.visibility = decl->visibility();
+      unordered_set<string> seen;
+      int next_tag = 0;
+      for (const Enumerator& enumerator : decl->enumerators()) {
+        if (!seen.insert(enumerator.name).second) {
+          diagnostics_.error(diag::kDuplicateName, enumerator.location,
+                             "enum '" + decl->name() + "' has duplicate variant '" +
+                                 enumerator.name + "'");
+        }
+        if (enumerator.value) {
+          diagnostics_.error(diag::kTypeMismatch, enumerator.location,
+                             "payload-bearing enum '" + decl->name() +
+                                 "' cannot mix explicit '= value' discriminants "
+                                 "with payload variants");
+        }
+        info.variants.push_back(
+            AdtVariant{enumerator.name, next_tag++, enumerator.payload_types});
+      }
+      if (!current_module_.empty()) {
+        const string qualified = current_module_ + "." + decl->name();
+        if (!adts_.emplace(qualified, info).second) {
+          diagnostics_.error(diag::kDuplicateName, decl->location(),
+                             "enum '" + decl->name() +
+                                 "' is already defined in module '" +
+                                 current_module_ + "'");
+        }
+      }
+      if (register_bare && !adts_.emplace(decl->name(), info).second) {
+        diagnostics_.error(diag::kDuplicateName, decl->location(),
+                           "enum '" + decl->name() + "' is already defined");
+      }
+      continue;
+    }
+
     EnumInfo info;
     info.name = decl->name();
     info.location = decl->location();
     info.module_name = current_module_;
+    info.visibility = decl->visibility();
     unordered_set<string> seen;
     long long next = 0;
     for (const Enumerator& enumerator : decl->enumerators()) {
@@ -586,6 +912,44 @@ void TypeChecker::register_enums(Program& program, bool register_bare) {
   }
 }
 
+void TypeChecker::resolve_non_generic_adts(const Program& program,
+                                           const std::string& module_name,
+                                           bool register_bare) {
+  for (const auto& decl : program.enums()) {
+    if (!decl->type_parameters().empty() || !decl->has_payload_variants())
+      continue;
+    const string bare = decl->name();
+    const string qualified =
+        module_name.empty() ? bare : module_name + "." + bare;
+    auto it = adts_.find(qualified);
+    if (it == adts_.end()) it = adts_.find(bare);
+    if (it == adts_.end()) continue;
+    const string key_name = it->second.name;
+    if (!instantiating_adts_.insert(key_name).second) continue;
+    vector<AdtVariant> resolved_variants = it->second.variants;
+    unordered_set<string> active;
+    active.insert(key_name);
+    for (AdtVariant& variant : resolved_variants) {
+      for (Type& payload : variant.payload_types) {
+        payload = resolve_aggregate_type(payload, active, /*behind_pointer=*/false);
+        if (contains_array_view(payload)) {
+          diagnostics_.error(diag::kTypeMismatch, decl->location(),
+                             "borrowed array views cannot be stored in enum variants");
+        }
+        if (contains_borrowed_field(payload)) {
+          diagnostics_.error(diag::kTypeMismatch, decl->location(),
+                             "aggregates holding borrowed references cannot be stored in enum variants");
+        }
+      }
+    }
+    instantiating_adts_.erase(key_name);
+    if (!module_name.empty() && adts_.count(qualified) != 0)
+      adts_[qualified].variants = resolved_variants;
+    if (register_bare && adts_.count(bare) != 0)
+      adts_[bare].variants = resolved_variants;
+  }
+}
+
 // A class's fields are the shape of its instances, so they register as a struct
 // type; its methods were flattened into program functions when the body was
 // parsed, and this links each one back to the class it belongs to.
@@ -625,6 +989,47 @@ const EnumInfo* TypeChecker::find_enum(const std::string& name) const {
     if (local != enums_.end()) return &local->second;
   }
   return nullptr;
+}
+
+const AdtInfo* TypeChecker::find_adt(const std::string& name) const {
+  if (name.find('.') != std::string::npos) {
+    auto it = adts_.find(name);
+    return it != adts_.end() ? &it->second : nullptr;
+  }
+  if (!current_module_.empty()) {
+    auto local = adts_.find(current_module_ + "." + name);
+    if (local != adts_.end()) return &local->second;
+  }
+  auto it = adts_.find(name);
+  return it != adts_.end() ? &it->second : nullptr;
+}
+
+const GenericStructInfo* TypeChecker::find_generic_struct(
+    const std::string& name) const {
+  if (name.find('.') != std::string::npos) {
+    auto it = generic_structs_.find(name);
+    return it != generic_structs_.end() ? &it->second : nullptr;
+  }
+  if (!current_module_.empty()) {
+    auto local = generic_structs_.find(current_module_ + "." + name);
+    if (local != generic_structs_.end()) return &local->second;
+  }
+  auto it = generic_structs_.find(name);
+  return it != generic_structs_.end() ? &it->second : nullptr;
+}
+
+const GenericEnumInfo* TypeChecker::find_generic_enum(
+    const std::string& name) const {
+  if (name.find('.') != std::string::npos) {
+    auto it = generic_enums_.find(name);
+    return it != generic_enums_.end() ? &it->second : nullptr;
+  }
+  if (!current_module_.empty()) {
+    auto local = generic_enums_.find(current_module_ + "." + name);
+    if (local != generic_enums_.end()) return &local->second;
+  }
+  auto it = generic_enums_.find(name);
+  return it != generic_enums_.end() ? &it->second : nullptr;
 }
 
 const ConstInfo* TypeChecker::find_const(const std::string& name) const {
@@ -946,8 +1351,15 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
 bool TypeChecker::check(Program& program) {
   functions_.clear();
   structs_.clear();
+  generic_structs_.clear();
   current_module_ = program.module_name();
   enums_.clear();
+  generic_enums_.clear();
+  adts_.clear();
+  instantiating_structs_.clear();
+  instantiating_adts_.clear();
+  expected_result_type_ = Type{};
+  expected_value_type_ = Type{};
   consts_.clear();
   classes_.clear();
   async_functions_.clear();
@@ -961,9 +1373,9 @@ bool TypeChecker::check(Program& program) {
   register_classes(program);
   register_async_links(program, /*register_bare=*/true);
 
-  // Pass 0: Register struct declarations.
+  // Pass 0: Register struct declarations (non-generic in `structs_`, generic
+  // templates in `generic_structs_`).
   for (const auto& decl : program.structs()) {
-    // Validate unique field names.
     unordered_set<string> seen_fields;
     for (const Parameter& field : decl->fields()) {
       if (!seen_fields.insert(field.name).second) {
@@ -971,6 +1383,28 @@ bool TypeChecker::check(Program& program) {
                            "struct '" + decl->name() + "' has duplicate field '" +
                                field.name + "'");
       }
+    }
+    if (!decl->type_parameters().empty()) {
+      unordered_set<string> seen_params;
+      for (const string& param : decl->type_parameters()) {
+        if (!seen_params.insert(param).second) {
+          diagnostics_.error(diag::kDuplicateName, decl->location(),
+                             "generic struct '" + decl->name() +
+                                 "' declares duplicate type parameter '" + param + "'");
+        }
+      }
+      GenericStructInfo ginfo;
+      ginfo.name = decl->name();
+      ginfo.type_parameters = decl->type_parameters();
+      ginfo.fields = decl->fields();
+      ginfo.location = decl->location();
+      ginfo.module_name = current_module_;
+      ginfo.visibility = decl->visibility();
+      if (!generic_structs_.emplace(decl->name(), move(ginfo)).second) {
+        diagnostics_.error(diag::kDuplicateName, decl->location(),
+                           "struct '" + decl->name() + "' is already defined");
+      }
+      continue;
     }
     StructInfo info;
     info.name = decl->name();
@@ -984,7 +1418,10 @@ bool TypeChecker::check(Program& program) {
     }
   }
 
+  resolve_non_generic_adts(program, current_module_, /*register_bare=*/true);
+
   for (const auto& decl : program.structs()) {
+    if (!decl->type_parameters().empty()) continue;
     validate_struct_field_contracts(decl->fields(), diagnostics_);
     for (const Parameter& field : decl->fields()) {
       const Type field_type = resolve_aggregate_type(field.type);
@@ -1170,7 +1607,14 @@ void TypeChecker::analyze_struct_types() {
 bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   functions_.clear();
   structs_.clear();
+  generic_structs_.clear();
   enums_.clear();
+  generic_enums_.clear();
+  adts_.clear();
+  instantiating_structs_.clear();
+  instantiating_adts_.clear();
+  expected_result_type_ = Type{};
+  expected_value_type_ = Type{};
   consts_.clear();
   classes_.clear();
   async_functions_.clear();
@@ -1205,6 +1649,25 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   for (const auto& unit : modules) {
     if (!unit || !unit->ast) continue;
     for (const auto& decl : unit->ast->structs()) {
+      if (!decl->type_parameters().empty()) {
+        GenericStructInfo ginfo;
+        ginfo.name = decl->name();
+        ginfo.type_parameters = decl->type_parameters();
+        ginfo.fields = decl->fields();
+        ginfo.location = decl->location();
+        ginfo.module_name = unit->name;
+        ginfo.visibility = decl->visibility();
+        if (!generic_structs_.emplace(unit->name + "." + decl->name(), ginfo).second) {
+          diagnostics_.error(diag::kDuplicateName, decl->location(),
+                             "struct '" + decl->name() +
+                                 "' is already defined in module '" +
+                                 unit->name + "'");
+        }
+        if (unit.get() == entry_unit) {
+          generic_structs_.emplace(decl->name(), std::move(ginfo));
+        }
+        continue;
+      }
       StructInfo info;
       info.name = decl->name();
       info.fields = decl->fields();
@@ -1237,7 +1700,9 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   for (const auto& unit : modules) {
     if (!unit || !unit->ast) continue;
     current_module_ = unit->name;
+    resolve_non_generic_adts(*unit->ast, unit->name, unit.get() == entry_unit);
     for (const auto& decl : unit->ast->structs()) {
+      if (!decl->type_parameters().empty()) continue;
       validate_struct_field_contracts(decl->fields(), diagnostics_);
       for (const Parameter& field : decl->fields()) {
         const Type field_type = resolve_aggregate_type(field.type);
@@ -1380,6 +1845,46 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
           }
           continue;
         }
+        auto gs = generic_structs_.find(qualified);
+        if (gs != generic_structs_.end()) {
+          if (gs->second.visibility == Visibility::Private) {
+            diagnostics_.error(diag::kPrivateAccessViolation, imp->location(),
+                               "cannot import private generic struct '" + qualified + "'");
+            continue;
+          }
+          generic_structs_.emplace(imp->item_name(), gs->second);
+          continue;
+        }
+        auto en = enums_.find(qualified);
+        if (en != enums_.end()) {
+          if (en->second.visibility == Visibility::Private) {
+            diagnostics_.error(diag::kPrivateAccessViolation, imp->location(),
+                               "cannot import private enum '" + qualified + "'");
+            continue;
+          }
+          enums_.emplace(imp->item_name(), en->second);
+          continue;
+        }
+        auto adt = adts_.find(qualified);
+        if (adt != adts_.end()) {
+          if (adt->second.visibility == Visibility::Private) {
+            diagnostics_.error(diag::kPrivateAccessViolation, imp->location(),
+                               "cannot import private enum '" + qualified + "'");
+            continue;
+          }
+          adts_.emplace(imp->item_name(), adt->second);
+          continue;
+        }
+        auto ge = generic_enums_.find(qualified);
+        if (ge != generic_enums_.end()) {
+          if (ge->second.visibility == Visibility::Private) {
+            diagnostics_.error(diag::kPrivateAccessViolation, imp->location(),
+                               "cannot import private generic enum '" + qualified + "'");
+            continue;
+          }
+          generic_enums_.emplace(imp->item_name(), ge->second);
+          continue;
+        }
         auto cn = consts_.find(qualified);
         if (cn != consts_.end()) {
           if (cn->second.visibility == Visibility::Private) {
@@ -1421,6 +1926,46 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
         }
         for (const StructInfo& info : module_structs) {
           structs_.emplace(imp->alias() + "." + info.name, info);
+        }
+
+        vector<GenericStructInfo> module_generic_structs;
+        for (const auto& kv : generic_structs_) {
+          if (kv.second.module_name == module && kv.second.visibility == Visibility::Public) {
+            module_generic_structs.push_back(kv.second);
+          }
+        }
+        for (const GenericStructInfo& info : module_generic_structs) {
+          generic_structs_.emplace(imp->alias() + "." + info.name, info);
+        }
+
+        vector<EnumInfo> module_enums;
+        for (const auto& kv : enums_) {
+          if (kv.second.module_name == module && kv.second.visibility == Visibility::Public) {
+            module_enums.push_back(kv.second);
+          }
+        }
+        for (const EnumInfo& info : module_enums) {
+          enums_.emplace(imp->alias() + "." + info.name, info);
+        }
+
+        vector<AdtInfo> module_adts;
+        for (const auto& kv : adts_) {
+          if (kv.second.module_name == module && kv.second.visibility == Visibility::Public) {
+            module_adts.push_back(kv.second);
+          }
+        }
+        for (const AdtInfo& info : module_adts) {
+          adts_.emplace(imp->alias() + "." + info.name, info);
+        }
+
+        vector<GenericEnumInfo> module_generic_enums;
+        for (const auto& kv : generic_enums_) {
+          if (kv.second.module_name == module && kv.second.visibility == Visibility::Public) {
+            module_generic_enums.push_back(kv.second);
+          }
+        }
+        for (const GenericEnumInfo& info : module_generic_enums) {
+          generic_enums_.emplace(imp->alias() + "." + info.name, info);
         }
 
         vector<ConstInfo> module_consts;
@@ -1765,12 +2310,14 @@ bool TypeChecker::reject_move_after_defer(const Symbol& source,
 }
 
 void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaration) {
-  // A `Result<T, E>` constructor learns T and E from the destination, so the
-  // annotation is resolved before the initializer is checked rather than after.
+  // A `Result<T, E>` constructor learns T and E from the destination, and generic
+  // structs / ADTs inherit expected type parameters from the binding annotation.
   const Type declared_annotation = declaration.has_annotation()
                                        ? resolve_aggregate_type(declaration.annotation())
                                        : Type{};
   const Type outer_expected_result = expected_result_type_;
+  const Type outer_expected_value = expected_value_type_;
+  if (declared_annotation.is_valid()) expected_value_type_ = declared_annotation;
   if (declared_annotation.is_result()) {
     register_generated_struct(declared_annotation);
     expected_result_type_ = declared_annotation;
@@ -1778,6 +2325,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
   const Type initializer_type =
       check_expression(const_cast<Expr&>(declaration.initializer()));
   expected_result_type_ = outer_expected_result;
+  expected_value_type_ = outer_expected_value;
   // A binding of C text borrows a buffer the foreign function owns; it registers
   // no release, so the symbol must not be treated as the buffer's owner.
   bool foreign_c_string_binding = false;
@@ -2627,6 +3175,20 @@ bool TypeChecker::contains_borrowed_field(
     }
     return false;
   }
+  if (type.is_adt()) {
+    const std::string& name = type.adt_name();
+    if (!active.insert(name).second) return false;
+    for (const AdtVariant& variant : type.adt_variants()) {
+      for (const Type& payload : variant.payload_types) {
+        if (contains_borrowed_field(payload, active)) {
+          active.erase(name);
+          return true;
+        }
+      }
+    }
+    active.erase(name);
+    return false;
+  }
   if (type.is_array() || type.is_dynamic_array() || type.is_owned_array() ||
       type.is_array_view() || type.is_soa())
     return contains_borrowed_field(type.element_type(), active);
@@ -2679,6 +3241,19 @@ bool TypeChecker::requires_deterministic_cleanup(
         active.erase(name);
         return true;
       }
+    active.erase(name);
+  }
+  if (type.is_adt()) {
+    const std::string& name = type.adt_name();
+    if (!active.insert(name).second) return false;
+    for (const AdtVariant& variant : type.adt_variants()) {
+      for (const Type& payload : variant.payload_types) {
+        if (requires_deterministic_cleanup(payload, active)) {
+          active.erase(name);
+          return true;
+        }
+      }
+    }
     active.erase(name);
   }
   return false;
@@ -2735,6 +3310,19 @@ bool TypeChecker::contains_managed_reference(
           active.erase(name);
           return true;
         }
+    }
+    active.erase(name);
+  }
+  if (type.is_adt()) {
+    const std::string& name = type.adt_name();
+    if (!active.insert(name).second) return false;
+    for (const AdtVariant& variant : type.adt_variants()) {
+      for (const Type& payload : variant.payload_types) {
+        if (contains_managed_reference(payload, active)) {
+          active.erase(name);
+          return true;
+        }
+      }
     }
     active.erase(name);
   }
@@ -2895,7 +3483,6 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
       record_parameter_use(assignment.target(), BorrowEffectWrite);
     }
   }
-  const Type value_type = check_expression(const_cast<Expr&>(assignment.value()));
   const bool was_checking_lvalue = checking_lvalue_;
   checking_lvalue_ = true;
   const Type target_type = assignment.is_simple_name()
@@ -2903,6 +3490,10 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
              ? lookup_symbol_or_capture(assignment.name())->type : Type::error())
       : check_expression(const_cast<Expr&>(assignment.target()));
   checking_lvalue_ = was_checking_lvalue;
+  const Type outer_expected_value = expected_value_type_;
+  if (target_type.is_valid()) expected_value_type_ = target_type;
+  const Type value_type = check_expression(const_cast<Expr&>(assignment.value()));
+  expected_value_type_ = outer_expected_value;
 
   // Writing a `@Nullable` scalar writes the box: a value fills it, nullptr empties
   // it. Neither moves nor borrows anything, so the general rules below - which
@@ -4193,32 +4784,179 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
   const Type subject_type = check_expression(statement.subject());
   const bool string_subject =
       subject_type.is_string() && !subject_type.is_owned_string();
+  const bool adt_subject = subject_type.is_adt();
   if (subject_type.is_valid() && !subject_type.is_integer() &&
-      !subject_type.is_char() && !subject_type.is_bool() && !string_subject) {
+      !subject_type.is_char() && !subject_type.is_bool() && !string_subject &&
+      !adt_subject) {
     diagnostics_.error(
         diag::kTypeMismatch, statement.subject().location(),
-        "'switch' selects on an integer, char, bool or string value, not '" +
+        "'switch' selects on an integer, char, bool, string or enum value, not '" +
             subject_type.to_string() + "'");
   }
 
   // Every arm ends where its block ends, so each arm is checked from the state
   // the switch was entered with, and what runs afterwards may be the state of
   // any arm that completed.
+  bool consumes_adt = false;
+  if (adt_subject && adt_owns_resources(subject_type)) {
+    bool binds_owning = false;
+    for (const SwitchCase& arm : statement.cases()) {
+      if (!arm.is_adt_pattern) continue;
+      for (const SwitchPatternBinding& b : arm.pattern_bindings) {
+        binds_owning = true;
+        break;
+      }
+      if (binds_owning) break;
+    }
+    if (statement.subject().kind() != Expr::Kind::Name || binds_owning) {
+      consumes_adt = true;
+      statement.set_consumes_adt_subject(true);
+      if (statement.subject().kind() == Expr::Kind::Name) {
+        const Symbol* subj_sym =
+            find_root_symbol(statement.subject(), symbols_);
+        if (subj_sym && subj_sym->borrowed) {
+          diagnostics_.error(diag::kTypeMismatch, statement.subject().location(),
+                             "cannot move borrowed value into switch pattern");
+        } else if (subj_sym && subj_sym->moved) {
+          diagnostics_.error(diag::kUseAfterFree, statement.subject().location(),
+                             "use of '" + subj_sym->name + "' after it was moved");
+        } else if (subj_sym && subj_sym->owns_allocation) {
+          if (reject_move_after_defer(*subj_sym, statement.subject().location(),
+                                      "switch")) {
+          } else if (symbols_.has_live_borrow(subj_sym->allocation_id)) {
+            diagnostics_.error(diag::kTypeMismatch,
+                               statement.subject().location(),
+                               "cannot move an owner while a borrow is live");
+          } else {
+            statement.subject().set_transfers_ownership();
+            symbols_.mark_allocation_moved(subj_sym->allocation_id);
+          }
+        }
+      }
+    }
+  }
+
   const SymbolTable incoming = symbols_;
   std::vector<SymbolTable> completed;
   std::vector<std::string> seen_labels;
   bool has_default = false;
 
+  const AdtInfo* adt_info =
+      adt_subject ? find_adt(subject_type.adt_name()) : nullptr;
+
   for (SwitchCase& arm : statement.cases()) {
-    if (arm.label) {
+    std::vector<Symbol> arm_pattern_symbols;
+    if (arm.is_adt_pattern) {
+      if (!adt_subject || adt_info == nullptr) {
+        diagnostics_.error(
+            diag::kTypeMismatch, arm.pattern_location,
+            "enum variant pattern '" + arm.pattern_enum_name + "." +
+                arm.pattern_variant_name +
+                "' cannot select on subject of type '" +
+                subject_type.to_string() + "'");
+      } else {
+        Type pattern_adt = subject_type;
+        bool enum_matches =
+            arm.pattern_enum_name == subject_type.adt_name() ||
+            (!subject_type.generic_base_name().empty() &&
+             arm.pattern_enum_name == subject_type.generic_base_name());
+        if (!arm.pattern_type_args.empty()) {
+          pattern_adt = resolve_aggregate_type(Type::generic_type(
+              arm.pattern_enum_name, arm.pattern_type_args));
+          enum_matches = pattern_adt.is_valid() && pattern_adt == subject_type;
+        }
+        if (!enum_matches) {
+          diagnostics_.error(
+              diag::kTypeMismatch, arm.pattern_location,
+              "pattern for enum '" + arm.pattern_enum_name +
+                  "' cannot match subject of type '" +
+                  subject_type.to_string() + "'");
+        } else {
+          const AdtVariant* matched_variant = nullptr;
+          for (const AdtVariant& v : adt_info->variants) {
+            if (v.name == arm.pattern_variant_name) {
+              matched_variant = &v;
+              break;
+            }
+          }
+          if (matched_variant == nullptr) {
+            diagnostics_.error(diag::kUnknownField, arm.pattern_location,
+                               "enum '" + adt_info->name +
+                                   "' has no variant '" +
+                                   arm.pattern_variant_name + "'");
+          } else {
+            arm.resolved_adt_tag = matched_variant->tag;
+            const std::string key =
+                "e" + adt_info->name + "." + matched_variant->name;
+            for (const std::string& seen : seen_labels) {
+              if (seen == key) {
+                diagnostics_.error(
+                    diag::kTypeMismatch, arm.pattern_location,
+                    "this 'switch' already matches variant '" +
+                        matched_variant->name + "'");
+                break;
+              }
+            }
+            seen_labels.push_back(key);
+            if (arm.pattern_bindings.size() !=
+                matched_variant->payload_types.size()) {
+              diagnostics_.error(
+                  diag::kDestructuringMismatch, arm.pattern_location,
+                  "variant '" + matched_variant->name + "' carries " +
+                      to_string(matched_variant->payload_types.size()) +
+                      " payload field(s), but " +
+                      to_string(arm.pattern_bindings.size()) +
+                      " binding(s) were given");
+            }
+            const size_t n = std::min(arm.pattern_bindings.size(),
+                                      matched_variant->payload_types.size());
+            for (size_t i = 0; i < n; ++i) {
+              SwitchPatternBinding& b = arm.pattern_bindings[i];
+              const Type& expected_p = matched_variant->payload_types[i];
+              if (b.has_explicit_type) {
+                b.type = resolve_aggregate_type(b.type);
+                if (b.type.is_valid() && b.type != expected_p) {
+                  diagnostics_.error(
+                      diag::kTypeMismatch, b.location,
+                      "pattern binding '" + b.name + "' declared as '" +
+                          b.type.to_string() + "' does not match payload type '" +
+                          expected_p.to_string() + "'");
+                }
+              } else {
+                b.type = expected_p;
+              }
+              Symbol bsym{b.name, b.type, BindingKind::Let, b.location};
+              if (consumes_adt && type_needs_deterministic_drop(b.type)) {
+                bsym.owns_allocation = true;
+                bsym.allocation_id = next_allocation_id_++;
+                if (b.type.is_shared_pointer()) {
+                  bsym.shared_allocation = true;
+                  bsym.cleanup_callee = "memory.shared_release";
+                } else {
+                  bsym.cleanup_callee = cleanup_for_type(b.type);
+                  if (bsym.cleanup_callee.empty() &&
+                      (b.type.is_struct() || b.type.is_tuple() ||
+                       b.type.is_array()))
+                    bsym.cleanup_callee = "aggregate.owned_drop";
+                }
+                b.cleanup_callee = bsym.cleanup_callee;
+              }
+              arm_pattern_symbols.push_back(std::move(bsym));
+            }
+          }
+        }
+      }
+    } else if (arm.label) {
       Expr& label = *arm.label;
+      const Type outer_expected_value = expected_value_type_;
+      if (adt_subject) expected_value_type_ = subject_type;
       check_expression(label);
+      expected_value_type_ = outer_expected_value;
 
       bool literal = false;
       std::string key;
       // `case Color.Red:` names an enumerator; the variant is the key, because
       // exhaustiveness is asked about variants rather than about numbers.
-      bool enum_label = false;
       bool enum_matches = false;
       const FoldedConstant* folded_label = nullptr;
       if (label.kind() == Expr::Kind::Name &&
@@ -4229,9 +4967,15 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
         folded_label = &static_cast<const MemberAccessExpr&>(label).folded_constant();
       }
       if (label.kind() == Expr::Kind::MemberAccess &&
+          static_cast<const MemberAccessExpr&>(label).is_adt_unit_variant()) {
+        const auto& variant = static_cast<const MemberAccessExpr&>(label);
+        literal = true;
+        key = "e" + variant.adt_type().adt_name() + "." + variant.member();
+        arm.resolved_adt_tag = variant.adt_variant_tag();
+        enum_matches = adt_subject && variant.adt_type() == subject_type;
+      } else if (label.kind() == Expr::Kind::MemberAccess &&
           static_cast<const MemberAccessExpr&>(label).is_enum_variant()) {
         const auto& variant = static_cast<const MemberAccessExpr&>(label);
-        enum_label = true;
         literal = true;
         key = "e" + variant.enum_type_name() + "." + variant.enum_variant_name();
         enum_matches = subject_type.is_enum() &&
@@ -4303,8 +5047,8 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
       if (!literal) {
         diagnostics_.error(
             diag::kTypeMismatch, label.location(),
-            "a 'case' label is a constant: write an integer, char, bool or "
-            "string literal");
+            "a 'case' label is a constant: write an integer, char, bool, "
+            "string literal, or enum variant");
       } else {
         bool matches = false;
         if (folded_label != nullptr) {
@@ -4369,12 +5113,20 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
     }
 
     symbols_ = incoming;
+    symbols_.push_scope();
+    for (Symbol& bsym : arm_pattern_symbols) {
+      if (!symbols_.declare(std::move(bsym))) {
+        diagnostics_.error(diag::kDuplicateName, arm.pattern_location,
+                           "duplicate binding name in 'switch' pattern");
+      }
+    }
     loop_break_states_.emplace_back();
     loop_deferred_scope_depths_.push_back(deferred_calls_.size());
     ++switch_depth_;
     check_block(*arm.body);
     --switch_depth_;
     loop_deferred_scope_depths_.pop_back();
+    symbols_.pop_scope();
     completed.push_back(symbols_);
     for (const SymbolTable& break_state : loop_break_states_.back())
       completed.push_back(break_state);
@@ -4419,6 +5171,24 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
             "'switch' on enum '" + info->name + "' does not cover " + missing +
                 "; name every enumerator or add a 'default' arm");
       }
+    }
+  }
+
+  if (adt_subject && adt_info != nullptr && !has_default) {
+    std::string missing;
+    for (const AdtVariant& variant : adt_info->variants) {
+      const std::string key = "e" + adt_info->name + "." + variant.name;
+      bool covered = false;
+      for (const std::string& seen : seen_labels) covered = covered || seen == key;
+      if (covered) continue;
+      if (!missing.empty()) missing += ", ";
+      missing += variant.name;
+    }
+    if (!missing.empty()) {
+      diagnostics_.error(
+          diag::kNonExhaustiveSwitch, statement.location(),
+          "'switch' on enum '" + adt_info->name + "' does not cover " + missing +
+              "; name every variant or add a 'default' arm");
     }
   }
 
@@ -4536,9 +5306,11 @@ void TypeChecker::check_return(ReturnStmt& statement) {
   // storage is an allocation the caller receives, so the decision cannot come
   // after those answers are computed.
   const bool promoted = promote_returned_local(statement);
-  // A returned `result.err(...)` takes T and E from the function's own return
-  // type, so the context is the return type while its value is checked.
+  // A returned `result.err(...)` or generic ADT/struct takes T and E from the
+  // function's own return type while the return expression is checked.
   const Type outer_expected_result = expected_result_type_;
+  const Type outer_expected_value = expected_value_type_;
+  if (current_return_type_.is_valid()) expected_value_type_ = current_return_type_;
   if (current_return_type_.is_result()) {
     register_generated_struct(current_return_type_);
     expected_result_type_ = current_return_type_;
@@ -4547,6 +5319,7 @@ void TypeChecker::check_return(ReturnStmt& statement) {
       ? current_return_type_
       : check_expression(const_cast<Expr&>(*statement.value()));
   expected_result_type_ = outer_expected_result;
+  expected_value_type_ = outer_expected_value;
   if (statement.value()->ownership() == ValueOwnership::ArenaBound) {
     diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                        "arena-bound storage cannot escape through a return value");
@@ -5360,76 +6133,343 @@ const StructInfo* TypeChecker::find_struct(const string& name) const {
   return it != structs_.end() ? &it->second : nullptr;
 }
 
+Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
+                                             const vector<Type>& type_args,
+                                             const SourceLocation& location,
+                                             unordered_set<string>& active,
+                                             bool behind_pointer) {
+  if (type_args.size() != info.type_parameters.size()) {
+    diagnostics_.error(diag::kTypeMismatch, location,
+                       "generic struct '" + info.name + "' expects " +
+                           to_string(info.type_parameters.size()) +
+                           " type argument(s), found " +
+                           to_string(type_args.size()));
+    return Type::error();
+  }
+  string canonical = info.name + "<";
+  for (size_t i = 0; i < type_args.size(); ++i) {
+    if (i > 0) canonical += ", ";
+    canonical += type_args[i].to_string();
+  }
+  canonical += ">";
+
+  if (const StructInfo* existing = find_struct(canonical)) {
+    if (active.count(canonical) != 0) {
+      if (!behind_pointer) {
+        diagnostics_.error(diag::kTypeMismatch, location,
+                           "recursive struct '" + canonical +
+                               "' has infinite size without pointer indirection");
+        return Type::error();
+      }
+      return Type::struct_type(canonical, {}, info.name, type_args);
+    }
+    vector<pair<string, Type>> fields;
+    fields.reserve(existing->fields.size());
+    active.insert(canonical);
+    for (const Parameter& field : existing->fields) {
+      fields.emplace_back(field.name,
+                          resolve_aggregate_type(field.type, active, false));
+    }
+    active.erase(canonical);
+    return Type::struct_type(canonical, move(fields), info.name, type_args);
+  }
+
+  if (instantiating_structs_.count(canonical) != 0) {
+    if (!behind_pointer) {
+      diagnostics_.error(diag::kTypeMismatch, location,
+                         "recursive struct '" + canonical +
+                             "' has infinite size without pointer indirection");
+      return Type::error();
+    }
+    return Type::struct_type(canonical, {}, info.name, type_args);
+  }
+
+  instantiating_structs_.insert(canonical);
+  active.insert(canonical);
+  unordered_map<string, Type> subst;
+  for (size_t i = 0; i < info.type_parameters.size(); ++i) {
+    subst.emplace(info.type_parameters[i], type_args[i]);
+  }
+
+  StructInfo inst;
+  inst.name = canonical;
+  inst.location = info.location;
+  inst.module_name = info.module_name;
+  inst.visibility = info.visibility;
+  vector<pair<string, Type>> field_pairs;
+  field_pairs.reserve(info.fields.size());
+  for (const Parameter& template_field : info.fields) {
+    Parameter concrete = template_field;
+    concrete.type = resolve_aggregate_type(
+        substitute_type(template_field.type, subst), active, false);
+    if (contains_owned_array_with_owning_elements(concrete.type)) {
+      diagnostics_.error(diag::kTypeMismatch, concrete.location,
+                         "owned arrays cannot contain elements that own nested allocations yet");
+    }
+    if (contains_array_view(concrete.type)) {
+      diagnostics_.error(diag::kTypeMismatch, concrete.location,
+                         "borrowed array views cannot be stored in aggregates");
+    }
+    field_pairs.emplace_back(concrete.name, concrete.type);
+    inst.fields.push_back(move(concrete));
+  }
+  validate_struct_field_contracts(inst.fields, diagnostics_);
+  active.erase(canonical);
+  instantiating_structs_.erase(canonical);
+
+  if (!inst.module_name.empty()) {
+    structs_.emplace(inst.module_name + "." + canonical, inst);
+  }
+  structs_.emplace(canonical, move(inst));
+  struct_field_table_[canonical] = field_pairs;
+  if (is_structurally_cyclic(Type::struct_type(canonical, field_pairs),
+                             struct_field_table_)) {
+    cyclic_structs_.insert(canonical);
+  }
+  return Type::struct_type(canonical, move(field_pairs), info.name, type_args);
+}
+
+Type TypeChecker::instantiate_generic_enum(const GenericEnumInfo& info,
+                                           const vector<Type>& type_args,
+                                           const SourceLocation& location,
+                                           unordered_set<string>& active,
+                                           bool behind_pointer) {
+  if (type_args.size() != info.type_parameters.size()) {
+    diagnostics_.error(diag::kTypeMismatch, location,
+                       "generic enum '" + info.name + "' expects " +
+                           to_string(info.type_parameters.size()) +
+                           " type argument(s), found " +
+                           to_string(type_args.size()));
+    return Type::error();
+  }
+  string canonical = info.name + "<";
+  for (size_t i = 0; i < type_args.size(); ++i) {
+    if (i > 0) canonical += ", ";
+    canonical += type_args[i].to_string();
+  }
+  canonical += ">";
+
+  if (const AdtInfo* existing = find_adt(canonical)) {
+    if (instantiating_adts_.count(canonical) != 0 ||
+        active.count(canonical) != 0) {
+      if (!behind_pointer) {
+        diagnostics_.error(diag::kTypeMismatch, location,
+                           "recursive enum '" + canonical +
+                               "' has infinite size without pointer indirection");
+        return Type::error();
+      }
+      return Type::adt_type(canonical, {}, info.name, type_args);
+    }
+    return Type::adt_type(canonical, existing->variants, info.name, type_args);
+  }
+
+  if (instantiating_adts_.count(canonical) != 0) {
+    if (!behind_pointer) {
+      diagnostics_.error(diag::kTypeMismatch, location,
+                         "recursive enum '" + canonical +
+                             "' has infinite size without pointer indirection");
+      return Type::error();
+    }
+    return Type::adt_type(canonical, {}, info.name, type_args);
+  }
+
+  instantiating_adts_.insert(canonical);
+  active.insert(canonical);
+  unordered_map<string, Type> subst;
+  for (size_t i = 0; i < info.type_parameters.size(); ++i) {
+    subst.emplace(info.type_parameters[i], type_args[i]);
+  }
+
+  AdtInfo inst;
+  inst.name = canonical;
+  inst.location = info.location;
+  inst.module_name = info.module_name;
+  inst.visibility = info.visibility;
+  inst.generic_base_name = info.name;
+  inst.type_arguments = type_args;
+  int next_tag = 0;
+  for (const GenericEnumVariant& tv : info.variants) {
+    AdtVariant v;
+    v.name = tv.name;
+    v.tag = next_tag++;
+    for (const Type& pty : tv.payload_types) {
+      Type resolved_p =
+          resolve_aggregate_type(substitute_type(pty, subst), active, false);
+      if (contains_array_view(resolved_p)) {
+        diagnostics_.error(diag::kTypeMismatch, tv.location,
+                           "borrowed array views cannot be stored in enum variants");
+      }
+      if (contains_borrowed_field(resolved_p)) {
+        diagnostics_.error(diag::kTypeMismatch, tv.location,
+                           "aggregates holding borrowed references cannot be stored in enum variants");
+      }
+      v.payload_types.push_back(move(resolved_p));
+    }
+    inst.variants.push_back(move(v));
+  }
+  active.erase(canonical);
+  instantiating_adts_.erase(canonical);
+
+  vector<AdtVariant> variants = inst.variants;
+  if (!inst.module_name.empty()) {
+    adts_.emplace(inst.module_name + "." + canonical, inst);
+  }
+  adts_.emplace(canonical, move(inst));
+  return Type::adt_type(canonical, move(variants), info.name, type_args);
+}
+
 Type TypeChecker::resolve_aggregate_type(const Type& type) {
   unordered_set<string> active;
-  return resolve_aggregate_type(type, active);
+  return resolve_aggregate_type(type, active, false);
 }
 
 Type TypeChecker::resolve_aggregate_type(const Type& type,
-                                        unordered_set<string>& active) {
+                                        unordered_set<string>& active,
+                                        bool behind_pointer) {
   if (!type.is_valid()) return type;
   if (type.is_array()) {
-    // Rebuild unconditionally: struct types compare equal by name alone, so an
-    // equality test cannot tell a resolved struct from an opaque one.
-    return Type::array_type(resolve_aggregate_type(type.element_type(), active),
-                            type.array_length());
+    return Type::array_type(
+        resolve_aggregate_type(type.element_type(), active, behind_pointer),
+        type.array_length());
+  }
+  if (type.is_dynamic_array()) {
+    return Type::dynamic_array_type(
+        resolve_aggregate_type(type.element_type(), active, true));
   }
   if (type.is_tuple()) {
     vector<Type> elements;
     elements.reserve(type.tuple_elements().size());
     for (const Type& element : type.tuple_elements()) {
-      elements.push_back(resolve_aggregate_type(element, active));
+      elements.push_back(
+          resolve_aggregate_type(element, active, behind_pointer));
     }
     return Type::tuple_type(move(elements));
   }
-  // A container's element is a struct, and its fields are the container's shape:
-  // leaving them unresolved would make describe_soa see a fieldless type and report
-  // zero columns.
   if (type.is_soa())
-    return Type::soa_type(resolve_aggregate_type(type.element_type(), active));
+    return Type::soa_type(
+        resolve_aggregate_type(type.element_type(), active, true));
   if (type.is_owned_array())
-    return Type::owned_array_type(resolve_aggregate_type(type.element_type(), active));
+    return Type::owned_array_type(
+        resolve_aggregate_type(type.element_type(), active, true));
   if (type.is_owned_pointer())
     return Type::owned_pointer_type(
-        resolve_aggregate_type(type.element_type(), active),
+        resolve_aggregate_type(type.element_type(), active, true),
         type.resource_domain());
-  // A shared pointee is an aggregate the program can dereference and whose
-  // fields must have layouts for member access. Resolve it like an owned
-  // pointee; the active-name set still stops self-referential recursion.
   if (type.is_shared_pointer())
     return Type::shared_pointer_type(
-        resolve_aggregate_type(type.element_type(), active));
+        resolve_aggregate_type(type.element_type(), active, true));
+  if (type.is_managed_pointer())
+    return Type::managed_pointer_type(
+        resolve_aggregate_type(type.element_type(), active, true));
   if (type.is_array_view())
-    return Type::array_view_type(resolve_aggregate_type(type.element_type(), active));
+    return Type::array_view_type(
+        resolve_aggregate_type(type.element_type(), active, true));
   if (type.is_task())
-    return Type::task_type(resolve_aggregate_type(type.element_type(), active));
+    return Type::task_type(resolve_aggregate_type(type.element_type(), active, true));
   if (type.is_channel())
-    return Type::channel_type(resolve_aggregate_type(type.element_type(), active));
+    return Type::channel_type(
+        resolve_aggregate_type(type.element_type(), active, true));
   if (type.is_stream())
-    return Type::stream_type(resolve_aggregate_type(type.element_type(), active));
+    return Type::stream_type(
+        resolve_aggregate_type(type.element_type(), active, true));
   if (type.is_function()) {
     if (type.is_any_function()) return type;
     vector<Type> params;
     params.reserve(type.function_parameters().size());
     for (const Type& param : type.function_parameters())
-      params.push_back(resolve_aggregate_type(param, active));
+      params.push_back(resolve_aggregate_type(param, active, true));
     return Type::function_type(
-        move(params), resolve_aggregate_type(type.function_return_type(), active));
+        move(params),
+        resolve_aggregate_type(type.function_return_type(), active, true));
   }
   if (type.is_async_mutex()) return Type::async_mutex_type();
-  // A plain pointer's pointee is an aggregate the program dereferences and whose
-  // fields must have layouts for member access, so it resolves like an owned or
-  // shared pointee. The active-name set is what stops a self-referential struct
-  // from expanding forever: the second visit to the same name stays shallow.
   if (type.is_pointer())
-    return Type::pointer_type(resolve_aggregate_type(type.element_type(), active));
+    return Type::pointer_type(
+        resolve_aggregate_type(type.element_type(), active, true));
+
+  if (type.is_adt()) {
+    if (!type.adt_variants().empty()) return type;
+    if (const AdtInfo* adt = find_adt(type.adt_name())) {
+      if (instantiating_adts_.count(adt->name) != 0 ||
+          active.count(adt->name) != 0) {
+        if (!behind_pointer) {
+          diagnostics_.error(diag::kTypeMismatch, adt->location,
+                             "recursive enum '" + adt->name +
+                                 "' has infinite size without pointer indirection");
+          return Type::error();
+        }
+        return Type::adt_type(adt->name, {}, adt->generic_base_name,
+                              adt->type_arguments);
+      }
+      return Type::adt_type(adt->name, adt->variants, adt->generic_base_name,
+                            adt->type_arguments);
+    }
+    return type;
+  }
+
+  if (type.has_type_arguments()) {
+    const string& base = type.generic_base_name();
+    vector<Type> resolved_args;
+    resolved_args.reserve(type.type_arguments().size());
+    for (const Type& arg : type.type_arguments()) {
+      Type r = resolve_aggregate_type(arg, active, behind_pointer);
+      if (!r.is_valid()) return Type::error();
+      resolved_args.push_back(move(r));
+    }
+    if (const GenericStructInfo* gs = find_generic_struct(base)) {
+      return instantiate_generic_struct(*gs, resolved_args, gs->location,
+                                        active, behind_pointer);
+    }
+    if (const GenericEnumInfo* ge = find_generic_enum(base)) {
+      return instantiate_generic_enum(*ge, resolved_args, ge->location,
+                                      active, behind_pointer);
+    }
+    string bare = base;
+    if (bare.rfind("memory.", 0) == 0) bare = bare.substr(string("memory.").size());
+    if (bare == "Result" && resolved_args.size() == 2) {
+      Type boxed = Type::result_type(resolved_args[0], resolved_args[1]);
+      register_generated_struct(boxed);
+      return boxed;
+    }
+    diagnostics_.error(diag::kUndefinedName, SourceLocation{},
+                       "unknown generic type '" + base + "'");
+    return Type::error();
+  }
+
   if (!type.is_struct() || !type.struct_fields().empty()) return type;
 
   const string& name = type.struct_name();
-  // An enum is spelled as a type name the way a struct is, so the catalog decides
-  // which of the two the program means.
+  // An enum or ADT is spelled as a type name the way a struct is, so the catalog decides.
   if (find_enum(name) != nullptr) return Type::enum_type(name);
-  if (!active.insert(name).second) return type;
+  if (const AdtInfo* adt = find_adt(name)) {
+    if (instantiating_adts_.count(adt->name) != 0 ||
+        active.count(adt->name) != 0) {
+      if (!behind_pointer) {
+        diagnostics_.error(diag::kTypeMismatch, adt->location,
+                           "recursive enum '" + adt->name +
+                               "' has infinite size without pointer indirection");
+        return Type::error();
+      }
+      return Type::adt_type(adt->name, {}, adt->generic_base_name,
+                            adt->type_arguments);
+    }
+    return Type::adt_type(adt->name, adt->variants, adt->generic_base_name,
+                          adt->type_arguments);
+  }
+  if (find_generic_struct(name) != nullptr || find_generic_enum(name) != nullptr) {
+    diagnostics_.error(diag::kTypeMismatch, SourceLocation{},
+                       "generic type '" + name + "' requires type arguments");
+    return Type::error();
+  }
+  if (!active.insert(name).second) {
+    if (!behind_pointer) {
+      diagnostics_.error(diag::kTypeMismatch, SourceLocation{},
+                         "recursive struct '" + name +
+                             "' has infinite size without pointer indirection");
+      return Type::error();
+    }
+    return type;
+  }
   const StructInfo* info = find_struct(name);
   if (info == nullptr) {
     active.erase(name);
@@ -5438,7 +6478,8 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
   vector<pair<string, Type>> fields;
   fields.reserve(info->fields.size());
   for (const Parameter& field : info->fields) {
-    fields.emplace_back(field.name, resolve_aggregate_type(field.type, active));
+    fields.emplace_back(field.name,
+                        resolve_aggregate_type(field.type, active, false));
   }
   active.erase(name);
   return Type::struct_type(name, move(fields));
@@ -5671,12 +6712,59 @@ Type TypeChecker::check_index_expr(IndexExpr& expr) {
 }
 
 Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
-  // `Color.Red` names an enumerator: the base is a type name rather than a value,
-  // so the variant is resolved here instead of being reported as an undefined name
-  // by the expression check below.
+  // `Color.Red` names an enumerator or ADT unit variant: the base is a type
+  // name rather than a value, so the variant is resolved here instead of being
+  // reported as an undefined name by the expression check below.
   if (!expr.is_tuple_access() && expr.base().kind() == Expr::Kind::Name) {
     const auto& base_name = static_cast<const NameExpr&>(expr.base()).name();
-    if (symbols_.lookup(base_name) == nullptr) {
+    if (!expr.type_arguments().empty() || symbols_.lookup(base_name) == nullptr) {
+      Type adt_type;
+      const AdtInfo* adt_info = nullptr;
+      if (!expr.type_arguments().empty()) {
+        adt_type = resolve_aggregate_type(
+            Type::generic_type(base_name, expr.type_arguments()));
+        if (adt_type.is_adt()) adt_info = find_adt(adt_type.adt_name());
+      } else if (const AdtInfo* direct_adt = find_adt(base_name)) {
+        adt_info = direct_adt;
+        adt_type = Type::adt_type(direct_adt->name, direct_adt->variants,
+                                  direct_adt->generic_base_name,
+                                  direct_adt->type_arguments);
+      } else if (const GenericEnumInfo* ge = find_generic_enum(base_name)) {
+        if (expected_value_type_.is_adt() &&
+            (expected_value_type_.generic_base_name() == ge->name ||
+             expected_value_type_.generic_base_name() == base_name)) {
+          adt_type = expected_value_type_;
+          adt_info = find_adt(adt_type.adt_name());
+        } else {
+          diagnostics_.error(
+              diag::kTypeMismatch, expr.location(),
+              "cannot infer type arguments for generic enum '" + base_name + "." +
+                  expr.member() + "'; write '" + base_name + "<T>." +
+                  expr.member() + "' or provide a type annotation");
+          return Type::error();
+        }
+      }
+      if (adt_info != nullptr && adt_type.is_adt()) {
+        for (const AdtVariant& variant : adt_info->variants) {
+          if (variant.name != expr.member()) continue;
+          if (variant.has_payload()) {
+            diagnostics_.error(diag::kTypeMismatch, expr.location(),
+                               "enum variant '" + adt_info->name + "." +
+                                   expr.member() +
+                                   "' carries payload fields and must be called "
+                                   "like a constructor");
+            return Type::error();
+          }
+          expr.set_adt_unit_variant(adt_type, variant.tag);
+          if (adt_owns_resources(adt_type))
+            expr.set_ownership(ValueOwnership::Owned);
+          return adt_type;
+        }
+        diagnostics_.error(diag::kUnknownField, expr.location(),
+                           "enum '" + adt_info->name + "' has no variant '" +
+                               expr.member() + "'");
+        return Type::error();
+      }
       if (const EnumInfo* info = find_enum(base_name)) {
         for (const auto& variant : info->variants) {
           if (variant.first != expr.member()) continue;
@@ -5859,6 +6947,77 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
 }
 
 Type TypeChecker::check_struct_init(StructInitExpr& expr) {
+  auto resolve_struct_init_name = [&]() -> Type {
+    if (!expr.type_arguments().empty()) {
+      Type resolved = resolve_aggregate_type(
+          Type::generic_type(expr.struct_name(), expr.type_arguments()));
+      if (resolved.is_struct()) expr.set_struct_name(resolved.struct_name());
+      return resolved;
+    }
+    if (const GenericStructInfo* gs = find_generic_struct(expr.struct_name())) {
+      if (expected_value_type_.is_struct() &&
+          (expected_value_type_.generic_base_name() == gs->name ||
+           expected_value_type_.generic_base_name() == expr.struct_name())) {
+        expr.set_struct_name(expected_value_type_.struct_name());
+        return expected_value_type_;
+      }
+      if (expr.is_uninitialized()) {
+        diagnostics_.error(
+            diag::kTypeMismatch, expr.location(),
+            "cannot infer type arguments for 'uninit' generic struct '" +
+                expr.struct_name() + "'");
+        return Type::error();
+      }
+      // Infer generic arguments from positional or named field initializers.
+      unordered_set<string> param_set(gs->type_parameters.begin(),
+                                      gs->type_parameters.end());
+      unordered_map<string, Type> inferred;
+      const Type outer_expected = expected_value_type_;
+      expected_value_type_ = Type{};
+      if (expr.is_positional()) {
+        const size_t n = std::min(expr.positional_inits().size(), gs->fields.size());
+        for (size_t i = 0; i < n; ++i) {
+          const Type arg_t =
+              check_expression(const_cast<Expr&>(*expr.positional_inits()[i]));
+          unify_generic_type(gs->fields[i].type, arg_t, param_set, inferred);
+        }
+      } else {
+        for (const auto& kv : expr.field_inits()) {
+          const Type arg_t = check_expression(const_cast<Expr&>(*kv.second));
+          for (const Parameter& f : gs->fields) {
+            if (f.name == kv.first) {
+              unify_generic_type(f.type, arg_t, param_set, inferred);
+              break;
+            }
+          }
+        }
+      }
+      expected_value_type_ = outer_expected;
+      vector<Type> type_args;
+      type_args.reserve(gs->type_parameters.size());
+      for (const string& pname : gs->type_parameters) {
+        auto it = inferred.find(pname);
+        if (it == inferred.end()) {
+          diagnostics_.error(
+              diag::kTypeMismatch, expr.location(),
+              "cannot infer type parameter '" + pname + "' for struct '" +
+                  expr.struct_name() + "'");
+          return Type::error();
+        }
+        type_args.push_back(it->second);
+      }
+      unordered_set<string> active;
+      Type resolved = instantiate_generic_struct(*gs, type_args, expr.location(),
+                                                 active, false);
+      if (resolved.is_struct()) expr.set_struct_name(resolved.struct_name());
+      return resolved;
+    }
+    return Type::struct_type(expr.struct_name());
+  };
+
+  const Type explicit_generic_resolved = resolve_struct_init_name();
+  if (!expr.type_arguments().empty() && !explicit_generic_resolved.is_valid())
+    return Type::error();
   if (expr.is_uninitialized()) {
     if (find_struct(expr.struct_name()) == nullptr) {
       diagnostics_.error(diag::kTypeMismatch, expr.location(),
@@ -5981,8 +7140,11 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
     }
     const size_t count = min(expr.positional_inits().size(), fields.size());
     for (size_t i = 0; i < count; ++i) {
-      const Type init_type = check_expression(const_cast<Expr&>(*expr.positional_inits()[i]));
       const Type field_type = resolve_aggregate_type(fields[i].type);
+      const Type outer_expected = expected_value_type_;
+      expected_value_type_ = field_type;
+      const Type init_type = check_expression(const_cast<Expr&>(*expr.positional_inits()[i]));
+      expected_value_type_ = outer_expected;
       consume_field_move(const_cast<Expr&>(*expr.positional_inits()[i]), field_type);
       if (init_type.is_valid() && init_type != field_type &&
           !(field_type.is_owned_pointer() && init_type.is_pointer() &&
@@ -6041,12 +7203,16 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
     // Named-field init: validate each provided field name and type.
     for (const auto& kv : expr.field_inits()) {
       const string& field_name = kv.first;
-      const Type init_type = check_expression(const_cast<Expr&>(*kv.second));
-      // Find the field in the struct definition.
+      // Find the field in the struct definition first so nested generic initializers
+      // can inherit the expected field type.
       const Parameter* field_def = nullptr;
       for (const Parameter& f : fields) {
         if (f.name == field_name) { field_def = &f; break; }
       }
+      const Type outer_expected = expected_value_type_;
+      if (field_def) expected_value_type_ = resolve_aggregate_type(field_def->type);
+      const Type init_type = check_expression(const_cast<Expr&>(*kv.second));
+      expected_value_type_ = outer_expected;
       if (field_def == nullptr) {
         diagnostics_.error(diag::kUnknownField, kv.second->location(),
                            "struct '" + expr.struct_name() + "' has no field '" +
@@ -6129,7 +7295,9 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
   resolved_fields.reserve(fields.size());
   for (const Parameter& field : fields)
     resolved_fields.emplace_back(field.name, resolve_aggregate_type(field.type));
-  return Type::struct_type(expr.struct_name(), move(resolved_fields));
+  return Type::struct_type(expr.struct_name(), move(resolved_fields),
+                           explicit_generic_resolved.generic_base_name(),
+                           explicit_generic_resolved.type_arguments());
 }
 
 // An element kind whose values own storage has to be destroyed element by
@@ -6139,7 +7307,8 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
 static bool element_needs_teardown(const Type& type) {
   return type.is_owned_string() || type.is_owned_pointer() ||
          type.is_owned_array() || type.is_soa() || type.is_dynamic_array() ||
-         type.is_shared_pointer() || type.is_managed_pointer();
+         type.is_shared_pointer() || type.is_managed_pointer() ||
+         (type.is_adt() && adt_owns_resources(type));
 }
 
 // A call to a C symbol. C has no destructor and no ownership table, so the only
@@ -6322,6 +7491,346 @@ Type TypeChecker::check_launch(LaunchExpr& expr) {
   return Type::task_type(resolve_aggregate_type(info->result_type));
 }
 
+Type TypeChecker::check_adt_constructor(CallExpr& call,
+                                          const std::string& base_name,
+                                          const std::string& variant_name) {
+  Type adt_type;
+  const AdtInfo* adt_info = nullptr;
+  vector<Type> arg_types;
+  bool args_checked = false;
+
+  if (!call.type_arguments().empty()) {
+    adt_type = resolve_aggregate_type(
+        Type::generic_type(base_name, call.type_arguments()));
+    if (adt_type.is_adt()) adt_info = find_adt(adt_type.adt_name());
+  } else if (const AdtInfo* direct = find_adt(base_name)) {
+    adt_info = direct;
+    adt_type = Type::adt_type(direct->name, direct->variants,
+                              direct->generic_base_name, direct->type_arguments);
+  } else if (const GenericEnumInfo* ge = find_generic_enum(base_name)) {
+    const GenericEnumVariant* tv = nullptr;
+    for (const GenericEnumVariant& v : ge->variants) {
+      if (v.name == variant_name) {
+        tv = &v;
+        break;
+      }
+    }
+    if (tv == nullptr) {
+      for (const ExprPtr& arg : call.arguments())
+        check_expression(const_cast<Expr&>(*arg));
+      diagnostics_.error(diag::kUnknownField, call.location(),
+                         "enum '" + ge->name + "' has no variant '" +
+                             variant_name + "'");
+      return Type::error();
+    }
+    unordered_set<string> param_set(ge->type_parameters.begin(),
+                                    ge->type_parameters.end());
+    unordered_map<string, Type> inferred;
+    if (expected_value_type_.is_adt() &&
+        (expected_value_type_.generic_base_name() == ge->name ||
+         expected_value_type_.generic_base_name() == base_name) &&
+        expected_value_type_.type_arguments().size() ==
+            ge->type_parameters.size()) {
+      for (size_t i = 0; i < ge->type_parameters.size(); ++i) {
+        inferred.emplace(ge->type_parameters[i],
+                         expected_value_type_.type_arguments()[i]);
+      }
+    }
+    arg_types.reserve(call.arguments().size());
+    for (size_t i = 0; i < call.arguments().size(); ++i) {
+      const Type outer_expected = expected_value_type_;
+      if (i < tv->payload_types.size()) {
+        Type pat = substitute_type(tv->payload_types[i], inferred);
+        expected_value_type_ = resolve_aggregate_type(pat);
+      } else {
+        expected_value_type_ = Type{};
+      }
+      const Type at = check_expression(const_cast<Expr&>(*call.arguments()[i]));
+      expected_value_type_ = outer_expected;
+      arg_types.push_back(at);
+      if (i < tv->payload_types.size()) {
+        unify_generic_type(tv->payload_types[i], at, param_set, inferred);
+      }
+    }
+    args_checked = true;
+    vector<Type> type_args;
+    type_args.reserve(ge->type_parameters.size());
+    for (const string& pname : ge->type_parameters) {
+      auto it = inferred.find(pname);
+      if (it == inferred.end()) {
+        diagnostics_.error(
+            diag::kTypeMismatch, call.location(),
+            "cannot infer type parameter '" + pname + "' for enum '" +
+                base_name + "." + variant_name + "'");
+        return Type::error();
+      }
+      type_args.push_back(it->second);
+    }
+    unordered_set<string> active;
+    adt_type = instantiate_generic_enum(*ge, type_args, call.location(), active,
+                                        false);
+    if (adt_type.is_adt()) adt_info = find_adt(adt_type.adt_name());
+  }
+
+  auto check_remaining_args = [&]() {
+    if (args_checked) return;
+    for (const ExprPtr& arg : call.arguments())
+      check_expression(const_cast<Expr&>(*arg));
+  };
+
+  if (adt_info == nullptr || !adt_type.is_adt()) {
+    check_remaining_args();
+    return Type::error();
+  }
+
+  const AdtVariant* variant = nullptr;
+  for (const AdtVariant& v : adt_info->variants) {
+    if (v.name == variant_name) {
+      variant = &v;
+      break;
+    }
+  }
+  if (variant == nullptr) {
+    check_remaining_args();
+    diagnostics_.error(diag::kUnknownField, call.location(),
+                       "enum '" + adt_info->name + "' has no variant '" +
+                           variant_name + "'");
+    return Type::error();
+  }
+  if (!variant->has_payload()) {
+    check_remaining_args();
+    diagnostics_.error(diag::kTypeMismatch, call.location(),
+                       "unit variant '" + adt_info->name + "." + variant_name +
+                           "' takes no arguments; write '" + base_name + "." +
+                           variant_name + "' without parentheses");
+    return adt_type;
+  }
+
+  if (!args_checked) {
+    arg_types.reserve(call.arguments().size());
+    for (size_t i = 0; i < call.arguments().size(); ++i) {
+      const Type outer_expected = expected_value_type_;
+      expected_value_type_ = i < variant->payload_types.size()
+                                 ? variant->payload_types[i]
+                                 : Type{};
+      arg_types.push_back(
+          check_expression(const_cast<Expr&>(*call.arguments()[i])));
+      expected_value_type_ = outer_expected;
+    }
+  }
+
+  if (call.arguments().size() != variant->payload_types.size()) {
+    diagnostics_.error(
+        diag::kPrintArity, call.location(),
+        "enum variant '" + adt_info->name + "." + variant_name + "' expects " +
+            to_string(variant->payload_types.size()) + " argument(s), got " +
+            to_string(call.arguments().size()));
+  }
+
+  const size_t n = std::min(call.arguments().size(), variant->payload_types.size());
+  for (size_t i = 0; i < n; ++i) {
+    Expr& arg = const_cast<Expr&>(*call.arguments()[i]);
+    const Type& param_ty = variant->payload_types[i];
+    const Type& arg_ty = arg_types[i];
+    if (is_null_pointer_literal(arg) &&
+        (param_ty.is_pointer() || param_ty.is_managed_pointer() ||
+         param_ty.is_task())) {
+      arg.set_type(param_ty);
+    } else if (arg_ty.is_valid() && param_ty.is_valid() && arg_ty != param_ty) {
+      if (param_ty.is_c_function_pointer() &&
+          (arg_ty.is_function() || arg_ty.is_c_function_pointer())) {
+        try_degrade_to_c_fn_ptr(arg, param_ty, arg.location());
+      } else {
+        diagnostics_.error(
+            diag::kTypeMismatch, arg.location(),
+            "argument " + to_string(i + 1) + " of '" + adt_info->name + "." +
+                variant_name + "' has type '" + arg_ty.to_string() +
+                "', expected '" + param_ty.to_string() + "'");
+      }
+    }
+    if (type_needs_deterministic_drop(param_ty)) {
+      consume_field_move(arg, param_ty);
+      if (arg.kind() == Expr::Kind::Name) {
+        const Symbol* src = find_root_symbol(arg, symbols_);
+        if (src && src->borrowed) {
+          diagnostics_.error(diag::kTypeMismatch, arg.location(),
+                             "borrowed value '" + src->name +
+                                 "' cannot be moved into an enum variant");
+        } else if (src && src->moved) {
+          diagnostics_.error(diag::kUseAfterFree, arg.location(),
+                             "use of '" + src->name + "' after it was moved");
+        } else if (src && src->owns_allocation &&
+                   reject_move_after_defer(*src, arg.location(), "move")) {
+        } else if (src && src->owns_allocation &&
+                   symbols_.has_live_borrow(src->allocation_id)) {
+          diagnostics_.error(diag::kTypeMismatch, arg.location(),
+                             "cannot move '" + src->name +
+                                 "' while a borrow is live");
+        } else {
+          arg.set_ownership(ValueOwnership::Owned);
+          arg.set_transfers_ownership();
+          if (src && src->owns_allocation)
+            symbols_.mark_allocation_moved(src->allocation_id);
+        }
+      } else if (!is_null_pointer_literal(arg) && !param_ty.is_shared_pointer() &&
+                 param_ty.is_owned_pointer() &&
+                 arg.ownership() != ValueOwnership::Owned) {
+        diagnostics_.error(diag::kTypeMismatch, arg.location(),
+                           "owned pointer payload requires an owned pointer");
+      }
+    }
+  }
+
+  call.set_adt_constructor(adt_type, variant->tag);
+  if (adt_owns_resources(adt_type)) call.set_ownership(ValueOwnership::Owned);
+  return adt_type;
+}
+
+Type TypeChecker::check_adt_method_call(CallExpr& call,
+                                          const Type& receiver_type) {
+  const AdtInfo* adt_info = find_adt(receiver_type.adt_name());
+  const size_t dot = call.callee().rfind('.');
+  const std::string member =
+      dot != std::string::npos ? call.callee().substr(dot + 1) : call.callee();
+  if (adt_info == nullptr) {
+    diagnostics_.error(diag::kUndefinedName, call.location(),
+                       "unknown enum type '" + receiver_type.adt_name() + "'");
+    return Type::error();
+  }
+
+  auto find_variant = [&](const std::string& vname) -> const AdtVariant* {
+    for (const AdtVariant& v : adt_info->variants) {
+      if (v.name == vname) return &v;
+    }
+    return nullptr;
+  };
+
+  if (member == "is_some" || member == "is_ok" ||
+      member == "is_none" || member == "is_err") {
+    if (!call.arguments().empty()) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'" + member + "' takes no arguments");
+      for (const ExprPtr& arg : call.arguments())
+        check_expression(const_cast<Expr&>(*arg));
+    }
+    const AdtVariant* target =
+        (member == "is_some") ? find_variant("Some")
+        : (member == "is_ok") ? find_variant("Ok")
+        : (member == "is_none") ? find_variant("None")
+        : find_variant("Err");
+    if (target == nullptr) {
+      diagnostics_.error(diag::kUndefinedName, call.location(),
+                         "enum '" + adt_info->name + "' has no '" + member +
+                             "' operation");
+      return Type::error();
+    }
+    call.set_adt_builtin_method(member);
+    return Type::bool_type();
+  }
+
+  auto consume_adt_receiver = [&]() {
+    if (!adt_owns_resources(receiver_type)) return;
+    if (call.receiver() != nullptr &&
+        call.receiver()->kind() == Expr::Kind::Name) {
+      const Symbol* src = find_root_symbol(*call.receiver(), symbols_);
+      if (src && src->borrowed) {
+        diagnostics_.error(diag::kTypeMismatch, call.receiver()->location(),
+                           "cannot consume borrowed value via '." + member + "()'");
+      } else if (src && src->moved) {
+        diagnostics_.error(diag::kUseAfterFree, call.receiver()->location(),
+                           "use of '" + src->name + "' after it was moved");
+      } else if (src && src->owns_allocation) {
+        if (reject_move_after_defer(*src, call.receiver()->location(), member.c_str())) {
+        } else if (symbols_.has_live_borrow(src->allocation_id)) {
+          diagnostics_.error(diag::kTypeMismatch, call.receiver()->location(),
+                             "cannot consume '" + src->name +
+                                 "' while a borrow is live");
+        } else {
+          call.receiver_ref()->set_transfers_ownership();
+          symbols_.mark_allocation_moved(src->allocation_id);
+        }
+      }
+    }
+  };
+
+  if (member == "unwrap" || member == "unwrap_err") {
+    if (!call.arguments().empty()) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'" + member + "' takes no arguments");
+      for (const ExprPtr& arg : call.arguments())
+        check_expression(const_cast<Expr&>(*arg));
+    }
+    const AdtVariant* v =
+        member == "unwrap"
+            ? (find_variant("Some") ? find_variant("Some") : find_variant("Ok"))
+            : (find_variant("Err") ? find_variant("Err") : find_variant("None"));
+    if (v == nullptr || v->payload_types.size() != 1) {
+      diagnostics_.error(diag::kUndefinedName, call.location(),
+                         "enum '" + adt_info->name + "' does not support '" +
+                             member + "()'");
+      return Type::error();
+    }
+    consume_adt_receiver();
+    call.set_adt_builtin_method(member);
+    if (type_needs_deterministic_drop(v->payload_types[0]))
+      call.set_ownership(ValueOwnership::Owned);
+    return v->payload_types[0];
+  }
+
+  if (member == "unwrap_or") {
+    const AdtVariant* v =
+        find_variant("Some") ? find_variant("Some") : find_variant("Ok");
+    if (v == nullptr || v->payload_types.size() != 1) {
+      for (const ExprPtr& arg : call.arguments())
+        check_expression(const_cast<Expr&>(*arg));
+      diagnostics_.error(diag::kUndefinedName, call.location(),
+                         "enum '" + adt_info->name + "' does not support 'unwrap_or()'");
+      return Type::error();
+    }
+    const Type& expected = v->payload_types[0];
+    if (call.arguments().size() != 1) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'unwrap_or' expects 1 argument");
+      for (const ExprPtr& arg : call.arguments())
+        check_expression(const_cast<Expr&>(*arg));
+      return expected;
+    }
+    const Type outer_expected = expected_value_type_;
+    expected_value_type_ = expected;
+    const Type fallback_type =
+        check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    expected_value_type_ = outer_expected;
+    if (fallback_type.is_valid() && expected.is_valid() &&
+        fallback_type != expected) {
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'unwrap_or' fallback has type '" +
+                             fallback_type.to_string() + "', expected '" +
+                             expected.to_string() + "'");
+    }
+    consume_adt_receiver();
+    if (type_needs_deterministic_drop(expected)) {
+      Expr& fb = const_cast<Expr&>(*call.arguments()[0]);
+      if (fb.kind() == Expr::Kind::Name) {
+        const Symbol* src = find_root_symbol(fb, symbols_);
+        if (src && src->owns_allocation && !src->moved) {
+          fb.set_transfers_ownership();
+          symbols_.mark_allocation_moved(src->allocation_id);
+        }
+      }
+      call.set_ownership(ValueOwnership::Owned);
+    }
+    call.set_adt_builtin_method(member);
+    return expected;
+  }
+
+  for (const ExprPtr& arg : call.arguments())
+    check_expression(const_cast<Expr&>(*arg));
+  diagnostics_.error(diag::kUndefinedName, call.location(),
+                     "enum '" + adt_info->name + "' has no method '" +
+                         member + "'");
+  return Type::error();
+}
+
 Type TypeChecker::check_call(CallExpr& call) {
   if (call.callee_expr() != nullptr) {
     return check_indirect_call(call);
@@ -6373,6 +7882,9 @@ Type TypeChecker::check_call(CallExpr& call) {
                          "a 'Result' answers is_ok, is_err, unwrap and "
                          "unwrap_err, not '" + member + "'");
       return Type::error();
+    }
+    if (receiver_type.is_adt()) {
+      return check_adt_method_call(call, receiver_type);
     }
     diagnostics_.error(
         diag::kUndefinedName, call.location(),
@@ -8963,13 +10475,18 @@ Type TypeChecker::check_call(CallExpr& call) {
       return check_indirect_call(call);
     }
   }
-  // Dotted struct-field closure call: `obj.cb(args)` where `obj` is a local or
-  // captured binding with a function-typed field.
+  // Dotted struct-field closure call or ADT method / constructor call.
   if (const size_t dot = call.callee().find('.'); dot != string::npos) {
     const string root_name = call.callee().substr(0, dot);
     const string member_name = call.callee().substr(dot + 1);
     if (member_name.find('.') == string::npos) {
       if (const Symbol* root_sym = lookup_symbol_or_capture(root_name)) {
+        if (root_sym->type.is_adt()) {
+          auto recv = make_unique<NameExpr>(call.location(), root_name);
+          recv->set_type(root_sym->type);
+          call.set_receiver(move(recv));
+          return check_adt_method_call(call, root_sym->type);
+        }
         const Type owner = root_sym->type.is_pointer() &&
                                    root_sym->type.element_type().is_struct()
                                ? root_sym->type.element_type()
@@ -8992,6 +10509,27 @@ Type TypeChecker::check_call(CallExpr& call) {
           }
         }
       }
+    }
+  }
+
+  // ADT payload-bearing variant constructor: `Option.Some(42)`,
+  // `Option<int>.Some(42)`, `mod.Option<int>.Some(42)`.
+  if (const size_t last_dot = call.callee().rfind('.');
+      last_dot != string::npos) {
+    const string prefix = call.callee().substr(0, last_dot);
+    const string variant = call.callee().substr(last_dot + 1);
+    if (!call.type_arguments().empty() ||
+        (symbols_.lookup(prefix) == nullptr &&
+         (find_adt(prefix) != nullptr || find_generic_enum(prefix) != nullptr))) {
+      if (!call.type_arguments().empty() &&
+          find_generic_enum(prefix) == nullptr) {
+        diagnostics_.error(diag::kUndefinedName, call.location(),
+                           "unknown generic enum '" + prefix + "'");
+        for (const ExprPtr& arg : call.arguments())
+          check_expression(const_cast<Expr&>(*arg));
+        return Type::error();
+      }
+      return check_adt_constructor(call, prefix, variant);
     }
   }
 
@@ -9033,7 +10571,10 @@ Type TypeChecker::check_call(CallExpr& call) {
   vector<uint64_t> ownership_transfers;
   const size_t active_borrow_base = active_call_borrows_.size();
   for (size_t i = 0; i < count; ++i) {
+    const Type outer_expected = expected_value_type_;
+    expected_value_type_ = sig.parameter_types[i];
     const Type arg_type = check_expression(const_cast<Expr&>(*call.arguments()[i]));
+    expected_value_type_ = outer_expected;
     merge_callee_effects(sig, i, *call.arguments()[i]);
     if (contains_borrowed_field(arg_type) &&
         !aggregate_borrows_for(*call.arguments()[i]).empty()) {
@@ -9757,7 +11298,11 @@ class ClosureBodyRewriter {
         rewrite_expression(s.subject_ref());
         for (SwitchCase& arm : s.cases()) {
           if (arm.label) rewrite_expression(arm.label);
+          scopes_.emplace_back();
+          for (const SwitchPatternBinding& b : arm.pattern_bindings)
+            scopes_.back().insert(b.name);
           if (arm.body) rewrite_block(*arm.body);
+          scopes_.pop_back();
         }
         return;
       }
@@ -9845,7 +11390,8 @@ class ClosureBodyRewriter {
       }
       case Expr::Kind::MemberAccess: {
         auto& mem = static_cast<MemberAccessExpr&>(*expr);
-        if (!mem.is_enum_variant() && !mem.folded_constant().is_valid()) {
+        if (!mem.is_enum_variant() && !mem.is_adt_unit_variant() &&
+            !mem.folded_constant().is_valid()) {
           rewrite_expression(mem.base_ref());
         }
         return;
@@ -10059,7 +11605,10 @@ Type TypeChecker::check_indirect_call(CallExpr& call) {
   }
   const size_t count = min(call.arguments().size(), expected_params.size());
   for (size_t i = 0; i < count; ++i) {
+    const Type outer_expected = expected_value_type_;
+    expected_value_type_ = expected_params[i];
     const Type arg_type = check_expression(const_cast<Expr&>(*call.arguments()[i]));
+    expected_value_type_ = outer_expected;
     if (arg_type.is_valid() && arg_type != expected_params[i]) {
       if (expected_params[i].is_c_function_pointer() &&
           (arg_type.is_function() || arg_type.is_c_function_pointer())) {

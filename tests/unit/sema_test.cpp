@@ -163,3 +163,57 @@ TEST(SemaTest, ClosureRejectsCapturingCallbackToFFI) {
   ASSERT_TRUE(diag.has_errors());
   ASSERT_EQ(diag.diagnostics()[0].code, diag::kTypeMismatch);
 }
+
+TEST(SemaTest, GenericStructAndAdtMonomorphizeLazily) {
+  DiagnosticEngine diag;
+  auto prog = parse_string(
+      "struct Box<T> { T value; }\n"
+      "enum Option<T> { Some(T), None }\n"
+      "int function main() {\n"
+      "  let Box<int> b = Box<int> { value: 12 };\n"
+      "  let Option<Box<int>> opt = Option.Some(b);\n"
+      "  switch (opt) {\n"
+      "    case Option.Some(inner): { return inner.value; }\n"
+      "    case Option.None: { return 0; }\n"
+      "  }\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  ASSERT_TRUE(checker.find_adt("Option<Box<int>>") != nullptr);
+}
+
+TEST(SemaTest, AdtSwitchRejectsMissingVariant) {
+  DiagnosticEngine diag;
+  auto prog = parse_string(
+      "enum Option<T> { Some(T), None }\n"
+      "int function main() {\n"
+      "  let Option<int> o = Option.None;\n"
+      "  switch (o) {\n"
+      "    case Option.Some(v): { return v; }\n"
+      "  }\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_FALSE(checker.check(*prog));
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_EQ(diag.diagnostics()[0].code, diag::kNonExhaustiveSwitch);
+}
+
+TEST(SemaTest, GenericStructRejectsWrongTypeArity) {
+  DiagnosticEngine diag;
+  auto prog = parse_string(
+      "struct Box<T> { T value; }\n"
+      "int function main() {\n"
+      "  let Box<int, int> b = Box<int, int> { value: 1 };\n"
+      "  return b.value;\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_FALSE(checker.check(*prog));
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_EQ(diag.diagnostics()[0].code, diag::kTypeMismatch);
+}
