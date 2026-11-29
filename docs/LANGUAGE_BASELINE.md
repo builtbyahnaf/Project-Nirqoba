@@ -37,6 +37,11 @@ fixture that shows it at `0.761-beta`.
 | `async` functions | `async <type> function f(…)` is lowered to a class `AsyncState_f` holding the hidden `async_state`, the parameters and the body's own bindings. The declaration itself becomes a factory that builds the machine and returns it by value | `positive/async_state_machine` |
 | `await` | A suspension point: the machine stores its number, returns to the caller, and the next `resume()` branches to the label after it. `async_state` reads `0` before the first resume, `k` while suspended at await `k` and `-1` once finished; `async_result` holds what the body returned | `positive/async_state_machine`, `positive/async_sequential_resume`, `positive/async_no_await` |
 | `await` diagnostics | `NRQ3038` for an `await` the transform cannot make a suspension point (outside an `async` body, or in value position); `NRQ3039` for a binding the machine cannot hold and for `async` on a class method | `negative/await_outside_async`, `negative/await_not_statement` |
+| `Channel<T>` | A bounded FIFO of one-word messages. `channel.send` suspends while the buffer is full and resolves `false` once closed, `channel.receive` suspends while it is empty and drains what was buffered at close. `try_send`/`try_receive` report `1` delivered, `0` would block, `-1` closed | `positive/async_channel_fifo_close`, `positive/async_channel_backpressure` |
+| `Stream<T>` and `await for` | A single-consumer generator: `stream.push`, `stream.ready`, `stream.take_value`, `stream.close`, `stream.fail`. `await for item in s { … }` expands to a machine-field flag around `await stream.ready(s)` and `stream.take_value(s)` | `positive/async_stream_await_for` |
+| `Mutex`, `Semaphore` | Coroutine-safe locks over the `mutex.*` / `semaphore.*` spelling, created with `Mutex.create()` and `Semaphore.create(n)`. A contended acquire parks the coroutine on a pending token instead of blocking a worker | `positive/async_mutex_semaphore` |
+| `with_timeout(ms) { … }` | A child scope with a deadline. Expiry cancels the region scope with `NRQ_TIMEOUT_ERROR` (`124`) and cancels the coroutine parked in it, so `task.scope_error()` reports `124` and the enclosing scope is cancelled | `positive/async_timeout_region` |
+| Channel/stream/lock diagnostics | `NRQ3015` for a non-word element type, a message of the wrong type, a receive without an `&` slot and a non-integer timeout; `NRQ3038` for `await for` outside an `async` function | `negative/channel_wrong_element`, `negative/channel_create_bad_element`, `negative/channel_receive_slot`, `negative/with_timeout_non_integer`, `negative/await_for_outside_async` |
 
 ### 0.2 Rows in the body that Phase 10 makes stale
 
@@ -48,6 +53,14 @@ fixture that shows it at `0.761-beta`.
 | §4.1 declarations | `struct`, functions, `extern` | Also `enum` and `class`; `trait` and `interface` parse and are rejected by name |
 | §4.2 functions | no methods | True of structs: a `class` is what declares methods, flattened to `Class_method(self, …)` |
 | §0.3 interfaces and traits | out of scope, absent | Out of scope still, but a declared construct rejected with `NRQ3036` |
+
+### 0.15 Rows superseded at `0.784-beta`
+
+| Body says | At `0.784-beta` |
+|---|---|
+| cancellation and executors are not implemented | `task_scope`, `launch`, `Task<T>`, cancellation and the lazy scheduler land in `0.777-beta` |
+| no executor or `Future` type | `Task<T>` plus `await`; `launch`/`launch_io` supply the executor |
+| no coordination primitives | `Channel<T>`, `Stream<T>`, `Mutex`, `Semaphore`, `with_timeout` land in `0.784-beta` |
 
 ### 0.3 Deliberate limits of the coroutine lowering
 

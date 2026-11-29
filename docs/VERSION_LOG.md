@@ -12,6 +12,67 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.784-beta
+
+### Summary of Changes (since `0.777-beta`)
+
+Release label `0.777-beta` -> `0.784-beta`. Macro Phase 13 adds the coordination
+surface for coroutines: typed channels with backpressure, asynchronous streams with
+`await for`, coroutine-safe `Mutex`/`Semaphore`, and `with_timeout` regions that
+fail with `124`.
+
+#### Typed Channels and Streams
+
+`TypeKind::Channel`, `TypeKind::Stream`, `TypeKind::AsyncMutex` and
+`TypeKind::AsyncSemaphore` join the type system with their own mangling
+(`CH_`, `ST_`, `AM`, `AS`), byte size, equality and `tir_type_to_mlir` mapping.
+`channel.*` (`create`, `send`, `receive`, `try_send`, `try_receive`, `close`,
+`length`, `is_closed`, `release`) and `stream.*` (`create`, `push`, `ready`,
+`take`, `take_value`, `close`, `fail`, `error`, `length`, `is_closed`, `release`)
+are Sema builtins whose asynchronous forms return a pending completion token typed
+as `Task<bool>`, so `await` reuses the Phase 12 suspension, cancellation and scope
+machinery unchanged. Messages are one `i64` word; element types are restricted to
+`Type::is_message_element` and receives write through an `&` slot.
+
+`await for item in stream { … }` desugars in the asynchronous pass into a machine
+field flag around `await stream.ready(s)` and `stream.take_value(s)`, and `stream.fail`
+surfaces through `stream.error`.
+
+#### Coroutine-Safe Locks and Timeouts
+
+`Mutex.create()` / `Semaphore.create(n)` return coroutine-safe handles that share the
+`mutex.*` / `semaphore.*` spelling with the native blocking lock; Sema dispatches on
+the handle type. Contended acquires park the coroutine on a pending token instead of
+blocking a worker.
+
+`with_timeout(ms) { … }` opens a child scope with a deadline. `nrq_timeout_enter`
+arms a reactor timer and hands back a region handle that the asynchronous expansion
+keeps in a state-machine field, so a suspension inside the region is safe. Expiry
+cancels the region scope with `NRQ_TIMEOUT_ERROR` (`124`) and cancels the region's
+owning task, so the coroutine unwinds at its current suspension point; the error
+propagates through `nrq_scope_exit` to `task.scope_error()` and cancels the enclosing
+scope.
+
+#### Layout Fix
+
+`DataLayout.cpp` keeps size and alignment tables separate from `Type::byte_size()`;
+the new handle kinds were missing from them, which made a `Channel<T>` field
+zero-sized and re-ordered the fields of generated `AsyncState_<fn>` structs by
+alignment while member access still used declaration order. Both tables now treat
+`Task`, `Channel`, `Stream`, `AsyncMutex` and `AsyncSemaphore` as pointer-sized and
+pointer-aligned.
+
+#### Verification
+
+- `tests/unit/channel_test.cpp` and `tests/unit/async_sync_test.cpp` add 16 tests.
+- Five positive integration fixtures (`async_channel_fifo_close`,
+  `async_channel_backpressure`, `async_stream_await_for`, `async_mutex_semaphore`,
+  `async_timeout_region`) and five negative ones cover the new diagnostics.
+- Verified `565/565` unit tests, `814/814` integration tests, and `171` runtime
+  parity checks. The Macro Phase 13 report is `reports/phase-13.md`.
+
+---
+
 ## Version 0.777-beta
 
 ### Summary of Changes (since `0.763-beta`)

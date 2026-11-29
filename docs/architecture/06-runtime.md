@@ -348,3 +348,55 @@ The Phase 7 audit, completion report and benchmark analysis are
 `reports/memory-model/phase-7-audit.md`, `reports/memory-model/phase-7.md` and
 `reports/memory-model/phase-7-benchmarks.md`. The migration guide is
 `docs/migration/phase-7.md`.
+
+## 5. Channels, streams, coroutine locks and timed regions
+
+Phase 13 added the coordination layer that sits beside the scheduler. Every entry
+point is a non-blocking call that returns a handle to a **pending completion token**:
+the operation either resolves immediately (`nrq_task_resolve`, the token is already
+completed) or parks the caller and lets the scheduler hand it the token. That is what
+keeps `await` on these primitives identical to `await` on a child task: no new
+suspension protocol, no blocking of a worker thread.
+
+### 5.1 Channels
+
+`nrq_channel` is a bounded FIFO of one-word messages with three observable states:
+open, full and closed. Send appends while there is room and otherwise registers a
+waiter; receive pops while the buffer has a value and otherwise registers a waiter.
+A close wakes every waiter and resolves them `false`, so a producer learns about a
+closed reader and a consumer drains whatever is still buffered. `length`, `is_closed`,
+`try_send` and `try_receive` never park. The handle owns its buffer and its waiter
+lists, so `nrq_channel_release` is a complete teardown.
+
+### 5.2 Streams
+
+A stream is the single-consumer counterpart: one hand-off slot, one producer, one
+consumer. `nrq_stream_push` fills the slot or parks, `nrq_stream_ready` parks until a
+value is present or the stream finished, and `nrq_stream_take` copies the value into
+the caller's slot and frees the hand-off. Completion is a state, not just a boolean:
+`nrq_stream_close` finishes normally, `nrq_stream_fail` finishes with an error the
+consumer reads through `nrq_stream_error`, and both wake a parked producer or
+consumer. `await for item in s` is compiled to that protocol rather than to a runtime
+iterator, so no hidden allocation exists per loop.
+
+### 5.3 Coroutine-safe mutex and semaphore
+
+`nrq_amutex` and `nrq_asem` mirror the native blocking `nrq_mutex`/`nrq_semaphore`
+but never sleep a thread. A contended `nrq_amutex_lock` or `nrq_asem_acquire`
+appends the caller to a FIFO waiter list and returns a pending token; release pops one
+waiter and resolves its token. Ownership is not re-entrant and is not tied to a thread:
+a coroutine may acquire on one worker and release on another, which is exactly what a
+suspended machine needs.
+
+### 5.4 Timed regions
+
+`nrq_timeout_enter(ms)` creates a child `TaskScope` and arms a timer task on the
+reactor; the returned handle names the region. On expiry the reactor marks the region
+expired, cancels the region scope with `NRQ_TIMEOUT_ERROR` (`124`) and cancels the
+region's owning task, so the coroutine parked inside resumes at its current suspension
+point and unwinds instead of waiting for work that missed its deadline.
+`nrq_timeout_exit` disarms the timer, closes the scope, and the ordinary
+`nrq_scope_exit` path propagates `124` to `task.scope_error()` and cancels the
+enclosing scope. Releasing an already-closed region (a null handle) is a no-op, which
+is what lets a machine close its regions from a cancellation guard and from a normal
+return.

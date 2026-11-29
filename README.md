@@ -149,7 +149,7 @@ Nirqoba uses a multi-tier compilation pipeline designed to preserve semantic and
 
 ## Development Status & Roadmap
 
-The language is actively progressing through its architectural milestones. Current active version: **`0.777-beta`** (Phase-12)
+The language is actively progressing through its architectural milestones. Current active version: **`0.784-beta`** (Phase-13)
 
 | Phase | Description | Status |
 |---|---|---|
@@ -174,8 +174,11 @@ The language is actively progressing through its architectural milestones. Curre
 | **MMM Phase 8** | Distinct manual ownership, explicit manual allocation/release, allocator provenance, release pairing, GC/manual rooting, and documented unsupported FFI boundary | Completed |
 | **MMM Phase 9** | Natural-aligned allocation without a prefix, cached-release wakeup removal, dead return-cleanup elimination, O0/O2/debug equivalence and before/after benchmarks | Completed |
 | **Phase 7–9** | Generics, algebraic data types, advanced pattern matching | Planned |
-| **Phase 10–12** | Structured concurrency, async/await, task scheduling | Planned |
-| **Phase 13–15** | C/C++ FFI interoperability and graphics ecosystem | Planned |
+| **Phase 10** | Coroutine state machines, `async`/`await`, manual resume | Completed |
+| **Phase 11** | Typed `Task<T>` handles, `launch`, and non-blocking `await` continuation lowering | Completed |
+| **Phase 12** | Structured concurrency scopes, cooperative cancellation, and the lazy task scheduler | Completed |
+| **Phase 13** | Typed channels, streams with `await for`, coroutine-safe mutex/semaphore, and `with_timeout` regions | Completed |
+| **Phase 14–15** | C/C++ FFI interoperability and graphics ecosystem | Planned |
 | **Phase 16–18** | Advanced numeric representations (FP16, BF16, FP8), matrix primitives | Planned |
 | **Phase 19–22** | First-class tensors, computational graphs, autodiff | Planned |
 | **Phase 23–24** | GPU runtime and compute kernels | Planned |
