@@ -102,6 +102,24 @@ static mlir::Type tir_type_to_mlir(const Type& type, mlir::MLIRContext* ctx,
     }
     return mlir::LLVM::LLVMStructType::getLiteral(ctx, fields);
   }
+  if (type.is_adt()) {
+    const AdtUnionMetrics metrics = compute_adt_layout(type);
+    mlir::Type tag_ty = builder.getI32Type();
+    if (metrics.max_payload_size == 0) {
+      return mlir::LLVM::LLVMStructType::getLiteral(ctx, {tag_ty});
+    }
+    mlir::Type unit_ty = builder.getI8Type();
+    if (metrics.max_payload_align >= 8) {
+      unit_ty = builder.getI64Type();
+    } else if (metrics.max_payload_align >= 4) {
+      unit_ty = builder.getI32Type();
+    } else if (metrics.max_payload_align >= 2) {
+      unit_ty = builder.getI16Type();
+    }
+    mlir::Type payload_arr = mlir::LLVM::LLVMArrayType::get(
+        unit_ty, static_cast<unsigned>(metrics.unit_count));
+    return mlir::LLVM::LLVMStructType::getLiteral(ctx, {tag_ty, payload_arr});
+  }
   return {};
 }
 
@@ -492,7 +510,8 @@ static bool parameter_is_never_stored_through(const tir::Function& function,
     if (op.kind == tir::OpKind::Load || op.kind == tir::OpKind::Call) continue;
     // Ownership markers observe a pointer without writing through it.
     if (op.kind == tir::OpKind::Move || op.kind == tir::OpKind::Borrow ||
-        op.kind == tir::OpKind::EndBorrow || op.kind == tir::OpKind::Drop)
+        op.kind == tir::OpKind::EndBorrow || op.kind == tir::OpKind::Drop ||
+        op.kind == tir::OpKind::AdtTag)
       continue;
     if (op.kind == tir::OpKind::Return) continue;
     // Any other use of the pointer could write through it.
@@ -736,7 +755,8 @@ static std::unordered_map<int, StackAllocationLayout> analyze_stack_allocations(
         // storage nor lets it out of the frame.
         if (op.kind == tir::OpKind::Borrow || op.kind == tir::OpKind::EndBorrow ||
             op.kind == tir::OpKind::Drop ||
-            op.kind == tir::OpKind::AggregateFieldDestroy)
+            op.kind == tir::OpKind::AggregateFieldDestroy ||
+            op.kind == tir::OpKind::AdtTag)
           continue;
         escapes = true;
       }
@@ -846,7 +866,8 @@ static std::unordered_map<int, StackAllocationLayout> analyze_stack_allocations(
         // storage nor lets it out of the frame.
         if (op.kind == tir::OpKind::Borrow || op.kind == tir::OpKind::EndBorrow ||
             op.kind == tir::OpKind::Drop ||
-            op.kind == tir::OpKind::AggregateFieldDestroy)
+            op.kind == tir::OpKind::AggregateFieldDestroy ||
+            op.kind == tir::OpKind::AdtTag)
           continue;
         escapes = true;
       }
@@ -897,6 +918,22 @@ static void collect_managed_reference_offsets(const Type& type, uint64_t base,
       collect_managed_reference_offsets(field_type, base + field_offset, offsets);
       field_offset += type_size(field_type);
     });
+    return;
+  }
+  if (type.is_adt()) {
+    const uint64_t payload_base = base + adt_payload_offset(type);
+    std::vector<uint64_t> variant_offsets;
+    for (const AdtVariant& variant : type.adt_variants()) {
+      if (!variant.has_payload()) continue;
+      collect_managed_reference_offsets(variant.payload_type(), payload_base,
+                                        variant_offsets);
+    }
+    std::sort(variant_offsets.begin(), variant_offsets.end());
+    variant_offsets.erase(
+        std::unique(variant_offsets.begin(), variant_offsets.end()),
+        variant_offsets.end());
+    offsets.insert(offsets.end(), variant_offsets.begin(),
+                   variant_offsets.end());
   }
 }
 
@@ -1814,6 +1851,50 @@ struct StringLiteralTable {
   int counter = 0;
 };
 
+static void populate_adt_catalog(const Type& type,
+                                 std::unordered_map<std::string, Type>& catalog,
+                                 std::unordered_set<std::string>& visited) {
+  if (!type.is_valid()) return;
+  if (type.is_adt()) {
+    if (!type.adt_variants().empty()) {
+      catalog.emplace(type.adt_name(), type);
+      if (!visited.insert("adt:" + type.adt_name()).second) return;
+      for (const AdtVariant& variant : type.adt_variants()) {
+        for (const Type& payload : variant.payload_types) {
+          populate_adt_catalog(payload, catalog, visited);
+        }
+      }
+    }
+    return;
+  }
+  if (type.is_pointer() || type.is_managed_pointer() || type.is_array() ||
+      type.is_dynamic_array() || type.is_owned_array() ||
+      type.is_array_view() || type.is_soa() || type.is_task() ||
+      type.is_channel() || type.is_stream()) {
+    populate_adt_catalog(type.element_type(), catalog, visited);
+    return;
+  }
+  if (type.is_tuple()) {
+    for (const Type& elem : type.tuple_elements()) {
+      populate_adt_catalog(elem, catalog, visited);
+    }
+    return;
+  }
+  if (type.is_struct()) {
+    if (!visited.insert("st:" + type.struct_name()).second) return;
+    for (const auto& field : type.struct_fields()) {
+      populate_adt_catalog(field.second, catalog, visited);
+    }
+    return;
+  }
+  if (type.is_function()) {
+    for (const Type& p : type.function_parameters()) {
+      populate_adt_catalog(p, catalog, visited);
+    }
+    populate_adt_catalog(type.function_return_type(), catalog, visited);
+  }
+}
+
 class FunctionTranslator {
  public:
   FunctionTranslator(mlir::ModuleOp module,
@@ -1844,6 +1925,7 @@ class FunctionTranslator {
                      std::unordered_map<std::string, PayloadTeardowns>
                          payload_field_releases,
                      const StructFieldTable* struct_types,
+                     const std::unordered_map<std::string, Type>& adt_catalog,
                      const std::unordered_map<std::string, const tir::Function*>&
                          module_functions)
       : module_(module), tir_fn_(tir_fn), func_op_(func_op),
@@ -1864,6 +1946,7 @@ class FunctionTranslator {
         activation_handle_guaranteed_(activation_handle_guaranteed),
         payload_field_releases_(std::move(payload_field_releases)),
         struct_types_(struct_types),
+        adt_catalog_(adt_catalog),
         module_functions_(module_functions),
         gc_roots_(analyze_gc_root_plan(tir_fn, collections,
                                        !collector_sites_.empty(),
@@ -2389,6 +2472,22 @@ class FunctionTranslator {
         loc, builder_.getI64Type(), builder_.getI64IntegerAttr(1)).getResult();
     return builder_.create<mlir::LLVM::AllocaOp>(
         loc, llvm_ptr_type(ctx_), element_type, one).getResult();
+  }
+
+  mlir::Value alloca_in_current_func(mlir::Type element_type,
+                                     uint64_t align_bytes,
+                                     mlir::Location loc) {
+    mlir::Block* current_block = builder_.getInsertionBlock();
+    if (!current_block || !current_block->getParent()) return {};
+    mlir::Block* entry = &current_block->getParent()->front();
+    mlir::OpBuilder::InsertionGuard guard(builder_);
+    builder_.setInsertionPointToStart(entry);
+    mlir::Value one = builder_.create<mlir::LLVM::ConstantOp>(
+        loc, builder_.getI64Type(), builder_.getI64IntegerAttr(1)).getResult();
+    auto alloca = builder_.create<mlir::LLVM::AllocaOp>(
+        loc, llvm_ptr_type(ctx_), element_type, one);
+    if (align_bytes > 1) alloca.setAlignment(align_bytes);
+    return alloca.getResult();
   }
 
   // Automated strategy selection (Phase Psi) shares storage between the sites
@@ -2990,6 +3089,393 @@ class FunctionTranslator {
     return Type::struct_type(payload.struct_name(), found->second);
   }
 
+  Type declared_adt(const Type& adt) const {
+    if (!adt.is_adt() || !adt.adt_variants().empty()) return adt;
+    const auto found = adt_catalog_.find(adt.adt_name());
+    if (found != adt_catalog_.end()) return found->second;
+    return adt;
+  }
+
+  bool type_needs_adt_drop(const Type& type,
+                           std::unordered_set<std::string>& active) const {
+    if (!type.is_valid()) return false;
+    if (type.is_owned_pointer() || type.is_owned_array() ||
+        type.is_owned_string() || type.is_dynamic_array() ||
+        type.is_shared_pointer() || type.is_soa())
+      return true;
+    if (type.is_array()) return type_needs_adt_drop(type.element_type(), active);
+    if (type.is_tuple()) {
+      for (const Type& element : type.tuple_elements())
+        if (type_needs_adt_drop(element, active)) return true;
+      return false;
+    }
+    if (type.is_struct()) {
+      const Type resolved = declared_payload(type);
+      const std::string key = "s:" + resolved.struct_name();
+      if (!active.insert(key).second) return false;
+      bool found = false;
+      for (const auto& field : resolved.struct_fields()) {
+        if (type_needs_adt_drop(field.second, active)) {
+          found = true;
+          break;
+        }
+      }
+      active.erase(key);
+      return found;
+    }
+    if (type.is_adt()) {
+      const Type resolved = declared_adt(type);
+      const std::string key = "a:" + resolved.adt_name();
+      if (!active.insert(key).second) return false;
+      bool found = false;
+      for (const AdtVariant& variant : resolved.adt_variants()) {
+        for (const Type& payload : variant.payload_types) {
+          if (type_needs_adt_drop(payload, active)) {
+            found = true;
+            break;
+          }
+        }
+        if (found) break;
+      }
+      active.erase(key);
+      return found;
+    }
+    return false;
+  }
+
+  bool adt_owns_resources(const Type& type) const {
+    std::unordered_set<std::string> active;
+    return type_needs_adt_drop(type, active);
+  }
+
+  bool type_contains_shared(const Type& type,
+                            std::unordered_set<std::string>& active) const {
+    if (!type.is_valid()) return false;
+    if (type.is_shared_pointer()) return true;
+    if (type.is_array()) return type_contains_shared(type.element_type(), active);
+    if (type.is_tuple()) {
+      for (const Type& element : type.tuple_elements())
+        if (type_contains_shared(element, active)) return true;
+      return false;
+    }
+    if (type.is_struct()) {
+      const Type resolved = declared_payload(type);
+      const std::string key = "s:" + resolved.struct_name();
+      if (!active.insert(key).second) return false;
+      bool found = false;
+      for (const auto& field : resolved.struct_fields()) {
+        if (type_contains_shared(field.second, active)) {
+          found = true;
+          break;
+        }
+      }
+      active.erase(key);
+      return found;
+    }
+    if (type.is_adt()) {
+      const Type resolved = declared_adt(type);
+      const std::string key = "a:" + resolved.adt_name();
+      if (!active.insert(key).second) return false;
+      bool found = false;
+      for (const AdtVariant& variant : resolved.adt_variants()) {
+        for (const Type& payload : variant.payload_types) {
+          if (type_contains_shared(payload, active)) {
+            found = true;
+            break;
+          }
+        }
+        if (found) break;
+      }
+      active.erase(key);
+      return found;
+    }
+    return false;
+  }
+
+  bool adt_contains_shared(const Type& type) const {
+    std::unordered_set<std::string> active;
+    return type_contains_shared(type, active);
+  }
+
+  mlir::LLVM::LLVMFuncOp adt_drop_function(const Type& raw_adt) {
+    const Type adt = declared_adt(raw_adt);
+    const std::string name = "__nrq_adt_drop_" + adt.mangle();
+    if (auto existing = module_.lookupSymbol<mlir::LLVM::LLVMFuncOp>(name))
+      return existing;
+
+    const mlir::Type ptr = llvm_ptr_type(ctx_);
+    const mlir::Location loc = module_.getLoc();
+    const mlir::Type void_type = mlir::LLVM::LLVMVoidType::get(ctx_);
+    mlir::OpBuilder::InsertionGuard guard(builder_);
+    builder_.setInsertionPointToEnd(module_.getBody());
+    auto function = builder_.create<mlir::LLVM::LLVMFuncOp>(
+        loc, name, mlir::LLVM::LLVMFunctionType::get(void_type, {ptr}));
+
+    std::vector<AdtVariant> owning_variants;
+    for (const AdtVariant& variant : adt.adt_variants()) {
+      bool needs_drop = false;
+      for (const Type& p : variant.payload_types) {
+        std::unordered_set<std::string> active;
+        if (type_needs_adt_drop(p, active)) {
+          needs_drop = true;
+          break;
+        }
+      }
+      if (needs_drop) owning_variants.push_back(variant);
+    }
+
+    mlir::Block* entry = new mlir::Block();
+    function.getBody().push_back(entry);
+    mlir::Value self = entry->addArgument(ptr, loc);
+
+    std::vector<mlir::Block*> check_blocks;
+    std::vector<mlir::Block*> arm_blocks;
+    for (std::size_t i = 0; i < owning_variants.size(); ++i) {
+      check_blocks.push_back(new mlir::Block());
+      function.getBody().push_back(check_blocks.back());
+      arm_blocks.push_back(new mlir::Block());
+      function.getBody().push_back(arm_blocks.back());
+    }
+    mlir::Block* done = new mlir::Block();
+    function.getBody().push_back(done);
+
+    auto c32 = [&](int64_t v) {
+      return builder_
+          .create<mlir::LLVM::ConstantOp>(loc, builder_.getI32Type(),
+                                          builder_.getI32IntegerAttr(v))
+          .getResult();
+    };
+
+    builder_.setInsertionPointToStart(entry);
+    mlir::Value null_ptr =
+        builder_.create<mlir::LLVM::ZeroOp>(loc, ptr).getResult();
+    mlir::Value is_null = builder_
+                              .create<mlir::LLVM::ICmpOp>(
+                                  loc, mlir::LLVM::ICmpPredicate::eq, self,
+                                  null_ptr)
+                              .getResult();
+    mlir::Block* first_check =
+        check_blocks.empty() ? done : check_blocks.front();
+    builder_.create<mlir::LLVM::CondBrOp>(loc, is_null, done, first_check);
+
+    const uint64_t payload_offset = adt_payload_offset(adt);
+    for (std::size_t i = 0; i < owning_variants.size(); ++i) {
+      const AdtVariant& variant = owning_variants[i];
+      mlir::Block* next_check =
+          (i + 1 < check_blocks.size()) ? check_blocks[i + 1] : done;
+
+      builder_.setInsertionPointToStart(check_blocks[i]);
+      auto tag_load = builder_.create<mlir::LLVM::LoadOp>(
+          loc, builder_.getI32Type(), self);
+      tag_load.setAlignment(4);
+      mlir::Value matches = builder_
+                                .create<mlir::LLVM::ICmpOp>(
+                                    loc, mlir::LLVM::ICmpPredicate::eq,
+                                    tag_load.getResult(), c32(variant.tag))
+                                .getResult();
+      builder_.create<mlir::LLVM::CondBrOp>(loc, matches, arm_blocks[i],
+                                            next_check);
+
+      builder_.setInsertionPointToStart(arm_blocks[i]);
+      auto mark_dropped =
+          builder_.create<mlir::LLVM::StoreOp>(loc, c32(-1), self);
+      mark_dropped.setAlignment(4);
+
+      const Type payload_ty = variant.payload_type();
+      mlir::Type payload_mlir = tir_type_to_mlir(payload_ty, ctx_, builder_);
+      if (payload_mlir) {
+        mlir::Value byte_off =
+            builder_
+                .create<mlir::LLVM::ConstantOp>(
+                    loc, builder_.getI64Type(),
+                    builder_.getI64IntegerAttr(
+                        static_cast<int64_t>(payload_offset)))
+                .getResult();
+        mlir::Value payload_ptr =
+            builder_
+                .create<mlir::LLVM::GEPOp>(loc, ptr, builder_.getI8Type(),
+                                           self, mlir::ValueRange{byte_off})
+                .getResult();
+        auto payload_load = builder_.create<mlir::LLVM::LoadOp>(
+            loc, payload_mlir, payload_ptr);
+        const uint64_t p_align =
+            std::max<uint64_t>(1, type_alignment(payload_ty));
+        if (p_align > 1) payload_load.setAlignment(p_align);
+        llvm::SmallVector<int64_t, 8> empty_path;
+        drop_aggregate_fields(payload_ty, payload_load.getResult(), empty_path,
+                              loc);
+      }
+      builder_.create<mlir::LLVM::BrOp>(loc, done);
+    }
+
+    builder_.setInsertionPointToStart(done);
+    builder_.create<mlir::LLVM::ReturnOp>(loc, mlir::ValueRange{});
+    return function;
+  }
+
+  mlir::LLVM::LLVMFuncOp adt_ptr_drop_function(const Type& raw_adt) {
+    const Type adt = declared_adt(raw_adt);
+    const std::string name = "__nrq_adt_ptr_drop_" + adt.mangle();
+    if (auto existing = module_.lookupSymbol<mlir::LLVM::LLVMFuncOp>(name))
+      return existing;
+
+    const mlir::Type ptr = llvm_ptr_type(ctx_);
+    const mlir::Location loc = module_.getLoc();
+    const mlir::Type void_type = mlir::LLVM::LLVMVoidType::get(ctx_);
+    mlir::OpBuilder::InsertionGuard guard(builder_);
+    builder_.setInsertionPointToEnd(module_.getBody());
+    auto function = builder_.create<mlir::LLVM::LLVMFuncOp>(
+        loc, name, mlir::LLVM::LLVMFunctionType::get(void_type, {ptr}));
+
+    mlir::Block* entry = new mlir::Block();
+    mlir::Block* walk = new mlir::Block();
+    mlir::Block* done = new mlir::Block();
+    function.getBody().push_back(entry);
+    function.getBody().push_back(walk);
+    function.getBody().push_back(done);
+    mlir::Value self = entry->addArgument(ptr, loc);
+
+    builder_.setInsertionPointToStart(entry);
+    mlir::Value null_ptr =
+        builder_.create<mlir::LLVM::ZeroOp>(loc, ptr).getResult();
+    mlir::Value is_null = builder_
+                              .create<mlir::LLVM::ICmpOp>(
+                                  loc, mlir::LLVM::ICmpPredicate::eq, self,
+                                  null_ptr)
+                              .getResult();
+    builder_.create<mlir::LLVM::CondBrOp>(loc, is_null, done, walk);
+
+    builder_.setInsertionPointToStart(walk);
+    if (adt_owns_resources(adt)) {
+      builder_.create<mlir::LLVM::CallOp>(loc, adt_drop_function(adt),
+                                          mlir::ValueRange{self});
+    }
+    if (collect_has_managed_reference(adt)) {
+      auto unregister = ensure_runtime_fn(
+          module_, builder_, "nrq_gc_root_unregister", void_type, {ptr});
+      builder_.create<mlir::LLVM::CallOp>(loc, unregister,
+                                          mlir::ValueRange{self});
+    }
+    auto release = ensure_runtime_fn(
+        module_, builder_, "nrq_memory_deallocate_checked", void_type, {ptr});
+    builder_.create<mlir::LLVM::CallOp>(loc, release, mlir::ValueRange{self});
+    builder_.create<mlir::LLVM::BrOp>(loc, done);
+
+    builder_.setInsertionPointToStart(done);
+    builder_.create<mlir::LLVM::ReturnOp>(loc, mlir::ValueRange{});
+    return function;
+  }
+
+  mlir::LLVM::LLVMFuncOp adt_retain_function(const Type& raw_adt) {
+    const Type adt = declared_adt(raw_adt);
+    const std::string name = "__nrq_adt_retain_" + adt.mangle();
+    if (auto existing = module_.lookupSymbol<mlir::LLVM::LLVMFuncOp>(name))
+      return existing;
+
+    const mlir::Type ptr = llvm_ptr_type(ctx_);
+    const mlir::Location loc = module_.getLoc();
+    const mlir::Type void_type = mlir::LLVM::LLVMVoidType::get(ctx_);
+    mlir::OpBuilder::InsertionGuard guard(builder_);
+    builder_.setInsertionPointToEnd(module_.getBody());
+    auto function = builder_.create<mlir::LLVM::LLVMFuncOp>(
+        loc, name, mlir::LLVM::LLVMFunctionType::get(void_type, {ptr}));
+
+    std::vector<AdtVariant> shared_variants;
+    for (const AdtVariant& variant : adt.adt_variants()) {
+      bool has_shared = false;
+      for (const Type& p : variant.payload_types) {
+        std::unordered_set<std::string> active;
+        if (type_contains_shared(p, active)) {
+          has_shared = true;
+          break;
+        }
+      }
+      if (has_shared) shared_variants.push_back(variant);
+    }
+
+    mlir::Block* entry = new mlir::Block();
+    function.getBody().push_back(entry);
+    mlir::Value self = entry->addArgument(ptr, loc);
+    std::vector<mlir::Block*> check_blocks;
+    std::vector<mlir::Block*> arm_blocks;
+    for (std::size_t i = 0; i < shared_variants.size(); ++i) {
+      check_blocks.push_back(new mlir::Block());
+      function.getBody().push_back(check_blocks.back());
+      arm_blocks.push_back(new mlir::Block());
+      function.getBody().push_back(arm_blocks.back());
+    }
+    mlir::Block* done = new mlir::Block();
+    function.getBody().push_back(done);
+
+    auto c32 = [&](int64_t v) {
+      return builder_
+          .create<mlir::LLVM::ConstantOp>(loc, builder_.getI32Type(),
+                                          builder_.getI32IntegerAttr(v))
+          .getResult();
+    };
+
+    builder_.setInsertionPointToStart(entry);
+    mlir::Value null_ptr =
+        builder_.create<mlir::LLVM::ZeroOp>(loc, ptr).getResult();
+    mlir::Value is_null = builder_
+                              .create<mlir::LLVM::ICmpOp>(
+                                  loc, mlir::LLVM::ICmpPredicate::eq, self,
+                                  null_ptr)
+                              .getResult();
+    mlir::Block* first_check =
+        check_blocks.empty() ? done : check_blocks.front();
+    builder_.create<mlir::LLVM::CondBrOp>(loc, is_null, done, first_check);
+
+    const uint64_t payload_offset = adt_payload_offset(adt);
+    for (std::size_t i = 0; i < shared_variants.size(); ++i) {
+      const AdtVariant& variant = shared_variants[i];
+      mlir::Block* next_check =
+          (i + 1 < check_blocks.size()) ? check_blocks[i + 1] : done;
+      builder_.setInsertionPointToStart(check_blocks[i]);
+      auto tag_load = builder_.create<mlir::LLVM::LoadOp>(
+          loc, builder_.getI32Type(), self);
+      tag_load.setAlignment(4);
+      mlir::Value matches = builder_
+                                .create<mlir::LLVM::ICmpOp>(
+                                    loc, mlir::LLVM::ICmpPredicate::eq,
+                                    tag_load.getResult(), c32(variant.tag))
+                                .getResult();
+      builder_.create<mlir::LLVM::CondBrOp>(loc, matches, arm_blocks[i],
+                                            next_check);
+
+      builder_.setInsertionPointToStart(arm_blocks[i]);
+      const Type payload_ty = variant.payload_type();
+      mlir::Type payload_mlir = tir_type_to_mlir(payload_ty, ctx_, builder_);
+      if (payload_mlir) {
+        mlir::Value byte_off =
+            builder_
+                .create<mlir::LLVM::ConstantOp>(
+                    loc, builder_.getI64Type(),
+                    builder_.getI64IntegerAttr(
+                        static_cast<int64_t>(payload_offset)))
+                .getResult();
+        mlir::Value payload_ptr =
+            builder_
+                .create<mlir::LLVM::GEPOp>(loc, ptr, builder_.getI8Type(),
+                                           self, mlir::ValueRange{byte_off})
+                .getResult();
+        auto payload_load = builder_.create<mlir::LLVM::LoadOp>(
+            loc, payload_mlir, payload_ptr);
+        const uint64_t p_align =
+            std::max<uint64_t>(1, type_alignment(payload_ty));
+        if (p_align > 1) payload_load.setAlignment(p_align);
+        llvm::SmallVector<int64_t, 8> empty_path;
+        retain_aggregate_fields(payload_ty, payload_load.getResult(),
+                                empty_path, loc);
+      }
+      builder_.create<mlir::LLVM::BrOp>(loc, done);
+    }
+
+    builder_.setInsertionPointToStart(done);
+    builder_.create<mlir::LLVM::ReturnOp>(loc, mlir::ValueRange{});
+    return function;
+  }
+
   // The payload's pointer fields, in the order the walk releases them.
   std::vector<std::pair<int, Type>> owning_payload_fields(const Type& payload) {
     std::vector<std::pair<int, Type>> fields;
@@ -3080,6 +3566,11 @@ class FunctionTranslator {
               loc, payload_drop_function(child), mlir::ValueRange{value});
           continue;
         }
+        if (child.is_adt() && adt_owns_resources(child)) {
+          builder_.create<mlir::LLVM::CallOp>(
+              loc, adt_ptr_drop_function(child), mlir::ValueRange{value});
+          continue;
+        }
         if (release_payload_has_managed_reference(field->second)) {
           auto unregister = ensure_runtime_fn(module_, builder_,
                                               "nrq_gc_root_unregister",
@@ -3118,6 +3609,9 @@ class FunctionTranslator {
               loc, value, builder_.getDenseI64ArrayAttr(indices))
           .getResult();
     };
+    auto extract_or_self = [&]() {
+      return path.empty() ? aggregate : extract(aggregate, path);
+    };
     auto unregister_root = [&](mlir::Value data) {
       auto unregister = ensure_runtime_fn(
           module_, builder_, "nrq_gc_root_unregister",
@@ -3129,11 +3623,11 @@ class FunctionTranslator {
     if (type.is_soa()) {
       // A structure-of-arrays container is one collector object. Releasing the
       // aggregate drops its root; the collector reclaims the storage later.
-      unregister_root(extract(aggregate, path));
+      unregister_root(extract_or_self());
       return;
     }
     if (type.is_shared_pointer()) {
-      mlir::Value data = extract(aggregate, path);
+      mlir::Value data = extract_or_self();
       auto release = ensure_runtime_fn(
           module_, builder_, "nrq_memory_shared_release",
           builder_.getI32Type(), {llvm_ptr_type(ctx_)});
@@ -3141,8 +3635,27 @@ class FunctionTranslator {
                                            mlir::ValueRange{data});
       return;
     }
+    if (type.is_owned_string()) {
+      mlir::Value data = extract_or_self();
+      auto release = ensure_runtime_fn(
+          module_, builder_, "nrq_file_text_release",
+          builder_.getI32Type(), {llvm_ptr_type(ctx_)});
+      builder_.create<mlir::LLVM::CallOp>(loc, release,
+                                           mlir::ValueRange{data});
+      return;
+    }
+    if (type.is_dynamic_array()) {
+      mlir::Value descriptor = extract_or_self();
+      mlir::Value data = extract(descriptor, {0});
+      auto release = ensure_runtime_fn(
+          module_, builder_, "nrq_array_free",
+          mlir::LLVM::LLVMVoidType::get(ctx_), {llvm_ptr_type(ctx_)});
+      builder_.create<mlir::LLVM::CallOp>(loc, release,
+                                           mlir::ValueRange{data});
+      return;
+    }
     if (type.is_owned_pointer()) {
-      mlir::Value data = extract(aggregate, path);
+      mlir::Value data = extract_or_self();
       if (type.is_resource_pointer()) {
         // A domain handle is not collector storage: release it with its runtime
         // destructor. Every one of these accepts null, which is what an
@@ -3181,6 +3694,13 @@ class FunctionTranslator {
             mlir::ValueRange{data});
         return;
       }
+      if (type.element_type().is_adt() &&
+          adt_owns_resources(type.element_type())) {
+        builder_.create<mlir::LLVM::CallOp>(
+            loc, adt_ptr_drop_function(type.element_type()),
+            mlir::ValueRange{data});
+        return;
+      }
       if (release_payload_has_managed_reference(type)) unregister_root(data);
       auto release = ensure_runtime_fn(
           module_, builder_, "nrq_memory_deallocate_checked",
@@ -3190,7 +3710,7 @@ class FunctionTranslator {
       return;
     }
     if (type.is_owned_array()) {
-      mlir::Value descriptor = extract(aggregate, path);
+      mlir::Value descriptor = extract_or_self();
       mlir::Value data = extract(descriptor, {0});
       if (release_payload_has_managed_reference(type)) unregister_root(data);
       auto release = ensure_runtime_fn(
@@ -3200,13 +3720,28 @@ class FunctionTranslator {
                                            mlir::ValueRange{data});
       return;
     }
+    if (type.is_adt()) {
+      const Type full = declared_adt(type);
+      if (!adt_owns_resources(full)) return;
+      mlir::Value val = extract_or_self();
+      mlir::Type adt_mlir = tir_type_to_mlir(full, ctx_, builder_);
+      if (!adt_mlir) return;
+      const uint64_t align = std::max<uint64_t>(1, type_alignment(full));
+      mlir::Value tmp = alloca_in_current_func(adt_mlir, align, loc);
+      auto st = builder_.create<mlir::LLVM::StoreOp>(loc, val, tmp);
+      if (align > 1) st.setAlignment(align);
+      builder_.create<mlir::LLVM::CallOp>(loc, adt_drop_function(full),
+                                          mlir::ValueRange{tmp});
+      return;
+    }
 
     auto visit = [&](const Type& field_type, int64_t index) {
       path.push_back(index);
       if (field_type.is_soa() || field_type.is_owned_array() ||
           field_type.is_owned_pointer() || field_type.is_shared_pointer() ||
+          field_type.is_owned_string() || field_type.is_dynamic_array() ||
           field_type.is_array() || field_type.is_struct() ||
-          field_type.is_tuple())
+          field_type.is_tuple() || field_type.is_adt())
         drop_aggregate_fields(field_type, aggregate, path, loc);
       path.pop_back();
     };
@@ -3216,11 +3751,18 @@ class FunctionTranslator {
       for (std::size_t index = type.array_length(); index-- > 0;)
         visit(type.element_type(), static_cast<int64_t>(index));
     } else if (type.is_struct()) {
-      for (std::size_t index = type.struct_fields().size(); index-- > 0;)
-        visit(type.struct_fields()[index].second, static_cast<int64_t>(index));
+      const Type full_st = declared_payload(type);
+      for (std::size_t index = full_st.struct_fields().size(); index-- > 0;) {
+        const int64_t phys =
+            aggregate_physical_index(full_st, static_cast<int>(index));
+        visit(full_st.struct_fields()[index].second, phys);
+      }
     } else if (type.is_tuple()) {
-      for (std::size_t index = type.tuple_elements().size(); index-- > 0;)
-        visit(type.tuple_elements()[index], static_cast<int64_t>(index));
+      for (std::size_t index = type.tuple_elements().size(); index-- > 0;) {
+        const int64_t phys =
+            aggregate_physical_index(type, static_cast<int>(index));
+        visit(type.tuple_elements()[index], phys);
+      }
     }
   }
 
@@ -3263,8 +3805,11 @@ class FunctionTranslator {
               loc, value, builder_.getDenseI64ArrayAttr(indices))
           .getResult();
     };
+    auto extract_or_self = [&]() {
+      return path.empty() ? aggregate : extract(aggregate, path);
+    };
     if (type.is_shared_pointer()) {
-      mlir::Value data = extract(aggregate, path);
+      mlir::Value data = extract_or_self();
       auto retain = ensure_runtime_fn(
           module_, builder_, "nrq_memory_shared_retain",
           llvm_ptr_type(ctx_), {llvm_ptr_type(ctx_)});
@@ -3272,10 +3817,25 @@ class FunctionTranslator {
                                            mlir::ValueRange{data});
       return;
     }
+    if (type.is_adt()) {
+      const Type full = declared_adt(type);
+      if (!adt_contains_shared(full)) return;
+      mlir::Value val = extract_or_self();
+      mlir::Type adt_mlir = tir_type_to_mlir(full, ctx_, builder_);
+      if (!adt_mlir) return;
+      const uint64_t align = std::max<uint64_t>(1, type_alignment(full));
+      mlir::Value tmp = alloca_in_current_func(adt_mlir, align, loc);
+      auto st = builder_.create<mlir::LLVM::StoreOp>(loc, val, tmp);
+      if (align > 1) st.setAlignment(align);
+      builder_.create<mlir::LLVM::CallOp>(loc, adt_retain_function(full),
+                                          mlir::ValueRange{tmp});
+      return;
+    }
     auto visit = [&](const Type& field_type, int64_t index) {
       path.push_back(index);
       if (field_type.is_shared_pointer() || field_type.is_array() ||
-          field_type.is_struct() || field_type.is_tuple())
+          field_type.is_struct() || field_type.is_tuple() ||
+          field_type.is_adt())
         retain_aggregate_fields(field_type, aggregate, path, loc);
       path.pop_back();
     };
@@ -3283,11 +3843,18 @@ class FunctionTranslator {
       for (std::size_t index = 0; index < type.array_length(); ++index)
         visit(type.element_type(), static_cast<int64_t>(index));
     } else if (type.is_struct()) {
-      for (std::size_t index = 0; index < type.struct_fields().size(); ++index)
-        visit(type.struct_fields()[index].second, static_cast<int64_t>(index));
+      const Type full_st = declared_payload(type);
+      for (std::size_t index = 0; index < full_st.struct_fields().size(); ++index) {
+        const int64_t phys =
+            aggregate_physical_index(full_st, static_cast<int>(index));
+        visit(full_st.struct_fields()[index].second, phys);
+      }
     } else if (type.is_tuple()) {
-      for (std::size_t index = 0; index < type.tuple_elements().size(); ++index)
-        visit(type.tuple_elements()[index], static_cast<int64_t>(index));
+      for (std::size_t index = 0; index < type.tuple_elements().size(); ++index) {
+        const int64_t phys =
+            aggregate_physical_index(type, static_cast<int>(index));
+        visit(type.tuple_elements()[index], phys);
+      }
     }
   }
 
@@ -5080,7 +5647,16 @@ class FunctionTranslator {
                       "internal: null constant has an unsupported type");
           return false;
         }
-        set(op.result, builder_.create<mlir::LLVM::ZeroOp>(loc, ty).getResult());
+        mlir::Value zero =
+            builder_.create<mlir::LLVM::ZeroOp>(loc, ty).getResult();
+        if (op.result.type.is_adt()) {
+          mlir::Value minus_one = builder_.create<mlir::LLVM::ConstantOp>(
+              loc, builder_.getI32Type(),
+              builder_.getI32IntegerAttr(-1)).getResult();
+          zero = builder_.create<mlir::LLVM::InsertValueOp>(
+              loc, zero, minus_one, builder_.getDenseI64ArrayAttr({0})).getResult();
+        }
+        set(op.result, zero);
         return true;
       }
 
@@ -6967,6 +7543,12 @@ class FunctionTranslator {
                   mlir::ValueRange{pointer});
               return true;
             }
+            if (payload.is_adt() && adt_owns_resources(payload)) {
+              builder_.create<mlir::LLVM::CallOp>(
+                  loc, adt_ptr_drop_function(payload),
+                  mlir::ValueRange{pointer});
+              return true;
+            }
             // The pointer owns collector-visible storage when its pointee has
             // managed fields; remove that root before the block is freed.
             emit_gc_root_unregistration(pointer,
@@ -8623,6 +9205,190 @@ class FunctionTranslator {
         }
         return true;
       }
+
+      case tir::OpKind::AdtConstruct: {
+        const Type adt_ty = declared_adt(op.result.type);
+        mlir::Type adt_mlir = tir_type_to_mlir(adt_ty, ctx_, builder_);
+        if (!adt_mlir) {
+          diag_.error("NRQ4005", op.location,
+                      "internal: unsupported ADT type '" + adt_ty.to_string() + "'");
+          return false;
+        }
+        const AdtUnionMetrics metrics = compute_adt_layout(adt_ty);
+        mlir::Value slot =
+            alloca_in_current_func(adt_mlir, metrics.alignment, loc);
+        mlir::Value zero_adt =
+            builder_.create<mlir::LLVM::ZeroOp>(loc, adt_mlir).getResult();
+        auto zero_store =
+            builder_.create<mlir::LLVM::StoreOp>(loc, zero_adt, slot);
+        if (metrics.alignment > 1) zero_store.setAlignment(metrics.alignment);
+
+        auto c32 = [&](int64_t v) {
+          return builder_
+              .create<mlir::LLVM::ConstantOp>(loc, builder_.getI32Type(),
+                                              builder_.getI32IntegerAttr(v))
+              .getResult();
+        };
+        mlir::Value tag_ptr = builder_
+                                  .create<mlir::LLVM::GEPOp>(
+                                      loc, llvm_ptr_type(ctx_), adt_mlir, slot,
+                                      mlir::ValueRange{c32(0), c32(0)})
+                                  .getResult();
+        auto tag_store = builder_.create<mlir::LLVM::StoreOp>(
+            loc, c32(op.integer_value), tag_ptr);
+        tag_store.setAlignment(4);
+
+        if (!op.aggregate_elements.empty()) {
+          mlir::Value byte_off =
+              builder_
+                  .create<mlir::LLVM::ConstantOp>(
+                      loc, builder_.getI64Type(),
+                      builder_.getI64IntegerAttr(
+                          static_cast<int64_t>(metrics.payload_offset)))
+                  .getResult();
+          mlir::Value payload_ptr =
+              builder_
+                  .create<mlir::LLVM::GEPOp>(loc, llvm_ptr_type(ctx_),
+                                             builder_.getI8Type(), slot,
+                                             mlir::ValueRange{byte_off})
+                  .getResult();
+          const AdtVariant* matched = nullptr;
+          for (const AdtVariant& v : adt_ty.adt_variants()) {
+            if (v.tag == static_cast<int>(op.integer_value)) {
+              matched = &v;
+              break;
+            }
+          }
+          if (op.aggregate_elements.size() == 1) {
+            mlir::Value val = get(op.aggregate_elements[0]);
+            if (val) {
+              auto ps =
+                  builder_.create<mlir::LLVM::StoreOp>(loc, val, payload_ptr);
+              const Type& elem_ty = (matched != nullptr && !matched->payload_types.empty())
+                                        ? matched->payload_types[0]
+                                        : op.aggregate_elements[0].type;
+              const uint64_t p_align =
+                  std::max<uint64_t>(1, type_alignment(elem_ty));
+              if (p_align > 1) ps.setAlignment(p_align);
+            }
+          } else {
+            Type tuple_ty;
+            if (matched != nullptr &&
+                matched->payload_types.size() == op.aggregate_elements.size()) {
+              tuple_ty = matched->payload_type();
+            } else {
+              std::vector<Type> ptypes;
+              ptypes.reserve(op.aggregate_elements.size());
+              for (const tir::Value& v : op.aggregate_elements)
+                ptypes.push_back(v.type);
+              tuple_ty = Type::tuple_type(ptypes);
+            }
+            mlir::Type tuple_mlir = tir_type_to_mlir(tuple_ty, ctx_, builder_);
+            mlir::Value packed =
+                builder_.create<mlir::LLVM::UndefOp>(loc, tuple_mlir).getResult();
+            for (std::size_t i = 0; i < op.aggregate_elements.size(); ++i) {
+              mlir::Value elem = get(op.aggregate_elements[i]);
+              if (!elem) continue;
+              const int64_t p_idx =
+                  aggregate_physical_index(tuple_ty, static_cast<int>(i));
+              packed = builder_
+                           .create<mlir::LLVM::InsertValueOp>(
+                               loc, packed, elem,
+                               builder_.getDenseI64ArrayAttr({p_idx}))
+                           .getResult();
+            }
+            auto ps = builder_.create<mlir::LLVM::StoreOp>(loc, packed,
+                                                           payload_ptr);
+            const uint64_t p_align =
+                std::max<uint64_t>(1, type_alignment(tuple_ty));
+            if (p_align > 1) ps.setAlignment(p_align);
+          }
+        }
+        auto loaded = builder_.create<mlir::LLVM::LoadOp>(loc, adt_mlir, slot);
+        if (metrics.alignment > 1) loaded.setAlignment(metrics.alignment);
+        set(op.result, loaded.getResult());
+        return true;
+      }
+
+      case tir::OpKind::AdtTag: {
+        mlir::Value adt = get(op.operand);
+        if (!adt) return true;
+        mlir::Value tag =
+            builder_
+                .create<mlir::LLVM::ExtractValueOp>(
+                    loc, adt, builder_.getDenseI64ArrayAttr({0}))
+                .getResult();
+        set(op.result, tag);
+        return true;
+      }
+
+      case tir::OpKind::AdtProject: {
+        const Type adt_ty = declared_adt(op.operand.type);
+        mlir::Type adt_mlir = tir_type_to_mlir(adt_ty, ctx_, builder_);
+        mlir::Type res_mlir = tir_type_to_mlir(op.result.type, ctx_, builder_);
+        mlir::Value adt_val = get(op.operand);
+        if (!adt_mlir || !res_mlir || !adt_val) return true;
+
+        const AdtUnionMetrics metrics = compute_adt_layout(adt_ty);
+        mlir::Value slot =
+            alloca_in_current_func(adt_mlir, metrics.alignment, loc);
+        auto st = builder_.create<mlir::LLVM::StoreOp>(loc, adt_val, slot);
+        if (metrics.alignment > 1) st.setAlignment(metrics.alignment);
+
+        mlir::Value byte_off =
+            builder_
+                .create<mlir::LLVM::ConstantOp>(
+                    loc, builder_.getI64Type(),
+                    builder_.getI64IntegerAttr(
+                        static_cast<int64_t>(metrics.payload_offset)))
+                .getResult();
+        mlir::Value payload_ptr =
+            builder_
+                .create<mlir::LLVM::GEPOp>(loc, llvm_ptr_type(ctx_),
+                                           builder_.getI8Type(), slot,
+                                           mlir::ValueRange{byte_off})
+                .getResult();
+
+        const AdtVariant* matched = nullptr;
+        for (const AdtVariant& v : adt_ty.adt_variants()) {
+          if (v.tag == static_cast<int>(op.integer_value)) {
+            matched = &v;
+            break;
+          }
+        }
+        if (matched != nullptr && matched->payload_types.size() > 1) {
+          const Type tuple_ty = matched->payload_type();
+          mlir::Type tuple_mlir = tir_type_to_mlir(tuple_ty, ctx_, builder_);
+          const int64_t phys_idx =
+              aggregate_physical_index(tuple_ty, op.field_index);
+          auto c32 = [&](int64_t v) {
+            return builder_
+                .create<mlir::LLVM::ConstantOp>(loc, builder_.getI32Type(),
+                                                builder_.getI32IntegerAttr(v))
+                .getResult();
+          };
+          mlir::Value field_ptr =
+              builder_
+                  .create<mlir::LLVM::GEPOp>(
+                      loc, llvm_ptr_type(ctx_), tuple_mlir, payload_ptr,
+                      mlir::ValueRange{c32(0), c32(phys_idx)})
+                  .getResult();
+          auto loaded =
+              builder_.create<mlir::LLVM::LoadOp>(loc, res_mlir, field_ptr);
+          const uint64_t f_align =
+              std::max<uint64_t>(1, type_alignment(op.result.type));
+          if (f_align > 1) loaded.setAlignment(f_align);
+          set(op.result, loaded.getResult());
+        } else {
+          auto loaded =
+              builder_.create<mlir::LLVM::LoadOp>(loc, res_mlir, payload_ptr);
+          const uint64_t f_align =
+              std::max<uint64_t>(1, type_alignment(op.result.type));
+          if (f_align > 1) loaded.setAlignment(f_align);
+          set(op.result, loaded.getResult());
+        }
+        return true;
+      }
     }
     return true;
   }
@@ -8692,6 +9458,7 @@ class FunctionTranslator {
   // TIR have their pointer ownership erased, so a store through a field address or
   // a collected payload's reference counts are read from here.
   const StructFieldTable* struct_types_ = nullptr;
+  const std::unordered_map<std::string, Type>& adt_catalog_;
   const std::unordered_map<std::string, const tir::Function*>& module_functions_;
   // TIR value ids that name a field the catalog declares as a shared pointer. A
   // GEP's own type has that erased, so the ids are recorded where the field is
@@ -9488,6 +10255,29 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
     if (tir_fn) module_functions.emplace(tir_fn->name(), tir_fn.get());
   }
 
+  std::unordered_map<std::string, Type> adt_catalog;
+  {
+    std::unordered_set<std::string> visited_types;
+    for (const auto& tir_fn : tir_module.functions()) {
+      if (!tir_fn) continue;
+      populate_adt_catalog(tir_fn->return_type(), adt_catalog, visited_types);
+      for (const tir::Function::Parameter& param : tir_fn->parameters())
+        populate_adt_catalog(param.type, adt_catalog, visited_types);
+      for (const tir::Op& op : tir_fn->operations()) {
+        populate_adt_catalog(op.result.type, adt_catalog, visited_types);
+        populate_adt_catalog(op.operand.type, adt_catalog, visited_types);
+        populate_adt_catalog(op.lhs.type, adt_catalog, visited_types);
+        populate_adt_catalog(op.rhs.type, adt_catalog, visited_types);
+        for (const tir::Value& arg : op.arguments)
+          populate_adt_catalog(arg.type, adt_catalog, visited_types);
+        for (const tir::Value& elem : op.aggregate_elements)
+          populate_adt_catalog(elem.type, adt_catalog, visited_types);
+        for (const Type& ext_ty : op.external_parameter_types)
+          populate_adt_catalog(ext_ty, adt_catalog, visited_types);
+      }
+    }
+  }
+
   for (const auto& tir_fn : tir_module.functions()) {
     mlir::Type ret_type;
     if (tir_fn->return_type().is_void()) {
@@ -9762,7 +10552,7 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
         arena_plan.promoted_callees, std::move(forwarded_call_results),
         std::move(selection.activation_sites), std::move(collector_sites),
         serves_from_caller, payload_field_releases, struct_types,
-        module_functions);
+        adt_catalog, module_functions);
     if (!translator.translate()) return nullptr;
 
     builder.setInsertionPointAfter(func_op);
