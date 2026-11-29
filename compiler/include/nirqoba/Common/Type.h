@@ -122,6 +122,9 @@ enum class TypeKind {
   // runtime as a two-word fat pointer `{ code_ptr, env_ptr }`. A C-FFI function
   // pointer (`ptr fn(T1, T2) -> R` or `ptr function`) is a `Pointer` to `Function`.
   Function,
+  // Payload-bearing algebraic data type (`enum Option<T> { Some(T), None }`),
+  // lowered as `{ i32 tag, [N x unit] payload }` with a tag-switched drop-walk.
+  Adt,
 };
 
 class Type;
@@ -130,6 +133,10 @@ class Type;
 // it stores a `Type` by value and `Type` is only complete once its own body ends.
 // `Type` holds it behind a shared_ptr, so an incomplete type is sufficient there.
 struct TypeData;
+
+// One variant of a payload-bearing enum / ADT, carrying its runtime discriminator
+// tag and zero or more payload types. Declared after `Type` below.
+struct AdtVariant;
 
 class Type {
  public:
@@ -178,7 +185,11 @@ class Type {
   static Type pointer_type(Type element_type);
   static Type managed_pointer_type(Type element_type);
   static Type tuple_type(std::vector<Type> elements);
-  static Type struct_type(std::string name, std::vector<std::pair<std::string, Type>> fields = {});
+  static Type struct_type(std::string name, std::vector<std::pair<std::string, Type>> fields = {},
+                          std::string generic_base = {}, std::vector<Type> type_args = {});
+  static Type generic_type(std::string base_name, std::vector<Type> type_arguments);
+  static Type adt_type(std::string name, std::vector<AdtVariant> variants = {},
+                       std::string generic_base = {}, std::vector<Type> type_args = {});
   // An enum type is named after its declaration. Its variants are not part of the
   // type: the checker's enum catalog owns them, because exhaustiveness is a
   // question about the declaration rather than about a value.
@@ -293,8 +304,14 @@ class Type {
   bool is_tuple() const { return kind_ == TypeKind::Tuple; }
   bool is_struct() const { return kind_ == TypeKind::Struct; }
   bool is_enum() const { return kind_ == TypeKind::Enum; }
+  bool is_adt() const { return kind_ == TypeKind::Adt; }
   // The declared name of an enum type, stored where a struct keeps its own.
   const std::string& enum_name() const;
+  const std::string& adt_name() const { return struct_name(); }
+  const std::vector<AdtVariant>& adt_variants() const;
+  bool has_type_arguments() const;
+  const std::string& generic_base_name() const;
+  const std::vector<Type>& type_arguments() const;
   bool is_soa() const { return kind_ == TypeKind::Soa; }
   // The struct whose field set this SoA presents.
   Type soa_element() const { return is_soa() ? element_type() : Type::error(); }
@@ -390,6 +407,19 @@ class Type {
   std::shared_ptr<TypeData> data_;
 };
 
+struct AdtVariant {
+  std::string name;
+  int tag = 0;
+  std::vector<Type> payload_types;
+
+  bool has_payload() const { return !payload_types.empty(); }
+  Type payload_type() const {
+    if (payload_types.empty()) return Type::void_type();
+    if (payload_types.size() == 1) return payload_types.front();
+    return Type::tuple_type(payload_types);
+  }
+};
+
 struct TypeData {
   Type element_type;
   std::size_t length = 0;
@@ -400,6 +430,9 @@ struct TypeData {
   std::vector<Type> function_parameters;
   Type function_return_type;
   bool any_function = false;
+  std::vector<AdtVariant> adt_variants;
+  std::string generic_base_name;
+  std::vector<Type> type_arguments;
 };
 
 Type parse_type_name(std::string_view spelling);

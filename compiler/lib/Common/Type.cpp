@@ -50,6 +50,59 @@ using namespace std;
 
 namespace {
 
+bool adt_payload_arena_eligible(const Type& type,
+                                std::unordered_set<std::string>& active) {
+  if (!type.is_valid()) return false;
+  if (type.is_integer() || type.is_float() || type.is_bool() || type.is_char())
+    return true;
+  if (type.is_pointer()) {
+    return !type.is_owned_pointer() && !type.is_shared_pointer() &&
+           !type.is_managed_pointer() &&
+           adt_payload_arena_eligible(type.element_type(), active);
+  }
+  if (type.is_array()) {
+    return type.array_length() > 0 &&
+           adt_payload_arena_eligible(type.element_type(), active);
+  }
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements()) {
+      if (!adt_payload_arena_eligible(element, active)) return false;
+    }
+    return true;
+  }
+  if (type.is_struct()) {
+    if (!active.insert(type.struct_name()).second) return true;
+    const vector<pair<string, Type>>& fields = type.struct_fields();
+    if (fields.empty()) {
+      active.erase(type.struct_name());
+      return false;
+    }
+    bool eligible = true;
+    for (const pair<string, Type>& field : fields) {
+      if (!adt_payload_arena_eligible(field.second, active)) {
+        eligible = false;
+        break;
+      }
+    }
+    active.erase(type.struct_name());
+    return eligible;
+  }
+  if (type.is_adt()) {
+    if (!active.insert(type.adt_name()).second) return true;
+    bool eligible = true;
+    for (const AdtVariant& variant : type.adt_variants()) {
+      if (variant.has_payload() &&
+          !adt_payload_arena_eligible(variant.payload_type(), active)) {
+        eligible = false;
+        break;
+      }
+    }
+    active.erase(type.adt_name());
+    return eligible;
+  }
+  return false;
+}
+
 bool arena_eligible_payload(const Type& type,
                             std::unordered_set<std::string>& active) {
   if (!type.is_valid()) return false;
@@ -86,6 +139,12 @@ bool arena_eligible_payload(const Type& type,
     active.erase(type.struct_name());
     return eligible;
   }
+  if (type.is_adt()) {
+    // The C arena teardown registry operates on fixed struct field offsets, not
+    // discriminator-switched unions, so ADTs are arena-eligible only when every
+    // variant payload is pure value data without destructors or GC/shared refs.
+    return adt_payload_arena_eligible(type, active);
+  }
   if (type.is_managed_pointer()) return false;
   if (type.is_pointer()) {
     // A C function pointer is a raw code address with no owned or managed storage.
@@ -120,6 +179,23 @@ namespace {
 static const vector<Type> kEmptyTypes;
 static const string kEmptyString;
 static const vector<pair<string, Type>> kEmptyFields;
+static const vector<AdtVariant> kEmptyAdtVariants;
+
+string sanitize_mangle_component(const string& name) {
+  string out;
+  out.reserve(name.size());
+  for (char c : name) {
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9') || c == '_') {
+      out.push_back(c);
+    } else if (c == '*') {
+      out += "_ptr_";
+    } else if (c != ' ') {
+      out.push_back('_');
+    }
+  }
+  return out;
+}
 }  // namespace
 
 Type Type::array_type(Type element_type, size_t length) {
@@ -300,11 +376,40 @@ Type Type::result_error_type() const {
   return data_->struct_fields[2].second;
 }
 
-Type Type::struct_type(string name, vector<pair<string, Type>> fields) {
+Type Type::struct_type(string name, vector<pair<string, Type>> fields,
+                         string generic_base, vector<Type> type_args) {
   Type t(TypeKind::Struct);
   t.data_ = make_shared<TypeData>();
   t.data_->struct_name = move(name);
   t.data_->struct_fields = move(fields);
+  t.data_->generic_base_name = move(generic_base);
+  t.data_->type_arguments = move(type_args);
+  return t;
+}
+
+Type Type::generic_type(string base_name, vector<Type> type_arguments) {
+  string formatted = base_name + "<";
+  for (size_t i = 0; i < type_arguments.size(); ++i) {
+    if (i > 0) formatted += ", ";
+    formatted += type_arguments[i].to_string();
+  }
+  formatted += ">";
+  Type t(TypeKind::Struct);
+  t.data_ = make_shared<TypeData>();
+  t.data_->struct_name = move(formatted);
+  t.data_->generic_base_name = move(base_name);
+  t.data_->type_arguments = move(type_arguments);
+  return t;
+}
+
+Type Type::adt_type(string name, vector<AdtVariant> variants,
+                      string generic_base, vector<Type> type_args) {
+  Type t(TypeKind::Adt);
+  t.data_ = make_shared<TypeData>();
+  t.data_->struct_name = move(name);
+  t.data_->adt_variants = move(variants);
+  t.data_->generic_base_name = move(generic_base);
+  t.data_->type_arguments = move(type_args);
   return t;
 }
 
@@ -316,6 +421,22 @@ Type Type::enum_type(string name) {
 }
 
 const string& Type::enum_name() const { return struct_name(); }
+
+const vector<AdtVariant>& Type::adt_variants() const {
+  return data_ ? data_->adt_variants : kEmptyAdtVariants;
+}
+
+bool Type::has_type_arguments() const {
+  return data_ && !data_->type_arguments.empty();
+}
+
+const string& Type::generic_base_name() const {
+  return data_ ? data_->generic_base_name : kEmptyString;
+}
+
+const vector<Type>& Type::type_arguments() const {
+  return data_ ? data_->type_arguments : kEmptyTypes;
+}
 
 Type Type::element_type() const {
   return data_ ? data_->element_type : Type::error();
@@ -412,6 +533,7 @@ string Type::to_string() const {
     }
     case TypeKind::Struct:
     case TypeKind::Enum:
+    case TypeKind::Adt:
       return struct_name();
     case TypeKind::Error: return "<error>";
   }
@@ -473,10 +595,19 @@ string Type::mangle() const {
       }
       return s;
     }
-    case TypeKind::Struct:
+    case TypeKind::Struct: {
+      if (struct_name().find('<') != string::npos) {
+        string sanitized = sanitize_mangle_component(struct_name());
+        return "SG" + std::to_string(sanitized.size()) + "_" + sanitized;
+      }
       return "S" + std::to_string(struct_name().size()) + struct_name();
+    }
     case TypeKind::Enum:
       return "E" + std::to_string(enum_name().size()) + enum_name();
+    case TypeKind::Adt: {
+      string sanitized = sanitize_mangle_component(adt_name());
+      return "ADT" + std::to_string(sanitized.size()) + "_" + sanitized;
+    }
     case TypeKind::Function: {
       if (is_any_function()) return "FN_ANY";
       string s = "FN" + std::to_string(function_parameters().size());
@@ -533,6 +664,8 @@ bool operator==(const Type& lhs, const Type& rhs) {
       return lhs.struct_name() == rhs.struct_name();
     case TypeKind::Enum:
       return lhs.enum_name() == rhs.enum_name();
+    case TypeKind::Adt:
+      return lhs.adt_name() == rhs.adt_name();
     case TypeKind::Function: {
       if (lhs.is_any_function() || rhs.is_any_function()) {
         return lhs.is_any_function() == rhs.is_any_function();
@@ -647,12 +780,45 @@ bool aggregate_closes_a_cycle(const Type& type, const StructFieldTable& table,
   return false;
 }
 
+bool adt_closes_a_cycle(const Type& type, const StructFieldTable& table,
+                        std::vector<Frame>& path, bool counted) {
+  if (!type.is_adt()) return false;
+  const std::string& name = type.adt_name();
+  if (name.empty()) return false;
+  for (const Frame& frame : path) {
+    if (frame.name != name) continue;
+    return counted || frame.counted;
+  }
+  if (type.adt_variants().empty()) return false;
+  path.push_back(Frame{name, counted});
+  for (const AdtVariant& variant : type.adt_variants()) {
+    if (!variant.has_payload()) continue;
+    for (const Type& payload : variant.payload_types) {
+      if (!field_closes_a_cycle(payload, table, path, counted)) continue;
+      path.pop_back();
+      return true;
+    }
+  }
+  path.pop_back();
+  return false;
+}
+
 bool field_closes_a_cycle(const Type& field, const StructFieldTable& table,
                           std::vector<Frame>& path, bool counted) {
-  // A struct stored inline is part of the same allocation, so walking it is
-  // walking the parent's own fields.
+  // A struct or ADT stored inline is part of the same allocation, so walking it
+  // is walking the parent's own fields.
   if (field.is_struct())
     return aggregate_closes_a_cycle(field, table, path, counted);
+  if (field.is_adt())
+    return adt_closes_a_cycle(field, table, path, counted);
+  if (field.is_tuple()) {
+    for (const Type& elem : field.tuple_elements()) {
+      if (field_closes_a_cycle(elem, table, path, counted)) return true;
+    }
+    return false;
+  }
+  if (field.is_array())
+    return field_closes_a_cycle(field.element_type(), table, path, counted);
   if (!carries_the_walk_forward(field)) return false;
   const bool counted_now = counted || counts_references(field);
   const Type element = field.element_type();
