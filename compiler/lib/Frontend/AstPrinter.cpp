@@ -53,13 +53,30 @@ class Printer {
 
   void print_enum(const EnumDecl& decl) {
     indent();
-    out_ << visibility_spelling(decl.visibility()) << " enum @" << decl.name() << " ("
-         << decl.location().line << ":" << decl.location().column << ")\n";
+    out_ << visibility_spelling(decl.visibility()) << " enum @" << decl.name();
+    if (!decl.type_parameters().empty()) {
+      out_ << "<";
+      for (std::size_t i = 0; i < decl.type_parameters().size(); ++i) {
+        if (i > 0) out_ << ", ";
+        out_ << decl.type_parameters()[i];
+      }
+      out_ << ">";
+    }
+    out_ << " (" << decl.location().line << ":" << decl.location().column << ")\n";
     ++depth_;
     for (const Enumerator& value : decl.enumerators()) {
       indent();
       out_ << value.name;
-      if (value.value) out_ << " = " << expression(*value.value);
+      if (value.has_payload) {
+        out_ << "(";
+        for (std::size_t i = 0; i < value.payload_types.size(); ++i) {
+          if (i > 0) out_ << ", ";
+          out_ << value.payload_types[i].to_string();
+        }
+        out_ << ")";
+      } else if (value.value) {
+        out_ << " = " << expression(*value.value);
+      }
       out_ << "\n";
     }
     --depth_;
@@ -100,8 +117,16 @@ class Printer {
 
   void print_struct(const StructDecl& str) {
     indent();
-    out_ << visibility_spelling(str.visibility()) << " struct @" << str.name()
-         << " (" << str.location().line << ":" << str.location().column << ")\n";
+    out_ << visibility_spelling(str.visibility()) << " struct @" << str.name();
+    if (!str.type_parameters().empty()) {
+      out_ << "<";
+      for (std::size_t i = 0; i < str.type_parameters().size(); ++i) {
+        if (i > 0) out_ << ", ";
+        out_ << str.type_parameters()[i];
+      }
+      out_ << ">";
+    }
+    out_ << " (" << str.location().line << ":" << str.location().column << ")\n";
     ++depth_;
     for (const auto& field : str.fields()) {
       indent();
@@ -241,8 +266,21 @@ class Printer {
         ++depth_;
         for (const SwitchCase& arm : switch_stmt.cases()) {
           indent();
-          if (arm.label) out_ << "case " << expression(*arm.label) << "\n";
-          else out_ << "default\n";
+          if (arm.is_adt_pattern) {
+            out_ << "case " << arm.pattern_enum_name << "."
+                 << arm.pattern_variant_name << "(";
+            for (std::size_t i = 0; i < arm.pattern_bindings.size(); ++i) {
+              if (i > 0) out_ << ", ";
+              if (arm.pattern_bindings[i].has_explicit_type)
+                out_ << arm.pattern_bindings[i].type.to_string() << " ";
+              out_ << arm.pattern_bindings[i].name;
+            }
+            out_ << ")\n";
+          } else if (arm.label) {
+            out_ << "case " << expression(*arm.label) << "\n";
+          } else {
+            out_ << "default\n";
+          }
           if (arm.body) print_block(*arm.body);
         }
         --depth_;

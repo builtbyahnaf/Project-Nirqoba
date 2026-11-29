@@ -35,6 +35,10 @@ class Parser {
   // Declarations.
   std::unique_ptr<ModuleDecl> parse_module();
   std::unique_ptr<ImportDecl> parse_import();
+  std::vector<std::string> parse_type_parameter_list();
+  bool lookahead_generic_expr_args(std::size_t start_offset,
+                                   std::size_t& after_greater_offset) const;
+  std::vector<Type> parse_generic_type_arguments();
   std::unique_ptr<StructDecl> parse_struct(Visibility visibility = Visibility::Public);
   std::unique_ptr<ConstDecl> parse_const(Visibility visibility = Visibility::Public);
   // `external`: the declaration names a C symbol, so it ends at `;` instead of

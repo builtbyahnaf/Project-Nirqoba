@@ -152,3 +152,53 @@ TEST(ParserTest, FunctionTypeAnnotationsAndPipeClosuresParse) {
   ASSERT_TRUE(outer_call.is_indirect_call());
   ASSERT_TRUE(outer_call.callee_expr() != nullptr);
 }
+
+TEST(ParserTest, GenericStructsAndPayloadEnumsParseCleanly) {
+  DiagnosticEngine diag;
+  SourceFile src("generics_adt.nrqba",
+                 "struct Box<T> { T value; }\n"
+                 "enum Option<T> { Some(T), None }\n"
+                 "Option<Box<int>> function wrap(int x) {\n"
+                 "  let Box<int> b = Box<int> { value: x };\n"
+                 "  return Option<Box<int>>.Some(b);\n"
+                 "}\n"
+                 "int function main() {\n"
+                 "  let o = wrap(42);\n"
+                 "  switch (o) {\n"
+                 "    case Option.Some(Box<int> inner): { return inner.value; }\n"
+                 "    case Option.None: { return 0; }\n"
+                 "  }\n"
+                 "}");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+  Parser parser(std::move(tokens), diag);
+  auto program = parser.parse_program();
+
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(program != nullptr);
+  ASSERT_EQ(program->structs().size(), 1u);
+  ASSERT_EQ(program->structs()[0]->type_parameters().size(), 1u);
+  ASSERT_EQ(program->structs()[0]->type_parameters()[0], "T");
+  ASSERT_EQ(program->enums().size(), 1u);
+  ASSERT_EQ(program->enums()[0]->type_parameters().size(), 1u);
+  ASSERT_TRUE(program->enums()[0]->has_payload_variants());
+  ASSERT_TRUE(program->enums()[0]->enumerators()[0].has_payload);
+  ASSERT_FALSE(program->enums()[0]->enumerators()[1].has_payload);
+
+  const auto& wrap_fn = *program->functions()[0];
+  ASSERT_TRUE(wrap_fn.return_type().has_type_arguments());
+  ASSERT_EQ(wrap_fn.return_type().generic_base_name(), "Option");
+  ASSERT_TRUE(wrap_fn.return_type().type_arguments()[0].has_type_arguments());
+  ASSERT_EQ(wrap_fn.return_type().type_arguments()[0].generic_base_name(), "Box");
+
+  const auto& sw = static_cast<const SwitchStmt&>(*program->functions()[1]->body().statements()[1]);
+  ASSERT_EQ(sw.cases().size(), 2u);
+  ASSERT_TRUE(sw.cases()[0].is_adt_pattern);
+  ASSERT_EQ(sw.cases()[0].pattern_enum_name, "Option");
+  ASSERT_EQ(sw.cases()[0].pattern_variant_name, "Some");
+  ASSERT_EQ(sw.cases()[0].pattern_bindings.size(), 1u);
+  ASSERT_TRUE(sw.cases()[0].pattern_bindings[0].has_explicit_type);
+  ASSERT_EQ(sw.cases()[0].pattern_bindings[0].name, "inner");
+  ASSERT_FALSE(sw.cases()[1].is_adt_pattern);
+  ASSERT_TRUE(sw.cases()[1].label != nullptr);
+}

@@ -1133,6 +1133,13 @@ unique_ptr<Program> Parser::parse_program() {
       while (peek(look).kind == TokenKind::Star) ++look;
       return peek(look).kind == TokenKind::KwFunction;
     };
+    auto complex_return_type_ahead = [&]() {
+      const size_t after = skip_type_tokens(0);
+      if (after == 0) return false;
+      size_t look = after;
+      while (peek(look).kind == TokenKind::Star) ++look;
+      return peek(look).kind == TokenKind::KwFunction;
+    };
     if ((check(TokenKind::Identifier) && peek().text == "shared" &&
          (is_type_keyword(peek(1).kind) || peek(1).kind == TokenKind::Identifier)) ||
         (check(TokenKind::Identifier) && peek().text == "borrow" &&
@@ -1158,7 +1165,8 @@ unique_ptr<Program> Parser::parse_program() {
          (peek(1).kind == TokenKind::KwFn || peek(1).kind == TokenKind::KwFunction)) ||
         (check(TokenKind::Identifier) &&
          (peek(1).kind == TokenKind::KwFunction || pointer_return_type_ahead() ||
-          (peek().text == "managed" && peek(1).kind == TokenKind::Less)))) {
+          (peek().text == "managed" && peek(1).kind == TokenKind::Less))) ||
+        complex_return_type_ahead()) {
       seen_declaration = true;
       const size_t before = position_;
       unique_ptr<FunctionDecl> function = parse_function(vis);
@@ -1242,6 +1250,75 @@ unique_ptr<ImportDecl> Parser::parse_import() {
   return make_unique<ImportDecl>(mod_tok.text, move(item_name), move(alias), kw.location);
 }
 
+vector<string> Parser::parse_type_parameter_list() {
+  vector<string> type_parameters;
+  if (!match(TokenKind::Less)) return type_parameters;
+  if (!check(TokenKind::Greater) && !check(TokenKind::GreaterGreater)) {
+    do {
+      if (!check(TokenKind::Identifier)) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a type parameter name, found " + describe_token(peek()));
+        break;
+      }
+      type_parameters.push_back(advance().text);
+    } while (match(TokenKind::Comma));
+  }
+  if (type_parameters.empty()) {
+    error_at(peek(), diag::kExpectedToken,
+             "generic parameter list '<...>' cannot be empty");
+  }
+  expect(TokenKind::Greater, "to close generic type parameter list");
+  return type_parameters;
+}
+
+bool Parser::lookahead_generic_expr_args(size_t start_offset,
+                                         size_t& after_greater_offset) const {
+  if (peek(start_offset).kind != TokenKind::Less) return false;
+  int depth = 0;
+  size_t pos = start_offset;
+  while (true) {
+    const TokenKind kind = peek(pos).kind;
+    if (kind == TokenKind::EndOfFile) return false;
+    if (kind == TokenKind::Less) {
+      ++depth;
+    } else if (kind == TokenKind::Greater) {
+      --depth;
+    } else if (kind == TokenKind::GreaterGreater) {
+      depth -= 2;
+      if (depth < 0) return false;
+    } else if (!(is_type_keyword(kind) || kind == TokenKind::Identifier ||
+                 kind == TokenKind::LParen || kind == TokenKind::RParen ||
+                 kind == TokenKind::LBracket || kind == TokenKind::RBracket ||
+                 kind == TokenKind::IntegerLiteral || kind == TokenKind::Comma ||
+                 kind == TokenKind::Dot || kind == TokenKind::Star ||
+                 kind == TokenKind::KwFn || kind == TokenKind::Arrow ||
+                 kind == TokenKind::KwFunction)) {
+      return false;
+    }
+    ++pos;
+    if (depth == 0) break;
+  }
+  after_greater_offset = pos;
+  if (peek(pos).kind == TokenKind::Dot &&
+      peek(pos + 1).kind == TokenKind::Identifier) {
+    return true;
+  }
+  return allow_struct_init_ && peek(pos).kind == TokenKind::LBrace;
+}
+
+vector<Type> Parser::parse_generic_type_arguments() {
+  vector<Type> type_args;
+  advance();  // '<'
+  if (!check(TokenKind::Greater) && !check(TokenKind::GreaterGreater)) {
+    do {
+      if (check(TokenKind::Greater) || check(TokenKind::GreaterGreater)) break;
+      type_args.push_back(parse_type_annotation());
+    } while (match(TokenKind::Comma));
+  }
+  expect(TokenKind::Greater, "after generic type arguments");
+  return type_args;
+}
+
 unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility) {
   const Token struct_tok = advance();  // 'struct'
   if (!check(TokenKind::Identifier)) {
@@ -1250,6 +1327,7 @@ unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility) {
     return nullptr;
   }
   const Token name_tok = advance();
+  vector<string> type_parameters = parse_type_parameter_list();
   expect(TokenKind::LBrace, "to open struct body");
 
   vector<Parameter> fields;
@@ -1308,7 +1386,8 @@ unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility) {
                                borrowed, mutable_borrow, shared, resource_domain});
   }
   expect(TokenKind::RBrace, "to close struct body");
-  return make_unique<StructDecl>(name_tok.text, move(fields), struct_tok.location, visibility);
+  return make_unique<StructDecl>(name_tok.text, move(fields), struct_tok.location,
+                                visibility, move(type_parameters));
 }
 
 unique_ptr<EnumDecl> Parser::parse_enum(Visibility visibility) {
@@ -1319,6 +1398,7 @@ unique_ptr<EnumDecl> Parser::parse_enum(Visibility visibility) {
     return nullptr;
   }
   const Token name = advance();
+  vector<string> type_parameters = parse_type_parameter_list();
   expect(TokenKind::LBrace, "to open the enum body");
 
   vector<Enumerator> enumerators;
@@ -1331,12 +1411,27 @@ unique_ptr<EnumDecl> Parser::parse_enum(Visibility visibility) {
     }
     const Token label = advance();
     ExprPtr value = nullptr;
-    if (match(TokenKind::Equal)) value = parse_expression();
-    enumerators.push_back(Enumerator{label.text, move(value), label.location});
+    vector<Type> payload_types;
+    bool has_payload = false;
+    if (match(TokenKind::LParen)) {
+      has_payload = true;
+      if (!check(TokenKind::RParen)) {
+        do {
+          if (check(TokenKind::RParen)) break;
+          payload_types.push_back(parse_type_annotation());
+        } while (match(TokenKind::Comma));
+      }
+      expect(TokenKind::RParen, "to close variant payload types");
+    } else if (match(TokenKind::Equal)) {
+      value = parse_expression();
+    }
+    enumerators.push_back(Enumerator{label.text, move(value), move(payload_types),
+                                     has_payload, label.location});
     if (!match(TokenKind::Comma)) break;
   }
   expect(TokenKind::RBrace, "to close the enum body");
-  return make_unique<EnumDecl>(name.text, move(enumerators), enum_tok.location, visibility);
+  return make_unique<EnumDecl>(name.text, move(enumerators), enum_tok.location,
+                              visibility, move(type_parameters));
 }
 
 // Fields and methods differ only after the type, so a member is classified by
@@ -1841,36 +1936,46 @@ Type Parser::parse_type_annotation() {
       }
       name += "." + advance().text;
     }
-    // §17.4: a qualified builtin type keeps its generic argument, so a field can be
-    // written the same way the value is created (`memory.owned_array<int>`). The
-    // unqualified spelling already worked; only the dotted path needed this.
+    // §17.4: a qualified builtin type or user generic type keeps its type
+    // arguments (`memory.owned_array<int>`, `Box<int>`, `Result<T, E>`,
+    // `Option<Box<int>>`). Builtins with `memory.` prefix preserve direct
+    // mapping when single-argument; all other parameterized names preserve
+    // their generic base and arguments for Sema instantiation / Result lookup.
     if (check(TokenKind::Less)) {
       const Token open = advance();  // '<'
-      const Type argument = parse_type_annotation();
-      // `Result<T, E>` is the one spelling with two arguments: the payload the
-      // success half carries and the error the failure half carries.
-      Type error_argument;
-      if (check(TokenKind::Comma)) {
-        advance();
-        error_argument = parse_type_annotation();
+      vector<Type> type_args;
+      if (!check(TokenKind::Greater) && !check(TokenKind::GreaterGreater)) {
+        do {
+          if (check(TokenKind::Greater) || check(TokenKind::GreaterGreater)) break;
+          type_args.push_back(parse_type_annotation());
+        } while (match(TokenKind::Comma));
       }
       expect(TokenKind::Greater, "after the generic type argument");
       std::string bare = name;
-      if (bare.rfind("memory.", 0) == 0) bare = bare.substr(std::string("memory.").size());
-      if (bare == "Result" && error_argument.is_valid())
-        base_type = Type::result_type(argument, error_argument);
-      else if (bare == "owned_array") base_type = Type::owned_array_type(argument);
-      else if (bare == "soa") base_type = Type::soa_type(argument);
-      else if (bare == "owned_ptr") base_type = Type::owned_pointer_type(argument);
-      else if (bare == "array_view") base_type = Type::array_view_type(argument);
-      else if (bare == "Task") base_type = Type::task_type(argument);
-      else if (bare == "Channel") base_type = Type::channel_type(argument);
-      else if (bare == "Stream") base_type = Type::stream_type(argument);
-      else if (bare == "managed") base_type = Type::managed_pointer_type(argument);
-      else {
+      const bool has_memory_prefix = bare.rfind("memory.", 0) == 0;
+      if (has_memory_prefix) bare = bare.substr(std::string("memory.").size());
+      if (has_memory_prefix && type_args.size() == 1) {
+        const Type& argument = type_args[0];
+        if (bare == "owned_array") base_type = Type::owned_array_type(argument);
+        else if (bare == "soa") base_type = Type::soa_type(argument);
+        else if (bare == "owned_ptr") base_type = Type::owned_pointer_type(argument);
+        else if (bare == "array_view") base_type = Type::array_view_type(argument);
+        else if (bare == "dynamic_array") base_type = Type::dynamic_array_type(argument);
+        else if (bare == "Task") base_type = Type::task_type(argument);
+        else if (bare == "Channel") base_type = Type::channel_type(argument);
+        else if (bare == "Stream") base_type = Type::stream_type(argument);
+        else if (bare == "managed") base_type = Type::managed_pointer_type(argument);
+        else {
+          error_at(open, kUnknownType,
+                   "unsupported qualified generic type '" + name + "'");
+          base_type = Type::error();
+        }
+      } else if (type_args.empty()) {
         error_at(open, kUnknownType,
-                 "unsupported qualified generic type '" + name + "'");
+                 "generic type '" + name + "' requires at least one type argument");
         base_type = Type::error();
+      } else {
+        base_type = Type::generic_type(name, move(type_args));
       }
     } else if (name == "Semaphore") {
       base_type = Type::async_semaphore_type();
@@ -2167,8 +2272,17 @@ std::size_t Parser::skip_type_tokens(std::size_t offset) const {
         while (true) {
           const TokenKind kind = peek(offset).kind;
           if (kind == TokenKind::EndOfFile) return offset;
-          if (kind == TokenKind::Less) ++depth;
-          else if (kind == TokenKind::Greater) --depth;
+          if (kind == TokenKind::Less) {
+            ++depth;
+          } else if (kind == TokenKind::Greater) {
+            --depth;
+          } else if (kind == TokenKind::GreaterGreater) {
+            depth -= 2;
+            if (depth <= 0) {
+              ++offset;
+              break;
+            }
+          }
           ++offset;
           if (depth == 0) break;
         }
@@ -2218,13 +2332,18 @@ StmtPtr Parser::parse_type_first_declaration(bool nullable, BindingKind binding)
   // A bare brace initializer takes its type from the declaration, so it is parsed
   // as the struct literal the annotation names: `Point p = {1, 2};`.
   ExprPtr initializer;
-  if (check(TokenKind::Identifier) && peek().text == "uninit") {
+    if (check(TokenKind::Identifier) && peek().text == "uninit") {
     const Token uninit_token = advance();
     if (!annotation.is_struct())
       error_at(uninit_token, diag::kTypeMismatch,
                "'uninit' requires a struct type, not '" + annotation.to_string() + "'");
-    initializer = make_unique<StructInitExpr>(uninit_token.location,
-                                              annotation.to_string());
+    auto init_expr = make_unique<StructInitExpr>(
+        uninit_token.location,
+        annotation.has_type_arguments() ? annotation.generic_base_name()
+                                        : annotation.to_string());
+    if (annotation.has_type_arguments())
+      init_expr->set_type_arguments(annotation.type_arguments());
+    initializer = move(init_expr);
   } else if (check(TokenKind::LBrace)) {
     if (!annotation.is_struct()) {
       error_at(peek(), diag::kTypeMismatch,
@@ -2241,7 +2360,14 @@ StmtPtr Parser::parse_type_first_declaration(bool nullable, BindingKind binding)
       expect(TokenKind::Semicolon, "after the variable initializer");
       return nullptr;
     }
-    initializer = parse_struct_init(annotation.to_string(), peek().location);
+    initializer = parse_struct_init(
+        annotation.has_type_arguments() ? annotation.generic_base_name()
+                                        : annotation.to_string(),
+        peek().location);
+    if (annotation.has_type_arguments()) {
+      static_cast<StructInitExpr&>(*initializer)
+          .set_type_arguments(annotation.type_arguments());
+    }
   } else {
     initializer = parse_expression();
   }
@@ -2504,8 +2630,94 @@ bool Parser::parse_switch_arm(SwitchCase& arm, bool& seen_default) {
     seen_default = true;
     expect(TokenKind::Colon, "after 'default'");
   } else if (match(TokenKind::KwCase)) {
+    auto is_adt_pattern_ahead = [&](size_t& out_dot_parts, bool& out_has_generics) {
+      if (peek().kind != TokenKind::Identifier) return false;
+      size_t pos = 1;
+      size_t dots = 0;
+      while (peek(pos).kind == TokenKind::Dot &&
+             peek(pos + 1).kind == TokenKind::Identifier) {
+        if (peek(pos + 2).kind == TokenKind::LParen) {
+          out_dot_parts = dots;
+          out_has_generics = false;
+          return true;
+        }
+        ++dots;
+        pos += 2;
+      }
+      if (peek(pos).kind == TokenKind::Less) {
+        int depth = 0;
+        size_t scan = pos;
+        while (true) {
+          const TokenKind k = peek(scan).kind;
+          if (k == TokenKind::EndOfFile || k == TokenKind::Colon ||
+              k == TokenKind::LBrace || k == TokenKind::Semicolon)
+            return false;
+          if (k == TokenKind::Less) ++depth;
+          else if (k == TokenKind::Greater) --depth;
+          else if (k == TokenKind::GreaterGreater) {
+            depth -= 2;
+            if (depth < 0) return false;
+          }
+          ++scan;
+          if (depth == 0) break;
+        }
+        if (peek(scan).kind == TokenKind::Dot &&
+            peek(scan + 1).kind == TokenKind::Identifier &&
+            peek(scan + 2).kind == TokenKind::LParen) {
+          out_dot_parts = dots;
+          out_has_generics = true;
+          return true;
+        }
+      }
+      return false;
+    };
+
+    size_t pattern_dots = 0;
+    bool pattern_has_generics = false;
     if (check(TokenKind::Colon)) {
       error_at(peek(), diag::kExpectedToken, "expected a value after 'case'");
+    } else if (is_adt_pattern_ahead(pattern_dots, pattern_has_generics)) {
+      arm.is_adt_pattern = true;
+      const Token first_ident = advance();
+      arm.pattern_location = first_ident.location;
+      arm.pattern_enum_name = first_ident.text;
+      for (size_t i = 0; i < pattern_dots; ++i) {
+        advance();  // '.'
+        arm.pattern_enum_name += "." + advance().text;
+      }
+      if (pattern_has_generics) {
+        arm.pattern_type_args = parse_generic_type_arguments();
+      }
+      expect(TokenKind::Dot, "before variant name in 'case' pattern");
+      const Token variant_tok = expect(TokenKind::Identifier, "variant name in 'case' pattern");
+      arm.pattern_variant_name = variant_tok.text;
+      expect(TokenKind::LParen, "after variant name in 'case' pattern");
+      if (!check(TokenKind::RParen)) {
+        do {
+          if (check(TokenKind::RParen)) break;
+          SwitchPatternBinding binding;
+          const size_t after_t = skip_type_tokens(0);
+          if (after_t > 0 && peek(after_t).kind == TokenKind::Identifier &&
+              (peek(after_t + 1).kind == TokenKind::Comma ||
+               peek(after_t + 1).kind == TokenKind::RParen)) {
+            binding.type = parse_type_annotation();
+            binding.has_explicit_type = true;
+            const Token name_tok = advance();
+            binding.name = name_tok.text;
+            binding.location = name_tok.location;
+          } else if (check(TokenKind::Identifier)) {
+            const Token name_tok = advance();
+            binding.name = name_tok.text;
+            binding.location = name_tok.location;
+          } else {
+            error_at(peek(), diag::kExpectedToken,
+                     "expected pattern binding name in 'case' pattern");
+            break;
+          }
+          arm.pattern_bindings.push_back(move(binding));
+        } while (match(TokenKind::Comma));
+      }
+      expect(TokenKind::RParen, "to close 'case' pattern bindings");
     } else {
       arm.label = parse_expression();
     }
@@ -3170,6 +3382,48 @@ ExprPtr Parser::parse_primary() {
         return make_unique<CallExpr>(token.location,
                                      token.text + "." + operation.text,
                                      move(arguments), element_type);
+      }
+      // Generic struct instantiation or ADT variant access/construction:
+      // `Box<int> { value: 42 }`, `Option<int>.Some(42)`, `Option<int>.None`,
+      // `mod.Option<Box<int>>.None`. Disambiguated purely before consuming `<`.
+      {
+        size_t dot_look = 0;
+        while (peek(dot_look).kind == TokenKind::Dot &&
+               peek(dot_look + 1).kind == TokenKind::Identifier) {
+          dot_look += 2;
+        }
+        size_t after_greater = 0;
+        if (peek(dot_look).kind == TokenKind::Less &&
+            lookahead_generic_expr_args(dot_look, after_greater)) {
+          string generic_base = token.text;
+          for (size_t i = 0; i < dot_look; i += 2) {
+            advance();  // '.'
+            generic_base += "." + advance().text;
+          }
+          vector<Type> type_args = parse_generic_type_arguments();
+          if (allow_struct_init_ && check(TokenKind::LBrace)) {
+            ExprPtr init = parse_struct_init(generic_base, token.location);
+            static_cast<StructInitExpr&>(*init).set_type_arguments(move(type_args));
+            return init;
+          }
+          if (match(TokenKind::Dot) && check(TokenKind::Identifier)) {
+            const Token member = advance();
+            if (match(TokenKind::LParen)) {
+              vector<ExprPtr> arguments = parse_argument_list();
+              expect(TokenKind::RParen, "to close the call");
+              auto call = make_unique<CallExpr>(
+                  token.location, generic_base + "." + member.text,
+                  move(arguments));
+              call->set_type_arguments(move(type_args));
+              return call;
+            }
+            auto mem = make_unique<MemberAccessExpr>(
+                token.location, make_unique<NameExpr>(token.location, generic_base),
+                member.text);
+            mem->set_type_arguments(move(type_args));
+            return mem;
+          }
+        }
       }
       // A dotted callable such as memory.profiler.capture() is distinguished
       // from member access by the final parenthesis. Preserve the complete

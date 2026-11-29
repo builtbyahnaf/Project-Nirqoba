@@ -206,6 +206,20 @@ class MemberAccessExpr : public Expr {
   const std::string& enum_variant_name() const { return enum_variant_name_; }
   long long enum_value() const { return enum_value_; }
 
+  void set_type_arguments(std::vector<Type> type_args) {
+    type_arguments_ = std::move(type_args);
+  }
+  const std::vector<Type>& type_arguments() const { return type_arguments_; }
+
+  bool is_adt_unit_variant() const { return adt_unit_variant_; }
+  void set_adt_unit_variant(Type adt_type, int tag) {
+    adt_unit_variant_ = true;
+    adt_type_ = std::move(adt_type);
+    adt_variant_tag_ = tag;
+  }
+  const Type& adt_type() const { return adt_type_; }
+  int adt_variant_tag() const { return adt_variant_tag_; }
+
   // Set when the access was written on a pointer to an aggregate, so the lowering
   // emits the one dereference the source did not spell.
   bool is_deref_access() const { return deref_access_; }
@@ -224,6 +238,10 @@ class MemberAccessExpr : public Expr {
   std::string enum_type_name_;
   std::string enum_variant_name_;
   long long enum_value_ = 0;
+  std::vector<Type> type_arguments_;
+  bool adt_unit_variant_ = false;
+  Type adt_type_;
+  int adt_variant_tag_ = -1;
   bool deref_access_ = false;
   FoldedConstant folded_constant_;
 };
@@ -246,6 +264,11 @@ class StructInitExpr : public Expr {
         is_positional_(false), is_uninitialized_(true) {}
 
   const std::string& struct_name() const { return struct_name_; }
+  void set_struct_name(std::string name) { struct_name_ = std::move(name); }
+  void set_type_arguments(std::vector<Type> type_args) {
+    type_arguments_ = std::move(type_args);
+  }
+  const std::vector<Type>& type_arguments() const { return type_arguments_; }
   bool is_positional() const { return is_positional_; }
   bool is_uninitialized() const { return is_uninitialized_; }
   const std::vector<std::pair<std::string, ExprPtr>>& field_inits() const { return field_inits_; }
@@ -255,6 +278,7 @@ class StructInitExpr : public Expr {
 
  private:
   std::string struct_name_;
+  std::vector<Type> type_arguments_;
   std::vector<std::pair<std::string, ExprPtr>> field_inits_;
   std::vector<ExprPtr> positional_inits_;
   bool is_positional_;
@@ -367,12 +391,37 @@ class CallExpr : public Expr {
     return index < external_out_parameters_.size() && external_out_parameters_[index];
   }
 
+  void set_type_arguments(std::vector<Type> type_args) {
+    type_arguments_ = std::move(type_args);
+  }
+  const std::vector<Type>& type_arguments() const { return type_arguments_; }
+
+  bool is_adt_constructor() const { return adt_constructor_; }
+  void set_adt_constructor(Type adt_type, int tag) {
+    adt_constructor_ = true;
+    adt_type_ = std::move(adt_type);
+    adt_variant_tag_ = tag;
+  }
+  const Type& adt_type() const { return adt_type_; }
+  int adt_variant_tag() const { return adt_variant_tag_; }
+
+  bool is_adt_builtin_method() const { return !adt_builtin_method_.empty(); }
+  void set_adt_builtin_method(std::string method) {
+    adt_builtin_method_ = std::move(method);
+  }
+  const std::string& adt_builtin_method() const { return adt_builtin_method_; }
+
  private:
   std::string callee_;
   std::vector<ExprPtr> arguments_;
   ExprPtr receiver_{};
   ExprPtr callee_expr_{};
   Type generic_argument_;
+  std::vector<Type> type_arguments_;
+  bool adt_constructor_ = false;
+  Type adt_type_;
+  int adt_variant_tag_ = -1;
+  std::string adt_builtin_method_;
   std::string resolved_symbol_;
   bool method_call_ = false;
   bool indirect_call_ = false;
@@ -812,12 +861,28 @@ class ForInStmt : public Stmt {
   Type element_type_;
 };
 
+// One binding captured by a `case Enum.Variant(Type name):` arm.
+struct SwitchPatternBinding {
+  Type type;
+  bool has_explicit_type = false;
+  std::string name;
+  SourceLocation location;
+  std::string cleanup_callee;
+};
+
 // One `case value: { ... }` or `default: { ... }` arm. The body is a block, so an
 // arm has its own scope and its own cleanups, and control always leaves it: no
 // arm falls through into the next one.
 struct SwitchCase {
-  // Null for `default`.
+  // Null for `default` (or ADT destructuring patterns).
   ExprPtr label;
+  bool is_adt_pattern = false;
+  std::string pattern_enum_name;
+  std::vector<Type> pattern_type_args;
+  std::string pattern_variant_name;
+  SourceLocation pattern_location;
+  std::vector<SwitchPatternBinding> pattern_bindings;
+  int resolved_adt_tag = -1;
   std::unique_ptr<BlockStmt> body;
 };
 
@@ -831,10 +896,15 @@ class SwitchStmt : public Stmt {
   ExprPtr& subject_ref() { return subject_; }
   const std::vector<SwitchCase>& cases() const { return cases_; }
   std::vector<SwitchCase>& cases() { return cases_; }
+  bool consumes_adt_subject() const { return consumes_adt_subject_; }
+  void set_consumes_adt_subject(bool consumes = true) {
+    consumes_adt_subject_ = consumes;
+  }
 
  private:
   ExprPtr subject_;
   std::vector<SwitchCase> cases_;
+  bool consumes_adt_subject_ = false;
 };
 
 class DoWhileStmt : public Stmt {
@@ -1060,21 +1130,24 @@ struct Parameter {
 class StructDecl {
  public:
   StructDecl(std::string name, std::vector<Parameter> fields, SourceLocation location,
-             Visibility visibility = Visibility::Public)
+             Visibility visibility = Visibility::Public,
+             std::vector<std::string> type_parameters = {})
       : name_(std::move(name)), fields_(std::move(fields)), location_(std::move(location)),
-        visibility_(visibility) {}
+        visibility_(visibility), type_parameters_(std::move(type_parameters)) {}
 
   const std::string& name() const { return name_; }
   const std::vector<Parameter>& fields() const { return fields_; }
   const SourceLocation& location() const { return location_; }
   Visibility visibility() const { return visibility_; }
   bool is_public() const { return visibility_ == Visibility::Public; }
+  const std::vector<std::string>& type_parameters() const { return type_parameters_; }
 
  private:
   std::string name_;
   std::vector<Parameter> fields_;
   SourceLocation location_;
   Visibility visibility_;
+  std::vector<std::string> type_parameters_;
 };
 
 class FunctionDecl {
@@ -1144,32 +1217,43 @@ class FunctionDecl {
   bool is_async_ = false;
 };
 
-// One enumerator of an `enum`: a name and, when the program wrote one, the
-// explicit value it stands for. An implicit enumerator carries no expression; the
-// numbering rule belongs to Sema with the rest of the enum work.
+// One enumerator of an `enum`: a name and either an explicit integer value
+// (`= expr`), zero or more ADT payload types (`(T1, T2)`), or a plain unit tag.
 struct Enumerator {
   std::string name;
   ExprPtr value;
+  std::vector<Type> payload_types;
+  bool has_payload = false;
   SourceLocation location;
 };
 
 class EnumDecl {
  public:
   EnumDecl(std::string name, std::vector<Enumerator> enumerators, SourceLocation location,
-           Visibility visibility = Visibility::Public)
+           Visibility visibility = Visibility::Public,
+           std::vector<std::string> type_parameters = {})
       : name_(std::move(name)), enumerators_(std::move(enumerators)),
-        location_(std::move(location)), visibility_(visibility) {}
+        location_(std::move(location)), visibility_(visibility),
+        type_parameters_(std::move(type_parameters)) {}
 
   const std::string& name() const { return name_; }
   const std::vector<Enumerator>& enumerators() const { return enumerators_; }
   const SourceLocation& location() const { return location_; }
   Visibility visibility() const { return visibility_; }
+  const std::vector<std::string>& type_parameters() const { return type_parameters_; }
+  bool has_payload_variants() const {
+    for (const Enumerator& enumerator : enumerators_) {
+      if (enumerator.has_payload) return true;
+    }
+    return false;
+  }
 
  private:
   std::string name_;
   std::vector<Enumerator> enumerators_;
   SourceLocation location_;
   Visibility visibility_;
+  std::vector<std::string> type_parameters_;
 };
 
 // Module-level `const Type NAME = <literal>;` declaration. Folded during Sema
