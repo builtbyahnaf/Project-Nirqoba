@@ -5321,6 +5321,15 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
     return Type::channel_type(resolve_aggregate_type(type.element_type(), active));
   if (type.is_stream())
     return Type::stream_type(resolve_aggregate_type(type.element_type(), active));
+  if (type.is_function()) {
+    if (type.is_any_function()) return type;
+    vector<Type> params;
+    params.reserve(type.function_parameters().size());
+    for (const Type& param : type.function_parameters())
+      params.push_back(resolve_aggregate_type(param, active));
+    return Type::function_type(
+        move(params), resolve_aggregate_type(type.function_return_type(), active));
+  }
   if (type.is_async_mutex()) return Type::async_mutex_type();
   // A plain pointer's pointee is an aggregate the program dereferences and whose
   // fields must have layouts for member access, so it resolves like an owned or

@@ -88,6 +88,8 @@ bool arena_eligible_payload(const Type& type,
   }
   if (type.is_managed_pointer()) return false;
   if (type.is_pointer()) {
+    // A C function pointer is a raw code address with no owned or managed storage.
+    if (type.is_c_function_pointer()) return true;
     // Only storage the compiler frees. A shared token is reference counted, and a
     // resource handle names a runtime destructor: a file handle is the one domain
     // the teardown registry can name, so it may travel through a chunk and the
@@ -166,6 +168,34 @@ Type Type::stream_type(Type element_type) {
 Type Type::async_mutex_type() { return Type(TypeKind::AsyncMutex); }
 
 Type Type::async_semaphore_type() { return Type(TypeKind::AsyncSemaphore); }
+
+Type Type::function_type(vector<Type> parameter_types, Type return_type) {
+  Type t(TypeKind::Function);
+  t.data_ = make_shared<TypeData>();
+  t.data_->function_parameters = move(parameter_types);
+  t.data_->function_return_type = return_type;
+  return t;
+}
+
+Type Type::any_function_type() {
+  Type t(TypeKind::Function);
+  t.data_ = make_shared<TypeData>();
+  t.data_->any_function = true;
+  t.data_->function_return_type = Type::void_type();
+  return t;
+}
+
+bool Type::is_any_function() const {
+  return kind_ == TypeKind::Function && data_ && data_->any_function;
+}
+
+const vector<Type>& Type::function_parameters() const {
+  return data_ ? data_->function_parameters : kEmptyTypes;
+}
+
+Type Type::function_return_type() const {
+  return data_ ? data_->function_return_type : Type::error();
+}
 
 Type Type::owned_array_type(Type element_type) {
   Type t(TypeKind::OwnedArray);
@@ -353,9 +383,23 @@ string Type::to_string() const {
     case TypeKind::ArrayView:
       return "array_view<" + element_type().to_string() + ">";
     case TypeKind::Pointer:
+      if (element_type().is_function()) {
+        return "ptr " + element_type().to_string();
+      }
       return element_type().to_string() + "*";
     case TypeKind::ManagedPointer:
       return "managed<" + element_type().to_string() + ">";
+    case TypeKind::Function: {
+      if (is_any_function()) return "function";
+      string s = "fn(";
+      const auto& params = function_parameters();
+      for (size_t i = 0; i < params.size(); ++i) {
+        if (i > 0) s += ", ";
+        s += params[i].to_string();
+      }
+      s += ") -> " + function_return_type().to_string();
+      return s;
+    }
     case TypeKind::Tuple: {
       string s = "(";
       const auto& elems = tuple_elements();
@@ -433,6 +477,15 @@ string Type::mangle() const {
       return "S" + std::to_string(struct_name().size()) + struct_name();
     case TypeKind::Enum:
       return "E" + std::to_string(enum_name().size()) + enum_name();
+    case TypeKind::Function: {
+      if (is_any_function()) return "FN_ANY";
+      string s = "FN" + std::to_string(function_parameters().size());
+      for (const auto& param : function_parameters()) {
+        s += "_" + param.mangle();
+      }
+      s += "_R_" + function_return_type().mangle();
+      return s;
+    }
     case TypeKind::Error: return "error";
   }
   return "error";
@@ -480,6 +533,18 @@ bool operator==(const Type& lhs, const Type& rhs) {
       return lhs.struct_name() == rhs.struct_name();
     case TypeKind::Enum:
       return lhs.enum_name() == rhs.enum_name();
+    case TypeKind::Function: {
+      if (lhs.is_any_function() || rhs.is_any_function()) {
+        return lhs.is_any_function() == rhs.is_any_function();
+      }
+      const auto& l = lhs.function_parameters();
+      const auto& r = rhs.function_parameters();
+      if (l.size() != r.size()) return false;
+      for (size_t i = 0; i < l.size(); ++i) {
+        if (l[i] != r[i]) return false;
+      }
+      return lhs.function_return_type() == rhs.function_return_type();
+    }
     default:
       return true;
   }

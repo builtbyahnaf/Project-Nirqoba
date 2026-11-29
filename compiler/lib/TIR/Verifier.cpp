@@ -50,7 +50,7 @@ bool is_aggregate_type(const Type& type) {
 bool contains_managed_reference(const Type& type,
                                 std::unordered_set<std::string>& active) {
   if (!type.is_valid()) return false;
-  if (type.is_managed_pointer() || type.is_soa()) return true;
+  if (type.is_managed_pointer() || type.is_soa() || type.is_function()) return true;
   if (type.is_array() || type.is_dynamic_array() || type.is_owned_array() ||
       type.is_array_view())
     return contains_managed_reference(type.element_type(), active);
@@ -105,7 +105,7 @@ bool ownership_compatible_with_type(const Type& type, ValueOwnership ownership) 
       return type.is_pointer() || type.is_soa() || is_aggregate_type(type);
     case ValueOwnership::GcManaged:
       return type.is_managed_pointer() || type.is_pointer() || type.is_soa() ||
-             is_aggregate_type(type);
+             type.is_function() || is_aggregate_type(type);
     case ValueOwnership::Raw:
       return type.is_pointer();
     case ValueOwnership::ArenaBound:

@@ -118,6 +118,10 @@ enum class TypeKind {
   Stream,
   AsyncMutex,
   AsyncSemaphore,
+  // First-class function / closure value (`fn(T1, T2) -> R`), represented at
+  // runtime as a two-word fat pointer `{ code_ptr, env_ptr }`. A C-FFI function
+  // pointer (`ptr fn(T1, T2) -> R` or `ptr function`) is a `Pointer` to `Function`.
+  Function,
 };
 
 class Type;
@@ -185,6 +189,8 @@ class Type {
   static Type stream_type(Type element_type);
   static Type async_mutex_type();
   static Type async_semaphore_type();
+  static Type function_type(std::vector<Type> parameter_types, Type return_type);
+  static Type any_function_type();
 
   TypeKind kind() const { return kind_; }
 
@@ -234,6 +240,8 @@ class Type {
         return 8;
       case TypeKind::DynamicArray:
         return 24;
+      case TypeKind::Function:
+        return 16;
       default:
         return 0;
     }
@@ -295,6 +303,11 @@ class Type {
   bool is_stream() const { return kind_ == TypeKind::Stream; }
   bool is_async_mutex() const { return kind_ == TypeKind::AsyncMutex; }
   bool is_async_semaphore() const { return kind_ == TypeKind::AsyncSemaphore; }
+  bool is_function() const { return kind_ == TypeKind::Function; }
+  bool is_any_function() const;
+  bool is_c_function_pointer() const {
+    return kind_ == TypeKind::Pointer && element_type().is_function();
+  }
   // The type of one message in a channel or stream, or an invalid type for
   // anything else.
   Type message_type() const {
@@ -363,6 +376,8 @@ class Type {
   const std::vector<Type>& tuple_elements() const;
   const std::string& struct_name() const;
   const std::vector<std::pair<std::string, Type>>& struct_fields() const;
+  const std::vector<Type>& function_parameters() const;
+  Type function_return_type() const;
 
   std::string to_string() const;
   std::string mangle() const;
@@ -382,6 +397,9 @@ struct TypeData {
   std::string struct_name;
   std::vector<std::pair<std::string, Type>> struct_fields;
   std::string resource_domain;
+  std::vector<Type> function_parameters;
+  Type function_return_type;
+  bool any_function = false;
 };
 
 Type parse_type_name(std::string_view spelling);

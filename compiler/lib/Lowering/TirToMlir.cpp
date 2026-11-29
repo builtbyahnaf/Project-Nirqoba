@@ -62,6 +62,12 @@ static mlir::Type tir_type_to_mlir(const Type& type, mlir::MLIRContext* ctx,
     return mlir::LLVM::LLVMStructType::getLiteral(
         ctx, {mlir::LLVM::LLVMPointerType::get(ctx), builder.getI64Type()});
   }
+  if (type.is_function()) {
+    // Fat pointer representation: { code_ptr, env_ptr }.
+    return mlir::LLVM::LLVMStructType::getLiteral(
+        ctx, {mlir::LLVM::LLVMPointerType::get(ctx),
+              mlir::LLVM::LLVMPointerType::get(ctx)});
+  }
   // A dynamic array is an inline three-word value: {buffer, length, capacity}.
   // The buffer belongs to the runtime's array allocator, but the container does
   // not: length and capacity are ordinary fields, which is what lets a property
@@ -867,6 +873,13 @@ static void collect_managed_reference_offsets(const Type& type, uint64_t base,
   }
   if (type.is_managed_pointer()) {
     offsets.push_back(base);
+    return;
+  }
+  if (type.is_function()) {
+    // Fat pointer `{ code_ptr, env_ptr }`: field 1 (offset 8) is the captured
+    // environment pointer. When the closure escapes, the env is GC-allocated;
+    // when null or stack/arena-allocated, the collector safely ignores it.
+    offsets.push_back(base + 8);
     return;
   }
   if (type.is_array()) {
