@@ -104,7 +104,10 @@ std::string_view escape_reason_name(EscapeReason reason) {
 
 bool is_allocation_site(const Op& op) {
   return op.kind == OpKind::Call && op.result.is_valid() &&
-         (op.callee == "memory.allocate" || op.callee == "memory.manual_allocate");
+         (op.callee == "memory.allocate" ||
+          op.callee == "memory.manual_allocate" ||
+          op.callee == "closure.alloc_env" ||
+          op.callee == "closure.alloc_cell");
 }
 
 // The rule lives with the type so every stage that has to ask - the call-site
@@ -289,6 +292,7 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
         case OpKind::GetElementPtr:
         case OpKind::Cast:
         case OpKind::Move:
+        case OpKind::ClosureNew:
             if (sets.contains(op.lhs.is_valid() ? op.lhs.id : op.operand.id) &&
                 op.result.is_valid())
               changed |= sets.unite(
@@ -303,11 +307,11 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
             changed |= sets.unite(op.lhs.id, op.result.id);
           break;
         case OpKind::Store:
-          // A store of a pointer into a slot binds that name to the storage; the
-          // pointer does not become reachable from anyone else. A store of plain
-          // data through an element pointer is not a relation between values, so
-          // only a pointer source joins the slot.
-          if (op.operand.is_valid() && sets.contains(op.operand.id))
+          // A store of a pointer into a local stack slot binds that name to the
+          // storage; storing into a field of another allocation is containment
+          // (handled below), not aliasing between the two allocations.
+          if (op.operand.is_valid() && sets.contains(op.operand.id) &&
+              slot_addresses.count(op.lhs.id) != 0)
             changed |= sets.unite(op.lhs.id, op.operand.id);
           break;
         default:
@@ -426,6 +430,28 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
         // reads the pointer back and is not a use of the storage itself.
         note_use(op.lhs);
         break;
+      case OpKind::ClosureNew:
+      case OpKind::FunctionRef:
+        break;
+      case OpKind::CallIndirect: {
+        // Calling a closure invokes its own body with its env_ptr; the env
+        // stays inside this frame unless the call returns a function/pointer
+        // that could retain a nested reference to it. Arguments passed to an
+        // indirect callee conservatively escape.
+        note_use(op.operand);
+        if (op.result.is_valid() &&
+            (op.result.type.is_function() || op.result.type.is_pointer())) {
+          const int callee_root = root_of(op.operand);
+          if (callee_root >= 0)
+            record_escape(state_for(callee_root), EscapeReason::PassedToCallee);
+        }
+        for (const Value& argument : op.arguments) {
+          const int root = root_of(argument);
+          if (root >= 0)
+            record_escape(state_for(root), EscapeReason::PassedToCallee);
+        }
+        break;
+      }
       case OpKind::Print:
       case OpKind::PrintString:
         // Printing reads a value; it never retains it. An address on stdout is
@@ -725,11 +751,27 @@ bool storage_leaves_only_through_return(
 CallSiteArenaPlan analyze_call_site_arenas(const Module& module) {
   CallSiteArenaPlan plan;
 
+  // Functions whose address is taken as a closure or C function pointer must
+  // never receive a hidden trailing arena parameter, because indirect callers
+  // invoke them through a fixed ABI.
+  std::unordered_set<std::string> address_taken;
+  for (const auto& function : module.functions()) {
+    if (function == nullptr) continue;
+    for (const Op& op : function->operations()) {
+      if ((op.kind == OpKind::ClosureNew || op.kind == OpKind::FunctionRef) &&
+          !op.callee.empty()) {
+        address_taken.insert(op.callee);
+      }
+    }
+  }
+
   // A function that hands fresh storage back to its caller: at least one
   // allocation site whose first escaping rule is the return.
   std::unordered_set<std::string> returns_storage;
   for (const auto& function : module.functions()) {
     if (function == nullptr || function->name() == "main") continue;
+    if (address_taken.count(function->name()) != 0) continue;
+    if (!function->return_type().is_pointer()) continue;
     const LifetimeAnalysis analysis = LifetimeAnalysis::analyze(*function);
     for (const auto& entry : analysis.sites()) {
       if (entry.second.reason != EscapeReason::Returned) continue;
