@@ -1818,6 +1818,24 @@ Type Parser::parse_type_annotation() {
     advance();  // 'ptr'
     advance();  // 'function'
     base_type = Type::pointer_type(Type::any_function_type());
+  } else if (check(TokenKind::Identifier) && peek().text == "shared" &&
+             peek(1).text == "ptr") {
+    advance();  // 'shared'
+    advance();  // 'ptr'
+    base_type = Type::shared_pointer_type(parse_type_annotation());
+  } else if (check(TokenKind::Identifier) && peek().text == "owned" &&
+             (peek(1).text == "ptr" ||
+              ((peek(1).text == "file" || peek(1).text == "socket" ||
+                peek(1).text == "mutex" || peek(1).text == "mapping" ||
+                peek(1).text == "secure") &&
+               peek(2).text == "ptr"))) {
+    advance();  // 'owned'
+    string domain;
+    if (peek().text != "ptr") domain = advance().text;
+    advance();  // 'ptr'
+    Type pointee = parse_type_annotation();
+    base_type = domain.empty() ? Type::owned_pointer_type(pointee)
+                               : Type::owned_pointer_type(pointee, domain);
   } else if (check(TokenKind::Identifier) && peek().text == "ptr" &&
       (is_type_keyword(peek(1).kind) || peek(1).kind == TokenKind::Identifier ||
        peek(1).kind == TokenKind::LParen || peek(1).kind == TokenKind::KwFn)) {
@@ -2230,6 +2248,16 @@ std::size_t Parser::skip_type_tokens(std::size_t offset) const {
 
   if (peek(offset).text == "ptr" && peek(offset + 1).kind == TokenKind::KwFunction) {
     offset += 2;
+  } else if (peek(offset).text == "shared" && peek(offset + 1).text == "ptr") {
+    return skip_type_tokens(offset + 2);
+  } else if (peek(offset).text == "owned" && peek(offset + 1).text == "ptr") {
+    return skip_type_tokens(offset + 2);
+  } else if (peek(offset).text == "owned" &&
+             (peek(offset + 1).text == "file" || peek(offset + 1).text == "socket" ||
+              peek(offset + 1).text == "mutex" || peek(offset + 1).text == "mapping" ||
+              peek(offset + 1).text == "secure") &&
+             peek(offset + 2).text == "ptr") {
+    return skip_type_tokens(offset + 3);
   } else if (peek(offset).text == "ptr" &&
       (is_type_keyword(peek(offset + 1).kind) ||
        peek(offset + 1).kind == TokenKind::Identifier ||
