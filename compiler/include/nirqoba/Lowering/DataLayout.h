@@ -21,6 +21,19 @@ class Module;
 uint64_t type_size(const Type& type);
 uint64_t type_alignment(const Type& type);
 
+// Tagged-union layout metrics for an algebraic data type:
+// `{ i32 tag, [unit_count x unit(max_payload_align)] payload }`.
+struct AdtUnionMetrics {
+  uint64_t payload_offset = 0;
+  uint64_t max_payload_size = 0;
+  uint64_t max_payload_align = 1;
+  uint64_t unit_count = 0;
+  uint64_t total_size = 4;
+  uint64_t alignment = 4;
+};
+AdtUnionMetrics compute_adt_layout(const Type& adt_type);
+uint64_t adt_payload_offset(const Type& adt_type);
+
 // Nirqoba aggregates are layout-private: the language has no FFI, `sizeof`,
 // unions or type punning, so no code the compiler does not lower itself can
 // observe a struct's byte layout. Fields are therefore stored widest-alignment

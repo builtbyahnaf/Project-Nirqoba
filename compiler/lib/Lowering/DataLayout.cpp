@@ -14,31 +14,78 @@ namespace nirq {
 
 namespace {
 
-// Collects every struct type reachable from `type`, nested ones included.
+// Collects every struct and ADT type reachable from `type`, nested ones included.
 void collect_struct_types(const Type& type, std::vector<Type>& found,
-                          std::set<std::string>& seen) {
+                          std::set<std::string>& seen,
+                          std::vector<Type>& adts,
+                          std::set<std::string>& seen_adts) {
   if (!type.is_valid()) return;
   if (type.is_array()) {
-    collect_struct_types(type.element_type(), found, seen);
+    collect_struct_types(type.element_type(), found, seen, adts, seen_adts);
     return;
   }
   if (type.is_struct()) {
-    if (seen.insert(type.struct_name()).second) found.push_back(type);
+    if (!seen.insert(type.struct_name()).second) return;
+    found.push_back(type);
     for (const auto& field : type.struct_fields()) {
-      collect_struct_types(field.second, found, seen);
+      collect_struct_types(field.second, found, seen, adts, seen_adts);
+    }
+    return;
+  }
+  if (type.is_adt()) {
+    if (!seen_adts.insert(type.adt_name()).second) return;
+    adts.push_back(type);
+    for (const AdtVariant& variant : type.adt_variants()) {
+      if (variant.has_payload()) {
+        collect_struct_types(variant.payload_type(), found, seen, adts, seen_adts);
+      }
     }
     return;
   }
   if (type.is_tuple()) {
     for (const Type& field : type.tuple_elements()) {
-      collect_struct_types(field, found, seen);
+      collect_struct_types(field, found, seen, adts, seen_adts);
     }
   }
 }
 
 }  // namespace
 
+AdtUnionMetrics compute_adt_layout(const Type& adt_type) {
+  AdtUnionMetrics metrics;
+  if (!adt_type.is_adt()) return metrics;
+  for (const AdtVariant& variant : adt_type.adt_variants()) {
+    if (!variant.has_payload()) continue;
+    const Type payload = variant.payload_type();
+    const uint64_t psize = type_size(payload);
+    const uint64_t palign = std::max<uint64_t>(1, type_alignment(payload));
+    metrics.max_payload_size = std::max(metrics.max_payload_size, psize);
+    metrics.max_payload_align = std::max(metrics.max_payload_align, palign);
+  }
+  if (metrics.max_payload_size == 0) {
+    metrics.alignment = 4;
+    metrics.total_size = 4;
+    return metrics;
+  }
+  metrics.alignment = std::max<uint64_t>(4, metrics.max_payload_align);
+  metrics.payload_offset =
+      (4 + metrics.max_payload_align - 1) & ~(metrics.max_payload_align - 1);
+  metrics.unit_count =
+      (metrics.max_payload_size + metrics.max_payload_align - 1) /
+      metrics.max_payload_align;
+  const uint64_t union_bytes = metrics.unit_count * metrics.max_payload_align;
+  metrics.total_size =
+      ((metrics.payload_offset + union_bytes) + metrics.alignment - 1) &
+      ~(metrics.alignment - 1);
+  return metrics;
+}
+
+uint64_t adt_payload_offset(const Type& adt_type) {
+  return compute_adt_layout(adt_type).payload_offset;
+}
+
 uint64_t type_alignment(const Type& type) {
+  if (type.is_adt()) return compute_adt_layout(type).alignment;
   // A container value is one pointer to its payload block, so it occupies and
   // aligns like a pointer, not like its element struct.
   if (type.is_soa()) return sizeof(void*);
@@ -121,6 +168,7 @@ void for_each_field_in_layout_order(const Type& type,
 }
 
 uint64_t type_size(const Type& type) {
+  if (type.is_adt()) return compute_adt_layout(type).total_size;
   // A container value is one pointer to its payload block, so it occupies and
   // aligns like a pointer, not like its element struct.
   if (type.is_soa()) return sizeof(void*);
@@ -236,19 +284,21 @@ SoaLayout describe_soa(const Type& soa_type) {
 std::string print_data_layout(const tir::Module& module) {
   std::vector<Type> structs;
   std::set<std::string> seen;
+  std::vector<Type> adts;
+  std::set<std::string> seen_adts;
   for (const auto& function : module.functions()) {
     if (!function) continue;
-    collect_struct_types(function->return_type(), structs, seen);
+    collect_struct_types(function->return_type(), structs, seen, adts, seen_adts);
     for (const auto& parameter : function->parameters()) {
-      collect_struct_types(parameter.type, structs, seen);
+      collect_struct_types(parameter.type, structs, seen, adts, seen_adts);
     }
     for (const auto& op : function->operations()) {
-      collect_struct_types(op.result.type, structs, seen);
-      collect_struct_types(op.operand.type, structs, seen);
-      collect_struct_types(op.lhs.type, structs, seen);
-      collect_struct_types(op.rhs.type, structs, seen);
+      collect_struct_types(op.result.type, structs, seen, adts, seen_adts);
+      collect_struct_types(op.operand.type, structs, seen, adts, seen_adts);
+      collect_struct_types(op.lhs.type, structs, seen, adts, seen_adts);
+      collect_struct_types(op.rhs.type, structs, seen, adts, seen_adts);
       for (const auto& argument : op.arguments) {
-        collect_struct_types(argument.type, structs, seen);
+        collect_struct_types(argument.type, structs, seen, adts, seen_adts);
       }
     }
   }
@@ -266,7 +316,7 @@ std::string print_data_layout(const tir::Module& module) {
       if (parameter.type.is_soa()) { any_soa = true; break; }
     if (any_soa) break;
   }
-  if (structs.empty() && !any_soa) {
+  if (structs.empty() && adts.empty() && !any_soa) {
     out << "// no aggregate types\n";
     return out.str();
   }
@@ -283,6 +333,26 @@ std::string print_data_layout(const tir::Module& module) {
     for (const FieldLayout& field : layout.fields) {
       out << "  " << field.name << " : " << field.type.to_string() << " @ " << field.offset
           << " (" << field.size << " bytes, align " << field.alignment << ")\n";
+    }
+    out << "}\n";
+  }
+  for (const Type& adt : adts) {
+    const AdtUnionMetrics metrics = compute_adt_layout(adt);
+    out << "adt " << adt.adt_name() << " {\n";
+    out << "  size " << metrics.total_size << " align " << metrics.alignment
+        << " tag @ 0 (4 bytes, align 4) payload @ " << metrics.payload_offset
+        << " (" << (metrics.unit_count * metrics.max_payload_align)
+        << " bytes, align " << metrics.max_payload_align << ")\n";
+    for (const AdtVariant& variant : adt.adt_variants()) {
+      out << "  " << variant.name << " tag " << variant.tag;
+      if (variant.has_payload()) {
+        const Type payload = variant.payload_type();
+        out << " payload " << payload.to_string() << " (" << type_size(payload)
+            << " bytes, align " << type_alignment(payload) << ")";
+      } else {
+        out << " (unit)";
+      }
+      out << "\n";
     }
     out << "}\n";
   }
