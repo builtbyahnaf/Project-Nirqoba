@@ -1,0 +1,18 @@
+// Escaping closures returned from a function allocate their synthesized
+// ClosureEnv_N on the GC heap so the environment outlives the defining frame
+// and survives garbage collection cycles.
+fn(int) -> int function make_adder(int delta) {
+    return fn (x: int) -> int {
+        return x + delta;
+    };
+}
+
+int function main() {
+    let add100 = make_adder(100);
+    let add7 = make_adder(7);
+    gc.collect();
+    print(add100(23));
+    print(add7(8));
+    print(make_adder(5)(6));
+    return 0;
+}

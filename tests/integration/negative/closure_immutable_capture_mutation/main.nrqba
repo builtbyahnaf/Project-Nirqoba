@@ -1,0 +1,9 @@
+// Mutating a captured immutable `let` binding inside a closure is rejected.
+int function main() {
+    let k = 7;
+    let f = fn () -> int {
+        k = 8;
+        return k;
+    };
+    return f();
+}

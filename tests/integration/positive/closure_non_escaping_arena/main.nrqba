@@ -1,0 +1,12 @@
+// Non-escaping closures capture outer bindings into a synthesized ClosureEnv_N
+// allocated in the frame's CDMM arena (zero GC allocations).
+int function main() {
+    let base = 10;
+    let factor = 3;
+    let fn(int) -> int affine = fn (x: int) -> int {
+        return x * factor + base;
+    };
+    print(affine(4));
+    print(affine(10));
+    return 0;
+}

@@ -1,0 +1,34 @@
+// Mutation of captured variables works both for non-escaping closures sharing
+// a mutable local with their enclosing frame (CDMM arena-allocated) and for
+// escaping stateful closures (GC-allocated and traced across collections).
+fn() -> int function make_counter(int start) {
+    var count = start;
+    return fn () -> int {
+        count = count + 1;
+        return count;
+    };
+}
+
+int function main() {
+    // In-frame mutation visible to both closure and enclosing scope.
+    var total = 0;
+    let accumulate = fn (x: int) -> void {
+        total += x;
+    };
+    let read_total = || -> int {
+        return total;
+    };
+    accumulate(10);
+    accumulate(25);
+    print(total);
+    print(read_total());
+
+    // Escaping stateful counter surviving GC cycles.
+    let counter = make_counter(10);
+    gc.collect();
+    print(counter());
+    gc.collect();
+    print(counter());
+    print(counter());
+    return 0;
+}

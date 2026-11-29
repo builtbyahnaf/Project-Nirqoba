@@ -109,3 +109,57 @@ TEST(SemaTest, AcceptsTypedMemoryAllocateDeallocate) {
     ASSERT_FALSE(diag.has_errors());
   }
 }
+
+TEST(SemaTest, ClosureCaptureSynthesizesEnvAndFunction) {
+  DiagnosticEngine diag;
+  auto prog = parse_string(
+      "int function main() {\n"
+      "  let offset = 10;\n"
+      "  var f = fn (x: int) -> int { return x + offset; };\n"
+      "  return f(5);\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  ASSERT_FALSE(diag.has_errors());
+  // Closure body was synthesized into an implicit function with leading __env.
+  ASSERT_EQ(prog->functions().size(), 2u);
+  ASSERT_EQ(prog->functions()[1]->parameters().size(), 2u);
+  ASSERT_EQ(prog->functions()[1]->parameters()[0].name, "__env");
+  ASSERT_TRUE(checker.struct_field_table().count("ClosureEnv_0") == 1);
+}
+
+TEST(SemaTest, ClosureRejectsMutatingImmutableCapture) {
+  DiagnosticEngine diag;
+  auto prog = parse_string(
+      "int function main() {\n"
+      "  let k = 7;\n"
+      "  let f = fn () -> int { k = 8; return k; };\n"
+      "  return f();\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_FALSE(checker.check(*prog));
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_EQ(diag.diagnostics()[0].code, diag::kImmutableAssignment);
+}
+
+TEST(SemaTest, ClosureRejectsCapturingCallbackToFFI) {
+  DiagnosticEngine diag;
+  auto prog = parse_string(
+      "extern void function qsort(ptr int base, u64 n, u64 sz, ptr function cmp);\n"
+      "int function main() {\n"
+      "  let dir = 1;\n"
+      "  var arr = [2, 1];\n"
+      "  qsort(&arr[0], 2u64, 8u64, fn (a: ptr int, b: ptr int) -> i32 { return dir as i32; });\n"
+      "  return 0;\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_FALSE(checker.check(*prog));
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_EQ(diag.diagnostics()[0].code, diag::kTypeMismatch);
+}

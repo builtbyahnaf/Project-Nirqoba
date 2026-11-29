@@ -661,3 +661,42 @@ TEST(LifetimeAnalysisTest, TheCheckerPublishesTheStructCatalogAndItsCyclicTypes)
   EXPECT_TRUE(checker.cyclic_structs().count("GraphNode") == 1);
   EXPECT_TRUE(checker.cyclic_structs().count("TreeNode") == 0);
 }
+
+TEST(LifetimeAnalysisTest, NonEscapingClosureEnvIsBounded) {
+  DiagnosticEngine diag;
+  auto module = build_tir(
+      "int function main() {\n"
+      "  let offset = 10;\n"
+      "  let f = fn (x: int) -> int { return x + offset; };\n"
+      "  return f(5);\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  const tir::Function* main_fn = find_function(*module, "main");
+  ASSERT_TRUE(main_fn != nullptr);
+
+  const tir::LifetimeAnalysis analysis = tir::LifetimeAnalysis::analyze(*main_fn);
+  ASSERT_EQ(analysis.size(), 1u);
+  const tir::AllocationSite& site = analysis.sites().begin()->second;
+  ASSERT_EQ(describe(site), std::string("bounded/none"));
+}
+
+TEST(LifetimeAnalysisTest, EscapingClosureEnvAndCellEscape) {
+  DiagnosticEngine diag;
+  auto module = build_tir(
+      "fn() -> int function make_counter() {\n"
+      "  var count = 0;\n"
+      "  return fn () -> int { count = count + 1; return count; };\n"
+      "}\n"
+      "int function main() { return 0; }",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  const tir::Function* maker = find_function(*module, "make_counter");
+  ASSERT_TRUE(maker != nullptr);
+
+  const tir::LifetimeAnalysis analysis = tir::LifetimeAnalysis::analyze(*maker);
+  ASSERT_EQ(analysis.size(), 2u);
+  for (const auto& entry : analysis.sites()) {
+    ASSERT_TRUE(entry.second.lifetime == tir::AllocationLifetime::Escaping);
+  }
+}

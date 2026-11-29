@@ -1,0 +1,9 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "10\n20\n30\n40\n49\n",
+  "expect_ir_counts": {
+    "call ptr @nrq_gc_allocate_planned": 0,
+    "call ptr @nrq_cdmm_arena_create": 0
+  }
+}

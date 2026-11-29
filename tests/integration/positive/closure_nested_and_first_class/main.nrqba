@@ -1,0 +1,40 @@
+// Nested closures, first-class named functions, higher-order functions, pipe
+// closure syntax, and struct-stored closure callbacks.
+fn(int) -> fn(int) -> int function make_nested(int a) {
+    var b = a * 2;
+    return fn (c: int) -> fn(int) -> int {
+        b = b + c;
+        return fn (d: int) -> int {
+            b = b + 1;
+            return a + b + c + d;
+        };
+    };
+}
+
+int function apply(fn(int) -> int f, int x) {
+    return f(x);
+}
+
+int function double_it(int x) {
+    return x * 2;
+}
+
+struct Handler {
+    fn(int) -> int cb;
+}
+
+int function main() {
+    let mid = make_nested(10);
+    gc.collect();
+    let inner = mid(5);
+    gc.collect();
+    print(inner(3));
+    print(inner(3));
+
+    print(apply(double_it, 21));
+    print(apply(|x: int| -> int { return x + 100; }, 5));
+
+    var h = Handler { cb: fn (x: int) -> int { return x * 3; } };
+    print(h.cb(9));
+    return 0;
+}
