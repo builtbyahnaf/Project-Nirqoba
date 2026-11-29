@@ -272,10 +272,13 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
   const std::unordered_set<int> slot_addresses = collect_slot_addresses(function);
   ValueSets sets;
   std::vector<int> allocation_results;
+  std::unordered_set<int> closure_values;
   for (const Op& op : function.operations()) {
     if (!is_allocation_site(op)) continue;
     allocation_results.push_back(op.result.id);
     sets.add(op.result.id);
+    if (op.callee == "closure.alloc_env" || op.callee == "closure.alloc_cell")
+      closure_values.insert(op.result.id);
   }
   if (allocation_results.empty()) return analysis;
 
@@ -285,6 +288,15 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
   // cast reinterprets, and an element index offsets into the same object.
   // Stores can bind a slot after a load of it was already seen, so the relations
   // are closed to a fixpoint rather than resolved in one pass.
+  auto propagate_closure_tag = [&](int a, int b) {
+    if (closure_values.count(a) != 0 || closure_values.count(b) != 0) {
+      bool added = false;
+      added |= closure_values.insert(a).second;
+      added |= closure_values.insert(b).second;
+      return added;
+    }
+    return false;
+  };
   for (bool changed = true; changed;) {
     changed = false;
     for (const Op& op : function.operations()) {
@@ -292,27 +304,39 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
         case OpKind::GetElementPtr:
         case OpKind::Cast:
         case OpKind::Move:
-        case OpKind::ClosureNew:
-            if (sets.contains(op.lhs.is_valid() ? op.lhs.id : op.operand.id) &&
-                op.result.is_valid())
-              changed |= sets.unite(
-                  op.lhs.is_valid() ? op.lhs.id : op.operand.id, op.result.id);
-            break;
+        case OpKind::ClosureNew: {
+          const int src = op.lhs.is_valid() ? op.lhs.id : op.operand.id;
+          if (sets.contains(src) && op.result.is_valid()) {
+            changed |= sets.unite(src, op.result.id);
+            changed |= propagate_closure_tag(src, op.result.id);
+          }
+          break;
+        }
         case OpKind::Load:
           // A load through a frame slot reads a name back. A load through the
           // storage itself (an element pointer) reads data, which is not a
           // pointer to the same allocation and must never join the family.
           if (sets.contains(op.lhs.id) && op.result.is_valid() &&
-              slot_addresses.count(op.lhs.id) != 0)
+              slot_addresses.count(op.lhs.id) != 0) {
             changed |= sets.unite(op.lhs.id, op.result.id);
+            changed |= propagate_closure_tag(op.lhs.id, op.result.id);
+          }
           break;
         case OpKind::Store:
-          // A store of a pointer into a local stack slot binds that name to the
-          // storage; storing into a field of another allocation is containment
-          // (handled below), not aliasing between the two allocations.
-          if (op.operand.is_valid() && sets.contains(op.operand.id) &&
-              slot_addresses.count(op.lhs.id) != 0)
-            changed |= sets.unite(op.lhs.id, op.operand.id);
+          // A store of a pointer into a slot binds that name to the storage.
+          // For closure environments storing captured cells or inner closures,
+          // keep the two closure allocations in separate families so acyclic
+          // containment propagates escape without misclassifying as a cycle.
+          if (op.operand.is_valid() && sets.contains(op.operand.id)) {
+            const bool is_slot_store = slot_addresses.count(op.lhs.id) != 0;
+            const bool is_closure_containment =
+                !is_slot_store && closure_values.count(op.lhs.id) != 0 &&
+                closure_values.count(op.operand.id) != 0;
+            if (!is_closure_containment) {
+              changed |= sets.unite(op.lhs.id, op.operand.id);
+              changed |= propagate_closure_tag(op.lhs.id, op.operand.id);
+            }
+          }
           break;
         default:
           break;
