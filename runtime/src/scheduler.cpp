@@ -521,12 +521,21 @@ void timer_reactor_loop() {
         // A deadline carries no value: reaching it cancels the region it was
         // armed for, which aborts every suspension point inside and leaves the
         // timeout error on the scope for the region's exit to propagate.
+        Task* region_owner = nullptr;
         if (timeout != nullptr) {
-          std::lock_guard<std::mutex> lock(timeout->mutex);
-          if (timeout->scope != nullptr) {
-            timeout->expired = true;
-            cancel_scope_tree(timeout->scope, NRQ_TIMEOUT_ERROR);
+          {
+            std::lock_guard<std::mutex> lock(timeout->mutex);
+            if (timeout->scope != nullptr) {
+              timeout->expired = true;
+              cancel_scope_tree(timeout->scope, NRQ_TIMEOUT_ERROR);
+              region_owner = timeout->scope->owning_task;
+            }
           }
+          // Waking the coroutine parked in the region makes it observe the
+          // cancellation at its current suspension point instead of waiting out
+          // whatever it was blocked on.
+          if (region_owner != nullptr)
+            nrq_task_cancel(static_cast<void*>(region_owner));
         }
         finish_task(task, TaskState::Completed, payload, 0);
       }
