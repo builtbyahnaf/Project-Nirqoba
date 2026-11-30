@@ -171,6 +171,10 @@ class TypeChecker {
   // the ordinary functions they were flattened into.
   void register_classes(Program& program);
   void register_async_links(Program& program, bool register_bare);
+  // Catalogs every interface (and trait) signature set, then validates each
+  // `impl` against it: every method present, matching, and nothing extra.
+  void register_interfaces(Program& program);
+  void check_impls(Program& program);
   const EnumInfo* find_enum(const std::string& name) const;
   const AdtInfo* find_adt(const std::string& name) const;
   const GenericStructInfo* find_generic_struct(const std::string& name) const;
@@ -178,6 +182,30 @@ class TypeChecker {
   const ConstInfo* find_const(const std::string& name) const;
   const ClassInfo* find_class(const std::string& name) const;
   const AsyncInfo* find_async_function(const std::string& name) const;
+  // An `interface` (or `trait`) declaration: a set of method signatures a type
+  // may promise to provide. The order is the vtable's order.
+  struct InterfaceInfo {
+    std::string name;
+    std::vector<const FunctionDecl*> methods;
+    std::unordered_map<std::string, size_t> method_index;
+    SourceLocation location;
+  };
+  // One type's implementation of one interface.
+  struct ImplInfo {
+    std::string interface_name;
+    std::string target_name;
+    std::unordered_map<std::string, const FunctionDecl*> methods;
+  };
+  const InterfaceInfo* find_interface(const std::string& name) const;
+  // The value an interface is at run time: `{ data_ptr, vtable_ptr }`.
+  static Type interface_object_type(const std::string& name);
+  const InterfaceInfo* interface_of(const Type& type) const;
+  // True when a value of `actual` may stand where `expected` is wanted, either
+  // because both are the same interface or because `actual` implements it.
+  bool interface_accepts(const Type& expected, const Type& actual) const;
+  // `s.area()` on an interface value: the signature comes from the interface, and
+  // the call becomes a table lookup at run time.
+  Type check_interface_call(CallExpr& call, const Type& receiver_type);
   // `instance.method(args)` is `Class_method(&instance, args)`: the receiver is
   // the implicit `self` argument, so the written arguments line up after it.
   Type check_method_call(CallExpr& call, const Type& receiver_type,
@@ -463,6 +491,8 @@ class TypeChecker {
   std::unordered_map<std::string, ConstInfo> consts_;
   std::unordered_map<std::string, ClassInfo> classes_;
   std::unordered_map<std::string, AsyncInfo> async_functions_;
+  std::unordered_map<std::string, InterfaceInfo> interfaces_;
+  std::unordered_map<std::string, ImplInfo> impls_;
   bool evaluate_const_expr(const Expr& expr, const Type& expected_type,
                            FoldedConstant& out);
   StructFieldTable struct_field_table_;

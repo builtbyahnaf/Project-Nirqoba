@@ -767,16 +767,199 @@ static bool statement_can_fall_through(const Stmt& stmt) {
 // declaration. Naming the reservation here is what keeps the construct from being
 // half-lowered.
 void TypeChecker::report_unimplemented_declarations(const Program& program) {
-  for (const auto& decl : program.traits())
-    diagnostics_.error(diag::kReservedAfterMvp, decl->location(),
-                       "trait '" + decl->name() +
-                           "' is reserved for post-1.0: traits are not part of "
-                           "this release's dispatch model");
+  // Interfaces and traits are implemented: `register_interfaces` catalogs their
+  // signatures and `check_impls` validates the blocks that satisfy them, so there
+  // is no reservation left to report. The entry point stays because both module
+  // checkers call it, and a later structural primitive can report here again.
+  (void)program;
+}
+
+namespace {
+// Every interface value is this struct: the address of the concrete value and
+// the address of the table of the methods that act on it. The name carries the
+// prefix so a value of the interface type is distinguishable from the concrete
+// struct it was made from.
+constexpr const char* kInterfaceObjectPrefix = "__iface_";
+}  // namespace
+
+Type TypeChecker::interface_object_type(const std::string& name) {
+  return Type::struct_type(
+      std::string(kInterfaceObjectPrefix) + name,
+      {{"data", Type::pointer_type(Type::void_type())},
+       {"vtable", Type::pointer_type(Type::void_type())}});
+}
+
+const TypeChecker::InterfaceInfo* TypeChecker::find_interface(
+    const std::string& name) const {
+  if (name.find('.') != std::string::npos) {
+    auto it = interfaces_.find(name);
+    return it != interfaces_.end() ? &it->second : nullptr;
+  }
+  if (!current_module_.empty()) {
+    auto local = interfaces_.find(current_module_ + "." + name);
+    if (local != interfaces_.end()) return &local->second;
+  }
+  auto it = interfaces_.find(name);
+  return it != interfaces_.end() ? &it->second : nullptr;
+}
+
+const TypeChecker::InterfaceInfo* TypeChecker::interface_of(const Type& type) const {
+  if (!type.is_struct()) return nullptr;
+  const std::string& name = type.struct_name();
+  const std::string prefix(kInterfaceObjectPrefix);
+  if (name.rfind(prefix, 0) != 0) return nullptr;
+  return find_interface(name.substr(prefix.size()));
+}
+
+bool TypeChecker::interface_accepts(const Type& expected, const Type& actual) const {
+  const InterfaceInfo* wanted = interface_of(expected);
+  if (wanted == nullptr) return false;
+  if (actual == expected) return true;
+  const InterfaceInfo* provided = interface_of(actual);
+  if (provided != nullptr) return provided->name == wanted->name;
+  // A concrete value stands for its interface when an `impl` exists. The value is
+  // addressed, not copied: the interface keeps the object it was made from.
+  if (!actual.is_struct()) return false;
+  return impls_.count(wanted->name + " for " + actual.struct_name()) != 0;
+}
+
+void TypeChecker::register_interfaces(Program& program) {
+  auto add = [&](const std::string& name,
+                 const std::vector<std::unique_ptr<FunctionDecl>>& methods,
+                 const SourceLocation& location) {
+    InterfaceInfo info;
+    info.name = name;
+    info.location = location;
+    for (const auto& method : methods) {
+      if (!method) continue;
+      if (info.method_index.count(method->name()) != 0) {
+        diagnostics_.error(diag::kDuplicateName, method->location(),
+                           "'" + name + "' declares method '" + method->name() +
+                               "' more than once");
+        continue;
+      }
+      info.method_index[method->name()] = info.methods.size();
+      info.methods.push_back(method.get());
+    }
+    if (!current_module_.empty())
+      interfaces_.emplace(current_module_ + "." + name, info);
+    interfaces_.emplace(name, move(info));
+  };
   for (const auto& decl : program.interfaces())
-    diagnostics_.error(diag::kReservedAfterMvp, decl->location(),
-                       "interface '" + decl->name() +
-                           "' is reserved for post-1.0: interfaces are not part "
-                           "of this release's dispatch model");
+    add(decl->name(), decl->methods(), decl->location());
+  for (const auto& decl : program.traits())
+    add(decl->name(), decl->methods(), decl->location());
+}
+
+void TypeChecker::check_impls(Program& program) {
+  for (const auto& impl : program.impls()) {
+    const InterfaceInfo* iface = find_interface(impl->interface_name());
+    if (iface == nullptr) {
+      if (find_struct(impl->interface_name()) != nullptr) {
+        diagnostics_.error(diag::kTypeMismatch, impl->location(),
+                           "'" + impl->interface_name() +
+                               "' is a struct, not an interface; 'impl' names the "
+                               "interface first: 'impl <interface> for <type>'");
+      } else {
+        diagnostics_.error(diag::kUndefinedName, impl->location(),
+                           "unknown interface '" + impl->interface_name() + "'");
+      }
+      continue;
+    }
+    if (find_struct(impl->target_name()) == nullptr) {
+      diagnostics_.error(diag::kUndefinedName, impl->location(),
+                         "unknown type '" + impl->target_name() +
+                             "' in 'impl " + iface->name + " for " +
+                             impl->target_name() + "'");
+      continue;
+    }
+    const std::string key = iface->name + " for " + impl->target_name();
+    if (impls_.count(key) != 0) {
+      diagnostics_.error(diag::kDuplicateName, impl->location(),
+                         "'" + impl->target_name() + "' already implements '" +
+                             iface->name + "'");
+      continue;
+    }
+
+    ImplInfo info;
+    info.interface_name = iface->name;
+    info.target_name = impl->target_name();
+    for (const Program::ImplMethodLink& link : program.impl_methods()) {
+      if (link.interface_name != impl->interface_name() ||
+          link.target_name != impl->target_name() || link.declaration == nullptr)
+        continue;
+      if (!info.methods.emplace(link.method_name, link.declaration).second) {
+        diagnostics_.error(diag::kDuplicateName, link.declaration->location(),
+                           "'" + link.method_name + "' is implemented more than once "
+                           "for '" + impl->target_name() + "'");
+      }
+    }
+
+    for (const FunctionDecl* signature : iface->methods) {
+      const auto implemented = info.methods.find(signature->name());
+      if (implemented == info.methods.end()) {
+        std::string expected_list;
+        for (const FunctionDecl* method : iface->methods) {
+          if (!expected_list.empty()) expected_list += ", ";
+          expected_list += method->name();
+        }
+        diagnostics_.error(diag::kTypeMismatch, impl->location(),
+                           "'impl " + iface->name + " for " + impl->target_name() +
+                               "' is incomplete: it does not implement '" +
+                               signature->name() + "'. The interface declares: " +
+                               expected_list);
+        continue;
+      }
+      const FunctionDecl& body = *implemented->second;
+      const Type want_return = resolve_aggregate_type(signature->return_type());
+      const Type got_return = resolve_aggregate_type(body.return_type());
+      if (want_return != got_return) {
+        diagnostics_.error(diag::kTypeMismatch, body.location(),
+                           "'" + body.name() + "' implements '" + signature->name() +
+                               "' as returning '" + got_return.to_string() +
+                               "', but the interface declares '" +
+                               want_return.to_string() + "'");
+      }
+      const std::vector<Parameter>& want = signature->parameters();
+      const std::vector<Parameter>& got = body.parameters();
+      if (got.empty() || want.size() + 1 != got.size()) {
+        diagnostics_.error(diag::kPrintArity, body.location(),
+                           "'" + body.name() + "' takes " +
+                               std::to_string(got.empty() ? 0 : got.size() - 1) +
+                               " argument" +
+                               ((got.size() - 1) == 1 ? "" : "s") +
+                               ", but '" + signature->name() + "' declares " +
+                               std::to_string(want.size()));
+        continue;
+      }
+      for (std::size_t i = 0; i < want.size(); ++i) {
+        const Type want_type = resolve_aggregate_type(want[i].type);
+        const Type got_type = resolve_aggregate_type(got[i + 1].type);
+        if (want_type != got_type) {
+          diagnostics_.error(diag::kTypeMismatch, got[i + 1].location,
+                             "parameter " + std::to_string(i + 1) + " of '" +
+                                 body.name() + "' is '" + got_type.to_string() +
+                                 "', but the interface declares '" +
+                                 want_type.to_string() + "'");
+        }
+      }
+    }
+    for (const auto& entry : info.methods) {
+      if (iface->method_index.count(entry.first) == 0) {
+        diagnostics_.error(diag::kUndefinedName, entry.second->location(),
+                           "'" + entry.first + "' is not a method of interface '" +
+                               iface->name + "'");
+      }
+    }
+
+    impls_[key] = info;
+    // The methods are also the type's own: `circle.area()` resolves statically to
+    // the same body the vtable entry points at.
+    ClassInfo& owner = classes_[impl->target_name()];
+    owner.name = impl->target_name();
+    for (const auto& entry : impls_[key].methods)
+      owner.methods[entry.first] = entry.second;
+  }
 }
 
 // A C-style enum numbers its variants from zero; an explicit `= value` sets the
@@ -1369,6 +1552,8 @@ bool TypeChecker::check(Program& program) {
   consts_.clear();
   classes_.clear();
   async_functions_.clear();
+  interfaces_.clear();
+  impls_.clear();
   const FunctionDecl* main_function = nullptr;
   int main_count = 0;
 
@@ -1377,6 +1562,7 @@ bool TypeChecker::check(Program& program) {
   register_enums(program, /*register_bare=*/true);
   register_consts(program, /*register_bare=*/true);
   register_classes(program);
+  register_interfaces(program);
   register_async_links(program, /*register_bare=*/true);
 
   // Pass 0: Register struct declarations (non-generic in `structs_`, generic
@@ -1440,6 +1626,7 @@ bool TypeChecker::check(Program& program) {
     }
   }
 
+  check_impls(program);
   report_unimplemented_declarations(program);
 
   // Pass 1: Collect function signatures for forward references & mutual recursion.
@@ -1649,6 +1836,14 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     report_unimplemented_declarations(*unit->ast);
   }
 
+  // Interfaces are per module too: a name resolves in its own module and, when
+  // that module is the entry one, under its bare name everywhere.
+  for (const auto& unit : modules) {
+    if (!unit || !unit->ast) continue;
+    current_module_ = unit->name;
+    register_interfaces(*unit->ast);
+  }
+
   // Pass 0: register every struct under its module-qualified name. The entry
   // module also owns the bare names, which keeps a single-file program
   // resolving exactly as it did before modules existed.
@@ -1700,6 +1895,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     register_enums(*unit->ast, unit.get() == entry_unit);
     register_consts(*unit->ast, unit.get() == entry_unit);
     register_classes(*unit->ast);
+    register_interfaces(*unit->ast);
     register_async_links(*unit->ast, unit.get() == entry_unit);
   }
 
@@ -1720,6 +1916,14 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
                              "borrowed array views cannot be stored in aggregates");
       }
     }
+  }
+
+  // Each `impl` is validated against the interface signatures and the struct
+  // catalog, now that both exist.
+  for (const auto& unit : modules) {
+    if (!unit || !unit->ast) continue;
+    current_module_ = unit->name;
+    check_impls(*unit->ast);
   }
 
   // Pass 1: register function signatures. Symbols are `module.name` except in
@@ -2418,7 +2622,8 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
       }
       const_cast<Expr&>(declaration.initializer()).set_type(annotation);
     } else if (annotation.is_valid() && initializer_type.is_valid() &&
-        annotation != initializer_type) {
+        annotation != initializer_type &&
+        !interface_accepts(annotation, initializer_type)) {
       // A C function returning `char*` hands back a NUL-terminated buffer this
       // language did not allocate. Reading it as a `string` borrows the text: the
       // bytes are already the representation a string uses, so nothing is copied,
@@ -5422,7 +5627,18 @@ void TypeChecker::check_return(ReturnStmt& statement) {
                            value_type.to_string() + "'");
     return;
   }
-  if (value_type.is_valid() && current_return_type_ != value_type) {
+  // An interface is `{ data_ptr, vtable_ptr }`: handing one back that refers to a
+  // local of this frame would leave the caller holding a pointer into storage the
+  // return destroys, so only a value already shaped as the interface may leave.
+  if (value_type.is_valid() && interface_of(current_return_type_) != nullptr &&
+      interface_of(value_type) == nullptr) {
+    diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
+                       "cannot return '" + value_type.to_string() + "' as '" +
+                           interface_of(current_return_type_)->name +
+                           "': the interface would refer to an object that dies "
+                           "with this function");
+  } else if (value_type.is_valid() && current_return_type_ != value_type &&
+      !interface_accepts(current_return_type_, value_type)) {
     if (current_return_type_.is_c_function_pointer() &&
         (value_type.is_function() || value_type.is_c_function_pointer())) {
       try_degrade_to_c_fn_ptr(const_cast<Expr&>(*statement.value()),
@@ -6713,6 +6929,12 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
                                         unordered_set<string>& active,
                                         bool behind_pointer) {
   if (!type.is_valid()) return type;
+  // `Shape` as an annotation is the interface's object, not a struct with fields
+  // that no declaration introduced.
+  if (type.is_struct() && type.struct_fields().empty()) {
+    if (const InterfaceInfo* iface = find_interface(type.struct_name()))
+      return interface_object_type(iface->name);
+  }
   if (type.is_array()) {
     return Type::array_type(
         resolve_aggregate_type(type.element_type(), active, behind_pointer),
@@ -8226,6 +8448,51 @@ Type TypeChecker::check_adt_method_call(CallExpr& call,
   return Type::error();
 }
 
+Type TypeChecker::check_interface_call(CallExpr& call, const Type& receiver_type) {
+  const InterfaceInfo* iface = interface_of(receiver_type);
+  if (iface == nullptr) return Type::error();
+  // The callee arrives dotted (`s.area`), because the name before the dot is read
+  // as part of the call; the member is the segment after the last dot.
+  std::string member_name = call.callee();
+  if (const std::size_t dot = member_name.rfind('.'); dot != std::string::npos)
+    member_name = member_name.substr(dot + 1);
+  const auto method = iface->method_index.find(member_name);
+  if (method == iface->method_index.end()) {
+    diagnostics_.error(diag::kUndefinedName, call.location(),
+                       "interface '" + iface->name + "' has no method '" +
+                           member_name + "'");
+    for (const ExprPtr& argument : call.arguments())
+      check_expression(const_cast<Expr&>(*argument));
+    return Type::error();
+  }
+  const FunctionDecl& signature = *iface->methods[method->second];
+  const std::vector<Parameter>& declared = signature.parameters();
+  if (call.arguments().size() != declared.size()) {
+    diagnostics_.error(
+        diag::kPrintArity, call.location(),
+        "method '" + member_name + "' expects " + std::to_string(declared.size()) +
+            " argument" + (declared.size() == 1 ? "" : "s") + ", but " +
+            std::to_string(call.arguments().size()) + " were given");
+  }
+  const size_t count = std::min(call.arguments().size(), declared.size());
+  for (size_t i = 0; i < count; ++i) {
+    const Type expected = resolve_aggregate_type(declared[i].type);
+    const Type outer_expected = expected_value_type_;
+    expected_value_type_ = expected;
+    const Type actual = check_expression(const_cast<Expr&>(*call.arguments()[i]));
+    expected_value_type_ = outer_expected;
+    if (actual.is_valid() && actual != expected && !interface_accepts(expected, actual)) {
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[i]->location(),
+                         "argument " + std::to_string(i + 1) + " of '" + member_name +
+                             "' must be of type '" + expected.to_string() + "', not '" +
+                             actual.to_string() + "'");
+    }
+  }
+  for (size_t i = count; i < call.arguments().size(); ++i)
+    check_expression(const_cast<Expr&>(*call.arguments()[i]));
+  return resolve_aggregate_type(signature.return_type());
+}
+
 Type TypeChecker::check_call(CallExpr& call) {
   if (call.callee_expr() != nullptr) {
     return check_indirect_call(call);
@@ -8242,6 +8509,8 @@ Type TypeChecker::check_call(CallExpr& call) {
     const Type method_owner = receiver_type.is_pointer() && receiver_type.element_type().is_struct()
                                   ? receiver_type.element_type()
                                   : receiver_type;
+    if (interface_of(receiver_type) != nullptr)
+      return check_interface_call(call, receiver_type);
     if (method_owner.is_struct()) {
       const ClassInfo* owner = find_class(method_owner.struct_name());
       if (owner != nullptr) {
@@ -8884,6 +9153,13 @@ Type TypeChecker::check_call(CallExpr& call) {
                              ? symbol->type.element_type()
                              : symbol->type;
       if (owner.is_struct()) {
+        if (interface_of(owner) != nullptr) {
+          auto receiver_expr = make_unique<NameExpr>(call.location(), receiver);
+          receiver_expr->set_type(symbol->type);
+          call.set_receiver(std::move(receiver_expr));
+          call.set_method_call(true);
+          return check_interface_call(call, owner);
+        }
         if (const ClassInfo* info = find_class(owner.struct_name())) {
           const auto method = info->methods.find(member);
           if (method != info->methods.end()) {
@@ -10989,7 +11265,8 @@ Type TypeChecker::check_call(CallExpr& call) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[i]->location(),
                          "an aggregate holding borrowed references cannot escape through a call");
     }
-    if (arg_type.is_valid() && arg_type != sig.parameter_types[i]) {
+    if (arg_type.is_valid() && arg_type != sig.parameter_types[i] &&
+        !interface_accepts(sig.parameter_types[i], arg_type)) {
       if (sig.parameter_types[i].is_c_function_pointer() &&
           (arg_type.is_function() || arg_type.is_c_function_pointer())) {
         try_degrade_to_c_fn_ptr(const_cast<Expr&>(*call.arguments()[i]),
@@ -11365,7 +11642,7 @@ Type TypeChecker::check_call(CallExpr& call) {
 void TypeChecker::require_type(const Expr& expr, Type expected, const char* context) {
   const Type actual = expr.type();
   if (!actual.is_valid() || !expected.is_valid()) return;
-  if (actual != expected) {
+  if (actual != expected && !interface_accepts(expected, actual)) {
     diagnostics_.error(diag::kTypeMismatch, expr.location(),
                        string(context) + " requires '" + expected.to_string() +
                            "', not '" + actual.to_string() + "'");
