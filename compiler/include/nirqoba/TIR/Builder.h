@@ -96,6 +96,26 @@ class TirBuilder {
   // is_some/is_none/is_ok/is_err/unwrap/unwrap_err/unwrap_or over an ADT value.
   tir::Value lower_adt_method_call(const CallExpr& call, tir::Function& function);
   tir::Value resolve_lvalue_ptr(const Expr& target, tir::Function& function);
+  // Interfaces, vtable construction, and dynamic dispatch.
+  static bool is_interface_object(const Type& type);
+  void register_interface_catalog(const Program& program);
+  // The interface a lowered interface value names, from its `__iface_` type name.
+  static std::string interface_name_of(const Type& type);
+  // Lowers `expression` and, when `target` is an interface the value does not yet
+  // have, builds the `{ data_ptr, vtable_ptr }` object it stands for.
+  tir::Value lower_coerced(const Expr& expression, const Type& target,
+                           tir::Function& function);
+  // The `{ data_ptr, vtable_ptr }` value for one concrete value.
+  tir::Value lower_interface_value(const tir::Value& concrete,
+                                   const Type& concrete_type,
+                                   const Type& interface_type,
+                                   tir::Function& function,
+                                   const SourceLocation& location);
+  // `s.area()` on an interface value: load the table entry and call through it.
+  tir::Value lower_interface_method_call(const CallExpr& call,
+                                         tir::Function& function);
+  // The declared type of one argument, so arguments can be coerced at the call.
+  Type call_argument_type(const CallExpr& call, std::size_t index) const;
   // Every label in the body gets its block id before the first statement is
   // lowered, so a `goto` may branch forward and every target already exists.
   void collect_function_labels(const Stmt& statement, tir::Function& function);
@@ -133,6 +153,14 @@ class TirBuilder {
   // Function currently being lowered. Cleanup suppression uses it to mark a
   // destruction obligation as transferred rather than discharged.
   tir::Function* current_function_ = nullptr;
+  // Interface method names in declaration order (the vtable's order), and each
+  // implementation's symbols in that same order.
+  std::unordered_map<std::string, std::vector<std::string>> interface_methods_;
+  std::unordered_map<std::string, std::vector<std::string>> impl_vtables_;
+  // Declared functions by name, for argument target types.
+  std::unordered_map<std::string, const FunctionDecl*> functions_by_name_;
+  // Symbol prefix of the module being lowered (empty for the root module).
+  std::string symbol_prefix_;
   std::vector<std::unordered_map<std::string, tir::Value>> scopes_;
   // Alloca slot ids that hold a CDMM-allocated cell pointer (`ptr T`) for a
   // mutable variable captured by a closure.
