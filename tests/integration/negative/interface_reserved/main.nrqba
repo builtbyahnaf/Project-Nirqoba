@@ -1,7 +1,0 @@
-interface Drawable {
-    void function draw();
-}
-
-int function main() {
-    return 0;
-}

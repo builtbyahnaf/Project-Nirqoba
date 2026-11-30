@@ -1,0 +1,19 @@
+// An impl must provide every method the interface declares.
+interface Shape {
+    int function area();
+    string function label();
+}
+
+struct Dot {
+    int size;
+}
+
+impl Shape for Dot {
+    int function area() {
+        return 1;
+    }
+}
+
+int function main() {
+    return 0;
+}

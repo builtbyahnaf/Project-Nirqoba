@@ -1,0 +1,24 @@
+// An interface refers to an object; returning one built from a local would hand
+// the caller a pointer into storage the return destroys.
+interface Shape {
+    int function area();
+}
+
+struct Dot {
+    int size;
+}
+
+impl Shape for Dot {
+    int function area() {
+        return self.size;
+    }
+}
+
+Shape function make() {
+    let Dot d = Dot { size: 3 };
+    return d;
+}
+
+int function main() {
+    return 0;
+}

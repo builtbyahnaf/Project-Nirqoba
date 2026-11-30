@@ -1,0 +1,22 @@
+// The impl may only implement what the interface declares.
+interface Shape {
+    int function area();
+}
+
+struct Dot {
+    int size;
+}
+
+impl Shape for Dot {
+    int function area() {
+        return 1;
+    }
+
+    int function perimeter() {
+        return 4;
+    }
+}
+
+int function main() {
+    return 0;
+}

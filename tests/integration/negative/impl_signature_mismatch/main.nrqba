@@ -1,0 +1,18 @@
+// A method's signature must match the interface it implements.
+interface Shape {
+    int function area();
+}
+
+struct Dot {
+    int size;
+}
+
+impl Shape for Dot {
+    string function area() {
+        return "one";
+    }
+}
+
+int function main() {
+    return 0;
+}

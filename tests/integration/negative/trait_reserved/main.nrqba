@@ -1,7 +1,0 @@
-trait Shape {
-    int function area();
-}
-
-int function main() {
-    return 0;
-}
