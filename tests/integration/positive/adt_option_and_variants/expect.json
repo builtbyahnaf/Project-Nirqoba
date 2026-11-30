@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "true\ntrue\n19\n-1\n19\n99\n12\n20\n0\n"
+}

@@ -1,0 +1,31 @@
+struct Box<T> {
+    T value;
+}
+
+struct Pair<A, B> {
+    A first;
+    B second;
+}
+
+int function sum_pair_ints(Pair<int, int> p) {
+    return p.first + p.second;
+}
+
+int function main() {
+    let Box<int> bi = Box<int> { value: 42 };
+    let Box<bool> bb = Box<bool> { value: true };
+    let Box<string> bs = Box<string> { value: "generic" };
+    let Pair<int, string> pis = Pair<int, string> { first: 7, second: "ok" };
+    let Box<Pair<int, int>> nested = Box<Pair<int, int>> {
+        value: Pair<int, int> { first: 10, second: 32 }
+    };
+
+    print(bi.value);
+    print(bb.value);
+    print(bs.value);
+    print(pis.first);
+    print(pis.second);
+    print(sum_pair_ints(nested.value));
+    print(sizeof(Box<int>));
+    return 0;
+}

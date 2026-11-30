@@ -1,0 +1,8 @@
+struct Box<T> {
+    T value;
+}
+
+int function main() {
+    let Box<int, bool> b = Box<int, bool> { value: 1 };
+    return b.value;
+}

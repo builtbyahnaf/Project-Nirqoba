@@ -1,0 +1,44 @@
+enum Option<T> {
+    Some(T),
+    None
+}
+
+enum Shape {
+    Circle(int),
+    Rect(int, int),
+    Point
+}
+
+int function describe_opt(Option<int> o) {
+    switch (o) {
+        case Option.Some(v): { return v; }
+        case Option.None: { return -1; }
+    }
+}
+
+int function area(Shape s) {
+    switch (s) {
+        case Shape.Circle(r): { return r * r * 3; }
+        case Shape.Rect(w, h): { return w * h; }
+        case Shape.Point: { return 0; }
+    }
+}
+
+int function main() {
+    let Option<int> some_val = Option.Some(19);
+    let Option<int> none_val = Option.None;
+    print(some_val.is_some());
+    print(none_val.is_none());
+    print(describe_opt(some_val));
+    print(describe_opt(none_val));
+    print(some_val.unwrap());
+    print(none_val.unwrap_or(99));
+
+    let Shape s1 = Shape.Circle(2);
+    let Shape s2 = Shape.Rect(4, 5);
+    let Shape s3 = Shape.Point;
+    print(area(s1));
+    print(area(s2));
+    print(area(s3));
+    return 0;
+}

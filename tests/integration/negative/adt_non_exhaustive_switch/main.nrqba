@@ -1,0 +1,12 @@
+enum Option<T> {
+    Some(T),
+    None
+}
+
+int function main() {
+    let Option<int> o = Option.Some(5);
+    switch (o) {
+        case Option.Some(v): { return v; }
+    }
+    return 0;
+}

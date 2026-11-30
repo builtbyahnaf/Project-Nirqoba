@@ -536,3 +536,33 @@ TEST(TirTest, VerifierAcceptsOwnedRelease) {
   ASSERT_TRUE(verify_tir_module(mod, diag));
   ASSERT_FALSE(diag.has_errors());
 }
+
+TEST(TirTest, LowersAdtConstructTagAndProjectOps) {
+  DiagnosticEngine diag;
+  SourceFile src("tir_adt.nrqba",
+                 "enum Option<T> { Some(T), None }\n"
+                 "int function main() {\n"
+                 "  let Option<int> a = Option.Some(21);\n"
+                 "  let Option<int> b = Option.None;\n"
+                 "  let bool has = a.is_some();\n"
+                 "  if (!has || b.is_some()) { return 1; }\n"
+                 "  switch (a) {\n"
+                 "    case Option.Some(v): { return v; }\n"
+                 "    case Option.None: { return 0; }\n"
+                 "  }\n"
+                 "}");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+  const std::string printed = print_tir(*module);
+  ASSERT_TRUE(printed.find("tir.adt_construct") != std::string::npos);
+  ASSERT_TRUE(printed.find("tir.adt_tag") != std::string::npos);
+  ASSERT_TRUE(printed.find("tir.adt_project") != std::string::npos);
+}

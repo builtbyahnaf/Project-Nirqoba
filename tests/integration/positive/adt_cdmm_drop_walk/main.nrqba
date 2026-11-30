@@ -1,0 +1,56 @@
+enum Option<T> {
+    Some(T),
+    None
+}
+
+enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+enum List<T> {
+    Cons(T, owned ptr List<T>),
+    Nil
+}
+
+void function exercise_drops() {
+    let Option<string_owned> some_txt = Option.Some("alpha" + "-one");
+    let Option<string_owned> none_txt = Option.None;
+    print(some_txt.is_some());
+    print(none_txt.is_none());
+
+    let Result<string_owned, int> ok_res = Result.Ok("beta" + "-two");
+    let Result<string_owned, int> err_res = Result.Err(404);
+    switch (ok_res) {
+        case Result.Ok(msg): { print(msg); }
+        case Result.Err(code): { print(code); }
+    }
+    switch (err_res) {
+        case Result.Ok(msg): { print(msg); }
+        case Result.Err(code): { print(code); }
+    }
+
+    // Reassigning an active Option drops the prior payload cleanly without double-free.
+    var mutable_opt = Option<string_owned>.Some("first" + "-buf");
+    mutable_opt = Option.None;
+    print(mutable_opt.unwrap_or("fallback" + "-ok"));
+
+    // Recursive ADT with owned pointer chain holding owned strings.
+    var tail_node = memory.allocate<List<string_owned>>(sizeof(List<string_owned>));
+    *tail_node = List<string_owned>.Cons("tail" + "-node", nullptr);
+    let List<string_owned> head = List.Cons("head" + "-node", tail_node);
+    switch (head) {
+        case List.Cons(label, rest): {
+            print(label);
+        }
+        case List.Nil: {
+            print("nil");
+        }
+    }
+}
+
+int function main() {
+    exercise_drops();
+    print(file.text_live_count());
+    return 0;
+}

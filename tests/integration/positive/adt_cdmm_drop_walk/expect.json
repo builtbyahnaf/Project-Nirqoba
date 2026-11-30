@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "true\ntrue\nbeta-two\n404\nfallback-ok\nhead-node\n0\n"
+}
