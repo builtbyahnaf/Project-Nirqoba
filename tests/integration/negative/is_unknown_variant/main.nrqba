@@ -1,0 +1,19 @@
+// `is` names a variant of the tested type; a variant of another type is a type
+// error, not a test that is always false.
+enum Option<T> {
+    Some(T),
+    None
+}
+
+enum Status {
+    Ready(int),
+    Waiting
+}
+
+int function main() {
+    let Option<int> value = Option<int>.Some(7);
+    if (value is Status.Ready(int inner)) {
+        print(inner);
+    }
+    return 0;
+}

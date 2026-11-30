@@ -446,6 +446,23 @@ class Printer {
         const auto& awaited = static_cast<const AwaitExpr&>(expr);
         return "await " + expression(awaited.operand());
       }
+      case Expr::Kind::Is: {
+        const auto& test = static_cast<const IsExpr&>(expr);
+        std::string text = expression(test.subject()) + " is " + test.adt_name() +
+                           "." + test.variant_name();
+        if (!test.bindings().empty()) {
+          text += "(";
+          for (std::size_t index = 0; index < test.bindings().size(); ++index) {
+            if (index != 0) text += ", ";
+            const SwitchPatternBinding& binding = test.bindings()[index];
+            if (binding.has_explicit_type)
+              text += binding.type.to_string() + " ";
+            text += binding.name;
+          }
+          text += ")";
+        }
+        return text;
+      }
       case Expr::Kind::Closure: {
         const auto& closure = static_cast<const ClosureExpr&>(expr);
         std::string text = "fn (";

@@ -1,0 +1,14 @@
+// The payload binding exists only where the discriminator matched, so using it
+// after the branch is a name error rather than a read of absent storage.
+enum Option<T> {
+    Some(T),
+    None
+}
+
+int function main() {
+    let Option<int> value = Option<int>.Some(7);
+    if (value is Option.Some(int inner)) {
+        print(inner);
+    }
+    return inner;
+}

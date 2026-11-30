@@ -1,0 +1,42 @@
+enum Option<T> {
+    Some(T),
+    None
+}
+
+enum Status {
+    Ready(int),
+    Waiting,
+    Failed(int)
+}
+
+int function main() {
+    let Option<int> some_val = Option<int>.Some(41);
+    let Option<int> none_val = Option<int>.None;
+    let Status waiting = Status.Waiting;
+
+    var total = 0;
+
+    // The payload is bound only on the edge where the discriminator matched.
+    if (some_val is Option.Some(int value)) {
+        total = total + value + 1;
+    } else {
+        total = total - 1000;
+    }
+
+    // The other edge must not bind anything, and still runs the else branch.
+    if (none_val is Option.Some(int missing)) {
+        total = total + missing;
+    } else {
+        total = total + 1;
+    }
+
+    // A variant with no payload needs no binding list.
+    if (waiting is Status.Waiting) {
+        total = total * 2;
+    } else {
+        total = total - 7;
+    }
+
+    print(total);
+    return 0;
+}

@@ -60,6 +60,10 @@ class TirBuilder {
   // both at scope exit and immediately before an owner slot is overwritten.
   void emit_destruction(const DeferredCall& deferred, tir::Function& function);
   tir::Value lower_expression(const Expr& expr, tir::Function& function);
+  // The discriminator check of an `is` test over an already-lowered subject, so an
+  // `if` that also projects the payload evaluates the subject exactly once.
+  tir::Value lower_is_test(const IsExpr& test, tir::Value subject,
+                           tir::Function& function);
   // is_ok/is_err/unwrap/unwrap_err over an already-lowered Result box.
   tir::Value lower_result_operation(const CallExpr& call, const tir::Value& box,
                                     tir::Function& function);

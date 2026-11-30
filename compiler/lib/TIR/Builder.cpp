@@ -1311,7 +1311,21 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
     }
     case Stmt::Kind::If: {
       const auto& if_stmt = static_cast<const IfStmt&>(statement);
-      tir::Value cond = lower_expression(if_stmt.condition(), function);
+      // An `is` test that binds a payload has to keep the tested value in hand: the
+      // true edge projects that payload into the branch's own scope, and lowering
+      // the subject twice would repeat whatever it does.
+      const IsExpr* projected_test = nullptr;
+      tir::Value projected_subject;
+      tir::Value cond;
+      if (if_stmt.condition().kind() == Expr::Kind::Is) {
+        const auto& test = static_cast<const IsExpr&>(if_stmt.condition());
+        if (!test.bindings().empty()) {
+          projected_test = &test;
+          projected_subject = lower_expression(test.subject(), function);
+          cond = lower_is_test(test, projected_subject, function);
+        }
+      }
+      if (!cond.is_valid()) cond = lower_expression(if_stmt.condition(), function);
       int then_label = function.allocate_label();
       int else_label = if_stmt.has_else() ? function.allocate_label() : -1;
       int merge_label = function.allocate_label();
@@ -1331,7 +1345,49 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       function.add_operation(std::move(then_lbl));
       {
         ConditionalRegion branch_region(conditional_depth_);
+        // The payload binding is branch-scoped: the slot exists only on the edge
+        // where the discriminator matched, and the scope is popped with the block.
+        if (projected_test != nullptr) {
+          push_scope();
+          borrow_scopes_.emplace_back();
+          deferred_expressions_.emplace_back();
+          for (std::size_t index = 0; index < projected_test->bindings().size(); ++index) {
+            const SwitchPatternBinding& binding = projected_test->bindings()[index];
+            if (binding.name == "_" || !binding.type.is_valid()) continue;
+            tir::Value projected = function.allocate_value(binding.type);
+            tir::Op project;
+            project.kind = tir::OpKind::AdtProject;
+            project.location = binding.location;
+            project.operand = projected_subject;
+            project.integer_value = projected_test->resolved_tag();
+            project.field_index = static_cast<int>(index);
+            project.result = projected;
+            function.add_operation(std::move(project));
+
+            tir::Value slot = function.allocate_value(binding.type);
+            tir::Op alloca;
+            alloca.kind = tir::OpKind::Alloca;
+            alloca.location = binding.location;
+            alloca.slot_name = binding.name;
+            alloca.result = slot;
+            function.add_operation(std::move(alloca));
+
+            tir::Op store;
+            store.kind = tir::OpKind::Store;
+            store.location = binding.location;
+            store.lhs = slot;
+            store.operand = projected;
+            store.result = slot;
+            function.add_operation(std::move(store));
+            scopes_.back().emplace(binding.name, slot);
+          }
+        }
         lower_block(if_stmt.then_branch(), function);
+        if (projected_test != nullptr) {
+          deferred_expressions_.pop_back();
+          borrow_scopes_.pop_back();
+          pop_scope();
+        }
       }
       if (!block_terminated(function)) {
         tir::Op br_then;
@@ -2810,6 +2866,38 @@ tir::Value TirBuilder::lower_adt_method_call(const CallExpr& call,
   return projected;
 }
 
+// The discriminator check of `value is Type.Variant(...)`. The subject arrives
+// already lowered so an `if` that also projects the payload evaluates it once.
+tir::Value TirBuilder::lower_is_test(const IsExpr& test, tir::Value subject,
+                                     tir::Function& function) {
+  tir::Value tag = function.allocate_value(Type::i32_type());
+  tir::Op read_tag;
+  read_tag.kind = tir::OpKind::AdtTag;
+  read_tag.location = test.location();
+  read_tag.operand = subject;
+  read_tag.result = tag;
+  function.add_operation(std::move(read_tag));
+
+  tir::Value expected = function.allocate_value(Type::i32_type());
+  tir::Op constant;
+  constant.kind = tir::OpKind::ConstantInt;
+  constant.location = test.location();
+  constant.integer_value = test.resolved_tag();
+  constant.result = expected;
+  function.add_operation(std::move(constant));
+
+  tir::Value equal = function.allocate_value(Type::bool_type());
+  tir::Op compare;
+  compare.kind = tir::OpKind::Binary;
+  compare.binary_op = tir::BinaryOp::Equal;
+  compare.location = test.location();
+  compare.lhs = tag;
+  compare.rhs = expected;
+  compare.result = equal;
+  function.add_operation(std::move(compare));
+  return equal;
+}
+
 tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& function) {
   switch (expr.kind()) {
     case Expr::Kind::IntegerLiteral: {
@@ -3070,6 +3158,11 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       merge.label_id = merge_label;
       function.add_operation(std::move(merge));
       return load_value(function, conditional.location(), slot);
+    }
+    case Expr::Kind::Is: {
+      const auto& test = static_cast<const IsExpr&>(expr);
+      const tir::Value subject = lower_expression(test.subject(), function);
+      return lower_is_test(test, subject, function);
     }
     case Expr::Kind::Await: {
       const auto& awaited = static_cast<const AwaitExpr&>(expr);

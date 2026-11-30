@@ -35,7 +35,8 @@ class Expr {
     Conditional,
     Await,
     Launch,
-    Closure
+    Closure,
+    Is
   };
 
   Expr(Kind kind, SourceLocation location) : kind_(kind), location_(std::move(location)) {}
@@ -1476,6 +1477,38 @@ class ClosureExpr : public Expr {
   Type env_struct_type_;
   std::vector<Capture> captures_;
   bool degrade_to_c_fn_ptr_ = false;
+};
+
+// `subject is Type.Variant([T] name, ...)`: the ADT test. The expression itself is
+// a boolean; the bindings it names hold a payload that exists only where the test
+// was true, so the checker declares them in the `if` true branch instead of at the
+// expression, and lowering projects them on that edge alone.
+class IsExpr : public Expr {
+ public:
+  IsExpr(SourceLocation location, ExprPtr subject, std::string adt_name,
+         std::string variant_name, std::vector<SwitchPatternBinding> bindings)
+      : Expr(Kind::Is, std::move(location)),
+        subject_(std::move(subject)),
+        adt_name_(std::move(adt_name)),
+        variant_name_(std::move(variant_name)),
+        bindings_(std::move(bindings)) {}
+
+  const Expr& subject() const { return *subject_; }
+  ExprPtr& subject_ref() { return subject_; }
+  const std::string& adt_name() const { return adt_name_; }
+  const std::string& variant_name() const { return variant_name_; }
+  const std::vector<SwitchPatternBinding>& bindings() const { return bindings_; }
+  std::vector<SwitchPatternBinding>& bindings_mut() { return bindings_; }
+  // Discriminator of the tested variant, filled in by semantic analysis.
+  int resolved_tag() const { return resolved_tag_; }
+  void set_resolved_tag(int tag) { resolved_tag_ = tag; }
+
+ private:
+  ExprPtr subject_;
+  std::string adt_name_;
+  std::string variant_name_;
+  std::vector<SwitchPatternBinding> bindings_;
+  int resolved_tag_ = -1;
 };
 
 }  // namespace nirq

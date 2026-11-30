@@ -2935,6 +2935,49 @@ ExprPtr Parser::parse_equality() {
       const Token op_tok = advance();
       op = op_tok.kind == TokenKind::EqualEqual ? BinaryOp::Equal : BinaryOp::NotEqual;
       location = op_tok.location;
+    } else if (check(TokenKind::Identifier) && peek().text == "is" &&
+               peek(1).kind == TokenKind::Identifier &&
+               peek(2).kind == TokenKind::Dot) {
+      // `value is Option.Some(Config conf)`: the right side names an ADT variant
+      // with an optional payload binding list, which is not an operand
+      // expression, so the test is built here rather than through parse_relational.
+      const Token is_tok = advance();
+      const Token owner = advance();
+      expect(TokenKind::Dot, "before the variant name after 'is'");
+      const Token variant_tok = expect(TokenKind::Identifier, "variant name after 'is'");
+      vector<SwitchPatternBinding> bindings;
+      if (match(TokenKind::LParen)) {
+        if (!check(TokenKind::RParen)) {
+          do {
+            if (check(TokenKind::RParen)) break;
+            SwitchPatternBinding binding;
+            const size_t after_type = skip_type_tokens(0);
+            if (after_type > 0 && peek(after_type).kind == TokenKind::Identifier &&
+                (peek(after_type + 1).kind == TokenKind::Comma ||
+                 peek(after_type + 1).kind == TokenKind::RParen)) {
+              binding.type = parse_type_annotation();
+              binding.has_explicit_type = true;
+              const Token name_tok = advance();
+              binding.name = name_tok.text;
+              binding.location = name_tok.location;
+            } else if (check(TokenKind::Identifier)) {
+              const Token name_tok = advance();
+              binding.name = name_tok.text;
+              binding.location = name_tok.location;
+            } else {
+              error_at(peek(), diag::kExpectedToken,
+                       "expected a payload binding name after 'is " + owner.text +
+                           "." + variant_tok.text + "('");
+              break;
+            }
+            bindings.push_back(move(binding));
+          } while (match(TokenKind::Comma));
+        }
+        expect(TokenKind::RParen, "to close the 'is' pattern bindings");
+      }
+      lhs = make_unique<IsExpr>(is_tok.location, move(lhs), owner.text,
+                                variant_tok.text, move(bindings));
+      return lhs;
     } else if (check(TokenKind::Identifier) && peek().text == "is") {
       // §8.7: `is NULL` and `is not NULL` are readable null comparisons. They lower
       // to ordinary equality, so pointer operand rules are shared with `==`.

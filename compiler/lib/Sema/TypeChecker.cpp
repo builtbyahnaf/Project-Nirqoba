@@ -4348,6 +4348,18 @@ void TypeChecker::check_if(IfStmt& statement) {
   const NullFacts else_facts = null_facts_for(statement.condition(), false);
   const std::unordered_set<std::string> incoming_proven = nonnull_proven_;
   const SymbolTable incoming = symbols_;
+  // `if (value is Option.Some(Config conf))` proves the payload exists on the true
+  // edge only. The binding lives in a scope of its own, so it can shadow an outer
+  // name, and the restore below removes it before the else branch is checked.
+  if (statement.condition().kind() == Expr::Kind::Is) {
+    const auto& test = static_cast<const IsExpr&>(statement.condition());
+    if (!test.bindings().empty()) symbols_.push_scope();
+    for (const SwitchPatternBinding& binding : test.bindings()) {
+      if (binding.name == "_" || !binding.type.is_valid()) continue;
+      Symbol symbol{binding.name, binding.type, BindingKind::Let, binding.location};
+      symbols_.declare(std::move(symbol));
+    }
+  }
   apply_null_facts(then_facts);
   check_block(const_cast<BlockStmt&>(statement.then_branch()));
   const std::unordered_set<std::string> then_proven = nonnull_proven_;
@@ -5516,6 +5528,76 @@ Type TypeChecker::check_expression(Expr& expr) {
     }
     case Expr::Kind::Launch: {
       type = check_launch(static_cast<LaunchExpr&>(expr));
+      break;
+    }
+    case Expr::Kind::Is: {
+      auto& test = static_cast<IsExpr&>(expr);
+      const Type subject_type = check_expression(const_cast<Expr&>(test.subject()));
+      if (!subject_type.is_valid()) {
+        type = Type::error();
+        break;
+      }
+      if (!subject_type.is_adt()) {
+        diagnostics_.error(diag::kTypeMismatch, test.location(),
+                           "'is' tests an enum variant, but the left side has type '" +
+                               subject_type.to_string() + "'");
+        type = Type::error();
+        break;
+      }
+      // A generic ADT is named by its base at the test (`Option.Some`), because
+      // the type arguments are already settled by the tested value.
+      const std::string declared = subject_type.has_type_arguments()
+                                       ? subject_type.generic_base_name()
+                                       : subject_type.adt_name();
+      if (test.adt_name() != declared) {
+        diagnostics_.error(diag::kTypeMismatch, test.location(),
+                           "'is' names '" + test.adt_name() + "." +
+                               test.variant_name() + "', but the tested value is '" +
+                               declared + "'");
+        type = Type::error();
+        break;
+      }
+      const AdtVariant* matched = nullptr;
+      for (const AdtVariant& variant : subject_type.adt_variants()) {
+        if (variant.name == test.variant_name()) {
+          matched = &variant;
+          break;
+        }
+      }
+      if (matched == nullptr) {
+        diagnostics_.error(diag::kTypeMismatch, test.location(),
+                           "'" + test.variant_name() + "' is not a variant of '" +
+                               declared + "'");
+        type = Type::error();
+        break;
+      }
+      test.set_resolved_tag(matched->tag);
+      if (test.bindings().size() != matched->payload_types.size()) {
+        diagnostics_.error(
+            diag::kDestructuringMismatch, test.location(),
+            "variant '" + matched->name + "' carries " +
+                std::to_string(matched->payload_types.size()) +
+                " payload field(s), but " + std::to_string(test.bindings().size()) +
+                " binding(s) were given");
+      }
+      const std::size_t count =
+          std::min(test.bindings().size(), matched->payload_types.size());
+      for (std::size_t index = 0; index < count; ++index) {
+        SwitchPatternBinding& binding = test.bindings_mut()[index];
+        const Type& expected = matched->payload_types[index];
+        if (binding.has_explicit_type) {
+          binding.type = resolve_aggregate_type(binding.type);
+          if (binding.type.is_valid() && binding.type != expected) {
+            diagnostics_.error(diag::kTypeMismatch, binding.location,
+                               "payload binding '" + binding.name + "' is declared as '" +
+                                   binding.type.to_string() + "', not '" +
+                                   expected.to_string() + "'");
+          }
+        } else {
+          binding.type = expected;
+        }
+      }
+      type = Type::bool_type();
       break;
     }
     case Expr::Kind::Closure: {
