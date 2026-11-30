@@ -2070,6 +2070,11 @@ StmtPtr Parser::parse_statement() {
 
   if (check(TokenKind::Identifier) && peek().text == "fallback")
     return parse_fallback();
+  // `resolve` yields to the enclosing grouped attempt. A call to a function with
+  // that name stays a call, so the statement form is only the bare keyword.
+  if (check(TokenKind::Identifier) && peek().text == "resolve" &&
+      peek(1).kind != TokenKind::LParen)
+    return parse_resolve();
 
   if (check(TokenKind::LBrace)) return parse_block();
   if ((check(TokenKind::KwLet) || check(TokenKind::KwVar)) &&
@@ -3342,17 +3347,35 @@ ExprPtr Parser::parse_pipe_closure() {
                                   move(body));
 }
 
-// `attempt <expr> fetch_error { ... }`. The subject ends where `fetch_error`
-// starts: it is a contextual keyword, so it never continues an expression.
+// `attempt <expr> fetch_error { ... }`, `attempt { ... } fetch_error { ... }`, or a
+// bare `attempt <expr>` that bubbles to the enclosing group. The subject ends where
+// `fetch_error` starts: it is a contextual keyword, so it never continues an
+// expression.
 ExprPtr Parser::parse_attempt(const Token& attempt_token) {
+  if (check(TokenKind::LBrace)) {
+    auto body = parse_block();
+    if (!(check(TokenKind::Identifier) && peek().text == "fetch_error")) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected 'fetch_error' after a grouped 'attempt' block");
+      return make_unique<AttemptExpr>(attempt_token.location, move(body),
+                                      vector<AttemptArm>{});
+    }
+    advance();  // 'fetch_error'
+    return make_unique<AttemptExpr>(attempt_token.location, move(body),
+                                    parse_fetch_error_arms());
+  }
   ExprPtr subject = parse_expression();
   if (!(check(TokenKind::Identifier) && peek().text == "fetch_error")) {
-    error_at(peek(), diag::kExpectedToken,
-             "expected 'fetch_error' after the attempted expression");
-    return make_unique<AttemptExpr>(attempt_token.location, move(subject),
-                                    vector<AttemptArm>{});
+    // No handler here: the error bubbles to the enclosing grouped attempt.
+    return make_unique<AttemptExpr>(attempt_token.location, move(subject));
   }
   advance();  // 'fetch_error'
+  return make_unique<AttemptExpr>(attempt_token.location, move(subject),
+                                  parse_fetch_error_arms());
+}
+
+// `{ error_type A OR B: ... }` - the handler list both attempt forms share.
+vector<AttemptArm> Parser::parse_fetch_error_arms() {
   expect(TokenKind::LBrace, "to open the 'fetch_error' arms");
   vector<AttemptArm> arms;
   while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
@@ -3388,7 +3411,15 @@ ExprPtr Parser::parse_attempt(const Token& attempt_token) {
     arms.push_back(move(arm));
   }
   expect(TokenKind::RBrace, "to close the 'fetch_error' block");
-  return make_unique<AttemptExpr>(attempt_token.location, move(subject), move(arms));
+  return arms;
+}
+
+// `resolve <expr>;`: the value a grouped attempt produces on this path.
+StmtPtr Parser::parse_resolve() {
+  const Token token = advance();  // 'resolve'
+  ExprPtr value = parse_expression();
+  expect(TokenKind::Semicolon, "after the 'resolve' value");
+  return make_unique<ResolveStmt>(token.location, move(value));
 }
 
 // `fallback <expr>;`: the value this arm contributes to the enclosing attempt.

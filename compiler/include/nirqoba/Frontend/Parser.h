@@ -113,6 +113,10 @@ class Parser {
   ExprPtr parse_attempt(const Token& attempt_token);
   // `fallback <expr>;`, legal only inside a `fetch_error` arm.
   StmtPtr parse_fallback();
+  // `resolve <expr>;`, legal only inside a grouped attempt body or its arms.
+  StmtPtr parse_resolve();
+  // The `{ error_type ... }` arm list both attempt forms share.
+  std::vector<AttemptArm> parse_fetch_error_arms();
   ExprPtr parse_array_literal();
   ExprPtr parse_struct_init(std::string struct_name, SourceLocation location);
   std::vector<ExprPtr> parse_argument_list();

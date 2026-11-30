@@ -64,15 +64,32 @@ class TirBuilder {
   // `if` that also projects the payload evaluates the subject exactly once.
   tir::Value lower_is_test(const IsExpr& test, tir::Value subject,
                            tir::Function& function);
-  // `attempt <expr> fetch_error { ... }`: branches on the Result tag, routes the
-  // error through the matching arm, and merges every `fallback` into one value.
+  // `attempt <expr> fetch_error { ... }`, `attempt { ... } fetch_error { ... }`,
+  // and the bare `attempt <expr>` that bubbles. Routes the error through the
+  // matching arm and merges every `resolve`/`fallback` into one value.
   tir::Value lower_attempt(const AttemptExpr& attempt, tir::Function& function);
+  tir::Value lower_attempt_bubble(const AttemptExpr& attempt,
+                                  tir::Function& function);
+  tir::Value lower_attempt_grouped(const AttemptExpr& attempt,
+                                   tir::Function& function);
+  // The variant chain and arm bodies shared by every attempt form. The caller has
+  // stored the error in `error_slot` and branched to the dispatch point.
+  void lower_attempt_routing(const AttemptExpr& attempt, tir::Value error_slot,
+                             tir::Value result_slot, int merge_label,
+                             tir::Function& function);
   // The attempt a `fallback` currently yields to.
   struct AttemptContext {
     tir::Value result_slot;
     int merge_label = -1;
   };
   std::vector<AttemptContext> attempt_stack_;
+  // Where a bare `attempt <expr>` sends its error: the enclosing group's slot and
+  // the block label that dispatches it to that group's arms.
+  struct ErrorRoute {
+    tir::Value error_slot;
+    int dispatch_label = -1;
+  };
+  std::vector<ErrorRoute> error_routes_;
   // is_ok/is_err/unwrap/unwrap_err over an already-lowered Result box.
   tir::Value lower_result_operation(const CallExpr& call, const tir::Value& box,
                                     tir::Function& function);

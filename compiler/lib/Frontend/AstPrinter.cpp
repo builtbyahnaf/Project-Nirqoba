@@ -448,6 +448,10 @@ class Printer {
       }
       case Expr::Kind::Attempt: {
         const auto& attempt = static_cast<const AttemptExpr&>(expr);
+        if (attempt.form() == AttemptForm::Grouped)
+          return std::string("attempt { ... } fetch_error { ... }");
+        if (attempt.form() == AttemptForm::Bubble)
+          return "attempt " + expression(attempt.subject());
         return "attempt " + expression(attempt.subject()) + " fetch_error { ... }";
       }
       case Expr::Kind::Is: {

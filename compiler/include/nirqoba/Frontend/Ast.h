@@ -601,6 +601,7 @@ class Stmt {
     Label,
     Return,
     Fallback,
+    Resolve,
     DeferredCleanup,
     TaskScope,
     StreamFor,
@@ -1525,17 +1526,43 @@ struct AttemptArm {
   std::vector<int> resolved_tags;
 };
 
-// `attempt <expr> fetch_error { ... }`: resolves a `Result<T, E>` where it is
-// written. Every arm names the error variants it handles and yields the success
-// value through `fallback`, so the expression always produces a `T`.
+// Which shape an `attempt` expression takes. The inline form resolves one Result
+// where it is written; the grouped form is a scope whose `attempt <expr>`
+// statements bubble to its handler; the bubble form is one of those statements,
+// legal only inside a group.
+enum class AttemptForm { Inline, Grouped, Bubble };
+
+// `attempt <expr> fetch_error { ... }`, `attempt { ... } fetch_error { ... }`, or a
+// bare `attempt <expr>` inside a group. Every form produces a value or bubbles an
+// error to the nearest handler.
 class AttemptExpr : public Expr {
  public:
+  // `attempt <expr> fetch_error { ... }`: the inline form.
   AttemptExpr(SourceLocation location, ExprPtr subject, std::vector<AttemptArm> arms)
-      : Expr(Kind::Attempt, std::move(location)), subject_(std::move(subject)),
+      : Expr(Kind::Attempt, std::move(location)),
+        form_(AttemptForm::Inline),
+        subject_(std::move(subject)),
         arms_(std::move(arms)) {}
 
+  // `attempt { ... } fetch_error { ... }`: the grouped form.
+  AttemptExpr(SourceLocation location, std::unique_ptr<BlockStmt> body,
+              std::vector<AttemptArm> arms)
+      : Expr(Kind::Attempt, std::move(location)),
+        form_(AttemptForm::Grouped),
+        body_(std::move(body)),
+        arms_(std::move(arms)) {}
+
+  // `attempt <expr>` with no handler: unwraps on success, bubbles on failure.
+  AttemptExpr(SourceLocation location, ExprPtr subject)
+      : Expr(Kind::Attempt, std::move(location)),
+        form_(AttemptForm::Bubble),
+        subject_(std::move(subject)) {}
+
+  AttemptForm form() const { return form_; }
   const Expr& subject() const { return *subject_; }
   ExprPtr& subject_ref() { return subject_; }
+  const BlockStmt& body() const { return *body_; }
+  BlockStmt& body_ref() { return *body_; }
   const std::vector<AttemptArm>& arms() const { return arms_; }
   std::vector<AttemptArm>& arms_mut() { return arms_; }
   // Type of the implicit `error` binding inside every arm.
@@ -1545,10 +1572,26 @@ class AttemptExpr : public Expr {
   void set_ok_tag(int tag) { ok_tag_ = tag; }
 
  private:
+  AttemptForm form_;
   ExprPtr subject_;
+  std::unique_ptr<BlockStmt> body_;
   std::vector<AttemptArm> arms_;
   Type error_type_;
   int ok_tag_ = -1;
+};
+
+// `resolve <expr>;`: yields the value of an enclosing grouped `attempt`. It ends the
+// path it is on, the way `return` ends a function, so it is the last statement of a
+// `fetch_error` arm that recovers and the ordinary way a group produces a value.
+class ResolveStmt : public Stmt {
+ public:
+  ResolveStmt(SourceLocation location, ExprPtr value)
+      : Stmt(Kind::Resolve, std::move(location)), value_(std::move(value)) {}
+  const Expr& value() const { return *value_; }
+  ExprPtr& value_ref() { return value_; }
+
+ private:
+  ExprPtr value_;
 };
 
 // `fallback <expr>;`: the value the enclosing `attempt` produces when its arm is

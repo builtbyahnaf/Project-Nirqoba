@@ -716,6 +716,7 @@ static bool statement_can_fall_through(const Stmt& stmt) {
     // `fallback` branches to the attempt's merge point, so it never falls into the
     // statement after it.
     case Stmt::Kind::Fallback:
+    case Stmt::Kind::Resolve:
       return false;
     case Stmt::Kind::Block:
       return block_falls_through(static_cast<const BlockStmt&>(stmt));
@@ -2040,6 +2041,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
 }
 
 void TypeChecker::check_function(FunctionDecl& function) {
+  labels_inside_groups_.clear();
   // A foreign declaration has no body. Its parameters are a C ABI, not a
   // Nirqoba scope, so there is no scope to open and no cleanup to prove.
   if (function.is_external()) return;
@@ -2198,6 +2200,29 @@ void TypeChecker::check_block(BlockStmt& block) {
 
 void TypeChecker::check_statement(Stmt& statement) {
   switch (statement.kind()) {
+    case Stmt::Kind::Resolve: {
+      auto& resolve = static_cast<ResolveStmt&>(statement);
+      if (attempt_group_stack_.empty()) {
+        diagnostics_.error(diag::kTypeMismatch, resolve.location(),
+                           "'resolve' is only valid inside a grouped attempt "
+                           "block; it yields that block's value");
+        return;
+      }
+      const Type actual = check_expression(*resolve.value_ref());
+      AttemptGroup& group = attempt_group_stack_.back();
+      if (!actual.is_valid()) return;
+      if (group.value_type.is_valid()) {
+        if (actual != group.value_type) {
+          diagnostics_.error(diag::kTypeMismatch, resolve.location(),
+                             "'resolve' yields '" + actual.to_string() +
+                                 "', but this attempt already yields '" +
+                                 group.value_type.to_string() + "'");
+        }
+        return;
+      }
+      group.value_type = actual;
+      return;
+    }
     case Stmt::Kind::Fallback: {
       auto& fallback = static_cast<FallbackStmt&>(statement);
       if (attempt_result_types_.empty()) {
@@ -4518,6 +4543,30 @@ void TypeChecker::check_label(LabelStmt& statement) {
 }
 
 void TypeChecker::check_goto(GotoStmt& statement) {
+  // A jump may not enter or leave an attempt: the block's routing state and its
+  // initialized locals are only valid along the paths the block itself builds.
+  if (!attempt_group_labels_.empty()) {
+    if (attempt_group_labels_.back().count(statement.label()) == 0) {
+      diagnostics_.error(diag::kInvalidGoto, statement.location(),
+                         "'goto " + statement.label() +
+                             "' cannot leave an attempt block");
+    } else {
+      // A jump within the block would still skip the routing the block builds, so
+      // the only accepted form is a jump that never crosses the boundary, and there
+      // is none inside a group today.
+      diagnostics_.error(diag::kInvalidGoto, statement.location(),
+                         "'goto' inside an attempt block is not supported; use "
+                         "'resolve', 'fallback' or a nested block");
+    }
+    return;
+  }
+  if (attempt_group_labels_.empty() &&
+      labels_inside_groups_.count(statement.label()) != 0) {
+    diagnostics_.error(diag::kInvalidGoto, statement.location(),
+                       "'goto " + statement.label() +
+                           "' cannot enter an attempt block");
+    return;
+  }
   for (const std::string& label : function_labels_) {
     if (label == statement.label()) return;
   }
@@ -5505,18 +5554,47 @@ void TypeChecker::check_return(ReturnStmt& statement) {
   }
 }
 
-// `attempt <expr> fetch_error { ... }`. The subject must be a `Result<T, E>`; every
-// arm names error variants of `E` (or is `default`), sees the error as `error`, and
-// must leave control so the expression always produces a `T`.
-Type TypeChecker::check_attempt(AttemptExpr& attempt) {
-  const Type subject_type = check_expression(const_cast<Expr&>(attempt.subject()));
-  if (!subject_type.is_valid()) return Type::error();
-  if (!subject_type.is_adt()) {
-    diagnostics_.error(diag::kTypeMismatch, attempt.location(),
-                       "'attempt' needs a 'Result<T, E>' value, not '" +
-                           subject_type.to_string() + "'");
-    return Type::error();
+// Labels declared inside a group body. A nested attempt's own body is reached only
+// through an expression, so it is not walked: its labels belong to that group.
+static void collect_group_labels(const Stmt& statement,
+                                 std::unordered_set<std::string>& labels) {
+  switch (statement.kind()) {
+    case Stmt::Kind::Label: {
+      const auto& label = static_cast<const LabelStmt&>(statement);
+      labels.insert(label.name());
+      if (label.body()) collect_group_labels(*label.body(), labels);
+      return;
+    }
+    case Stmt::Kind::Block: {
+      for (const StmtPtr& child : static_cast<const BlockStmt&>(statement).statements())
+        collect_group_labels(*child, labels);
+      return;
+    }
+    case Stmt::Kind::If: {
+      const auto& branch = static_cast<const IfStmt&>(statement);
+      collect_group_labels(branch.then_branch(), labels);
+      if (branch.else_branch()) collect_group_labels(*branch.else_branch(), labels);
+      return;
+    }
+    case Stmt::Kind::While:
+      collect_group_labels(static_cast<const WhileStmt&>(statement).body(), labels);
+      return;
+    case Stmt::Kind::Switch: {
+      for (const SwitchCase& arm : static_cast<const SwitchStmt&>(statement).cases())
+        if (arm.body) collect_group_labels(*arm.body, labels);
+      return;
+    }
+    default:
+      return;
   }
+}
+
+// The success and error payloads of a `Result<T, E>` shape, or false when the type
+// is not one. `Ok` and `Err` must both carry a payload, because an attempt always
+// needs a value to produce and an error to route.
+static bool result_payloads(const Type& subject_type, Type& value_type,
+                            Type& error_type, int& ok_tag) {
+  if (!subject_type.is_adt()) return false;
   const AdtVariant* ok_variant = nullptr;
   const AdtVariant* err_variant = nullptr;
   for (const AdtVariant& variant : subject_type.adt_variants()) {
@@ -5524,17 +5602,21 @@ Type TypeChecker::check_attempt(AttemptExpr& attempt) {
     else if (variant.name == "Err") err_variant = &variant;
   }
   if (ok_variant == nullptr || err_variant == nullptr ||
-      !ok_variant->has_payload() || !err_variant->has_payload()) {
-    diagnostics_.error(diag::kTypeMismatch, attempt.location(),
-                       "'attempt' needs a 'Result<T, E>' with 'Ok(T)' and 'Err(E)' "
-                       "payloads");
-    return Type::error();
-  }
-  const Type value_type = resolve_aggregate_type(ok_variant->payload_type());
-  const Type error_type = resolve_aggregate_type(err_variant->payload_type());
-  attempt.set_ok_tag(ok_variant->tag);
-  attempt.set_error_type(error_type);
+      !ok_variant->has_payload() || !err_variant->has_payload())
+    return false;
+  value_type = ok_variant->payload_type();
+  error_type = err_variant->payload_type();
+  ok_tag = ok_variant->tag;
+  return true;
+}
 
+// The arm list every attempt form shares. `value_type` is invalid for a statement
+// group, where `fallback` is still legal but `resolve` is what carries a value out.
+void TypeChecker::check_attempt_arms(std::vector<AttemptArm>& arms,
+                                     const Type& error_type,
+                                     const Type& value_type,
+                                     const SourceLocation& location,
+                                     bool require_termination) {
   // A payload-carrying error is an ADT; a payload-free one is the ordinary enum
   // catalog, and its variants are the integer constants the arms name.
   std::vector<std::pair<std::string, long long>> error_variants;
@@ -5548,7 +5630,7 @@ Type TypeChecker::check_attempt(AttemptExpr& attempt) {
 
   bool has_default = false;
   std::unordered_set<long long> covered;
-  for (AttemptArm& arm : attempt.arms_mut()) {
+  for (AttemptArm& arm : arms) {
     if (arm.is_default) {
       if (has_default) {
         diagnostics_.error(diag::kTypeMismatch, arm.location,
@@ -5594,7 +5676,7 @@ Type TypeChecker::check_attempt(AttemptExpr& attempt) {
   if (!has_default) {
     for (const auto& variant : error_variants) {
       if (covered.count(variant.second) == 0) {
-        diagnostics_.error(diag::kTypeMismatch, attempt.location(),
+        diagnostics_.error(diag::kTypeMismatch, location,
                            "this 'fetch_error' does not handle 'error_type " +
                                variant.first + "'; add the arm or an "
                                "'error_type default'");
@@ -5603,20 +5685,100 @@ Type TypeChecker::check_attempt(AttemptExpr& attempt) {
   }
 
   attempt_result_types_.push_back(value_type);
-  for (AttemptArm& arm : attempt.arms_mut()) {
+  for (AttemptArm& arm : arms) {
     if (!arm.body) continue;
     symbols_.push_scope();
     Symbol error_symbol{"error", error_type, BindingKind::Let, arm.location};
     symbols_.declare(std::move(error_symbol));
     check_statement(*arm.body);
     symbols_.pop_scope();
-    if (statement_can_fall_through(*arm.body)) {
+    if (require_termination && statement_can_fall_through(*arm.body)) {
       diagnostics_.error(diag::kTypeMismatch, arm.location,
-                         "every 'fetch_error' arm must leave control: 'fallback "
-                         "<value>;', 'return', or 'panic(...)'");
+                         "every 'fetch_error' arm must leave control: 'resolve "
+                         "<value>;', 'fallback <value>;', 'return', or 'panic(...)'");
     }
   }
   attempt_result_types_.pop_back();
+}
+
+// `attempt { ... } fetch_error { ... }`. The body decides the error type: every
+// `attempt <expr>` inside it must produce the same `E`. `resolve` decides the value
+// type; a block with no `resolve` is a statement group and produces nothing.
+Type TypeChecker::check_grouped_attempt(AttemptExpr& attempt) {
+  attempt_group_stack_.push_back(AttemptGroup{});
+  attempt_group_labels_.emplace_back();
+  collect_group_labels(attempt.body(), attempt_group_labels_.back());
+  for (const std::string& label : attempt_group_labels_.back())
+    labels_inside_groups_.insert(label);
+
+  check_block(attempt.body_ref());
+  const AttemptGroup group = attempt_group_stack_.back();
+
+  if (!group.error_type.is_valid()) {
+    // A block with no fallible operation of its own is legal: it is a grouping
+    // scope whose `resolve` supplies the value. Handlers could never run, so only
+    // spelling them is rejected.
+    if (!attempt.arms().empty()) {
+      diagnostics_.error(
+          diag::kTypeMismatch, attempt.location(),
+          "this 'fetch_error' can never run: the block has no 'attempt <expr>' to "
+          "produce an error");
+    }
+  } else {
+    attempt.set_error_type(group.error_type);
+    attempt.set_ok_tag(-1);
+    check_attempt_arms(attempt.arms_mut(), group.error_type, group.value_type,
+                       attempt.location(), /*require_termination=*/false);
+  }
+
+  attempt_group_labels_.pop_back();
+  attempt_group_stack_.pop_back();
+  if (group.value_type.is_valid()) return group.value_type;
+  return Type::void_type();
+}
+
+// `attempt <expr> fetch_error { ... }`, and the bare `attempt <expr>` that bubbles to
+// the enclosing group.
+Type TypeChecker::check_attempt(AttemptExpr& attempt) {
+  if (attempt.form() == AttemptForm::Grouped) return check_grouped_attempt(attempt);
+
+  const Type subject_type = check_expression(*attempt.subject_ref());
+  if (!subject_type.is_valid()) return Type::error();
+  Type value_type;
+  Type error_type;
+  int ok_tag = -1;
+  if (!result_payloads(subject_type, value_type, error_type, ok_tag)) {
+    diagnostics_.error(diag::kTypeMismatch, attempt.location(),
+                       "'attempt' needs a 'Result<T, E>' value, not '" +
+                           subject_type.to_string() + "'");
+    return Type::error();
+  }
+  value_type = resolve_aggregate_type(value_type);
+  error_type = resolve_aggregate_type(error_type);
+  attempt.set_ok_tag(ok_tag);
+  attempt.set_error_type(error_type);
+
+  if (attempt.form() == AttemptForm::Bubble) {
+    if (attempt_group_stack_.empty()) {
+      diagnostics_.error(diag::kTypeMismatch, attempt.location(),
+                         "'attempt <expr>' needs a 'fetch_error' block, or an "
+                         "enclosing grouped 'attempt' to bubble to");
+      return Type::error();
+    }
+    AttemptGroup& group = attempt_group_stack_.back();
+    if (group.error_type.is_valid() && group.error_type != error_type) {
+      diagnostics_.error(diag::kTypeMismatch, attempt.location(),
+                         "this 'attempt' produces error '" + error_type.to_string() +
+                             "', but the enclosing block handles '" +
+                             group.error_type.to_string() + "'");
+    } else {
+      group.error_type = error_type;
+    }
+    return value_type;
+  }
+
+  check_attempt_arms(attempt.arms_mut(), error_type, value_type, attempt.location(),
+                     /*require_termination=*/true);
   return value_type;
 }
 

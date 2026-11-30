@@ -241,9 +241,20 @@ class TypeChecker {
 
   Type check_expression(Expr& expr);
   Type check_closure(ClosureExpr& closure);
-  // `attempt <expr> fetch_error { ... }`: checks the Result subject, the error
-  // variants each arm names, exhaustiveness, and that every arm leaves control.
+  // `attempt <expr> fetch_error { ... }`, `attempt { ... } fetch_error { ... }`,
+  // and the bare `attempt <expr>` that bubbles. Checks the Result subject, the
+  // error variants each arm names, exhaustiveness, and that every arm leaves
+  // control.
   Type check_attempt(AttemptExpr& attempt);
+  Type check_grouped_attempt(AttemptExpr& attempt);
+  // The arm list every attempt form shares: variant resolution, exhaustiveness,
+  // the implicit `error` binding, and terminality.
+  // `require_termination` is true for the inline form, where an arm must produce the
+  // assigned value, and false for a grouped block, where an arm may simply return to
+  // the statement after the block.
+  void check_attempt_arms(std::vector<AttemptArm>& arms, const Type& error_type,
+                          const Type& value_type, const SourceLocation& location,
+                          bool require_termination);
   Type check_indirect_call(CallExpr& call);
   const Symbol* lookup_symbol_or_capture(const std::string& name);
   bool try_degrade_to_c_fn_ptr(Expr& expr, const Type& expected_c_fn_type,
@@ -366,6 +377,18 @@ class TypeChecker {
   // Result types of the `attempt` expressions whose arms are being checked; a
   // `fallback` yields to the innermost one.
   std::vector<Type> attempt_result_types_;
+  // The grouped attempt currently being checked: the error type its bubbles agree
+  // on, and the value type its `resolve` statements produce.
+  struct AttemptGroup {
+    Type error_type;
+    Type value_type;
+  };
+  std::vector<AttemptGroup> attempt_group_stack_;
+  // Labels declared inside each active group body (nested groups excluded), so a
+  // `goto` can be rejected for crossing an attempt boundary.
+  std::vector<std::unordered_set<std::string>> attempt_group_labels_;
+  // Every label that lives inside some group of the current function.
+  std::unordered_set<std::string> labels_inside_groups_;
   bool current_return_shared_ = false;
   std::string current_return_resource_domain_;
   std::string current_return_borrow_parameter_;
