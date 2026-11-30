@@ -1356,6 +1356,36 @@ class InterfaceDecl {
   Visibility visibility_;
 };
 
+// `impl Shape for Circle { f64 function area() { ... } }`: the methods one type
+// provides for one interface. The parser moves the bodies out as ordinary
+// functions, the way a class method becomes one, so Sema and lowering see a
+// method as a function whose first parameter is the receiver.
+class ImplDecl {
+ public:
+  ImplDecl(std::string interface_name, std::string target_name,
+           std::vector<std::unique_ptr<FunctionDecl>> methods,
+           SourceLocation location, Visibility visibility = Visibility::Public)
+      : interface_name_(std::move(interface_name)),
+        target_name_(std::move(target_name)),
+        methods_(std::move(methods)),
+        location_(std::move(location)),
+        visibility_(visibility) {}
+
+  const std::string& interface_name() const { return interface_name_; }
+  const std::string& target_name() const { return target_name_; }
+  const std::vector<std::unique_ptr<FunctionDecl>>& methods() const { return methods_; }
+  std::vector<std::unique_ptr<FunctionDecl>>& methods() { return methods_; }
+  const SourceLocation& location() const { return location_; }
+  Visibility visibility() const { return visibility_; }
+
+ private:
+  std::string interface_name_;
+  std::string target_name_;
+  std::vector<std::unique_ptr<FunctionDecl>> methods_;
+  SourceLocation location_;
+  Visibility visibility_;
+};
+
 class Program {
  public:
   const ModuleDecl* module_decl() const { return module_.get(); }
@@ -1407,6 +1437,19 @@ class Program {
   std::vector<AsyncLink>& async_links() { return async_links_; }
   const std::vector<AsyncLink>& async_links() const { return async_links_; }
 
+  // The method each `impl` provided, as the ordinary function it became.
+  struct ImplMethodLink {
+    std::string interface_name;
+    std::string target_name;
+    std::string method_name;
+    FunctionDecl* declaration = nullptr;
+  };
+  std::vector<ImplMethodLink>& impl_methods() { return impl_methods_; }
+  const std::vector<ImplMethodLink>& impl_methods() const { return impl_methods_; }
+
+  std::vector<std::unique_ptr<ImplDecl>>& impls() { return impls_; }
+  const std::vector<std::unique_ptr<ImplDecl>>& impls() const { return impls_; }
+
   std::vector<std::unique_ptr<InterfaceDecl>>& interfaces() { return interfaces_; }
   const std::vector<std::unique_ptr<InterfaceDecl>>& interfaces() const {
     return interfaces_;
@@ -1422,6 +1465,8 @@ class Program {
   std::vector<std::unique_ptr<ClassDecl>> classes_;
   std::vector<std::unique_ptr<TraitDecl>> traits_;
   std::vector<std::unique_ptr<InterfaceDecl>> interfaces_;
+  std::vector<std::unique_ptr<ImplDecl>> impls_;
+  std::vector<ImplMethodLink> impl_methods_;
   std::vector<MethodLink> methods_;
   std::vector<AsyncLink> async_links_;
 };

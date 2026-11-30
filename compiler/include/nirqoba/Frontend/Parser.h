@@ -65,6 +65,7 @@ class Parser {
   std::unique_ptr<ClassDecl> parse_class(Visibility visibility);
   std::unique_ptr<TraitDecl> parse_trait(Visibility visibility);
   std::unique_ptr<InterfaceDecl> parse_interface(Visibility visibility);
+  std::unique_ptr<ImplDecl> parse_impl(Visibility visibility);
   // The member list a trait or interface body holds: method signatures only.
   std::vector<std::unique_ptr<FunctionDecl>> parse_prototype_members(const char* owner);
   StmtPtr parse_stream_for();
