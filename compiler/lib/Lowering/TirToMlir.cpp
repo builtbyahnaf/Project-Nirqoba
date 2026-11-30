@@ -3110,7 +3110,8 @@ class FunctionTranslator {
       return false;
     }
     if (type.is_struct()) {
-      const Type resolved = declared_payload(type);
+      const Type resolved =
+          type.struct_fields().empty() ? declared_payload(type) : type;
       const std::string key = "s:" + resolved.struct_name();
       if (!active.insert(key).second) return false;
       bool found = false;
@@ -3159,7 +3160,8 @@ class FunctionTranslator {
       return false;
     }
     if (type.is_struct()) {
-      const Type resolved = declared_payload(type);
+      const Type resolved =
+          type.struct_fields().empty() ? declared_payload(type) : type;
       const std::string key = "s:" + resolved.struct_name();
       if (!active.insert(key).second) return false;
       bool found = false;
@@ -3751,7 +3753,8 @@ class FunctionTranslator {
       for (std::size_t index = type.array_length(); index-- > 0;)
         visit(type.element_type(), static_cast<int64_t>(index));
     } else if (type.is_struct()) {
-      const Type full_st = declared_payload(type);
+      const Type full_st =
+          type.struct_fields().empty() ? declared_payload(type) : type;
       for (std::size_t index = full_st.struct_fields().size(); index-- > 0;) {
         const int64_t phys =
             aggregate_physical_index(full_st, static_cast<int>(index));
@@ -3843,7 +3846,8 @@ class FunctionTranslator {
       for (std::size_t index = 0; index < type.array_length(); ++index)
         visit(type.element_type(), static_cast<int64_t>(index));
     } else if (type.is_struct()) {
-      const Type full_st = declared_payload(type);
+      const Type full_st =
+          type.struct_fields().empty() ? declared_payload(type) : type;
       for (std::size_t index = 0; index < full_st.struct_fields().size(); ++index) {
         const int64_t phys =
             aggregate_physical_index(full_st, static_cast<int>(index));

@@ -4165,7 +4165,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       }
       if (mem.is_adt_unit_variant()) {
         const Type adt_ty = mem.adt_type();
-        tir::Value constructed = function.allocate_value(adt_ty);
+        tir::Value constructed = function.allocate_value(adt_ty, mem.ownership());
         tir::Op op;
         op.kind = tir::OpKind::AdtConstruct;
         op.location = mem.location();

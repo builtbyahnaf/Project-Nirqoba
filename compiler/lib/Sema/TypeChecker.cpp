@@ -3417,6 +3417,7 @@ BorrowPathSet TypeChecker::find_borrow_paths(const Expr& expression) const {
 void TypeChecker::consume_field_move(Expr& expression, const Type& value_type) {
   if (!contains_owned_array(value_type) ||
       expression.kind() != Expr::Kind::MemberAccess) return;
+  if (static_cast<const MemberAccessExpr&>(expression).is_adt_unit_variant()) return;
   string root;
   string path;
   if (!field_path(expression, root, path)) return;
@@ -7635,7 +7636,13 @@ Type TypeChecker::check_adt_constructor(CallExpr& call,
         (param_ty.is_pointer() || param_ty.is_managed_pointer() ||
          param_ty.is_task())) {
       arg.set_type(param_ty);
-    } else if (arg_ty.is_valid() && param_ty.is_valid() && arg_ty != param_ty) {
+    } else if (arg_ty.is_valid() && param_ty.is_valid() && arg_ty != param_ty &&
+               !(param_ty.is_owned_pointer() && arg_ty.is_pointer() &&
+                 !arg_ty.is_owned_pointer() &&
+                 arg_ty.element_type() == param_ty.element_type()) &&
+               !(param_ty.is_shared_pointer() && arg_ty.is_pointer() &&
+                 !arg_ty.is_shared_pointer() &&
+                 arg_ty.element_type() == param_ty.element_type())) {
       if (param_ty.is_c_function_pointer() &&
           (arg_ty.is_function() || arg_ty.is_c_function_pointer())) {
         try_degrade_to_c_fn_ptr(arg, param_ty, arg.location());
@@ -7745,6 +7752,9 @@ Type TypeChecker::check_adt_method_call(CallExpr& call,
                              "cannot consume '" + src->name +
                                  "' while a borrow is live");
         } else {
+          call.receiver_ref()->set_ownership(src->shared_allocation
+                                                 ? ValueOwnership::Shared
+                                                 : ValueOwnership::Owned);
           call.receiver_ref()->set_transfers_ownership();
           symbols_.mark_allocation_moved(src->allocation_id);
         }
@@ -9068,6 +9078,8 @@ Type TypeChecker::check_call(CallExpr& call) {
 
   unordered_set<string> active_structs;
   function<Type(Type)> resolve_generic_type = [&](Type type) -> Type {
+    if (type.has_type_arguments() || type.is_adt())
+      return resolve_aggregate_type(move(type));
     if (type.is_array())
       return Type::array_type(resolve_generic_type(type.element_type()), type.array_length());
     if (type.is_dynamic_array())
@@ -10015,7 +10027,9 @@ Type TypeChecker::check_call(CallExpr& call) {
     // kinds this release cannot describe - text, arrays, containers, resource
     // handles - still have no walk and stay rejected here.
     const bool payload_has_pointer_walk =
-        aggregate_owns_pointer_fields(payload_type, struct_field_table_);
+        aggregate_owns_pointer_fields(payload_type, struct_field_table_) ||
+        (!manual_allocation_call && payload_type.is_adt() &&
+         adt_owns_resources(payload_type));
     if (requires_deterministic_cleanup(payload_type) &&
         (manual_allocation_call || !arena_payload) && !cyclic_payload &&
         !payload_has_pointer_walk) {
@@ -10483,6 +10497,15 @@ Type TypeChecker::check_call(CallExpr& call) {
         if (root_sym->type.is_adt()) {
           auto recv = make_unique<NameExpr>(call.location(), root_name);
           recv->set_type(root_sym->type);
+          if (root_sym->shared_allocation) {
+            recv->set_ownership(ValueOwnership::Shared);
+          } else if (root_sym->owns_allocation) {
+            recv->set_ownership(ValueOwnership::Owned);
+          } else if (root_sym->borrowed) {
+            recv->set_ownership(root_sym->mutable_borrow
+                                    ? ValueOwnership::MutableBorrowed
+                                    : ValueOwnership::Borrowed);
+          }
           call.set_receiver(move(recv));
           return check_adt_method_call(call, root_sym->type);
         }
