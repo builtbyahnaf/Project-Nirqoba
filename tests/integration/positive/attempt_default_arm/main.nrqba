@@ -1,0 +1,34 @@
+enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+enum FileError {
+    FileDoesNotExist,
+    AccessDenied
+}
+
+Result<int, FileError> function read_value(int mode) {
+    if (mode == 0) {
+        return Result<int, FileError>.Ok(12);
+    }
+    if (mode == 1) {
+        return Result<int, FileError>.Err(FileError.AccessDenied);
+    }
+    return Result<int, FileError>.Err(FileError.FileDoesNotExist);
+}
+
+int function main() {
+    // `error_type default` routes every remaining variant, so the block needs no
+    // per-variant arm. An attempt is an expression, so it fits an assignment as well
+    // as a declaration.
+    var int recovered = 0;
+    recovered = attempt read_value(1) fetch_error {
+        error_type default: fallback 30;
+    };
+    let int ok_value = attempt read_value(0) fetch_error {
+        error_type default: fallback 0;
+    };
+    print(recovered + ok_value);
+    return 0;
+}
