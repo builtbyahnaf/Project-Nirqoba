@@ -1,0 +1,17 @@
+enum Result<T, E> { Ok(T), Err(E) }
+enum E1 { A, B }
+
+Result<int, E1> function step() {
+    return Result<int, E1>.Ok(1);
+}
+
+int function f() {
+    let int v = attempt {
+        resolve attempt step();
+    } fetch_error {
+        error_type default: print(7);
+    };
+    return v;
+}
+
+int function main() { return 0; }
