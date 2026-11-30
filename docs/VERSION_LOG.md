@@ -12,6 +12,40 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.861-beta
+
+### Summary of Changes (since `0.847-beta`)
+
+Release label `0.847-beta` -> `0.861-beta`. Macro Phase 16a delivers user-defined
+generics and payload-bearing enums (algebraic data types), the type-system groundwork
+for value-based error handling. `attempt`/`fetch_error` and `is` are reserved for 16b.
+
+#### User-Defined Generics
+
+- `struct Box<T> { T value; }` and `enum Option<T> { Some(T), None }` accept type
+  parameters. Usages such as `Box<int>` and `Option<Box<int>>` are monomorphized lazily
+  during semantic analysis into concrete struct/enum entries, with arity and type
+  mismatch diagnostics.
+
+#### Payload-Bearing Enums (ADTs)
+
+- `enum Option<T> { Some(T), None }`, multi-field variants (`Rect(int, int)`), and
+  recursive variants through `owned ptr` parse and type-check. `switch` destructures
+  variants (`case Option.Some(v):`) and is checked for exhaustiveness.
+- Built-in ADT methods: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap`,
+  `unwrap_err`, `unwrap_or`.
+
+#### Memory Layout, TIR, and CDMM
+
+- An ADT lowers to `{ i32 tag, [N x unit] payload }` with the tag at offset 0 and the
+  union aligned for the largest variant.
+- New TIR operations `tir.adt_construct`, `tir.adt_tag`, and `tir.adt_project`.
+- CDMM drop-walks (`__nrq_adt_drop_<mangle>`) read the tag at runtime and release only
+  the active payload; empty and trivial variants (`None`, `Err(int)`) are skipped.
+  Cleared ADT slots carry tag `-1`, so repeated drops are no-ops.
+
+---
+
 ## Version 0.847-beta
 
 ### Summary of Changes (since `0.831-beta`)
