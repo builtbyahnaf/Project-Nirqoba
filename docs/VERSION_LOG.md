@@ -12,6 +12,56 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.918-beta
+
+### Summary of Changes (since `0.891-beta`)
+
+Release label `0.891-beta` -> `0.918-beta`. Macro Phase 16e finishes the error-handling
+contract: a grouped attempt block now has an enforced failure point, a statement form
+and an expression form with different obligations, and a failure releases exactly the
+locals the block owns before the handler runs. That last part is what replaces stack
+unwinding, which Nirqoba does not have.
+
+#### Explicit failure points
+
+- Inside `attempt { ... }`, a call that returns a `Result<T, E>` must be written
+  `attempt call(...)`. An unmarked fallible call - in a binding or as a statement - is
+  reported where it is written, naming both the call and the `attempt` form to use.
+  The block then no longer also complains that its handler is unreachable.
+
+#### Statement and expression forms
+
+- An expression block (one whose `resolve` supplies a value) must let every
+  `fetch_error` arm produce that value: falling out of an arm is an error.
+- A statement block produces nothing. Its arms may simply finish, and execution
+  continues at the statement after the block. `fallback` is rejected there, because
+  there is no value for it to yield.
+- `return` inside either form still returns from the enclosing function, and `goto`
+  still may not cross the block boundary.
+
+#### CDMM drop walk
+
+- Each grouped block records the deferred-cleanup depth it was entered at. When an
+  `attempt <expr>` inside it fails, the error is stored and then every cleanup of the
+  block's own scope is emitted on that edge before control jumps to the handler: the
+  locals initialized before the failure point are released in the same LIFO order the
+  ordinary block exit uses, and nothing belonging to the enclosing scopes is touched.
+- The success path is unchanged: the block's own scope releases its values at its end,
+  so a value is dropped exactly once on every path.
+
+#### Tests
+
+- `attempt_block_drop_walk`: an owned text buffer is live when an inner attempt fails;
+  the handler runs, and the live count returns to zero before the statement after the
+  block, on the failure path exactly as on the success path.
+- `attempt_block_nested_drop_walk`: the inner block's buffer is released by the inner
+  failure while the outer buffer survives, and the outer buffer is released at the end
+  of the outer block.
+- Rejection of a missing `attempt` prefix (binding and statement), of `fallback` in a
+  statement block, and of an expression-block arm that does not decide the value.
+
+---
+
 ## Version 0.891-beta
 
 ### Summary of Changes (since `0.883-beta`)
