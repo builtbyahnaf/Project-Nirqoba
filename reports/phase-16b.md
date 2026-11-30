@@ -87,6 +87,10 @@ Negative: `is_binding_out_of_scope`, `is_unknown_variant`, `attempt_non_exhausti
 
 ## 5. Known boundaries
 
+* The grouped form `attempt { ... } fetch_error { ... }` (with `yield`, statement and
+  expression blocks, and the nested-bubbling rules) is specified in
+  `project_context/Error_Handling_in_Nirqoba.md` section 4 but is **not implemented**
+  in this release. Only the inline form `attempt <expr> fetch_error { ... }` exists.
 * `Result` must be the source-declared ADT (`enum Result<T, E> { Ok(T), Err(E) }`). The
   earlier built-in `Result<T, E>` struct box (`Type::result_type`) is a different
   representation and is not accepted by `attempt`; the checker says so by naming the type
