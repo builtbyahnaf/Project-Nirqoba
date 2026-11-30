@@ -88,6 +88,10 @@ class TirBuilder {
   struct ErrorRoute {
     tir::Value error_slot;
     int dispatch_label = -1;
+    // Deferred-cleanup depth when the block was entered. A failing `attempt` inside
+    // the block releases everything the block owns up to that point before jumping,
+    // which is the static replacement for stack unwinding.
+    std::size_t deferred_depth = 0;
   };
   std::vector<ErrorRoute> error_routes_;
   // is_ok/is_err/unwrap/unwrap_err over an already-lowered Result box.

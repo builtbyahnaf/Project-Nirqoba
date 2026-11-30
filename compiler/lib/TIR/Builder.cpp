@@ -3156,6 +3156,12 @@ tir::Value TirBuilder::lower_attempt_bubble(const AttemptExpr& attempt,
       error_store.result = route.error_slot;
       function.add_operation(std::move(error_store));
     }
+    // The drop walk: everything this block owns and has initialized so far is
+    // released here, before control leaves for the handler. Nirqoba has no stack
+    // unwinding, so this is what makes an early failure cost exactly the locals it
+    // abandoned and nothing else. The error slot is already stored, so releasing the
+    // block's own values cannot disturb the error being carried out.
+    emit_deferred_from(route.deferred_depth, function);
     tir::Op bubble;
     bubble.kind = tir::OpKind::Branch;
     bubble.location = attempt.location();
@@ -3208,7 +3214,8 @@ tir::Value TirBuilder::lower_attempt_grouped(const AttemptExpr& attempt,
   const int merge_label = function.allocate_label();
 
   if (routes_errors)
-    error_routes_.push_back(ErrorRoute{error_slot, dispatch_label});
+    error_routes_.push_back(
+        ErrorRoute{error_slot, dispatch_label, deferred_expressions_.size()});
   attempt_stack_.push_back(AttemptContext{result_slot, merge_label});
   lower_block(attempt.body(), function);
   if (!block_terminated(function)) {
