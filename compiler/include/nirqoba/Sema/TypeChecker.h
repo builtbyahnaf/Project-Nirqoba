@@ -417,6 +417,12 @@ class TypeChecker {
   std::vector<std::unordered_set<std::string>> attempt_group_labels_;
   // Every label that lives inside some group of the current function.
   std::unordered_set<std::string> labels_inside_groups_;
+  // How many grouped attempt bodies enclose the statement being checked. Inside
+  // one, a fallible call is only ever reached through `attempt <expr>`.
+  int attempt_group_depth_ = 0;
+  // How many missing-`attempt` reports the body currently being checked produced,
+  // so the block itself does not also complain that its handler is unreachable.
+  int missing_attempt_prefix_count_ = 0;
   bool current_return_shared_ = false;
   std::string current_return_resource_domain_;
   std::string current_return_borrow_parameter_;

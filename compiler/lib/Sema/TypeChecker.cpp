@@ -9,6 +9,17 @@
 namespace nirq {
 using namespace std;
 
+// A value a call may fail with: the built-in `Result<T, E>` box, or a declared
+// payload-bearing enum whose variants include `Err`. Anything else cannot carry a
+// failure for an `attempt` block to route.
+static bool type_is_fallible_result(const Type& type) {
+  if (type.is_result()) return true;
+  if (!type.is_adt()) return false;
+  for (const AdtVariant& variant : type.adt_variants())
+    if (variant.name == "Err") return true;
+  return false;
+}
+
 static const Symbol* find_root_symbol(const Expr& expr,
                                       const SymbolTable& symbols);
 
@@ -2246,6 +2257,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
 
 void TypeChecker::check_function(FunctionDecl& function) {
   labels_inside_groups_.clear();
+  attempt_group_depth_ = 0;
   // A foreign declaration has no body. Its parameters are a C ABI, not a
   // Nirqoba scope, so there is no scope to open and no cleanup to prove.
   if (function.is_external()) return;
@@ -2436,6 +2448,16 @@ void TypeChecker::check_statement(Stmt& statement) {
         return;
       }
       const Type expected = attempt_result_types_.back();
+      if (!expected.is_valid()) {
+        // A statement block produces nothing: its handler either leaves control
+        // itself or falls through to the statement after the block.
+        diagnostics_.error(diag::kTypeMismatch, fallback.location(),
+                           "'fallback' needs an 'attempt' that produces a value; a "
+                           "statement 'attempt' block falls through to the code after "
+                           "it");
+        check_expression(const_cast<Expr&>(fallback.value()));
+        return;
+      }
       const Type actual = check_expression(const_cast<Expr&>(fallback.value()));
       if (actual.is_valid() && expected.is_valid() && actual != expected) {
         diagnostics_.error(diag::kTypeMismatch, fallback.location(),
@@ -2505,9 +2527,21 @@ void TypeChecker::check_statement(Stmt& statement) {
     case Stmt::Kind::Label:
       check_label(static_cast<LabelStmt&>(statement));
       return;
-    case Stmt::Kind::Expression:
-      check_expression(const_cast<Expr&>(static_cast<ExprStmt&>(statement).expr()));
+    case Stmt::Kind::Expression: {
+      Expr& expr = const_cast<Expr&>(static_cast<ExprStmt&>(statement).expr());
+      const Type statement_type = check_expression(expr);
+      if (attempt_group_depth_ > 0 && type_is_fallible_result(statement_type) &&
+          expr.kind() == Expr::Kind::Call) {
+        ++missing_attempt_prefix_count_;
+        const auto& call = static_cast<const CallExpr&>(expr);
+        diagnostics_.error(
+            diag::kTypeMismatch, expr.location(),
+            "'" + call.callee() + "' returns '" + statement_type.to_string() +
+                "'; inside an attempt block write 'attempt " + call.callee() +
+                "(...);' so its failure reaches the 'fetch_error' block");
+      }
       return;
+    }
   }
 }
 
@@ -2576,6 +2610,20 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
   }
   const Type initializer_type =
       check_expression(const_cast<Expr&>(declaration.initializer()));
+  // Inside a grouped attempt, a call that can fail must say where its failure goes.
+  // Leaving it unbundled would either unwrap silently or lose the error entirely.
+  const bool missing_attempt_prefix =
+      attempt_group_depth_ > 0 && type_is_fallible_result(initializer_type) &&
+      declaration.initializer().kind() == Expr::Kind::Call;
+  if (missing_attempt_prefix) {
+    ++missing_attempt_prefix_count_;
+    const auto& call = static_cast<const CallExpr&>(declaration.initializer());
+    diagnostics_.error(
+        diag::kTypeMismatch, declaration.initializer().location(),
+        "'" + call.callee() + "' returns '" + initializer_type.to_string() +
+            "'; inside an attempt block write 'attempt " + call.callee() +
+            "(...)' so its failure reaches the 'fetch_error' block");
+  }
   expected_result_type_ = outer_expected_result;
   expected_value_type_ = outer_expected_value;
   // A binding of C text borrows a buffer the foreign function owns; it registers
@@ -2622,7 +2670,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
       }
       const_cast<Expr&>(declaration.initializer()).set_type(annotation);
     } else if (annotation.is_valid() && initializer_type.is_valid() &&
-        annotation != initializer_type &&
+        annotation != initializer_type && !missing_attempt_prefix &&
         !interface_accepts(annotation, initializer_type)) {
       // A C function returning `char*` hands back a NUL-terminated buffer this
       // language did not allocate. Reading it as a `string` borrows the text: the
@@ -5927,14 +5975,18 @@ Type TypeChecker::check_grouped_attempt(AttemptExpr& attempt) {
   for (const std::string& label : attempt_group_labels_.back())
     labels_inside_groups_.insert(label);
 
+  const int prefixes_before = missing_attempt_prefix_count_;
+  ++attempt_group_depth_;
   check_block(attempt.body_ref());
+  --attempt_group_depth_;
   const AttemptGroup group = attempt_group_stack_.back();
 
   if (!group.error_type.is_valid()) {
     // A block with no fallible operation of its own is legal: it is a grouping
     // scope whose `resolve` supplies the value. Handlers could never run, so only
     // spelling them is rejected.
-    if (!attempt.arms().empty()) {
+    if (!attempt.arms().empty() &&
+        missing_attempt_prefix_count_ == prefixes_before) {
       diagnostics_.error(
           diag::kTypeMismatch, attempt.location(),
           "this 'fetch_error' can never run: the block has no 'attempt <expr>' to "
@@ -5943,8 +5995,12 @@ Type TypeChecker::check_grouped_attempt(AttemptExpr& attempt) {
   } else {
     attempt.set_error_type(group.error_type);
     attempt.set_ok_tag(-1);
+    // An expression block has a value for every arm to produce, so an arm that
+    // falls out of the handler leaves the block's slot unset. A statement block has
+    // no such obligation: falling through is how it finishes.
     check_attempt_arms(attempt.arms_mut(), group.error_type, group.value_type,
-                       attempt.location(), /*require_termination=*/false);
+                       attempt.location(),
+                       /*require_termination=*/group.value_type.is_valid());
   }
 
   attempt_group_labels_.pop_back();
