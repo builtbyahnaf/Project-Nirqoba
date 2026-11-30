@@ -446,6 +446,10 @@ class Printer {
         const auto& awaited = static_cast<const AwaitExpr&>(expr);
         return "await " + expression(awaited.operand());
       }
+      case Expr::Kind::Attempt: {
+        const auto& attempt = static_cast<const AttemptExpr&>(expr);
+        return "attempt " + expression(attempt.subject()) + " fetch_error { ... }";
+      }
       case Expr::Kind::Is: {
         const auto& test = static_cast<const IsExpr&>(expr);
         std::string text = expression(test.subject()) + " is " + test.adt_name() +

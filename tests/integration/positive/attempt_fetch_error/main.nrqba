@@ -1,0 +1,37 @@
+enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+enum FileError {
+    FileDoesNotExist,
+    AccessDenied,
+    SecurityRejected
+}
+
+Result<int, FileError> function read_value(int mode) {
+    if (mode == 0) {
+        return Result<int, FileError>.Ok(41);
+    }
+    if (mode == 1) {
+        return Result<int, FileError>.Err(FileError.AccessDenied);
+    }
+    return Result<int, FileError>.Err(FileError.FileDoesNotExist);
+}
+
+// The assignment is complete on every path: the Ok edge carries the payload, and
+// each handled error edge yields a replacement through `fallback`.
+int function resolve(int mode) {
+    let int value = attempt read_value(mode) fetch_error {
+        error_type FileDoesNotExist: fallback 7;
+        error_type AccessDenied OR SecurityRejected: fallback 9;
+    };
+    return value;
+}
+
+int function main() {
+    print(resolve(0));
+    print(resolve(1));
+    print(resolve(2));
+    return 0;
+}

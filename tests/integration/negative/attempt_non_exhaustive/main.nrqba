@@ -1,0 +1,21 @@
+// Every error variant must be handled, either by name or by 'error_type default'.
+enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+enum FileError {
+    FileDoesNotExist,
+    AccessDenied
+}
+
+Result<int, FileError> function read_value() {
+    return Result<int, FileError>.Err(FileError.AccessDenied);
+}
+
+int function main() {
+    let int value = attempt read_value() fetch_error {
+        error_type FileDoesNotExist: fallback 7;
+    };
+    return value;
+}

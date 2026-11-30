@@ -1,0 +1,4 @@
+{
+  "expect_exit": 0,
+  "expect_stdout": "41\n9\n7"
+}

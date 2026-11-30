@@ -109,6 +109,10 @@ class Parser {
   // anonymous function as an expression.
   ExprPtr parse_closure();
   ExprPtr parse_pipe_closure();
+  // `attempt <expr> fetch_error { error_type A: ... }`
+  ExprPtr parse_attempt(const Token& attempt_token);
+  // `fallback <expr>;`, legal only inside a `fetch_error` arm.
+  StmtPtr parse_fallback();
   ExprPtr parse_array_literal();
   ExprPtr parse_struct_init(std::string struct_name, SourceLocation location);
   std::vector<ExprPtr> parse_argument_list();

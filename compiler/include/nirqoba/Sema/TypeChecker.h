@@ -241,6 +241,9 @@ class TypeChecker {
 
   Type check_expression(Expr& expr);
   Type check_closure(ClosureExpr& closure);
+  // `attempt <expr> fetch_error { ... }`: checks the Result subject, the error
+  // variants each arm names, exhaustiveness, and that every arm leaves control.
+  Type check_attempt(AttemptExpr& attempt);
   Type check_indirect_call(CallExpr& call);
   const Symbol* lookup_symbol_or_capture(const std::string& name);
   bool try_degrade_to_c_fn_ptr(Expr& expr, const Type& expected_c_fn_type,
@@ -360,6 +363,9 @@ class TypeChecker {
   DiagnosticEngine& diagnostics_;
   SymbolTable symbols_;
   Type current_return_type_;
+  // Result types of the `attempt` expressions whose arms are being checked; a
+  // `fallback` yields to the innermost one.
+  std::vector<Type> attempt_result_types_;
   bool current_return_shared_ = false;
   std::string current_return_resource_domain_;
   std::string current_return_borrow_parameter_;

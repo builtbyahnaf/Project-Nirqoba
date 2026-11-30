@@ -64,6 +64,15 @@ class TirBuilder {
   // `if` that also projects the payload evaluates the subject exactly once.
   tir::Value lower_is_test(const IsExpr& test, tir::Value subject,
                            tir::Function& function);
+  // `attempt <expr> fetch_error { ... }`: branches on the Result tag, routes the
+  // error through the matching arm, and merges every `fallback` into one value.
+  tir::Value lower_attempt(const AttemptExpr& attempt, tir::Function& function);
+  // The attempt a `fallback` currently yields to.
+  struct AttemptContext {
+    tir::Value result_slot;
+    int merge_label = -1;
+  };
+  std::vector<AttemptContext> attempt_stack_;
   // is_ok/is_err/unwrap/unwrap_err over an already-lowered Result box.
   tir::Value lower_result_operation(const CallExpr& call, const tir::Value& box,
                                     tir::Function& function);

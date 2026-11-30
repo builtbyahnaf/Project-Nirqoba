@@ -713,6 +713,10 @@ static bool statement_can_fall_through(const Stmt& stmt) {
   switch (stmt.kind()) {
     case Stmt::Kind::Return:
       return false;
+    // `fallback` branches to the attempt's merge point, so it never falls into the
+    // statement after it.
+    case Stmt::Kind::Fallback:
+      return false;
     case Stmt::Kind::Block:
       return block_falls_through(static_cast<const BlockStmt&>(stmt));
     case Stmt::Kind::TaskScope:
@@ -740,7 +744,8 @@ static bool statement_can_fall_through(const Stmt& stmt) {
     case Stmt::Kind::Expression: {
       const auto& expr = static_cast<const ExprStmt&>(stmt).expr();
       if (expr.kind() == Expr::Kind::Call &&
-          static_cast<const CallExpr&>(expr).callee() == "unreachable") {
+          (static_cast<const CallExpr&>(expr).callee() == "unreachable" ||
+           static_cast<const CallExpr&>(expr).callee() == "panic")) {
         return false;
       }
       return true;
@@ -2193,6 +2198,24 @@ void TypeChecker::check_block(BlockStmt& block) {
 
 void TypeChecker::check_statement(Stmt& statement) {
   switch (statement.kind()) {
+    case Stmt::Kind::Fallback: {
+      auto& fallback = static_cast<FallbackStmt&>(statement);
+      if (attempt_result_types_.empty()) {
+        diagnostics_.error(diag::kTypeMismatch, fallback.location(),
+                           "'fallback' is only valid inside a 'fetch_error' arm; "
+                           "it resolves the value the 'attempt' produces");
+        return;
+      }
+      const Type expected = attempt_result_types_.back();
+      const Type actual = check_expression(const_cast<Expr&>(fallback.value()));
+      if (actual.is_valid() && expected.is_valid() && actual != expected) {
+        diagnostics_.error(diag::kTypeMismatch, fallback.location(),
+                           "'fallback' yields '" + actual.to_string() +
+                               "', but the 'attempt' produces '" +
+                               expected.to_string() + "'");
+      }
+      return;
+    }
     case Stmt::Kind::Block:
       check_block(static_cast<BlockStmt&>(statement));
       return;
@@ -5482,6 +5505,121 @@ void TypeChecker::check_return(ReturnStmt& statement) {
   }
 }
 
+// `attempt <expr> fetch_error { ... }`. The subject must be a `Result<T, E>`; every
+// arm names error variants of `E` (or is `default`), sees the error as `error`, and
+// must leave control so the expression always produces a `T`.
+Type TypeChecker::check_attempt(AttemptExpr& attempt) {
+  const Type subject_type = check_expression(const_cast<Expr&>(attempt.subject()));
+  if (!subject_type.is_valid()) return Type::error();
+  if (!subject_type.is_adt()) {
+    diagnostics_.error(diag::kTypeMismatch, attempt.location(),
+                       "'attempt' needs a 'Result<T, E>' value, not '" +
+                           subject_type.to_string() + "'");
+    return Type::error();
+  }
+  const AdtVariant* ok_variant = nullptr;
+  const AdtVariant* err_variant = nullptr;
+  for (const AdtVariant& variant : subject_type.adt_variants()) {
+    if (variant.name == "Ok") ok_variant = &variant;
+    else if (variant.name == "Err") err_variant = &variant;
+  }
+  if (ok_variant == nullptr || err_variant == nullptr ||
+      !ok_variant->has_payload() || !err_variant->has_payload()) {
+    diagnostics_.error(diag::kTypeMismatch, attempt.location(),
+                       "'attempt' needs a 'Result<T, E>' with 'Ok(T)' and 'Err(E)' "
+                       "payloads");
+    return Type::error();
+  }
+  const Type value_type = resolve_aggregate_type(ok_variant->payload_type());
+  const Type error_type = resolve_aggregate_type(err_variant->payload_type());
+  attempt.set_ok_tag(ok_variant->tag);
+  attempt.set_error_type(error_type);
+
+  // A payload-carrying error is an ADT; a payload-free one is the ordinary enum
+  // catalog, and its variants are the integer constants the arms name.
+  std::vector<std::pair<std::string, long long>> error_variants;
+  if (error_type.is_adt()) {
+    for (const AdtVariant& variant : error_type.adt_variants())
+      error_variants.emplace_back(variant.name, variant.tag);
+  } else if (error_type.is_enum()) {
+    if (const EnumInfo* info = find_enum(error_type.enum_name()))
+      error_variants = info->variants;
+  }
+
+  bool has_default = false;
+  std::unordered_set<long long> covered;
+  for (AttemptArm& arm : attempt.arms_mut()) {
+    if (arm.is_default) {
+      if (has_default) {
+        diagnostics_.error(diag::kTypeMismatch, arm.location,
+                           "this 'fetch_error' already routes the remaining "
+                           "errors through 'error_type default'");
+      }
+      has_default = true;
+      continue;
+    }
+    if (error_variants.empty()) {
+      diagnostics_.error(diag::kTypeMismatch, arm.location,
+                         "'" + error_type.to_string() +
+                             "' has no variants to match; route it with "
+                             "'error_type default'");
+      continue;
+    }
+    for (const std::string& name : arm.variants) {
+      long long matched_tag = -1;
+      bool matched = false;
+      for (const auto& variant : error_variants) {
+        if (variant.first == name) {
+          matched_tag = variant.second;
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        diagnostics_.error(diag::kTypeMismatch, arm.location,
+                           "'" + name + "' is not a variant of the error type '" +
+                               error_type.to_string() + "'");
+        continue;
+      }
+      if (!covered.insert(matched_tag).second) {
+        diagnostics_.error(diag::kTypeMismatch, arm.location,
+                           "'error_type " + name +
+                               "' is handled by an earlier arm of this "
+                               "'fetch_error'");
+        continue;
+      }
+      arm.resolved_tags.push_back(static_cast<int>(matched_tag));
+    }
+  }
+  if (!has_default) {
+    for (const auto& variant : error_variants) {
+      if (covered.count(variant.second) == 0) {
+        diagnostics_.error(diag::kTypeMismatch, attempt.location(),
+                           "this 'fetch_error' does not handle 'error_type " +
+                               variant.first + "'; add the arm or an "
+                               "'error_type default'");
+      }
+    }
+  }
+
+  attempt_result_types_.push_back(value_type);
+  for (AttemptArm& arm : attempt.arms_mut()) {
+    if (!arm.body) continue;
+    symbols_.push_scope();
+    Symbol error_symbol{"error", error_type, BindingKind::Let, arm.location};
+    symbols_.declare(std::move(error_symbol));
+    check_statement(*arm.body);
+    symbols_.pop_scope();
+    if (statement_can_fall_through(*arm.body)) {
+      diagnostics_.error(diag::kTypeMismatch, arm.location,
+                         "every 'fetch_error' arm must leave control: 'fallback "
+                         "<value>;', 'return', or 'panic(...)'");
+    }
+  }
+  attempt_result_types_.pop_back();
+  return value_type;
+}
+
 Type TypeChecker::check_expression(Expr& expr) {
   record_parameter_use(expr, checking_lvalue_ ? BorrowEffectWrite
                                               : BorrowEffectRead);
@@ -5528,6 +5666,10 @@ Type TypeChecker::check_expression(Expr& expr) {
     }
     case Expr::Kind::Launch: {
       type = check_launch(static_cast<LaunchExpr&>(expr));
+      break;
+    }
+    case Expr::Kind::Attempt: {
+      type = check_attempt(static_cast<AttemptExpr&>(expr));
       break;
     }
     case Expr::Kind::Is: {

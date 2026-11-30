@@ -1,0 +1,6 @@
+// 'fallback' resolves the value of an enclosing attempt; outside one there is
+// nothing for it to resolve.
+int function main() {
+    fallback 3;
+    return 0;
+}

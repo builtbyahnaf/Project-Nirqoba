@@ -2068,6 +2068,9 @@ unique_ptr<BlockStmt> Parser::parse_block() {
 StmtPtr Parser::parse_statement() {
   const Token& token = peek();
 
+  if (check(TokenKind::Identifier) && peek().text == "fallback")
+    return parse_fallback();
+
   if (check(TokenKind::LBrace)) return parse_block();
   if ((check(TokenKind::KwLet) || check(TokenKind::KwVar)) &&
       (peek(1).kind == TokenKind::LParen || peek(1).kind == TokenKind::LBracket)) {
@@ -3339,6 +3342,63 @@ ExprPtr Parser::parse_pipe_closure() {
                                   move(body));
 }
 
+// `attempt <expr> fetch_error { ... }`. The subject ends where `fetch_error`
+// starts: it is a contextual keyword, so it never continues an expression.
+ExprPtr Parser::parse_attempt(const Token& attempt_token) {
+  ExprPtr subject = parse_expression();
+  if (!(check(TokenKind::Identifier) && peek().text == "fetch_error")) {
+    error_at(peek(), diag::kExpectedToken,
+             "expected 'fetch_error' after the attempted expression");
+    return make_unique<AttemptExpr>(attempt_token.location, move(subject),
+                                    vector<AttemptArm>{});
+  }
+  advance();  // 'fetch_error'
+  expect(TokenKind::LBrace, "to open the 'fetch_error' arms");
+  vector<AttemptArm> arms;
+  while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
+    if (!(check(TokenKind::Identifier) && peek().text == "error_type")) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected 'error_type' in the 'fetch_error' block");
+      break;
+    }
+    const Token arm_token = advance();  // 'error_type'
+    AttemptArm arm;
+    arm.location = arm_token.location;
+    if (check(TokenKind::KwDefault)) {
+      advance();
+      arm.is_default = true;
+    } else {
+      while (true) {
+        const Token variant =
+            expect(TokenKind::Identifier, "an error variant after 'error_type'");
+        arm.variants.push_back(variant.text);
+        if (check(TokenKind::Identifier) && peek().text == "OR") {
+          advance();
+          continue;
+        }
+        break;
+      }
+    }
+    if (check(TokenKind::LBrace)) {
+      arm.body = parse_block();
+    } else {
+      expect(TokenKind::Colon, "after the error_type arm");
+      arm.body = parse_statement();
+    }
+    arms.push_back(move(arm));
+  }
+  expect(TokenKind::RBrace, "to close the 'fetch_error' block");
+  return make_unique<AttemptExpr>(attempt_token.location, move(subject), move(arms));
+}
+
+// `fallback <expr>;`: the value this arm contributes to the enclosing attempt.
+StmtPtr Parser::parse_fallback() {
+  const Token token = advance();  // 'fallback'
+  ExprPtr value = parse_expression();
+  expect(TokenKind::Semicolon, "after the 'fallback' value");
+  return make_unique<FallbackStmt>(token.location, move(value));
+}
+
 ExprPtr Parser::parse_primary() {
   const Token token = peek();
   switch (token.kind) {
@@ -3400,6 +3460,9 @@ ExprPtr Parser::parse_primary() {
     }
     case TokenKind::Identifier: {
       advance();
+      if (token.text == "attempt" && !check(TokenKind::LParen) &&
+          !check(TokenKind::Dot))
+        return parse_attempt(token);
       // `sizeof(T)` is spelled like a call but its argument is a type, so it is
       // parsed here rather than as an expression: the byte count is a property of
       // the layout, and the checker is what resolves `T` to a complete type.

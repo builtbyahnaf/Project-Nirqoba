@@ -36,7 +36,8 @@ class Expr {
     Await,
     Launch,
     Closure,
-    Is
+    Is,
+    Attempt
   };
 
   Expr(Kind kind, SourceLocation location) : kind_(kind), location_(std::move(location)) {}
@@ -599,6 +600,7 @@ class Stmt {
     Goto,
     Label,
     Return,
+    Fallback,
     DeferredCleanup,
     TaskScope,
     StreamFor,
@@ -1509,6 +1511,58 @@ class IsExpr : public Expr {
   std::string variant_name_;
   std::vector<SwitchPatternBinding> bindings_;
   int resolved_tag_ = -1;
+};
+
+// One `error_type A OR B: ...` arm of a `fetch_error` block. The body is either a
+// single statement or a block, and either way it has to leave control: by
+// `fallback`, by `return`, or by panicking.
+struct AttemptArm {
+  std::vector<std::string> variants;
+  bool is_default = false;
+  std::unique_ptr<Stmt> body;
+  SourceLocation location;
+  // Discriminators this arm routes, resolved against the error type's variants.
+  std::vector<int> resolved_tags;
+};
+
+// `attempt <expr> fetch_error { ... }`: resolves a `Result<T, E>` where it is
+// written. Every arm names the error variants it handles and yields the success
+// value through `fallback`, so the expression always produces a `T`.
+class AttemptExpr : public Expr {
+ public:
+  AttemptExpr(SourceLocation location, ExprPtr subject, std::vector<AttemptArm> arms)
+      : Expr(Kind::Attempt, std::move(location)), subject_(std::move(subject)),
+        arms_(std::move(arms)) {}
+
+  const Expr& subject() const { return *subject_; }
+  ExprPtr& subject_ref() { return subject_; }
+  const std::vector<AttemptArm>& arms() const { return arms_; }
+  std::vector<AttemptArm>& arms_mut() { return arms_; }
+  // Type of the implicit `error` binding inside every arm.
+  Type error_type() const { return error_type_; }
+  void set_error_type(Type type) { error_type_ = type; }
+  int ok_tag() const { return ok_tag_; }
+  void set_ok_tag(int tag) { ok_tag_ = tag; }
+
+ private:
+  ExprPtr subject_;
+  std::vector<AttemptArm> arms_;
+  Type error_type_;
+  int ok_tag_ = -1;
+};
+
+// `fallback <expr>;`: the value the enclosing `attempt` produces when its arm is
+// taken. Legal only inside a `fetch_error` block, because only there is there an
+// assignment to resolve.
+class FallbackStmt : public Stmt {
+ public:
+  FallbackStmt(SourceLocation location, ExprPtr value)
+      : Stmt(Kind::Fallback, std::move(location)), value_(std::move(value)) {}
+  const Expr& value() const { return *value_; }
+  ExprPtr& value_ref() { return value_; }
+
+ private:
+  ExprPtr value_;
 };
 
 }  // namespace nirq
