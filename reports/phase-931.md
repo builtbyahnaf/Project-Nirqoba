@@ -103,6 +103,10 @@ over the emitting module's prefix, which is what makes
 - **`async` generic functions** are rejected: the coroutine frame is laid out
   before the call site's type arguments are known.
 - **`main` cannot be generic**: nothing calls it with type arguments.
+- **A template is checked per instance.** The checker has no rule for a body
+  written over type variables, so a declaration whose body is never instantiated
+  is never body-checked. Every call site is fully checked, and an instantiation
+  that was checked is exactly as verified as a hand-written function.
 
 ## Parser disambiguation
 
