@@ -1,0 +1,22 @@
+// A type argument may itself be a generic struct, so `unwrap<Box<int>>` builds an
+// instance whose `T` is the concrete `Box<int>` and whose body returns that layout.
+struct Box<T> {
+    T value;
+}
+
+T function unwrap<T>(Box<T> box) {
+    return box.value;
+}
+
+Box<T> function rewrap<T>(Box<T> box) {
+    return Box<T> { value: box.value };
+}
+
+int function main() {
+    let Box<Box<int>> nested = Box<Box<int>> { value: Box<int> { value: 5 } };
+    let Box<int> inner = unwrap<Box<int>>(nested);
+    print(inner.value);
+    let Box<int> again = rewrap<int>(inner);
+    print(again.value);
+    return 0;
+}
