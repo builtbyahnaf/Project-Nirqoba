@@ -1,0 +1,16 @@
+enum Shape {
+    Circle(int),
+    Rect(int, int),
+    Point
+}
+
+int function area(Shape s) {
+    return match s {
+        Shape.Circle(r) => r,
+        Shape.Rect(w, h) => w * h
+    };
+}
+
+int function main() {
+    return area(Shape.Circle(2));
+}
