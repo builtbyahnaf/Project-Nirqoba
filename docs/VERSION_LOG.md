@@ -12,6 +12,46 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.935-beta
+
+### Summary of Changes (since `0.931-beta`)
+
+Release label `0.931-beta` -> `0.935-beta`. A struct may now name its own
+teardown through the built-in `Drop` interface, and every CDMM destruction site
+runs that body before the compiler's own teardown.
+
+**Syntax.** `impl Drop for Tracker { void function drop() { … } }` opts a type
+into a user destructor. `Drop` is built in: the compiler declares it with one
+method, and a program only implements it. The receiver is the implicit
+`borrow mut self` every impl method receives, so `function drop()` is the whole
+signature; `function drop(borrow mut self)` also parses.
+
+**Sema.** The signature is enforced (nothing returned, no extra parameters), a
+hand-written `interface Drop` is rejected, and the destructor is kept out of the
+type's method table: `value.drop()` reports that the destructor runs with the
+value's lifetime and cannot be called directly, which is what would otherwise
+turn a manual call into a double destruction.
+
+**CDMM integration.** A type with a destructor has one more step at the top of
+the drop walk it already had, so scope exit, early return, loop bodies, a failed
+`attempt`, owned parameters and return transfer all run it before the field walk.
+The interface table's drop entry calls it before releasing an interface-owned
+object. Arena, pool and shared payloads register it with the registry that owns
+their storage, where it runs before the field teardowns that same registry holds - 
+for a shared payload that is the final release, the release that also runs the
+field teardowns and unregisters the collector root.
+
+**Return transfer.** A returned local of a destructor type is moved to the
+caller: the producing frame skips that binding's cleanup instead of destroying
+the value the caller now owns.
+
+**Deliberate limits.** A field whose type implements `Drop` is not destroyed by
+the outer aggregate's walk unless it also owns managed storage; copies are still
+copies, and each copy runs the destructor once.
+
+Verified: unit 581/581, integration 888/888 (`0.935-beta` adds eleven positive
+and five negative fixtures to the 872 of `0.931-beta`).
+
 ## Version 0.931-beta
 
 ### Summary of Changes (since `0.927-psi`)
