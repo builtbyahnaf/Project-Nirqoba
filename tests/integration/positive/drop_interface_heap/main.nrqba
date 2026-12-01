@@ -1,0 +1,31 @@
+// An object allocated straight into an interface has no binding of its own, so
+// the interface owns it. The table's drop entry calls the program's destructor
+// and then releases the object's storage.
+interface Sized {
+    int function size();
+}
+
+struct Payload {
+    int value;
+}
+
+impl Sized for Payload {
+    int function size() {
+        return 42;
+    }
+}
+
+impl Drop for Payload {
+    void function drop() {
+        print(11);
+    }
+}
+
+int function main() {
+    {
+        let Sized owned = memory.allocate<Payload>(sizeof(Payload));
+        print(owned.size());
+    }
+    print(0);
+    return 0;
+}
