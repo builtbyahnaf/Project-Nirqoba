@@ -1,0 +1,15 @@
+enum Option<T> {
+    Some(T),
+    None
+}
+
+int function guarded(Option<int> value) {
+    return match value {
+        Some(v) if v => v,
+        None => 0
+    };
+}
+
+int function main() {
+    return guarded(Option.Some(1));
+}
