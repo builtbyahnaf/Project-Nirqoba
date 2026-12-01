@@ -1,0 +1,19 @@
+// A managed reference is a concrete type in the instance: `array.allocate<T>`
+// becomes `array.allocate<int>`, the value the instance returns is rooted by its
+// caller's frame, and the collector traces it like any hand-written return.
+managed<T> function allocate_cell<T>(T seed) {
+    var cell = array.allocate<T>(1);
+    cell[0] = seed;
+    return cell;
+}
+
+int function main() {
+    let number_cell = allocate_cell<int>(64);
+    print(number_cell[0]);
+    let text_cell = allocate_cell<string>("managed");
+    print(text_cell[0]);
+    gc.collect();
+    print(number_cell[0]);
+    print(text_cell[0]);
+    return 0;
+}
