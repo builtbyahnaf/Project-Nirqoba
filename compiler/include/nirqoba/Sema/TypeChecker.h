@@ -197,6 +197,25 @@ class TypeChecker {
     std::unordered_map<std::string, const FunctionDecl*> methods;
   };
   const InterfaceInfo* find_interface(const std::string& name) const;
+  // A generic function declaration. It is a template, not a callable: every call
+  // site names the type arguments it is written for, and Sema produces one
+  // ordinary function per distinct set of them.
+  struct GenericFunctionInfo {
+    std::string name;
+    std::string symbol;  // module-qualified link name of the template
+    std::vector<std::string> type_parameters;
+    std::vector<TypeBound> bounds;
+    const FunctionDecl* declaration = nullptr;
+    std::string module_name;
+    Visibility visibility = Visibility::Public;
+    SourceLocation location;
+  };
+  const GenericFunctionInfo* find_generic_function(const std::string& name) const;
+  // True when `type_name` has an `impl` for `interface_name`. A bound is a promise
+  // the call site has to keep, so the answer is read from the same catalog the
+  // dispatch tables are built from.
+  bool implements_interface(const std::string& interface_name,
+                            const std::string& type_name) const;
   // The value an interface is at run time: `{ data_ptr, vtable_ptr }`.
   static Type interface_object_type(const std::string& name);
   const InterfaceInfo* interface_of(const Type& type) const;
@@ -238,6 +257,30 @@ class TypeChecker {
   // Adds a compiler-created box - `@Nullable T` on a scalar, or a `Result<T, E>` -
   // to the struct catalog, once per boxed type.
   void register_generated_struct(const Type& boxed);
+  // Catalogs a generic declaration under its module-qualified name and, for the
+  // entry module, under its bare name. Validates the declaration's own bounds.
+  void register_generic_function(const FunctionDecl& function,
+                                 const std::string& module_name,
+                                 bool register_bare);
+  // Monomorphizes the instance one call site asks for and registers its
+  // signature, returning the instance's link symbol (empty when the call cannot
+  // be instantiated; a diagnostic has then been emitted).
+  std::string instantiate_generic_call(CallExpr& call,
+                                       const GenericFunctionInfo& info);
+  // Checks each `where` bound against the concrete type the call names.
+  bool verify_generic_bounds(const GenericFunctionInfo& info,
+                             const std::vector<Type>& type_arguments,
+                             const SourceLocation& location);
+  // Assembles the call-facing signature of a declaration. Used for monomorphized
+  // instances, whose signature has to exist before their body is checked so that
+  // a recursive generic call resolves to the instance it is part of.
+  FunctionSignature make_signature(const FunctionDecl& function,
+                                   const std::string& symbol,
+                                   const std::string& module_name) const;
+  // Moves every instance produced while a program was checked into that program,
+  // where lowering finds it beside the functions that were written out.
+  void flush_generic_instances(Program& program);
+
   void check_function(FunctionDecl& function);
   void check_statement(Stmt& statement);
   void check_block(BlockStmt& block);
@@ -540,6 +583,49 @@ class TypeChecker {
   };
   std::vector<EnclosingFrame> enclosing_frames_;
   std::vector<ActiveClosure> active_closures_;
+
+  // Everything check_function() overwrites for the body it is checking. A body can
+  // be checked while another one is: a generic call monomorphizes its instance and
+  // checks it on the spot, so the outer function's state is saved and restored
+  // around every check instead of being assumed to be the outermost one.
+  struct FunctionStateSnapshot {
+    const BlockStmt* current_function_body = nullptr;
+    std::vector<std::string> function_labels;
+    int loop_depth = 0;
+    int switch_depth = 0;
+    std::vector<std::vector<SymbolTable>> loop_break_states;
+    std::vector<std::vector<SymbolTable>> loop_continue_states;
+    std::vector<std::size_t> loop_deferred_scope_depths;
+    Type return_type;
+    bool return_shared = false;
+    std::string return_resource_domain;
+    std::string return_borrow_parameter;
+    uint64_t return_borrow_allocation_id = 0;
+    bool return_mutable_borrow = false;
+    bool tracking_function_effects = false;
+    std::vector<uint8_t> parameter_effects;
+    std::unordered_map<std::string, size_t> parameter_indices;
+    std::vector<Type> attempt_result_types;
+    std::vector<AttemptGroup> attempt_groups;
+    std::vector<std::unordered_set<std::string>> attempt_group_labels;
+    std::unordered_set<std::string> labels_inside_groups;
+    int attempt_group_depth = 0;
+    int missing_attempt_prefix_count = 0;
+    std::unordered_set<std::string> nonnull_proven;
+    std::vector<ActiveBorrow> active_call_borrows;
+    std::vector<std::vector<DeferredCleanup>> deferred_calls;
+    Type expected_value_type;
+    Type expected_result_type;
+  };
+  FunctionStateSnapshot capture_function_state() const;
+  void restore_function_state(FunctionStateSnapshot& state);
+
+  std::unordered_map<std::string, GenericFunctionInfo> generic_functions_;
+  // One entry per distinct set of type arguments already monomorphized, keyed by
+  // the template's symbol and the concrete types, so two calls written for the
+  // same types share one function.
+  std::unordered_map<std::string, std::string> generic_instances_;
+  std::vector<std::unique_ptr<FunctionDecl>> pending_generic_functions_;
 };
 
 }  // namespace nirq
