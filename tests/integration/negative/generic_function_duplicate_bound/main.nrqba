@@ -1,0 +1,17 @@
+// A parameter is constrained once. Both traits belong on one bound, and this
+// release reads one trait per bound, so the repetition is reported where written.
+interface Describable {
+    string function label();
+}
+
+interface Sized {
+    int function size();
+}
+
+int function count<T>(T value) where T: Describable, T: Sized {
+    return 1;
+}
+
+int function main() {
+    return 0;
+}
