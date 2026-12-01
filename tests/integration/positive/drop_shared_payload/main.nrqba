@@ -1,0 +1,23 @@
+// A shared payload's final release is its destruction. The destructor runs there,
+// and a release that only decrements the count leaves it alone.
+struct Tracker {
+    int id;
+}
+
+impl Drop for Tracker {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+int function main() {
+    var payload = memory.shared_allocate<Tracker>(sizeof(Tracker));
+    *payload = Tracker { id: 4 };
+    var copy = memory.shared_retain(payload);
+    print(memory.shared_count(payload));
+    memory.shared_release(copy);
+    print(memory.shared_count(payload));
+    memory.shared_release(payload);
+    print(0);
+    return 0;
+}
