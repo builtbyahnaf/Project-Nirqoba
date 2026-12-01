@@ -801,10 +801,54 @@ void TypeChecker::register_interfaces(Program& program) {
       interfaces_.emplace(current_module_ + "." + name, info);
     interfaces_.emplace(name, move(info));
   };
-  for (const auto& decl : program.interfaces())
+  for (const auto& decl : program.interfaces()) {
+    if (is_drop_interface(decl->name())) {
+      diagnostics_.error(diag::kDuplicateName, decl->location(),
+                         "'" + decl->name() +
+                             "' is built in: the compiler declares one 'drop' "
+                             "method, so a program implements it instead of "
+                             "declaring it");
+      continue;
+    }
     add(decl->name(), decl->methods(), decl->location());
-  for (const auto& decl : program.traits())
+  }
+  for (const auto& decl : program.traits()) {
+    if (is_drop_interface(decl->name())) {
+      diagnostics_.error(diag::kDuplicateName, decl->location(),
+                         "'" + decl->name() +
+                             "' is built in: the compiler declares one 'drop' "
+                             "method, so a program implements it instead of "
+                             "declaring it");
+      continue;
+    }
     add(decl->name(), decl->methods(), decl->location());
+  }
+  // The language's own `Drop`: one method that takes only the implicit receiver,
+  // which the parser inserts for every impl method. Registering the signature here
+  // means `impl Drop for T` resolves without the program declaring the interface.
+  if (interfaces_.find("Drop") == interfaces_.end()) {
+    builtin_drop_signature_ = std::make_unique<FunctionDecl>(
+        Type::void_type(), "drop", std::vector<Parameter>{}, nullptr,
+        SourceLocation{});
+    InterfaceInfo info;
+    info.name = "Drop";
+    info.methods.push_back(builtin_drop_signature_.get());
+    info.method_index["drop"] = 0;
+    interfaces_.emplace("Drop", std::move(info));
+  }
+}
+
+bool TypeChecker::is_drop_interface(const std::string& name) const {
+  if (name == "Drop") return true;
+  constexpr std::size_t kSuffixSize = 5;  // ".Drop"
+  return name.size() > kSuffixSize &&
+         name.compare(name.size() - kSuffixSize, kSuffixSize, ".Drop") == 0;
+}
+
+const FunctionDecl* TypeChecker::find_destructor(
+    const std::string& type_name) const {
+  const auto found = destructors_.find(type_name);
+  return found != destructors_.end() ? found->second : nullptr;
 }
 
 void TypeChecker::check_impls(Program& program) {
@@ -849,6 +893,38 @@ void TypeChecker::check_impls(Program& program) {
                            "'" + link.method_name + "' is implemented more than once "
                            "for '" + impl->target_name() + "'");
       }
+    }
+
+    if (is_drop_interface(iface->name)) {
+      // `Drop` has one method with a fixed shape. Checking it here instead of
+      // through the ordinary signature comparison lets the diagnostic say what a
+      // destructor is, rather than reporting an arity mismatch against `self`.
+      const auto implemented = info.methods.find("drop");
+      if (implemented == info.methods.end()) {
+        diagnostics_.error(diag::kTypeMismatch, impl->location(),
+                           "'impl Drop for " + impl->target_name() +
+                               "' must define 'function drop()'");
+      } else {
+        const FunctionDecl& body = *implemented->second;
+        if (!body.return_type().is_void()) {
+          diagnostics_.error(diag::kTypeMismatch, body.location(),
+                             "the destructor 'drop' returns '" +
+                                 body.return_type().to_string() +
+                                 "'; a destructor returns nothing");
+        }
+        if (body.parameters().size() != 1) {
+          diagnostics_.error(diag::kPrintArity, body.location(),
+                             "'drop' takes no parameters: the value being destroyed "
+                             "arrives as its implicit receiver");
+        }
+        const_cast<FunctionDecl&>(body).mark_destructor();
+        destructors_[impl->target_name()] = &body;
+      }
+      // The implementation is recorded so a bound on `Drop` answers true, but its
+      // method is deliberately not added to the type's ordinary methods: a
+      // destructor is run by the CDMM walks, not by a call the program writes.
+      impls_[key] = info;
+      continue;
     }
 
     for (const FunctionDecl* signature : iface->methods) {
@@ -1510,6 +1586,7 @@ bool TypeChecker::check(Program& program) {
   async_functions_.clear();
   interfaces_.clear();
   impls_.clear();
+  destructors_.clear();
   generic_functions_.clear();
   generic_instances_.clear();
   pending_generic_functions_.clear();
@@ -9541,6 +9618,19 @@ Type TypeChecker::check_call(CallExpr& call) {
                              ? symbol->type.element_type()
                              : symbol->type;
       if (owner.is_struct()) {
+        // A destructor is not a method a program may call. Running it here and
+        // again at the end of the value's lifetime would destroy the value twice,
+        // which is exactly the double-free the CDMM drop walk exists to prevent.
+        if (member == "drop" &&
+            find_destructor(owner.struct_name()) != nullptr) {
+          diagnostics_.error(diag::kUndefinedName, call.location(),
+                             "'" + owner.struct_name() +
+                                 "' implements Drop: the destructor runs when the "
+                                 "value's lifetime ends and cannot be called directly");
+          for (const ExprPtr& argument : call.arguments())
+            check_expression(const_cast<Expr&>(*argument));
+          return Type::void_type();
+        }
         if (interface_of(owner) != nullptr) {
           auto receiver_expr = make_unique<NameExpr>(call.location(), receiver);
           receiver_expr->set_type(symbol->type);
