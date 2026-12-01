@@ -1,0 +1,32 @@
+// A payload may itself be an ADT: the arm binds it and a nested match reads it,
+// so the value produced by one arm is another match's subject.
+enum Option<T> {
+    Some(T),
+    None
+}
+
+enum Pair {
+    Both(Option<int>, Option<int>),
+    Empty
+}
+
+int function total(Pair p) {
+    return match p {
+        Pair.Both(left, right) => match left {
+            Some(a) => a,
+            None => 0
+        } + match right {
+            Some(b) => b,
+            None => 0
+        },
+        Pair.Empty => -1
+    };
+}
+
+int function main() {
+    print(total(Pair.Both(Option.Some(2), Option.Some(3))));
+    print(total(Pair.Both(Option.Some(4), Option.None)));
+    print(total(Pair.Both(Option.None, Option.None)));
+    print(total(Pair.Empty));
+    return 0;
+}
