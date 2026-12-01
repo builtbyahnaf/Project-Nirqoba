@@ -1,0 +1,16 @@
+enum Option<T> {
+    Some(T),
+    None
+}
+
+int function escaped(Option<int> value) {
+    let int got = match value {
+        Some(v) => v,
+        None => 0
+    };
+    return v;
+}
+
+int function main() {
+    return escaped(Option.Some(1));
+}
