@@ -1,0 +1,25 @@
+// Each arm opens its own scope: a payload may shadow an outer binding, and two
+// arms may bind the same name without either seeing the other's value. The outer
+// binding is unchanged once the match is over.
+enum Option<T> {
+    Some(T),
+    None
+}
+
+int function main() {
+    let int v = 99;
+    let int picked = match Option.Some(5) {
+        Some(v) => v + 1,
+        None => v
+    };
+    print(picked);
+    print(v);
+
+    let Option<int> none_value = Option.None;
+    let int second = match none_value {
+        Some(v) => v,
+        None => v
+    };
+    print(second);
+    return 0;
+}
