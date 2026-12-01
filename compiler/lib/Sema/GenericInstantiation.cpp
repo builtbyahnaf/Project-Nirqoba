@@ -341,6 +341,44 @@ ExprPtr clone_expression(const Expr& source, const Substitution& substitution) {
           location, clone_expression(is.subject(), substitution), is.adt_name(),
           is.variant_name(), clone_bindings(is.bindings(), substitution));
     }
+    case Expr::Kind::Match: {
+      const auto& match = static_cast<const MatchExpr&>(source);
+      std::vector<MatchArm> arms;
+      arms.reserve(match.arms().size());
+      for (const MatchArm& arm : match.arms()) {
+        MatchArm copy;
+        copy.is_wildcard = arm.is_wildcard;
+        copy.is_variant_pattern = arm.is_variant_pattern;
+        copy.pattern_enum_name = arm.pattern_enum_name;
+        for (const Type& argument : arm.pattern_type_args)
+          copy.pattern_type_args.push_back(clone_type(argument, substitution));
+        copy.pattern_variant_name = arm.pattern_variant_name;
+        copy.pattern_location = arm.pattern_location;
+        for (const MatchPatternBinding& binding : arm.pattern_bindings) {
+          MatchPatternBinding cloned;
+          cloned.type = clone_type(binding.type, substitution);
+          cloned.has_explicit_type = binding.has_explicit_type;
+          cloned.name = binding.name;
+          cloned.location = binding.location;
+          cloned.cleanup_callee = binding.cleanup_callee;
+          copy.pattern_bindings.push_back(std::move(cloned));
+        }
+        copy.resolved_adt_tag = arm.resolved_adt_tag;
+        copy.resolved_enum_value = arm.resolved_enum_value;
+        copy.label = arm.label ? clone_expression(*arm.label, substitution)
+                               : nullptr;
+        copy.label_key = arm.label_key;
+        copy.guard = arm.guard ? clone_expression(*arm.guard, substitution)
+                               : nullptr;
+        copy.body = clone_expression(*arm.body, substitution);
+        arms.push_back(std::move(copy));
+      }
+      auto cloned = std::make_unique<MatchExpr>(
+          location, clone_expression(match.subject(), substitution),
+          std::move(arms));
+      cloned->set_consumes_adt_subject(match.consumes_adt_subject());
+      return cloned;
+    }
     case Expr::Kind::Attempt: {
       const auto& attempt = static_cast<const AttemptExpr&>(source);
       switch (attempt.form()) {
