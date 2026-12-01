@@ -1,0 +1,23 @@
+// `impl Drop for T` gives a struct a destructor of its own. The CDMM drop walk
+// runs it before the struct's fields are released, so the program's teardown is
+// the last code that sees the value whole.
+struct Tracker {
+    int id;
+}
+
+impl Drop for Tracker {
+    void function drop() {
+        print("drop");
+        print(self.id);
+    }
+}
+
+int function main() {
+    let Tracker first = Tracker { id: 1 };
+    {
+        let Tracker second = Tracker { id: 2 };
+        print("inner");
+    }
+    print("after inner");
+    return 0;
+}
