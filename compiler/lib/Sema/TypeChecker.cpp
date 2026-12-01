@@ -829,9 +829,15 @@ bool TypeChecker::interface_accepts(const Type& expected, const Type& actual) co
   const InterfaceInfo* provided = interface_of(actual);
   if (provided != nullptr) return provided->name == wanted->name;
   // A concrete value stands for its interface when an `impl` exists. The value is
-  // addressed, not copied: the interface keeps the object it was made from.
-  if (!actual.is_struct()) return false;
-  return impls_.count(wanted->name + " for " + actual.struct_name()) != 0;
+  // addressed, not copied: the interface keeps the object it was made from. A
+  // pointer to the aggregate is already that address, so it stands for the
+  // interface too, and the interface becomes the pointer's owner.
+  Type entity = actual;
+  if (entity.is_pointer() && !entity.is_c_function_pointer() &&
+      entity.element_type().is_struct())
+    entity = entity.element_type();
+  if (!entity.is_struct()) return false;
+  return impls_.count(wanted->name + " for " + entity.struct_name()) != 0;
 }
 
 void TypeChecker::register_interfaces(Program& program) {
@@ -9323,6 +9329,15 @@ Type TypeChecker::check_call(CallExpr& call) {
       diagnostics_.error(diag::kPrintArity, call.location(),
                          "'memory.array_live_count' takes no arguments");
     return Type::int_type();
+  }
+
+  // Live bytes are a snapshot of the allocators, so a program can observe whether
+  // a value released the object it owned.
+  if (call.callee() == "memory.profiler.live_bytes") {
+    if (!call.arguments().empty())
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'memory.profiler.live_bytes' takes no arguments");
+    return Type::u64_type();
   }
 
   // Growth. The element is stored through the array's own buffer, so this is a
