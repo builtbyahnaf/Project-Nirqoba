@@ -1245,6 +1245,12 @@ class FunctionDecl {
   // the keyword, and the parser's coroutine transform rewrites the body.
   bool is_async() const { return is_async_; }
   void set_async(bool async = true) { is_async_ = async; }
+  // The method a `Drop` implementation provides is the type's destructor. The
+  // parser marks it from the impl header it was written under, and Sema keeps the
+  // marking only once the signature has been checked, so lowering can rely on it
+  // without repeating the interface-name lookup.
+  bool is_destructor() const { return is_destructor_; }
+  void mark_destructor(bool destructor = true) { is_destructor_ = destructor; }
 
  private:
   Type return_type_;
@@ -1259,6 +1265,7 @@ class FunctionDecl {
   bool returns_mutable_borrow_ = false;
   bool is_external_ = false;
   bool is_async_ = false;
+  bool is_destructor_ = false;
   std::vector<std::string> type_parameters_;
   std::vector<TypeBound> bounds_;
   std::string generic_base_name_;
