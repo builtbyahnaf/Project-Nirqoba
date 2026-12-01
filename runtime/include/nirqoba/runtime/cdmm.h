@@ -226,6 +226,15 @@ int32_t nrq_cdmm_pool_release_checked(void* pool, void* slot, uint64_t generatio
 // is released or when the pool is reset or destroyed, so a reused slot never runs
 // the previous occupant's teardown. Returns one when the record was made.
 int32_t nrq_cdmm_pool_register_teardown(void* pool, void* object, void* context);
+// Registers the payload's own destructor, the body a `Drop` implementation
+// provides, with the storage that owns it. The registry runs it before the field
+// teardowns it also holds, so the destructor observes the payload whole and the
+// fields are released afterwards. The record is consumed with the object, exactly
+// as a field teardown record is.
+int32_t nrq_cdmm_arena_register_drop(void* arena, void* object,
+                                    void (*drop)(void* object));
+int32_t nrq_cdmm_pool_register_drop(void* pool, void* object,
+                                   void (*drop)(void* object));
 size_t nrq_cdmm_pool_release_bulk(void* pool, void* const* slots, size_t count);
 // The generation handed out with the slot's current allocation, or zero when the
 // pool was created without `NRQ_CDMM_POOL_GENERATIONS` or the slot is foreign.
