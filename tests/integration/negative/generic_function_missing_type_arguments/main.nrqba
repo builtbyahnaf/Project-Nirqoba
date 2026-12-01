@@ -1,0 +1,10 @@
+// A generic function has no callable declaration of its own, so a call that leaves
+// the type arguments out cannot be resolved: there is nothing to lay out.
+T function identity<T>(T value) {
+    return value;
+}
+
+int function main() {
+    print(identity(5));
+    return 0;
+}
