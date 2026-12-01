@@ -1303,6 +1303,51 @@ vector<string> Parser::parse_type_parameter_list() {
   return type_parameters;
 }
 
+// `where T: Comparable, U: Printable`: the constraints a generic declaration puts
+// on its type parameters. Every constraint is one type parameter and one trait or
+// interface; a declaration that leaves the clause out is unconstrained, which is
+// the same list, empty.
+vector<TypeBound> Parser::parse_where_clause() {
+  vector<TypeBound> bounds;
+  if (!check(TokenKind::KwWhere)) return bounds;
+  advance();  // 'where'
+  if (check(TokenKind::LBrace) || check(TokenKind::Semicolon)) {
+    error_at(peek(), diag::kExpectedToken,
+             "a 'where' clause must constrain at least one type parameter");
+    return bounds;
+  }
+  do {
+    if (check(TokenKind::LBrace) || check(TokenKind::Semicolon)) break;
+    if (!check(TokenKind::Identifier)) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected a type parameter name in the 'where' clause, found " +
+                   describe_token(peek()));
+      break;
+    }
+    const Token parameter = advance();
+    expect(TokenKind::Colon, "after the type parameter of a bound");
+    if (!check(TokenKind::Identifier)) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected the trait or interface name a bound requires, found " +
+                   describe_token(peek()));
+      break;
+    }
+    // A trait declared in another module is named `module.Trait`, so the dotted
+    // spelling travels with the bound and Sema resolves it like any other name.
+    string trait_name = advance().text;
+    while (match(TokenKind::Dot)) {
+      if (!check(TokenKind::Identifier)) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a name after '.' in the bound's trait");
+        break;
+      }
+      trait_name += "." + advance().text;
+    }
+    bounds.push_back(TypeBound{parameter.text, move(trait_name), parameter.location});
+  } while (match(TokenKind::Comma));
+  return bounds;
+}
+
 bool Parser::lookahead_generic_expr_args(size_t start_offset,
                                          size_t& after_greater_offset) const {
   if (peek(start_offset).kind != TokenKind::Less) return false;
@@ -1335,6 +1380,10 @@ bool Parser::lookahead_generic_expr_args(size_t start_offset,
       peek(pos + 1).kind == TokenKind::Identifier) {
     return true;
   }
+  // `name<T, U>(args)` names a generic function's type arguments at the call
+  // site, so a '(' after the closing '>' keeps the angle brackets in the call
+  // rather than reading them as comparisons.
+  if (peek(pos).kind == TokenKind::LParen) return true;
   return allow_struct_init_ && peek(pos).kind == TokenKind::LBrace;
 }
 
@@ -1765,6 +1814,10 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
   }
   const Token name_token = advance();
 
+  // `function max<T, U>(...)`: a generic declaration names its type variables
+  // between the function name and the parameter list.
+  vector<string> type_parameters = parse_type_parameter_list();
+
   vector<Parameter> parameters;
   if (expect(TokenKind::LParen, "after the function name").kind == TokenKind::LParen) {
     if (!check(TokenKind::RParen)) {
@@ -1828,6 +1881,11 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
     expect(TokenKind::RParen, "after the parameter list");
   }
 
+  // The bounds a generic declaration puts on its type parameters. They are part
+  // of the signature: a call site is only monomorphized for a type that satisfies
+  // them, so the constraint has to be read before the body is.
+  vector<TypeBound> bounds = parse_where_clause();
+
   // A foreign declaration describes a C ABI and has no body: the symbol is
   // resolved at link time, so the declaration ends at the parameter list. A trait
   // or interface member is a signature for the same reason and stops in the same
@@ -1852,7 +1910,8 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
         return_type, name_token.text, move(parameters), /*body=*/nullptr,
         type_token.location.is_valid() ? type_token.location : name_token.location,
         visibility, returns_shared, return_resource_domain,
-        return_borrow_parameter, returns_mutable_borrow, /*is_external=*/external);
+        return_borrow_parameter, returns_mutable_borrow, /*is_external=*/external,
+        move(type_parameters), move(bounds));
   }
 
   if (!check(TokenKind::LBrace)) {
@@ -1883,7 +1942,8 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
       return_type, name_token.text, move(parameters), move(body),
       type_token.location.is_valid() ? type_token.location : name_token.location,
       visibility, returns_shared, return_resource_domain, return_borrow_parameter,
-      returns_mutable_borrow);
+      returns_mutable_borrow, /*is_external=*/false, move(type_parameters),
+      move(bounds));
   declaration->set_async(is_async);
   return declaration;
 }
@@ -3652,6 +3712,17 @@ ExprPtr Parser::parse_primary() {
             ExprPtr init = parse_struct_init(generic_base, token.location);
             static_cast<StructInitExpr&>(*init).set_type_arguments(move(type_args));
             return init;
+          }
+          // A generic function call: the angle brackets name the types this call
+          // is written for, which is what the checker monomorphizes with.
+          if (check(TokenKind::LParen)) {
+            advance();  // '('
+            vector<ExprPtr> arguments = parse_argument_list();
+            expect(TokenKind::RParen, "to close the generic call");
+            auto call =
+                make_unique<CallExpr>(token.location, generic_base, move(arguments));
+            call->set_type_arguments(move(type_args));
+            return call;
           }
           if (match(TokenKind::Dot) && check(TokenKind::Identifier)) {
             const Token member = advance();

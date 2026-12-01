@@ -36,6 +36,9 @@ class Parser {
   std::unique_ptr<ModuleDecl> parse_module();
   std::unique_ptr<ImportDecl> parse_import();
   std::vector<std::string> parse_type_parameter_list();
+  // The `where T: Trait, U: Trait` tail of a generic declaration. Returns an empty
+  // list when no `where` follows, so a non-generic signature is unchanged.
+  std::vector<TypeBound> parse_where_clause();
   bool lookahead_generic_expr_args(std::size_t start_offset,
                                    std::size_t& after_greater_offset) const;
   std::vector<Type> parse_generic_type_arguments();
