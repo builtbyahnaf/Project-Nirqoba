@@ -1,0 +1,17 @@
+// The destructor is run by the CDMM drop walk, never by the program. Calling it
+// here would destroy the value a second time when its scope ends.
+struct Widget {
+    int size;
+}
+
+impl Drop for Widget {
+    void function drop() {
+        print(self.size);
+    }
+}
+
+int function main() {
+    let Widget w = Widget { size: 1 };
+    w.drop();
+    return 0;
+}
