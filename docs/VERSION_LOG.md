@@ -12,6 +12,60 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.939-beta
+
+### Summary of Changes (since `0.935-beta`)
+
+Release label `0.935-beta` -> `0.939-beta`. `match` arrives: dispatch is an
+expression now, so one arm runs and its value is the value of the whole
+construct. Patterns bind an ADT payload, guards read what they bound, and the
+selected arm owns what it binds.
+
+**Syntax.** `match subject { Pattern [if condition] => value, … }`. A pattern is a
+variant (`Shape.Circle(r)`, `Option.Some(value)`), a unit variant (`Shape.Point`,
+`Option.None`), an enumerator (`Color.Red`, or the bare `Red` resolved against the
+subject), a constant (`1`, `-1`, `'x'`, `true`, `"text"`) or `_`. Arms are
+comma-separated and a trailing comma is allowed. The subject is parsed with struct
+construction off, so `match Point { … } {` reads the first braces as the subject
+literal and the second as the arms.
+
+**Sema.** Arms are checked in source order from the state the match was entered
+with, and each arm opens its own scope: a payload binding exists exactly in that
+arm's guard and body, may shadow an outer name, and never escapes. Every arm's
+value must be the same type, and that type is the type of the match, so a match
+initializes a `let`, returns from a function, or nests inside another expression.
+A guard must be `bool`. Exhaustiveness is enforced rather than assumed: an enum
+and an ADT must name every variant, `bool` must name both values, and an open set
+(integers, chars, text) must have `_`. A guarded arm does not count as covering
+its pattern, so the arm after it is still reachable and still has to complete the
+set.
+
+**TIR and CDMM.** The subject is evaluated once and one result slot is the merge
+point; each arm's block stores its value there and branches to the merge, which
+loads it. That is the same shape the conditional expression already lowers to, so
+there is exactly one value and no path that reaches the merge without producing
+one. Tests compare the subject's tag (ADT) or value (enum, constant, text) and
+then branch; a guard runs inside the arm after the payload was projected, and a
+failed guard unwinds the arm's cleanups before continuing at the next arm.
+
+Ownership follows the arm that runs. A payload bound by value is projected into
+that arm and owned there: the binding's type decides its release, which runs when
+the arm ends, so a match inside a loop costs one buffer per iteration. The subject
+is moved into the match when an arm binds its payload (or when no binding reads
+through it), which suppresses the source binding's cleanup; an arm that binds
+nothing releases the subject it selected. A payload handed back as the arm's value
+leaves with the match's value - the arm suppresses its own release and the
+receiver installs one - so neither a double free nor a leak follows from moving a
+payload out.
+
+**Deliberate limits.** Arm bodies are expressions, so a multi-statement arm is
+written as a helper call; patterns are variants, constants and `_` (no nested
+destructuring and no range patterns); generic ADT patterns may name their type
+arguments but a bare constructor still needs the subject's type to be known.
+
+Verified: unit 581/581, integration 912/912 (`0.939-beta` adds thirteen positive
+and eleven negative fixtures to the 888 of `0.935-beta`).
+
 ## Version 0.935-beta
 
 ### Summary of Changes (since `0.931-beta`)
