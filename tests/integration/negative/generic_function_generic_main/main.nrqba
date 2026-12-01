@@ -1,0 +1,4 @@
+// Nothing calls the entry point with type arguments, so it cannot be a template.
+int function main<T>() {
+    return 0;
+}
