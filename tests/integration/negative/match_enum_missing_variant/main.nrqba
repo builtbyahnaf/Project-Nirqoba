@@ -1,0 +1,12 @@
+enum Color { Red, Green, Blue }
+
+int function name_of(Color c) {
+    return match c {
+        Color.Red => 1,
+        Color.Green => 2
+    };
+}
+
+int function main() {
+    return name_of(Color.Red);
+}
