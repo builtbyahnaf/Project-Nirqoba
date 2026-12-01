@@ -470,6 +470,10 @@ static bool borrowed_field_value_violation(const Parameter& field, const Expr& v
 }
 
 static bool expression_creates_owned_pointer(const Expr& expr) {
+  // A `match` produces one of its arms' values, so it produces an owner exactly
+  // when the value it yields is owned; the checker marked the expression so.
+  if (expr.kind() == Expr::Kind::Match)
+    return expr.ownership() == ValueOwnership::Owned;
   if (expr.kind() != Expr::Kind::Call) return false;
   const std::string& callee = static_cast<const CallExpr&>(expr).callee();
   return callee == "file.open" || callee == "memory.allocate" ||
@@ -5588,6 +5592,439 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
   }
 }
 
+Type TypeChecker::check_match(MatchExpr& match) {
+  const Type subject_type = check_expression(match.subject());
+  const bool adt_subject = subject_type.is_adt();
+  const bool enum_subject = subject_type.is_enum();
+  const bool string_subject =
+      subject_type.is_string() && !subject_type.is_owned_string();
+  if (subject_type.is_valid() && !subject_type.is_integer() &&
+      !enum_subject && !subject_type.is_char() && !subject_type.is_bool() &&
+      !string_subject && !adt_subject) {
+    diagnostics_.error(
+        diag::kTypeMismatch, match.subject().location(),
+        "'match' selects on an integer, char, bool, string or enum value, not '" +
+            subject_type.to_string() + "'");
+  }
+
+  const AdtInfo* adt_info =
+      adt_subject ? find_adt(subject_type.adt_name()) : nullptr;
+  const EnumInfo* enum_info =
+      enum_subject ? find_enum(subject_type.enum_name()) : nullptr;
+
+  if (!match.has_arms()) {
+    diagnostics_.error(diag::kTypeMismatch, match.location(),
+                       "'match' needs at least one arm");
+    match.set_type(Type::error());
+    return Type::error();
+  }
+
+  // The statement form's ownership rule, applied to the expression: an owning ADT
+  // whose payload an arm binds is moved into the match so the arm that binds it
+  // owns it, and an owning ADT that no binding reads through is destroyed by
+  // whichever arm selects it. A plain name with no bindings is only read.
+  bool consumes_adt = false;
+  if (adt_subject && adt_owns_resources(subject_type)) {
+    bool binds_owning = false;
+    for (const MatchArm& arm : match.arms()) {
+      if (!arm.pattern_bindings.empty()) {
+        binds_owning = true;
+        break;
+      }
+    }
+    if (match.subject().kind() != Expr::Kind::Name || binds_owning) {
+      consumes_adt = true;
+      match.set_consumes_adt_subject(true);
+      if (match.subject().kind() == Expr::Kind::Name) {
+        Expr& subject_expr = match.subject();
+        const Symbol* subj_sym = find_root_symbol(subject_expr, symbols_);
+        if (subj_sym && subj_sym->borrowed) {
+          diagnostics_.error(diag::kTypeMismatch, subject_expr.location(),
+                             "cannot move borrowed value into match pattern");
+        } else if (subj_sym && subj_sym->moved) {
+          diagnostics_.error(diag::kUseAfterFree, subject_expr.location(),
+                             "use of '" + subj_sym->name +
+                                 "' after it was moved");
+        } else if (subj_sym && subj_sym->owns_allocation) {
+          if (reject_move_after_defer(*subj_sym, subject_expr.location(),
+                                      "match")) {
+          } else if (symbols_.has_live_borrow(subj_sym->allocation_id)) {
+            diagnostics_.error(diag::kTypeMismatch, subject_expr.location(),
+                               "cannot move an owner while a borrow is live");
+          } else {
+            subject_expr.set_transfers_ownership();
+            symbols_.mark_allocation_moved(subj_sym->allocation_id);
+          }
+        }
+      }
+    }
+  }
+
+  const SymbolTable incoming = symbols_;
+  std::vector<SymbolTable> completed;
+  std::vector<std::string> seen_labels;
+  bool has_unguarded_wildcard = false;
+  Type result_type;
+  bool result_known = false;
+  const Type outer_expected_value = expected_value_type_;
+
+  for (MatchArm& arm : match.arms()) {
+    if (has_unguarded_wildcard) {
+      diagnostics_.error(diag::kTypeMismatch, arm.pattern_location,
+                         "this 'match' already has a '_' arm; every arm after "
+                         "it is unreachable");
+    }
+
+    std::vector<Symbol> arm_pattern_symbols;
+    std::string key;
+    if (arm.is_wildcard) {
+      // A guarded `_` is not a fallback: it only selects when its condition
+      // holds, so a later `_` is what makes the expression complete.
+      if (!arm.guard) {
+        if (has_unguarded_wildcard) {
+          diagnostics_.error(diag::kTypeMismatch, arm.pattern_location,
+                             "this 'match' already has a '_' arm");
+        }
+        has_unguarded_wildcard = true;
+      }
+    } else if (arm.is_variant_pattern) {
+      if (enum_subject && enum_info != nullptr) {
+        // An enumerator names a value of its own enum and nothing else. A bare
+        // `Red` is looked up against the subject, the way `Color.Red` is.
+        const bool enum_matches = arm.pattern_enum_name.empty() ||
+            arm.pattern_enum_name == enum_info->name;
+        if (!enum_matches) {
+          diagnostics_.error(
+              diag::kTypeMismatch, arm.pattern_location,
+              "pattern for enum '" + arm.pattern_enum_name +
+                  "' cannot match subject of type '" +
+                  subject_type.to_string() + "'");
+        } else {
+          bool found = false;
+          for (const auto& variant : enum_info->variants) {
+            if (variant.first != arm.pattern_variant_name) continue;
+            found = true;
+            arm.resolved_enum_value = variant.second;
+            break;
+          }
+          if (!found) {
+            diagnostics_.error(diag::kUnknownField, arm.pattern_location,
+                               "enum '" + enum_info->name +
+                                   "' has no variant '" +
+                                   arm.pattern_variant_name + "'");
+          }
+          if (!arm.pattern_bindings.empty()) {
+            diagnostics_.error(
+                diag::kDestructuringMismatch, arm.pattern_location,
+                "variant '" + arm.pattern_variant_name +
+                    "' carries no payload; it cannot bind a value");
+          }
+          key = "e" + enum_info->name + "." + arm.pattern_variant_name;
+          arm.label_key = key;
+        }
+      } else if (adt_subject && adt_info != nullptr) {
+        Type pattern_adt = subject_type;
+        bool enum_matches = arm.pattern_enum_name.empty() ||
+            arm.pattern_enum_name == subject_type.adt_name() ||
+            (!subject_type.generic_base_name().empty() &&
+             arm.pattern_enum_name == subject_type.generic_base_name());
+        if (!arm.pattern_type_args.empty() && !arm.pattern_enum_name.empty()) {
+          pattern_adt = resolve_aggregate_type(Type::generic_type(
+              arm.pattern_enum_name, arm.pattern_type_args));
+          enum_matches = pattern_adt.is_valid() && pattern_adt == subject_type;
+        }
+        if (!enum_matches) {
+          diagnostics_.error(
+              diag::kTypeMismatch, arm.pattern_location,
+              "pattern for enum '" + arm.pattern_enum_name +
+                  "' cannot match subject of type '" +
+                  subject_type.to_string() + "'");
+        } else {
+          const AdtVariant* matched_variant = nullptr;
+          for (const AdtVariant& v : adt_info->variants) {
+            if (v.name == arm.pattern_variant_name) {
+              matched_variant = &v;
+              break;
+            }
+          }
+          if (matched_variant == nullptr) {
+            diagnostics_.error(diag::kUnknownField, arm.pattern_location,
+                               "enum '" + adt_info->name +
+                                   "' has no variant '" +
+                                   arm.pattern_variant_name + "'");
+          } else {
+            arm.resolved_adt_tag = matched_variant->tag;
+            key = "e" + adt_info->name + "." + matched_variant->name;
+            arm.label_key = key;
+            if (arm.pattern_bindings.size() !=
+                matched_variant->payload_types.size()) {
+              diagnostics_.error(
+                  diag::kDestructuringMismatch, arm.pattern_location,
+                  "variant '" + matched_variant->name + "' carries " +
+                      to_string(matched_variant->payload_types.size()) +
+                      " payload field(s), but " +
+                      to_string(arm.pattern_bindings.size()) +
+                      " binding(s) were given");
+            }
+            const size_t n = std::min(arm.pattern_bindings.size(),
+                                      matched_variant->payload_types.size());
+            for (size_t i = 0; i < n; ++i) {
+              MatchPatternBinding& b = arm.pattern_bindings[i];
+              const Type& expected_payload = matched_variant->payload_types[i];
+              if (b.has_explicit_type) {
+                b.type = resolve_aggregate_type(b.type);
+                if (b.type.is_valid() && b.type != expected_payload) {
+                  diagnostics_.error(
+                      diag::kTypeMismatch, b.location,
+                      "pattern binding '" + b.name + "' declared as '" +
+                          b.type.to_string() + "' does not match payload type '" +
+                          expected_payload.to_string() + "'");
+                }
+              } else {
+                b.type = expected_payload;
+              }
+              Symbol bsym{b.name, b.type, BindingKind::Let, b.location};
+              if (consumes_adt && type_needs_deterministic_drop(b.type)) {
+                bsym.owns_allocation = true;
+                bsym.allocation_id = next_allocation_id_++;
+                if (b.type.is_shared_pointer()) {
+                  bsym.shared_allocation = true;
+                  bsym.cleanup_callee = "memory.shared_release";
+                } else {
+                  bsym.cleanup_callee = cleanup_for_type(b.type);
+                  if (bsym.cleanup_callee.empty() &&
+                      (b.type.is_struct() || b.type.is_tuple() ||
+                       b.type.is_array()))
+                    bsym.cleanup_callee = "aggregate.owned_drop";
+                }
+                b.cleanup_callee = bsym.cleanup_callee;
+              }
+              arm_pattern_symbols.push_back(std::move(bsym));
+            }
+          }
+        }
+      } else {
+        diagnostics_.error(
+            diag::kTypeMismatch, arm.pattern_location,
+            "enum variant pattern '" + arm.pattern_variant_name +
+                "' cannot select on subject of type '" +
+                subject_type.to_string() + "'");
+      }
+    } else if (arm.label) {
+      Expr& label = *arm.label;
+      if (adt_subject) expected_value_type_ = subject_type;
+      const Type label_type = check_expression(label);
+      expected_value_type_ = outer_expected_value;
+
+      bool literal = false;
+      if (label.kind() == Expr::Kind::IntegerLiteral) {
+        literal = true;
+        key = "i" + std::to_string(
+                          static_cast<const IntegerLiteralExpr&>(label).value());
+      } else if (label.kind() == Expr::Kind::CharLiteral) {
+        literal = true;
+        key = "c" + std::to_string(
+                          static_cast<const CharLiteralExpr&>(label).value());
+      } else if (label.kind() == Expr::Kind::BoolLiteral) {
+        literal = true;
+        key = static_cast<const BoolLiteralExpr&>(label).value() ? "b1" : "b0";
+      } else if (label.kind() == Expr::Kind::StringLiteral) {
+        literal = true;
+        key = "s" + static_cast<const StringLiteralExpr&>(label).value();
+      } else if (label.kind() == Expr::Kind::Unary) {
+        const auto& unary = static_cast<const UnaryExpr&>(label);
+        if ((unary.op() == UnaryOp::Negate || unary.op() == UnaryOp::Plus) &&
+            unary.operand().kind() == Expr::Kind::IntegerLiteral) {
+          const auto& value =
+              static_cast<const IntegerLiteralExpr&>(unary.operand());
+          literal = true;
+          key = "i" + std::to_string(unary.op() == UnaryOp::Negate
+                                         ? -value.value()
+                                         : value.value());
+        }
+      } else if (label.kind() == Expr::Kind::MemberAccess &&
+                 static_cast<const MemberAccessExpr&>(label).is_enum_variant()) {
+        const auto& variant = static_cast<const MemberAccessExpr&>(label);
+        literal = true;
+        key = "e" + variant.enum_type_name() + "." +
+              variant.enum_variant_name();
+      }
+
+      if (!literal) {
+        diagnostics_.error(
+            diag::kTypeMismatch, label.location(),
+            "a 'match' pattern is a constant: write an integer, char, bool, "
+            "string literal, an enum variant, or '_'");
+      } else {
+        bool matches = false;
+        if (label.kind() == Expr::Kind::StringLiteral) {
+          matches = string_subject;
+        } else if (label.kind() == Expr::Kind::CharLiteral) {
+          matches = subject_type.is_char();
+        } else if (label.kind() == Expr::Kind::BoolLiteral) {
+          matches = subject_type.is_bool();
+        } else if (label.kind() == Expr::Kind::MemberAccess) {
+          matches = enum_subject &&
+                    label_type == subject_type;
+        } else {
+          // A written integer takes the subject's own integer width.
+          matches = subject_type.is_integer() && label_type.is_integer();
+        }
+        if (!matches) {
+          diagnostics_.error(
+              diag::kTypeMismatch, label.location(),
+              "a 'match' pattern of type '" + label_type.to_string() +
+                  "' cannot select on a subject of type '" +
+                  subject_type.to_string() + "'");
+        }
+        arm.label_key = key;
+      }
+    } else {
+      diagnostics_.error(diag::kTypeMismatch, arm.pattern_location,
+                         "a 'match' arm needs a pattern or '_'");
+    }
+
+    // A guarded arm does not cover its pattern: the next arm with the same
+    // pattern is still reachable, and is the one that has to be complete.
+    if (!key.empty() && !arm.guard) {
+      for (const std::string& seen : seen_labels) {
+        if (seen == key) {
+          diagnostics_.error(diag::kTypeMismatch, arm.pattern_location,
+                             "this 'match' already covers that pattern; each "
+                             "pattern may appear once");
+          break;
+        }
+      }
+      seen_labels.push_back(key);
+    }
+
+    // The guard and the body are the arm's whole scope: a payload bound here is
+    // visible exactly until the arm's value is produced.
+    symbols_ = incoming;
+    symbols_.push_scope();
+    for (Symbol& bsym : arm_pattern_symbols) {
+      if (!symbols_.declare(std::move(bsym))) {
+        diagnostics_.error(diag::kDuplicateName, arm.pattern_location,
+                           "duplicate binding name in 'match' pattern");
+      }
+    }
+    if (arm.guard) {
+      const Type guard_type = check_expression(*arm.guard);
+      if (guard_type.is_valid() && !guard_type.is_bool()) {
+        diagnostics_.error(diag::kTypeMismatch, arm.guard->location(),
+                           "a 'match' arm guard must be 'bool', not '" +
+                               guard_type.to_string() + "'");
+      }
+    }
+    if (result_known) expected_value_type_ = result_type;
+    const Type arm_type = check_expression(*arm.body);
+    expected_value_type_ = outer_expected_value;
+    if (!result_known) {
+      if (arm_type.is_valid()) {
+        result_type = arm_type;
+        result_known = true;
+      }
+    } else if (arm_type.is_valid() && arm_type != result_type) {
+      diagnostics_.error(
+          diag::kTypeMismatch, arm.body->location(),
+          "every arm of 'match' must produce the same type; this arm produces '" +
+              arm_type.to_string() + "' but the first arm produces '" +
+              result_type.to_string() + "'");
+    }
+    symbols_.pop_scope();
+    completed.push_back(symbols_);
+  }
+
+  expected_value_type_ = outer_expected_value;
+
+  // Every arm must produce a value, so the set of patterns has to be complete:
+  // a 'match' has no fall-through path that could skip the value.
+  bool exhaustive = has_unguarded_wildcard;
+  std::string missing;
+  if (!exhaustive && adt_subject && adt_info != nullptr) {
+    for (const AdtVariant& variant : adt_info->variants) {
+      const std::string key = "e" + adt_info->name + "." + variant.name;
+      bool covered = false;
+      for (const std::string& seen : seen_labels)
+        covered = covered || seen == key;
+      if (covered) continue;
+      if (!missing.empty()) missing += ", ";
+      missing += variant.name;
+    }
+    exhaustive = missing.empty();
+    if (!exhaustive) {
+      diagnostics_.error(
+          diag::kNonExhaustiveSwitch, match.location(),
+          "'match' on enum '" + adt_info->name + "' does not cover " + missing +
+              "; name every variant or add a '_' arm");
+    }
+  } else if (!exhaustive && enum_subject && enum_info != nullptr) {
+    for (const auto& variant : enum_info->variants) {
+      const std::string key = "e" + enum_info->name + "." + variant.first;
+      bool covered = false;
+      for (const std::string& seen : seen_labels)
+        covered = covered || seen == key;
+      if (covered) continue;
+      if (!missing.empty()) missing += ", ";
+      missing += variant.first;
+    }
+    exhaustive = missing.empty();
+    if (!exhaustive) {
+      diagnostics_.error(
+          diag::kNonExhaustiveSwitch, match.location(),
+          "'match' on enum '" + enum_info->name + "' does not cover " +
+              missing + "; name every enumerator or add a '_' arm");
+    }
+  } else if (!exhaustive && subject_type.is_bool()) {
+    bool saw_true = false;
+    bool saw_false = false;
+    for (const std::string& seen : seen_labels) {
+      if (seen == "b1") saw_true = true;
+      if (seen == "b0") saw_false = true;
+    }
+    exhaustive = saw_true && saw_false;
+    if (!exhaustive) {
+      diagnostics_.error(
+          diag::kNonExhaustiveSwitch, match.location(),
+          "'match' on a 'bool' must cover both 'true' and 'false', or have a "
+          "'_' arm");
+    }
+  } else if (!exhaustive && !adt_subject && !enum_subject) {
+    diagnostics_.error(
+        diag::kNonExhaustiveSwitch, match.location(),
+        "'match' on '" + subject_type.to_string() +
+            "' needs a '_' arm: the set of values is open, so the arms cannot "
+            "be proven to cover it");
+  }
+
+  symbols_ = incoming;
+  for (const SymbolTable& state : completed) {
+    const SymbolTable merged = symbols_;
+    symbols_.merge_conditional_ownership(merged, state);
+  }
+
+  if (!result_known) {
+    match.set_type(Type::error());
+    return Type::error();
+  }
+  match.set_type(result_type);
+  // The value came out of an arm, so its ownership is the arm's: an owned string
+  // or buffer is owned here too, which is what lets the binding that receives it
+  // install the matching release. The first arm decides, because every arm
+  // produces the same type and the same kind of value.
+  ValueOwnership result_ownership = ValueOwnership::Trivial;
+  if (!match.arms().empty() && match.arms().front().body)
+    result_ownership = match.arms().front().body->ownership();
+  if (result_ownership == ValueOwnership::Trivial &&
+      (result_type.is_owned_string() || result_type.is_owned_array() ||
+       result_type.is_dynamic_array() || result_type.is_pointer() ||
+       contains_owned_array(result_type))) {
+    result_ownership = ValueOwnership::Owned;
+  }
+  match.set_ownership(result_ownership);
+  return result_type;
+}
+
 void TypeChecker::check_break(BreakStmt& statement) {
   if (loop_depth_ + switch_depth_ <= 0) {
     diagnostics_.error(diag::kBreakOutsideLoop, statement.location(),
@@ -6152,6 +6589,10 @@ Type TypeChecker::check_expression(Expr& expr) {
     }
     case Expr::Kind::Launch: {
       type = check_launch(static_cast<LaunchExpr&>(expr));
+      break;
+    }
+    case Expr::Kind::Match: {
+      type = check_match(static_cast<MatchExpr&>(expr));
       break;
     }
     case Expr::Kind::Attempt: {
@@ -12324,6 +12765,16 @@ bool expr_mutates_variable(const std::string& name, const Expr& expr) {
              expr_mutates_variable(name, c.then_value()) ||
              expr_mutates_variable(name, c.else_value());
     }
+    case Expr::Kind::Match: {
+      const auto& match = static_cast<const MatchExpr&>(expr);
+      if (expr_mutates_variable(name, match.subject())) return true;
+      for (const MatchArm& arm : match.arms()) {
+        if (arm.label && expr_mutates_variable(name, *arm.label)) return true;
+        if (arm.guard && expr_mutates_variable(name, *arm.guard)) return true;
+        if (arm.body && expr_mutates_variable(name, *arm.body)) return true;
+      }
+      return false;
+    }
     case Expr::Kind::Cast:
       return expr_mutates_variable(name, static_cast<const CastExpr&>(expr).operand());
     case Expr::Kind::Await:
@@ -12556,6 +13007,16 @@ class ClosureBodyRewriter {
         rewrite_expression(c.condition_ref());
         rewrite_expression(c.then_ref());
         rewrite_expression(c.else_ref());
+        return;
+      }
+      case Expr::Kind::Match: {
+        auto& match = static_cast<MatchExpr&>(*expr);
+        rewrite_expression(match.subject_ref());
+        for (MatchArm& arm : match.arms()) {
+          if (arm.label) rewrite_expression(arm.label);
+          if (arm.guard) rewrite_expression(arm.guard);
+          if (arm.body) rewrite_expression(arm.body);
+        }
         return;
       }
       case Expr::Kind::Cast:
