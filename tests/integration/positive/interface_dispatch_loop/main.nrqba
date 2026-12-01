@@ -1,0 +1,28 @@
+// Repeated coercion dispatches through one table per type, so the loop is a
+// multiply and an indirect call rather than a table built on every pass.
+struct Counter {
+    int base;
+}
+
+interface Scale {
+    int function scaled();
+}
+
+impl Scale for Counter {
+    int function scaled() {
+        return self.base * 2;
+    }
+}
+
+int function main() {
+    let Counter counter = Counter { base: 3 };
+    var total = 0;
+    var i = 0;
+    while (i < 20000) {
+        let Scale scale = counter;
+        total = total + scale.scaled();
+        i = i + 1;
+    }
+    print(total);
+    return 0;
+}
