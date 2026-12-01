@@ -12,6 +12,33 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.927-psi
+
+### Summary of Changes (since `0.918-beta`)
+
+Release label `0.918-beta` -> `0.927-psi`. The `psi` stabilization pass closes the two
+architectural leaks the interface implementation carried into the release candidate.
+
+**Static interface tables.** A method table is no longer built while the program runs. The
+lowering emits one immutable module-level array of function addresses per implementation,
+slot 0 being the concrete type's drop entry and the remaining slots its methods in
+declaration order. A coercion now takes the table's address, so a loop that coerces a
+value every pass pays one pointer load rather than an array construction. Tables are shared
+by every coercion of the same pair, and the entry trampolines are emitted once per module.
+
+**Interface ownership.** An interface made from an allocated temporary owns that object: no
+binding names it, so the interface is the only owner. The synthetic `__drop` entry in slot 0
+releases the object's storage, and the interface's scope exit invokes it indirectly through
+the table with the data half as its argument. A coercion of a named binding leaves ownership
+with that binding, so the same object is never released twice; a coercion of a stack value
+copies it into the interface's own frame slot, which no drop walks.
+
+**Diagnostics.** `memory.profiler.live_bytes()` exposes the allocator snapshot the profiler
+already computed, so a program can measure live bytes around a scope.
+
+Verified: unit 581/581, integration 854/854 (`psi` adds `interface_drop_heap_lifetime` and
+`interface_dispatch_loop` to the 852 of `0.918-beta`).
+
 ## Version 0.918-beta
 
 ### Summary of Changes (since `0.891-beta`)
