@@ -1,0 +1,20 @@
+// The destructor runs before the fields the aggregate owns are released, so it is
+// still allowed to read them. The owned pointer's block is freed afterwards.
+struct Holder {
+    owned ptr int data;
+    int tag;
+}
+
+impl Drop for Holder {
+    void function drop() {
+        print(self.tag);
+        print(*self.data);
+    }
+}
+
+int function main() {
+    var holder = Holder { data: memory.allocate<int>(4), tag: 8 };
+    *holder.data = 3;
+    print(0);
+    return 0;
+}
