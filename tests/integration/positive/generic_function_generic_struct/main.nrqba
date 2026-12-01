@@ -1,0 +1,21 @@
+// The type arguments travel through a generic `struct` as well: the instance's
+// local annotation `Box<T>` becomes `Box<int>` and its layout is the concrete one.
+struct Box<T> {
+    T value;
+}
+
+Box<T> function wrap<T>(T value) {
+    return Box<T> { value: value };
+}
+
+T function unwrap<T>(Box<T> box) {
+    return box.value;
+}
+
+int function main() {
+    let Box<int> number = wrap<int>(7);
+    print(unwrap<int>(number));
+    let Box<string> text = wrap<string>("wrapped");
+    print(unwrap<string>(text));
+    return 0;
+}
