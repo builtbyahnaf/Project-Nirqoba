@@ -1,0 +1,27 @@
+// A payload the arm hands back leaves with the match's value: the arm must not
+// free what the receiver now owns, and the receiver frees it once.
+enum Holder {
+    Item(string_owned),
+    Empty
+}
+
+void function exercise() {
+    let string_owned moved = match Holder.Item("delta" + "-four") {
+        Holder.Item(s) => s,
+        Holder.Empty => "none" + "-value"
+    };
+    print(moved);
+    print(file.text_live_count());
+
+    let string_owned empty_arm = match Holder.Empty {
+        Holder.Item(s) => s,
+        Holder.Empty => "empty" + "-text"
+    };
+    print(empty_arm);
+}
+
+int function main() {
+    exercise();
+    print(file.text_live_count());
+    return 0;
+}
