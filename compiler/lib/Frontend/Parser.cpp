@@ -190,13 +190,30 @@ void desugar_impl_methods(ImplDecl& decl, Program& program) {
     if (!method) continue;
     const std::string method_name = method->name();
     method->set_name(decl.target_name() + "_" + decl.interface_name() + "_" + method_name);
+    // `impl Drop for T` is the language's destructor hook, and only the parser
+    // knows which impl block a body was written under. Marking the declaration
+    // here keeps the TIR from having to re-derive the interface name.
+    if (decl.interface_name() == "Drop" && method_name == "drop")
+      method->mark_destructor();
     Parameter self;
     self.name = "self";
     self.type = self_type;
     self.location = method->location();
     self.borrowed = true;
     self.mutable_borrow = true;
-    method->parameters().insert(method->parameters().begin(), self);
+    // A destructor may spell its receiver out - `function drop(borrow mut self)`.
+    // The written parameter is the one the block would otherwise insert, so it is
+    // kept and given the receiver's type rather than duplicated.
+    const bool explicit_self =
+        !method->parameters().empty() && method->parameters().front().name == "self";
+    if (explicit_self) {
+      Parameter& written = method->parameters().front();
+      written.type = self_type;
+      written.borrowed = true;
+      written.mutable_borrow = true;
+    } else {
+      method->parameters().insert(method->parameters().begin(), self);
+    }
     FunctionDecl* flattened = method.get();
     program.functions().push_back(std::move(method));
     program.impl_methods().push_back(Program::ImplMethodLink{
