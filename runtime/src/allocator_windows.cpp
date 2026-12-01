@@ -1945,6 +1945,9 @@ std::mutex shared_roots_mutex;
 // fields. The final release runs them and then frees the block, which is the same
 // order a stack local's destruction follows.
 std::unordered_map<void*, std::vector<void*>> shared_teardowns;
+// The payload's own destructor, when its type implements `Drop`. It runs before
+// the field teardowns, which is the order a stack local's destruction follows.
+std::unordered_map<void*, void*> shared_object_drops;
 std::mutex shared_teardowns_mutex;
 std::mutex memory_profile_mutex;
 NrqMemoryProfile memory_profile{};
@@ -2468,6 +2471,13 @@ int32_t nrq_memory_shared_register_teardown(void* object, void* context) {
   return 1;
 }
 
+int32_t nrq_memory_shared_register_drop(void* object, void* drop) {
+  if (!object || !drop) return 0;
+  std::lock_guard<std::mutex> lock(shared_teardowns_mutex);
+  shared_object_drops[object] = drop;
+  return 1;
+}
+
 int32_t nrq_memory_shared_release(void* pointer) {
   if (!pointer) return 0;
   SharedShard& shared_shard = shared_shard_for(pointer);
@@ -2537,6 +2547,20 @@ int32_t nrq_memory_shared_release(void* pointer) {
   if (rooted)
     nrq_gc_root_unregister(reinterpret_cast<void**>(pointer));
 
+  // The payload's own destructor is the program's last look at the value, so it
+  // runs before the compiler's field walk while every field is still readable.
+  {
+    void (*object_drop)(void*) = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(shared_teardowns_mutex);
+      auto drop_entry = shared_object_drops.find(pointer);
+      if (drop_entry != shared_object_drops.end()) {
+        object_drop = reinterpret_cast<void (*)(void*)>(drop_entry->second);
+        shared_object_drops.erase(drop_entry);
+      }
+    }
+    if (object_drop != nullptr) object_drop(pointer);
+  }
   // The final release is this payload's destruction. Take the field teardowns the
   // compiler registered and run them while the words they name still exist: once
   // the block is freed, a field's pointer word is gone and its release is lost.
@@ -3306,6 +3330,33 @@ void nrq_cdmm_release_managed_field(void* object, void* context) {
   }
 }
 
+// Runs the program's own destructor for an object whose storage a registry owns.
+// The destructor crosses the boundary as an opaque context because the runtime
+// cannot name a compiled function: the compiled code put its address there, and
+// this is the one place that reads it back.
+static void nrq_cdmm_invoke_object_drop(void* object, void* context) {
+  auto drop = reinterpret_cast<void (*)(void*)>(context);
+  if (object != nullptr && drop != nullptr) drop(object);
+}
+
+int32_t nrq_cdmm_arena_register_drop(void* handle, void* object,
+                                    void (*drop)(void* object)) {
+  if (!handle || !object || !drop) return 0;
+  std::shared_lock<std::shared_mutex> lock(cdmm_handle_mutex);
+  auto found = cdmm_handles.find(handle);
+  if (found == cdmm_handles.end()) return 0;
+  Allocator* allocator = found->second.get();
+  if (allocator->kind() != NRQ_ALLOCATOR_ARENA) return 0;
+  auto* arena = static_cast<ArenaAllocator*>(allocator);
+  void* context = reinterpret_cast<void*>(drop);
+  return arena->serialize_operation([&] {
+    return arena->register_destructor(object, &nrq_cdmm_invoke_object_drop,
+                                      context)
+               ? 1
+               : 0;
+  });
+}
+
 int32_t nrq_cdmm_arena_register_teardown(void* handle, void* object,
                                          void* context) {
   if (!handle || !object) return 0;
@@ -3577,6 +3628,26 @@ int32_t nrq_cdmm_pool_release(void* handle, void* slot) {
 int32_t nrq_cdmm_pool_release_checked(void* handle, void* slot,
                                       uint64_t generation) {
   return cdmm_pool_release_entry(handle, slot, true, generation);
+}
+
+int32_t nrq_cdmm_pool_register_drop(void* handle, void* object,
+                                   void (*drop)(void* object)) {
+  if (!handle || !object || !drop) return 0;
+  CdmmPool* pool = nullptr;
+  {
+    std::shared_lock<std::shared_mutex> lock(cdmm_handle_mutex);
+    pool = pin_cdmm_pool_locked(handle);
+  }
+  if (!pool) return 0;
+  bool registered = false;
+  try {
+    registered = pool->register_serialized_teardown(
+        object, &nrq_cdmm_invoke_object_drop, reinterpret_cast<void*>(drop));
+  } catch (...) {
+    registered = false;
+  }
+  pool->unpin_operation();
+  return registered ? 1 : 0;
 }
 
 int32_t nrq_cdmm_pool_register_teardown(void* handle, void* object,
