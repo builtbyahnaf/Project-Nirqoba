@@ -1,0 +1,38 @@
+// A bound is a promise about the type argument: `T: Describable` is checked at
+// the call site, before the body is monomorphized, and inside the instance the
+// call to `label` resolves to the concrete type's `impl`.
+interface Describable {
+    string function label();
+}
+
+struct Celsius {
+    int degrees;
+}
+
+impl Describable for Celsius {
+    string function label() {
+        return "celsius";
+    }
+}
+
+struct Metres {
+    int length;
+}
+
+impl Describable for Metres {
+    string function label() {
+        return "metres";
+    }
+}
+
+string function describe<T>(T value) where T: Describable {
+    return value.label();
+}
+
+int function main() {
+    let Celsius warm = Celsius { degrees: 30 };
+    let Metres long_room = Metres { length: 12 };
+    print(describe<Celsius>(warm));
+    print(describe<Metres>(long_room));
+    return 0;
+}
