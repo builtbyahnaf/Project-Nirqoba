@@ -1,0 +1,22 @@
+// A returned value is handed to the caller, so the frame that produced it does
+// not destroy it as well: that would release what the caller now owns.
+struct Marker {
+    int id;
+}
+
+impl Drop for Marker {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+Marker function make() {
+    let made = Marker { id: 6 };
+    return made;
+}
+
+int function main() {
+    let value = make();
+    print(0);
+    return 0;
+}
