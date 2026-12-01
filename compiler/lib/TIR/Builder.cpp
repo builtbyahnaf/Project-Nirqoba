@@ -310,12 +310,21 @@ void TirBuilder::lower_module(const string& symbol_prefix, const Program& progra
     // An extern declaration names a C symbol: there is no body to lower, and the
     // ABI it must match is described at each call site.
     if (function->is_external()) continue;
+    // A generic declaration is a template. It has no concrete parameter types, so
+    // there is no frame to lay out and no drop walk to emit; the instances Sema
+    // produced for its call sites are ordinary functions beside it and are lowered
+    // here like any other.
+    if (function->is_generic()) continue;
     // The entry point is emitted as `main` and must not be prefixed, otherwise
-    // the MSVC CRT would not find it.
+    // the MSVC CRT would not find it. A monomorphized instance carries the symbol
+    // it was registered under: its name belongs to the module that declared the
+    // template, which is not necessarily the module the instance is emitted in.
     const string symbol =
-        symbol_prefix.empty() || function->name() == "main"
-            ? function->name()
-            : symbol_prefix + "." + function->name();
+        function->has_link_symbol()
+            ? function->link_symbol()
+            : symbol_prefix.empty() || function->name() == "main"
+                  ? function->name()
+                  : symbol_prefix + "." + function->name();
     lower_function(*function, symbol, module);
   }
 }
