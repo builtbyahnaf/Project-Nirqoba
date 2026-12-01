@@ -1,0 +1,29 @@
+// The subject may be a temporary: the value is produced once, the arm reads what
+// it needs, and nothing outlives the expression.
+enum Option<T> {
+    Some(T),
+    None
+}
+
+Option<int> function make(int value) {
+    if (value > 0) {
+        return Option.Some(value);
+    }
+    return Option.None;
+}
+
+int function main() {
+    print(match make(4) {
+        Some(v) => v,
+        None => 0
+    });
+    print(match make(0) {
+        Some(v) => v,
+        None => -1
+    });
+    print(match Option.Some(3) {
+        Some(v) => v * v,
+        None => 0
+    });
+    return 0;
+}
