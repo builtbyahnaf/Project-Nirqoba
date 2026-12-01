@@ -1,0 +1,19 @@
+// Locals of a type with a destructor are destroyed in reverse declaration order,
+// the same order an aggregate's fields are released in.
+struct Marker {
+    int id;
+}
+
+impl Drop for Marker {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+int function main() {
+    let Marker first = Marker { id: 1 };
+    let Marker second = Marker { id: 2 };
+    let Marker third = Marker { id: 3 };
+    print(0);
+    return 0;
+}
