@@ -53,6 +53,7 @@ std::string_view op_name(OpKind kind) {
     case OpKind::Unreachable: return "unreachable";
     case OpKind::ClosureNew: return "closure_new";
     case OpKind::FunctionRef: return "function_ref";
+    case OpKind::VtableRef: return "vtable";
     case OpKind::CallIndirect: return "call_indirect";
     case OpKind::AdtConstruct: return "adt_construct";
     case OpKind::AdtTag: return "adt_tag";

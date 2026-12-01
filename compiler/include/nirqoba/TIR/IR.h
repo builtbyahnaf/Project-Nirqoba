@@ -122,6 +122,11 @@ enum class OpKind {
   ClosureNew,        // result = { @callee, operand (env_ptr or null) } : fn(...) -> R
   FunctionRef,       // result = raw C function pointer @callee : ptr fn(...) -> R
   CallIndirect,      // result = operand(arguments...) through fat pointer or C fn ptr
+  // A static interface table. `result` is the address of an immutable global
+  // array of function addresses; `callee` names that global and `release_callees`
+  // holds its entries in slot order, slot 0 being the drop entry. The table is
+  // built once at compile time, so a coercion is a pointer, not a construction.
+  VtableRef,
   // Phase 16a algebraic data types:
   AdtConstruct,      // result = variant tag (integer_value) with aggregate_elements
   AdtTag,            // result = discriminator tag (i32) of operand

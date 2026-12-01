@@ -199,6 +199,14 @@ string print_tir(const tir::Module& module) {
         case tir::OpKind::FunctionRef:
           out << " @" << op.callee << " : " << op.result.type.mangle();
           break;
+        case tir::OpKind::VtableRef:
+          out << " @" << op.callee << " [";
+          for (size_t i = 0; i < op.release_callees.size(); ++i) {
+            if (i > 0) out << ", ";
+            out << op.release_callees[i];
+          }
+          out << "] : " << op.result.type.mangle();
+          break;
         case tir::OpKind::CallIndirect:
           out << " " << value_name(op.operand) << "(";
           for (size_t i = 0; i < op.arguments.size(); ++i) {
