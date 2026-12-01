@@ -1,0 +1,50 @@
+// The instance is the template's body with `T` replaced, so every aggregate it
+// builds is a concrete type and its drop walk frees that type's fields. The
+// instance's pointer parameter is the same concrete `ptr Node` a hand-written
+// function would take, so the release it performs is the checked deallocator.
+struct Record {
+    int id;
+    string_owned label;
+}
+
+Record function make_record<T>(T seed) {
+    let Record record = Record { id: 3, label: "gamma" + "-three" };
+    print(seed);
+    return record;
+}
+
+void function exercise<T>(T seed) {
+    let Record record = Record { id: 1, label: "alpha" + "-one" };
+    print(record.label);
+    let string_owned local = "beta" + "-two";
+    print(local);
+    print(seed);
+}
+
+struct Node {
+    int value;
+}
+
+void function consume<T>(ptr T node) {
+    print(node.value);
+    memory.deallocate(node);
+}
+
+int function main() {
+    exercise<int>(9);
+    // Every buffer the instance owned is gone: the aggregate's field and the
+    // local text both ran their concrete drop walk on scope exit.
+    print(file.text_live_count());
+
+    let Record made = make_record<int>(4);
+    print(made.label);
+
+    var cell = memory.allocate<Node>(sizeof(Node));
+    *cell = Node { value: 11 };
+    consume<Node>(cell);
+
+    var other = memory.allocate<Node>(sizeof(Node));
+    *other = Node { value: 12 };
+    consume<Node>(other);
+    return 0;
+}
