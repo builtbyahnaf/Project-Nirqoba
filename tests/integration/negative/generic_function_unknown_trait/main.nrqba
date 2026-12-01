@@ -1,0 +1,9 @@
+// A bound has to name a trait or interface the program declared; a misspelling is
+// reported where the `where` clause is written.
+int function count<T>(T value) where T: NoSuchTrait {
+    return 1;
+}
+
+int function main() {
+    return count<int>(3);
+}
