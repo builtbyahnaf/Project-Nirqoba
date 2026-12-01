@@ -1,0 +1,38 @@
+// One `where` clause may constrain several parameters, and each bound is checked
+// against the type the call site wrote for that parameter.
+interface Describable {
+    string function label();
+}
+
+struct Celsius {
+    int degrees;
+}
+
+impl Describable for Celsius {
+    string function label() {
+        return "celsius";
+    }
+}
+
+struct Metres {
+    int length;
+}
+
+impl Describable for Metres {
+    string function label() {
+        return "metres";
+    }
+}
+
+string_owned function merge<T, U>(T first, U second)
+    where T: Describable, U: Describable {
+    return first.label() + "/" + second.label();
+}
+
+int function main() {
+    let Celsius warm = Celsius { degrees: 20 };
+    let Metres wide = Metres { length: 4 };
+    print(merge<Celsius, Metres>(warm, wide));
+    print(merge<Metres, Celsius>(wide, warm));
+    return 0;
+}
