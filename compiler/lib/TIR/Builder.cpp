@@ -515,6 +515,21 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
                           *function_ir);
       deferred_expressions_.front().push_back(std::move(cleanup));
     }
+    // An owned parameter of a type with a user destructor is destroyed where this
+    // frame ends, exactly as a local of the same type would be.
+    if (!parameter.borrowed) {
+      const std::string parameter_drop =
+          destructor_symbol_for(parameter.type);
+      if (!parameter_drop.empty()) {
+        DeferredCall cleanup;
+        cleanup.callee = "aggregate.user_drop";
+        cleanup.location = parameter.location;
+        cleanup.automatic = true;
+        cleanup.owner_slot = slot;
+        cleanup.drop_callee = parameter_drop;
+        deferred_expressions_.front().push_back(std::move(cleanup));
+      }
+    }
   }
 
   function_labels_.clear();
@@ -719,6 +734,45 @@ static bool managed_field_release(const Type& type,
 void TirBuilder::emit_destruction(const DeferredCall& deferred,
                                   tir::Function& function) {
   if (!deferred.owner_slot.is_valid()) return;
+  // The program's own destructor runs before the compiler's teardown: it is the
+  // last code that sees the value whole, so the fields it reads are still there.
+  // The call receives the address of the slot, which is the receiver every impl
+  // method is flattened with.
+  if (!deferred.drop_callee.empty()) {
+    const Type aggregate = deferred.owner_slot.type;
+    tir::Value address = function.allocate_value(Type::pointer_type(aggregate));
+    tir::Op address_op;
+    address_op.kind = tir::OpKind::AddressOf;
+    address_op.location = deferred.location;
+    address_op.operand = deferred.owner_slot;
+    address_op.result = address;
+    function.add_operation(std::move(address_op));
+    tir::Op call;
+    call.kind = tir::OpKind::Call;
+    call.location = deferred.location;
+    call.callee = deferred.drop_callee;
+    call.arguments.push_back(address);
+    function.add_operation(std::move(call));
+    // A type with no managed fields has nothing left to walk afterwards, so its
+    // destruction ends here. The slot is cleared for the same reason a field walk
+    // clears it: the obligation was discharged, and the value is gone.
+    if (deferred.field_releases.empty()) {
+      tir::Value null_value = function.allocate_value(aggregate);
+      tir::Op null_op;
+      null_op.kind = tir::OpKind::ConstantNull;
+      null_op.location = deferred.location;
+      null_op.result = null_value;
+      function.add_operation(std::move(null_op));
+      tir::Op clear;
+      clear.kind = tir::OpKind::Store;
+      clear.location = deferred.location;
+      clear.lhs = deferred.owner_slot;
+      clear.operand = null_value;
+      clear.result = deferred.owner_slot;
+      function.add_operation(std::move(clear));
+      return;
+    }
+  }
   // An aggregate owns its fields, so its destruction is one release per managed
   // field and never a release of the aggregate itself: the memory belongs to the
   // binding that holds it, and the fields own what is inside.
@@ -803,11 +857,15 @@ void TirBuilder::emit_destruction(const DeferredCall& deferred,
   function.add_operation(std::move(clear));
 }
 
-void TirBuilder::emit_deferred_from(size_t scope_depth, tir::Function& function) {
+void TirBuilder::emit_deferred_from(size_t scope_depth, tir::Function& function,
+                                   int skip_owner_slot) {
   for (size_t depth = deferred_expressions_.size(); depth > scope_depth; --depth) {
     const auto& expressions = deferred_expressions_[depth - 1];
     for (auto deferred = expressions.rbegin(); deferred != expressions.rend(); ++deferred) {
       if (!deferred->active) continue;
+      if (skip_owner_slot >= 0 && deferred->owner_slot.is_valid() &&
+          deferred->owner_slot.id == skip_owner_slot)
+        continue;
       if (deferred->callee == "__iface_drop") {
         emit_interface_drop(*deferred, function);
         continue;
@@ -1139,6 +1197,11 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           field_releases.emplace_back(origin->release_fields[i],
                                       origin->release_callees[i]);
       }
+      // A type that implements `Drop` runs its own destructor as part of the same
+      // destruction. Registering it with the field walk keeps one cleanup per
+      // binding, so every path that destroys the binding - scope exit, an early
+      // return, a failed `attempt` - runs the program's teardown first.
+      const std::string drop_callee = destructor_symbol_for(slot_type);
       if (!field_releases.empty()) {
         DeferredCall cleanup;
         cleanup.callee = "aggregate.field_destroy";
@@ -1146,6 +1209,17 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         cleanup.automatic = true;
         cleanup.owner_slot = slot;
         cleanup.field_releases = std::move(field_releases);
+        cleanup.drop_callee = drop_callee;
+        deferred_expressions_.back().push_back(std::move(cleanup));
+        return;
+      }
+      if (!drop_callee.empty()) {
+        DeferredCall cleanup;
+        cleanup.callee = "aggregate.user_drop";
+        cleanup.location = declaration.location();
+        cleanup.automatic = true;
+        cleanup.owner_slot = slot;
+        cleanup.drop_callee = drop_callee;
         deferred_expressions_.back().push_back(std::move(cleanup));
         return;
       }
@@ -2306,7 +2380,19 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       // marked ended before the terminator; only a borrow being returned is
       // deliberately left open for the caller.
       emit_all_end_borrows(function);
-      emit_deferred_from(0, function);
+      // A returned local of a type with a destructor is handed to the caller, not
+      // destroyed here: its bits are the value the caller now owns, and running
+      // the destructor before the `ret` would destroy what was just returned.
+      int returned_owner_slot = -1;
+      if (return_statement.has_value() &&
+          return_statement.value()->kind() == Expr::Kind::Name) {
+        const tir::Value returned = lookup_slot(
+            static_cast<const NameExpr&>(*return_statement.value()).name());
+        if (returned.is_valid() &&
+            !destructor_symbol_for(returned.type).empty())
+          returned_owner_slot = returned.id;
+      }
+      emit_deferred_from(0, function, returned_owner_slot);
       function.add_operation(std::move(op));
       return;
     }
@@ -5045,6 +5131,9 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       pack.aggregate_elements = std::move(field_vals);
       pack.slot_name = si.struct_name();
       pack.result = result;
+      // A payload whose type implements `Drop` carries its destructor with it, so
+      // a storage registry that cannot see the AST still knows what to call.
+      pack.drop_callee = destructor_symbol_for(struct_type);
       // A field that owns storage brings its release with it: the aggregate is
       // now that storage's owner, so whoever destroys the aggregate destroys the
       // field. The release is the one the producing value needed, which is why an
@@ -5483,6 +5572,20 @@ void TirBuilder::register_interface_catalog(const Program& program) {
     impl_vtables_[impl->interface_name() + " for " + impl->target_name()] =
         std::move(symbols);
   }
+  // `impl Drop for T` is the only route to a user destructor. The symbol a type's
+  // binding runs is recorded as the module that declared the body emits it, so a
+  // value in another module calls the same function.
+  for (const Program::ImplMethodLink& link : program.impl_methods()) {
+    if (link.declaration == nullptr || !link.declaration->is_destructor()) continue;
+    const std::string& interface = link.interface_name;
+    const bool drop_interface =
+        interface == "Drop" ||
+        (interface.size() > 5 &&
+         interface.compare(interface.size() - 5, 5, ".Drop") == 0);
+    if (!drop_interface) continue;
+    destructor_symbols_[link.target_name] =
+        qualified_symbol(link.declaration->name());
+  }
 }
 
 Type TirBuilder::call_argument_type(const CallExpr& call, std::size_t index) const {
@@ -5708,6 +5811,13 @@ std::string TirBuilder::qualified_symbol(const std::string& name) const {
   return symbol_prefix_.empty() ? name : symbol_prefix_ + "." + name;
 }
 
+std::string TirBuilder::destructor_symbol_for(const Type& type) const {
+  if (!type.is_struct()) return {};
+  if (is_interface_object(type)) return {};
+  const auto found = destructor_symbols_.find(type.struct_name());
+  return found != destructor_symbols_.end() ? found->second : std::string{};
+}
+
 std::string TirBuilder::ensure_drop_function(const Type& entity_type) {
   const std::string target = entity_type.is_struct() ? entity_type.struct_name()
                                                      : entity_type.to_string();
@@ -5724,6 +5834,17 @@ std::string TirBuilder::ensure_drop_function(const Type& entity_type) {
                                                  : Type::void_type());
   tir::Value self = body->allocate_value(typed_pointer);
   body->add_parameter("self", typed_pointer, self);
+  // The program's destructor runs while the object is still readable: the table
+  // entry is the last owner, so it is the last chance to call it.
+  const std::string object_drop = destructor_symbol_for(entity_type);
+  if (!object_drop.empty()) {
+    tir::Op call;
+    call.kind = tir::OpKind::Call;
+    call.location = SourceLocation{};
+    call.callee = object_drop;
+    call.arguments.push_back(self);
+    body->add_operation(std::move(call));
+  }
   // The object's storage is what the interface owns; the type's own field walk
   // runs wherever the object has a binding, and the table entry releases the block.
   {
