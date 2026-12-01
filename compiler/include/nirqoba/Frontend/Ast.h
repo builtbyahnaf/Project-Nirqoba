@@ -37,7 +37,8 @@ class Expr {
     Launch,
     Closure,
     Is,
-    Attempt
+    Attempt,
+    Match
   };
 
   Expr(Kind kind, SourceLocation location) : kind_(kind), location_(std::move(location)) {}
@@ -1577,6 +1578,73 @@ class ClosureExpr : public Expr {
   Type env_struct_type_;
   std::vector<Capture> captures_;
   bool degrade_to_c_fn_ptr_ = false;
+};
+
+// One payload binding a `match` arm names: `Circle(r)` binds the payload to `r`
+// for the duration of that arm alone. The same shape `switch` uses, so the two
+// forms share their checking and their projection in lowering.
+struct MatchPatternBinding {
+  Type type;
+  bool has_explicit_type = false;
+  std::string name;
+  SourceLocation location;
+  std::string cleanup_callee;
+};
+
+// One `pattern [if condition] => expression` arm. A guarded arm runs only when
+// its condition holds, and it does not count as covering the pattern it names:
+// the arm after it is still reachable.
+struct MatchArm {
+  // `_ => ...`: the arm no other pattern matched.
+  bool is_wildcard = false;
+  // A variant pattern, either `Type.Variant(bindings)` or a unit variant named
+  // without parentheses.
+  bool is_variant_pattern = false;
+  std::string pattern_enum_name;
+  std::vector<Type> pattern_type_args;
+  std::string pattern_variant_name;
+  SourceLocation pattern_location;
+  std::vector<MatchPatternBinding> pattern_bindings;
+  int resolved_adt_tag = -1;
+  // The number an enum variant pattern selects. Enum values are plain integers,
+  // so this is the constant the arm compares the subject against.
+  long long resolved_enum_value = 0;
+  // `Color.Red`, `-1`, `"text"`: a constant label, checked like a `case` label.
+  ExprPtr label;
+  // The key the checker gives the label, so exhaustiveness compares what the
+  // arms actually select rather than what they are spelled as.
+  std::string label_key;
+  ExprPtr guard;
+  ExprPtr body;
+};
+
+// `match subject { pattern => value, ... }`: dispatch as an expression. Exactly
+// one arm's body evaluates, and its value is the value of the expression.
+class MatchExpr : public Expr {
+ public:
+  MatchExpr(SourceLocation location, ExprPtr subject, std::vector<MatchArm> arms)
+      : Expr(Kind::Match, std::move(location)), subject_(std::move(subject)),
+        arms_(std::move(arms)) {}
+
+  const Expr& subject() const { return *subject_; }
+  Expr& subject() { return *subject_; }
+  ExprPtr& subject_ref() { return subject_; }
+  const std::vector<MatchArm>& arms() const { return arms_; }
+  std::vector<MatchArm>& arms() { return arms_; }
+  bool has_arms() const { return !arms_.empty(); }
+  // True when the subject is moved into the match rather than read through it:
+  // an owning ADT whose payload an arm binds, or one that has no binding to read
+  // through at all. Lowering suppresses the binding's own cleanup and lets the
+  // selected arm own the payload.
+  bool consumes_adt_subject() const { return consumes_adt_subject_; }
+  void set_consumes_adt_subject(bool consumes = true) {
+    consumes_adt_subject_ = consumes;
+  }
+
+ private:
+  ExprPtr subject_;
+  std::vector<MatchArm> arms_;
+  bool consumes_adt_subject_ = false;
 };
 
 // `subject is Type.Variant([T] name, ...)`: the ADT test. The expression itself is
