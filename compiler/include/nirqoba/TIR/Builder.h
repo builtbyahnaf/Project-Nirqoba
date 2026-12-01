@@ -74,6 +74,10 @@ class TirBuilder {
   // `attempt <expr> fetch_error { ... }`, `attempt { ... } fetch_error { ... }`,
   // and the bare `attempt <expr>` that bubbles. Routes the error through the
   // matching arm and merges every `resolve`/`fallback` into one value.
+  // `match`: one result slot written by the single arm that runs, so the whole
+  // expression leaves a value through one merge point. Each arm projects its
+  // payload into its own scope and owns it from there.
+  tir::Value lower_match(const MatchExpr& match, tir::Function& function);
   tir::Value lower_attempt(const AttemptExpr& attempt, tir::Function& function);
   tir::Value lower_attempt_bubble(const AttemptExpr& attempt,
                                   tir::Function& function);

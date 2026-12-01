@@ -3361,6 +3361,354 @@ tir::Value TirBuilder::lower_attempt_grouped(const AttemptExpr& attempt,
 }
 
 // `attempt <expr> fetch_error { ... }`: one Result resolved where it is written.
+tir::Value TirBuilder::lower_match(const MatchExpr& match,
+                                   tir::Function& function) {
+  const Type subject_type = match.subject().type();
+  const bool adt_subject = subject_type.is_adt();
+  const tir::Value subject = lower_expression(match.subject(), function);
+
+  // A consumed subject is moved out of its binding here: its payload belongs to
+  // the arm that binds it, and the binding it came from must not free it too.
+  if (adt_subject && match.consumes_adt_subject() &&
+      match.subject().kind() == Expr::Kind::Name) {
+    const tir::Value slot =
+        lookup_slot(static_cast<const NameExpr&>(match.subject()).name());
+    if (slot.is_valid() && conditional_depth_ == 0)
+      suppress_automatic_cleanup(slot);
+  }
+
+  tir::Value subject_tag;
+  if (adt_subject) {
+    subject_tag = function.allocate_value(Type::i32_type());
+    tir::Op tag_op;
+    tag_op.kind = tir::OpKind::AdtTag;
+    tag_op.location = match.subject().location();
+    tag_op.operand = subject;
+    tag_op.result = subject_tag;
+    function.add_operation(std::move(tag_op));
+  }
+
+  // One slot is the merge point: exactly one arm writes it, and the expression's
+  // value is what was written. No path reaches the merge without having produced
+  // a value, because the checker proved the patterns complete.
+  const Type result_type =
+      match.type().is_valid() ? match.type() : Type::error();
+  tir::Value result_slot = function.allocate_value(result_type);
+  tir::Op alloca;
+  alloca.kind = tir::OpKind::Alloca;
+  alloca.location = match.location();
+  alloca.result = result_slot;
+  alloca.slot_name = "$match";
+  function.add_operation(std::move(alloca));
+
+  const std::size_t arm_count = match.arms().size();
+  std::vector<int> body_labels(arm_count);
+  std::vector<int> test_labels(arm_count, -1);
+  for (std::size_t index = 0; index < arm_count; ++index) {
+    body_labels[index] = function.allocate_label();
+    if (!match.arms()[index].is_wildcard)
+      test_labels[index] = function.allocate_label();
+  }
+  const int merge_label = function.allocate_label();
+
+  // Where an arm goes when it does not select: the next test, else the wildcard
+  // after it, else the merge point (which exhaustiveness makes unreachable).
+  auto chain_next = [&](std::size_t index) {
+    for (std::size_t next = index + 1; next < arm_count; ++next)
+      if (test_labels[next] >= 0) return test_labels[next];
+    for (std::size_t next = index + 1; next < arm_count; ++next)
+      if (match.arms()[next].is_wildcard) return body_labels[next];
+    return merge_label;
+  };
+
+  int entry = merge_label;
+  for (std::size_t index = 0; index < arm_count; ++index)
+    if (test_labels[index] >= 0) {
+      entry = test_labels[index];
+      break;
+    }
+  if (entry == merge_label)
+    for (std::size_t index = 0; index < arm_count; ++index)
+      if (match.arms()[index].is_wildcard) {
+        entry = body_labels[index];
+        break;
+      }
+  tir::Op enter;
+  enter.kind = tir::OpKind::Branch;
+  enter.location = match.location();
+  enter.label_id = entry;
+  function.add_operation(std::move(enter));
+
+  // Tests compare the subject against one pattern and do nothing else: a guard
+  // runs inside its arm, where the bindings the pattern made exist.
+  for (std::size_t index = 0; index < arm_count; ++index) {
+    const MatchArm& arm = match.arms()[index];
+    if (test_labels[index] < 0) continue;
+    tir::Op start;
+    start.kind = tir::OpKind::Label;
+    start.label_id = test_labels[index];
+    function.add_operation(std::move(start));
+
+    const SourceLocation test_loc =
+        arm.label ? arm.label->location() : arm.pattern_location;
+    tir::Value matches;
+    if (adt_subject) {
+      const int arm_tag = arm.resolved_adt_tag >= 0 ? arm.resolved_adt_tag : 0;
+      tir::Value expected = function.allocate_value(Type::i32_type());
+      tir::Op constant;
+      constant.kind = tir::OpKind::ConstantInt;
+      constant.location = test_loc;
+      constant.integer_value = arm_tag;
+      constant.result = expected;
+      function.add_operation(std::move(constant));
+
+      matches = function.allocate_value(Type::bool_type());
+      tir::Op compare;
+      compare.kind = tir::OpKind::Binary;
+      compare.location = test_loc;
+      compare.binary_op = tir::BinaryOp::Equal;
+      compare.lhs = subject_tag;
+      compare.rhs = expected;
+      compare.result = matches;
+      function.add_operation(std::move(compare));
+    } else {
+      // A pattern constant is built at the subject's own type: an enumerator is
+      // a value of its enum, and a written integer takes the subject's width.
+      tir::Value label_value;
+      bool built_constant = false;
+      long long constant_value = 0;
+      if (arm.is_variant_pattern) {
+        built_constant = true;
+        constant_value = arm.resolved_enum_value;
+      } else if (arm.label->kind() == Expr::Kind::IntegerLiteral) {
+        built_constant = true;
+        constant_value =
+            static_cast<const IntegerLiteralExpr&>(*arm.label).value();
+      } else if (arm.label->kind() == Expr::Kind::Unary) {
+        const auto& unary = static_cast<const UnaryExpr&>(*arm.label);
+        if (unary.operand().kind() == Expr::Kind::IntegerLiteral) {
+          const auto& literal =
+              static_cast<const IntegerLiteralExpr&>(unary.operand());
+          built_constant = true;
+          constant_value = unary.op() == UnaryOp::Negate ? -literal.value()
+                                                         : literal.value();
+        }
+      }
+      if (built_constant) {
+        label_value = function.allocate_value(subject_type);
+        tir::Op constant;
+        constant.kind = tir::OpKind::ConstantInt;
+        constant.location = test_loc;
+        constant.integer_value = constant_value;
+        constant.result = label_value;
+        function.add_operation(std::move(constant));
+      } else {
+        label_value = lower_expression(*arm.label, function);
+      }
+
+      matches = function.allocate_value(Type::bool_type());
+      if (subject_type.is_string() && !subject_type.is_owned_string()) {
+        // Text compares by content, so the runtime answers equality.
+        tir::Op compare;
+        compare.kind = tir::OpKind::Call;
+        compare.location = test_loc;
+        compare.callee = "string.equals";
+        compare.arguments = {subject, label_value};
+        compare.result = matches;
+        function.add_operation(std::move(compare));
+      } else {
+        tir::Op compare;
+        compare.kind = tir::OpKind::Binary;
+        compare.location = test_loc;
+        compare.binary_op = tir::BinaryOp::Equal;
+        compare.lhs = subject;
+        compare.rhs = label_value;
+        compare.result = matches;
+        function.add_operation(std::move(compare));
+      }
+    }
+
+    tir::Op branch;
+    branch.kind = tir::OpKind::BranchCond;
+    branch.location = test_loc;
+    branch.operand = matches;
+    branch.true_label = body_labels[index];
+    branch.false_label = chain_next(index);
+    function.add_operation(std::move(branch));
+  }
+
+  for (std::size_t index = 0; index < arm_count; ++index) {
+    const MatchArm& arm = match.arms()[index];
+    tir::Op start;
+    start.kind = tir::OpKind::Label;
+    start.label_id = body_labels[index];
+    function.add_operation(std::move(start));
+
+    {
+      ConditionalRegion arm_region(conditional_depth_);
+      push_scope();
+      deferred_expressions_.emplace_back();
+      const std::size_t arm_scope = deferred_expressions_.size() - 1;
+
+      // The payload is projected into the arm and owned by it: this is where
+      // ownership of the matched value moves, and only the arm that bound it
+      // frees it.
+      const bool binds_payload = adt_subject && arm.is_variant_pattern &&
+                                 !arm.pattern_bindings.empty();
+      if (binds_payload) {
+        for (std::size_t payload_index = 0;
+             payload_index < arm.pattern_bindings.size(); ++payload_index) {
+          const MatchPatternBinding& binding =
+              arm.pattern_bindings[payload_index];
+          ValueOwnership projected_ownership = ValueOwnership::Trivial;
+          if (!binding.cleanup_callee.empty()) {
+            projected_ownership = binding.type.is_shared_pointer()
+                                      ? ValueOwnership::Shared
+                                      : ValueOwnership::Owned;
+          }
+          tir::Value projected =
+              function.allocate_value(binding.type, projected_ownership);
+          tir::Op projection;
+          projection.kind = tir::OpKind::AdtProject;
+          projection.location = binding.location;
+          projection.operand = subject;
+          projection.integer_value =
+              arm.resolved_adt_tag >= 0 ? arm.resolved_adt_tag : 0;
+          projection.field_index = static_cast<int>(payload_index);
+          projection.result = projected;
+          function.add_operation(std::move(projection));
+
+          tir::Value binding_slot = function.allocate_value(binding.type);
+          tir::Op binding_alloca;
+          binding_alloca.kind = tir::OpKind::Alloca;
+          binding_alloca.location = binding.location;
+          binding_alloca.slot_name = binding.name;
+          binding_alloca.result = binding_slot;
+          function.add_operation(std::move(binding_alloca));
+
+          tir::Op store;
+          store.kind = tir::OpKind::Store;
+          store.location = binding.location;
+          store.lhs = binding_slot;
+          store.operand = projected;
+          store.result = binding_slot;
+          function.add_operation(std::move(store));
+
+          if (binding.name != "_") {
+            scopes_.back().emplace(binding.name, binding_slot);
+          }
+          if (!binding.cleanup_callee.empty()) {
+            DeferredCall cleanup;
+            cleanup.callee = binding.cleanup_callee;
+            cleanup.location = binding.location;
+            cleanup.automatic = true;
+            cleanup.owner_slot = binding_slot;
+            register_obligation(binding_slot, cleanup.callee, binding.location,
+                                function);
+            deferred_expressions_.back().push_back(std::move(cleanup));
+          }
+        }
+      }
+
+      // A guard sees the bindings the pattern made. A guard that fails unwinds
+      // this arm's cleanups and continues the search at the next arm: the pattern
+      // matched, but the arm still does not select.
+      if (arm.guard) {
+        const tir::Value guard_value = lower_expression(*arm.guard, function);
+        const int guard_pass = function.allocate_label();
+        const int guard_fail = function.allocate_label();
+        tir::Op guard_branch;
+        guard_branch.kind = tir::OpKind::BranchCond;
+        guard_branch.location = arm.guard->location();
+        guard_branch.operand = guard_value;
+        guard_branch.true_label = guard_pass;
+        guard_branch.false_label = guard_fail;
+        function.add_operation(std::move(guard_branch));
+
+        tir::Op failed;
+        failed.kind = tir::OpKind::Label;
+        failed.label_id = guard_fail;
+        function.add_operation(std::move(failed));
+        if (!block_terminated(function)) emit_deferred_from(arm_scope, function);
+        tir::Op retry;
+        retry.kind = tir::OpKind::Branch;
+        retry.location = arm.guard->location();
+        retry.label_id = chain_next(index);
+        function.add_operation(std::move(retry));
+
+        tir::Op passed;
+        passed.kind = tir::OpKind::Label;
+        passed.label_id = guard_pass;
+        function.add_operation(std::move(passed));
+      }
+
+      // No binding reads the payload of a consumed subject, so the arm that
+      // selected it releases it before producing its own value.
+      if (adt_subject && match.consumes_adt_subject() && !binds_payload) {
+        tir::Op drop_subject;
+        drop_subject.kind = tir::OpKind::Call;
+        drop_subject.location =
+            arm.body ? arm.body->location() : match.location();
+        drop_subject.callee = "aggregate.owned_drop";
+        drop_subject.arguments = {subject};
+        function.add_operation(std::move(drop_subject));
+      }
+
+      const tir::Value produced = lower_expression(*arm.body, function);
+      if (block_terminated(function)) {
+        deferred_expressions_.pop_back();
+        pop_scope();
+        continue;
+      }
+
+      // A payload the arm hands back by name leaves with the value: it belongs to
+      // whoever receives the match's value, so this arm must not free it.
+      if (arm.body->kind() == Expr::Kind::Name) {
+        const tir::Value named =
+            lookup_slot(static_cast<const NameExpr&>(*arm.body).name());
+        if (named.is_valid()) {
+          for (DeferredCall& pending : deferred_expressions_.back()) {
+            if (pending.automatic && pending.owner_slot.is_valid() &&
+                pending.owner_slot.id == named.id)
+              pending.active = false;
+          }
+          if (tir::DestructionObligation* obligation =
+                  current_function_->pending_obligation_for_owner(named)) {
+            obligation->discharged = true;
+            obligation->transferred = true;
+          }
+        }
+      }
+
+      tir::Op store;
+      store.kind = tir::OpKind::Store;
+      store.location = arm.body->location();
+      store.lhs = result_slot;
+      store.operand = produced;
+      store.result = result_slot;
+      function.add_operation(std::move(store));
+
+      emit_deferred_from(arm_scope, function);
+      deferred_expressions_.pop_back();
+      pop_scope();
+    }
+
+    if (!block_terminated(function)) {
+      tir::Op leave;
+      leave.kind = tir::OpKind::Branch;
+      leave.location = arm.body->location();
+      leave.label_id = merge_label;
+      function.add_operation(std::move(leave));
+    }
+  }
+
+  tir::Op merge;
+  merge.kind = tir::OpKind::Label;
+  merge.label_id = merge_label;
+  function.add_operation(std::move(merge));
+  return load_value(function, match.location(), result_slot);
+}
+
 tir::Value TirBuilder::lower_attempt(const AttemptExpr& attempt,
                                      tir::Function& function) {
   if (attempt.form() == AttemptForm::Grouped)
@@ -3789,6 +4137,8 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       function.add_operation(std::move(merge));
       return load_value(function, conditional.location(), slot);
     }
+    case Expr::Kind::Match:
+      return lower_match(static_cast<const MatchExpr&>(expr), function);
     case Expr::Kind::Attempt:
       return lower_attempt(static_cast<const AttemptExpr&>(expr), function);
     case Expr::Kind::Is: {
