@@ -1,0 +1,22 @@
+// An owned parameter is the callee's value, so its destructor runs where the
+// callee's frame ends.
+struct Marker {
+    int id;
+}
+
+impl Drop for Marker {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+void function consume(Marker value) {
+    print(value.id);
+}
+
+int function main() {
+    let Marker outer = Marker { id: 5 };
+    consume(outer);
+    print(0);
+    return 0;
+}
