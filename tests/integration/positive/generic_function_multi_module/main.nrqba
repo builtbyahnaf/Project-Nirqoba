@@ -1,0 +1,8 @@
+import alpha;
+
+int function main() {
+    print(alpha.identity<int>(31));
+    print(alpha.identity<string>("module"));
+    print(alpha.larger<int>(4, 9));
+    return 0;
+}

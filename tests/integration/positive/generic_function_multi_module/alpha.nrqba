@@ -1,0 +1,15 @@
+module alpha;
+
+// The template belongs to this module. A caller in another module instantiates it,
+// and the instance keeps this module's symbol even though it is emitted beside its
+// caller.
+public T function identity<T>(T value) {
+    return value;
+}
+
+public T function larger<T>(T a, T b) {
+    if (a > b) {
+        return a;
+    }
+    return b;
+}
