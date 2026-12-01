@@ -216,6 +216,10 @@ struct Op {
   // field a destructor has to visit.
   std::vector<int> release_fields;
   std::vector<std::string> release_callees;
+  // AggregatePack: the destructor the packed type's `Drop` implementation
+  // provides. Storage registries cannot see the AST, so the symbol travels with
+  // the pack and is registered where the payload's storage is created.
+  std::string drop_callee;
 
   // Call to a C symbol declared with `extern`. Such a callee has no TIR function
   // to read a signature from, so the argument types the ABI agrees on travel with
