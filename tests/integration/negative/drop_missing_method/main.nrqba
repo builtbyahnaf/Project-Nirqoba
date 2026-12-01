@@ -1,0 +1,15 @@
+// The implementation must name the interface's one method `drop`.
+struct Widget {
+    int size;
+}
+
+impl Drop for Widget {
+    void function destroy() {
+        print(self.size);
+    }
+}
+
+int function main() {
+    let Widget w = Widget { size: 1 };
+    return 0;
+}
