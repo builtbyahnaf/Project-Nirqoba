@@ -1,0 +1,25 @@
+// An enum with explicit values is still matched by enumerator: the arm compares
+// the value the enumerator stands for, not its position.
+enum Priority {
+    Low = 5,
+    High,
+    Critical = 20,
+    Last
+}
+
+int function weight(Priority p) {
+    return match p {
+        Priority.Low => 1,
+        Priority.High => 2,
+        Priority.Critical => 3,
+        Priority.Last => 4
+    };
+}
+
+int function main() {
+    print(weight(Priority.Low));
+    print(weight(Priority.High));
+    print(weight(Priority.Critical));
+    print(weight(Priority.Last));
+    return 0;
+}
