@@ -513,6 +513,38 @@ class Printer {
                expression(conditional.then_value()) + " : " +
                expression(conditional.else_value()) + ")";
       }
+      case Expr::Kind::Match: {
+        const auto& match = static_cast<const MatchExpr&>(expr);
+        std::string text = "match " + expression(match.subject()) + " {";
+        for (std::size_t index = 0; index < match.arms().size(); ++index) {
+          if (index != 0) text += ",";
+          text += " ";
+          const MatchArm& arm = match.arms()[index];
+          if (arm.is_wildcard) {
+            text += "_";
+          } else if (arm.is_variant_pattern) {
+            if (!arm.pattern_enum_name.empty())
+              text += arm.pattern_enum_name + ".";
+            text += arm.pattern_variant_name;
+            if (!arm.pattern_bindings.empty()) {
+              text += "(";
+              for (std::size_t b = 0; b < arm.pattern_bindings.size(); ++b) {
+                if (b != 0) text += ", ";
+                const MatchPatternBinding& binding = arm.pattern_bindings[b];
+                if (binding.has_explicit_type)
+                  text += binding.type.to_string() + " ";
+                text += binding.name;
+              }
+              text += ")";
+            }
+          } else if (arm.label) {
+            text += expression(*arm.label);
+          }
+          if (arm.guard) text += " if " + expression(*arm.guard);
+          text += " => " + expression(*arm.body);
+        }
+        return text + " }";
+      }
     }
     return "<unknown>";
   }
