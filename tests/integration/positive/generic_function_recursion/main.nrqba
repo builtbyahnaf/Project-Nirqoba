@@ -1,0 +1,28 @@
+// A generic instance may call the template it came from: the instance's signature
+// is registered before its body is checked, so the recursion resolves to the
+// function already being built instead of instantiating forever.
+int function factorial<T>(int n) {
+    if (n <= 1) {
+        return 1;
+    }
+    return n * factorial<T>(n - 1);
+}
+
+T function pick<T>(T a, T b) {
+    if (a > b) {
+        return a;
+    }
+    return b;
+}
+
+int function larger_int(int a, int b) {
+    // A non-generic function may instantiate a generic one for a concrete type.
+    return pick<int>(a, b);
+}
+
+int function main() {
+    print(factorial<int>(5));
+    print(larger_int(3, 9));
+    print(pick<f64>(1.5, 2.25));
+    return 0;
+}
