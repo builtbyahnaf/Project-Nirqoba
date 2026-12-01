@@ -1,0 +1,27 @@
+// A guard runs after the pattern matched and sees what it bound. When the guard
+// fails the search continues with the next arm, so a guarded arm alone never
+// makes the match complete.
+enum Option<T> {
+    Some(T),
+    None
+}
+
+bool function noisy(int value) {
+    print(value * 100);
+    return value > 2;
+}
+
+int function check(Option<int> value) {
+    return match value {
+        Some(v) if noisy(v) => v,
+        Some(v) => -v,
+        None => 0
+    };
+}
+
+int function main() {
+    print(check(Option.Some(5)));
+    print(check(Option.Some(1)));
+    print(check(Option.None));
+    return 0;
+}
