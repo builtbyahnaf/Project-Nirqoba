@@ -49,13 +49,20 @@ class TirBuilder {
     // each one calls. An owner that has any is destroyed field by field, which is
     // what makes an aggregate a container of owners rather than one opaque value.
     std::vector<std::pair<int, std::string>> field_releases;
+    // The user destructor this owner runs before its fields are released, when
+    // its type implements `Drop`. Empty for every other owner.
+    std::string drop_callee;
   };
 
   void lower_function(const FunctionDecl& function, const std::string& symbol,
                       tir::Module& module);
   void lower_block(const BlockStmt& block, tir::Function& function);
   void lower_statement(const Stmt& statement, tir::Function& function);
-  void emit_deferred_from(std::size_t scope_depth, tir::Function& function);
+  // Emits the pending cleanups of every scope deeper than `scope_depth`. A return
+  // that hands one owner to its caller names that owner's slot, so the move is
+  // not also a destruction in the frame the value leaves.
+  void emit_deferred_from(std::size_t scope_depth, tir::Function& function,
+                          int skip_owner_slot = -1);
   // Emits the load/drop/clear sequence for one active automatic cleanup. Used
   // both at scope exit and immediately before an owner slot is overwritten.
   void emit_destruction(const DeferredCall& deferred, tir::Function& function);
@@ -129,6 +136,10 @@ class TirBuilder {
   void emit_interface_drop(const DeferredCall& deferred, tir::Function& function);
   // Symbol of `name` as the module being lowered emits it.
   std::string qualified_symbol(const std::string& name) const;
+  // The destructor a value of `type` runs, or empty when the type owns no user
+  // teardown. A pointer names storage someone else owns, so it has no destructor
+  // of its own here.
+  std::string destructor_symbol_for(const Type& type) const;
   tir::Module* current_module_ = nullptr;
   std::unordered_set<std::string> drop_functions_;
   // Every label in the body gets its block id before the first statement is
@@ -172,6 +183,9 @@ class TirBuilder {
   // implementation's symbols in that same order.
   std::unordered_map<std::string, std::vector<std::string>> interface_methods_;
   std::unordered_map<std::string, std::vector<std::string>> impl_vtables_;
+  // Each type's `drop` body, as the symbol its declaring module emits it under.
+  // Keyed by the target type name, because that is what a value's type carries.
+  std::unordered_map<std::string, std::string> destructor_symbols_;
   // Declared functions by name, for argument target types.
   std::unordered_map<std::string, const FunctionDecl*> functions_by_name_;
   // Symbol prefix of the module being lowered (empty for the root module).
