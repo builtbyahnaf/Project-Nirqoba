@@ -1,0 +1,24 @@
+// Two type parameters, one instance per distinct pair. The `Pair<A, B>` the body
+// builds is a two-argument generic struct, so both arguments have to be replaced
+// for the aggregate to have a layout.
+struct Pair<A, B> {
+    A first;
+    B second;
+}
+
+Pair<A, B> function pair<A, B>(A first, B second) {
+    return Pair<A, B> { first: first, second: second };
+}
+
+void function show<A, B>(A first, B second) {
+    print(first);
+    print(second);
+}
+
+int function main() {
+    let Pair<int, string> both = pair<int, string>(3, "three");
+    print(both.first);
+    print(both.second);
+    show<int, f64>(7, 1.5);
+    return 0;
+}
