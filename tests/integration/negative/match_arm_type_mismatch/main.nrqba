@@ -1,0 +1,15 @@
+enum Option<T> {
+    Some(T),
+    None
+}
+
+int function unwrap_or_zero(Option<int> value) {
+    return match value {
+        Some(v) => v,
+        None => "none"
+    };
+}
+
+int function main() {
+    return unwrap_or_zero(Option.Some(1));
+}
