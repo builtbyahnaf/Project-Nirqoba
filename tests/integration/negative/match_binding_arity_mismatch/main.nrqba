@@ -1,0 +1,15 @@
+enum Shape {
+    Circle(int),
+    Point
+}
+
+int function radius(Shape s) {
+    return match s {
+        Shape.Circle(r, q) => r,
+        Shape.Point => 0
+    };
+}
+
+int function main() {
+    return radius(Shape.Circle(2));
+}
