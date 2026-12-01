@@ -542,6 +542,19 @@ class TypeChecker {
   std::unordered_map<std::string, AsyncInfo> async_functions_;
   std::unordered_map<std::string, InterfaceInfo> interfaces_;
   std::unordered_map<std::string, ImplInfo> impls_;
+  // The built-in `Drop` interface's one method signature. The compiler owns it,
+  // because teardown is part of the language rather than something a program
+  // declares: `impl Drop for T { function drop() { ... } }` is enough to opt a
+  // type into a user destructor.
+  std::unique_ptr<FunctionDecl> builtin_drop_signature_;
+  // The destructor each type provided with `impl Drop`, keyed by the type name.
+  // Lowering reads the method through the AST link; the checker keeps the
+  // declaration so it can answer `find_destructor` and reject manual calls.
+  std::unordered_map<std::string, const FunctionDecl*> destructors_;
+  // True for the language's own `Drop`, whether it was synthesized or (in an
+  // older source) declared by hand.
+  bool is_drop_interface(const std::string& name) const;
+  const FunctionDecl* find_destructor(const std::string& type_name) const;
   bool evaluate_const_expr(const Expr& expr, const Type& expected_type,
                            FoldedConstant& out);
   StructFieldTable struct_field_table_;
