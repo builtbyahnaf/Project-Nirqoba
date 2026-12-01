@@ -12,6 +12,51 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.931-beta
+
+### Summary of Changes (since `0.927-psi`)
+
+Release label `0.927-psi` -> `0.931-beta`. Generic **functions** arrive, with
+`where` bounds, closing the last abstraction gap the baseline listed: an algorithm
+can now be written once over a type parameter and is monomorphized for the concrete
+types its call sites name.
+
+**Syntax.** `T function identity<T>(T value) { … }` declares a template;
+`function describe<T>(T value) where T: Describable { … }` constrains it. A call
+names the types it is written for: `identity<int>(21)`,
+`describe<Celsius>(warm)`. A call that leaves them out is rejected with the exact
+spelling to use rather than guessed at.
+
+**Monomorphization.** The template is never checked or lowered on its own: Sema
+catalogs it, skips its signature and body, and builds one ordinary function per
+distinct set of type arguments. The body is copied with every type variable
+replaced - parameters, return type, local annotations, casts, constructed
+aggregates, closure signatures, switch pattern bindings and nested generic
+arguments - so the instance holds no type variables at all. Instances are
+deduplicated, and a template's signature is registered before its body is checked,
+so a recursive generic call resolves to the instance it is part of.
+
+**Bounds are checked before monomorphization.** Each `where T: Trait` is answered
+from the `impl` catalog, so an unsatisfied bound names the missing `impl` instead
+of failing somewhere inside the copied body.
+
+**CDMM integration.** Because the instance is concrete, drop walks, ownership
+handoff, managed-reference rooting and frame layout are decided by machinery that
+already existed - the aggregate it builds is the concrete struct, its `owned ptr T`
+parameter is the same pointer a hand-written function takes, and `managed<T>`
+becomes `managed<Node>` rooted by the caller's frame.
+
+**Cross-module instances.** An instance keeps the symbol of the module that
+declared the template (`alpha.identity__int`) even when it is emitted beside its
+caller, so `import alpha; alpha.identity<int>(…)` links.
+
+**Deliberate limits.** Call sites spell their type arguments; `where` reads one
+trait per bound; bounds are satisfied by declared types that carry an `impl`;
+`async` generic functions and a generic `main` are rejected with a diagnostic.
+
+Verified: unit 581/581, integration 872/872 (`0.931-beta` adds eleven positive and
+seven negative fixtures to the 854 of `0.927-psi`).
+
 ## Version 0.927-psi
 
 ### Summary of Changes (since `0.918-beta`)
