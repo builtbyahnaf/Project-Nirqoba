@@ -1,0 +1,13 @@
+// The declaration has one type parameter, so a call naming two types has no
+// instance to build.
+T function pick<T>(T a, T b) {
+    if (a > b) {
+        return a;
+    }
+    return b;
+}
+
+int function main() {
+    print(pick<int, int>(1, 2));
+    return 0;
+}
