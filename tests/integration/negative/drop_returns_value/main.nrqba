@@ -1,0 +1,15 @@
+// A destructor produces nothing: its return type is void.
+struct Widget {
+    int size;
+}
+
+impl Drop for Widget {
+    int function drop() {
+        return self.size;
+    }
+}
+
+int function main() {
+    let Widget w = Widget { size: 1 };
+    return 0;
+}
