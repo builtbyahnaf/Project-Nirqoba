@@ -1,0 +1,33 @@
+// The arm that binds a payload owns it: it is released when the arm ends, so a
+// match inside a loop costs one buffer per iteration instead of leaking one. A
+// matching arm that binds nothing releases the subject the same way.
+enum Holder {
+    Item(string_owned),
+    Empty
+}
+
+void function exercise() {
+    var int i = 0;
+    while (i < 3) {
+        let int size = match Holder.Item(string.from_int(i)) {
+            Holder.Item(s) => s.length,
+            Holder.Empty => 0
+        };
+        print(size);
+        i = i + 1;
+    }
+    print(file.text_live_count());
+
+    let Holder empty = Holder.Empty;
+    let int zero = match empty {
+        Holder.Item(s) => s.length,
+        Holder.Empty => 0
+    };
+    print(zero);
+}
+
+int function main() {
+    exercise();
+    print(file.text_live_count());
+    return 0;
+}
