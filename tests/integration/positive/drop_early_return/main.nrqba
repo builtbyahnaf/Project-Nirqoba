@@ -1,0 +1,27 @@
+// An early return destroys the locals it leaves behind before the frame ends, so
+// a destructor runs on the returning path exactly as it does at the closing brace.
+struct Marker {
+    int id;
+}
+
+impl Drop for Marker {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+int function stop(int mode) {
+    let Marker live = Marker { id: 7 };
+    if (mode == 1) {
+        print(1);
+        return 0;
+    }
+    print(2);
+    return 1;
+}
+
+int function main() {
+    print(stop(1));
+    print(stop(0));
+    return 0;
+}
