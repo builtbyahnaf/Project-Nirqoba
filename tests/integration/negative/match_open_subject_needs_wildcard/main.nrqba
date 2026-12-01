@@ -1,0 +1,10 @@
+int function pick(int value) {
+    return match value {
+        1 => 10,
+        2 => 20
+    };
+}
+
+int function main() {
+    return pick(1);
+}
