@@ -1,0 +1,13 @@
+// The `where` clause constrains type parameters of the declaration, so a bound on
+// a name the signature never introduced is a declaration error.
+interface Describable {
+    string function label();
+}
+
+int function count<T>(T value) where U: Describable {
+    return 1;
+}
+
+int function main() {
+    return count<int>(3);
+}
