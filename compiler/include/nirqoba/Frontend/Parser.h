@@ -82,6 +82,10 @@ class Parser {
   StmtPtr parse_while();
   StmtPtr parse_for();
   StmtPtr parse_switch();
+  // `match subject { pattern [if condition] => value, ... }`: dispatch as an
+  // expression, so an arm's value is the value of the whole construct.
+  ExprPtr parse_match();
+  bool parse_match_arm(MatchArm& arm);
   // `case <literal>:` or `default:`; the arm's statements live in braces.
   bool parse_switch_arm(SwitchCase& arm, bool& seen_default);
   StmtPtr parse_break();

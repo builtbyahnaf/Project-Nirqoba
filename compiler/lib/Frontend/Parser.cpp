@@ -2793,6 +2793,102 @@ StmtPtr Parser::parse_for() {
                               move(condition), move(step), move(body));
 }
 
+// `match subject { pattern [if condition] => value, ... }`. The subject cannot be
+// a struct literal: `match Point { x: 1 } {` would read the literal as the arm
+// list, so the subject is parsed with struct construction switched off.
+ExprPtr Parser::parse_match() {
+  const Token match_tok = advance();  // 'match'
+  const bool previous_struct_init = allow_struct_init_;
+  allow_struct_init_ = false;
+  ExprPtr subject = parse_expression();
+  allow_struct_init_ = previous_struct_init;
+  if (!check(TokenKind::LBrace)) {
+    error_at(peek(), diag::kExpectedToken,
+             "expected '{' to open the 'match' arms");
+    synchronize();
+    return nullptr;
+  }
+  advance();  // '{'
+
+  vector<MatchArm> arms;
+  while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
+    MatchArm arm;
+    if (!parse_match_arm(arm)) break;
+    arms.push_back(move(arm));
+    if (!match(TokenKind::Comma)) break;
+  }
+  expect(TokenKind::RBrace, "to close the 'match' arms");
+  return make_unique<MatchExpr>(match_tok.location, move(subject), move(arms));
+}
+
+bool Parser::parse_match_arm(MatchArm& arm) {
+  if (check(TokenKind::Identifier) && peek().text == "_") {
+    // `_` selects whatever the arms before it did not. It never binds.
+    const Token underscore = advance();
+    arm.is_wildcard = true;
+    arm.pattern_location = underscore.location;
+  } else if (check(TokenKind::Identifier)) {
+    arm.is_variant_pattern = true;
+    const Token first = advance();
+    arm.pattern_location = first.location;
+    vector<string> parts{first.text};
+    if (check(TokenKind::Less)) arm.pattern_type_args = parse_generic_type_arguments();
+    while (check(TokenKind::Dot) && peek(1).kind == TokenKind::Identifier) {
+      advance();  // '.'
+      parts.push_back(advance().text);
+    }
+    // The last name is the variant; everything before it names the enum, so a
+    // bare `Some(value)` is looked up against the subject's own type.
+    arm.pattern_variant_name = parts.back();
+    for (size_t i = 0; i + 1 < parts.size(); ++i) {
+      if (!arm.pattern_enum_name.empty()) arm.pattern_enum_name += ".";
+      arm.pattern_enum_name += parts[i];
+    }
+    if (match(TokenKind::LParen)) {
+      if (!check(TokenKind::RParen)) {
+        do {
+          if (check(TokenKind::RParen)) break;
+          MatchPatternBinding binding;
+          const size_t after_t = skip_type_tokens(0);
+          if (after_t > 0 && peek(after_t).kind == TokenKind::Identifier &&
+              (peek(after_t + 1).kind == TokenKind::Comma ||
+               peek(after_t + 1).kind == TokenKind::RParen)) {
+            binding.type = parse_type_annotation();
+            binding.has_explicit_type = true;
+            const Token name_tok = advance();
+            binding.name = name_tok.text;
+            binding.location = name_tok.location;
+          } else if (check(TokenKind::Identifier)) {
+            const Token name_tok = advance();
+            binding.name = name_tok.text;
+            binding.location = name_tok.location;
+          } else {
+            error_at(peek(), diag::kExpectedToken,
+                     "expected a binding name in the 'match' pattern");
+            break;
+          }
+          arm.pattern_bindings.push_back(move(binding));
+        } while (match(TokenKind::Comma));
+      }
+      expect(TokenKind::RParen, "to close the 'match' pattern bindings");
+    }
+  } else {
+    arm.label = parse_expression();
+  }
+
+  // The guard runs after the pattern matched and its bindings are in scope, so it
+  // can read the payload the pattern just bound.
+  if (match(TokenKind::KwIf)) arm.guard = parse_expression();
+  if (!match(TokenKind::FatArrow)) {
+    error_at(peek(), diag::kExpectedToken,
+             "expected '=>' after the 'match' pattern");
+    synchronize();
+    return false;
+  }
+  arm.body = parse_expression();
+  return arm.body != nullptr;
+}
+
 StmtPtr Parser::parse_switch() {
   const Token switch_tok = advance();
   expect(TokenKind::LParen, "after 'switch'");
@@ -3608,6 +3704,8 @@ ExprPtr Parser::parse_primary() {
     case TokenKind::KwTrue:
       advance();
       return make_unique<BoolLiteralExpr>(token.location, true);
+    case TokenKind::KwMatch:
+      return parse_match();
     case TokenKind::KwFn:
       return parse_closure();
     case TokenKind::Pipe:
