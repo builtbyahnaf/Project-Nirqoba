@@ -296,6 +296,10 @@ class TypeChecker {
   void check_stream_for(StreamForStmt& statement);
   void check_timeout(TimeoutStmt& statement);
   void check_switch(SwitchStmt& statement);
+  // `match subject { pattern [if guard] => value, ... }`. Every arm produces the
+  // same type, the payload a pattern binds lives only in that arm's guard and
+  // body, and an enum or ADT subject must cover every variant it can hold.
+  Type check_match(MatchExpr& match);
   void check_break(BreakStmt& statement);
   void check_continue(ContinueStmt& statement);
   void check_return(ReturnStmt& statement);
