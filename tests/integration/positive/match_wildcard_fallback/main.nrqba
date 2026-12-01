@@ -1,0 +1,47 @@
+// Open value sets need a `_` arm: integers, chars and text have no finite list of
+// patterns that could cover them. A `bool` has exactly two values, so naming both
+// is complete on its own.
+string function word(int value) {
+    return match value {
+        0 => "zero",
+        1 => "one",
+        -1 => "minus one",
+        _ => "many"
+    };
+}
+
+int function code(string method) {
+    return match method {
+        "get" => 1,
+        "post" => 2,
+        _ => 0
+    };
+}
+
+bool function identity(bool value) {
+    return match value {
+        true => true,
+        false => false
+    };
+}
+
+int function digit(char c) {
+    return match c {
+        '0' => 0,
+        '1' => 1,
+        _ => -1
+    };
+}
+
+int function main() {
+    print(word(0));
+    print(word(1));
+    print(word(-1));
+    print(word(7));
+    print(code("get"));
+    print(code("put"));
+    print(identity(true));
+    print(digit('1'));
+    print(digit('9'));
+    return 0;
+}
