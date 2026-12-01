@@ -1,0 +1,10 @@
+int function label(int value) {
+    return match value {
+        "one" => 1,
+        _ => 0
+    };
+}
+
+int function main() {
+    return label(1);
+}
