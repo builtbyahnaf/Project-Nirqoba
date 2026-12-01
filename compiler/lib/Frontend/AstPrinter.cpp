@@ -137,11 +137,25 @@ class Printer {
 
   void print_function(const FunctionDecl& function) {
     indent();
-    out_ << visibility_spelling(function.visibility()) << " function @" << function.name()
-         << " : " << function.return_type().to_string();
+    out_ << visibility_spelling(function.visibility()) << " function @" << function.name();
+    // A generic declaration names its type variables and the bounds each one has
+    // to satisfy; the body is only ever checked through an instance.
+    if (function.is_generic()) {
+      out_ << "<";
+      for (size_t i = 0; i < function.type_parameters().size(); ++i) {
+        if (i != 0) out_ << ", ";
+        out_ << function.type_parameters()[i];
+      }
+      out_ << ">";
+    }
+    out_ << " : " << function.return_type().to_string();
     if (!function.return_type().is_valid()) out_ << " (error)";
     out_ << " (" << function.location().line << ":" << function.location().column << ")\n";
     ++depth_;
+    for (const TypeBound& bound : function.bounds()) {
+      indent();
+      out_ << "bound " << bound.type_parameter << " : " << bound.trait_name << "\n";
+    }
     if (function.parameters().empty()) {
       indent();
       out_ << "params: none\n";
