@@ -140,6 +140,13 @@ int32_t nrq_memory_shared_release(void* pointer);
 // fields alone, because another owner still reads them. Returns one when the record
 // was made, zero when the payload or context is null.
 int32_t nrq_memory_shared_register_teardown(void* object, void* context);
+// Registers the payload's own destructor. The final release runs it before the
+// field teardowns it also holds, so a `Drop` implementation is the last code that
+// sees the payload whole. A release that only decrements the count leaves it
+// alone, because another owner still reads the payload.
+// The payload's destructor travels as an opaque context, the same shape the
+// field teardown registration takes, so both records read the same way.
+int32_t nrq_memory_shared_register_drop(void* object, void* drop);
 uint64_t nrq_memory_shared_count(void* pointer);
 void* nrq_memory_allocate_from(void* allocator, size_t bytes, size_t alignment);
 // Arena fast path: bump allocation without a per-object ownership record. The
