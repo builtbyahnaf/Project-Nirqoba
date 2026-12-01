@@ -304,6 +304,7 @@ unique_ptr<tir::Module> TirBuilder::lower(const Program& program) {
 void TirBuilder::lower_module(const string& symbol_prefix, const Program& program,
                               tir::Module& module) {
   symbol_prefix_ = symbol_prefix;
+  current_module_ = &module;
   register_interface_catalog(program);
   for (const auto& function : program.functions()) {
     // An extern declaration names a C symbol: there is no body to lower, and the
@@ -798,6 +799,10 @@ void TirBuilder::emit_deferred_from(size_t scope_depth, tir::Function& function)
     const auto& expressions = deferred_expressions_[depth - 1];
     for (auto deferred = expressions.rbegin(); deferred != expressions.rend(); ++deferred) {
       if (!deferred->active) continue;
+      if (deferred->callee == "__iface_drop") {
+        emit_interface_drop(*deferred, function);
+        continue;
+      }
       if (deferred->callee == "print" && deferred->arguments.size() == 1) {
         tir::Op print;
         print.kind = tir::OpKind::Print;
@@ -1096,6 +1101,22 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       }
 
       scopes_.back().emplace(declaration.name(), slot);
+      // An interface made from an allocated temporary owns that object: no binding
+      // names the object, so only the interface can release it. A coercion of a
+      // named allocation leaves ownership with that binding, which already frees
+      // the object on its own scope exit.
+      if (is_interface_object(slot_type) &&
+          declaration.initializer().kind() == Expr::Kind::Call &&
+          declaration.initializer().type().is_pointer() &&
+          declaration.cleanup_callee().empty() &&
+          !declaration.initializer().transfers_ownership()) {
+        DeferredCall cleanup;
+        cleanup.callee = "__iface_drop";
+        cleanup.location = declaration.location();
+        cleanup.automatic = true;
+        cleanup.owner_slot = slot;
+        deferred_expressions_.back().push_back(std::move(cleanup));
+      }
       // The binding owns the aggregate, and the aggregate owns its managed
       // fields: destruction walks those fields rather than releasing the binding
       // as one value, whose memory is the binding's own frame slot.
@@ -5485,8 +5506,14 @@ tir::Value TirBuilder::lower_interface_value(const tir::Value& concrete,
                                              tir::Function& function,
                                              const SourceLocation& location) {
   const std::string interface_name = interface_name_of(interface_type);
+  // A pointer to the aggregate is the object's address, so the implementation is
+  // the element type's and the pointer is used as the data half unchanged.
+  Type entity_type = concrete_type;
+  if (entity_type.is_pointer() && !entity_type.is_c_function_pointer() &&
+      true && entity_type.element_type().is_struct())
+    entity_type = entity_type.element_type();
   const std::string target_name =
-      concrete_type.is_struct() ? concrete_type.struct_name() : concrete_type.to_string();
+      entity_type.is_struct() ? entity_type.struct_name() : entity_type.to_string();
   const auto table = impl_vtables_.find(interface_name + " for " + target_name);
   if (table == impl_vtables_.end()) {
     diagnostics_.error(diag::kTypeMismatch, location,
@@ -5529,76 +5556,24 @@ tir::Value TirBuilder::lower_interface_value(const tir::Value& concrete,
     function.add_operation(std::move(address));
   }
 
-  // The table: one function pointer per interface method, in declaration order.
-  const Type table_type = Type::array_type(object_pointer, table->second.size());
-  tir::Value table_slot = function.allocate_value(table_type);
-  {
-    tir::Op alloca;
-    alloca.kind = tir::OpKind::ArrayAlloca;
-    alloca.location = location;
-    alloca.result = table_slot;
-    alloca.slot_name = "$iface_vtable";
-    alloca.integer_value = static_cast<long long>(table->second.size());
-    function.add_operation(std::move(alloca));
+  // The table is a compile-time global: slot 0 is the concrete type's drop entry
+  // and the remaining slots are the interface's methods in declaration order. The
+  // coercion takes its address, so nothing is built while the program runs.
+  std::vector<std::string> entries;
+  entries.push_back(ensure_drop_function(entity_type));
+  for (const std::string& method : table->second) {
+    entries.push_back(method.empty() ? entries.front() : qualified_symbol(method));
   }
-  for (std::size_t i = 0; i < table->second.size(); ++i) {
-    const std::string& entry = table->second[i];
-    if (entry.empty()) continue;
-    tir::Value fn = function.allocate_value(object_pointer);
-    {
-      tir::Op reference;
-      reference.kind = tir::OpKind::FunctionRef;
-      reference.location = location;
-      reference.callee = symbol_prefix_.empty() ? entry : symbol_prefix_ + "." + entry;
-      reference.result = fn;
-      function.add_operation(std::move(reference));
-    }
-    tir::Value index = function.allocate_value(Type::int_type());
-    {
-      tir::Op constant;
-      constant.kind = tir::OpKind::ConstantInt;
-      constant.location = location;
-      constant.result = index;
-      constant.integer_value = static_cast<long long>(i);
-      function.add_operation(std::move(constant));
-    }
-    tir::Value element = function.allocate_value(object_pointer);
-    {
-      tir::Op gep;
-      gep.kind = tir::OpKind::GetElementPtr;
-      gep.location = location;
-      gep.lhs = table_slot;
-      gep.operand = index;
-      gep.field_index = static_cast<int>(i);
-      gep.result = element;
-      function.add_operation(std::move(gep));
-    }
-    tir::Op store;
-    store.kind = tir::OpKind::Store;
-    store.location = location;
-    store.lhs = element;
-    store.operand = fn;
-    store.result = element;
-    function.add_operation(std::move(store));
-  }
-
   tir::Value table_pointer = function.allocate_value(object_pointer);
   {
-    tir::Value zero = function.allocate_value(Type::int_type());
-    tir::Op constant;
-    constant.kind = tir::OpKind::ConstantInt;
-    constant.location = location;
-    constant.result = zero;
-    constant.integer_value = 0;
-    function.add_operation(std::move(constant));
-    tir::Op gep;
-    gep.kind = tir::OpKind::GetElementPtr;
-    gep.location = location;
-    gep.lhs = table_slot;
-    gep.operand = zero;
-    gep.field_index = -1;
-    gep.result = table_pointer;
-    function.add_operation(std::move(gep));
+    tir::Op reference;
+    reference.kind = tir::OpKind::VtableRef;
+    reference.location = location;
+    reference.callee =
+        qualified_symbol("__nrq_vtable_" + interface_name + "_" + target_name);
+    reference.release_callees = std::move(entries);
+    reference.result = table_pointer;
+    function.add_operation(std::move(reference));
   }
 
   tir::Value object = function.allocate_value(interface_type);
@@ -5669,7 +5644,8 @@ tir::Value TirBuilder::lower_interface_method_call(const CallExpr& call,
     constant.kind = tir::OpKind::ConstantInt;
     constant.location = call.location();
     constant.result = index_value;
-    constant.integer_value = static_cast<long long>(index);
+    // Slot 0 is the drop entry; the interface's methods follow it in order.
+    constant.integer_value = static_cast<long long>(index + 1);
     function.add_operation(std::move(constant));
   }
   // The entry is read as a callable pointer: its slot carries that type so the
@@ -5718,6 +5694,107 @@ tir::Value TirBuilder::lower_interface_method_call(const CallExpr& call,
   return result;
 }
 
+
+std::string TirBuilder::qualified_symbol(const std::string& name) const {
+  return symbol_prefix_.empty() ? name : symbol_prefix_ + "." + name;
+}
+
+std::string TirBuilder::ensure_drop_function(const Type& entity_type) {
+  const std::string target = entity_type.is_struct() ? entity_type.struct_name()
+                                                     : entity_type.to_string();
+  const std::string symbol = qualified_symbol("__nrq_drop_" + target);
+  if (current_module_ == nullptr || !drop_functions_.insert(symbol).second)
+    return symbol;
+  // The concrete type's teardown: the fields it owns are released, then the
+  // object's own storage. The pointer is typed by the aggregate so the field walk
+  // knows what it is releasing. It is a real function in the module so the table
+  // can hold its address, and every table the type appears in shares it.
+  auto body = std::make_unique<tir::Function>(symbol, Type::void_type());
+  const Type typed_pointer =
+      Type::pointer_type(entity_type.is_struct() ? entity_type
+                                                 : Type::void_type());
+  tir::Value self = body->allocate_value(typed_pointer);
+  body->add_parameter("self", typed_pointer, self);
+  // The object's storage is what the interface owns; the type's own field walk
+  // runs wherever the object has a binding, and the table entry releases the block.
+  {
+    tir::Op release;
+    release.kind = tir::OpKind::Call;
+    release.callee = "memory.deallocate";
+    release.arguments.push_back(self);
+    body->add_operation(std::move(release));
+  }
+  tir::Op finish;
+  finish.kind = tir::OpKind::Return;
+  body->add_operation(std::move(finish));
+  current_module_->add_function(std::move(body));
+  return symbol;
+}
+
+void TirBuilder::emit_interface_drop(const DeferredCall& deferred,
+                                     tir::Function& function) {
+  if (!deferred.owner_slot.is_valid()) return;
+  const Type object_pointer = Type::pointer_type(Type::void_type());
+  tir::Value object = load_value(function, deferred.location, deferred.owner_slot);
+  if (!object.is_valid()) return;
+
+  tir::Value table = function.allocate_value(object_pointer);
+  {
+    tir::Op extract;
+    extract.kind = tir::OpKind::AggregateExtract;
+    extract.location = deferred.location;
+    extract.operand = object;
+    extract.field_index = 1;
+    extract.result = table;
+    function.add_operation(std::move(extract));
+  }
+  tir::Value data = function.allocate_value(object_pointer);
+  {
+    tir::Op extract;
+    extract.kind = tir::OpKind::AggregateExtract;
+    extract.location = deferred.location;
+    extract.operand = object;
+    extract.field_index = 0;
+    extract.result = data;
+    function.add_operation(std::move(extract));
+  }
+  tir::Value index = function.allocate_value(Type::int_type());
+  {
+    tir::Op constant;
+    constant.kind = tir::OpKind::ConstantInt;
+    constant.location = deferred.location;
+    constant.result = index;
+    constant.integer_value = 0;
+    function.add_operation(std::move(constant));
+  }
+  const Type callable = Type::pointer_type(Type::any_function_type());
+  tir::Value entry = function.allocate_value(callable);
+  {
+    tir::Op gep;
+    gep.kind = tir::OpKind::GetElementPtr;
+    gep.location = deferred.location;
+    gep.lhs = table;
+    gep.operand = index;
+    gep.field_index = -1;
+    gep.result = entry;
+    function.add_operation(std::move(gep));
+  }
+  tir::Value teardown = function.allocate_value(callable);
+  {
+    tir::Op load;
+    load.kind = tir::OpKind::Load;
+    load.location = deferred.location;
+    load.lhs = entry;
+    load.result = teardown;
+    function.add_operation(std::move(load));
+  }
+  tir::Op invoke;
+  invoke.kind = tir::OpKind::CallIndirect;
+  invoke.location = deferred.location;
+  invoke.operand = teardown;
+  invoke.arguments.push_back(data);
+  function.add_operation(std::move(invoke));
+}
 
 }  // namespace nirq
 

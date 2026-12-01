@@ -120,6 +120,17 @@ class TirBuilder {
                                          tir::Function& function);
   // The declared type of one argument, so arguments can be coerced at the call.
   Type call_argument_type(const CallExpr& call, std::size_t index) const;
+  // The interface's drop entry for a concrete type: the standard teardown that
+  // takes the object pointer. Created once per type and module, and referenced by
+  // slot 0 of every table the type appears in.
+  std::string ensure_drop_function(const Type& concrete_type);
+  // `__iface_drop`: release the object an interface owns by calling its table's
+  // slot 0 with the object pointer.
+  void emit_interface_drop(const DeferredCall& deferred, tir::Function& function);
+  // Symbol of `name` as the module being lowered emits it.
+  std::string qualified_symbol(const std::string& name) const;
+  tir::Module* current_module_ = nullptr;
+  std::unordered_set<std::string> drop_functions_;
   // Every label in the body gets its block id before the first statement is
   // lowered, so a `goto` may branch forward and every target already exists.
   void collect_function_labels(const Stmt& statement, tir::Function& function);
