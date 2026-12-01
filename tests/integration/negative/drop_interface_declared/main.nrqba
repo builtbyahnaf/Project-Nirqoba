@@ -1,0 +1,8 @@
+// `Drop` is built in: a program implements it instead of declaring it.
+interface Drop {
+    void function drop();
+}
+
+int function main() {
+    return 0;
+}
