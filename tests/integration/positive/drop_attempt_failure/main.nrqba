@@ -1,0 +1,38 @@
+// A failed `attempt` releases everything the block owned up to that point, and
+// that release runs the destructor before the failure arm is entered.
+enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+enum Failure {
+    Broken
+}
+
+struct Marker {
+    int id;
+}
+
+impl Drop for Marker {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+Result<int, Failure> function step(int mode) {
+    if (mode == 0) {
+        return Result<int, Failure>.Ok(5);
+    }
+    return Result<int, Failure>.Err(Failure.Broken);
+}
+
+int function main() {
+    attempt {
+        let Marker live = Marker { id: 9 };
+        let int value = attempt step(1);
+        print(value);
+    } fetch_error {
+        error_type Broken: print(3);
+    };
+    return 0;
+}
