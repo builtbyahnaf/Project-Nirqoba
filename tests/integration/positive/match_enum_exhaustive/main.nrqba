@@ -1,0 +1,25 @@
+// A `match` over an enum names every enumerator and yields a value, so it is the
+// body of a return and the initializer of a binding. The last arm uses the bare
+// enumerator, which is resolved against the subject's own type.
+enum Color { Red, Green, Blue }
+
+int function name_of(Color c) {
+    return match c {
+        Color.Red => 1,
+        Color.Green => 2,
+        Color.Blue => 3
+    };
+}
+
+int function main() {
+    let Color c = Color.Green;
+    print(name_of(c));
+    print(name_of(Color.Blue));
+    let int red = match Color.Red {
+        Red => 10,
+        Green => 20,
+        Blue => 30
+    };
+    print(red);
+    return 0;
+}
