@@ -1143,6 +1143,7 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "mutex.unlock", "mutex.destroy", "memory.get_allocator",
       "memory.get_default_allocator", "memory.profiler.start",
       "memory.profiler.stop", "memory.profiler.capture",
+      "memory.profiler.live_bytes",
       // The general allocator, the ref-counted allocator and the mapping, file
       // and socket APIs never enter the collector: only nrq_gc_allocate* runs
       // maybe_collect_automatically, and only gc.collect* runs a cycle.
@@ -8290,6 +8291,10 @@ class FunctionTranslator {
           runtime_sym = "nrq_array_live_count";
           runtime_ret_ty = builder_.getI32Type();
           runtime_arg_tys = {};
+        } else if (callee == "memory.profiler.live_bytes") {
+          runtime_sym = "nrq_memory_profiler_get_current_bytes";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {};
         } else if (callee == "file.write_text") {
           runtime_sym = "nrq_file_write_text";
           runtime_ret_ty = builder_.getI32Type();
@@ -9154,6 +9159,102 @@ class FunctionTranslator {
         fat = builder_.create<mlir::LLVM::InsertValueOp>(
             loc, fat, env_ptr, builder_.getDenseI64ArrayAttr({1})).getResult();
         set(op.result, fat);
+        return true;
+      }
+
+      case tir::OpKind::VtableRef: {
+        // One immutable global per implementation: an array of function addresses
+        // whose slot 0 is the concrete type's drop entry and whose remaining slots
+        // are the interface's methods in declaration order. The coercion only takes
+        // the table's address, so a loop that coerces pays no construction cost.
+        const std::string& global_sym = op.callee;
+        auto global = module_.lookupSymbol<mlir::LLVM::GlobalOp>(global_sym);
+        if (!global) {
+          // Every entry is reached through the same trampoline a first-class
+          // function value uses, so a `func.func` becomes an addressable pointer.
+          auto ensure_entry_trampoline = [&](const std::string& target_sym) -> bool {
+            const std::string tramp_sym = "__nrq_trampoline_" + target_sym;
+            if (module_.lookupSymbol<mlir::LLVM::LLVMFuncOp>(tramp_sym)) return true;
+            const auto found_fn = module_functions_.find(target_sym);
+            if (found_fn == module_functions_.end() || found_fn->second == nullptr) {
+              diag_.error("NRQ4005", op.location,
+                          "internal: unresolved interface table entry '" + target_sym + "'");
+              return false;
+            }
+            const tir::Function& target_fn = *found_fn->second;
+            mlir::Type ret_mlir;
+            if (target_fn.return_type().is_void()) {
+              ret_mlir = mlir::LLVM::LLVMVoidType::get(ctx_);
+            } else {
+              ret_mlir = tir_type_to_mlir(target_fn.return_type(), ctx_, builder_);
+              if (!ret_mlir) return false;
+            }
+            std::vector<mlir::Type> param_mlir;
+            for (const auto& p : target_fn.parameters()) {
+              mlir::Type pty = tir_type_to_mlir(p.type, ctx_, builder_);
+              if (!pty) return false;
+              param_mlir.push_back(pty);
+            }
+            mlir::OpBuilder::InsertionGuard guard(builder_);
+            builder_.setInsertionPointToEnd(module_.getBody());
+            auto tramp_ty = mlir::LLVM::LLVMFunctionType::get(ret_mlir, param_mlir);
+            auto tramp_fn = builder_.create<mlir::LLVM::LLVMFuncOp>(
+                loc, tramp_sym, tramp_ty, mlir::LLVM::Linkage::Internal);
+            mlir::Block* entry = new mlir::Block();
+            tramp_fn.getBody().push_back(entry);
+            llvm::SmallVector<mlir::Value> fwd_args;
+            for (mlir::Type pty : param_mlir)
+              fwd_args.push_back(entry->addArgument(pty, loc));
+            builder_.setInsertionPointToStart(entry);
+            if (target_fn.return_type().is_void()) {
+              builder_.create<mlir::func::CallOp>(loc, target_sym, mlir::TypeRange{},
+                                                   fwd_args);
+              builder_.create<mlir::LLVM::ReturnOp>(loc, mlir::ValueRange{});
+            } else {
+              auto call_target = builder_.create<mlir::func::CallOp>(
+                  loc, target_sym, mlir::TypeRange{ret_mlir}, fwd_args);
+              builder_.create<mlir::LLVM::ReturnOp>(loc, call_target.getResult(0));
+            }
+            return true;
+          };
+
+          for (const std::string& target : op.release_callees)
+            if (!ensure_entry_trampoline(target)) return false;
+
+          auto array_type = mlir::LLVM::LLVMArrayType::get(
+              llvm_ptr_type(ctx_),
+              static_cast<unsigned>(op.release_callees.size()));
+          {
+            mlir::OpBuilder::InsertionGuard guard(builder_);
+            builder_.setInsertionPointToEnd(module_.getBody());
+            global = builder_.create<mlir::LLVM::GlobalOp>(
+                loc, array_type, /*isConstant=*/true, mlir::LLVM::Linkage::Internal,
+                global_sym, mlir::Attribute{}, /*alignment=*/8);
+          }
+          mlir::Region& region = global.getInitializerRegion();
+          region.push_back(new mlir::Block());
+          mlir::OpBuilder::InsertionGuard guard(builder_);
+          builder_.setInsertionPointToStart(&region.front());
+          mlir::Value table =
+              builder_.create<mlir::LLVM::UndefOp>(loc, array_type).getResult();
+          for (std::size_t i = 0; i < op.release_callees.size(); ++i) {
+            mlir::Value address = builder_
+                .create<mlir::LLVM::AddressOfOp>(
+                    loc, llvm_ptr_type(ctx_),
+                    "__nrq_trampoline_" + op.release_callees[i])
+                .getResult();
+            table = builder_
+                .create<mlir::LLVM::InsertValueOp>(
+                    loc, table, address,
+                    builder_.getDenseI64ArrayAttr({static_cast<int64_t>(i)}))
+                .getResult();
+          }
+          builder_.create<mlir::LLVM::ReturnOp>(loc, mlir::ValueRange{table});
+        }
+        mlir::Value address =
+            builder_.create<mlir::LLVM::AddressOfOp>(loc, llvm_ptr_type(ctx_), global_sym)
+                .getResult();
+        set(op.result, address);
         return true;
       }
 
