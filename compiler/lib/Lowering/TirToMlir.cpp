@@ -1925,6 +1925,7 @@ class FunctionTranslator {
                      bool activation_handle_guaranteed,
                      std::unordered_map<std::string, PayloadTeardowns>
                          payload_field_releases,
+                     std::unordered_map<std::string, std::string> payload_drops,
                      const StructFieldTable* struct_types,
                      const std::unordered_map<std::string, Type>& adt_catalog,
                      const std::unordered_map<std::string, const tir::Function*>&
@@ -1946,6 +1947,7 @@ class FunctionTranslator {
         collector_sites_(std::move(collector_sites)),
         activation_handle_guaranteed_(activation_handle_guaranteed),
         payload_field_releases_(std::move(payload_field_releases)),
+        payload_drops_(std::move(payload_drops)),
         struct_types_(struct_types),
         adt_catalog_(adt_catalog),
         module_functions_(module_functions),
@@ -2828,6 +2830,95 @@ class FunctionTranslator {
     emit_field_teardowns(pool_slot ? "nrq_cdmm_pool_register_teardown"
                                    : "nrq_cdmm_arena_register_teardown",
                          handle, object, payload, loc);
+    // Registered after the field records, and both registries run newest first,
+    // so the program's destructor observes the payload before its fields go.
+    emit_object_drop(pool_slot ? "nrq_cdmm_pool_register_drop"
+                               : "nrq_cdmm_arena_register_drop",
+                     handle, object, payload, loc);
+  }
+
+  // The address of a TIR function as a C function pointer. A `func.func` is not
+  // addressable from the LLVM dialect, so the function is reached through an
+  // internal trampoline that forwards to it - the same route a first-class
+  // function value takes.
+  mlir::Value function_pointer(const std::string& symbol, mlir::Location loc) {
+    const std::string tramp_sym = "__nrq_trampoline_" + symbol;
+    if (!module_.lookupSymbol<mlir::LLVM::LLVMFuncOp>(tramp_sym)) {
+      const auto found_fn = module_functions_.find(symbol);
+      if (found_fn == module_functions_.end() || found_fn->second == nullptr) {
+        diag_.error("NRQ4005", SourceLocation{},
+                    "internal: unresolved destructor symbol '" + symbol + "'");
+        return {};
+      }
+      const tir::Function& target_fn = *found_fn->second;
+      mlir::Type ret_mlir;
+      if (target_fn.return_type().is_void()) {
+        ret_mlir = mlir::LLVM::LLVMVoidType::get(ctx_);
+      } else {
+        ret_mlir = tir_type_to_mlir(target_fn.return_type(), ctx_, builder_);
+        if (!ret_mlir) return {};
+      }
+      std::vector<mlir::Type> param_mlir;
+      for (const auto& p : target_fn.parameters()) {
+        mlir::Type pty = tir_type_to_mlir(p.type, ctx_, builder_);
+        if (!pty) return {};
+        param_mlir.push_back(pty);
+      }
+      mlir::OpBuilder::InsertionGuard guard(builder_);
+      builder_.setInsertionPointToEnd(module_.getBody());
+      auto tramp_ty = mlir::LLVM::LLVMFunctionType::get(ret_mlir, param_mlir);
+      auto tramp_fn = builder_.create<mlir::LLVM::LLVMFuncOp>(
+          loc, tramp_sym, tramp_ty, mlir::LLVM::Linkage::Internal);
+      mlir::Block* entry = new mlir::Block();
+      tramp_fn.getBody().push_back(entry);
+      llvm::SmallVector<mlir::Value> fwd_args;
+      for (mlir::Type pty : param_mlir)
+        fwd_args.push_back(entry->addArgument(pty, loc));
+      builder_.setInsertionPointToStart(entry);
+      if (target_fn.return_type().is_void()) {
+        builder_.create<mlir::func::CallOp>(loc, symbol, mlir::TypeRange{},
+                                           fwd_args);
+        builder_.create<mlir::LLVM::ReturnOp>(loc, mlir::ValueRange{});
+      } else {
+        auto call_target = builder_.create<mlir::func::CallOp>(
+            loc, symbol, mlir::TypeRange{ret_mlir}, fwd_args);
+        builder_.create<mlir::LLVM::ReturnOp>(loc, call_target.getResult(0));
+      }
+    }
+    return builder_
+        .create<mlir::LLVM::AddressOfOp>(loc, llvm_ptr_type(ctx_), tramp_sym)
+        .getResult();
+  }
+
+  // Registers the payload's own destructor with the storage that owns it. The
+  // registry holds it as an opaque context, because the runtime cannot name a
+  // compiled function; the address the compiler takes here is what it calls back.
+  void emit_object_drop(const char* register_fn_name, mlir::Value handle,
+                        mlir::Value object, const Type& payload,
+                        mlir::Location loc, bool shared = false) {
+    if (!register_fn_name || !object) return;
+    const Type& storage_type =
+        payload.is_pointer() ? payload.element_type() : payload;
+    if (!storage_type.is_struct() || storage_type.struct_name().empty()) return;
+    const auto found = payload_drops_.find(storage_type.struct_name());
+    if (found == payload_drops_.end() || found->second.empty()) return;
+    mlir::Value drop_address = function_pointer(found->second, loc);
+    if (!drop_address) return;
+    // A shared payload is its own handle: the registry is keyed by the payload,
+    // so that form takes the payload and the destructor only.
+    const std::vector<mlir::Type> parameter_types =
+        shared ? std::vector<mlir::Type>{llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)}
+               : std::vector<mlir::Type>{llvm_ptr_type(ctx_), llvm_ptr_type(ctx_),
+                                         llvm_ptr_type(ctx_)};
+    auto register_fn = ensure_runtime_fn(module_, builder_, register_fn_name,
+                                         builder_.getI32Type(), parameter_types);
+    if (shared) {
+      builder_.create<mlir::LLVM::CallOp>(
+          loc, register_fn, mlir::ValueRange{object, drop_address});
+    } else {
+      builder_.create<mlir::LLVM::CallOp>(
+          loc, register_fn, mlir::ValueRange{handle, object, drop_address});
+    }
   }
 
   // The one emitter behind all three registries. An arena names the region its
@@ -7116,6 +7207,9 @@ class FunctionTranslator {
             // in for the handle the arena and pool registries take.
             emit_field_teardowns("nrq_memory_shared_register_teardown", allocated,
                                  allocated, op.result.type, loc);
+            emit_object_drop("nrq_memory_shared_register_drop", allocated,
+                             allocated, op.result.type, loc,
+                             /*shared=*/true);
             return true;
           }
           auto fn = ensure_runtime_fn(module_, builder_, "nrq_memory_shared_allocate",
@@ -7127,6 +7221,8 @@ class FunctionTranslator {
           set(op.result, allocated);
           emit_field_teardowns("nrq_memory_shared_register_teardown", allocated,
                                allocated, op.result.type, loc);
+          emit_object_drop("nrq_memory_shared_register_drop", allocated,
+                           allocated, op.result.type, loc, /*shared=*/true);
           return true;
         }
         if (op.callee == "memory.shared_retain" ||
@@ -9572,6 +9668,9 @@ class FunctionTranslator {
   // Payload struct name -> the fields that own storage, with the release each
   // one calls. The arena teardown registry is fed from this table.
   std::unordered_map<std::string, PayloadTeardowns> payload_field_releases_;
+  // Payload struct name -> the user destructor its `Drop` implementation
+  // provides. A registry that owns the storage registers it beside the fields.
+  std::unordered_map<std::string, std::string> payload_drops_;
   bool activation_handle_guaranteed_ = false;
   std::unordered_map<int, std::size_t> region_of_value_;
   // Loop-scoped regions whose create belongs at the header label at this position
@@ -10318,6 +10417,10 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
   // arena allocation of such a payload registers one teardown per field, because
   // the chunk's bulk release cannot visit them: the release frees storage, and a
   // field owns storage of its own.
+  // The destructor each payload type implements. A registry that owns a payload's
+  // storage cannot see the AST, so the symbol the pack carried is what it
+  // registers beside the field teardowns.
+  std::unordered_map<std::string, std::string> payload_drops;
   std::unordered_map<std::string, PayloadTeardowns> payload_field_releases;
   for (const auto& tir_fn : tir_module.functions())
     for (const tir::Op& op : tir_fn->operations())
@@ -10336,6 +10439,12 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
                                     op.release_callees[i]);
         }
       }
+  for (const auto& tir_fn : tir_module.functions())
+    for (const tir::Op& op : tir_fn->operations())
+      if (op.kind == tir::OpKind::AggregatePack && !op.drop_callee.empty() &&
+          op.result.is_valid() && op.result.type.is_struct() &&
+          !op.result.type.struct_name().empty())
+        payload_drops[op.result.type.struct_name()] = op.drop_callee;
   // One table for the whole module: literal globals live at module scope, so the
   // names must not restart for every function the lowering visits.
   StringLiteralTable string_literals;
@@ -10656,7 +10765,7 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
         std::move(selection.arena_call_regions),
         arena_plan.promoted_callees, std::move(forwarded_call_results),
         std::move(selection.activation_sites), std::move(collector_sites),
-        serves_from_caller, payload_field_releases, struct_types,
+        serves_from_caller, payload_field_releases, payload_drops, struct_types,
         adt_catalog, module_functions);
     if (!translator.translate()) return nullptr;
 
