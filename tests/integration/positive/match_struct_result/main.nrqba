@@ -1,0 +1,28 @@
+// Every arm produces the same type, and that type is the type of the match: here
+// both arms build a struct, and the result is usable as one.
+enum Option<T> {
+    Some(T),
+    None
+}
+
+struct Point {
+    int x;
+    int y;
+}
+
+Point function origin_or(Option<Point> value) {
+    return match value {
+        Some(p) => p,
+        None => Point { x: 0, y: 0 }
+    };
+}
+
+int function main() {
+    let Point found = origin_or(Option.Some(Point { x: 3, y: 4 }));
+    print(found.x);
+    print(found.y);
+    let Point empty = origin_or(Option.None);
+    print(empty.x);
+    print(empty.y);
+    return 0;
+}
