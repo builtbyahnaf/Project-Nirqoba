@@ -1,0 +1,16 @@
+// A destructor takes no parameters. The value being destroyed already arrives as
+// the implicit receiver every impl method receives.
+struct Widget {
+    int size;
+}
+
+impl Drop for Widget {
+    void function drop(int extra) {
+        print(extra);
+    }
+}
+
+int function main() {
+    let Widget w = Widget { size: 1 };
+    return 0;
+}
