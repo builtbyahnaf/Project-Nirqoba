@@ -1,0 +1,28 @@
+// A match is an expression, so it nests inside another match's arm and inside
+// arithmetic without a temporary binding.
+enum Option<T> {
+    Some(T),
+    None
+}
+
+int function depth(Option<Option<int>> value) {
+    return 10 + match value {
+        Some(inner) => 1 + match inner {
+            Some(n) => n,
+            None => 100
+        },
+        None => 1000
+    };
+}
+
+int function main() {
+    print(depth(Option.Some(Option.Some(5))));
+    print(depth(Option.Some(Option.None)));
+    print(depth(Option.None));
+    print(match 2 {
+        1 => "one",
+        2 => "two",
+        _ => "many"
+    });
+    return 0;
+}
