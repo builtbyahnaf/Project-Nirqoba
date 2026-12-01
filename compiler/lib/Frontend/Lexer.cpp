@@ -163,6 +163,9 @@ Token Lexer::scan_token() {
       if (match('=')) return make_token(TokenKind::PercentEqual, start);
       return make_token(TokenKind::Percent, start);
     case '=':
+      // `=>` is one token: a `match` arm's arrow is never an assignment followed
+      // by a greater-than.
+      if (match('>')) return make_token(TokenKind::FatArrow, start);
       if (match('=')) return make_token(TokenKind::EqualEqual, start);
       return make_token(TokenKind::Equal, start);
     case '!':

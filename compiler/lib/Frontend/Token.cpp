@@ -46,6 +46,7 @@ string_view token_kind_name(TokenKind kind) {
     case TokenKind::KwBreak: return "break";
     case TokenKind::KwContinue: return "continue";
     case TokenKind::KwSwitch: return "switch";
+    case TokenKind::KwMatch: return "match";
     case TokenKind::KwCase: return "case";
     case TokenKind::KwDefault: return "default";
     case TokenKind::KwStruct: return "struct";
@@ -77,6 +78,7 @@ string_view token_kind_name(TokenKind kind) {
     case TokenKind::Question: return "?";
     case TokenKind::Dot: return ".";
     case TokenKind::Arrow: return "->";
+    case TokenKind::FatArrow: return "=>";
     case TokenKind::At: return "@";
     case TokenKind::Plus: return "+";
     case TokenKind::PlusPlus: return "++";
@@ -137,6 +139,7 @@ TokenKind keyword_kind(string_view text) {
       {"while", TokenKind::KwWhile},       {"for", TokenKind::KwFor},
       {"break", TokenKind::KwBreak},       {"continue", TokenKind::KwContinue},
       {"switch", TokenKind::KwSwitch},     {"case", TokenKind::KwCase},
+      {"match", TokenKind::KwMatch},
       {"default", TokenKind::KwDefault},
       {"struct", TokenKind::KwStruct},     {"module", TokenKind::KwModule},
       {"import", TokenKind::KwImport},     {"public", TokenKind::KwPublic},

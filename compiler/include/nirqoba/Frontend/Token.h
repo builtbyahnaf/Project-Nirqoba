@@ -67,6 +67,9 @@ enum class TokenKind {
   KwSwitch,
   KwCase,
   KwDefault,
+  // `match`: the expression form of dispatch. One arm is selected by a pattern,
+  // its value is the value of the whole expression.
+  KwMatch,
   KwStruct,
   KwModule,
   KwImport,
@@ -108,6 +111,8 @@ enum class TokenKind {
   Question,
   Dot,
   Arrow,
+  // `=>`, the arm arrow of a `match` expression.
+  FatArrow,
 
   // Operators.
   Plus,
