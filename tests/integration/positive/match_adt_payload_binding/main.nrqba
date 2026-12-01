@@ -1,0 +1,35 @@
+// Each arm binds the payload its own variant carries: `r` exists only in the
+// circle arm and `w`/`h` only in the rectangle arm.
+enum Shape {
+    Circle(int),
+    Rect(int, int),
+    Point
+}
+
+int function area(Shape s) {
+    return match s {
+        Shape.Circle(r) => r * r * 3,
+        Shape.Rect(w, h) => w * h,
+        Shape.Point => 0
+    };
+}
+
+string function describe(Shape s) {
+    return match s {
+        Circle(r) if r > 5 => "big circle",
+        Circle(r) => "small circle",
+        Rect(w, h) => "rect",
+        Point => "point"
+    };
+}
+
+int function main() {
+    print(area(Shape.Circle(2)));
+    print(area(Shape.Rect(4, 5)));
+    print(area(Shape.Point));
+    print(describe(Shape.Circle(9)));
+    print(describe(Shape.Circle(2)));
+    print(describe(Shape.Rect(1, 1)));
+    print(describe(Shape.Point));
+    return 0;
+}
