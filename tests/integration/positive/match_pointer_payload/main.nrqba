@@ -1,0 +1,24 @@
+// A payload that owns storage is owned by the arm that binds it, and the arm
+// releases it when it is done: the moved subject is not released a second time.
+enum Slot {
+    Full(ptr int),
+    Empty
+}
+
+int function main() {
+    let ptr int cell = memory.allocate<int>(sizeof(int));
+    *cell = 7;
+    let Slot filled = Slot.Full(cell);
+    let int got = match filled {
+        Slot.Full(p) => *p,
+        Slot.Empty => 0
+    };
+    print(got);
+
+    let Slot blank = Slot.Empty;
+    print(match blank {
+        Slot.Full(p) => *p,
+        Slot.Empty => -1
+    });
+    return 0;
+}
