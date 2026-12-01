@@ -1,0 +1,24 @@
+// The type argument of the inner call is the outer instance's parameter, so the
+// copy the checker produces names the concrete type in the call's angle brackets
+// as well as in its annotations.
+T function identity<T>(T value) {
+    return value;
+}
+
+T function twice<T>(T value) {
+    return identity<T>(value);
+}
+
+int function width<T>() {
+    return sizeof(T);
+}
+
+int function main() {
+    print(twice<int>(21));
+    print(twice<string>("nested"));
+    // A parameter that appears only in the return type still needs the call site to
+    // name it: `sizeof(T)` is what the instance measures.
+    print(width<i32>());
+    print(width<f64>());
+    return 0;
+}
