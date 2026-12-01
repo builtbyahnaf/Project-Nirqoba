@@ -1,0 +1,17 @@
+// A generic function is a template: one declaration, one concrete function per
+// set of type arguments a call site names.
+T function identity<T>(T value) {
+    return value;
+}
+
+int function twice(int value) {
+    return value * 2;
+}
+
+int function main() {
+    print(identity<int>(21));
+    print(identity<bool>(true));
+    print(identity<string>("text"));
+    print(twice(4));
+    return 0;
+}
