@@ -1,0 +1,23 @@
+// Storage a call-site arena owns is released in bulk, so the arena registers the
+// payload's destructor when it allocates and runs it when the chunk is destroyed.
+struct Node {
+    int id;
+}
+
+impl Drop for Node {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+Node* function build(int id) {
+    var node = memory.allocate<Node>(sizeof(Node));
+    *node = Node { id: id };
+    return node;
+}
+
+int function main() {
+    var root = build(21);
+    print((*root).id);
+    return 0;
+}
