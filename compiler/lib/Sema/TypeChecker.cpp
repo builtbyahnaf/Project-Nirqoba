@@ -4,7 +4,10 @@
 #include <functional>
 #include <unordered_set>
 
+#include <cctype>
+
 #include "nirqoba/Driver/ModuleResolver.h"
+#include "nirqoba/Sema/GenericInstantiation.h"
 
 namespace nirq {
 using namespace std;
@@ -141,70 +144,6 @@ static bool type_needs_deterministic_drop(const Type& type,
 static bool type_needs_deterministic_drop(const Type& type) {
   unordered_set<string> active;
   return type_needs_deterministic_drop(type, active);
-}
-
-static Type substitute_type(const Type& type,
-                            const unordered_map<string, Type>& subst) {
-  if (!type.is_valid()) return type;
-  if (type.is_struct() && !type.has_type_arguments() &&
-      type.struct_fields().empty()) {
-    auto it = subst.find(type.struct_name());
-    if (it != subst.end()) return it->second;
-    return type;
-  }
-  if (type.has_type_arguments()) {
-    vector<Type> new_args;
-    new_args.reserve(type.type_arguments().size());
-    for (const Type& arg : type.type_arguments())
-      new_args.push_back(substitute_type(arg, subst));
-    return Type::generic_type(type.generic_base_name(), std::move(new_args));
-  }
-  if (type.is_array())
-    return Type::array_type(substitute_type(type.element_type(), subst),
-                            type.array_length());
-  if (type.is_dynamic_array())
-    return Type::dynamic_array_type(substitute_type(type.element_type(), subst));
-  if (type.is_owned_array())
-    return Type::owned_array_type(substitute_type(type.element_type(), subst));
-  if (type.is_owned_pointer())
-    return type.resource_domain().empty()
-               ? Type::owned_pointer_type(
-                     substitute_type(type.element_type(), subst))
-               : Type::owned_pointer_type(
-                     substitute_type(type.element_type(), subst),
-                     type.resource_domain());
-  if (type.is_shared_pointer())
-    return Type::shared_pointer_type(substitute_type(type.element_type(), subst));
-  if (type.is_array_view())
-    return Type::array_view_type(substitute_type(type.element_type(), subst));
-  if (type.is_pointer())
-    return Type::pointer_type(substitute_type(type.element_type(), subst));
-  if (type.is_managed_pointer())
-    return Type::managed_pointer_type(substitute_type(type.element_type(), subst));
-  if (type.is_soa())
-    return Type::soa_type(substitute_type(type.element_type(), subst));
-  if (type.is_task())
-    return Type::task_type(substitute_type(type.element_type(), subst));
-  if (type.is_channel())
-    return Type::channel_type(substitute_type(type.element_type(), subst));
-  if (type.is_stream())
-    return Type::stream_type(substitute_type(type.element_type(), subst));
-  if (type.is_tuple()) {
-    vector<Type> elems;
-    elems.reserve(type.tuple_elements().size());
-    for (const Type& el : type.tuple_elements())
-      elems.push_back(substitute_type(el, subst));
-    return Type::tuple_type(std::move(elems));
-  }
-  if (type.is_function() && !type.is_any_function()) {
-    vector<Type> params;
-    params.reserve(type.function_parameters().size());
-    for (const Type& p : type.function_parameters())
-      params.push_back(substitute_type(p, subst));
-    return Type::function_type(
-        std::move(params), substitute_type(type.function_return_type(), subst));
-  }
-  return type;
 }
 
 static bool unify_generic_type(const Type& pattern, const Type& actual,
@@ -1571,6 +1510,9 @@ bool TypeChecker::check(Program& program) {
   async_functions_.clear();
   interfaces_.clear();
   impls_.clear();
+  generic_functions_.clear();
+  generic_instances_.clear();
+  pending_generic_functions_.clear();
   const FunctionDecl* main_function = nullptr;
   int main_count = 0;
 
@@ -1647,7 +1589,14 @@ bool TypeChecker::check(Program& program) {
   report_unimplemented_declarations(program);
 
   // Pass 1: Collect function signatures for forward references & mutual recursion.
+  // A generic declaration is a template: its parameters are type variables, so it
+  // has no signature of its own. Only the instances its call sites ask for are
+  // callable, and each of those registers its own signature.
   for (const auto& function : program.functions()) {
+    if (function->is_generic()) {
+      register_generic_function(*function, current_module_, /*register_bare=*/true);
+      continue;
+    }
     resolve_declaration_types(*function);
     if (contains_nested_owned_array(function->return_type()))
       diagnostics_.error(diag::kTypeMismatch, function->location(),
@@ -1757,14 +1706,19 @@ bool TypeChecker::check(Program& program) {
   // Pass 2: Type-check each function body.
   current_program_ = &program;
   pending_closure_functions_.clear();
+  pending_generic_functions_.clear();
   generated_fn_thunks_.clear();
   for (const auto& function : program.functions()) {
+    // A template's body names types that do not exist until a call site supplies
+    // them; only its concrete instances are checked.
+    if (function->is_generic()) continue;
     check_function(*function);
   }
   for (auto& generated : pending_closure_functions_) {
     program.functions().push_back(std::move(generated));
   }
   pending_closure_functions_.clear();
+  flush_generic_instances(program);
   current_program_ = nullptr;
 
   return !diagnostics_.has_errors();
@@ -1828,6 +1782,9 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   consts_.clear();
   classes_.clear();
   async_functions_.clear();
+  generic_functions_.clear();
+  generic_instances_.clear();
+  pending_generic_functions_.clear();
   current_module_.clear();
   const FunctionDecl* main_function = nullptr;
   int main_count = 0;
@@ -1950,6 +1907,11 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     if (!unit || !unit->ast) continue;
     current_module_ = unit->name;
     for (const auto& function : unit->ast->functions()) {
+      const bool is_entry = (unit.get() == entry_unit);
+      if (function->is_generic()) {
+        register_generic_function(*function, unit->name, is_entry);
+        continue;
+      }
       resolve_declaration_types(*function);
       if (contains_nested_owned_array(function->return_type()))
         diagnostics_.error(diag::kTypeMismatch, function->location(),
@@ -1971,7 +1933,6 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
         param_types.push_back(param.type);
       }
 
-      const bool is_entry = (unit.get() == entry_unit);
       const string qualified = unit->name + "." + function->name();
 
       FunctionSignature sig{
@@ -2249,12 +2210,15 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     pending_closure_functions_.clear();
     generated_fn_thunks_.clear();
     for (const auto& function : unit->ast->functions()) {
+      // A generic template is checked per instance, never on its own.
+      if (function->is_generic()) continue;
       check_function(*function);
     }
     for (auto& generated : pending_closure_functions_) {
       unit->ast->functions().push_back(std::move(generated));
     }
     pending_closure_functions_.clear();
+    flush_generic_instances(*unit->ast);
     current_program_ = nullptr;
   }
 
@@ -2262,6 +2226,10 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
 }
 
 void TypeChecker::check_function(FunctionDecl& function) {
+  // Checking this body may check another one first: a generic call monomorphizes
+  // its instance and checks it before the call itself is typed. The caller's
+  // function-level state is saved here and restored on the way out.
+  FunctionStateSnapshot outer = capture_function_state();
   labels_inside_groups_.clear();
   attempt_group_depth_ = 0;
   // A foreign declaration has no body. Its parameters are a C ABI, not a
@@ -2388,6 +2356,7 @@ void TypeChecker::check_function(FunctionDecl& function) {
   current_parameter_effects_.clear();
   current_parameter_indices_.clear();
   current_function_body_ = previous_body;
+  restore_function_state(outer);
 }
 
 void TypeChecker::check_block(BlockStmt& block) {
@@ -6865,7 +6834,7 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
   for (const Parameter& template_field : info.fields) {
     Parameter concrete = template_field;
     concrete.type = resolve_aggregate_type(
-        substitute_type(template_field.type, subst), active, false);
+        substitute_type_variables(template_field.type, subst), active, false);
     if (contains_owned_array_with_owning_elements(concrete.type)) {
       diagnostics_.error(diag::kTypeMismatch, concrete.location,
                          "owned arrays cannot contain elements that own nested allocations yet");
@@ -6958,7 +6927,7 @@ Type TypeChecker::instantiate_generic_enum(const GenericEnumInfo& info,
     v.tag = next_tag++;
     for (const Type& pty : tv.payload_types) {
       Type resolved_p =
-          resolve_aggregate_type(substitute_type(pty, subst), active, false);
+          resolve_aggregate_type(substitute_type_variables(pty, subst), active, false);
       if (contains_array_view(resolved_p)) {
         diagnostics_.error(diag::kTypeMismatch, tv.location,
                            "borrowed array views cannot be stored in enum variants");
@@ -7170,6 +7139,363 @@ const FunctionSignature* TypeChecker::find_function(const string& name) const {
     if (local != functions_.end()) return &local->second;
   }
   return nullptr;
+}
+
+const TypeChecker::GenericFunctionInfo* TypeChecker::find_generic_function(
+    const string& name) const {
+  auto it = generic_functions_.find(name);
+  if (it != generic_functions_.end()) return &it->second;
+  if (name.find('.') == string::npos && !current_module_.empty()) {
+    auto local = generic_functions_.find(current_module_ + "." + name);
+    if (local != generic_functions_.end()) return &local->second;
+  }
+  return nullptr;
+}
+
+bool TypeChecker::implements_interface(const std::string& interface_name,
+                                       const std::string& type_name) const {
+  return impls_.count(interface_name + " for " + type_name) != 0;
+}
+
+void TypeChecker::register_generic_function(const FunctionDecl& function,
+                                            const std::string& module_name,
+                                            bool register_bare) {
+  GenericFunctionInfo info;
+  info.name = function.name();
+  info.symbol = module_name.empty() || function.name() == "main"
+                    ? function.name()
+                    : module_name + "." + function.name();
+  info.type_parameters = function.type_parameters();
+  info.bounds = function.bounds();
+  info.declaration = &function;
+  info.module_name = module_name;
+  info.visibility = function.visibility();
+  info.location = function.location();
+
+  // The declaration's own constraints are validated once, here: a call site must
+  // not be blamed for a `where` clause that names something the declaration never
+  // introduced.
+  unordered_set<string> declared;
+  for (const string& parameter : info.type_parameters) {
+    if (!declared.insert(parameter).second) {
+      diagnostics_.error(diag::kDuplicateName, function.location(),
+                         "generic function '" + function.name() +
+                             "' declares the type parameter '" + parameter +
+                             "' more than once");
+    }
+  }
+  unordered_set<string> constrained;
+  for (const TypeBound& bound : info.bounds) {
+    if (declared.count(bound.type_parameter) == 0) {
+      diagnostics_.error(diag::kTypeMismatch, bound.location,
+                         "the 'where' clause of '" + function.name() +
+                             "' constrains '" + bound.type_parameter +
+                             "', which is not one of its type parameters");
+      continue;
+    }
+    if (!constrained.insert(bound.type_parameter).second) {
+      diagnostics_.error(diag::kDuplicateName, bound.location,
+                         "the 'where' clause of '" + function.name() +
+                             "' constrains '" + bound.type_parameter +
+                             "' more than once; put both traits on one bound");
+      continue;
+    }
+    if (find_interface(bound.trait_name) == nullptr) {
+      diagnostics_.error(diag::kUndefinedName, bound.location,
+                         "unknown interface or trait '" + bound.trait_name +
+                             "' in the 'where' clause of '" + function.name() + "'");
+    }
+  }
+  if (function.is_async()) {
+    diagnostics_.error(
+        diag::kTypeMismatch, function.location(),
+        "a generic function cannot be 'async' yet: the coroutine frame is laid out "
+        "before the type arguments of a call are known");
+  }
+  if (function.name() == "main") {
+    diagnostics_.error(diag::kTypeMismatch, function.location(),
+                       "the entry point 'main' cannot be generic: nothing calls it "
+                       "with type arguments");
+  }
+
+  const auto add = [&](const std::string& key) {
+    if (!generic_functions_.emplace(key, info).second) {
+      diagnostics_.error(diag::kDuplicateFunction, function.location(),
+                         "generic function '" + function.name() +
+                             "' is already defined");
+    }
+  };
+  if (!module_name.empty()) add(module_name + "." + info.name);
+  if (register_bare) add(info.name);
+}
+
+bool TypeChecker::verify_generic_bounds(const GenericFunctionInfo& info,
+                                        const std::vector<Type>& type_arguments,
+                                        const SourceLocation& location) {
+  bool satisfied = true;
+  for (const TypeBound& bound : info.bounds) {
+    const auto parameter = std::find(info.type_parameters.begin(),
+                                     info.type_parameters.end(), bound.type_parameter);
+    // A bound that names something the declaration never introduced was reported
+    // when the declaration was registered; there is nothing to check here.
+    if (parameter == info.type_parameters.end()) continue;
+    const InterfaceInfo* iface = find_interface(bound.trait_name);
+    if (iface == nullptr) continue;
+    const size_t index = static_cast<size_t>(parameter - info.type_parameters.begin());
+    if (index >= type_arguments.size()) continue;
+    const Type& concrete = type_arguments[index];
+    // An `impl` names a declared type, so the bound is answered from the type's
+    // own name rather than from a layout spelling.
+    const std::string target =
+        concrete.is_struct() ? concrete.struct_name() : concrete.to_string();
+    if (implements_interface(iface->name, target)) continue;
+    satisfied = false;
+    diagnostics_.error(diag::kTypeMismatch, location,
+                       "'" + info.name + "' requires the type argument for '" +
+                           bound.type_parameter + "' to implement '" + iface->name +
+                           "', but no 'impl " + iface->name + " for " + target +
+                           "' exists; the call cannot be monomorphized");
+  }
+  return satisfied;
+}
+
+// The link symbol of one instance. Only identifier characters survive, because the
+// name is emitted as a function symbol; `Box<int>` becomes `Box_int`.
+static std::string mangle_generic_symbol(const std::string& base,
+                                         const std::vector<Type>& type_arguments) {
+  std::string symbol = base;
+  for (const Type& argument : type_arguments) {
+    symbol += "__";
+    bool previous_underscore = false;
+    for (const char character : argument.to_string()) {
+      const unsigned char byte = static_cast<unsigned char>(character);
+      if (std::isalnum(byte) != 0) {
+        symbol += static_cast<char>(byte);
+        previous_underscore = false;
+      } else if (!previous_underscore) {
+        symbol += '_';
+        previous_underscore = true;
+      }
+    }
+    while (!symbol.empty() && symbol.back() == '_') symbol.pop_back();
+  }
+  return symbol;
+}
+
+FunctionSignature TypeChecker::make_signature(const FunctionDecl& function,
+                                              const std::string& symbol,
+                                              const std::string& module_name) const {
+  std::vector<Type> parameter_types;
+  parameter_types.reserve(function.parameters().size());
+  for (const Parameter& parameter : function.parameters())
+    parameter_types.push_back(parameter.type);
+
+  FunctionSignature signature{function.name(),
+                              function.return_type(),
+                              std::move(parameter_types),
+                              function.location(),
+                              module_name,
+                              function.visibility(),
+                              symbol};
+  signature.returns_shared = function.returns_shared();
+  signature.returns_borrowed = !function.return_borrow_parameter().empty();
+  signature.return_resource_domain = function.return_resource_domain();
+  signature.return_borrow_parameter = function.return_borrow_parameter();
+  signature.returns_mutable_borrow = function.returns_mutable_borrow();
+  signature.is_external = function.is_external();
+  for (const Parameter& parameter : function.parameters()) {
+    signature.parameter_borrowed.push_back(parameter.borrowed);
+    signature.parameter_mutable_borrow.push_back(parameter.mutable_borrow);
+    signature.parameter_shared.push_back(parameter.shared);
+    signature.parameter_out.push_back(parameter.out);
+    signature.parameter_resource_domains.push_back(parameter.resource_domain);
+    signature.parameter_names.push_back(parameter.name);
+  }
+  const auto return_source =
+      std::find(signature.parameter_names.begin(), signature.parameter_names.end(),
+                signature.return_borrow_parameter);
+  if (return_source != signature.parameter_names.end())
+    signature.return_borrow_parameter_index =
+        static_cast<int>(return_source - signature.parameter_names.begin());
+  signature.parameter_effects.assign(signature.parameter_names.size(), 0);
+  for (size_t i = 0; i < signature.parameter_names.size(); ++i) {
+    if (i < signature.parameter_borrowed.size() && signature.parameter_borrowed[i]) {
+      signature.parameter_effects[i] |= BorrowEffectRead;
+      if (signature.parameter_mutable_borrow[i])
+        signature.parameter_effects[i] |= BorrowEffectWrite;
+    }
+    if (static_cast<int>(i) == signature.return_borrow_parameter_index)
+      signature.parameter_effects[i] |= BorrowEffectEscape;
+  }
+  return signature;
+}
+
+std::string TypeChecker::instantiate_generic_call(CallExpr& call,
+                                                  const GenericFunctionInfo& info) {
+  const std::vector<std::string>& parameters = info.type_parameters;
+  const auto check_written_arguments = [&]() {
+    for (const ExprPtr& argument : call.arguments())
+      check_expression(const_cast<Expr&>(*argument));
+  };
+
+  // The types this call is written for are part of the call site, not of the
+  // declaration: there is no way to lay out or type the body without them.
+  if (call.type_arguments().empty()) {
+    std::string spelled;
+    for (size_t i = 0; i < parameters.size(); ++i) {
+      if (i != 0) spelled += ", ";
+      spelled += parameters[i];
+    }
+    diagnostics_.error(diag::kTypeMismatch, call.location(),
+                       "'" + info.name +
+                           "' is a generic function; name the types this call is "
+                           "written for: '" + info.name + "<" + spelled + ">(...)'");
+    check_written_arguments();
+    return {};
+  }
+  if (call.type_arguments().size() != parameters.size()) {
+    diagnostics_.error(diag::kPrintArity, call.location(),
+                       "generic function '" + info.name + "' expects " +
+                           to_string(parameters.size()) + " type argument" +
+                           (parameters.size() == 1 ? "" : "s") + ", found " +
+                           to_string(call.type_arguments().size()));
+    check_written_arguments();
+    return {};
+  }
+
+  // The written types belong to the caller's scope. A generic caller has already
+  // been instantiated, so its own type variables are concrete by this point.
+  std::vector<Type> type_arguments;
+  type_arguments.reserve(parameters.size());
+  for (const Type& written : call.type_arguments()) {
+    const Type resolved = resolve_aggregate_type(written);
+    if (!resolved.is_valid()) {
+      check_written_arguments();
+      return {};
+    }
+    if (resolved.is_void() || resolved.is_function() || resolved.is_c_function_pointer()) {
+      diagnostics_.error(diag::kTypeMismatch, call.location(),
+                         "'" + resolved.to_string() +
+                             "' cannot be a type argument: an instance has to be able "
+                             "to store and return a value of it");
+      check_written_arguments();
+      return {};
+    }
+    type_arguments.push_back(resolved);
+  }
+  // Canonical spellings travel with the call, so a later stage reads the types the
+  // instance was actually built for.
+  call.set_type_arguments(type_arguments);
+
+  // Bounds are checked before monomorphization: a type that does not implement the
+  // required trait has no body to check, only a promise it cannot keep.
+  if (!verify_generic_bounds(info, type_arguments, call.location())) {
+    check_written_arguments();
+    return {};
+  }
+
+  std::string key = info.symbol + "<";
+  for (size_t i = 0; i < type_arguments.size(); ++i) {
+    if (i != 0) key += ", ";
+    key += type_arguments[i].to_string();
+  }
+  key += ">";
+  const auto existing = generic_instances_.find(key);
+  if (existing != generic_instances_.end()) return existing->second;
+
+  const std::string symbol = mangle_generic_symbol(info.symbol, type_arguments);
+  TypeSubstitution substitution;
+  for (size_t i = 0; i < parameters.size(); ++i)
+    substitution.emplace(parameters[i], type_arguments[i]);
+  auto instance = instantiate_generic_function(*info.declaration, symbol, substitution);
+  instance->set_monomorphization(info.name, type_arguments);
+  instance->set_link_symbol(symbol);
+  // The copy's annotations are concrete but still written as names: `Box<int>` is
+  // a generic spelling until the struct catalog expands it, exactly as a declared
+  // function's signature is resolved once before its body is checked.
+  resolve_declaration_types(*instance);
+
+  // The signature is registered before the body is checked, so a recursive generic
+  // call resolves to the instance it is part of instead of instantiating forever,
+  // and so this call site can finish against concrete parameter types.
+  functions_[symbol] = make_signature(*instance, symbol, info.module_name);
+  generic_instances_.emplace(key, symbol);
+
+  // The instance is owned by its own pointer (never by the vector's storage), so
+  // instantiating another function while this body is checked cannot move it.
+  pending_generic_functions_.push_back(std::move(instance));
+  check_function(*pending_generic_functions_.back());
+  return symbol;
+}
+
+void TypeChecker::flush_generic_instances(Program& program) {
+  for (auto& instance : pending_generic_functions_)
+    program.functions().push_back(std::move(instance));
+  pending_generic_functions_.clear();
+}
+
+// --------------------- function-level state save and restore -------------------
+
+TypeChecker::FunctionStateSnapshot TypeChecker::capture_function_state() const {
+  FunctionStateSnapshot state;
+  state.current_function_body = current_function_body_;
+  state.function_labels = function_labels_;
+  state.loop_depth = loop_depth_;
+  state.switch_depth = switch_depth_;
+  state.loop_break_states = loop_break_states_;
+  state.loop_continue_states = loop_continue_states_;
+  state.loop_deferred_scope_depths = loop_deferred_scope_depths_;
+  state.return_type = current_return_type_;
+  state.return_shared = current_return_shared_;
+  state.return_resource_domain = current_return_resource_domain_;
+  state.return_borrow_parameter = current_return_borrow_parameter_;
+  state.return_borrow_allocation_id = current_return_borrow_allocation_id_;
+  state.return_mutable_borrow = current_return_mutable_borrow_;
+  state.tracking_function_effects = tracking_function_effects_;
+  state.parameter_effects = current_parameter_effects_;
+  state.parameter_indices = current_parameter_indices_;
+  state.attempt_result_types = attempt_result_types_;
+  state.attempt_groups = attempt_group_stack_;
+  state.attempt_group_labels = attempt_group_labels_;
+  state.labels_inside_groups = labels_inside_groups_;
+  state.attempt_group_depth = attempt_group_depth_;
+  state.missing_attempt_prefix_count = missing_attempt_prefix_count_;
+  state.nonnull_proven = nonnull_proven_;
+  state.active_call_borrows = active_call_borrows_;
+  state.deferred_calls = deferred_calls_;
+  state.expected_value_type = expected_value_type_;
+  state.expected_result_type = expected_result_type_;
+  return state;
+}
+
+void TypeChecker::restore_function_state(FunctionStateSnapshot& state) {
+  current_function_body_ = state.current_function_body;
+  function_labels_ = std::move(state.function_labels);
+  loop_depth_ = state.loop_depth;
+  switch_depth_ = state.switch_depth;
+  loop_break_states_ = std::move(state.loop_break_states);
+  loop_continue_states_ = std::move(state.loop_continue_states);
+  loop_deferred_scope_depths_ = std::move(state.loop_deferred_scope_depths);
+  current_return_type_ = state.return_type;
+  current_return_shared_ = state.return_shared;
+  current_return_resource_domain_ = std::move(state.return_resource_domain);
+  current_return_borrow_parameter_ = std::move(state.return_borrow_parameter);
+  current_return_borrow_allocation_id_ = state.return_borrow_allocation_id;
+  current_return_mutable_borrow_ = state.return_mutable_borrow;
+  tracking_function_effects_ = state.tracking_function_effects;
+  current_parameter_effects_ = std::move(state.parameter_effects);
+  current_parameter_indices_ = std::move(state.parameter_indices);
+  attempt_result_types_ = std::move(state.attempt_result_types);
+  attempt_group_stack_ = std::move(state.attempt_groups);
+  attempt_group_labels_ = std::move(state.attempt_group_labels);
+  labels_inside_groups_ = std::move(state.labels_inside_groups);
+  attempt_group_depth_ = state.attempt_group_depth;
+  missing_attempt_prefix_count_ = state.missing_attempt_prefix_count;
+  nonnull_proven_ = std::move(state.nonnull_proven);
+  active_call_borrows_ = std::move(state.active_call_borrows);
+  deferred_calls_ = std::move(state.deferred_calls);
+  expected_value_type_ = state.expected_value_type;
+  expected_result_type_ = state.expected_result_type;
 }
 
 Type TypeChecker::check_array_literal(ArrayLiteralExpr& expr) {
@@ -8210,7 +8536,7 @@ Type TypeChecker::check_adt_constructor(CallExpr& call,
     for (size_t i = 0; i < call.arguments().size(); ++i) {
       const Type outer_expected = expected_value_type_;
       if (i < tv->payload_types.size()) {
-        Type pat = substitute_type(tv->payload_types[i], inferred);
+        Type pat = substitute_type_variables(tv->payload_types[i], inferred);
         expected_value_type_ = resolve_aggregate_type(pat);
       } else {
         expected_value_type_ = Type{};
@@ -11269,8 +11595,11 @@ Type TypeChecker::check_call(CallExpr& call) {
 
   // ADT payload-bearing variant constructor: `Option.Some(42)`,
   // `Option<int>.Some(42)`, `mod.Option<int>.Some(42)`.
+  // A qualified *generic function* call (`module.name<T>(args)`) is spelled the
+  // same way a generic enum's variant is, so the generic function catalog decides:
+  // when the callee names one, the call belongs to it and not to an enum.
   if (const size_t last_dot = call.callee().rfind('.');
-      last_dot != string::npos) {
+      last_dot != string::npos && find_generic_function(call.callee()) == nullptr) {
     const string prefix = call.callee().substr(0, last_dot);
     const string variant = call.callee().substr(last_dot + 1);
     if (!call.type_arguments().empty() ||
@@ -11288,8 +11617,20 @@ Type TypeChecker::check_call(CallExpr& call) {
     }
   }
 
-  // User-defined function call
+  // User-defined function call. A generic function has no callable declaration of
+  // its own: the call site names the types this call is written for, and the
+  // checker monomorphizes that body for them before the ordinary argument rules
+  // run against concrete parameter types.
   const FunctionSignature* resolved = find_function(call.callee());
+  if (resolved == nullptr) {
+    if (const GenericFunctionInfo* generic = find_generic_function(call.callee())) {
+      const std::string instance = instantiate_generic_call(call, *generic);
+      if (instance.empty()) return Type::error();
+      call.set_resolved_symbol(instance);
+      resolved = find_function(instance);
+      if (resolved == nullptr) return Type::error();
+    }
+  }
   if (resolved == nullptr) {
     diagnostics_.error(diag::kUndefinedName, call.location(),
                        "call to undeclared function '" + call.callee() + "'");
