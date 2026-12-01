@@ -55,6 +55,7 @@ string_view token_kind_name(TokenKind kind) {
     case TokenKind::KwInterface: return "interface";
     case TokenKind::KwDo: return "do";
     case TokenKind::KwGoto: return "goto";
+    case TokenKind::KwWhere: return "where";
     case TokenKind::KwModule: return "module";
     case TokenKind::KwImport: return "import";
     case TokenKind::KwPublic: return "public";
@@ -147,6 +148,7 @@ TokenKind keyword_kind(string_view text) {
       {"enum", TokenKind::KwEnum},         {"class", TokenKind::KwClass},
       {"trait", TokenKind::KwTrait},       {"interface", TokenKind::KwInterface},
       {"do", TokenKind::KwDo},             {"goto", TokenKind::KwGoto},
+      {"where", TokenKind::KwWhere},
   };
   for (const Entry& entry : kKeywords) {
     if (entry.spelling == text) return entry.kind;

@@ -89,6 +89,11 @@ enum class TokenKind {
   KwInterface,
   KwDo,
   KwGoto,
+  // `where`: introduces the bounds of a generic declaration, one per type
+  // parameter (`where T: Comparable, U: Printable`). A bound is part of the
+  // signature, not of the body: a call is only monomorphized for types that
+  // satisfy it.
+  KwWhere,
 
   // Delimiters.
   LParen,
