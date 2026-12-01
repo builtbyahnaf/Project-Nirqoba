@@ -1,0 +1,16 @@
+enum Option<T> {
+    Some(T),
+    None
+}
+
+int function first(Option<int> value) {
+    return match value {
+        Some(v) => v,
+        Some(w) => w,
+        None => 0
+    };
+}
+
+int function main() {
+    return first(Option.Some(1));
+}
