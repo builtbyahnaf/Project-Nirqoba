@@ -1074,6 +1074,17 @@ class ExprStmt : public Stmt {
 
 // ---------------------------------------------------------------- declarations
 
+// One constraint of a generic declaration's `where` clause: the type parameter
+// named on the left must be instantiated with a type that implements the trait
+// or interface named on the right. The parser records the constraint verbatim;
+// Sema is what knows whether an `impl` exists, so the check happens at the call
+// site, before the declaration is monomorphized.
+struct TypeBound {
+  std::string type_parameter;
+  std::string trait_name;
+  SourceLocation location;
+};
+
 enum class Visibility { Public, Private };
 
 inline std::string_view visibility_spelling(Visibility v) {
@@ -1162,7 +1173,9 @@ class FunctionDecl {
                std::string return_resource_domain = {},
                std::string return_borrow_parameter = {},
                bool returns_mutable_borrow = false,
-               bool is_external = false)
+               bool is_external = false,
+               std::vector<std::string> type_parameters = {},
+               std::vector<TypeBound> bounds = {})
       : return_type_(return_type), name_(std::move(name)),
         parameters_(std::move(parameters)), body_(std::move(body)),
         location_(std::move(location)), visibility_(visibility),
@@ -1170,7 +1183,9 @@ class FunctionDecl {
         return_resource_domain_(std::move(return_resource_domain)),
         return_borrow_parameter_(std::move(return_borrow_parameter)),
         returns_mutable_borrow_(returns_mutable_borrow),
-        is_external_(is_external) {}
+        is_external_(is_external),
+        type_parameters_(std::move(type_parameters)),
+        bounds_(std::move(bounds)) {}
 
   Type return_type() const { return return_type_; }
   void set_return_type(Type type) { return_type_ = type; }
@@ -1201,6 +1216,31 @@ class FunctionDecl {
   // emit. Its parameters describe a C ABI, not a Nirqoba scope.
   bool is_external() const { return is_external_; }
   bool has_body() const { return body_ != nullptr; }
+
+  // A generic function names type variables in its signature. It is a template,
+  // not a function: it is never checked or lowered on its own, only through the
+  // concrete instances its call sites ask for.
+  bool is_generic() const { return !type_parameters_.empty(); }
+  const std::vector<std::string>& type_parameters() const { return type_parameters_; }
+  const std::vector<TypeBound>& bounds() const { return bounds_; }
+  // A monomorphized instance records the template it came from and the concrete
+  // type arguments it was written for, so a TIR dump or a diagnostic can name the
+  // instance by its origin rather than by its mangled symbol alone.
+  const std::string& generic_base_name() const { return generic_base_name_; }
+  const std::vector<Type>& instance_type_arguments() const {
+    return instance_type_arguments_;
+  }
+  bool is_monomorphized_instance() const { return !generic_base_name_.empty(); }
+  void set_monomorphization(std::string base_name, std::vector<Type> type_arguments) {
+    generic_base_name_ = std::move(base_name);
+    instance_type_arguments_ = std::move(type_arguments);
+  }
+  // The link symbol an instance was registered under. An instance is emitted where
+  // its caller lives, but its name belongs to the module that declared the
+  // template, so lowering cannot derive the symbol from the emitting module.
+  const std::string& link_symbol() const { return link_symbol_; }
+  void set_link_symbol(std::string symbol) { link_symbol_ = std::move(symbol); }
+  bool has_link_symbol() const { return !link_symbol_.empty(); }
   // An `async` function is lowered into a state machine: the declaration records
   // the keyword, and the parser's coroutine transform rewrites the body.
   bool is_async() const { return is_async_; }
@@ -1219,6 +1259,11 @@ class FunctionDecl {
   bool returns_mutable_borrow_ = false;
   bool is_external_ = false;
   bool is_async_ = false;
+  std::vector<std::string> type_parameters_;
+  std::vector<TypeBound> bounds_;
+  std::string generic_base_name_;
+  std::vector<Type> instance_type_arguments_;
+  std::string link_symbol_;
 };
 
 // One enumerator of an `enum`: a name and either an explicit integer value
