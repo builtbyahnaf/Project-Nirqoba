@@ -1,0 +1,14 @@
+// `T: Describable` is a promise the call site has to keep. `int` has no `impl`, so
+// the call is rejected before the body is monomorphized.
+interface Describable {
+    string function label();
+}
+
+string function describe<T>(T value) where T: Describable {
+    return value.label();
+}
+
+int function main() {
+    print(describe<int>(5));
+    return 0;
+}
