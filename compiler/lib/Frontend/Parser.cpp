@@ -1724,8 +1724,9 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility) {
     if (position_ == before) advance();
   }
   expect(TokenKind::RBrace, "to close the impl body");
-  return make_unique<ImplDecl>(interface_name.text, target.struct_name(), move(methods),
-                               impl_tok.location, visibility);
+  return make_unique<ImplDecl>(interface_name.text, target_name.text,
+                               move(methods), impl_tok.location, visibility,
+                               move(type_parameters), move(target_arguments));
 }
 
 // `do { ... } while (cond);`: the body runs once before the condition is read.
