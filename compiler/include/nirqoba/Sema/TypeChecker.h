@@ -108,6 +108,36 @@ struct GenericEnumInfo {
   Visibility visibility = Visibility::Public;
 };
 
+// `impl<T> Interface for Container<T>`: a block whose methods are templates. It
+// has no receiver the program could lay out, so nothing is emitted when the block
+// is read; each concrete `Container<S>` the program asks for gets its own clone of
+// every method, checked against the concrete target.
+struct GenericImplInfo {
+  std::string interface_name;
+  std::string target_name;
+  std::vector<std::string> type_parameters;
+  std::vector<const FunctionDecl*> methods;
+  SourceLocation location;
+  // The unit whose `impl` block declared the template: the clones are emitted
+  // there, and the module name is what their symbols resolve against.
+  Program* program = nullptr;
+  std::string module_name;
+};
+
+// One cloned method waiting for its body to be checked, which happens once the
+// struct catalog is complete: the receiver `ptr Container<S>` has to resolve
+// without re-entering struct instantiation.
+struct PendingGenericImplMethod {
+  std::unique_ptr<FunctionDecl> declaration;
+  std::string interface_name;
+  std::string receiver;
+  std::string symbol;
+  std::string instance_name;
+  std::string module_name;
+  Program* program = nullptr;
+  bool is_destructor = false;
+};
+
 struct AdtInfo {
   std::string name;
   std::vector<AdtVariant> variants;
