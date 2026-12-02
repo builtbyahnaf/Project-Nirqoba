@@ -10470,14 +10470,18 @@ Type TypeChecker::check_call(CallExpr& call) {
         check_expression(const_cast<Expr&>(*argument));
       return Type::void_type();
     }
-    const Type element = resolve_aggregate_type(call.generic_argument());
+    const Type element =
+        resolve_aggregate_type(resolve_generic_type(call.generic_argument()));
     if (!element.is_valid()) {
       check_expression(const_cast<Expr&>(*call.arguments().front()));
       return Type::error();
     }
     Expr& argument = const_cast<Expr&>(*call.arguments().front());
     const Type actual = check_expression(argument);
-    if (!actual.is_pointer() || actual.element_type() != element) {
+    const Type actual_pointee =
+        actual.is_pointer() ? resolve_aggregate_type(actual.element_type())
+                            : Type::error();
+    if (!actual.is_pointer() || actual_pointee != element) {
       diagnostics_.error(diag::kTypeMismatch, argument.location(),
                          "'drop.in_place<" + element.to_string() +
                              ">' takes the address of a value of type '" +
