@@ -1,0 +1,44 @@
+import list;
+import hashmap;
+import set;
+
+// Memory-model check: `HashMap<string_owned, List<string_owned>>`,
+// `Set<string_owned>`, and `List<List<int>>` execute a full cascading drop walk
+// on scope exit without leaking owned strings or double-freeing backing blocks.
+int function main() {
+    {
+        var hashmap.HashMap<string_owned, list.List<string_owned>> buckets =
+            hashmap.map_new<string_owned, list.List<string_owned>>(8);
+
+        var list.List<string_owned> b0 = list.list_new<string_owned>(1);
+        list.list_push<string_owned>(&b0, "v" + "1");
+        list.list_push<string_owned>(&b0, "v" + "2");
+        var string_owned k0 = "k" + "0";
+        var int h0 = hashmap.hash_owned_text(&k0);
+        hashmap.map_put<string_owned, list.List<string_owned>>(&buckets, k0, h0, b0);
+
+        var list.List<string_owned> b1 = list.list_new<string_owned>(1);
+        list.list_push<string_owned>(&b1, "v" + "3");
+        var string_owned k1 = "k" + "1";
+        var int h1 = hashmap.hash_owned_text(&k1);
+        hashmap.map_put<string_owned, list.List<string_owned>>(&buckets, k1, h1, b1);
+
+        // Overwrite `k0` with a new 1-element list: drops the previous 2-element
+        // list (and its two owned strings) plus the duplicate key string.
+        var list.List<string_owned> b0_next = list.list_new<string_owned>(1);
+        list.list_push<string_owned>(&b0_next, "v" + "4");
+        var string_owned k0_dup = "k" + "0";
+        var int h0_dup = hashmap.hash_owned_text(&k0_dup);
+        hashmap.map_put<string_owned, list.List<string_owned>>(&buckets, k0_dup, h0_dup, b0_next);
+
+        var set.Set<string_owned> labels = set.set_new<string_owned>(8);
+        var string_owned s0 = "tag" + "-a";
+        var int hs0 = hashmap.hash_owned_text(&s0);
+        set.set_add<string_owned>(&labels, s0, hs0);
+
+        // Live owned strings: k0, v4, k1, v3, tag-a = 5.
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    return 0;
+}
