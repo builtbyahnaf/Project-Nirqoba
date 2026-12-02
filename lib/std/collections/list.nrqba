@@ -4,16 +4,25 @@ import option;
 // A list of `T`.
 //
 // The elements live in one owned block and the header records how many of them
-// are live. The block belongs to the list, so the CDMM field walk releases it
-// when the list is destroyed: no `free` call, and no destructor to write. A push
-// into a full list grows the block, and replacing the block from inside a
-// `borrow mut ptr` receiver is a handoff the compiler lowers explicitly: the new
-// block is filled first, the store releases the one the field held, and nothing
-// runs a destructor on the elements that were copied.
+// are live. When the list is destroyed, `Drop::drop` tears down each live
+// element in place (`0 .. len - 1`) via `drop.in_place<T>` before the CDMM
+// field walk releases the backing block itself. A push into a full list grows
+// the block: live elements transfer into the new block without invoking their
+// destructors, and replacing `items` releases only the old backing block.
 struct List<T> {
     owned ptr T items;
     int len;
     int cap;
+}
+
+impl<T> Drop for List<T> {
+    void function drop() {
+        var int index = 0;
+        while (index < self.len) {
+            drop.in_place<T>(&self.items[index]);
+            index = index + 1;
+        }
+    }
 }
 
 List<T> function list_new<T>(int capacity) {
