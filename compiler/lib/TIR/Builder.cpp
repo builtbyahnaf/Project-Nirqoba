@@ -1313,6 +1313,14 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           assignment.destination_holds_live_value();
       store.destination_is_aggregate_field =
           assignment.target().kind() == Expr::Kind::MemberAccess;
+      // Re-pointing an owned field at a fresh block is a handoff: the block the
+      // field held is released, and the new one takes its place. The elements
+      // were copied out first, so this frees storage only.
+      store.releases_previous_allocation =
+          store.destination_is_aggregate_field &&
+          store.destination_holds_live_value &&
+          (assignment.target().type().is_owned_pointer() ||
+           assignment.target().type().is_owned_array());
       // A reference read out of storage keeps the count its source still owns, so
       // the destination takes one of its own. A fresh allocation or a literal has
       // no other owner and hands its single count to the destination instead.
