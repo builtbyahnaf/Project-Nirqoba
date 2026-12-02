@@ -18,6 +18,18 @@ struct Set<T> {
     int count;
 }
 
+impl<T> Drop for Set<T> {
+    void function drop() {
+        var int index = 0;
+        while (index < self.capacity) {
+            if (self.entries[index].used) {
+                drop.in_place<T>(&self.entries[index].value);
+            }
+            index = index + 1;
+        }
+    }
+}
+
 Set<T> function set_new<T>(int capacity) {
     var int room = capacity;
     if (room < 1) {
