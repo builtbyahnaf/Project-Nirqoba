@@ -51,10 +51,13 @@ bool function list_grow<T>(borrow mut ptr List<T> list) {
     return true;
 }
 
-// True when the value was stored. A full list stores nothing and says so.
+// True when the value was stored. A full list grows first, so the answer is true
+// unless growing fails.
 bool function list_push<T>(borrow mut ptr List<T> list, T value) {
     if ((*list).len == (*list).cap) {
-        return false;
+        if (!list.list_grow<T>(list)) {
+            return false;
+        }
     }
     (*list).items[(*list).len] = value;
     (*list).len = (*list).len + 1;
