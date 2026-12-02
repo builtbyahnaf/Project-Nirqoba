@@ -1,0 +1,35 @@
+// The same layout rule through nesting: `Outer` holds fields of different widths
+// and an `Inner` whose own fields are reordered, and every read goes through a
+// pointer receiver inside an impl method.
+interface Summary {
+    int function total();
+}
+
+struct Inner {
+    bool ready;
+    int amount;
+}
+
+struct Outer {
+    bool enabled;
+    Inner inner;
+    int scale;
+}
+
+impl Summary for Outer {
+    int function total() {
+        return self.inner.amount * self.scale;
+    }
+}
+
+int function main() {
+    let Outer outer = Outer {
+        enabled: true,
+        inner: Inner { ready: false, amount: 7 },
+        scale: 5
+    };
+    print(outer.inner.amount);
+    print(outer.scale);
+    print(outer.total());
+    return 0;
+}
