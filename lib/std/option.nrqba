@@ -1,0 +1,15 @@
+// A value that may be absent. The collections answer lookups with this enum, so a
+// caller either reads the element or is told there is none, and never reads a
+// sentinel that a real element could also hold.
+enum Option<T> {
+    Some(T),
+    None
+}
+
+// The payload, or the fallback when there is none.
+T function option_unwrap_or<T>(Option<T> value, T fallback) {
+    return match value {
+        option.Option.Some(payload) => payload,
+        option.Option.None => fallback
+    };
+}
