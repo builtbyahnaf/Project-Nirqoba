@@ -1,0 +1,35 @@
+import list;
+
+// Memory-model check: growing a `List<Tracked>` across multiple reallocations
+// transfers owning elements into each new backing block without invoking their
+// destructors or freeing their owned strings. Every element is dropped exactly
+// once when the list leaves scope.
+struct Tracked {
+    int id;
+    string_owned payload;
+}
+
+impl Drop for Tracked {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+int function main() {
+    {
+        var list.List<Tracked> items = list.list_new<Tracked>(1);
+        var int i = 0;
+        while (i < 9) {
+            list.list_push<Tracked>(&items, Tracked {
+                id: i + 1,
+                payload: "item-" + string.from_int(i + 1)
+            });
+            i = i + 1;
+        }
+        print(list.list_capacity<Tracked>(&items));
+        print(list.list_len<Tracked>(&items));
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    return 0;
+}
