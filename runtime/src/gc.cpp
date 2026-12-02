@@ -3347,12 +3347,30 @@ void enqueue_reference(void* object, void* opaque_context) {
 }
 
 void mark_value_locked(void* object) {
-  // Barriers resolve immediately: they run between marking slices and must be
-  // visible before the collector can decide that marking is complete.
-  if (!object || collection_phase.load(std::memory_order_relaxed) ==
-                     CollectionPhase::Idle)
+  // Barriers resolve immediately during Marking and Sweeping, after
+  // prepare_cycle_locked has initialized active_mark and snapshotted roots.
+  // Marking during Preparing is strictly forbidden: prepare_cycle_locked resets
+  // active_mark before enqueue_roots_locked, so any mark bit set during
+  // Preparing would lose its worklist entry and cause the marker to skip
+  // tracing that object's children in the new cycle (KD-001).
+  if (!object) return;
+  const CollectionPhase phase =
+      collection_phase.load(std::memory_order_relaxed);
+  if (phase != CollectionPhase::Marking && phase != CollectionPhase::Sweeping)
     return;
-  resolve_reference_locked(object, active_mark);
+  const ObjectRef found = find_object_locked(object);
+  if (!found.valid()) return;
+  if (object_born_in_cycle(found, active_mark.epoch)) {
+    // Newborns survive without a mark bit, so enqueue_object_locked refuses
+    // them. If a mutator initialized fields of this newborn via plain stores
+    // before publishing it to a root during Marking/Sweeping, shade its direct
+    // children so pre-existing white referents cannot be lost.
+    trace_children(found, enqueue_reference, &active_mark);
+    if (active_mark.reference_count != 0)
+      flush_reference_batch_locked(active_mark);
+    return;
+  }
+  enqueue_object_locked(found, active_mark);
 }
 
 void mark_reference_value(void* reference, void* /*context*/) {
@@ -5995,7 +6013,10 @@ void prepare_cycle_locked(bool young_only) {
   // sweep already retained those objects; this reset makes every page's
   // survivor count meaningful for the new snapshot.
   for (auto& entry : gc_pages) {
-    if (entry) entry->born_this_cycle = 0;
+    if (!entry) continue;
+    entry->born_this_cycle = 0;
+    if (entry->marked_objects != 0 || entry->marked_young_objects != 0)
+      clear_page_marks(*entry);
   }
   // Visit provenance is a statement about the cycle it was recorded in. Leaving the
   // bits from earlier cycles in place would make every survivor look like it was
@@ -7189,11 +7210,11 @@ void* allocate_tlab(size_t bytes, size_t element_size, size_t elements,
 void store_root_value_locked(void** slot, void* value) {
   const CollectionPhase phase =
       collection_phase.load(std::memory_order_relaxed);
-  if (phase != CollectionPhase::Idle) {
-    // Snapshot-at-the-beginning: retain the old referent as well as the new
-    // one while marking. Objects reachable at the snapshot are already marked
-    // once sweeping starts, so only newly installed referents need marking.
-    if (phase == CollectionPhase::Marking) mark_value_locked(*slot);
+  if (phase == CollectionPhase::Marking || phase == CollectionPhase::Sweeping) {
+    // Snapshot-at-the-beginning: retain both the overwritten referent and the
+    // newly stored referent across Marking and Sweeping. Preparing is excluded
+    // because the cycle has not taken its root snapshot yet.
+    mark_value_locked(*slot);
     mark_value_locked(value);
   }
   *slot = value;
@@ -8544,14 +8565,16 @@ void nrq_gc_root_copy(void* destination, const void* source, size_t bytes) {
   HeapLockGuard lock(gc_mutex);
   const CollectionPhase phase =
       collection_phase.load(std::memory_order_relaxed);
-  if (phase == CollectionPhase::Marking)
+  const bool mark_active =
+      phase == CollectionPhase::Marking || phase == CollectionPhase::Sweeping;
+  if (mark_active)
     scan_pointer_words_locked(destination, bytes, /*mark=*/true);
   std::memcpy(destination, source, bytes);
   // The destination may now reference young objects even when the containing
-  // object is old; record them for the next minor collection. During sweep,
-  // marking new referents prevents the next slice from reclaiming them.
-  scan_pointer_words_locked(destination, bytes,
-                            phase != CollectionPhase::Idle);
+  // object is old; record them for the next minor collection. During Marking
+  // and Sweeping (never Preparing, before active_mark is initialized), mark
+  // newly installed referents so the sweep cannot reclaim them.
+  scan_pointer_words_locked(destination, bytes, mark_active);
 }
 
 static uint64_t start_root_frame() {
