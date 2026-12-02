@@ -481,7 +481,7 @@ TEST(GcThreadStressTest, PreparingRootMutationsNeverDropHeaderlessChildren) {
 
   std::vector<std::thread> workers;
   for (int t = 0; t < kThreads; ++t) {
-    workers.emplace_back([&failure] {
+    workers.emplace_back([&failure, &full_cycles] {
       nrq_gc_mutator_enter();
       Slot head;
       Slot scratch;
@@ -508,6 +508,12 @@ TEST(GcThreadStressTest, PreparingRootMutationsNeverDropHeaderlessChildren) {
         verify_chain(failure, *head.address(), stamp, 16);
       }
 
+      for (int spin = 0;
+           spin < 200000 && full_cycles.load(std::memory_order_acquire) == 0;
+           ++spin) {
+        nrq_gc_safepoint();
+        std::this_thread::yield();
+      }
       nrq_gc_mutator_leave();
       nrq_gc_root_unregister(scratch.address());
       nrq_gc_root_unregister(head.address());
@@ -517,7 +523,7 @@ TEST(GcThreadStressTest, PreparingRootMutationsNeverDropHeaderlessChildren) {
   std::thread collector([&stop, &full_cycles] {
     while (!stop.load(std::memory_order_relaxed)) {
       nrq_gc_collect();
-      full_cycles.fetch_add(1, std::memory_order_relaxed);
+      full_cycles.fetch_add(1, std::memory_order_release);
     }
   });
 
