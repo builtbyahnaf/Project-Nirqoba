@@ -599,3 +599,79 @@ TEST(GcThreadStressTest, FullGcPreservesPreviousCycleHeaderlessNewborns) {
   nrq_gc_set_generational(0);
   nrq_gc_enable();
 }
+
+// KD-001 regression: pages with deferred TLAB start-bit windows must be
+// materialized before per-object sweeping, and mutators entering/leaving under
+// concurrent full GC cycles must reclaim all unreachable objects cleanly.
+TEST(GcThreadStressTest, DeferredPageStartsSweepCleanlyWithChurningMutators) {
+  nrq_gc_disable();
+  nrq_gc_set_generational(1);
+  nrq_gc_set_threshold(static_cast<size_t>(64) << 20);
+  nrq_gc_collect();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+
+  constexpr int kThreads = 3;
+  constexpr int kRounds = 40;
+  Failure failure;
+  std::atomic<bool> stop{false};
+
+  std::vector<std::thread> workers;
+  for (int t = 0; t < kThreads; ++t) {
+    workers.emplace_back([t, &failure] {
+      for (int r = 0; r < kRounds; ++r) {
+        nrq_gc_mutator_enter();
+        Slot survivor;
+        nrq_gc_root_register_typed(survivor.address(), sizeof(void*),
+                                   kChildOffset, 1);
+        const uint64_t expected =
+            static_cast<uint64_t>(t + 1) * 10000 + static_cast<uint64_t>(r + 1);
+        void* kept = nrq_gc_allocate_layout(cell_layout());
+        if (!kept) {
+          failure.allocation_failed.fetch_add(1);
+        } else {
+          static_cast<Cell*>(kept)->stamp = expected;
+          static_cast<Cell*>(kept)->child = nullptr;
+          nrq_gc_root_store(survivor.address(), kept);
+        }
+        // Allocate unreachable H0 cells in the same page/window to leave
+        // deferred start runs on pages with mixed live/dead slots.
+        for (int g = 0; g < 64; ++g) {
+          void* dead = nrq_gc_allocate_layout(cell_layout());
+          if (!dead) {
+            failure.allocation_failed.fetch_add(1);
+            break;
+          }
+          static_cast<Cell*>(dead)->stamp = 999999;
+          static_cast<Cell*>(dead)->child = nullptr;
+        }
+        nrq_gc_safepoint();
+        if (*survivor.address() &&
+            static_cast<Cell*>(*survivor.address())->stamp != expected) {
+          failure.stamp_mismatch.fetch_add(1);
+        }
+        nrq_gc_root_store(survivor.address(), nullptr);
+        nrq_gc_mutator_leave();
+        nrq_gc_root_unregister(survivor.address());
+      }
+    });
+  }
+
+  std::thread collector([&stop] {
+    while (!stop.load(std::memory_order_relaxed)) {
+      nrq_gc_collect();
+      std::this_thread::yield();
+    }
+  });
+
+  for (auto& w : workers) w.join();
+  stop.store(true);
+  collector.join();
+
+  ASSERT_EQ(failure.total(), uint64_t{0});
+  nrq_gc_collect();
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+  nrq_gc_set_generational(0);
+  nrq_gc_enable();
+}
