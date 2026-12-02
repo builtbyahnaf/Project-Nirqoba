@@ -12379,6 +12379,20 @@ Type TypeChecker::check_call(CallExpr& call) {
     }
     return Type::int_type();
   }
+  if (call.callee() == "time.now_us") {
+    if (!call.arguments().empty()) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'time.now_us' takes no arguments");
+    }
+    return Type::int_type();
+  }
+  if (call.callee() == "time.now_ns") {
+    if (!call.arguments().empty()) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'time.now_ns' takes no arguments");
+    }
+    return Type::int_type();
+  }
 
   // `panic(message)` ends the program with the message on stderr. It is typed as
   // void rather than as a distinct bottom type: the call is a statement terminator
