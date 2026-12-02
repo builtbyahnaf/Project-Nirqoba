@@ -11,6 +11,7 @@ are included automatically by `tests/run_tests.py`.
 | `move_return` | A returned owner stays valid in the caller |
 | `move_chain` | A three-link move chain has one destruction |
 | `field_move` | A moved aggregate field is skipped by aggregate cleanup |
+| `realloc_owned_field` | Replacing an owned field's block releases each old block once |
 | `conditional_move` | Both arms of a conditional move destroy exactly once |
 | `early_return` | Nested scopes are closed before an early return |
 | `multiple_returns` | Every return branch releases its owner |
