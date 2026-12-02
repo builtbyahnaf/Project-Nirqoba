@@ -4158,6 +4158,17 @@ bool page_holds_shared_field_registrations(const GcPage& page) {
   return page_has_per_object_shared_entries(page);
 }
 
+bool h0_shared_table_fits_slot(const SharedTable& table, size_t slot_bytes) {
+  if (slot_bytes == 0) return false;
+  for (size_t i = 0; i < table.count; ++i) {
+    if (table.offsets[i] > slot_bytes ||
+        sizeof(void*) > slot_bytes - table.offsets[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Releases every non-null `shared ptr` field owned by live (now-dead) slots of
 // an `all_dead` Headerless (H0) page whose shared layout is described uniformly
 // by `table`. Walks only populated slots (`object_starts` set bits and deferred
@@ -4445,10 +4456,16 @@ bool sweep_chunk_locked(size_t budget_bytes) {
       // through to per-object sweep.
       const bool holds_registered_payloads =
           all_dead && page_holds_shared_field_registrations(*page);
-      const SharedTable* const h0_shared_table =
+      const SharedTable* const candidate_h0_shared_table =
           (holds_registered_payloads && page->kind == PageKind::Headerless &&
            page->slot_bytes != 0 && !page_has_per_object_shared_entries(*page))
               ? page->shared_table.load(std::memory_order_acquire)
+              : nullptr;
+      const SharedTable* const h0_shared_table =
+          (candidate_h0_shared_table != nullptr &&
+           h0_shared_table_fits_slot(*candidate_h0_shared_table,
+                                     page->slot_bytes))
+              ? candidate_h0_shared_table
               : nullptr;
       if (all_dead &&
           (!holds_registered_payloads || h0_shared_table != nullptr)) {
