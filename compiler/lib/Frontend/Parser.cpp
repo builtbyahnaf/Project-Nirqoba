@@ -1651,6 +1651,23 @@ unique_ptr<InterfaceDecl> Parser::parse_interface(Visibility visibility) {
 // The body holds methods only; state belongs to the type, not to the impl.
 unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility) {
   const Token impl_tok = advance();  // 'impl'
+  // `impl<T, U> ...`: the parameters the block introduces are its own, and each
+  // method is written against the target's type variables until a concrete
+  // instantiation substitutes them.
+  vector<string> type_parameters;
+  if (match(TokenKind::Less)) {
+    while (true) {
+      if (!check(TokenKind::Identifier)) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a type parameter name in the impl type parameter "
+                 "list, found " + describe_token(peek()));
+        break;
+      }
+      type_parameters.push_back(advance().text);
+      if (!match(TokenKind::Comma)) break;
+    }
+    expect(TokenKind::Greater, "to close the impl type parameter list");
+  }
   if (!check(TokenKind::Identifier)) {
     error_at(peek(), diag::kExpectedToken, "expected an interface name after 'impl'");
     synchronize();
