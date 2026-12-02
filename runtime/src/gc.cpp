@@ -8124,7 +8124,7 @@ void* nrq_gc_allocate_planned(void** root_slot, size_t bytes,
   void* result = allocate_array_rooted_impl(
       root_slot, 1, bytes, reference_offsets, reference_count, layout, hint);
   if (track_slow) {
-    tlab_diag.slow_total_ns.fetch_add(
+    tlab_diag.slow_ns.fetch_add(
         static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - slow_start)
