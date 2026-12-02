@@ -1481,6 +1481,7 @@ struct MutatorState {
   NrqGcFastTls* fast = nullptr;
   uint8_t* tlab_slab_end = nullptr;
   uint8_t* ext_slab_end = nullptr;
+  uint8_t* h0_slab_end = nullptr;
   size_t tlab_accounted_pending_bytes = 0;
   // Young flag of the first object in the current publication window. A window
   // is kept to one page and closed at every page switch, so this describes every
@@ -2732,6 +2733,27 @@ void clamp_tlab_window(uint8_t* cursor, uint8_t*& end, uint8_t* slab_end,
   end = cursor + std::min(remaining_slab, budget);
 }
 
+void clamp_h0_window(uint8_t* cursor, uint8_t*& end, uint8_t* slab_end,
+                     size_t unflushed_bytes, size_t slot) {
+  if (!cursor || !slab_end || slot == 0) {
+    end = cursor;
+    return;
+  }
+  if (slab_end <= cursor ||
+      !automatic_collection_enabled.load(std::memory_order_relaxed)) {
+    end = slab_end;
+    return;
+  }
+  const size_t remaining_slab = static_cast<size_t>(slab_end - cursor);
+  const size_t batch =
+      std::atomic_ref<size_t>(nrq_gc_inline_config.accounting_batch)
+          .load(std::memory_order_relaxed);
+  const size_t budget =
+      batch > unflushed_bytes ? batch - unflushed_bytes : 0;
+  const size_t clamped = std::min(remaining_slab, budget);
+  end = cursor + (clamped / slot) * slot;
+}
+
 void update_tlab_end_clamp(MutatorState& mutator) {
   if (!mutator.fast) return;
   if (mutator.fast->tlab_active_range) {
@@ -2741,6 +2763,11 @@ void update_tlab_end_clamp(MutatorState& mutator) {
   if (mutator.fast->ext_active_range) {
     clamp_tlab_window(mutator.fast->ext_cursor, mutator.fast->ext_end,
                       mutator.ext_slab_end, mutator.fast->unflushed_bytes);
+  }
+  if (mutator.fast->h0_active_range && mutator.h0_slot != 0) {
+    clamp_h0_window(mutator.fast->h0_cursor, mutator.fast->h0_end,
+                    mutator.h0_slab_end, mutator.fast->unflushed_bytes,
+                    mutator.h0_slot);
   }
 }
 
@@ -2776,6 +2803,7 @@ void clear_h0_fast_path(NrqGcFastTls& fast) {
   if (fast.h0_active_range) fast.h0_active_range->end = fast.h0_cursor;
   fast.h0_active_range = nullptr;
   fast.h0_fast_layout = nullptr;
+  if (fast.h0_cursor) fast.h0_end = fast.h0_cursor;
 }
 
 // Declared here because publication precedes the marking primitives it uses once
@@ -4922,9 +4950,11 @@ void release_tlab_tail_locked(MutatorState& mutator) {
                                fast.ext_active_range);
   clear_tlab_fast_path(fast);
   GcPage* const h0_page = static_cast<GcPage*>(fast.h0_page);
-  if (h0_page && fast.h0_cursor && fast.h0_end > fast.h0_cursor) {
+  uint8_t* const h0_slab_end =
+      mutator.h0_slab_end ? mutator.h0_slab_end : fast.h0_end;
+  if (h0_page && fast.h0_cursor && h0_slab_end > fast.h0_cursor) {
     const size_t offset = static_cast<size_t>(fast.h0_cursor - h0_page->storage);
-    const size_t span = static_cast<size_t>(fast.h0_end - fast.h0_cursor);
+    const size_t span = static_cast<size_t>(h0_slab_end - fast.h0_cursor);
     mutator.tlab_tail_reclaimed_bytes =
         saturated_add(mutator.tlab_tail_reclaimed_bytes, span);
     release_span_locked(*h0_page, offset, span);
@@ -4935,6 +4965,7 @@ void release_tlab_tail_locked(MutatorState& mutator) {
   fast.h0_state_cursor = nullptr;
   fast.h0_slot_bytes = 0;
   clear_h0_fast_path(fast);
+  mutator.h0_slab_end = nullptr;
   mutator.h0_layout = nullptr;
   mutator.h0_slot = 0;
 }
@@ -6955,12 +6986,15 @@ NrqGcPendingRange* note_pending_range(MutatorState& mutator, GcPage* page,
 void install_h0_tlab(MutatorState& mutator, GcPage* page, size_t offset,
                      size_t span, const nrq_object_layout* layout,
                      size_t slot) {
+  sync_inline_unflushed(mutator);
   flush_window_for_page_switch(mutator, page);
   NrqGcFastTls& fast = *mutator.fast;
   clear_h0_fast_path(fast);
   fast.h0_page = page;
   fast.h0_cursor = page->storage + offset;
-  fast.h0_end = fast.h0_cursor + span;
+  mutator.h0_slab_end = fast.h0_cursor + span;
+  clamp_h0_window(fast.h0_cursor, fast.h0_end, mutator.h0_slab_end,
+                  fast.unflushed_bytes, slot);
   fast.h0_state_cursor = page->h0_states.get() + (offset / slot);
   fast.h0_slot_bytes = slot;
   mutator.h0_layout = layout;
@@ -7040,13 +7074,16 @@ bool reserve_h0_tlab_locked(MutatorState& mutator,
   NrqGcFastTls& fast = *mutator.fast;
   auto release_h0_tail = [&]() {
     GcPage* const h0_page = static_cast<GcPage*>(fast.h0_page);
-    if (h0_page && fast.h0_cursor && fast.h0_end > fast.h0_cursor) {
+    uint8_t* const h0_slab_end =
+        mutator.h0_slab_end ? mutator.h0_slab_end : fast.h0_end;
+    if (h0_page && fast.h0_cursor && h0_slab_end > fast.h0_cursor) {
       const size_t offset = static_cast<size_t>(fast.h0_cursor - h0_page->storage);
-      const size_t span = static_cast<size_t>(fast.h0_end - fast.h0_cursor);
+      const size_t span = static_cast<size_t>(h0_slab_end - fast.h0_cursor);
       mutator.tlab_tail_reclaimed_bytes =
           saturated_add(mutator.tlab_tail_reclaimed_bytes, span);
       release_span_locked(*h0_page, offset, span);
     }
+    mutator.h0_slab_end = nullptr;
   };
   if (taken != 0) {
     for (size_t index = 0; index < taken; ++index) {
@@ -7112,17 +7149,21 @@ void* allocate_tlab(size_t bytes, size_t element_size, size_t elements,
       fast.h0_state_cursor = nullptr;
       fast.h0_slot_bytes = 0;
       clear_h0_fast_path(fast);
+      thread_mutator.h0_slab_end = nullptr;
       thread_mutator.h0_layout = nullptr;
       thread_mutator.h0_slot = 0;
       thread_mutator.h0_generation = current_gen;
     }
+    uint8_t* const h0_slab_end =
+        thread_mutator.h0_slab_end ? thread_mutator.h0_slab_end : fast.h0_end;
     const bool same_shape = fast.h0_cursor &&
                             thread_mutator.h0_layout == layout &&
                             thread_mutator.h0_slot == slot;
     const bool has_room =
-        same_shape && static_cast<size_t>(fast.h0_end - fast.h0_cursor) >= slot;
+        same_shape && h0_slab_end && h0_slab_end > fast.h0_cursor &&
+        static_cast<size_t>(h0_slab_end - fast.h0_cursor) >= slot;
     const bool slab_active =
-        fast.h0_cursor && fast.h0_cursor < fast.h0_end;
+        fast.h0_cursor && h0_slab_end && fast.h0_cursor < h0_slab_end;
     if (!has_room && slab_active) {
       // Another shape owns this thread's headerless slab. A uniform page holds
       // one layout, so serving this object here would evict a slab that is still
@@ -7136,10 +7177,27 @@ void* allocate_tlab(size_t bytes, size_t element_size, size_t elements,
   if (actual == GcRepresentation::Headerless) {
     handled = true;
     const size_t slot = object_span_bytes(0, layout->payload_size);
-    if (!fast.h0_cursor ||
-        thread_mutator.h0_layout != layout ||
-        thread_mutator.h0_slot != slot ||
-        static_cast<size_t>(fast.h0_end - fast.h0_cursor) < slot) {
+    sync_inline_unflushed(thread_mutator);
+    {
+      const size_t batch =
+          std::atomic_ref<size_t>(nrq_gc_inline_config.accounting_batch)
+              .load(std::memory_order_relaxed);
+      if (fast.unflushed_bytes >= batch) {
+        HeapLockGuard lock(gc_mutex);
+        flush_mutator_accounting_locked(thread_mutator);
+      }
+    }
+    uint8_t* const h0_slab_end =
+        thread_mutator.h0_slab_end ? thread_mutator.h0_slab_end : fast.h0_end;
+    if (fast.h0_cursor && thread_mutator.h0_layout == layout &&
+        thread_mutator.h0_slot == slot && h0_slab_end &&
+        h0_slab_end > fast.h0_cursor &&
+        static_cast<size_t>(h0_slab_end - fast.h0_cursor) >= slot) {
+      // Physical H0 slab still has room; only the clamped accounting window
+      // expired or was shrunk on batch publication.
+      clamp_h0_window(fast.h0_cursor, fast.h0_end, h0_slab_end,
+                      fast.unflushed_bytes, slot);
+    } else {
       // A batch reserved earlier answers this without the allocator lock.
       if (!take_h0_spare_run(thread_mutator, layout, slot)) {
         HeapLockGuard lock(gc_mutex);
@@ -7158,6 +7216,8 @@ void* allocate_tlab(size_t bytes, size_t element_size, size_t elements,
         note_pending_range(thread_mutator, object.page, object.header, slot);
     fast.h0_fast_layout = layout;
     account_tlab_allocation(thread_mutator, layout->payload_size);
+    clamp_h0_window(fast.h0_cursor, fast.h0_end, thread_mutator.h0_slab_end,
+                    fast.unflushed_bytes, slot);
     if (collection_phase.load(std::memory_order_acquire) !=
         CollectionPhase::Idle) {
       HeapLockGuard lock(gc_mutex);

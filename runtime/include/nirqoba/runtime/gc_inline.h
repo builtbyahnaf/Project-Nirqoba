@@ -248,23 +248,22 @@ inline void* nrq_gc_inline_try_allocate_h0(const void* layout,
     return nullptr;
   const uint32_t initial_state =
       nrq_gc_inline_unpack_initial_state(packed_state);
-  const size_t accounting_batch =
-      std::atomic_ref<size_t>(nrq_gc_inline_config.accounting_batch)
-          .load(std::memory_order_relaxed);
   NrqGcFastTls& tls = nrq_gc_fast_tls;
   if (tls.h0_fast_layout != layout || tls.h0_slot_bytes != slot_bytes)
     return nullptr;
-  if (tls.unflushed_bytes > SIZE_MAX - payload_bytes ||
-      tls.unflushed_bytes + payload_bytes >= accounting_batch)
-    return nullptr;
+  // `h0_end` is clamped to `accounting_batch` (rounded down to whole slots) by
+  // the runtime at slab install and window extension, so a single cursor check
+  // guards both slab capacity and accounting-batch flushes without touching or
+  // double-counting `unflushed_bytes`.
   uint8_t* cursor = tls.h0_cursor;
   uint8_t* end = tls.h0_end;
-  if (static_cast<size_t>(end - cursor) < slot_bytes) return nullptr;
+  if (!cursor || end <= cursor ||
+      static_cast<size_t>(end - cursor) < slot_bytes)
+    return nullptr;
   uint8_t* new_cursor = cursor + slot_bytes;
   tls.h0_cursor = new_cursor;
   *tls.h0_state_cursor++ =
       static_cast<uint8_t>((initial_state >> 1) & 1u);
-  tls.unflushed_bytes += payload_bytes;
   nirq::gc::inline_detail::commit_inline_bump(
       tls, new_cursor, cursor, payload_bytes, root_slot);
   return cursor;
