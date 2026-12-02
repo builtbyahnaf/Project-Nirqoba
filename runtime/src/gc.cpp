@@ -7096,9 +7096,18 @@ void* allocate_tlab(size_t bytes, size_t element_size, size_t elements,
   GcRepresentation actual = representation;
   if (actual == GcRepresentation::Headerless) {
     const size_t slot = object_span_bytes(0, layout->payload_size);
-    if (thread_mutator.h0_generation != gc_page_generation.load(std::memory_order_acquire)) {
+    const uint64_t current_gen =
+        gc_page_generation.load(std::memory_order_acquire);
+    if (thread_mutator.h0_generation != current_gen) {
       fast.h0_page = nullptr;
+      fast.h0_cursor = nullptr;
+      fast.h0_end = nullptr;
+      fast.h0_state_cursor = nullptr;
+      fast.h0_slot_bytes = 0;
       clear_h0_fast_path(fast);
+      thread_mutator.h0_layout = nullptr;
+      thread_mutator.h0_slot = 0;
+      thread_mutator.h0_generation = current_gen;
     }
     const bool same_shape = fast.h0_cursor &&
                             thread_mutator.h0_layout == layout &&
@@ -8914,7 +8923,11 @@ void nrq_gc_mutator_leave(void) {
 
   bool should_print_tlab_diag = false;
   {
-    std::lock_guard<std::mutex> lock(mutator_mutex);
+    std::unique_lock<std::mutex> lock(mutator_mutex);
+    // If a collection stop-the-world handshake is in progress, park until
+    // prepare_cycle_locked has finished enumerating `mutators` and resumed
+    // threads so `mutators` is never mutated mid-preparation.
+    while (collection_is_requested()) park_mutator(lock);
     {
       HeapLockGuard heap_lock(gc_mutex);
       publish_tlab_locked(thread_mutator);
