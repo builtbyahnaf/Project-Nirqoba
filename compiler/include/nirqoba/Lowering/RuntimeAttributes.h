@@ -195,10 +195,19 @@ inline std::optional<RuntimeFunctionPolicy> get_runtime_function_policy(llvm::St
   // The mutator protocol takes no pointer arguments: it publishes or retires
   // this thread's state and parks for the collector. No caller storage is
   // reachable from it.
-  if (symbol == "nrq_gc_mutator_enter" || symbol == "nrq_gc_mutator_leave" ||
-      symbol == "nrq_gc_safepoint") {
+  if (symbol == "nrq_gc_mutator_enter" || symbol == "nrq_gc_mutator_leave") {
     RuntimeFunctionPolicy policy;
     policy.nounwind = true;
+    policy.memory = MemoryEffectKind::ArgNoneOtherReadWrite;
+    return policy;
+  }
+  // Compiled loop back-edges check `nrq_gc_inline_config.stw_requested` inline
+  // and only branch into `nrq_gc_safepoint` when another thread has actually
+  // requested a stop-the-world handshake, so the call itself is cold.
+  if (symbol == "nrq_gc_safepoint") {
+    RuntimeFunctionPolicy policy;
+    policy.nounwind = true;
+    policy.cold = true;
     policy.memory = MemoryEffectKind::ArgNoneOtherReadWrite;
     return policy;
   }
