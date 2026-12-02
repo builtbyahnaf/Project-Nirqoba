@@ -353,27 +353,41 @@ Type Type::nullable_value_type() const {
   return data_->struct_fields[1].second;
 }
 
-Type Type::result_type(Type value_type, Type error_type) {
-  return struct_type(
-      "__nrq_result_" + value_type.to_string() + "_" + error_type.to_string(),
-      {{"tag", Type::bool_type()},
-       {"value", value_type},
-       {"error", error_type}});
+namespace {
+// A declaration's name with or without the module it was registered under:
+// `Result` and `result.Result` both name the same enum.
+bool names(const std::string& name, const char* wanted) {
+  if (name == wanted) return true;
+  const std::string suffix = std::string(".") + wanted;
+  return name.size() > suffix.size() &&
+         name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
+}  // namespace
 
 bool Type::is_result() const {
-  return kind_ == TypeKind::Struct && data_ &&
-         data_->struct_name.rfind("__nrq_result_", 0) == 0;
+  // A generic instance is named after its arguments (`Result<int, string>`), so
+  // the declared name it was built from is the second half of the answer.
+  if (!is_adt()) return false;
+  if (names(adt_name(), "Result")) return true;
+  return !generic_base_name().empty() && names(generic_base_name(), "Result");
 }
 
 Type Type::result_value_type() const {
-  if (!is_result() || data_->struct_fields.size() < 3) return Type::error();
-  return data_->struct_fields[1].second;
+  if (!is_result()) return Type::error();
+  for (const AdtVariant& variant : adt_variants()) {
+    if (variant.name == "Ok" && !variant.payload_types.empty())
+      return variant.payload_types.front();
+  }
+  return Type::error();
 }
 
 Type Type::result_error_type() const {
-  if (!is_result() || data_->struct_fields.size() < 3) return Type::error();
-  return data_->struct_fields[2].second;
+  if (!is_result()) return Type::error();
+  for (const AdtVariant& variant : adt_variants()) {
+    if (variant.name == "Err" && !variant.payload_types.empty())
+      return variant.payload_types.front();
+  }
+  return Type::error();
 }
 
 Type Type::struct_type(string name, vector<pair<string, Type>> fields,
