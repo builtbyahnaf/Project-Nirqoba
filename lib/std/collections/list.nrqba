@@ -37,13 +37,10 @@ List<T> function list_new<T>(int capacity) {
     };
 }
 
-// One more slot in the block, with the live elements carried over. The copy runs
-// before the field is re-pointed: the store releases the block the field held, so
-// anything read from it has to be read first.
-//
-// The elements are copied, not moved, which is why a list grows for an element
-// type that owns nothing. Growing a list of owning elements needs the elements
-// themselves to be moved into the new block, and that is a later phase.
+// Grow the backing block and transfer the live elements into the new storage.
+// Moving each live element into `block[index]` transfers ownership without
+// running its destructor; re-pointing `(*list).items = block` then frees only
+// the previous backing block.
 bool function list_grow<T>(borrow mut ptr List<T> list) {
     var int bigger = (*list).cap * 2;
     if (bigger < 2) {
@@ -78,6 +75,7 @@ T function list_get<T>(borrow ptr List<T> list, int index) {
 }
 
 void function list_set<T>(borrow mut ptr List<T> list, int index, T value) {
+    drop.in_place<T>(&(*list).items[index]);
     (*list).items[index] = value;
 }
 
@@ -93,8 +91,14 @@ bool function list_is_empty<T>(borrow ptr List<T> list) {
     return (*list).len == 0;
 }
 
-// Forget the elements without touching them.
+// Destroy every live element in place and reset the length to zero while
+// keeping the allocated backing block for reuse.
 void function list_clear<T>(borrow mut ptr List<T> list) {
+    var int index = 0;
+    while (index < (*list).len) {
+        drop.in_place<T>(&(*list).items[index]);
+        index = index + 1;
+    }
     (*list).len = 0;
 }
 
