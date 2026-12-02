@@ -1447,6 +1447,8 @@ class ImplDecl {
   std::vector<std::unique_ptr<FunctionDecl>> methods_;
   SourceLocation location_;
   Visibility visibility_;
+  std::vector<std::string> type_parameters_;
+  std::vector<Type> target_arguments_;
 };
 
 class Program {
