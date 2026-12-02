@@ -463,3 +463,71 @@ TEST(GcThreadStressTest, ExplicitStorageSurvivesCollectorThreads) {
   nrq_gc_collect();
   nrq_gc_enable();
 }
+
+// KD-001 regression: intense concurrent root stores and root copies across
+// back-to-back full collections must never poison mark bits during Preparing
+// or skip marking fresh objects landing on recycled addresses.
+TEST(GcThreadStressTest, PreparingRootMutationsNeverDropHeaderlessChildren) {
+  nrq_gc_disable();
+  nrq_gc_set_generational(1);
+  nrq_gc_set_threshold(static_cast<size_t>(64) << 20);
+  nrq_gc_collect();
+
+  constexpr int kThreads = 4;
+  constexpr int kIterations = 1200;
+  Failure failure;
+  std::atomic<bool> stop{false};
+  std::atomic<uint64_t> full_cycles{0};
+
+  std::vector<std::thread> workers;
+  for (int t = 0; t < kThreads; ++t) {
+    workers.emplace_back([&failure] {
+      nrq_gc_mutator_enter();
+      Slot head;
+      Slot scratch;
+      nrq_gc_root_register_typed(head.address(), sizeof(void*), kChildOffset, 1);
+      nrq_gc_root_register_typed(scratch.address(), sizeof(void*), kChildOffset, 1);
+
+      uint64_t stamp = 1;
+      for (int i = 0; i < kIterations; ++i) {
+        ++stamp;
+        void* cell = nrq_gc_allocate_layout(cell_layout());
+        if (!cell) {
+          failure.allocation_failed.fetch_add(1);
+          break;
+        }
+        static_cast<Cell*>(cell)->stamp = stamp;
+        static_cast<Cell*>(cell)->child = *head.address();
+        // Repeatedly write through both root_store and root_copy to maximize
+        // contention with Preparing -> Marking transitions.
+        nrq_gc_root_store(scratch.address(), cell);
+        nrq_gc_root_store(scratch.address(), cell);
+        void* copy_val = cell;
+        nrq_gc_root_copy(head.address(), &copy_val, sizeof(copy_val));
+        nrq_gc_safepoint();
+        verify_chain(failure, *head.address(), stamp, 16);
+      }
+
+      nrq_gc_mutator_leave();
+      nrq_gc_root_unregister(scratch.address());
+      nrq_gc_root_unregister(head.address());
+    });
+  }
+
+  std::thread collector([&stop, &full_cycles] {
+    while (!stop.load(std::memory_order_relaxed)) {
+      nrq_gc_collect();
+      full_cycles.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+
+  for (auto& w : workers) w.join();
+  stop.store(true);
+  collector.join();
+
+  ASSERT_EQ(failure.total(), uint64_t{0});
+  ASSERT_TRUE(full_cycles.load() > 0);
+  nrq_gc_collect();
+  nrq_gc_set_generational(0);
+  nrq_gc_enable();
+}
