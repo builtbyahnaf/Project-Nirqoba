@@ -47,6 +47,28 @@ int64_t nrq_time_now_ms(void) {
     return static_cast<int64_t>(unix_100ns / 10000ULL);
 }
 
+static int64_t qpc_monotonic_scaled(uint64_t scale) {
+    static const uint64_t freq = []() -> uint64_t {
+        LARGE_INTEGER f{};
+        if (!QueryPerformanceFrequency(&f) || f.QuadPart <= 0) return 1;
+        return static_cast<uint64_t>(f.QuadPart);
+    }();
+    LARGE_INTEGER counter{};
+    if (!QueryPerformanceCounter(&counter) || counter.QuadPart < 0) return 0;
+    const uint64_t ticks = static_cast<uint64_t>(counter.QuadPart);
+    const uint64_t whole = ticks / freq;
+    const uint64_t rem = ticks % freq;
+    return static_cast<int64_t>(whole * scale + (rem * scale) / freq);
+}
+
+int64_t nrq_time_now_us(void) {
+    return qpc_monotonic_scaled(1000000ULL);
+}
+
+int64_t nrq_time_now_ns(void) {
+    return qpc_monotonic_scaled(1000000000ULL);
+}
+
 // The CRT owns the environment block, so the pointer is valid for the life of the
 // process unless the program itself rewrites the environment; the language only
 // reads it, which is why the result is a borrowed `string` and never released.
