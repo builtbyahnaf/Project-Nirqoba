@@ -8489,28 +8489,18 @@ void nrq_gc_root_unregister(void** slot) {
 
 void nrq_gc_root_store(void** slot, void* value) {
   if (!slot) return;
-  // Rewriting the referent a root already holds creates no new edge, so the store
-  // is not observable by the collector and needs neither the barrier nor the
-  // handshake. A snapshot-at-the-beginning marker would only re-mark a value the
-  // slot never stopped holding.
-  if (*slot == value) return;
-  // With no cycle in progress the store cannot be observed by any collector: a
-  // cycle only snapshots this thread's roots after the thread reaches a
-  // safepoint and parks, and parking happens after the store. Nothing needs
-  // marking and nothing can be swept, so the handshake buys nothing here; the
-  // old-to-young buffer, when the barrier is raised, is append-only and is
-  // drained under the heap lock at the next cycle. This is the common case for
-  // a mutator that collects only at its own safepoints.
-  if (thread_mutator.depth != 0 &&
-      collection_phase.load(std::memory_order_acquire) ==
-          CollectionPhase::Idle) {
-    *slot = value;
-    buffer_remembered(value);
+  // Rewriting the referent a root already holds creates no new edge only when
+  // no cycle is running and the generational barrier is lowered. During an
+  // active cycle a freshly allocated object can land on a recycled address that
+  // `*slot` already names, and skipping the barrier would leave it unmarked.
+  if (collection_phase.load(std::memory_order_acquire) ==
+          CollectionPhase::Idle &&
+      !store_barrier_active.load(std::memory_order_acquire) &&
+      *slot == value)
     return;
-  }
-  // Language-generated stores execute inside a registered mutator. The fast
-  // path is just a pointer store plus a reader-count handshake; the collector
-  // waits for in-flight readers before snapshotting roots.
+  // Language-generated stores execute inside a registered mutator. Always enter
+  // the Dekker-fenced fast-barrier region so the collector's root snapshot
+  // cannot race with an in-flight pointer write or remembered-set update.
   if (thread_mutator.depth != 0 && begin_fast_barrier()) {
     *slot = value;
     // Clearing a root cannot create an old-to-young edge, so only a non-null
