@@ -484,12 +484,33 @@ static std::string cleanup_for_owned_expression(const Expr& expression,
 // because the pointer rule below never sees them. This is the set that can also
 // be a container element, so a container of any of these kinds transfers the same
 // way text does today.
-static bool is_owned_element_type(const Type& type) {
+static bool is_owned_element_type(const Type& type,
+                                  unordered_set<string>& active) {
   if (type.is_owned_string()) return true;
   if (type.is_soa()) return true;
   if (type.is_dynamic_array()) return true;
-  if (type.is_owned_array()) return is_owned_element_type(type.element_type());
+  if (type.is_owned_array()) return is_owned_element_type(type.element_type(), active);
+  if (type.is_array()) return is_owned_element_type(type.element_type(), active);
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (is_owned_element_type(element, active)) return true;
+  }
+  if (type.is_struct() && !type.struct_fields().empty() &&
+      active.insert(type.struct_name()).second) {
+    for (const auto& field : type.struct_fields()) {
+      if (is_owned_element_type(field.second, active)) {
+        active.erase(type.struct_name());
+        return true;
+      }
+    }
+    active.erase(type.struct_name());
+  }
   return false;
+}
+
+static bool is_owned_element_type(const Type& type) {
+  unordered_set<string> active;
+  return is_owned_element_type(type, active);
 }
 
 static bool is_plain_memory_cleanup(const std::string& callee) {
@@ -2476,15 +2497,21 @@ void TypeChecker::check_function(FunctionDecl& function) {
     if ((parameter.type.is_pointer() && !parameter.type.is_c_function_pointer()) ||
         parameter.type.is_owned_array() ||
         contains_owned_array(parameter.type) || parameter.type.is_array_view() ||
-        parameter.type.is_dynamic_array() || parameter.type.is_owned_string()) {
+        parameter.type.is_dynamic_array() ||
+        is_owned_element_type(parameter.type)) {
       symbol.allocation_id = next_allocation_id_++;
       symbol.borrowed = parameter.borrowed || parameter.type.is_array_view();
       symbol.mutable_borrow = parameter.mutable_borrow;
       symbol.explicit_borrow = parameter.borrowed;
       if (parameter.borrowed) symbol.borrow_owner = parameter.name;
-      symbol.cleanup_callee = parameter.type.is_owned_string()
-                                  ? std::string("file.free_text")
-                                  : cleanup_for_borrow_domain(parameter.resource_domain);
+      symbol.cleanup_callee =
+          parameter.type.is_owned_string()
+              ? std::string("file.free_text")
+              : !parameter.resource_domain.empty()
+                    ? cleanup_for_borrow_domain(parameter.resource_domain)
+                    : is_owned_element_type(parameter.type)
+                          ? std::string("aggregate.owned_drop")
+                          : std::string();
       symbol.owns_allocation = !symbol.borrowed;
       symbol.shared_allocation = parameter.shared;
     }
@@ -4491,9 +4518,8 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
   if ((assignment.target().kind() == Expr::Kind::Index || indexed_member_target) &&
       assignment.value().kind() == Expr::Kind::Name) {
     const bool slot_owns_element =
-        target_type.is_owned_string() || target_type.is_owned_pointer() ||
-        target_type.is_owned_array() || target_type.is_dynamic_array() ||
-        target_type.is_soa() || contains_owned_array(target_type) ||
+        is_owned_element_type(target_type) || target_type.is_owned_pointer() ||
+        target_type.is_owned_array() || contains_owned_array(target_type) ||
         (target_type.is_struct() &&
          find_destructor(target_type.struct_name()) != nullptr);
     if (slot_owns_element) {
@@ -7046,7 +7072,7 @@ Type TypeChecker::check_expression(Expr& expr) {
         // only the growth path differs. Classifying the value as owned is what
         // lets a move recognize it later, when the destructor is installed.
         expr.set_ownership(ValueOwnership::Owned);
-      } else if (contains_owned_array(type)) {
+      } else if (contains_owned_array(type) || is_owned_element_type(type)) {
         if (expr.kind() == Expr::Kind::Call || expr.kind() == Expr::Kind::StructInit ||
             expr.kind() == Expr::Kind::TupleLiteral || expr.kind() == Expr::Kind::Name)
           expr.set_ownership(ValueOwnership::Owned);
