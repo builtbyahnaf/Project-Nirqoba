@@ -4323,25 +4323,45 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
       return;
     }
     if (borrowed_owner && fresh_block && block_matches) {
+      // The new block's ownership joins the field. A borrowed or unowned value
+      // cannot be handed over as the field's sole allocation, and a live borrow
+      // on the replacement block blocks the move.
+      if (assignment.value().kind() == Expr::Kind::Name) {
+        const auto& name = static_cast<const NameExpr&>(assignment.value());
+        const Symbol* source = symbols_.lookup(name.name());
+        if (!source || source->borrowed || !source->owns_allocation) {
+          diagnostics_.error(
+              diag::kTypeMismatch, assignment.value().location(),
+              "replacing an owned field requires an owned allocation");
+          return;
+        }
+        if (symbols_.has_live_borrow(source->allocation_id)) {
+          diagnostics_.error(
+              diag::kTypeMismatch, assignment.value().location(),
+              "cannot move an owner while a borrow is live");
+          return;
+        }
+        symbols_.mark_allocation_moved(source->allocation_id);
+        symbols_.mark_name_moved(name.name());
+        // The handoff is a move, not a copy: lowering turns the read into a Move
+        // and clears the slot, which is what stops the local's own teardown from
+        // freeing the block the field now owns.
+        const_cast<Expr&>(assignment.value()).set_transfers_ownership(true);
+      } else if (assignment.value().kind() == Expr::Kind::Call) {
+        const auto& call = static_cast<const CallExpr&>(assignment.value());
+        const FunctionSignature* sig = find_function(call.callee());
+        if (sig && sig->returns_borrowed) {
+          diagnostics_.error(
+              diag::kTypeMismatch, assignment.value().location(),
+              "replacing an owned field requires an owned allocation");
+          return;
+        }
+      }
       // The destination holds a live block and lowering releases it before the
       // store. The elements were copied into the new block rather than dropped, so
       // the handoff runs no destructor.
       const_cast<AssignmentStmt&>(assignment).set_destination_holds_live_value(
           true);
-      // The new block's ownership joins the field. A local that held it gives it
-      // up here, or its own teardown would free the block the field now owns.
-      if (assignment.value().kind() == Expr::Kind::Name) {
-        const auto& name = static_cast<const NameExpr&>(assignment.value());
-        if (const Symbol* source = symbols_.lookup(name.name())) {
-          if (source->owns_allocation)
-            symbols_.mark_allocation_moved(source->allocation_id);
-          symbols_.mark_name_moved(name.name());
-        }
-        // The handoff is a move, not a copy: lowering turns the read into a Move
-        // and clears the slot, which is what stops the local's own teardown from
-        // freeing the block the field now owns.
-        const_cast<Expr&>(assignment.value()).set_transfers_ownership(true);
-      }
       symbols_.clear_field_moved(field_owner, field_name);
       mark_field_initialized(field_owner, field_name);
       return;
