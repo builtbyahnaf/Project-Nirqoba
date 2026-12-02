@@ -5297,6 +5297,230 @@ class FunctionTranslator {
         pair_count, "nrq_gc_allocate_soa_planned", /*force_extended=*/true);
   }
 
+  // Emits an inline headerless (H0) TLAB bump-pointer fast path for
+  // collector-owned fixed-size allocations (`nrq_gc_allocate_planned`),
+  // falling back to the runtime planned entry point on cold site layout
+  // caching, TLAB refill/accounting flush, active GC, or oversized payloads.
+  mlir::Value emit_inline_h0_planned_allocation(
+      mlir::Location loc, mlir::Value root_slot, const Type& root_type,
+      mlir::Value bytes, mlir::Value offsets_pointer,
+      mlir::Value reference_count, mlir::Value plan,
+      AllocationSiteGlobals site) {
+    constexpr uint64_t kHeaderlessMaxPayload = 256;
+    const mlir::Type i8 = builder_.getI8Type();
+    const mlir::Type i32 = builder_.getI32Type();
+    const mlir::Type i64 = builder_.getI64Type();
+    const mlir::Type ptr = llvm_ptr_type(ctx_);
+
+    auto c_i32 = [&](int32_t v) {
+      return builder_.create<mlir::LLVM::ConstantOp>(
+          loc, i32, builder_.getI32IntegerAttr(v)).getResult();
+    };
+    auto c_i64 = [&](uint64_t v) {
+      return builder_.create<mlir::LLVM::ConstantOp>(
+          loc, i64, builder_.getI64IntegerAttr(static_cast<int64_t>(v))).getResult();
+    };
+    auto byte_gep = [&](mlir::Value base, uint64_t offset) {
+      if (offset == 0) return base;
+      return builder_.create<mlir::LLVM::GEPOp>(
+          loc, ptr, i8, base, mlir::ValueRange{c_i64(offset)}).getResult();
+    };
+
+    auto gc_fn = ensure_runtime_fn(
+        module_, builder_, "nrq_gc_allocate_planned", ptr,
+        {ptr, i64, ptr, i64, ptr, i32});
+
+    const bool cold_only_frame = gc_roots_.only_cold_alloc_roots;
+    auto emit_cold_root_enter = [&]() -> mlir::Value {
+      if (!cold_only_frame) return {};
+      mlir::Value null_ptr =
+          builder_.create<mlir::LLVM::ZeroOp>(loc, ptr).getResult();
+      builder_.create<mlir::LLVM::StoreOp>(loc, null_ptr, root_slot)
+          .setAlignment(8);
+      auto begin_fn = ensure_runtime_fn(
+          module_, builder_, "nrq_gc_root_frame_begin", i64, {});
+      mlir::Value marker = builder_.create<mlir::LLVM::CallOp>(
+          loc, begin_fn, mlir::ValueRange{}).getResult();
+      emit_gc_root_registration(root_slot, root_type, loc);
+      return marker;
+    };
+    auto emit_cold_root_exit = [&](mlir::Value marker) {
+      if (!cold_only_frame || !marker) return;
+      auto end_fn = ensure_runtime_fn(
+          module_, builder_, "nrq_gc_root_frame_end",
+          mlir::LLVM::LLVMVoidType::get(ctx_), {i64});
+      builder_.create<mlir::LLVM::CallOp>(loc, end_fn, mlir::ValueRange{marker});
+    };
+
+    const std::optional<uint64_t> const_bytes = constant_u64_value(bytes);
+    const bool inline_eligible = uses_gc_mutator_ && const_bytes &&
+                                 *const_bytes >= 1 &&
+                                 *const_bytes <= kHeaderlessMaxPayload;
+    if (!inline_eligible) {
+      invalidate_inline_cfg_cache();
+      mlir::Value cold_marker = emit_cold_root_enter();
+      auto gc_call = builder_.create<mlir::LLVM::CallOp>(
+          loc, gc_fn,
+          mlir::ValueRange{root_slot, bytes, offsets_pointer, reference_count,
+                           site.site_cache, plan});
+      gc_call->setAttr("nirqoba.hybrid_strategy", builder_.getStringAttr("gc"));
+      emit_cold_root_exit(cold_marker);
+      return gc_call.getResult();
+    }
+
+    const uint64_t payload_bytes = *const_bytes;
+    const uint64_t slot_bytes = align_span_bytes(payload_bytes);
+
+    auto layout_load = builder_.create<mlir::LLVM::LoadOp>(
+        loc, ptr, site.site_cache);
+    layout_load.setAlignment(8);
+    layout_load.setOrdering(mlir::LLVM::AtomicOrdering::acquire);
+    mlir::Value cached_layout_int = builder_.create<mlir::LLVM::PtrToIntOp>(
+        loc, i64, layout_load.getResult()).getResult();
+    mlir::Value layout_ready = builder_.create<mlir::LLVM::ICmpOp>(
+        loc, mlir::LLVM::ICmpPredicate::ne, cached_layout_int,
+        c_i64(0)).getResult();
+
+    mlir::Value cfg64 = load_inline_cfg64(loc);
+    mlir::Value gate = builder_.create<mlir::LLVM::TruncOp>(
+        loc, i32, cfg64).getResult();
+    mlir::Value masked_gate = builder_.create<mlir::LLVM::AndOp>(
+        loc, gate,
+        c_i32(static_cast<int32_t>(NRQ_GC_INLINE_GATE_ALLOC_MASK))).getResult();
+    mlir::Value gate_clear = builder_.create<mlir::LLVM::ICmpOp>(
+        loc, mlir::LLVM::ICmpPredicate::eq, masked_gate, c_i32(0)).getResult();
+    mlir::Value global_ok = builder_.create<mlir::LLVM::AndOp>(
+        loc, layout_ready, gate_clear).getResult();
+
+    mlir::Block* check_h0_block = func_op_.addBlock();
+    mlir::Block* fast_block = func_op_.addBlock();
+    mlir::Block* merge_block = func_op_.addBlock();
+    merge_block->addArgument(ptr, loc);
+    merge_block->addArgument(i64, loc);
+
+    mlir::Block* slow_block = new mlir::Block();
+    cold_alloc_blocks_.push_back(slow_block);
+
+    const std::pair<uint32_t, uint32_t> likely_weights{2000u, 1u};
+    builder_.create<mlir::LLVM::CondBrOp>(
+        loc, global_ok, check_h0_block, mlir::ValueRange{},
+        slow_block, mlir::ValueRange{}, likely_weights);
+
+    builder_.setInsertionPointToStart(check_h0_block);
+    mlir::Value tls = ensure_fast_tls_global(loc);
+    auto h0_layout_load = builder_.create<mlir::LLVM::LoadOp>(
+        loc, ptr, byte_gep(tls, offsetof(NrqGcFastTls, h0_fast_layout)));
+    h0_layout_load.setAlignment(8);
+    mlir::Value h0_layout_int = builder_.create<mlir::LLVM::PtrToIntOp>(
+        loc, i64, h0_layout_load.getResult()).getResult();
+    mlir::Value layout_match = builder_.create<mlir::LLVM::ICmpOp>(
+        loc, mlir::LLVM::ICmpPredicate::eq, h0_layout_int,
+        cached_layout_int).getResult();
+
+    auto h0_slot_load = builder_.create<mlir::LLVM::LoadOp>(
+        loc, i64, byte_gep(tls, offsetof(NrqGcFastTls, h0_slot_bytes)));
+    h0_slot_load.setAlignment(8);
+    mlir::Value slot_match = builder_.create<mlir::LLVM::ICmpOp>(
+        loc, mlir::LLVM::ICmpPredicate::eq, h0_slot_load.getResult(),
+        c_i64(slot_bytes)).getResult();
+
+    mlir::Value cursor_ptr = byte_gep(tls, offsetof(NrqGcFastTls, h0_cursor));
+    mlir::Value end_ptr = byte_gep(tls, offsetof(NrqGcFastTls, h0_end));
+    auto cursor_load = builder_.create<mlir::LLVM::LoadOp>(loc, ptr, cursor_ptr);
+    cursor_load.setAlignment(8);
+    mlir::Value cursor = cursor_load.getResult();
+    auto end_load = builder_.create<mlir::LLVM::LoadOp>(loc, ptr, end_ptr);
+    end_load.setAlignment(8);
+    mlir::Value cursor_int = builder_.create<mlir::LLVM::PtrToIntOp>(
+        loc, i64, cursor).getResult();
+    mlir::Value end_int = builder_.create<mlir::LLVM::PtrToIntOp>(
+        loc, i64, end_load.getResult()).getResult();
+    mlir::Value new_cursor_int = builder_.create<mlir::LLVM::AddOp>(
+        loc, cursor_int, c_i64(slot_bytes)).getResult();
+    mlir::Value room_ok = builder_.create<mlir::LLVM::ICmpOp>(
+        loc, mlir::LLVM::ICmpPredicate::ule, new_cursor_int, end_int).getResult();
+    mlir::Value shape_ok = builder_.create<mlir::LLVM::AndOp>(
+        loc, layout_match, slot_match).getResult();
+    mlir::Value fast_ok = builder_.create<mlir::LLVM::AndOp>(
+        loc, shape_ok, room_ok).getResult();
+
+    builder_.create<mlir::LLVM::CondBrOp>(
+        loc, fast_ok, fast_block, mlir::ValueRange{},
+        slow_block, mlir::ValueRange{}, likely_weights);
+
+    builder_.setInsertionPointToStart(fast_block);
+    mlir::Value new_cursor = builder_.create<mlir::LLVM::GEPOp>(
+        loc, ptr, i8, cursor, mlir::ValueRange{c_i64(slot_bytes)}).getResult();
+    auto store_cursor = builder_.create<mlir::LLVM::StoreOp>(
+        loc, new_cursor, cursor_ptr);
+    store_cursor.setAlignment(8);
+
+    mlir::Value state_ptr_addr =
+        byte_gep(tls, offsetof(NrqGcFastTls, h0_state_cursor));
+    auto state_ptr_load = builder_.create<mlir::LLVM::LoadOp>(
+        loc, ptr, state_ptr_addr);
+    state_ptr_load.setAlignment(8);
+    mlir::Value state_ptr = state_ptr_load.getResult();
+    mlir::Value initial_state64 = builder_.create<mlir::LLVM::LShrOp>(
+        loc, cfg64, c_i64(32)).getResult();
+    mlir::Value shifted_young = builder_.create<mlir::LLVM::LShrOp>(
+        loc, initial_state64, c_i64(1)).getResult();
+    mlir::Value masked_young = builder_.create<mlir::LLVM::AndOp>(
+        loc, shifted_young, c_i64(1)).getResult();
+    mlir::Value young_byte = builder_.create<mlir::LLVM::TruncOp>(
+        loc, i8, masked_young).getResult();
+    auto store_state = builder_.create<mlir::LLVM::StoreOp>(
+        loc, young_byte, state_ptr);
+    store_state.setAlignment(1);
+    mlir::Value next_state_ptr = builder_.create<mlir::LLVM::GEPOp>(
+        loc, ptr, i8, state_ptr, mlir::ValueRange{c_i64(1)}).getResult();
+    auto store_next_state = builder_.create<mlir::LLVM::StoreOp>(
+        loc, next_state_ptr, state_ptr_addr);
+    store_next_state.setAlignment(8);
+
+    mlir::Value pbytes_ptr = byte_gep(tls, offsetof(NrqGcFastTls, pending_bytes));
+    auto pbytes_load = builder_.create<mlir::LLVM::LoadOp>(loc, i64, pbytes_ptr);
+    pbytes_load.setAlignment(8);
+    mlir::Value next_pbytes = builder_.create<mlir::LLVM::AddOp>(
+        loc, pbytes_load.getResult(), c_i64(payload_bytes)).getResult();
+    auto store_pbytes = builder_.create<mlir::LLVM::StoreOp>(
+        loc, next_pbytes, pbytes_ptr);
+    store_pbytes.setAlignment(8);
+
+    mlir::Value pcount_ptr = byte_gep(tls, offsetof(NrqGcFastTls, pending_count));
+    auto pcount_load = builder_.create<mlir::LLVM::LoadOp>(loc, i64, pcount_ptr);
+    pcount_load.setAlignment(8);
+    mlir::Value next_pcount = builder_.create<mlir::LLVM::AddOp>(
+        loc, pcount_load.getResult(), c_i64(1)).getResult();
+    auto store_pcount = builder_.create<mlir::LLVM::StoreOp>(
+        loc, next_pcount, pcount_ptr);
+    store_pcount.setAlignment(8);
+
+    if (!cold_only_frame) {
+      auto store_root = builder_.create<mlir::LLVM::StoreOp>(
+          loc, cursor, root_slot);
+      store_root.setAlignment(8);
+    }
+    builder_.create<mlir::LLVM::BrOp>(
+        loc, mlir::ValueRange{cursor, cfg64}, merge_block);
+
+    builder_.setInsertionPointToStart(slow_block);
+    mlir::Value cold_marker = emit_cold_root_enter();
+    auto gc_call = builder_.create<mlir::LLVM::CallOp>(
+        loc, gc_fn,
+        mlir::ValueRange{root_slot, bytes, offsets_pointer, reference_count,
+                         site.site_cache, plan});
+    gc_call->setAttr("nirqoba.hybrid_strategy", builder_.getStringAttr("gc"));
+    emit_cold_root_exit(cold_marker);
+    mlir::Value slow_cfg64 = reload_inline_cfg64_uncached(loc);
+    builder_.create<mlir::LLVM::BrOp>(
+        loc, mlir::ValueRange{gc_call.getResult(), slow_cfg64}, merge_block);
+
+    builder_.setInsertionPointToStart(merge_block);
+    set_inline_cfg_cache(merge_block, merge_block->getArgument(1));
+    return merge_block->getArgument(0);
+  }
+
   void emit_gc_root_registration(mlir::Value slot, const Type& value_type,
                                  mlir::Location loc) {
     std::vector<uint64_t> offsets;
@@ -7116,22 +7340,7 @@ class FunctionTranslator {
                           "internal: no entry block for a collected allocation");
               return false;
             }
-            mlir::Value cold_marker;
-            if (gc_roots_.only_cold_alloc_roots) {
-              // Nothing else in this activation holds a managed reference, so the
-              // frame covers this one call and closes as soon as the collector
-              // has published the object.
-              mlir::Value null_ptr = builder_.create<mlir::LLVM::ZeroOp>(
-                  loc, llvm_ptr_type(ctx_)).getResult();
-              builder_.create<mlir::LLVM::StoreOp>(loc, null_ptr, root_slot)
-                  .setAlignment(8);
-              auto begin_fn = ensure_runtime_fn(
-                  module_, builder_, "nrq_gc_root_frame_begin",
-                  builder_.getI64Type(), {});
-              cold_marker = builder_.create<mlir::LLVM::CallOp>(
-                  loc, begin_fn, mlir::ValueRange{}).getResult();
-              emit_gc_root_registration(root_slot, root_type, loc);
-            } else {
+            if (!gc_roots_.only_cold_alloc_roots) {
               // The activation already has a frame; the root joins it and stays
               // published until the frame ends.
               register_gc_root(root_slot, root_type, loc);
@@ -7161,20 +7370,9 @@ class FunctionTranslator {
                     reference_offsets.empty()
                         ? 0
                         : static_cast<int32_t>(kHasReferencesPlanBit))).getResult();
-            auto gc_fn = ensure_runtime_fn(
-                module_, builder_, "nrq_gc_allocate_planned",
-                llvm_ptr_type(ctx_),
-                {llvm_ptr_type(ctx_), builder_.getI64Type(),
-                 llvm_ptr_type(ctx_), builder_.getI64Type(),
-                 llvm_ptr_type(ctx_), builder_.getI32Type()});
-            auto gc_call = builder_.create<mlir::LLVM::CallOp>(
-                loc, gc_fn,
-                mlir::ValueRange{root_slot, bytes, offsets_pointer,
-                                 reference_count, site.site_cache, plan});
-            // Names the decision for the pass that audits it and for anyone
-            // reading the emitted IR.
-            gc_call->setAttr("nirqoba.hybrid_strategy",
-                             builder_.getStringAttr("gc"));
+            mlir::Value allocated = emit_inline_h0_planned_allocation(
+                loc, root_slot, root_type, bytes, offsets_pointer,
+                reference_count, plan, site);
             // A reference count inside collector storage has no deterministic
             // owner left once the object is swept, so the runtime is told which
             // words hold one and drops them when it reclaims the object.
@@ -7203,17 +7401,10 @@ class FunctionTranslator {
                    builder_.getI64Type()});
               builder_.create<mlir::LLVM::CallOp>(
                   loc, register_fn,
-                  mlir::ValueRange{gc_call.getResult(), shared_descriptor,
+                  mlir::ValueRange{allocated, shared_descriptor,
                                    shared_count});
             }
-            if (cold_marker) {
-              auto end_fn = ensure_runtime_fn(
-                  module_, builder_, "nrq_gc_root_frame_end",
-                  mlir::LLVM::LLVMVoidType::get(ctx_), {builder_.getI64Type()});
-              builder_.create<mlir::LLVM::CallOp>(loc, end_fn,
-                                                  mlir::ValueRange{cold_marker});
-            }
-            set(op.result, gc_call.getResult());
+            set(op.result, allocated);
             return true;
           } else {
             auto fn = ensure_runtime_fn(module_, builder_, "nrq_memory_allocate",
