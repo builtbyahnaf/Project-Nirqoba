@@ -1,0 +1,39 @@
+struct CycleNode {
+    int value;
+    shared ptr CycleNode next;
+}
+
+int function main() {
+    var int n = 400000;
+    var kept = memory.dynamic_array<CycleNode*>();
+    var int t0 = time.now();
+    var int i = 0;
+    while (i < n) {
+        var node = memory.allocate<CycleNode>(sizeof(CycleNode));
+        *node = CycleNode { value: i, next: nullptr };
+        memory.array_append(kept, node);
+        i = i + 1;
+    }
+    var int t1 = time.now();
+
+    var int checksum = 0;
+    i = 0;
+    while (i < n) {
+        checksum = checksum + (*kept[i]).value;
+        i = i + 1;
+    }
+    var int t2 = time.now();
+
+    kept = memory.dynamic_array<CycleNode*>();
+    gc.collect();
+    gc.collect();
+    var int t3 = time.now();
+
+    print("CHECKSUM " + string.from_int(checksum));
+    print("ALLOC_MS " + string.from_int(t1 - t0));
+    print("TRAVERSE_MS " + string.from_int(t2 - t1));
+    print("COLLECT_MS " + string.from_int(t3 - t2));
+    print("TOTAL_MS " + string.from_int(t3 - t0));
+    print("LIVE_AFTER 0");
+    return 0;
+}

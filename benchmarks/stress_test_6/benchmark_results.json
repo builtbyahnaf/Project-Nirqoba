@@ -1,0 +1,273 @@
+{
+  "suite": "stress_test_6",
+  "workload": "400,000 16-byte CycleNode allocation + traversal + collection",
+  "timestamp": "2026-12-02T17:35:32.080063+00:00",
+  "repeats": 15,
+  "valid": true,
+  "summary": {
+    "c": {
+      "alloc_ms": {
+        "median": 11.481,
+        "mean": 12.191,
+        "stdev": 2.316,
+        "min": 10.758,
+        "max": 20.219
+      },
+      "traverse_ms": {
+        "median": 0.74,
+        "mean": 0.933,
+        "stdev": 0.347,
+        "min": 0.662,
+        "max": 1.642
+      },
+      "collect_ms": {
+        "median": 6.849,
+        "mean": 7.324,
+        "stdev": 0.85,
+        "min": 6.478,
+        "max": 9.201
+      },
+      "total_ms": {
+        "median": 19.239,
+        "mean": 20.448,
+        "stdev": 2.975,
+        "min": 18.41,
+        "max": 30.126
+      },
+      "wall_ms": {
+        "median": 38.202,
+        "mean": 68.266,
+        "stdev": 109.703,
+        "min": 36.161,
+        "max": 464.494
+      },
+      "peak_rss_mib": {
+        "median": 23.914,
+        "mean": 23.936,
+        "stdev": 0.093,
+        "min": 23.898,
+        "max": 24.27
+      }
+    },
+    "cpp": {
+      "alloc_ms": {
+        "median": 12.663,
+        "mean": 12.813,
+        "stdev": 1.137,
+        "min": 11.358,
+        "max": 15.715
+      },
+      "traverse_ms": {
+        "median": 0.678,
+        "mean": 0.792,
+        "stdev": 0.294,
+        "min": 0.662,
+        "max": 1.807
+      },
+      "collect_ms": {
+        "median": 6.937,
+        "mean": 7.368,
+        "stdev": 0.791,
+        "min": 6.641,
+        "max": 9.329
+      },
+      "total_ms": {
+        "median": 20.465,
+        "mean": 20.973,
+        "stdev": 1.276,
+        "min": 19.298,
+        "max": 23.724
+      },
+      "wall_ms": {
+        "median": 38.502,
+        "mean": 61.806,
+        "stdev": 88.351,
+        "min": 36.361,
+        "max": 380.997
+      },
+      "peak_rss_mib": {
+        "median": 23.922,
+        "mean": 23.946,
+        "stdev": 0.092,
+        "min": 23.91,
+        "max": 24.277
+      }
+    },
+    "rust": {
+      "alloc_ms": {
+        "median": 12.51,
+        "mean": 12.531,
+        "stdev": 0.916,
+        "min": 11.392,
+        "max": 14.846
+      },
+      "traverse_ms": {
+        "median": 0.895,
+        "mean": 0.956,
+        "stdev": 0.131,
+        "min": 0.842,
+        "max": 1.222
+      },
+      "collect_ms": {
+        "median": 7.453,
+        "mean": 7.573,
+        "stdev": 0.66,
+        "min": 6.81,
+        "max": 9.016
+      },
+      "total_ms": {
+        "median": 20.346,
+        "mean": 21.059,
+        "stdev": 1.303,
+        "min": 19.726,
+        "max": 23.601
+      },
+      "wall_ms": {
+        "median": 37.681,
+        "mean": 60.083,
+        "stdev": 84.222,
+        "min": 35.686,
+        "max": 364.437
+      },
+      "peak_rss_mib": {
+        "median": 23.926,
+        "mean": 23.952,
+        "stdev": 0.106,
+        "min": 23.863,
+        "max": 24.328
+      }
+    },
+    "python": {
+      "alloc_ms": {
+        "median": 99.805,
+        "mean": 103.835,
+        "stdev": 8.595,
+        "min": 95.72,
+        "max": 120.4
+      },
+      "traverse_ms": {
+        "median": 9.306,
+        "mean": 9.755,
+        "stdev": 1.157,
+        "min": 8.345,
+        "max": 13.017
+      },
+      "collect_ms": {
+        "median": 10.09,
+        "mean": 9.84,
+        "stdev": 0.923,
+        "min": 8.313,
+        "max": 11.242
+      },
+      "total_ms": {
+        "median": 120.177,
+        "mean": 123.431,
+        "stdev": 9.075,
+        "min": 114.917,
+        "max": 142.36
+      },
+      "wall_ms": {
+        "median": 156.663,
+        "mean": 161.984,
+        "stdev": 12.304,
+        "min": 150.649,
+        "max": 186.941
+      },
+      "peak_rss_mib": {
+        "median": 48.309,
+        "mean": 48.426,
+        "stdev": 0.354,
+        "min": 48.242,
+        "max": 49.438
+      }
+    },
+    "js": {
+      "alloc_ms": {
+        "median": 30.332,
+        "mean": 31.278,
+        "stdev": 2.47,
+        "min": 28.534,
+        "max": 36.156
+      },
+      "traverse_ms": {
+        "median": 2.736,
+        "mean": 3.048,
+        "stdev": 0.786,
+        "min": 2.53,
+        "max": 5.045
+      },
+      "collect_ms": {
+        "median": 2.03,
+        "mean": 2.062,
+        "stdev": 0.182,
+        "min": 1.76,
+        "max": 2.431
+      },
+      "total_ms": {
+        "median": 35.025,
+        "mean": 36.388,
+        "stdev": 3.143,
+        "min": 33.115,
+        "max": 43.056
+      },
+      "wall_ms": {
+        "median": 132.661,
+        "mean": 330.997,
+        "stdev": 755.877,
+        "min": 126.831,
+        "max": 3063.167
+      },
+      "peak_rss_mib": {
+        "median": 11.695,
+        "mean": 11.721,
+        "stdev": 0.072,
+        "min": 11.688,
+        "max": 11.973
+      }
+    },
+    "nirqoba": {
+      "alloc_ms": {
+        "median": 4.0,
+        "mean": 4.333,
+        "stdev": 0.488,
+        "min": 4.0,
+        "max": 5.0
+      },
+      "traverse_ms": {
+        "median": 1.0,
+        "mean": 0.8,
+        "stdev": 0.561,
+        "min": 0.0,
+        "max": 2.0
+      },
+      "collect_ms": {
+        "median": 12.0,
+        "mean": 11.733,
+        "stdev": 0.961,
+        "min": 10.0,
+        "max": 14.0
+      },
+      "total_ms": {
+        "median": 17.0,
+        "mean": 16.867,
+        "stdev": 0.99,
+        "min": 15.0,
+        "max": 19.0
+      },
+      "wall_ms": {
+        "median": 35.286,
+        "mean": 43.52,
+        "stdev": 22.84,
+        "min": 33.003,
+        "max": 115.626
+      },
+      "peak_rss_mib": {
+        "median": 19.332,
+        "mean": 19.32,
+        "stdev": 0.131,
+        "min": 19.188,
+        "max": 19.727
+      }
+    }
+  }
+}
