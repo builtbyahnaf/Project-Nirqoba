@@ -10761,17 +10761,18 @@ Type TypeChecker::check_call(CallExpr& call) {
       }
     }
     const Type element_type = resolve_aggregate_type(call.generic_argument());
-    if (contains_owned_array(element_type)) {
-      diagnostics_.error(diag::kTypeMismatch, call.location(),
-                         "owned arrays cannot contain elements that own nested allocations yet");
-      return Type::error();
-    }
     if (contains_array_view(element_type)) {
       diagnostics_.error(diag::kTypeMismatch, call.location(),
                          "owned arrays cannot contain borrowed array views");
       return Type::error();
     }
-    if (requires_deterministic_cleanup(element_type)) {
+    // `owned_array<T>` carries no intrinsic element count, so CDMM bulk release
+    // frees only the backing buffer block and leaves element teardown to the
+    // owning container's `Drop` implementation via `drop.in_place<T>`. Borrowed
+    // references and reference-counted fields still require per-element lifetime
+    // or retain/release tracking and remain rejected here.
+    if (contains_borrowed_field(element_type) ||
+        contains_shared_pointer(element_type)) {
       diagnostics_.error(
           diag::kTypeMismatch, call.location(),
           "owned arrays cannot contain '" + element_type.to_string() +
