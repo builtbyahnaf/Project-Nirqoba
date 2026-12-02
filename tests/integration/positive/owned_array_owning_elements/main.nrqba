@@ -1,0 +1,49 @@
+// `owned_array<T>` instantiated with owning elements (`string_owned` and a
+// `Drop`-implementing struct). CDMM release of `owned_array<T>` frees only the
+// backing buffer block, relying on the enclosing container's `Drop`
+// implementation to tear down the valid prefix via `drop.in_place<T>`.
+struct Tag {
+    int id;
+    string_owned label;
+}
+
+impl Drop for Tag {
+    void function drop() {
+        print("tag");
+        print(self.id);
+    }
+}
+
+struct OwnedSlab<T> {
+    owned_array<T> slots;
+    int len;
+}
+
+impl<T> Drop for OwnedSlab<T> {
+    void function drop() {
+        var int index = 0;
+        while (index < self.len) {
+            drop.in_place<T>(&self.slots[index]);
+            index = index + 1;
+        }
+    }
+}
+
+void function slab_push<T>(borrow mut ptr OwnedSlab<T> slab, T value) {
+    (*slab).slots[(*slab).len] = value;
+    (*slab).len = (*slab).len + 1;
+}
+
+int function main() {
+    {
+        var OwnedSlab<Tag> tags = OwnedSlab<Tag> {
+            slots: memory.owned_array<Tag>(4),
+            len: 0
+        };
+        slab_push<Tag>(&tags, Tag { id: 1, label: "first" + "-tag" });
+        slab_push<Tag>(&tags, Tag { id: 2, label: "second" + "-tag" });
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    return 0;
+}
