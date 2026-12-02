@@ -1,0 +1,28 @@
+struct CycleNode {
+    int value;
+    shared ptr CycleNode next;
+}
+
+int function allocate_cyclic_batch(int count) {
+    var kept = memory.dynamic_array<CycleNode*>();
+    var int total = 0;
+    var int i = 0;
+    while (i < count) {
+        var node = memory.allocate<CycleNode>(sizeof(CycleNode));
+        *node = CycleNode { value: i, next: nullptr };
+        memory.array_append(kept, node);
+        total = total + (*node).value;
+        i = i + 1;
+    }
+    kept = memory.dynamic_array<CycleNode*>();
+    gc.collect();
+    gc.collect();
+    return total;
+}
+
+int function main() {
+    var int r1 = allocate_cyclic_batch(25000);
+    var int r2 = allocate_cyclic_batch(25000);
+    print(r1 + r2);
+    return 0;
+}
