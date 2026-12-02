@@ -1,0 +1,32 @@
+import list;
+
+// A `List<T>` holding structs that implement `Drop`. Pushing past capacity grows
+// the buffer without invoking element destructors; `list_set` tears down the
+// replaced element; scope exit runs `List<T>::drop` over live slots before
+// freeing the backing block.
+struct DropCell {
+    int id;
+}
+
+impl Drop for DropCell {
+    void function drop() {
+        print("drop");
+        print(self.id);
+    }
+}
+
+int function main() {
+    {
+        var list.List<DropCell> items = list.list_new<DropCell>(1);
+        list.list_push<DropCell>(&items, DropCell { id: 10 });
+        list.list_push<DropCell>(&items, DropCell { id: 20 });
+        list.list_push<DropCell>(&items, DropCell { id: 30 });
+        print("pushed");
+        print(list.list_len<DropCell>(&items));
+        print(list.list_capacity<DropCell>(&items));
+        list.list_set<DropCell>(&items, 1, DropCell { id: 99 });
+        print("replaced");
+    }
+    print("done");
+    return 0;
+}

@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "pushed\n3\n4\ndrop\n20\nreplaced\ndrop\n10\ndrop\n99\ndrop\n30\ndone\n"
+}
