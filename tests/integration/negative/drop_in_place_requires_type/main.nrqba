@@ -1,0 +1,5 @@
+int function main() {
+    var int number = 1;
+    drop.in_place(&number);
+    return 0;
+}

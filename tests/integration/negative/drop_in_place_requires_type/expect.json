@@ -1,0 +1,7 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "'drop.in_place' takes the element type: write 'drop.in_place<T>(&value)'"
+  ]
+}
