@@ -531,3 +531,71 @@ TEST(GcThreadStressTest, PreparingRootMutationsNeverDropHeaderlessChildren) {
   nrq_gc_set_generational(0);
   nrq_gc_enable();
 }
+
+// KD-001 regression: headerless objects born in cycle N-1 (during both Idle
+// windows flushed in Preparing and concurrent Marking/Sweeping) must never lose
+// mark bits when cycle N runs a full collection.
+TEST(GcThreadStressTest, FullGcPreservesPreviousCycleHeaderlessNewborns) {
+  nrq_gc_disable();
+  nrq_gc_set_generational(1);
+  nrq_gc_set_threshold(static_cast<size_t>(64) << 20);
+  nrq_gc_collect();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+
+  constexpr int kThreads = 4;
+  constexpr int kChainLen = 400;
+  Failure failure;
+  std::atomic<bool> stop{false};
+
+  std::vector<std::thread> workers;
+  for (int t = 0; t < kThreads; ++t) {
+    workers.emplace_back([t, &failure] {
+      nrq_gc_mutator_enter();
+      Slot head;
+      nrq_gc_root_register_typed(head.address(), sizeof(void*), kChildOffset, 1);
+
+      uint64_t stamp = static_cast<uint64_t>(t + 1) * 100000;
+      for (int i = 0; i < kChainLen; ++i) {
+        ++stamp;
+        void* cell = nrq_gc_allocate_layout(cell_layout());
+        if (!cell) {
+          failure.allocation_failed.fetch_add(1);
+          break;
+        }
+        static_cast<Cell*>(cell)->stamp = stamp;
+        static_cast<Cell*>(cell)->child = *head.address();
+        nrq_gc_root_store(head.address(), cell);
+        if ((i % 4) == 0) nrq_gc_safepoint();
+      }
+      // Verify the entire chain survives after the allocation burst.
+      nrq_gc_safepoint();
+      verify_chain(failure, *head.address(), stamp, kChainLen);
+
+      nrq_gc_root_store(head.address(), nullptr);
+      nrq_gc_mutator_leave();
+      nrq_gc_root_unregister(head.address());
+    });
+  }
+
+  std::thread collector([&stop] {
+    uint64_t step = 0;
+    while (!stop.load(std::memory_order_relaxed)) {
+      if ((step++ % 2) == 0)
+        nrq_gc_collect_minor();
+      else
+        nrq_gc_collect();
+    }
+  });
+
+  for (auto& w : workers) w.join();
+  stop.store(true);
+  collector.join();
+
+  ASSERT_EQ(failure.total(), uint64_t{0});
+  nrq_gc_collect();
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+  nrq_gc_set_generational(0);
+  nrq_gc_enable();
+}
