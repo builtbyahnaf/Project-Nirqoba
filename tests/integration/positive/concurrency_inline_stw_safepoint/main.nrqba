@@ -2,7 +2,7 @@ int function tight_loop_body(int seed) {
     // Hold a GC-managed allocation so the function enters the mutator region
     // and emits inline stw_requested safepoint polls in its loop.
     var buf = array.allocate<byte>(8);
-    var int acc = seed + (buf.length - 8);
+    var int acc = seed;
     var int i = 0;
     while (i < 400000) {
         acc = acc + (i & 3);
