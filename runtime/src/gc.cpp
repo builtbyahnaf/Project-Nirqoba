@@ -4152,6 +4152,88 @@ bool page_holds_shared_field_registrations(const GcPage& page) {
   return page_has_per_object_shared_entries(page);
 }
 
+// Releases every non-null `shared ptr` field owned by live (now-dead) slots of
+// an `all_dead` Headerless (H0) page whose shared layout is described uniformly
+// by `table`. Walks only populated slots (`object_starts` set bits and deferred
+// `pending_starts` runs, which are strictly disjoint by TLAB reservation rules)
+// so already-reclaimed holes from prior cycles are never read and start bits do
+// not have to be materialized or atomically cleared one by one.
+void release_h0_page_shared_fields_locked(const GcPage& page,
+                                          const SharedTable& table) {
+  if (table.count == 0 || page.slot_bytes == 0 || page.storage == nullptr) {
+    return;
+  }
+  const size_t stride = page.slot_bytes;
+  if (table.count == 1) {
+    const size_t field_offset = table.offsets[0];
+    if (field_offset + sizeof(void*) > stride) return;
+    if (page.object_starts != nullptr) {
+      for (size_t word_index = 0; word_index < page.object_start_words;
+           ++word_index) {
+        uint64_t mask = std::atomic_ref<uint64_t>(page.object_starts[word_index])
+                            .load(std::memory_order_relaxed);
+        while (mask != 0) {
+          const unsigned bit = static_cast<unsigned>(std::countr_zero(mask));
+          mask &= (mask - uint64_t{1});
+          const size_t offset = (word_index * 64 + bit) * kObjectStartAlignment;
+          void* value = nullptr;
+          std::memcpy(&value, page.storage + offset + field_offset,
+                      sizeof(void*));
+          if (value != nullptr) nrq_memory_shared_release(value);
+        }
+      }
+    }
+    if (page.starts_pending) {
+      for (uint8_t index = 0; index < page.pending_start_count; ++index) {
+        const GcPage::PendingStartRun run = page.pending_starts[index];
+        if (run.end <= run.begin || run.end > page.capacity) continue;
+        unsigned char* cursor = page.storage + run.begin;
+        unsigned char* const end = page.storage + run.end;
+        for (; cursor + stride <= end; cursor += stride) {
+          void* value = nullptr;
+          std::memcpy(&value, cursor + field_offset, sizeof(void*));
+          if (value != nullptr) nrq_memory_shared_release(value);
+        }
+      }
+    }
+    return;
+  }
+
+  auto release_slot = [&](const unsigned char* slot) {
+    for (size_t i = 0; i < table.count; ++i) {
+      const size_t field_offset = table.offsets[i];
+      if (field_offset + sizeof(void*) > stride) continue;
+      void* value = nullptr;
+      std::memcpy(&value, slot + field_offset, sizeof(void*));
+      if (value != nullptr) nrq_memory_shared_release(value);
+    }
+  };
+  if (page.object_starts != nullptr) {
+    for (size_t word_index = 0; word_index < page.object_start_words;
+         ++word_index) {
+      uint64_t mask = std::atomic_ref<uint64_t>(page.object_starts[word_index])
+                          .load(std::memory_order_relaxed);
+      while (mask != 0) {
+        const unsigned bit = static_cast<unsigned>(std::countr_zero(mask));
+        mask &= (mask - uint64_t{1});
+        const size_t offset = (word_index * 64 + bit) * kObjectStartAlignment;
+        release_slot(page.storage + offset);
+      }
+    }
+  }
+  if (page.starts_pending) {
+    for (uint8_t index = 0; index < page.pending_start_count; ++index) {
+      const GcPage::PendingStartRun run = page.pending_starts[index];
+      if (run.end <= run.begin || run.end > page.capacity) continue;
+      unsigned char* cursor = page.storage + run.begin;
+      unsigned char* const end = page.storage + run.end;
+      for (; cursor + stride <= end; cursor += stride) {
+        release_slot(cursor);
+      }
+    }
+  }
+}
+
 bool sweep_chunk_locked(size_t budget_bytes) {
   size_t steps = 0;
   size_t touched = 0;
