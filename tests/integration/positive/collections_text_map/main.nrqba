@@ -1,0 +1,23 @@
+import hashmap;
+import text_map;
+
+// The text-keyed facade fixes the key type to `string`, so the caller never
+// writes a hash by hand; the table it wraps is the same open-addressed
+// `HashMap`.
+int function main() {
+    var ptr hashmap.HashMap<string, int> ages =
+        memory.allocate<hashmap.HashMap<string, int>>(
+            sizeof(hashmap.HashMap<string, int>));
+    (*ages).entries = memory.allocate<hashmap.MapEntry<string, int>>(
+        sizeof(hashmap.MapEntry<string, int>) * 8);
+    (*ages).capacity = 8;
+    (*ages).count = 0;
+
+    print(text_map.text_map_put<int>(ages, "ada", 36));
+    print(text_map.text_map_put<int>(ages, "grace", 45));
+    print(text_map.text_map_get_or<int>(ages, "ada", -1));
+    print(text_map.text_map_contains<int>(ages, "grace"));
+    print(text_map.text_map_contains<int>(ages, "alan"));
+    print(text_map.text_map_len<int>(ages));
+    return 0;
+}
