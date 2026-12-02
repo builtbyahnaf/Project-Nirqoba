@@ -572,7 +572,10 @@ bool test_object_start(const GcPage& page, size_t offset) {
   if (!page.object_starts || offset % kObjectStartAlignment != 0) return false;
   const size_t index = offset / kObjectStartAlignment;
   if (index / 64 >= page.object_start_words) return false;
-  return (page.object_starts[index / 64] >> (index % 64)) & 1;
+  const uint64_t word =
+      std::atomic_ref<uint64_t>(page.object_starts[index / 64])
+          .load(std::memory_order_acquire);
+  return (word >> (index % 64)) & 1;
 }
 
 
@@ -580,14 +583,16 @@ void mark_object_start(GcPage& page, size_t offset) {
   if (!page.object_starts || offset % kObjectStartAlignment != 0) return;
   const size_t index = offset / kObjectStartAlignment;
   if (index / 64 >= page.object_start_words) return;
-  page.object_starts[index / 64] |= uint64_t{1} << (index % 64);
+  std::atomic_ref<uint64_t>(page.object_starts[index / 64])
+      .fetch_or(uint64_t{1} << (index % 64), std::memory_order_release);
 }
 
 void clear_object_start(GcPage& page, size_t offset) {
   if (!page.object_starts || offset % kObjectStartAlignment != 0) return;
   const size_t index = offset / kObjectStartAlignment;
   if (index / 64 >= page.object_start_words) return;
-  page.object_starts[index / 64] &= ~(uint64_t{1} << (index % 64));
+  std::atomic_ref<uint64_t>(page.object_starts[index / 64])
+      .fetch_and(~(uint64_t{1} << (index % 64)), std::memory_order_release);
 }
 
 // ---------------------------------------------------------------------------
@@ -701,9 +706,11 @@ inline size_t h0_state_index(const ObjectRef& ref) {
 inline uint32_t object_state(const ObjectRef& ref) {
   switch (ref.page->kind) {
     case PageKind::Headerless: {
-      const uint8_t packed = ref.page->h0_states
-                                 ? ref.page->h0_states[h0_state_index(ref)]
-                                 : uint8_t{0};
+      const uint8_t packed =
+          ref.page->h0_states
+              ? std::atomic_ref<uint8_t>(ref.page->h0_states[h0_state_index(ref)])
+                    .load(std::memory_order_relaxed)
+              : uint8_t{0};
       uint32_t state = (packed & uint8_t{1}) ? kYoungBit : 0u;
       state |= (static_cast<uint32_t>(packed >> 1) << kAgeShift) & kAgeMask;
       return state;
@@ -721,8 +728,10 @@ inline void set_object_state(const ObjectRef& ref, uint32_t state) {
       if (!ref.page->h0_states)
         nrq_runtime_fatal("headerless page has no state table");
       const uint32_t age = (state & kAgeMask) >> kAgeShift;
-      ref.page->h0_states[h0_state_index(ref)] = static_cast<uint8_t>(
-          ((state & kYoungBit) ? 1u : 0u) | ((age & 0x7Fu) << 1));
+      std::atomic_ref<uint8_t>(ref.page->h0_states[h0_state_index(ref)])
+          .store(static_cast<uint8_t>(((state & kYoungBit) ? 1u : 0u) |
+                                      ((age & 0x7Fu) << 1)),
+                 std::memory_order_relaxed);
       return;
     }
     case PageKind::Compact:
@@ -750,7 +759,10 @@ inline bool object_born_in_cycle(const ObjectRef& ref, uint64_t epoch) {
   if (!page.born_bits || page.born_epoch < epoch) return false;
   const size_t index = span_slot(ref);
   if (index / 64 >= page.born_words) return false;
-  return (page.born_bits[index / 64] >> (index % 64)) & 1;
+  const uint64_t word =
+      std::atomic_ref<uint64_t>(page.born_bits[index / 64])
+          .load(std::memory_order_acquire);
+  return (word >> (index % 64)) & 1;
 }
 
 inline void mark_object_born(const ObjectRef& ref, uint64_t epoch) {
@@ -764,10 +776,11 @@ inline void mark_object_born(const ObjectRef& ref, uint64_t epoch) {
   const size_t index = span_slot(ref);
   if (index / 64 >= page.born_words)
     nrq_runtime_fatal("GC object birth bit is outside its page");
-  uint64_t& word = page.born_bits[index / 64];
   const uint64_t bit = uint64_t{1} << (index % 64);
-  if ((word & bit) == 0) {
-    word |= bit;
+  const uint64_t prev =
+      std::atomic_ref<uint64_t>(page.born_bits[index / 64])
+          .fetch_or(bit, std::memory_order_acq_rel);
+  if ((prev & bit) == 0) {
     if (page.born_this_cycle == SIZE_MAX)
       nrq_runtime_fatal("GC page born-object count overflow");
     ++page.born_this_cycle;
@@ -792,7 +805,10 @@ inline bool object_marked(const ObjectRef& ref) {
   if (!page.mark_bits) return false;
   const size_t index = mark_bit_index(ref);
   if (index / 64 >= page.mark_words) return false;
-  return (page.mark_bits[index / 64] >> (index % 64)) & 1;
+  const uint64_t word =
+      std::atomic_ref<uint64_t>(page.mark_bits[index / 64])
+          .load(std::memory_order_acquire);
+  return (word >> (index % 64)) & 1;
 }
 
 // Declared before the mark bookkeeping because that bookkeeping keeps the cycle it
@@ -808,9 +824,9 @@ inline void set_object_marked(const ObjectRef& ref, bool value) {
   const size_t index = mark_bit_index(ref);
   if (index / 64 >= page.mark_words)
     nrq_runtime_fatal("GC object mark bit is outside its page");
-  uint64_t& word = page.mark_bits[index / 64];
+  std::atomic_ref<uint64_t> word_ref(page.mark_bits[index / 64]);
   const uint64_t bit = uint64_t{1} << (index % 64);
-  const bool was_marked = (word & bit) != 0;
+  const bool was_marked = (word_ref.load(std::memory_order_acquire) & bit) != 0;
   if (value == was_marked) return;
   // Provenance: a single-object clear, as opposed to the page-level bulk clear.
   if constexpr (nirq::runtime_debug_enabled) {
@@ -824,18 +840,22 @@ inline void set_object_marked(const ObjectRef& ref, bool value) {
     }
   }
   if (value) {
-    word |= bit;
-    ++page.marked_objects;
-    if (object_young(ref)) ++page.marked_young_objects;
+    const uint64_t prev = word_ref.fetch_or(bit, std::memory_order_acq_rel);
+    if ((prev & bit) == 0) {
+      ++page.marked_objects;
+      if (object_young(ref)) ++page.marked_young_objects;
+    }
   } else {
-    word &= ~bit;
-    if (page.marked_objects == 0)
-      nrq_runtime_fatal("GC page marked-object count underflow");
-    --page.marked_objects;
-    if (object_young(ref)) {
-      if (page.marked_young_objects == 0)
-        nrq_runtime_fatal("GC page marked-young count underflow");
-      --page.marked_young_objects;
+    const uint64_t prev = word_ref.fetch_and(~bit, std::memory_order_acq_rel);
+    if ((prev & bit) != 0) {
+      if (page.marked_objects == 0)
+        nrq_runtime_fatal("GC page marked-object count underflow");
+      --page.marked_objects;
+      if (object_young(ref)) {
+        if (page.marked_young_objects == 0)
+          nrq_runtime_fatal("GC page marked-young count underflow");
+        --page.marked_young_objects;
+      }
     }
   }
 }
@@ -3279,7 +3299,7 @@ void enqueue_object_locked(const ObjectRef& object, MarkContext& context) {
   const size_t word_idx = index / 64;
   if (word_idx >= page.mark_words)
     nrq_runtime_fatal("GC object mark bit is outside its page");
-  uint64_t& word = page.mark_bits[word_idx];
+  std::atomic_ref<uint64_t> word_ref(page.mark_bits[word_idx]);
   const uint64_t bit = uint64_t{1} << (index % 64);
   const bool visit_tracking = mark_visit_tracking_enabled();
   if (sweep_cycle_epoch == context.epoch) ++enqueued_during_sweep;
@@ -3295,7 +3315,7 @@ void enqueue_object_locked(const ObjectRef& object, MarkContext& context) {
     page.visit_bits[page.visit_words * 3 + word_idx] |= bit * (code & 1u);
     page.visit_bits[page.visit_words * 4 + word_idx] |= bit * ((code >> 1) & 1u);
   };
-  if ((word & bit) != 0) {
+  if ((word_ref.load(std::memory_order_acquire) & bit) != 0) {
     note_refusal(1);  // already marked
     return;
   }
@@ -3311,7 +3331,10 @@ void enqueue_object_locked(const ObjectRef& object, MarkContext& context) {
       return;
     }
   }
-  word |= bit;
+  if ((word_ref.fetch_or(bit, std::memory_order_acq_rel) & bit) != 0) {
+    note_refusal(1);
+    return;
+  }
   ++page.marked_objects;
   if (young) ++page.marked_young_objects;
   context.worklist.push(object);
@@ -6429,7 +6452,8 @@ void initialize_object(const ObjectRef& object, const nrq_object_layout* layout,
                        bool payload_is_zero) {
   switch (object.page->kind) {
     case PageKind::Headerless:
-      object.page->h0_states[h0_state_index(object)] = young ? 1u : 0u;
+      std::atomic_ref<uint8_t>(object.page->h0_states[h0_state_index(object)])
+          .store(young ? 1u : 0u, std::memory_order_relaxed);
       break;
     case PageKind::Compact: {
       auto* header = reinterpret_cast<CompactHeader*>(object.header);
