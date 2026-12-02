@@ -12,6 +12,50 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.953-beta
+
+### Summary of Changes (since `0.951-beta`)
+
+Release label `0.951-beta` -> `0.953-beta`. Standard collections (`List<T>`,
+`HashMap<K, V>`, and `Set<T>`) now support owning and `Drop`-implementing
+elements such as `string_owned`, user structs implementing `Drop`, and nested
+collections (`List<List<int>>`, `List<List<string_owned>>`,
+`HashMap<string_owned, List<string_owned>>`).
+
+**`owned_array<T>` & explicit owning buffers.** Sema lifts the restriction
+preventing `owned_array<T>` and non-manual `memory.allocate<T>` backing buffers
+from holding owning/resource-bearing element types (while preserving lifetime
+and reference-counting guards against borrowed array views, borrowed fields,
+shared fields in `owned_array`, and manual allocations). `sizeof(T)` now accepts
+fixed-layout `string` and `string_owned` handles so generic containers can size
+backing blocks uniformly. Releasing an `owned_array<T>` frees only the buffer
+block and leaves element teardown to the owning container's `Drop`
+implementation.
+
+**Full `drop.in_place<T>`, cross-module `Drop`, and conditional move safety.**
+`TirBuilder` pre-collects `Drop` symbols across all modules (honoring
+monomorphized link symbols) and records them on `tir::Module` so MLIR lowering
+has a complete destructor map for value, call-returned, and heap-allocated
+containers alike. `drop.in_place<T>(&slot)` now executes `T`'s user `Drop::drop`
+(if defined), followed by full CDMM resource and nested-`Drop` teardown via
+`aggregate.owned_drop`, and zeroes the slot (remaining a no-op for trivial
+types). Storing an owning or `Drop` value into an indexed container slot
+transfers ownership out of the source binding, guarded by per-slot liveness
+flags so conditional moves (such as `map_put` and `set_add`) never run spurious
+destructors on moved values.
+
+**Standard library collection destructors.** `List<T>`, `HashMap<K, V>`, and
+`Set<T>` implement generic `Drop` destructors that iterate over live slots
+(`0 .. self.len - 1` or occupied `used` buckets) and call `drop.in_place` before
+the CDMM field walk releases the backing buffer block only. `list_set`,
+`list_clear`, `map_put` (overwrite), `map_remove`, and `set_remove` tear down
+overwritten/removed elements via `drop.in_place`, `map_contains` probes buckets
+directly without copying `V`, `hashmap.hash_owned_text` hashes `borrow ptr string_owned`
+without moving the key, and `list_grow` transfers owning elements into the new
+buffer without invoking element destructors.
+
+---
+
 ## Version 0.951-beta
 
 ### Summary of Changes (since `0.947-beta`)
