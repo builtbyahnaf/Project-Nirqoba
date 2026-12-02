@@ -173,7 +173,6 @@ class Type {
   // `{tag: bool, value: T, error: E}` so it lives in a stack slot with no
   // allocation of its own; the half that is not live is always zero-filled, which
   // is why destroying the value destroys at most one payload.
-  static Type result_type(Type value_type, Type error_type);
 
   static Type array_type(Type element_type, std::size_t length);
   static Type dynamic_array_type(Type element_type);
@@ -277,8 +276,11 @@ class Type {
   bool is_nullable_scalar() const;
   // The `value` half of a nullable scalar, or an invalid type for anything else.
   Type nullable_value_type() const;
-  // A `Result<T, E>` box, recognised by the name the factory builds.
+  // The canonical `Result<T, E>`: the source-declared enum the standard library
+  // declares and the language's own error paths share. There is no built-in box,
+  // so the answer is the enum's own name.
   bool is_result() const;
+  // The payload `Ok` carries, and the payload `Err` carries.
   Type result_value_type() const;
   Type result_error_type() const;
   bool is_char() const { return kind_ == TypeKind::Char; }
