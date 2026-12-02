@@ -1493,11 +1493,6 @@ struct MutatorState {
   const nrq_object_layout* h0_layout = nullptr;
   size_t h0_slot = 0;
   uint64_t h0_generation = 0;
-  // Adaptive H0 TLAB grant ramp: starts at 4 KiB (one OS page) so light or
-  // short-lived allocators do not over-reserve or touch a full 64 KiB page,
-  // and doubles per consecutive same-shape refill up to `kGcTlabBytes`.
-  const nrq_object_layout* h0_adaptive_layout = nullptr;
-  size_t h0_adaptive_bytes = 0;
   static constexpr size_t kPendingRangeCapacity = NRQ_GC_INLINE_PENDING_CAPACITY;
   // Depth of lock-free barrier regions this thread is currently inside. Each
   // mutator owns its own cache line, so a thread's store barrier never
@@ -1721,7 +1716,6 @@ bool multiply_size_overflowed(size_t count, size_t element_size, size_t& bytes) 
 }
 
 constexpr size_t kGcTlabBytes = kGcPageBytes;
-constexpr size_t kGcH0InitialSlabBytes = 4096;
 // The smallest reclaimed run worth a reservation. A short run still serves
 // allocations, but taking one for a slab spends a lock acquisition on a few
 // cells; see reserve_tlab_locked.
@@ -7059,20 +7053,10 @@ bool reserve_h0_tlab_locked(MutatorState& mutator,
   // A headerless reservation is a refill like any other; the counter is the
   // measure of how often the allocator lock was taken.
   tlab_refill_count = saturated_add(tlab_refill_count, 1);
-  // Adaptive slab ramp: start with a single 4 KiB OS page so short bursts track
-  // the live working set tightly, and double on consecutive refills of the same
-  // layout up to `kGcTlabBytes` (64 KiB) so sustained loops amortize refills.
-  size_t target_grant = kGcH0InitialSlabBytes;
-  if (mutator.h0_adaptive_layout == layout && mutator.h0_adaptive_bytes != 0) {
-    target_grant = std::min(kGcTlabBytes, mutator.h0_adaptive_bytes * 2);
-  }
-  target_grant = std::max(target_grant, slot);
-  mutator.h0_adaptive_layout = layout;
-  mutator.h0_adaptive_bytes = target_grant;
-
-  // Bound reclaimed free-run hoarding proportionally to the current grant so
-  // threads do not strand up to 128 KiB of unused holes across pages.
-  const size_t byte_budget = std::min(kGcTlabBytes, target_grant * 2);
+  // Cap reclaimed free-run hoarding to one page (`kGcTlabBytes`) instead of
+  // `2 * kGcTlabBytes` so fragmented pages do not strand unused holes on a
+  // single mutator's spare list.
+  constexpr size_t byte_budget = kGcTlabBytes;
   // Same bound as the compact batch: a headerless refill can also arrive while the
   // list still holds runs of another shape, and taking more than fits would both
   // overrun the list and strand the runs it could not store.
@@ -7120,7 +7104,7 @@ bool reserve_h0_tlab_locked(MutatorState& mutator,
   unretire_page_locked(*page);
   const size_t available = page->capacity - page->used;
   const size_t reserve =
-      whole_object_grant(std::min(target_grant, available), slot);
+      whole_object_grant(std::min(kGcTlabBytes, available), slot);
   if (reserve < slot) return false;
   release_h0_tail();
   install_h0_tlab(mutator, page, page->used, reserve, layout, slot);
@@ -9065,8 +9049,6 @@ void nrq_gc_mutator_leave(void) {
       // reserved has to be returned to its pages here.
       flush_spare_runs_locked(thread_mutator);
       release_tlab_tail_locked(thread_mutator);
-      thread_mutator.h0_adaptive_layout = nullptr;
-      thread_mutator.h0_adaptive_bytes = 0;
       tlab_tail_bytes_total =
           saturated_add(tlab_tail_bytes_total, thread_mutator.tlab_tail_bytes);
       if (thread_mutator.tlab_tail_max_bytes > tlab_tail_max_bytes_total)

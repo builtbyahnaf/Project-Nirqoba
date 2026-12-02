@@ -926,10 +926,9 @@ TEST(GcInlineTlabTest, UnpublishedH0TlabObjectsUsePageSharedFieldTable) {
   nrq_gc_enable();
 }
 
-// KD-002 regression: a new mutator starts with a lean 4 KiB H0 slab so small
-// bursts avoid touching a full 64 KiB page, then adaptively ramps up to 64 KiB
-// slabs under sustained churn for >99% inline fast-path hit ratio.
-TEST(GcInlineTlabTest, AdaptiveH0TlabStartsLeanAndRampsForSustainedChurn) {
+// KD-002 regression: sustained H0 TLAB allocation achieves >99.9% inline
+// fast-path hit ratio with minimal refills and cleanly reclaims all garbage.
+TEST(GcInlineTlabTest, H0TlabSustainedChurnAchievesHighInlineHitRatio) {
   nrq_gc_disable();
   nrq_gc_collect();
   nrq_gc_collect();
@@ -943,19 +942,14 @@ TEST(GcInlineTlabTest, AdaptiveH0TlabStartsLeanAndRampsForSustainedChurn) {
   const size_t kSlot = align_span(0, kPayload);
   void* cache = nullptr;
 
-  // First allocation installs the initial 4 KiB H0 slab (minus one slot).
   void* first = nrq_gc_allocate_planned(&root, kPayload, nullptr, 0, &cache, 0);
   ASSERT_NE(first, nullptr);
   ASSERT_NE(cache, nullptr);
   ASSERT_EQ(nrq_gc_fast_tls.h0_fast_layout, cache);
   ASSERT_EQ(nrq_gc_fast_tls.h0_slot_bytes, kSlot);
-  const size_t initial_remaining =
-      static_cast<size_t>(nrq_gc_fast_tls.h0_end - nrq_gc_fast_tls.h0_cursor);
-  ASSERT_TRUE(initial_remaining > 0);
-  ASSERT_TRUE(initial_remaining <= size_t{4096});
 
-  // Sustained 40,000 x 16B = 640 KiB burst: adaptive doubling ramps from 4K ->
-  // 8K -> 16K -> 32K -> 64K, keeping slow refills well under 64 (>99.8% inline).
+  // Sustained 40,000 x 16B = 640 KiB burst: 10 full 64 KiB pages, so slow
+  // refills stay well under 32 (>99.9% inline hits).
   size_t fast_hits = 0;
   size_t slow_hits = 0;
   for (size_t i = 0; i < 40000; ++i) {
@@ -971,8 +965,8 @@ TEST(GcInlineTlabTest, AdaptiveH0TlabStartsLeanAndRampsForSustainedChurn) {
     words[0] = i;
     words[1] = i ^ 0xA5A5A5A5A5A5A5A5ull;
   }
-  ASSERT_TRUE(fast_hits > size_t{39900});
-  ASSERT_TRUE(slow_hits < size_t{64});
+  ASSERT_TRUE(fast_hits > size_t{39950});
+  ASSERT_TRUE(slow_hits < size_t{32});
 
   root = nullptr;
   nrq_gc_root_unregister(&root);
