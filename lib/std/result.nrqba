@@ -1,0 +1,18 @@
+// The canonical fallible result.
+//
+// `attempt`, `fetch_error`, `?` and the standard library all speak this one enum:
+// there is no compiler-created box behind it. A program that writes `Result<T, E>`
+// imports this module, and `import result;` is the whole setup.
+enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+// The payload, or the fallback when the value is an error. The argument is
+// consumed: whichever half is not returned is torn down with the enum.
+T function result_unwrap_or<T, E>(Result<T, E> value, T fallback) {
+    return match value {
+        Result.Ok(payload) => payload,
+        Result.Err(error) => fallback
+    };
+}
