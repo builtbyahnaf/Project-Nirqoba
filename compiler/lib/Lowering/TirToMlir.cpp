@@ -1133,7 +1133,8 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "math.abs", "abs", "math.floor", "floor", "math.ceil", "ceil",
       "math.round", "round", "math.pow", "pow", "math.min", "min",
       "math.max", "max",
-      "time.now", "time.cycles", "memory.used_bytes", "memory.total_bytes",
+      "time.now", "time.now_us", "time.now_ns", "time.cycles",
+      "memory.used_bytes", "memory.total_bytes",
       "memory.device_memory_total_bytes", "memory.device_memory_used_bytes",
       "memory.available_bytes", "memory.cpu_count", "memory.cpu_features",
       "memory.thread_count", "memory.allocator_kind", "memory.runtime_version",
@@ -8705,6 +8706,14 @@ class FunctionTranslator {
           runtime_arg_tys = {};
         } else if (callee == "time.now") {
           runtime_sym = "nrq_time_now_ms";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {};
+        } else if (callee == "time.now_us") {
+          runtime_sym = "nrq_time_now_us";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {};
+        } else if (callee == "time.now_ns") {
+          runtime_sym = "nrq_time_now_ns";
           runtime_ret_ty = builder_.getI64Type();
           runtime_arg_tys = {};
         } else if (callee == "memory.used_bytes") {
