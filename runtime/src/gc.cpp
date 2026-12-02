@@ -4431,18 +4431,30 @@ bool sweep_chunk_locked(size_t budget_bytes) {
                ? (live == young && page->marked_objects == 0 &&
                   page->born_this_cycle == 0)
                : (page->marked_objects == 0 && page->born_this_cycle == 0));
-      // A page that holds a registered payload cannot take the whole-page path:
-      // that path retires the page without reading a header, so a reference count
-      // registered for one of its objects would never be dropped. Falling through
-      // to the per-object sweep is what runs the finalizer for such a page.
+      // A page that holds registered reference-count fields cannot retire
+      // blindly without dropping those references. Headerless (H0) pages whose
+      // fields are described uniformly by `page->shared_table` (with no
+      // per-object fallback entries) can still take the whole-page path after a
+      // linear scan over their live slots; every other registered page falls
+      // through to per-object sweep.
       const bool holds_registered_payloads =
           all_dead && page_holds_shared_field_registrations(*page);
-      if (all_dead && !holds_registered_payloads) {
-        // Managed payloads have no destructors, so there is nothing to run per
-        // object. The page keeps its storage until the next cycle boundary, but
-        // its start bits and marks are cleared now; an allocation can reuse the
-        // page immediately.
+      const SharedTable* const h0_shared_table =
+          (holds_registered_payloads && page->kind == PageKind::Headerless &&
+           page->slot_bytes != 0 && !page_has_per_object_shared_entries(*page))
+              ? page->shared_table.load(std::memory_order_acquire)
+              : nullptr;
+      if (all_dead &&
+          (!holds_registered_payloads || h0_shared_table != nullptr)) {
         const size_t payload_bytes = page->live_payload_bytes;
+        if (h0_shared_table != nullptr) {
+          release_h0_page_shared_fields_locked(*page, *h0_shared_table);
+          touched += payload_bytes;
+        }
+        // Managed payloads have no destructors, so there is nothing else to run
+        // per object. The page keeps its storage until the next cycle boundary,
+        // but its start bits and marks are cleared now; an allocation can reuse
+        // the page immediately.
         statistics.collected_bytes = saturated_add(
             statistics.collected_bytes, static_cast<uint64_t>(payload_bytes));
         if (statistics.live_objects >= live) {
