@@ -1172,22 +1172,22 @@ int function main() {
 
 TEST(MlirPipelineTest, LoopSafepointPollsInlineStwFlagBeforeColdCall) {
   constexpr const char* source = R"nrqba(
-struct Node {
-    int value;
-    shared ptr Node next;
+managed<byte> function make_buf() {
+    return array.allocate<byte>(8);
 }
 
-int function main() {
-    var node = memory.allocate<Node>(sizeof(Node));
-    *node = Node { value: 1, next: nullptr };
-    var int total = (*node).value;
+int function main(string[] args) {
+    var buf = make_buf();
+    var int total = 0;
+    var int limit = args.length + 5000;
     var int i = 0;
-    while (i < 5000) {
+    while (i < limit) {
         total = total + i;
         i = i + 1;
     }
     gc.collect();
-    return total;
+    print(total);
+    return 0;
 }
 )nrqba";
 
