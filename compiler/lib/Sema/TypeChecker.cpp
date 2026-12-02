@@ -4078,10 +4078,15 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
       assignment.target().kind() == Expr::Kind::MemberAccess &&
       contains_owned_array(target_type) &&
       field_path(assignment.target(), field_owner, field_name);
+  const bool indexed_slot_assignment =
+      assignment.target().kind() == Expr::Kind::Index ||
+      (assignment.target().kind() == Expr::Kind::MemberAccess &&
+       static_cast<const MemberAccessExpr&>(assignment.target()).base().kind() ==
+           Expr::Kind::Index);
   if ((assignment.target().kind() == Expr::Kind::MemberAccess ||
        assignment.target().kind() == Expr::Kind::Index) &&
       (target_type.is_owned_array() || contains_owned_array(target_type)) &&
-      !assigning_owned_field) {
+      !assigning_owned_field && !indexed_slot_assignment) {
     diagnostics_.error(diag::kTypeMismatch, assignment.target().location(),
                        "owned fields can only be reinitialized by assigning to a moved field path");
     return;
@@ -7222,7 +7227,9 @@ Type TypeChecker::check_expression(Expr& expr) {
                                      "dereference with a stable address");
             type = Type::error();
           } else if (!operand_type.is_numeric() && !operand_type.is_bool() &&
-                     !operand_type.is_pointer() && !operand_type.is_struct()) {
+                     !operand_type.is_pointer() && !operand_type.is_struct() &&
+                     !operand_type.is_string() && !operand_type.is_char() &&
+                     !operand_type.is_adt()) {
             // Owned containers, views, tuples, fixed arrays and managed references
             // are not addressable yet: a raw alias into them could bypass
             // deterministic destruction or the collector's write barrier.
@@ -7475,7 +7482,7 @@ Type TypeChecker::check_expression(Expr& expr) {
       type = check_struct_init(static_cast<StructInitExpr&>(expr));
       break;
   }
-  if (contains_owned_array(type) &&
+  if ((contains_owned_array(type) || is_owned_element_type(type)) &&
       (expr.kind() == Expr::Kind::StructInit || expr.kind() == Expr::Kind::TupleLiteral ||
        expr.kind() == Expr::Kind::Call || expr.kind() == Expr::Kind::Name))
     expr.set_ownership(ValueOwnership::Owned);
@@ -8474,9 +8481,11 @@ Type TypeChecker::check_index_expr(IndexExpr& expr) {
     return base_type.soa_element();
   }
 
-  if (!checking_lvalue_ && base_type.is_owned_array()) {
+  if (!checking_lvalue_ && !checking_borrow_operand_ &&
+      base_type.is_owned_array()) {
     const Symbol* owner = find_root_symbol(expr.base(), symbols_);
-    if (owner && has_live_mutable_access(owner->allocation_id, {})) {
+    if (owner && !owner->borrowed &&
+        has_live_mutable_access(owner->allocation_id, {})) {
       diagnostics_.error(diag::kTypeMismatch, expr.base().location(),
                          "cannot read an owned array while a mutable view is live");
       return Type::error();
@@ -12858,7 +12867,7 @@ Type TypeChecker::check_call(CallExpr& call) {
         continue;
       }
       if (expected_resource.empty() && !actual_resource.empty() &&
-          !is_plain_memory_cleanup(actual_resource)) {
+          is_resource_cleanup(actual_resource)) {
         diagnostics_.error(diag::kTypeMismatch, call.arguments()[i]->location(),
                            "opaque resources require a resource-qualified borrow parameter");
         continue;
