@@ -4326,12 +4326,15 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       op.lhs = slot;
       function.add_operation(std::move(op));
       if (expr.transfers_ownership()) {
-        // First make the ownership transfer explicit, then perform the slot
-        // invalidation that already existed. Lowering treats the Move as an
-        // alias; verification uses it to reject use of the moved value.
-        tir::Value moved;
-        emit_move(result, function, name.location(), moved);
-        result = moved;
+        // First make the ownership transfer explicit for owned/shared values,
+        // then invalidate the source slot and clear any user-Drop liveness flag
+        // so the source's teardown cannot run on moved storage.
+        if (result.ownership == ValueOwnership::Owned ||
+            result.ownership == ValueOwnership::Shared) {
+          tir::Value moved;
+          emit_move(result, function, name.location(), moved);
+          result = moved;
+        }
         tir::Value null_value = function.allocate_value(slot.type);
         tir::Op null_op;
         null_op.kind = tir::OpKind::ConstantNull;
@@ -4862,9 +4865,14 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
             contains_owned_resource_tir(element) ||
             has_nested_destructor(element);
         if (destructor.empty() && !has_resource_walk) return tir::Value{};
+        borrow_scopes_.emplace_back();
         const tir::Value address =
             lower_expression(*call.arguments().front(), function);
-        if (!address.is_valid()) return tir::Value{};
+        if (!address.is_valid()) {
+          emit_end_borrows(function);
+          borrow_scopes_.pop_back();
+          return tir::Value{};
+        }
         if (!destructor.empty()) {
           tir::Op call_op;
           call_op.kind = tir::OpKind::Call;
@@ -4903,10 +4911,23 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
             ld.result = value;
             function.add_operation(std::move(ld));
           }
+          std::string release_callee;
+          if (element.is_owned_string()) release_callee = "file.free_text";
+          else if (element.is_dynamic_array()) release_callee = "nrq_array_free";
+          else if (element.is_owned_array()) release_callee = "array.owned_release";
+          else if (element.is_soa()) release_callee = "soa.owned_release";
+          else if (element.is_shared_pointer()) release_callee = "memory.shared_release";
+          else if (element.is_owned_pointer()) {
+            release_callee = element.is_resource_pointer()
+                                 ? cleanup_for_resource_domain(element.resource_domain())
+                                 : std::string("memory.deallocate");
+          } else {
+            release_callee = "aggregate.owned_drop";
+          }
           tir::Op drop_op;
           drop_op.kind = tir::OpKind::Call;
           drop_op.location = call.location();
-          drop_op.callee = "aggregate.owned_drop";
+          drop_op.callee = release_callee;
           drop_op.arguments.push_back(value);
           function.add_operation(std::move(drop_op));
         }
@@ -4927,6 +4948,8 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
           clear.result = elem_slot;
           function.add_operation(std::move(clear));
         }
+        emit_end_borrows(function);
+        borrow_scopes_.pop_back();
         return tir::Value{};
       }
       if (call.callee() == "print") {
@@ -5296,6 +5319,28 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         if (!self_ptr.is_valid()) return tir::Value{};
         arg_vals.push_back(self_ptr);
       }
+      // Temporary borrows created for call arguments (such as `&list` passed to
+      // `list_push`) end as soon as the call finishes unless the call returns a
+      // borrow/view tied to an argument. Ending them here lets the caller move
+      // the borrowed binding immediately on the next statement.
+      const bool scoped_call_borrows =
+          call.ownership() != ValueOwnership::Borrowed &&
+          call.ownership() != ValueOwnership::MutableBorrowed &&
+          !call.type().is_array_view();
+      struct CallBorrowScopeGuard {
+        TirBuilder* builder;
+        tir::Function* fn;
+        bool active;
+        ~CallBorrowScopeGuard() {
+          if (active) {
+            builder->emit_end_borrows(*fn);
+            builder->borrow_scopes_.pop_back();
+          }
+        }
+      };
+      if (scoped_call_borrows) borrow_scopes_.emplace_back();
+      CallBorrowScopeGuard call_borrow_guard{this, &function, scoped_call_borrows};
+
       const bool release_call = is_release_callee(
           call.has_resolved_symbol() ? call.resolved_symbol() : call.callee());
       const bool previous_release_argument = lowering_release_argument_;
@@ -5400,7 +5445,8 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       std::vector<tir::Value> released_arguments;
       for (std::size_t index = 0;
            index < call.arguments().size() && index < arg_vals.size(); ++index) {
-        if (builds_owned_text_temporary(*call.arguments()[index]))
+        if (builds_owned_text_temporary(*call.arguments()[index]) &&
+            !call.arguments()[index]->transfers_ownership())
           released_arguments.push_back(arg_vals[index]);
       }
 

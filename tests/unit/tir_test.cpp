@@ -614,7 +614,7 @@ TEST(TirTest, LowersDropInPlaceForOwnedStringAndGenericDrop) {
   ASSERT_TRUE(verify_tir_module(*module, diag));
   ASSERT_FALSE(module->destructor_for("Box<string_owned>").empty());
   const std::string printed = print_tir(*module);
-  ASSERT_TRUE(printed.find("aggregate.owned_drop") != std::string::npos);
+  ASSERT_TRUE(printed.find("file.free_text") != std::string::npos);
 }
 
 TEST(TirTest, AcceptsOwnedArrayOfOwningElements) {
