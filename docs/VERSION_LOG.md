@@ -12,6 +12,51 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.943-beta
+
+### Summary of Changes (since `0.939-beta`)
+
+Release label `0.939-beta` -> `0.943-beta`. The standard library gains
+`List<T>`, `HashMap<K, V>` and `Set<T>`, written in `.nrqba`, and the two
+`Result` representations become one: the `enum Result<T, E>` that
+`lib/std/result.nrqba` declares.
+
+**One Result.** `Type::result_type` and the `__nrq_result_` box it built are
+gone. An annotated `Result<T, E>` resolves to the standard library's enum or is
+rejected with `'Result' is the standard library's enum: add 'import result;'`.
+`result.ok` and `result.err` lower to the enum's `Ok` and `Err` constructors,
+and `?`, `is_ok`, `is_err`, `unwrap` and `unwrap_err` read the enum's tag and
+project its payload, so one value has one representation on every path.
+
+**Collections.** `List<T>` owns one block of `T` and releases it through the
+CDMM field walk when the list dies. `HashMap<K, V>` and `Set<T>` are
+open-addressed tables; keys are compared with the language's own `==` and the
+caller supplies the hash, because hashing cannot be derived from a type
+parameter. `map_get` answers with `Option`, and `map_contains` and `map_get_or`
+read that answer with `match`.
+
+**Modules.** `lib` and `lib/std` are searched for modules from each root source
+file, so `import result;`, `import option;`, `import list;`, `import hashmap;`
+and `import set;` find the standard library. A module-qualified generic type
+(`list.List<int>`) and a module-qualified variant pattern
+(`option.Option.Some(found)`) resolve against the declaration they name.
+
+**Recorded limits.** A generic `impl` is not a language feature yet, so
+`impl Drop for List<T>` is rejected and the block is released by the field walk
+instead; an owned array may not hold owning elements yet, so element-wise
+teardown has no collection to apply to today; and a table's capacity is fixed at
+construction because an owned field cannot be reallocated from inside the
+program.
+
+### Changes since 0.939-beta:
+- **`feat(std)`** — canonical `Result` and `Option` enums, `List`, `HashMap`, `Set`
+- **`feat(types)`** — the built-in `Result` box factory is removed; `Result<T, E>` is the standard enum
+- **`feat(sema, tir)`** — `result.ok`, `result.err`, `?`, `is_ok`, `is_err`, `unwrap` and `unwrap_err` read that one enum
+- **`feat(driver)`** — `lib` and `lib/std` are module search paths
+- **`test`** — 8 result fixtures migrated and 4 new fixtures covering one Result and the collections
+
+---
+
 ## Version 0.939-beta
 
 ### Summary of Changes (since `0.935-beta`)
