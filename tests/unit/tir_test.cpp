@@ -566,3 +566,78 @@ TEST(TirTest, LowersAdtConstructTagAndProjectOps) {
   ASSERT_TRUE(printed.find("tir.adt_tag") != std::string::npos);
   ASSERT_TRUE(printed.find("tir.adt_project") != std::string::npos);
 }
+
+TEST(TirTest, ModuleRecordsDestructorSymbols) {
+  tir::Module mod;
+  mod.register_destructor("List<int>", "List_Drop_drop__int");
+  mod.register_destructor("", "ignored_empty_type");
+  mod.register_destructor("IgnoredEmptySymbol", "");
+  ASSERT_EQ(mod.destructor_for("List<int>"), "List_Drop_drop__int");
+  ASSERT_EQ(mod.destructor_for("Unknown"), "");
+  ASSERT_EQ(mod.destructors().size(), 1u);
+}
+
+TEST(TirTest, LowersDropInPlaceForOwnedStringAndGenericDrop) {
+  DiagnosticEngine diag;
+  SourceFile src("tir_drop_in_place.nrqba",
+                 "struct Box<T> {\n"
+                 "  owned ptr T items;\n"
+                 "  int len;\n"
+                 "}\n"
+                 "impl<T> Drop for Box<T> {\n"
+                 "  void function drop() {\n"
+                 "    var int i = 0;\n"
+                 "    while (i < self.len) {\n"
+                 "      drop.in_place<T>(&self.items[i]);\n"
+                 "      i = i + 1;\n"
+                 "    }\n"
+                 "  }\n"
+                 "}\n"
+                 "int function main() {\n"
+                 "  var Box<string_owned> b = Box<string_owned> {\n"
+                 "    items: memory.allocate<string_owned>(sizeof(string_owned) * 2),\n"
+                 "    len: 0\n"
+                 "  };\n"
+                 "  var int n = 42;\n"
+                 "  drop.in_place<int>(&n);\n"
+                 "  return 0;\n"
+                 "}\n");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+  ASSERT_FALSE(module->destructor_for("Box<string_owned>").empty());
+  const std::string printed = print_tir(*module);
+  ASSERT_TRUE(printed.find("aggregate.owned_drop") != std::string::npos);
+}
+
+TEST(TirTest, AcceptsOwnedArrayOfOwningElements) {
+  DiagnosticEngine diag;
+  SourceFile src("tir_owned_array_owning.nrqba",
+                 "struct Bundle {\n"
+                 "  owned_array<int> inner;\n"
+                 "}\n"
+                 "int function main() {\n"
+                 "  var texts = memory.owned_array<string_owned>(2);\n"
+                 "  texts[0] = \"hello\" + \"-world\";\n"
+                 "  drop.in_place<string_owned>(&texts[0]);\n"
+                 "  var bundles = memory.owned_array<Bundle>(1);\n"
+                 "  return 0;\n"
+                 "}\n");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+}
