@@ -1,0 +1,14 @@
+struct Registry<T> {
+    T value;
+}
+
+impl<T, U> Drop for Registry<T> {
+    void function drop() {
+        print(1);
+    }
+}
+
+int function main() {
+    let Registry<int> value = Registry<int> { value: 1 };
+    return 0;
+}
