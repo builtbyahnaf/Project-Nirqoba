@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "nirqoba/runtime/alloc_hint.h"
+#include "nirqoba/runtime/allocator.h"
 #include "nirqoba/runtime/gc.h"
 #include "nirqoba/runtime/gc_debug.h"
 #include "nirqoba/runtime/gc_inline.h"
@@ -974,5 +975,228 @@ TEST(GcInlineTlabTest, H0TlabSustainedChurnAchievesHighInlineHitRatio) {
   nrq_gc_collect();
   nrq_gc_collect();
   ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+  nrq_gc_enable();
+}
+
+// Phase 0.961-beta: H0 all_dead whole-page shared_table fast sweep must release
+// every non-null shared_ptr stored in deferred TLAB pending_starts runs while
+// leaving null slots untouched.
+TEST(GcInlineTlabTest, H0AllDeadSharedTableFastSweepReleasesPendingRunTargets) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+
+  nrq_gc_mutator_enter();
+  void* root = nullptr;
+  nrq_gc_root_register(&root);
+
+  constexpr size_t kPayload = 16;
+  const size_t kSlot = align_span(0, kPayload);
+  const size_t kSharedOffset = 8;
+  void* cache = nullptr;
+
+  std::vector<void*> shared_targets;
+  shared_targets.reserve(1024);
+
+  constexpr size_t kTotal = 8192;
+  for (size_t i = 0; i < kTotal; ++i) {
+    void* obj = nrq_gc_inline_try_allocate_h0(cache, kPayload, kSlot, &root);
+    if (!obj) {
+      obj = nrq_gc_allocate_planned(&root, kPayload, nullptr, 0, &cache, 0);
+      ASSERT_NE(obj, nullptr);
+    }
+    nrq_gc_register_shared_fields(obj, &kSharedOffset, 1);
+    auto* bytes = static_cast<unsigned char*>(obj);
+    uint64_t tag = i;
+    std::memcpy(bytes, &tag, sizeof(tag));
+    void* field = nullptr;
+    if ((i % 8) == 0) {
+      void* target = nrq_memory_shared_allocate(16, 8);
+      ASSERT_NE(target, nullptr);
+      // Retain once for the test harness so we can inspect refcount 2 -> 1.
+      nrq_memory_shared_retain(target);
+      ASSERT_EQ(nrq_memory_shared_count(target), uint64_t{2});
+      shared_targets.push_back(target);
+      field = target;
+    }
+    std::memcpy(bytes + kSharedOffset, &field, sizeof(field));
+  }
+
+  root = nullptr;
+  nrq_gc_root_unregister(&root);
+  nrq_gc_mutator_leave();
+
+  // Full collection retires every H0 page via the all_dead shared_table path.
+  nrq_gc_collect();
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+
+  for (void* target : shared_targets) {
+    ASSERT_EQ(nrq_memory_shared_count(target), uint64_t{1});
+    nrq_memory_shared_release(target);
+  }
+  nrq_gc_enable();
+}
+
+// Phase 0.961-beta: H0 all_dead shared_table fast sweep on a page containing
+// both prior-cycle freed holes, Cycle-1 materialized survivors (`object_starts`),
+// and Cycle-2 deferred TLAB runs (`pending_starts`) must drop each live slot's
+// shared target exactly once and never double-release prior-cycle holes.
+TEST(GcInlineTlabTest, H0AllDeadSharedTableFastSweepSkipsPriorCycleHoles) {
+  nrq_gc_disable();
+  nrq_gc_set_generational(0);
+  nrq_gc_collect();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+
+  nrq_gc_mutator_enter();
+  constexpr size_t kPayload = 16;
+  const size_t kSlot = align_span(0, kPayload);
+  const size_t kSharedOffset = 8;
+  void* cache = nullptr;
+
+  constexpr size_t kSurvivors = 64;
+  std::vector<void*> roots(kSurvivors, nullptr);
+  for (void*& slot : roots) nrq_gc_root_register(&slot);
+  void* scratch = nullptr;
+  nrq_gc_root_register(&scratch);
+
+  std::vector<void*> dead_cycle1_targets;
+  std::vector<void*> survivor_cycle1_targets;
+  std::vector<void*> cycle2_targets;
+
+  // Cycle 1: interleave surviving and dying H0 slots on the same page so Cycle 1
+  // creates real freed holes next to materialized `object_starts` survivors.
+  for (size_t i = 0; i < kSurvivors * 2; ++i) {
+    void* obj = nrq_gc_inline_try_allocate_h0(cache, kPayload, kSlot, &scratch);
+    if (!obj) {
+      obj = nrq_gc_allocate_planned(&scratch, kPayload, nullptr, 0, &cache, 0);
+      ASSERT_NE(obj, nullptr);
+    }
+    nrq_gc_register_shared_fields(obj, &kSharedOffset, 1);
+    void* target = nrq_memory_shared_allocate(16, 8);
+    ASSERT_NE(target, nullptr);
+    nrq_memory_shared_retain(target);
+    ASSERT_EQ(nrq_memory_shared_count(target), uint64_t{2});
+    std::memcpy(static_cast<unsigned char*>(obj) + kSharedOffset, &target,
+                sizeof(target));
+    if ((i & 1) == 0) {
+      roots[i / 2] = obj;
+      survivor_cycle1_targets.push_back(target);
+    } else {
+      dead_cycle1_targets.push_back(target);
+    }
+  }
+  scratch = nullptr;
+
+  // Cycle 1 reclaims odd slots (creating holes) while even slots survive.
+  nrq_gc_collect();
+  for (void* target : dead_cycle1_targets) {
+    // Dropped from 2 -> 1 by Cycle 1. Keep our test-harness hold (refcount = 1)
+    // across Cycle 2 so any erroneous double-release of the hole would free or
+    // drop it to 0.
+    ASSERT_EQ(nrq_memory_shared_count(target), uint64_t{1});
+  }
+  for (void* target : survivor_cycle1_targets) {
+    ASSERT_EQ(nrq_memory_shared_count(target), uint64_t{2});
+  }
+
+  // Cycle 2: allocate fresh deferred TLAB objects into the same H0 layout, then
+  // drop ALL roots so every page hits `all_dead` with mixed `object_starts` +
+  // `pending_starts` + prior-cycle holes.
+  for (size_t i = 0; i < 256; ++i) {
+    void* obj = nrq_gc_inline_try_allocate_h0(cache, kPayload, kSlot, &scratch);
+    if (!obj) {
+      obj = nrq_gc_allocate_planned(&scratch, kPayload, nullptr, 0, &cache, 0);
+      ASSERT_NE(obj, nullptr);
+    }
+    nrq_gc_register_shared_fields(obj, &kSharedOffset, 1);
+    void* target = nrq_memory_shared_allocate(16, 8);
+    ASSERT_NE(target, nullptr);
+    nrq_memory_shared_retain(target);
+    std::memcpy(static_cast<unsigned char*>(obj) + kSharedOffset, &target,
+                sizeof(target));
+    cycle2_targets.push_back(target);
+  }
+  scratch = nullptr;
+  for (void*& slot : roots) slot = nullptr;
+  for (void*& slot : roots) nrq_gc_root_unregister(&slot);
+  nrq_gc_root_unregister(&scratch);
+  nrq_gc_mutator_leave();
+
+  nrq_gc_collect();
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+
+  // Prior-cycle dead targets must still sit cleanly at refcount 1 (never double-dropped).
+  for (void* target : dead_cycle1_targets) {
+    ASSERT_EQ(nrq_memory_shared_count(target), uint64_t{1});
+    nrq_memory_shared_release(target);
+  }
+  // Cycle-1 survivors and Cycle-2 objects must each have dropped exactly 2 -> 1.
+  for (void* target : survivor_cycle1_targets) {
+    ASSERT_EQ(nrq_memory_shared_count(target), uint64_t{1});
+    nrq_memory_shared_release(target);
+  }
+  for (void* target : cycle2_targets) {
+    ASSERT_EQ(nrq_memory_shared_count(target), uint64_t{1});
+    nrq_memory_shared_release(target);
+  }
+  nrq_gc_set_generational(1);
+  nrq_gc_enable();
+}
+
+// Phase 0.961-beta: H0 all_dead shared_table fast sweep handles structs with
+// multiple shared_ptr fields (`table.count > 1`).
+TEST(GcInlineTlabTest, H0AllDeadSharedTableFastSweepHandlesMultiFieldTables) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+
+  nrq_gc_mutator_enter();
+  void* root = nullptr;
+  nrq_gc_root_register(&root);
+
+  constexpr size_t kPayload = 24;
+  const size_t kSlot = align_span(0, kPayload);
+  const size_t kOffsets[2] = {8, 16};
+  void* cache = nullptr;
+
+  std::vector<void*> targets;
+  targets.reserve(512);
+  for (size_t i = 0; i < 256; ++i) {
+    void* obj = nrq_gc_inline_try_allocate_h0(cache, kPayload, kSlot, &root);
+    if (!obj) {
+      obj = nrq_gc_allocate_planned(&root, kPayload, nullptr, 0, &cache, 0);
+      ASSERT_NE(obj, nullptr);
+    }
+    nrq_gc_register_shared_fields(obj, kOffsets, 2);
+    void* a = nrq_memory_shared_allocate(16, 8);
+    void* b = nrq_memory_shared_allocate(16, 8);
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+    nrq_memory_shared_retain(a);
+    nrq_memory_shared_retain(b);
+    auto* bytes = static_cast<unsigned char*>(obj);
+    std::memcpy(bytes + 8, &a, sizeof(a));
+    std::memcpy(bytes + 16, &b, sizeof(b));
+    targets.push_back(a);
+    targets.push_back(b);
+  }
+
+  root = nullptr;
+  nrq_gc_root_unregister(&root);
+  nrq_gc_mutator_leave();
+
+  nrq_gc_collect();
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+
+  for (void* target : targets) {
+    ASSERT_EQ(nrq_memory_shared_count(target), uint64_t{1});
+    nrq_memory_shared_release(target);
+  }
   nrq_gc_enable();
 }
