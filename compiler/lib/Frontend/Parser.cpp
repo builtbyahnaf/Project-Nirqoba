@@ -222,6 +222,7 @@ void desugar_impl_methods(ImplDecl& decl, Program& program) {
     } else {
       method->parameters().insert(method->parameters().begin(), self);
     }
+    if (decl.is_generic()) continue;
     FunctionDecl* flattened = method.get();
     program.functions().push_back(std::move(method));
     program.impl_methods().push_back(Program::ImplMethodLink{
