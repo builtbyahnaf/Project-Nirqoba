@@ -1931,6 +1931,17 @@ bool TypeChecker::check(Program& program) {
   }
   pending_closure_functions_.clear();
   flush_generic_instances(program);
+
+  // Generic impl blocks last: the struct catalog is complete, so a cloned
+  // method's receiver `ptr Container<S>` resolves while the clone is checked
+  // instead of re-entering struct instantiation. A body may ask for further
+  // generic structs, so the instance list is walked as a work queue.
+  for (size_t next = 0; next < instantiated_generic_structs_.size(); ++next) {
+    const auto entry = instantiated_generic_structs_[next];
+    instantiate_generic_impls(std::get<0>(entry), std::get<1>(entry),
+                              std::get<2>(entry));
+    flush_generic_impl_instances();
+  }
   current_program_ = nullptr;
 
   return !diagnostics_.has_errors();
