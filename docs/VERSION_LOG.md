@@ -12,6 +12,46 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.951-beta
+
+### Summary of Changes (since `0.947-beta`)
+
+Release label `0.947-beta` -> `0.951-beta`. Field offsets through a pointer
+receiver now match the layout the compiler actually stores, and an owned field
+can be pointed at a fresh block from inside a `borrow mut ptr` method: the store
+releases the block the field held, and nothing runs a destructor on the elements
+that were carried over. `List<T>` grows because of it.
+
+**Field offsets through a pointer.** Fields are stored widest-alignment first, so
+a field's position in the aggregate is not its position in the declaration. The
+value path already mapped the declaration index to the physical one; the pointer
+path did not, and it scaled the index by the *field's* size instead of stepping
+through the aggregate. `self.count` in a struct declared `{ bool flag, int count }`
+read the `bool`. Both paths now index the aggregate type with the field's
+physical index, so `value.count` and `self.count` name the same bytes.
+
+**Owned field reallocation.** The checker refused `(*buffer).items = block` with
+"owned field reinitialization requires a live mutable aggregate owner", because
+the receiver of a `borrow mut ptr` method owns no allocation of its own. The
+receiver now counts as a live aggregate owner when it is a mutable borrow of a
+pointer: the caller handed over an initialized aggregate, its field holds a live
+block, and replacing that block is the method's purpose. The value that joins the
+field is marked as moved, and the flag Sema sets tells lowering the destination
+already held a live value.
+
+**The handoff.** A store that re-points an owned field lowers to: load the block
+the field holds, `nrq_memory_deallocate_checked` it, then store the new pointer.
+Only the block is released - the elements were copied into the new block before
+the store ran, so no destructor is called on them.
+
+**Growth.** `list_grow<T>` allocates twice the capacity, copies the live elements
+into the new block, and re-points the field. `list_push<T>` grows when the list is
+full instead of reporting failure. The elements are copied, not moved, so growth
+is restricted to element types that own nothing: a list of owning elements is the
+next phase's work.
+
+---
+
 ## Version 0.947-beta
 
 ### Summary of Changes (since `0.943-beta`)
