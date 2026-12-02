@@ -1169,3 +1169,96 @@ int function main() {
   ASSERT_TRUE(printed.find("__nrq_adt_drop_") != std::string::npos);
   ASSERT_TRUE(printed.find("nrq_file_text_release") != std::string::npos);
 }
+
+TEST(MlirPipelineTest, LoopSafepointPollsInlineStwFlagBeforeColdCall) {
+  constexpr const char* source = R"nrqba(
+struct Node {
+    int value;
+}
+
+int function main() {
+    var int total = 0;
+    var int i = 0;
+    while (i < 5000) {
+        total = total + i;
+        i = i + 1;
+    }
+    gc.collect();
+    return total;
+}
+)nrqba";
+
+  mlir::DialectRegistry registry;
+  nirq::register_all_dialects(registry);
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  nirq::DiagnosticEngine diagnostics;
+
+  auto module = lower_source_to_mlir(source, context, diagnostics);
+  ASSERT_FALSE(diagnostics.has_errors());
+  ASSERT_TRUE(static_cast<bool>(module));
+  ASSERT_TRUE(mlir::succeeded(mlir::verify(*module)));
+
+  unsigned inline_stw_acquire_loads = 0;
+  unsigned interval_1024_constants = 0;
+  unsigned cold_park_calls = 0;
+  module->walk([&](mlir::func::FuncOp function) {
+    function.walk([&](mlir::LLVM::CallOp call) {
+      const auto callee = call.getCallee();
+      if (!callee || callee->str() != "nrq_gc_safepoint") return;
+      ++cold_park_calls;
+      mlir::Block* park_block = call->getBlock();
+      for (mlir::Block* poll_block : park_block->getPredecessors()) {
+        for (mlir::Operation& op : *poll_block) {
+          if (auto load = mlir::dyn_cast<mlir::LLVM::LoadOp>(op)) {
+            if (load.getResult().getType().isInteger(32) &&
+                load.getOrdering() == mlir::LLVM::AtomicOrdering::acquire) {
+              ++inline_stw_acquire_loads;
+            }
+          }
+          if (auto cst = mlir::dyn_cast<mlir::LLVM::ConstantOp>(op)) {
+            if (auto attr = mlir::dyn_cast<mlir::IntegerAttr>(cst.getValue())) {
+              if (attr.getInt() == 1024) ++interval_1024_constants;
+            }
+          }
+        }
+      }
+    });
+  });
+
+  ASSERT_EQ(cold_park_calls, 1u);
+  ASSERT_EQ(inline_stw_acquire_loads, 1u);
+  ASSERT_EQ(interval_1024_constants, 1u);
+}
+
+TEST(MlirPipelineTest, LowersMonotonicSubMillisecondTimers) {
+  constexpr const char* source = R"nrqba(
+int function main() {
+    var int a = time.now_us();
+    var int b = time.now_ns();
+    if (a >= 0 && b >= 0) {
+        return 0;
+    }
+    return 1;
+}
+)nrqba";
+
+  mlir::DialectRegistry registry;
+  nirq::register_all_dialects(registry);
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  nirq::DiagnosticEngine diagnostics;
+
+  auto module = lower_source_to_mlir(source, context, diagnostics);
+  ASSERT_FALSE(diagnostics.has_errors());
+  ASSERT_TRUE(static_cast<bool>(module));
+  ASSERT_TRUE(mlir::succeeded(mlir::verify(*module)));
+
+  std::string printed;
+  llvm::raw_string_ostream os(printed);
+  module->print(os);
+  os.flush();
+
+  ASSERT_TRUE(printed.find("nrq_time_now_us") != std::string::npos);
+  ASSERT_TRUE(printed.find("nrq_time_now_ns") != std::string::npos);
+}
