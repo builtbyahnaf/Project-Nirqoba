@@ -1493,6 +1493,11 @@ struct MutatorState {
   const nrq_object_layout* h0_layout = nullptr;
   size_t h0_slot = 0;
   uint64_t h0_generation = 0;
+  // Adaptive H0 TLAB grant ramp: starts at 4 KiB (one OS page) so light or
+  // short-lived allocators do not over-reserve or touch a full 64 KiB page,
+  // and doubles per consecutive same-shape refill up to `kGcTlabBytes`.
+  const nrq_object_layout* h0_adaptive_layout = nullptr;
+  size_t h0_adaptive_bytes = 0;
   static constexpr size_t kPendingRangeCapacity = NRQ_GC_INLINE_PENDING_CAPACITY;
   // Depth of lock-free barrier regions this thread is currently inside. Each
   // mutator owns its own cache line, so a thread's store barrier never
@@ -1716,6 +1721,7 @@ bool multiply_size_overflowed(size_t count, size_t element_size, size_t& bytes) 
 }
 
 constexpr size_t kGcTlabBytes = kGcPageBytes;
+constexpr size_t kGcH0InitialSlabBytes = 4096;
 // The smallest reclaimed run worth a reservation. A short run still serves
 // allocations, but taking one for a slab spends a lock acquisition on a few
 // cells; see reserve_tlab_locked.
@@ -7053,11 +7059,20 @@ bool reserve_h0_tlab_locked(MutatorState& mutator,
   // A headerless reservation is a refill like any other; the counter is the
   // measure of how often the allocator lock was taken.
   tlab_refill_count = saturated_add(tlab_refill_count, 1);
-  // A fragmented page offers few-cell runs. Taking them one refill at a time
-  // would put the allocator lock back on the allocation path, so a batch of them
-  // is reserved and handed out from the thread list, exactly as the other
-  // representations do.
-  constexpr size_t byte_budget = kGcTlabBytes * 2;
+  // Adaptive slab ramp: start with a single 4 KiB OS page so short bursts track
+  // the live working set tightly, and double on consecutive refills of the same
+  // layout up to `kGcTlabBytes` (64 KiB) so sustained loops amortize refills.
+  size_t target_grant = kGcH0InitialSlabBytes;
+  if (mutator.h0_adaptive_layout == layout && mutator.h0_adaptive_bytes != 0) {
+    target_grant = std::min(kGcTlabBytes, mutator.h0_adaptive_bytes * 2);
+  }
+  target_grant = std::max(target_grant, slot);
+  mutator.h0_adaptive_layout = layout;
+  mutator.h0_adaptive_bytes = target_grant;
+
+  // Bound reclaimed free-run hoarding proportionally to the current grant so
+  // threads do not strand up to 128 KiB of unused holes across pages.
+  const size_t byte_budget = std::min(kGcTlabBytes, target_grant * 2);
   // Same bound as the compact batch: a headerless refill can also arrive while the
   // list still holds runs of another shape, and taking more than fits would both
   // overrun the list and strand the runs it could not store.
@@ -7104,7 +7119,8 @@ bool reserve_h0_tlab_locked(MutatorState& mutator,
   if (!page) return false;
   unretire_page_locked(*page);
   const size_t available = page->capacity - page->used;
-  const size_t reserve = whole_object_grant(std::min(kGcTlabBytes, available), slot);
+  const size_t reserve =
+      whole_object_grant(std::min(target_grant, available), slot);
   if (reserve < slot) return false;
   release_h0_tail();
   install_h0_tlab(mutator, page, page->used, reserve, layout, slot);
@@ -8080,8 +8096,17 @@ void* nrq_gc_allocate_planned(void** root_slot, size_t bytes,
       default: hint = GcRepresentation::Auto; break;
     }
   }
+  const bool track_slow = tlab_diag.enabled.load(std::memory_order_relaxed);
+  const auto slow_start = track_slow
+                              ? std::chrono::steady_clock::now()
+                              : std::chrono::steady_clock::time_point{};
+  if (track_slow)
+    record_tlab_diag_slow_call(site_cache, 1, bytes, plan_flags);
   const nrq_object_layout* layout = nullptr;
-  if (site_cache) layout = static_cast<const nrq_object_layout*>(*site_cache);
+  if (site_cache) {
+    layout = static_cast<const nrq_object_layout*>(
+        std::atomic_ref<void*>(*site_cache).load(std::memory_order_acquire));
+  }
   if (layout &&
       !layout_memo_matches(layout, bytes, bytes, nullptr, reference_offsets,
                            reference_count, false))
@@ -8090,10 +8115,23 @@ void* nrq_gc_allocate_planned(void** root_slot, size_t bytes,
     layout = layout_for_allocation(bytes, bytes, nullptr, reference_offsets,
                                    reference_count, false);
     if (!layout) return nullptr;
-    if (site_cache) *site_cache = const_cast<nrq_object_layout*>(layout);
+    if (site_cache) {
+      std::atomic_ref<void*>(*site_cache)
+          .store(const_cast<nrq_object_layout*>(layout),
+                 std::memory_order_release);
+    }
   }
-  return allocate_array_rooted_impl(root_slot, 1, bytes, reference_offsets,
-                                    reference_count, layout, hint);
+  void* result = allocate_array_rooted_impl(
+      root_slot, 1, bytes, reference_offsets, reference_count, layout, hint);
+  if (track_slow) {
+    tlab_diag.slow_total_ns.fetch_add(
+        static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - slow_start)
+                .count()),
+        std::memory_order_relaxed);
+  }
+  return result;
 }
 
 void* nrq_gc_allocate_array_typed_rooted(
@@ -9027,6 +9065,8 @@ void nrq_gc_mutator_leave(void) {
       // reserved has to be returned to its pages here.
       flush_spare_runs_locked(thread_mutator);
       release_tlab_tail_locked(thread_mutator);
+      thread_mutator.h0_adaptive_layout = nullptr;
+      thread_mutator.h0_adaptive_bytes = 0;
       tlab_tail_bytes_total =
           saturated_add(tlab_tail_bytes_total, thread_mutator.tlab_tail_bytes);
       if (thread_mutator.tlab_tail_max_bytes > tlab_tail_max_bytes_total)
