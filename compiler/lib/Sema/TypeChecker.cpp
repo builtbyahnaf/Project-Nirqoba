@@ -226,9 +226,6 @@ static bool contains_owned_array(const Type& type) {
   return contains_owned_array(type, active_structs);
 }
 
-static bool contains_nested_owned_array(const Type& type,
-                                        unordered_set<string>& active_structs);
-
 // True when an aggregate owns reference-counted pointer fields at any depth.
 // Shared fields retain on copy and release on destruction, so aggregates holding
 // them are copyable rather than move-only.
@@ -266,66 +263,6 @@ static bool contains_shared_pointer(const Type& type,
 static bool contains_shared_pointer(const Type& type) {
   unordered_set<string> active;
   return contains_shared_pointer(type, active);
-}
-
-// The nested-allocation restriction applies to owned arrays (and aggregates holding
-// them), not to aggregates that merely own pointers: recursive destruction already
-// drops those.
-static bool contains_owned_array_with_owning_elements(const Type& type,
-                                                      unordered_set<string>& active) {
-  if (type.is_owned_array())
-    return contains_nested_owned_array(type.element_type(), active);
-  if (type.is_array())
-    return contains_owned_array_with_owning_elements(type.element_type(), active);
-  if (type.is_tuple()) {
-    for (const Type& element : type.tuple_elements())
-      if (contains_owned_array_with_owning_elements(element, active)) return true;
-  }
-  if (type.is_struct() && !type.struct_fields().empty() &&
-      active.insert(type.struct_name()).second) {
-    bool found = false;
-    for (const auto& field : type.struct_fields())
-      if (contains_owned_array_with_owning_elements(field.second, active)) {
-        found = true;
-        break;
-      }
-    active.erase(type.struct_name());
-    return found;
-  }
-  if (type.is_adt()) return adt_owns_resources(type, active);
-  return false;
-}
-
-static bool contains_owned_array_with_owning_elements(const Type& type) {
-  unordered_set<string> active;
-  return contains_owned_array_with_owning_elements(type, active);
-}
-
-static bool contains_nested_owned_array(const Type& type,
-                                        unordered_set<string>& active_structs) {
-  if (type.is_owned_pointer()) return true;
-  if (type.is_owned_array()) return contains_owned_array(type.element_type());
-  if (type.is_array()) return contains_nested_owned_array(type.element_type(), active_structs);
-  if (type.is_tuple()) {
-    for (const Type& element : type.tuple_elements())
-      if (contains_nested_owned_array(element, active_structs)) return true;
-  }
-  if (type.is_struct() && !type.struct_fields().empty() &&
-      active_structs.insert(type.struct_name()).second) {
-    for (const auto& field : type.struct_fields())
-      if (contains_nested_owned_array(field.second, active_structs)) {
-        active_structs.erase(type.struct_name());
-        return true;
-      }
-    active_structs.erase(type.struct_name());
-  }
-  if (type.is_adt()) return adt_owns_resources(type, active_structs);
-  return false;
-}
-
-static bool contains_nested_owned_array(const Type& type) {
-  unordered_set<string> active_structs;
-  return contains_nested_owned_array(type, active_structs);
 }
 
 static bool contains_array_view(const Type& type,
@@ -1788,9 +1725,6 @@ bool TypeChecker::check(Program& program) {
     validate_struct_field_contracts(decl->fields(), diagnostics_);
     for (const Parameter& field : decl->fields()) {
       const Type field_type = resolve_aggregate_type(field.type);
-      if (contains_owned_array_with_owning_elements(field_type))
-        diagnostics_.error(diag::kTypeMismatch, field.location,
-                           "owned arrays cannot contain elements that own nested allocations yet");
       if (contains_array_view(field_type))
         diagnostics_.error(diag::kTypeMismatch, field.location,
                            "borrowed array views cannot be stored in aggregates");
@@ -1810,9 +1744,6 @@ bool TypeChecker::check(Program& program) {
       continue;
     }
     resolve_declaration_types(*function);
-    if (contains_nested_owned_array(function->return_type()))
-      diagnostics_.error(diag::kTypeMismatch, function->location(),
-                         "owned arrays cannot contain elements that own nested allocations yet");
     if (contains_array_view(function->return_type()) &&
         !(function->return_type().is_array_view() &&
           !function->return_borrow_parameter().empty()))
@@ -1821,9 +1752,6 @@ bool TypeChecker::check(Program& program) {
     vector<Type> param_types;
     param_types.reserve(function->parameters().size());
     for (const Parameter& param : function->parameters()) {
-      if (contains_nested_owned_array(param.type))
-        diagnostics_.error(diag::kTypeMismatch, param.location,
-                           "owned arrays cannot contain elements that own nested allocations yet");
       if (contains_array_view(param.type) && !param.type.is_array_view())
         diagnostics_.error(diag::kTypeMismatch, param.location,
                            "borrowed array views cannot be nested in aggregate parameters");
@@ -2112,9 +2040,6 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
       validate_struct_field_contracts(decl->fields(), diagnostics_);
       for (const Parameter& field : decl->fields()) {
         const Type field_type = resolve_aggregate_type(field.type);
-        if (contains_owned_array_with_owning_elements(field_type))
-          diagnostics_.error(diag::kTypeMismatch, field.location,
-                             "owned arrays cannot contain elements that own nested allocations yet");
         if (contains_array_view(field_type))
           diagnostics_.error(diag::kTypeMismatch, field.location,
                              "borrowed array views cannot be stored in aggregates");
@@ -2143,9 +2068,6 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
         continue;
       }
       resolve_declaration_types(*function);
-      if (contains_nested_owned_array(function->return_type()))
-        diagnostics_.error(diag::kTypeMismatch, function->location(),
-                           "owned arrays cannot contain elements that own nested allocations yet");
       if (contains_array_view(function->return_type()) &&
           !(function->return_type().is_array_view() &&
             !function->return_borrow_parameter().empty()))
@@ -2154,9 +2076,6 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
       vector<Type> param_types;
       param_types.reserve(function->parameters().size());
       for (const Parameter& param : function->parameters()) {
-        if (contains_nested_owned_array(param.type))
-          diagnostics_.error(diag::kTypeMismatch, param.location,
-                             "owned arrays cannot contain elements that own nested allocations yet");
         if (contains_array_view(param.type) && !param.type.is_array_view())
           diagnostics_.error(diag::kTypeMismatch, param.location,
                              "borrowed array views cannot be nested in aggregate parameters");
@@ -7594,10 +7513,6 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
     Parameter concrete = template_field;
     concrete.type = resolve_aggregate_type(
         substitute_type_variables(template_field.type, subst), active, false);
-    if (contains_owned_array_with_owning_elements(concrete.type)) {
-      diagnostics_.error(diag::kTypeMismatch, concrete.location,
-                         "owned arrays cannot contain elements that own nested allocations yet");
-    }
     if (contains_array_view(concrete.type)) {
       diagnostics_.error(diag::kTypeMismatch, concrete.location,
                          "borrowed array views cannot be stored in aggregates");
