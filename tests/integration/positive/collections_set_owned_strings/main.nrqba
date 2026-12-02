@@ -1,0 +1,40 @@
+import set;
+import hashmap;
+
+// `Set<string_owned>`: adding owns the element in the occupied bucket, a
+// duplicate add drops the unstored argument, `set_remove` tears down the
+// removed slot in place, and leaving scope runs `Set<T>::drop` over all
+// remaining occupied slots.
+int function main() {
+    {
+        var set.Set<string_owned> seen = set.set_new<string_owned>(8);
+
+        var string_owned first = "red" + "-1";
+        var int h1 = hashmap.hash_owned_text(&first);
+        print(set.set_add<string_owned>(&seen, first, h1));
+
+        var string_owned second = "blue" + "-2";
+        var int h2 = hashmap.hash_owned_text(&second);
+        print(set.set_add<string_owned>(&seen, second, h2));
+
+        var string_owned dup = "red" + "-1";
+        var int h_dup = hashmap.hash_owned_text(&dup);
+        print(set.set_add<string_owned>(&seen, dup, h_dup));
+
+        print(set.set_len<string_owned>(&seen));
+        print(file.text_live_count());
+
+        var string_owned check = "blue" + "-2";
+        var int h_check = hashmap.hash_owned_text(&check);
+        print(set.set_contains<string_owned>(&seen, check, h_check));
+        print(file.text_live_count());
+
+        var string_owned rem = "red" + "-1";
+        var int h_rem = hashmap.hash_owned_text(&rem);
+        print(set.set_remove<string_owned>(&seen, rem, h_rem));
+        print(set.set_len<string_owned>(&seen));
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    return 0;
+}
