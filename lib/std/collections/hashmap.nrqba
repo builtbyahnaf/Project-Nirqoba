@@ -81,6 +81,7 @@ bool function map_put<K, V>(borrow mut ptr HashMap<K, V> map, K key, int hash,
         }
         if ((*map).entries[slot].hash == hash &&
             (*map).entries[slot].key == key) {
+            drop.in_place<V>(&(*map).entries[slot].value);
             (*map).entries[slot].value = value;
             return true;
         }
@@ -110,13 +111,23 @@ option.Option<V> function map_get<K, V>(borrow ptr HashMap<K, V> map, K key, int
     return option.Option<V>.None;
 }
 
-// The same lookup, answered as a plain question. This is where the map reads its
-// own result: the two outcomes are a match, not a sentinel.
+// The same lookup, answered as a plain question. Probing the bucket directly
+// avoids copying `V`, so containment checks remain safe when `V` owns storage.
 bool function map_contains<K, V>(borrow ptr HashMap<K, V> map, K key, int hash) {
-    return match hashmap.map_get<K, V>(map, key, hash) {
-        option.Option.Some(found) => true,
-        option.Option.None => false
-    };
+    var int slot = hashmap.map_slot(hash, (*map).capacity);
+    var int probes = 0;
+    while (probes < (*map).capacity) {
+        if (!(*map).entries[slot].used) {
+            return false;
+        }
+        if ((*map).entries[slot].hash == hash &&
+            (*map).entries[slot].key == key) {
+            return true;
+        }
+        slot = (slot + 1) % (*map).capacity;
+        probes = probes + 1;
+    }
+    return false;
 }
 
 // The value under `key`, or the fallback when there is none.
@@ -138,6 +149,8 @@ bool function map_remove<K, V>(borrow mut ptr HashMap<K, V> map, K key,
         }
         if ((*map).entries[slot].hash == hash &&
             (*map).entries[slot].key == key) {
+            drop.in_place<K>(&(*map).entries[slot].key);
+            drop.in_place<V>(&(*map).entries[slot].value);
             (*map).entries[slot].used = false;
             (*map).count = (*map).count - 1;
             return true;
@@ -179,6 +192,16 @@ int function hash_text(string value) {
     var int index = 0;
     while (index < value.length) {
         total = (total * 31 + (value[index] as int)) % 1000003;
+        index = index + 1;
+    }
+    return total;
+}
+
+int function hash_owned_text(borrow ptr string_owned value) {
+    var int total = 0;
+    var int index = 0;
+    while (index < (*value).length) {
+        total = (total * 31 + ((*value)[index] as int)) % 1000003;
         index = index + 1;
     }
     return total;
