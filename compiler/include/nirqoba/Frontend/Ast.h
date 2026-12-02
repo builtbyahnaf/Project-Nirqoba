@@ -1417,15 +1417,25 @@ class ImplDecl {
  public:
   ImplDecl(std::string interface_name, std::string target_name,
            std::vector<std::unique_ptr<FunctionDecl>> methods,
-           SourceLocation location, Visibility visibility = Visibility::Public)
+           SourceLocation location, Visibility visibility = Visibility::Public,
+           std::vector<std::string> type_parameters = {},
+           std::vector<Type> target_arguments = {})
       : interface_name_(std::move(interface_name)),
         target_name_(std::move(target_name)),
         methods_(std::move(methods)),
         location_(std::move(location)),
-        visibility_(visibility) {}
+        visibility_(visibility),
+        type_parameters_(std::move(type_parameters)),
+        target_arguments_(std::move(target_arguments)) {}
 
   const std::string& interface_name() const { return interface_name_; }
   const std::string& target_name() const { return target_name_; }
+  // `impl<T> Interface for Type<T>` introduces type parameters of its own. The
+  // block is then a template: it has no receiver the program could lay out, so
+  // its methods are cloned once per concrete target instead of being emitted.
+  bool is_generic() const { return !type_parameters_.empty(); }
+  const std::vector<std::string>& type_parameters() const { return type_parameters_; }
+  const std::vector<Type>& target_arguments() const { return target_arguments_; }
   const std::vector<std::unique_ptr<FunctionDecl>>& methods() const { return methods_; }
   std::vector<std::unique_ptr<FunctionDecl>>& methods() { return methods_; }
   const SourceLocation& location() const { return location_; }
