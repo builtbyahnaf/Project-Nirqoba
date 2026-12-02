@@ -80,11 +80,14 @@ typedef struct NrqGcStackFrame {
 // `store_barrier` mirrors the generational write-barrier gate so compiler-
 // inlined pointer stores can bypass `nrq_gc_root_store` when both
 // `collection_phase == Idle` and `store_barrier == 0`.
+// `stw_requested` is the single atomic stop-the-world handshake flag (0 = idle,
+// 1 = stop requested) checked inline by compiled loop safepoint polls before
+// entering the cold `nrq_gc_safepoint` park path.
 typedef struct NrqGcInlineConfig {
   uint64_t packed_state;
   size_t accounting_batch;
   uint32_t store_barrier;
-  uint32_t reserved;
+  uint32_t stw_requested;
 } NrqGcInlineConfig;
 
 // Per-thread fast allocation state. Hot fields for inline bump allocation and
