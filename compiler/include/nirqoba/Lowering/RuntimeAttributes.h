@@ -160,6 +160,7 @@ inline std::optional<RuntimeFunctionPolicy> get_runtime_function_policy(llvm::St
     return policy;
   }
   if (symbol == "nrq_system_timestamp_ms" || symbol == "nrq_time_now_ms" ||
+      symbol == "nrq_time_now_us" || symbol == "nrq_time_now_ns" ||
       symbol == "nrq_system_cpu_count" || symbol == "nrq_system_thread_count" ||
       symbol == "nrq_system_cpu_features" || symbol == "nrq_system_total_bytes" ||
       symbol == "nrq_system_used_bytes" ||
