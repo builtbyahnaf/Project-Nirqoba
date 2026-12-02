@@ -10,16 +10,44 @@ the entry itself states.
 
 ## KD-001: Headerless mark-loss race (cycle - 1 newborns)
 
-**Status:** open, unmitigated. A conservative retention workaround met the stress
-gate but stalled `nirqoba_unit_tests`; it was reverted (see Mitigation).
+**Status:** resolved in `0.957-beta` (pending final gate audit below).
 **First observed:** Phase 14w, before `0.695-beta`
+**Resolved in:** Phase `0.957-beta`
 **Affects:** full collections only. Minor collections have never shown it.
-**Rate:** between 1 in 125 and 1 in 500 runs of `GcThreadStressTest` depending on
-the sample; the true rate is a few tenths of a percent. Two independent 500-run
-campaigns put it at 4/500 before any mitigation and 2/500 after the publication
-trace change in `5f3d249`.
 
-### Symptom
+### Resolution (`0.957-beta`)
+
+Root cause analysis identified the exact sequence behind the `bornep == cycle - 1`,
+`full = 1`, `mark_word = 0x50000000`, `seen = 0`, `pushed = 0` failure signature:
+
+1. **Preparing-phase mark poisoning (`mark_value_locked`, `store_root_value_locked`,
+   `nrq_gc_root_copy`):** `begin_cycle` published `CollectionPhase::Preparing`
+   and released `gc_mutex` before parking mutators. Any mutator calling
+   `nrq_gc_root_store` or `nrq_gc_root_copy` in that window failed
+   `begin_fast_barrier()`, took `gc_mutex`, and called `mark_value_locked(value)`.
+   Because `mark_value_locked` checked `phase != Idle` (instead of
+   `Marking || Sweeping`) and `finish_cycle_locked` had reset `active_mark.epoch`
+   to `0`, the barrier set mark bits on parent objects before
+   `prepare_cycle_locked` ran `active_mark.reset()`. When `enqueue_roots_locked`
+   subsequently visited that pre-marked parent, `enqueue_object_locked` saw the
+   mark bit already set and returned early without pushing the parent onto the
+   worklist—leaving its child (a cycle *N-1* newborn, rescued on minor cycles by
+   `remembered_young` but unrescued on full cycles) with `seen = 0, pushed = 0`.
+2. **Dekker store-load ordering & `nrq_gc_root_store` bypass:** Upgraded
+   `begin_fast_barrier()` and `begin_cycle()` from `acq_rel` (a compiler barrier
+   only on x86-64) to `seq_cst`, removed the unfenced `Idle` bypass in
+   `nrq_gc_root_store`, and restricted the `*slot == value` early-return to
+   `Idle` with the generational barrier lowered.
+3. **Pre-snapshot epoch stamping & sweep start-bit materialization:** Stopped
+   stamping pre-snapshot TLAB objects flushed during `Preparing` with
+   `cycle - 1` birth bits, materialized `page->starts_pending` before reading
+   `page->object_starts` in `sweep_chunk_locked`, preserved overwritten slots
+   and newborn children during `Sweeping`, synchronized `nrq_gc_mutator_leave`
+   against stop-the-world handshakes, cleared stale H0 TLAB cursors on
+   generation rollover, and converted `mark_bits`, `born_bits`, `object_starts`,
+   and `h0_states` updates to `std::atomic_ref`.
+
+### Historical Symptom Record
 
 `GcThreadStressTest.MixedAllocationUnderConcurrentCollection` fails on
 `failure.stamp_mismatch`, having walked its cell chain and found a cell whose
@@ -229,16 +257,37 @@ compiler's functional behaviour.
 
 ## KD-002: H0 TLAB performance inversion and refill overhead
 
-**Status:** open, unmitigated. Single-object headerless (H0) allocation stays on
- the locked runtime path, which is the faster and smaller of the two routes.
+**Status:** resolved in `0.957-beta` (pending final gate audit below).
 **First observed:** Phase 15e, on `34580f1` (`0.727-beta`)
-**Affects:** every compiled program, in two distinct ways. The TLAB regime is
-*unreachable* from compiled code (an allocation-only function never opens a
-mutator region), so the inline TLAB machinery is dead code today; and once it is
-made reachable it is slower and heavier than the locked path it replaces.
-**Rate:** deterministic. Every run, both shapes.
+**Resolved in:** Phase `0.957-beta`
 
-### Symptom
+### Resolution (`0.957-beta`)
+
+Root cause analysis identified both halves of the defect:
+
+1. **Unpublished H0 TLAB shared-field fallback (+26.3 MiB RSS, 3.5x wall-clock
+   inversion):** Compiled `CycleNode` allocations immediately invoke
+   `nrq_gc_register_shared_fields(node, descriptor, count)` while the newly
+   allocated H0 object is still unpublished in the mutator's TLAB. Because
+   `find_object_locked` returned invalid for unpublished start bits, every
+   single H0 TLAB object bypassed the per-page `shared_table` + TLS memo and
+   fell back to locking `gc_mutex`, locking `registry.mutex`, and allocating an
+   entry in `std::unordered_map<void*, const SharedTable*>`. Resolving the
+   owning headerless page directly from the thread's active H0 TLAB (and
+   `page_directory.find` on page switches) plus tracking `field_entry_count`
+   atomically eliminates all per-object map entries and sweep lock contention.
+2. **Clamped H0 bump windows & adaptive slab ramp:** Added `MutatorState::h0_slab_end`
+   and `clamp_h0_window`, removed double-counting of `unflushed_bytes` in
+   `nrq_gc_inline_try_allocate_h0`, started H0 reservations at 4 KiB (one OS
+   page) doubling up to 64 KiB for sustained same-shape churn, and bounded
+   free-run batching proportionally.
+3. **Compiler reachability & inline H0 lowering (`TirToMlir.cpp`):** Extended
+   `summarize_mutator_regions` to include functions containing GC-classified
+   `memory.allocate` sites (`collector_sites_`) and emitted
+   `emit_inline_h0_planned_allocation` directly at `nrq_gc_allocate_planned`
+   sites using the `NrqGcFastTls` ABI with cold slow-path fallback.
+
+### Historical Symptom Record
 
 Two facts, measured separately, together explain why Phase 15e could not produce
 an optimization.
