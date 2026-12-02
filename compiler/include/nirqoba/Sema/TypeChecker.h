@@ -448,6 +448,13 @@ class TypeChecker {
                                   const SourceLocation& location,
                                   std::unordered_set<std::string>& active,
                                   bool behind_pointer);
+  // Catalogs a generic `impl` block as a template and, once the program has asked
+  // for concrete targets, clones its methods for each of them.
+  void register_generic_impl(const ImplDecl& impl, Program& program);
+  void instantiate_generic_impls(const std::string& base,
+                                 const std::string& canonical,
+                                 const std::vector<Type>& type_args);
+  void flush_generic_impl_instances();
   Type instantiate_generic_enum(const GenericEnumInfo& info,
                                 const std::vector<Type>& type_args,
                                 const SourceLocation& location,
