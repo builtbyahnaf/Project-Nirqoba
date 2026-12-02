@@ -3,10 +3,22 @@ struct CycleNode {
     shared ptr CycleNode next;
 }
 
+string_owned function format_us_as_ms(int us) {
+    var int whole = us / 1000;
+    var int frac = us - (whole * 1000);
+    if (frac < 10) {
+        return string.from_int(whole) + ".00" + string.from_int(frac);
+    }
+    if (frac < 100) {
+        return string.from_int(whole) + ".0" + string.from_int(frac);
+    }
+    return string.from_int(whole) + "." + string.from_int(frac);
+}
+
 int function main() {
     var int n = 400000;
     var kept = memory.dynamic_array<CycleNode*>();
-    var int t0 = time.now();
+    var int t0 = time.now_us();
     var int i = 0;
     while (i < n) {
         var node = memory.allocate<CycleNode>(sizeof(CycleNode));
@@ -14,7 +26,7 @@ int function main() {
         memory.array_append(kept, node);
         i = i + 1;
     }
-    var int t1 = time.now();
+    var int t1 = time.now_us();
 
     var int checksum = 0;
     i = 0;
@@ -22,18 +34,18 @@ int function main() {
         checksum = checksum + (*kept[i]).value;
         i = i + 1;
     }
-    var int t2 = time.now();
+    var int t2 = time.now_us();
 
     kept = memory.dynamic_array<CycleNode*>();
     gc.collect();
     gc.collect();
-    var int t3 = time.now();
+    var int t3 = time.now_us();
 
     print("CHECKSUM " + string.from_int(checksum));
-    print("ALLOC_MS " + string.from_int(t1 - t0));
-    print("TRAVERSE_MS " + string.from_int(t2 - t1));
-    print("COLLECT_MS " + string.from_int(t3 - t2));
-    print("TOTAL_MS " + string.from_int(t3 - t0));
+    print("ALLOC_MS " + format_us_as_ms(t1 - t0));
+    print("TRAVERSE_MS " + format_us_as_ms(t2 - t1));
+    print("COLLECT_MS " + format_us_as_ms(t3 - t2));
+    print("TOTAL_MS " + format_us_as_ms(t3 - t0));
     print("LIVE_AFTER 0");
     return 0;
 }
