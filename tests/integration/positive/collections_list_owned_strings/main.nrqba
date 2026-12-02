@@ -1,0 +1,25 @@
+import list;
+
+// `List<string_owned>`: pushing dynamically allocated strings grows the buffer
+// without freeing live strings, `list_set` releases only the overwritten string,
+// `list_clear` drops all live strings immediately, and scope exit drops the
+// remaining entries so `file.text_live_count()` returns to zero.
+int function main() {
+    {
+        var list.List<string_owned> words = list.list_new<string_owned>(1);
+        list.list_push<string_owned>(&words, "alpha" + "-1");
+        list.list_push<string_owned>(&words, "beta" + "-2");
+        list.list_push<string_owned>(&words, "gamma" + "-3");
+        print(list.list_len<string_owned>(&words));
+        print(file.text_live_count());
+        list.list_set<string_owned>(&words, 1, "delta" + "-4");
+        print(file.text_live_count());
+        list.list_clear<string_owned>(&words);
+        print(list.list_len<string_owned>(&words));
+        print(file.text_live_count());
+        list.list_push<string_owned>(&words, "omega" + "-5");
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    return 0;
+}
