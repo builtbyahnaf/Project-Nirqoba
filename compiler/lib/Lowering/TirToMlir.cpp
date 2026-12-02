@@ -1162,6 +1162,7 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "memory.use_allocator", "memory.reset_allocator",
       "memory.destroy_allocator", "memory.set_default_allocator",
       "memory.array_view", "memory.array_view_mut", "array.owned_release",
+      "memory.deallocate_block",
       "nrq_ffi_free",
       "memory.dynamic_array", "memory.array_live_count",
       "memory.array_append",
@@ -3624,6 +3625,16 @@ class FunctionTranslator {
     builder_.create<mlir::LLVM::CondBrOp>(loc, is_null, done, walk);
 
     builder_.setInsertionPointToStart(walk);
+    const auto drop_it = payload.is_struct()
+                             ? payload_drops_.find(payload.struct_name())
+                             : payload_drops_.end();
+    const bool has_user_drop =
+        drop_it != payload_drops_.end() && !drop_it->second.empty();
+    if (has_user_drop) {
+      builder_.create<mlir::func::CallOp>(loc, drop_it->second,
+                                          mlir::TypeRange{},
+                                          mlir::ValueRange{self});
+    }
     mlir::Type payload_mlir =
         tir_type_to_mlir(declared_payload(payload), ctx_, builder_);
     if (payload_mlir) {
@@ -3654,13 +3665,13 @@ class FunctionTranslator {
           continue;
         }
         const Type child = field->second.element_type();
-        if (child.is_struct() &&
+        if (!has_user_drop && child.is_struct() &&
             aggregate_owns_pointer_fields(child, field_table())) {
           builder_.create<mlir::LLVM::CallOp>(
               loc, payload_drop_function(child), mlir::ValueRange{value});
           continue;
         }
-        if (child.is_adt() && adt_owns_resources(child)) {
+        if (!has_user_drop && child.is_adt() && adt_owns_resources(child)) {
           builder_.create<mlir::LLVM::CallOp>(
               loc, adt_ptr_drop_function(child), mlir::ValueRange{value});
           continue;
@@ -3696,7 +3707,8 @@ class FunctionTranslator {
   // allocation-free even for deeply nested aggregates.
   void drop_aggregate_fields(const Type& type, mlir::Value aggregate,
                              llvm::SmallVectorImpl<int64_t>& path,
-                             mlir::Location loc) {
+                             mlir::Location loc, bool is_root = true,
+                             bool parent_has_user_drop = false) {
     auto extract = [&](mlir::Value value, llvm::ArrayRef<int64_t> indices) {
       return builder_
           .create<mlir::LLVM::ExtractValueOp>(
@@ -3782,13 +3794,14 @@ class FunctionTranslator {
       // A payload that owns pointer fields is destroyed by its own walk: the
       // block's fields hold storage of their own, and for a recursive structure
       // that storage is itself the rest of the structure.
-      if (aggregate_owns_pointer_fields(type.element_type(), field_table())) {
+      if (!parent_has_user_drop &&
+          aggregate_owns_pointer_fields(type.element_type(), field_table())) {
         builder_.create<mlir::LLVM::CallOp>(
             loc, payload_drop_function(type.element_type()),
             mlir::ValueRange{data});
         return;
       }
-      if (type.element_type().is_adt() &&
+      if (!parent_has_user_drop && type.element_type().is_adt() &&
           adt_owns_resources(type.element_type())) {
         builder_.create<mlir::LLVM::CallOp>(
             loc, adt_ptr_drop_function(type.element_type()),
@@ -3829,34 +3842,52 @@ class FunctionTranslator {
       return;
     }
 
-    auto visit = [&](const Type& field_type, int64_t index) {
+    auto visit = [&](const Type& field_type, int64_t index,
+                     bool owner_has_drop) {
       path.push_back(index);
       if (field_type.is_soa() || field_type.is_owned_array() ||
           field_type.is_owned_pointer() || field_type.is_shared_pointer() ||
           field_type.is_owned_string() || field_type.is_dynamic_array() ||
           field_type.is_array() || field_type.is_struct() ||
           field_type.is_tuple() || field_type.is_adt())
-        drop_aggregate_fields(field_type, aggregate, path, loc);
+        drop_aggregate_fields(field_type, aggregate, path, loc,
+                              /*is_root=*/false, owner_has_drop);
       path.pop_back();
     };
     // Fields are destroyed in reverse declaration order, matching the LIFO
     // discipline used for scopes and parameters.
     if (type.is_array()) {
       for (std::size_t index = type.array_length(); index-- > 0;)
-        visit(type.element_type(), static_cast<int64_t>(index));
+        visit(type.element_type(), static_cast<int64_t>(index), false);
     } else if (type.is_struct()) {
       const Type full_st =
           type.struct_fields().empty() ? declared_payload(type) : type;
+      const auto drop_it = payload_drops_.find(full_st.struct_name());
+      const bool has_user_drop =
+          drop_it != payload_drops_.end() && !drop_it->second.empty();
+      if (!is_root && has_user_drop) {
+        mlir::Value val = extract_or_self();
+        mlir::Type st_mlir = tir_type_to_mlir(full_st, ctx_, builder_);
+        if (st_mlir) {
+          const uint64_t align = std::max<uint64_t>(1, type_alignment(full_st));
+          mlir::Value tmp = alloca_in_current_func(st_mlir, align, loc);
+          auto st = builder_.create<mlir::LLVM::StoreOp>(loc, val, tmp);
+          if (align > 1) st.setAlignment(align);
+          builder_.create<mlir::func::CallOp>(loc, drop_it->second,
+                                              mlir::TypeRange{},
+                                              mlir::ValueRange{tmp});
+        }
+      }
       for (std::size_t index = full_st.struct_fields().size(); index-- > 0;) {
         const int64_t phys =
             aggregate_physical_index(full_st, static_cast<int>(index));
-        visit(full_st.struct_fields()[index].second, phys);
+        visit(full_st.struct_fields()[index].second, phys, has_user_drop);
       }
     } else if (type.is_tuple()) {
       for (std::size_t index = type.tuple_elements().size(); index-- > 0;) {
         const int64_t phys =
             aggregate_physical_index(type, static_cast<int>(index));
-        visit(type.tuple_elements()[index], phys);
+        visit(type.tuple_elements()[index], phys, false);
       }
     }
   }
@@ -7674,6 +7705,25 @@ class FunctionTranslator {
           }
           return true;
         }
+        if (op.callee == "memory.deallocate_block") {
+          auto fn = ensure_runtime_fn(module_, builder_,
+                                      "nrq_memory_deallocate_checked",
+                                      mlir::LLVM::LLVMVoidType::get(ctx_),
+                                      {llvm_ptr_type(ctx_)});
+          if (!args.empty()) {
+            mlir::Value pointer = args[0];
+            if (!mlir::isa<mlir::LLVM::LLVMPointerType>(pointer.getType())) {
+              pointer = builder_.create<mlir::LLVM::IntToPtrOp>(
+                  loc, llvm_ptr_type(ctx_), pointer).getResult();
+            }
+            emit_gc_root_unregistration(pointer,
+                                        op.arguments[0].type.element_type(),
+                                        loc);
+            builder_.create<mlir::LLVM::CallOp>(loc, fn,
+                                                mlir::ValueRange{pointer});
+          }
+          return true;
+        }
         if (op.callee == "memory.allocate") {
           auto fn = ensure_runtime_fn(module_, builder_, "nrq_memory_allocate",
                                      llvm_ptr_type(ctx_),
@@ -10379,8 +10429,9 @@ bool traces_to_registry_storage(const tir::Function& function,
 
 // Expands one aggregate field walk into a release per managed field at the
 // destination's address, and drops the walk where a registry owns the storage.
-void expand_aggregate_field_teardowns(tir::Function& function,
-                                      const std::unordered_set<int>& served) {
+void expand_aggregate_field_teardowns(
+    tir::Function& function, const std::unordered_set<int>& served,
+    const std::unordered_map<std::string, std::string>& payload_drops) {
   std::vector<tir::Op> expanded;
   expanded.reserve(function.operations().size());
   for (tir::Op& op : function.operations()) {
@@ -10420,7 +10471,14 @@ void expand_aggregate_field_teardowns(tir::Function& function,
       tir::Op release;
       release.kind = tir::OpKind::Call;
       release.location = op.location;
-      release.callee = op.release_callees[index];
+      const bool owner_has_drop =
+          aggregate.is_struct() &&
+          payload_drops.find(aggregate.struct_name()) != payload_drops.end();
+      release.callee = (owner_has_drop &&
+                        op.release_callees[index] == "memory.deallocate" &&
+                        !field_type.is_resource_pointer())
+                           ? std::string("memory.deallocate_block")
+                           : op.release_callees[index];
       release.arguments.push_back(stored);
       expanded.push_back(std::move(release));
     }
@@ -10778,7 +10836,7 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
                     selection.activation_sites.end());
       served.insert(arena_param_sites.begin(), arena_param_sites.end());
       served.insert(arena_param_aliases.begin(), arena_param_aliases.end());
-      expand_aggregate_field_teardowns(lowered_fn, served);
+      expand_aggregate_field_teardowns(lowered_fn, served, payload_drops);
     }
     std::unordered_set<int> escaping_call_results;
     if (const auto sites = arena_plan.escaping_call_results.find(tir_fn->name());
