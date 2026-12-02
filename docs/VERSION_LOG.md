@@ -43,9 +43,11 @@ to resolve unpublished H0 TLAB pages directly via the active TLS H0 page and
 `page_directory`, eliminating the per-object `std::unordered_map` RSS and lock
 overhead (plus lock-free `field_entry_count` checks during sweep). Added
 `clamp_h0_window` and `MutatorState::h0_slab_end` to remove double-counting in
-`nrq_gc_inline_try_allocate_h0`, introduced an adaptive 4 KiB -> 64 KiB H0 TLAB
-slab ramp with bounded free-run batching, extended `summarize_mutator_regions`
-for GC-classified `memory.allocate` sites, and emitted an inline H0 TLAB
+`nrq_gc_inline_try_allocate_h0`, bounded reclaimed free-run batching to one page
+(`kGcTlabBytes`) while preserving the full-page refill profile, blocked
+whole-page `all_dead` reclamation on pages with active-cycle TLAB reservations
+(`GcPage::tlab_reserved_cycle`), extended `summarize_mutator_regions` for
+GC-classified `memory.allocate` sites, and emitted an inline H0 TLAB
 bump-pointer fast path (`emit_inline_h0_planned_allocation`) directly at
 `nrq_gc_allocate_planned` sites.
 

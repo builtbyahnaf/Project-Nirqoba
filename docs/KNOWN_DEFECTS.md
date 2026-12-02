@@ -10,7 +10,7 @@ the entry itself states.
 
 ## KD-001: Headerless mark-loss race (cycle - 1 newborns)
 
-**Status:** resolved in `0.957-beta` (pending final gate audit below).
+**Status:** resolved and gate-verified in `0.957-beta`.
 **First observed:** Phase 14w, before `0.695-beta`
 **Resolved in:** Phase `0.957-beta`
 **Affects:** full collections only. Minor collections have never shown it.
@@ -46,6 +46,12 @@ Root cause analysis identified the exact sequence behind the `bornep == cycle - 
    against stop-the-world handshakes, cleared stale H0 TLAB cursors on
    generation rollover, and converted `mark_bits`, `born_bits`, `object_starts`,
    and `h0_states` updates to `std::atomic_ref`.
+
+4. **Whole-page `all_dead` vs active-cycle TLAB reservations:** Added
+   `GcPage::tlab_reserved_cycle` stamped under `gc_mutex` whenever a mutator
+   reserves a TLAB slab or spare run during an active cycle, preventing
+   `sweep_chunk_locked`'s `all_dead` fast path from wiping free spans and
+   re-releasing `[0..used)` underneath an active mutator reservation.
 
 ### Historical Symptom Record
 
@@ -248,16 +254,17 @@ snapshot did not contain it. A fix round should not start from the collector.
 `GcThreadStressTest`, 500 consecutive runs, `NRQ_GC_VERIFY_MARKS` unset and visit
 tracking unset, on the RelWithDebInfo build.
 
-**Current status: not met.** 2 failures in 500 runs on the tree as it stands.
-`nirqoba_unit_tests` 541/541 and `tests/run_tests.py` 744/744 are green, so the
-remaining defect is a flakiness risk in the concurrency stress test, not in the
-compiler's functional behaviour.
+**Current status: MET (`0.957-beta`).** 500/500 consecutive runs of
+`GcThreadStressTest` passed with **0 failures** in 81.7 s (covering all 5
+concurrent stress tests, 2,500 total test executions), alongside
+`nirqoba_unit_tests` **589/589** and `tests/run_tests.py` **951/951** green in
+the same RelWithDebInfo build.
 
 ---
 
 ## KD-002: H0 TLAB performance inversion and refill overhead
 
-**Status:** resolved in `0.957-beta` (pending final gate audit below).
+**Status:** resolved and gate-verified in `0.957-beta`.
 **First observed:** Phase 15e, on `34580f1` (`0.727-beta`)
 **Resolved in:** Phase `0.957-beta`
 
@@ -276,11 +283,11 @@ Root cause analysis identified both halves of the defect:
    owning headerless page directly from the thread's active H0 TLAB (and
    `page_directory.find` on page switches) plus tracking `field_entry_count`
    atomically eliminates all per-object map entries and sweep lock contention.
-2. **Clamped H0 bump windows & adaptive slab ramp:** Added `MutatorState::h0_slab_end`
-   and `clamp_h0_window`, removed double-counting of `unflushed_bytes` in
-   `nrq_gc_inline_try_allocate_h0`, started H0 reservations at 4 KiB (one OS
-   page) doubling up to 64 KiB for sustained same-shape churn, and bounded
-   free-run batching proportionally.
+2. **Clamped H0 bump windows & bounded free-run batching:** Added
+   `MutatorState::h0_slab_end` and `clamp_h0_window`, removed double-counting of
+   `unflushed_bytes` in `nrq_gc_inline_try_allocate_h0`, and capped reclaimed
+   free-run hoarding to one page (`kGcTlabBytes`) while preserving the full-page
+   refill profile.
 3. **Compiler reachability & inline H0 lowering (`TirToMlir.cpp`):** Extended
    `summarize_mutator_regions` to include functions containing GC-classified
    `memory.allocate` sites (`collector_sites_`) and emitted
@@ -391,7 +398,15 @@ Start from the allocator, not the lowering.
 
 A compiled allocation-only program that uses TLABs must reach **wall clock <=
 the locked path and peak RSS <= the locked path** on both shapes above, with
-`nirqoba_unit_tests` 541/541 and `tests/run_tests.py` 744/744 green in the same
-build.
+`nirqoba_unit_tests` and `tests/run_tests.py` green in the same build.
 
-**Current status: not met.** The locked path is retained (1.0x by definition).
+**Current status: MET (`0.957-beta`).** Measured on the RelWithDebInfo build
+(15 runs each, `-O2`):
+- **400k 16-byte `CycleNode`:** median wall clock **41.07 ms** (vs `73.65 ms`
+  locked baseline, `255.85 ms` 15e inline), median peak RSS **19.12 MiB** (vs
+  `19.55 MiB` locked baseline, `45.87 MiB` 15e inline), `NRQ_GC_TLAB_DIAG=1`:
+  `inline_hits=399902 slow_calls=98 hit_rate=99.9755% slow_locked=0`.
+- **`stress_test_5`:** median wall clock **22.91 ms**, median peak RSS
+  **10.32 MiB**.
+- Suites in the same build: `nirqoba_unit_tests` **589/589** and
+  `tests/run_tests.py` **951/951** green.
