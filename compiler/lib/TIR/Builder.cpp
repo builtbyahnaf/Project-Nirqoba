@@ -582,6 +582,10 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
         cleanup.automatic = true;
         cleanup.owner_slot = slot;
         cleanup.drop_callee = parameter_drop;
+        if (!parameter_drop.empty()) {
+          cleanup.drop_live_slot = allocate_drop_live_flag(
+              *function_ir, parameter.location, parameter.name);
+        }
         if (needs_resource_release) {
           register_obligation(slot, cleanup.callee, parameter.location,
                               *function_ir);
@@ -790,8 +794,141 @@ static bool managed_field_release(const Type& type,
   return false;
 }
 
+tir::Value TirBuilder::allocate_drop_live_flag(tir::Function& function,
+                                               SourceLocation location,
+                                               const std::string& name) {
+  tir::Value flag_slot = function.allocate_value(Type::bool_type());
+  {
+    tir::Op alloca;
+    alloca.kind = tir::OpKind::Alloca;
+    alloca.location = location;
+    alloca.result = flag_slot;
+    alloca.slot_name = "$drop_live_" + name;
+    function.add_operation(std::move(alloca));
+  }
+  tir::Value truth = function.allocate_value(Type::bool_type());
+  {
+    tir::Op c;
+    c.kind = tir::OpKind::ConstantBool;
+    c.location = location;
+    c.result = truth;
+    c.bool_value = true;
+    function.add_operation(std::move(c));
+  }
+  {
+    tir::Op st;
+    st.kind = tir::OpKind::Store;
+    st.location = location;
+    st.lhs = flag_slot;
+    st.operand = truth;
+    st.result = flag_slot;
+    function.add_operation(std::move(st));
+  }
+  return flag_slot;
+}
+
+void TirBuilder::set_drop_live_flag(const tir::Value& owner_slot, bool live,
+                                    tir::Function& function,
+                                    SourceLocation location) {
+  if (!owner_slot.is_valid()) return;
+  for (auto& scope : deferred_expressions_) {
+    for (auto& deferred : scope) {
+      if (!deferred.active || !deferred.owner_slot.is_valid() ||
+          deferred.owner_slot.id != owner_slot.id ||
+          !deferred.drop_live_slot.is_valid())
+        continue;
+      tir::Value val = function.allocate_value(Type::bool_type());
+      {
+        tir::Op c;
+        c.kind = tir::OpKind::ConstantBool;
+        c.location = location;
+        c.result = val;
+        c.bool_value = live;
+        function.add_operation(std::move(c));
+      }
+      {
+        tir::Op st;
+        st.kind = tir::OpKind::Store;
+        st.location = location;
+        st.lhs = deferred.drop_live_slot;
+        st.operand = val;
+        st.result = deferred.drop_live_slot;
+        function.add_operation(std::move(st));
+      }
+      return;
+    }
+  }
+}
+
 void TirBuilder::emit_destruction(const DeferredCall& deferred,
                                   tir::Function& function) {
+  if (!deferred.owner_slot.is_valid()) return;
+  if (!deferred.drop_callee.empty() && deferred.drop_live_slot.is_valid()) {
+    tir::Value is_live = function.allocate_value(Type::bool_type());
+    {
+      tir::Op ld;
+      ld.kind = tir::OpKind::Load;
+      ld.location = deferred.location;
+      ld.lhs = deferred.drop_live_slot;
+      ld.result = is_live;
+      function.add_operation(std::move(ld));
+    }
+    const int run_label = function.allocate_label();
+    const int skip_label = function.allocate_label();
+    {
+      tir::Op br;
+      br.kind = tir::OpKind::BranchCond;
+      br.location = deferred.location;
+      br.operand = is_live;
+      br.true_label = run_label;
+      br.false_label = skip_label;
+      function.add_operation(std::move(br));
+    }
+    {
+      tir::Op lbl;
+      lbl.kind = tir::OpKind::Label;
+      lbl.label_id = run_label;
+      function.add_operation(std::move(lbl));
+    }
+    tir::Value falsity = function.allocate_value(Type::bool_type());
+    {
+      tir::Op c;
+      c.kind = tir::OpKind::ConstantBool;
+      c.location = deferred.location;
+      c.result = falsity;
+      c.bool_value = false;
+      function.add_operation(std::move(c));
+    }
+    {
+      tir::Op st;
+      st.kind = tir::OpKind::Store;
+      st.location = deferred.location;
+      st.lhs = deferred.drop_live_slot;
+      st.operand = falsity;
+      st.result = deferred.drop_live_slot;
+      function.add_operation(std::move(st));
+    }
+    emit_destruction_body(deferred, function);
+    {
+      tir::Op jmp;
+      jmp.kind = tir::OpKind::Branch;
+      jmp.location = deferred.location;
+      jmp.target_label = skip_label;
+      function.add_operation(std::move(jmp));
+    }
+    {
+      tir::Op lbl;
+      lbl.kind = tir::OpKind::Label;
+      lbl.label_id = skip_label;
+      function.add_operation(std::move(lbl));
+    }
+    return;
+  }
+  emit_destruction_body(deferred, function);
+}
+
+void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
+                                       tir::Function& function) {
   if (!deferred.owner_slot.is_valid()) return;
   // The program's own destructor runs before the compiler's teardown: it is the
   // last code that sees the value whole, so the fields it reads are still there.
@@ -1271,6 +1408,10 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         cleanup.owner_slot = slot;
         cleanup.field_releases = std::move(field_releases);
         cleanup.drop_callee = drop_callee;
+        if (!drop_callee.empty()) {
+          cleanup.drop_live_slot = allocate_drop_live_flag(
+              function, declaration.location(), declaration.name());
+        }
         deferred_expressions_.back().push_back(std::move(cleanup));
         return;
       }
@@ -1290,6 +1431,8 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         cleanup.automatic = true;
         cleanup.owner_slot = slot;
         cleanup.drop_callee = drop_callee;
+        cleanup.drop_live_slot = allocate_drop_live_flag(
+            function, declaration.location(), declaration.name());
         if (!resource_cleanup.empty()) {
           register_obligation(slot, cleanup.callee, declaration.location(),
                               function);
@@ -1404,6 +1547,9 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           (stored.kind() == Expr::Kind::Name &&
            stored.ownership() == ValueOwnership::Shared);
       function.add_operation(std::move(store));
+      if (assignment.target().kind() == Expr::Kind::Name) {
+        set_drop_live_flag(slot, true, function, assignment.location());
+      }
       const Expr& copy_source = assignment.value();
       const bool copies_shared_aggregate =
           copy_source.kind() == Expr::Kind::MemberAccess ||
@@ -4198,6 +4344,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         clear.operand = null_value;
         clear.result = slot;
         function.add_operation(std::move(clear));
+        set_drop_live_flag(slot, false, function, name.location());
         // A transfer outside any branch, loop body, or conditional evaluation
         // executes on every path that reaches the owner's scope exit, so the
         // automatic cleanup can never observe a live value there.

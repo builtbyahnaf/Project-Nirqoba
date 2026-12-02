@@ -59,6 +59,10 @@ class TirBuilder {
     // The user destructor this owner runs before its fields are released, when
     // its type implements `Drop`. Empty for every other owner.
     std::string drop_callee;
+    // Per-slot runtime liveness flag (`bool` alloca) for values with a user
+    // `Drop` destructor. Cleared when the value is conditionally moved so an
+    // early return or scope exit never invokes `Drop::drop` on moved storage.
+    tir::Value drop_live_slot;
   };
 
   void lower_function(const FunctionDecl& function, const std::string& symbol,
@@ -73,6 +77,13 @@ class TirBuilder {
   // Emits the load/drop/clear sequence for one active automatic cleanup. Used
   // both at scope exit and immediately before an owner slot is overwritten.
   void emit_destruction(const DeferredCall& deferred, tir::Function& function);
+  void emit_destruction_body(const DeferredCall& deferred,
+                             tir::Function& function);
+  tir::Value allocate_drop_live_flag(tir::Function& function,
+                                     SourceLocation location,
+                                     const std::string& name);
+  void set_drop_live_flag(const tir::Value& owner_slot, bool live,
+                          tir::Function& function, SourceLocation location);
   tir::Value lower_expression(const Expr& expr, tir::Function& function);
   // The discriminator check of an `is` test over an already-lowered subject, so an
   // `if` that also projects the payload evaluates the subject exactly once.
