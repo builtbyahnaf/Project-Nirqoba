@@ -12,6 +12,51 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.947-beta
+
+### Summary of Changes (since `0.943-beta`)
+
+Release label `0.943-beta` -> `0.947-beta`. Generic `impl` blocks are real
+templates: `impl<T> Drop for Registry<T>` parses, every concrete target the
+program asks for gets its own clone of each method, and the clone's receiver is
+the concrete aggregate. The clone is checked once the struct catalog is
+complete, which is what keeps instantiation from re-entering itself. The
+`drop.in_place<T>(&value)` primitive lands with them, so a generic teardown can
+run its element's destructor without knowing the element type.
+
+**Generic impl blocks.** `impl<T, U> Interface for Container<T, U>` introduces its
+own type parameters; the target's arguments have to be those parameters. The
+block is kept in the AST as a declaration rather than being flattened into
+functions, because `ptr Container<T>` is a receiver no program can lay out. The
+parser's declaration lookahead accepts `impl<` as well as `impl Name`, and Sema
+catalogs each block as a `GenericImplInfo` after checking its arity, its target
+and, for `Drop`, the destructor's shape.
+
+**One clone per target.** `instantiate_generic_struct` records the concrete
+targets a program names. Each target clones every method of every block that
+matches it, resolves the clone's declaration against the concrete type,
+registers its signature, adds it to the interface catalog and the class catalog
+(so `value.method()` resolves) and, for `Drop`, to `destructors_`. Only the body
+waits: it is checked after the whole catalog is complete, so `self.field` on
+`ptr Container<S>` resolves while the clone is checked instead of re-entering
+struct instantiation. The previous attempt checked inside instantiation and
+crashed the compiler; this phase's fixtures run the clone instead.
+
+**Element teardown.** `drop.in_place<T>(&value)` takes the address of a value in
+storage the caller owns and will release itself. The checker requires the type
+argument, one argument, and an address whose element type is that argument. TIR
+lowers it to the element's destructor when the element type has one and to
+nothing when it does not, which is what lets a generic teardown be written once.
+
+**Not in this phase.** The standard library collections are unchanged: `List<T>`
+and `HashMap<K, V>` still have their fixed capacity, and dynamic field
+reallocation, capacity growth and the lifted owned-array restriction are the
+next phases. A `bool` field that precedes an `int` is still read at the wrong
+offset inside an impl method; that lowering bug predates generic impls (a
+non-generic `impl` shows it too) and is recorded in the phase report.
+
+---
+
 ## Version 0.943-beta
 
 ### Summary of Changes (since `0.939-beta`)
