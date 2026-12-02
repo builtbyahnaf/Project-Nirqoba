@@ -2396,7 +2396,7 @@ class FunctionTranslator {
   // the countdown is reloaded on the polled path only. A collection requested by
   // another thread is therefore observed within that many iterations, which
   // bounds the pause latency without paying for a call per iteration.
-  static constexpr int64_t kSafepointInterval = 64;
+  static constexpr int64_t kSafepointInterval = 1024;
 
   // A back edge with one target: poll in a block of its own on the way there, so
   // nothing is added between the branch and the loop header. Returns false when
@@ -2440,8 +2440,13 @@ class FunctionTranslator {
   bool emit_gc_safepoint(mlir::Location loc, mlir::Block* target) {
     if (!uses_gc_mutator_) return false;
     mlir::Value due = safepoint_due(loc);
-    mlir::Block* poll_block = func_op_.addBlock();
-    builder_.create<mlir::LLVM::CondBrOp>(loc, due, poll_block, target);
+    mlir::Block* poll_block = new mlir::Block();
+    cold_alloc_blocks_.push_back(poll_block);
+    const std::pair<uint32_t, uint32_t> poll_weights{
+        1u, static_cast<uint32_t>(kSafepointInterval)};
+    builder_.create<mlir::LLVM::CondBrOp>(
+        loc, due, poll_block, mlir::ValueRange{},
+        target, mlir::ValueRange{}, poll_weights);
     emit_safepoint_poll_body(loc, poll_block, target);
     return true;
   }
@@ -2451,9 +2456,14 @@ class FunctionTranslator {
   void emit_gc_safepoint(mlir::Location loc) {
     if (!uses_gc_mutator_) return;
     mlir::Value due = safepoint_due(loc);
-    mlir::Block* poll_block = func_op_.addBlock();
+    mlir::Block* poll_block = new mlir::Block();
+    cold_alloc_blocks_.push_back(poll_block);
     mlir::Block* continue_block = func_op_.addBlock();
-    builder_.create<mlir::LLVM::CondBrOp>(loc, due, poll_block, continue_block);
+    const std::pair<uint32_t, uint32_t> poll_weights{
+        1u, static_cast<uint32_t>(kSafepointInterval)};
+    builder_.create<mlir::LLVM::CondBrOp>(
+        loc, due, poll_block, mlir::ValueRange{},
+        continue_block, mlir::ValueRange{}, poll_weights);
     emit_safepoint_poll_body(loc, poll_block, continue_block);
     builder_.setInsertionPointToStart(continue_block);
   }
