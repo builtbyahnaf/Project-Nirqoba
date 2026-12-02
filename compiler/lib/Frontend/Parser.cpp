@@ -1680,12 +1680,26 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility) {
     synchronize();
     return nullptr;
   }
-  const Type target = parse_type_annotation();
-  if (!target.is_struct() || target.struct_name().empty()) {
+  if (!check(TokenKind::Identifier)) {
     error_at(peek(), diag::kExpectedToken,
-             "expected the implementing type name after 'impl ... for'");
+             "expected the implementing type name after 'impl ... for', found " +
+                 describe_token(peek()));
     synchronize();
     return nullptr;
+  }
+  const Token target_name = advance();
+  vector<Type> target_arguments;
+  if (check(TokenKind::Less)) target_arguments = parse_generic_type_arguments();
+  if (type_parameters.empty() != target_arguments.empty()) {
+    error_at(target_name, diag::kExpectedToken,
+             type_parameters.empty()
+                 ? "'" + target_name.text +
+                       "' is a generic type; the impl block has to name its type "
+                       "parameters: 'impl<T> " + interface_name.text + " for " +
+                       target_name.text + "<T>'"
+                 : "'impl<...> " + interface_name.text + " for " +
+                       target_name.text +
+                       "' names type parameters the target does not use");
   }
   if (!check(TokenKind::LBrace)) {
     error_at(peek(), diag::kExpectedToken, "to open the impl body, found " +
