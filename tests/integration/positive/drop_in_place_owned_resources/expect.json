@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "1\n0\n1\nleaf\n7\n0\nheap\nleaf\n11\nleaf\n22\nend\n"
+}

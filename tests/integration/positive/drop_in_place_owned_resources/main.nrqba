@@ -1,0 +1,50 @@
+import list;
+
+// `drop.in_place<T>` on non-Drop owning types (`string_owned` and structs with
+// nested `Drop` and owning fields), plus heap-allocated `ptr List<Leaf>`
+// running `List<Leaf>::drop` automatically via `payload_drop_function`.
+struct Leaf {
+    int code;
+}
+
+impl Drop for Leaf {
+    void function drop() {
+        print("leaf");
+        print(self.code);
+    }
+}
+
+struct Envelope {
+    Leaf inner;
+    string_owned note;
+}
+
+int function main() {
+    {
+        var ptr string_owned slot =
+            memory.allocate<string_owned>(sizeof(string_owned));
+        slot[0] = "hello" + "-heap";
+        print(file.text_live_count());
+        drop.in_place<string_owned>(&slot[0]);
+        print(file.text_live_count());
+    }
+    {
+        var ptr Envelope box = memory.allocate<Envelope>(sizeof(Envelope));
+        box[0] = Envelope { inner: Leaf { code: 7 }, note: "env" + "-text" };
+        print(file.text_live_count());
+        drop.in_place<Envelope>(&box[0]);
+        print(file.text_live_count());
+    }
+    {
+        var ptr list.List<Leaf> heap_list =
+            memory.allocate<list.List<Leaf>>(sizeof(list.List<Leaf>));
+        (*heap_list).items = memory.allocate<Leaf>(sizeof(Leaf));
+        (*heap_list).len = 0;
+        (*heap_list).cap = 1;
+        list.list_push<Leaf>(heap_list, Leaf { code: 11 });
+        list.list_push<Leaf>(heap_list, Leaf { code: 22 });
+        print("heap");
+    }
+    print("end");
+    return 0;
+}
