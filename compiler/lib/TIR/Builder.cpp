@@ -2691,6 +2691,17 @@ void TirBuilder::collect_function_labels(const Stmt& statement,
 // this works the same whether the program named it through a binding or wrote the
 // producing call directly in front of the dot. `unwrap` and `unwrap_err` abort
 // through the panic path when the half they want is not the live one.
+namespace {
+// The tag a canonical `Result` gives a variant. The enum is source-declared, so
+// the tags come from its declarations rather than a fixed layout.
+int result_variant_tag(const Type& result_type, const char* name,
+                       int fallback) {
+  for (const AdtVariant& variant : result_type.adt_variants())
+    if (variant.name == name) return variant.tag;
+  return fallback;
+}
+}  // namespace
+
 tir::Value TirBuilder::lower_result_operation(const CallExpr& call,
                                               const tir::Value& box,
                                               tir::Function& function) {
@@ -2701,32 +2712,55 @@ tir::Value TirBuilder::lower_result_operation(const CallExpr& call,
   const std::string member =
       dot == std::string::npos ? callee : callee.substr(dot + 1);
   const Type boxed = box.type;
-  const tir::Value tag = extract_field(function, call.location(), box, 0,
-                                       Type::bool_type());
-  if (member == "is_ok") return tag;
-  if (member == "is_err") {
+  const int ok_tag = result_variant_tag(boxed, "Ok", 0);
+  const int err_tag = result_variant_tag(boxed, "Err", 1);
+
+  // The tag is the enum's own discriminator, read with the same operation a
+  // `match` uses, so `is_ok` and a pattern agree about what the value is.
+  const tir::Value observed = function.allocate_value(Type::i32_type());
+  tir::Op tag_op;
+  tag_op.kind = tir::OpKind::AdtTag;
+  tag_op.location = call.location();
+  tag_op.operand = box;
+  tag_op.result = observed;
+  function.add_operation(std::move(tag_op));
+
+  auto compare_tag = [&](int tag) {
+    tir::Value expected = function.allocate_value(Type::i32_type());
+    tir::Op constant;
+    constant.kind = tir::OpKind::ConstantInt;
+    constant.location = call.location();
+    constant.integer_value = tag;
+    constant.result = expected;
+    function.add_operation(std::move(constant));
     tir::Value result = function.allocate_value(Type::bool_type());
     tir::Op compare;
     compare.kind = tir::OpKind::Binary;
     compare.location = call.location();
     compare.binary_op = tir::BinaryOp::Equal;
-    compare.lhs = tag;
-    compare.rhs = constant_bool(function, call.location(), false);
+    compare.lhs = observed;
+    compare.rhs = expected;
     compare.result = result;
     function.add_operation(std::move(compare));
     return result;
-  }
+  };
+
+  if (member == "is_ok") return compare_tag(ok_tag);
+  if (member == "is_err") return compare_tag(err_tag);
+
   const bool wants_ok = member == "unwrap";
+  const int wanted_tag = wants_ok ? ok_tag : err_tag;
   const Type payload_type =
       wants_ok ? boxed.result_value_type() : boxed.result_error_type();
+  const tir::Value matches = compare_tag(wanted_tag);
   const int payload_label = function.allocate_label();
   const int abort_label = function.allocate_label();
   tir::Op branch;
   branch.kind = tir::OpKind::BranchCond;
   branch.location = call.location();
-  branch.operand = tag;
-  branch.true_label = wants_ok ? payload_label : abort_label;
-  branch.false_label = wants_ok ? abort_label : payload_label;
+  branch.operand = matches;
+  branch.true_label = payload_label;
+  branch.false_label = abort_label;
   function.add_operation(std::move(branch));
 
   tir::Op abort;
@@ -2750,8 +2784,17 @@ tir::Value TirBuilder::lower_result_operation(const CallExpr& call,
   present.kind = tir::OpKind::Label;
   present.label_id = payload_label;
   function.add_operation(std::move(present));
-  return extract_field(function, call.location(), box, wants_ok ? 1 : 2,
-                       payload_type);
+
+  tir::Value payload = function.allocate_value(payload_type);
+  tir::Op project;
+  project.kind = tir::OpKind::AdtProject;
+  project.location = call.location();
+  project.operand = box;
+  project.integer_value = wanted_tag;
+  project.field_index = 0;
+  project.result = payload;
+  function.add_operation(std::move(project));
+  return payload;
 }
 
 tir::Value TirBuilder::lower_adt_method_call(const CallExpr& call,
@@ -4665,42 +4708,37 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         return tir::Value{};
       }
 
-      // `result.ok(value)` / `result.err(error)` pack the box. The half that is
-      // not live is zero-filled, so both paths leave a value whose teardown is a
-      // no-op and the box can be destroyed wherever it happens to die.
+      // `result.ok(value)` / `result.err(error)` build the canonical enum. The
+      // call is the same construction `Result.Ok(value)` writes, so the value has
+      // one representation and one teardown wherever it came from.
       if ((call.callee() == "result.ok" || call.callee() == "result.err") &&
           call.arguments().size() == 1 && call.type().is_result()) {
         const bool ok = call.callee() == "result.ok";
-        const Type boxed = call.type();
-        const tir::Value payload =
-            lower_expression(*call.arguments()[0], function);
-        const tir::Value idle = zero_value(
-            function, call.location(),
-            ok ? boxed.result_error_type() : boxed.result_value_type());
-        const tir::Value tag = constant_bool(function, call.location(), ok);
-
-        tir::Value box = function.allocate_value(boxed);
-        tir::Op pack;
-        pack.kind = tir::OpKind::AggregatePack;
-        pack.location = call.location();
-        pack.aggregate_elements = {tag, ok ? payload : idle,
-                                   ok ? idle : payload};
-        pack.slot_name = boxed.struct_name();
-        pack.result = box;
-        // A payload that owns storage belongs to the box now: the box's teardown
-        // is what releases it, on whichever path the value dies.
-        const Type payload_type =
-            ok ? boxed.result_value_type() : boxed.result_error_type();
-        std::string release;
-        if (managed_field_release(payload_type, function, payload, release)) {
-          pack.release_fields.push_back(ok ? 1 : 2);
-          pack.release_callees.push_back(std::move(release));
-          if (call.arguments()[0]->kind() == Expr::Kind::Name)
-            suppress_automatic_cleanup(lookup_slot(
-                static_cast<const NameExpr&>(*call.arguments()[0]).name()));
+        const Type adt_type = call.type();
+        int tag = ok ? 0 : 1;
+        for (const AdtVariant& variant : adt_type.adt_variants()) {
+          if (variant.name == (ok ? "Ok" : "Err")) tag = variant.tag;
         }
-        function.add_operation(std::move(pack));
-        return box;
+        const Expr& argument = *call.arguments()[0];
+        const tir::Value payload = lower_expression(argument, function);
+        // The payload becomes the enum's field, so the binding it came from stops
+        // owning it here.
+        if (argument.transfers_ownership() &&
+            argument.kind() == Expr::Kind::Name) {
+          const tir::Value slot = lookup_slot(
+              static_cast<const NameExpr&>(argument).name());
+          if (slot.is_valid() && conditional_depth_ == 0)
+            suppress_automatic_cleanup(slot);
+        }
+        tir::Value built = function.allocate_value(adt_type);
+        tir::Op construct;
+        construct.kind = tir::OpKind::AdtConstruct;
+        construct.location = call.location();
+        construct.integer_value = tag;
+        construct.aggregate_elements = {payload};
+        construct.result = built;
+        function.add_operation(std::move(construct));
+        return built;
       }
 
       // `value?` is the one place an early return is not a `return`: the error
@@ -4711,22 +4749,49 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         const Type boxed = call.arguments()[0]->type();
         const Type enclosing = current_function_->return_type();
         if (boxed.is_result() && enclosing.is_result()) {
-          const tir::Value box =
+          const tir::Value result =
               lower_expression(*call.arguments()[0], function);
           // A binding is consumed by the propagation: the error or the payload
-          // leaves the box for the caller, so the box's own teardown stands down
-          // rather than releasing a buffer that just left.
+          // leaves the enum for the caller, so the binding's own teardown stands
+          // down rather than releasing a buffer that just left.
           if (call.arguments()[0]->kind() == Expr::Kind::Name)
             suppress_automatic_cleanup(lookup_slot(
                 static_cast<const NameExpr&>(*call.arguments()[0]).name()));
-          const tir::Value tag = extract_field(function, call.location(), box, 0,
-                                               Type::bool_type());
+          const int ok_tag = result_variant_tag(boxed, "Ok", 0);
+          const int err_tag = result_variant_tag(boxed, "Err", 1);
+
+          const tir::Value observed = function.allocate_value(Type::i32_type());
+          tir::Op tag_op;
+          tag_op.kind = tir::OpKind::AdtTag;
+          tag_op.location = call.location();
+          tag_op.operand = result;
+          tag_op.result = observed;
+          function.add_operation(std::move(tag_op));
+
+          tir::Value expected_ok = function.allocate_value(Type::i32_type());
+          tir::Op ok_constant;
+          ok_constant.kind = tir::OpKind::ConstantInt;
+          ok_constant.location = call.location();
+          ok_constant.integer_value = ok_tag;
+          ok_constant.result = expected_ok;
+          function.add_operation(std::move(ok_constant));
+
+          tir::Value matches = function.allocate_value(Type::bool_type());
+          tir::Op compare;
+          compare.kind = tir::OpKind::Binary;
+          compare.location = call.location();
+          compare.binary_op = tir::BinaryOp::Equal;
+          compare.lhs = observed;
+          compare.rhs = expected_ok;
+          compare.result = matches;
+          function.add_operation(std::move(compare));
+
           const int ok_label = function.allocate_label();
           const int err_label = function.allocate_label();
           tir::Op branch;
           branch.kind = tir::OpKind::BranchCond;
           branch.location = call.location();
-          branch.operand = tag;
+          branch.operand = matches;
           branch.true_label = ok_label;
           branch.false_label = err_label;
           function.add_operation(std::move(branch));
@@ -4740,26 +4805,24 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
           // releases and the CDMM region exits all run before the error leaves.
           emit_deferred_from(0, function);
 
-          const tir::Value error = extract_field(
-              function, call.location(), box, 2, enclosing.result_error_type());
-          const tir::Value idle = zero_value(
-              function, call.location(), enclosing.result_value_type());
-          const tir::Value failed_tag =
-              constant_bool(function, call.location(), false);
+          tir::Value extracted = function.allocate_value(boxed.result_error_type());
+          tir::Op project_error;
+          project_error.kind = tir::OpKind::AdtProject;
+          project_error.location = call.location();
+          project_error.operand = result;
+          project_error.integer_value = err_tag;
+          project_error.field_index = 0;
+          project_error.result = extracted;
+          function.add_operation(std::move(project_error));
+
           tir::Value out = function.allocate_value(enclosing);
-          tir::Op pack;
-          pack.kind = tir::OpKind::AggregatePack;
-          pack.location = call.location();
-          pack.aggregate_elements = {failed_tag, idle, error};
-          pack.slot_name = enclosing.struct_name();
-          pack.result = out;
-          std::string release;
-          if (managed_field_release(enclosing.result_error_type(), function, error,
-                                    release)) {
-            pack.release_fields.push_back(2);
-            pack.release_callees.push_back(std::move(release));
-          }
-          function.add_operation(std::move(pack));
+          tir::Op construct;
+          construct.kind = tir::OpKind::AdtConstruct;
+          construct.location = call.location();
+          construct.integer_value = result_variant_tag(enclosing, "Err", 1);
+          construct.aggregate_elements = {extracted};
+          construct.result = out;
+          function.add_operation(std::move(construct));
 
           tir::Op leave;
           leave.kind = tir::OpKind::Return;
@@ -4771,8 +4834,17 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
           resume.kind = tir::OpKind::Label;
           resume.label_id = ok_label;
           function.add_operation(std::move(resume));
-          return extract_field(function, call.location(), box, 1,
-                               boxed.result_value_type());
+
+          tir::Value payload = function.allocate_value(boxed.result_value_type());
+          tir::Op project_payload;
+          project_payload.kind = tir::OpKind::AdtProject;
+          project_payload.location = call.location();
+          project_payload.operand = result;
+          project_payload.integer_value = ok_tag;
+          project_payload.field_index = 0;
+          project_payload.result = payload;
+          function.add_operation(std::move(project_payload));
+          return payload;
         }
       }
 
