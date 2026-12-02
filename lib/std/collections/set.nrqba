@@ -105,6 +105,7 @@ bool function set_remove<T>(borrow mut ptr Set<T> set, T value, int hash) {
         }
         if ((*set).entries[slot].hash == hash &&
             (*set).entries[slot].value == value) {
+            drop.in_place<T>(&(*set).entries[slot].value);
             (*set).entries[slot].used = false;
             (*set).count = (*set).count - 1;
             return true;
