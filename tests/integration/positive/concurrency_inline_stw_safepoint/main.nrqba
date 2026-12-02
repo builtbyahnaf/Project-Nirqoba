@@ -1,4 +1,4 @@
-async int function tight_loop_worker(int seed) {
+int function tight_loop_body(int seed) {
     // Hold a GC-managed allocation so the function enters the mutator region
     // and emits inline stw_requested safepoint polls in its loop.
     var buf = array.allocate<byte>(8);
@@ -9,6 +9,10 @@ async int function tight_loop_worker(int seed) {
         i = i + 1;
     }
     return acc;
+}
+
+async int function tight_loop_worker(int seed) {
+    return tight_loop_body(seed);
 }
 
 int function main() {
