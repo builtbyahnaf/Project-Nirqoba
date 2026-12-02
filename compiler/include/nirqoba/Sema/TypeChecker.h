@@ -573,6 +573,14 @@ class TypeChecker {
   Type expected_value_type_;
   std::unordered_map<std::string, StructInfo> structs_;
   std::unordered_map<std::string, GenericStructInfo> generic_structs_;
+  // Generic impl templates, keyed by `<interface> for <target>`, and the concrete
+  // struct instances the program asked for, in the order they appeared. The
+  // instance list is the work queue for per-target method cloning.
+  std::unordered_map<std::string, GenericImplInfo> generic_impls_;
+  std::unordered_set<std::string> instantiated_generic_impl_targets_;
+  std::vector<std::tuple<std::string, std::string, std::vector<Type>>>
+      instantiated_generic_structs_;
+  std::vector<PendingGenericImplMethod> pending_generic_impl_methods_;
   // Enum, ADT, const and class catalogs, keyed by the name a declaration introduced.
   std::unordered_map<std::string, EnumInfo> enums_;
   std::unordered_map<std::string, GenericEnumInfo> generic_enums_;
