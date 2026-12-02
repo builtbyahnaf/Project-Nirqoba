@@ -251,6 +251,11 @@ int run_pipeline(const PipelineOptions& options,
     }
   }
   for (const auto& unit : units) {
+    tir_builder.collect_destructors(
+        unit.get() == entry_unit ? string() : unit->name, *unit->ast,
+        *tir_module);
+  }
+  for (const auto& unit : units) {
     tir_builder.lower_module(unit.get() == entry_unit ? string() : unit->name,
                              *unit->ast, *tir_module);
   }

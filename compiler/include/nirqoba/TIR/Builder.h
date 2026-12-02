@@ -19,6 +19,13 @@ class TirBuilder {
 
   std::unique_ptr<tir::Module> lower(const Program& program);
 
+  // Pre-scans one module's `Drop` implementations and records their emitted
+  // link symbols on both the builder and `module` before any module body is
+  // lowered, so cross-module generics and value/pointer teardowns see every
+  // destructor regardless of module lowering order.
+  void collect_destructors(const std::string& symbol_prefix,
+                           const Program& program, tir::Module& module);
+
   // Lowers one module of a multi-file program. `symbol_prefix` is empty for the
   // root module (functions keep their bare names so `main` links) and the module
   // name otherwise, producing `module.function` symbols that calls resolve to.

@@ -301,10 +301,34 @@ unique_ptr<tir::Module> TirBuilder::lower(const Program& program) {
   return module;
 }
 
+void TirBuilder::collect_destructors(const string& symbol_prefix,
+                                     const Program& program,
+                                     tir::Module& module) {
+  for (const Program::ImplMethodLink& link : program.impl_methods()) {
+    if (link.declaration == nullptr || !link.declaration->is_destructor())
+      continue;
+    const std::string& interface = link.interface_name;
+    const bool drop_interface =
+        interface == "Drop" ||
+        (interface.size() > 5 &&
+         interface.compare(interface.size() - 5, 5, ".Drop") == 0);
+    if (!drop_interface) continue;
+    const std::string symbol =
+        link.declaration->has_link_symbol()
+            ? link.declaration->link_symbol()
+            : (symbol_prefix.empty()
+                   ? link.declaration->name()
+                   : symbol_prefix + "." + link.declaration->name());
+    destructor_symbols_[link.target_name] = symbol;
+    module.register_destructor(link.target_name, symbol);
+  }
+}
+
 void TirBuilder::lower_module(const string& symbol_prefix, const Program& program,
                               tir::Module& module) {
   symbol_prefix_ = symbol_prefix;
   current_module_ = &module;
+  collect_destructors(symbol_prefix, program, module);
   register_interface_catalog(program);
   for (const auto& function : program.functions()) {
     // An extern declaration names a C symbol: there is no body to lower, and the
@@ -6032,8 +6056,13 @@ void TirBuilder::register_interface_catalog(const Program& program) {
         (interface.size() > 5 &&
          interface.compare(interface.size() - 5, 5, ".Drop") == 0);
     if (!drop_interface) continue;
-    destructor_symbols_[link.target_name] =
-        qualified_symbol(link.declaration->name());
+    const std::string symbol =
+        link.declaration->has_link_symbol()
+            ? link.declaration->link_symbol()
+            : qualified_symbol(link.declaration->name());
+    destructor_symbols_[link.target_name] = symbol;
+    if (current_module_ != nullptr)
+      current_module_->register_destructor(link.target_name, symbol);
   }
 }
 
