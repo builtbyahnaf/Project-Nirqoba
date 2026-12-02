@@ -8140,6 +8140,106 @@ void TypeChecker::flush_generic_instances(Program& program) {
   pending_generic_functions_.clear();
 }
 
+void TypeChecker::instantiate_generic_impls(const std::string& base,
+                                            const std::string& canonical,
+                                            const std::vector<Type>& type_args) {
+  // One pass per concrete target: the caller walks the instance list in order,
+  // and a target is cloned once however many times the program names it.
+  if (!instantiated_generic_impl_targets_.insert(canonical).second) return;
+  for (const auto& entry : generic_impls_) {
+    const GenericImplInfo& info = entry.second;
+    if (info.target_name != base) continue;
+    TypeSubstitution substitution;
+    for (size_t i = 0; i < info.type_parameters.size() && i < type_args.size(); ++i)
+      substitution.emplace(info.type_parameters[i], type_args[i]);
+    const bool destructor_block = is_drop_interface(info.interface_name);
+    const std::string impl_key = info.interface_name + " for " + canonical;
+    auto cataloged = impls_.find(impl_key);
+    if (cataloged == impls_.end()) {
+      ImplInfo entry;
+      entry.interface_name = info.interface_name;
+      entry.target_name = canonical;
+      cataloged = impls_.emplace(impl_key, std::move(entry)).first;
+    }
+    for (const FunctionDecl* source : info.methods) {
+      if (source == nullptr) continue;
+      const std::string instance_name =
+          base + "_" + info.interface_name + "_" + source->name();
+      const std::string symbol = mangle_generic_symbol(instance_name, type_args);
+      std::unique_ptr<FunctionDecl> instance =
+          instantiate_generic_function(*source, symbol, substitution);
+      if (!instance) continue;
+      instance->set_monomorphization(instance_name, type_args);
+      instance->set_link_symbol(symbol);
+      // The receiver is the concrete aggregate behind the block's pointer. The
+      // clone's body still writes `self.field`, which now names a laid-out type.
+      if (!instance->parameters().empty()) {
+        Parameter& self = instance->parameters().front();
+        self.name = "self";
+        self.type = Type::pointer_type(Type::struct_type(canonical));
+        self.borrowed = true;
+        self.mutable_borrow = true;
+      }
+      // The clone is registered here, while the concrete target is being
+      // instantiated, so a call written after it resolves: `values.size()` names
+      // the method the target's instantiation created. Only the body waits.
+      resolve_declaration_types(*instance);
+      functions_[symbol] = make_signature(*instance, symbol, info.module_name);
+      cataloged->second.methods.emplace(source->name(), instance.get());
+      // `value.method(...)` resolves through the class catalog, which is how a
+      // hand-written `impl` block's methods become callable. The instance is keyed
+      // by the concrete target, so `Registry<int>` and `Registry<string>` answer
+      // with their own clones.
+      if (!destructor_block) {
+        ClassInfo& callable = classes_[canonical];
+        callable.name = canonical;
+        callable.methods[source->name()] = instance.get();
+      }
+      if (destructor_block) {
+        instance->mark_destructor();
+        destructors_[canonical] = instance.get();
+      }
+      if (info.program != nullptr) {
+        info.program->impl_methods().push_back(Program::ImplMethodLink{
+            info.interface_name, canonical, source->name(), instance.get()});
+      }
+      PendingGenericImplMethod pending;
+      pending.declaration = std::move(instance);
+      pending.interface_name = info.interface_name;
+      pending.receiver = canonical;
+      pending.symbol = symbol;
+      pending.instance_name = instance_name;
+      pending.module_name = info.module_name;
+      pending.program = info.program;
+      pending.is_destructor = destructor_block;
+      pending_generic_impl_methods_.push_back(std::move(pending));
+    }
+  }
+}
+
+void TypeChecker::flush_generic_impl_instances() {
+  // A clone's body may name another generic target, which queues its own clones,
+  // so the queue is drained rather than read once.
+  while (!pending_generic_impl_methods_.empty()) {
+  std::vector<PendingGenericImplMethod> queued;
+  queued.swap(pending_generic_impl_methods_);
+  for (PendingGenericImplMethod& pending : queued) {
+    Program* program = pending.program != nullptr ? pending.program : current_program_;
+    if (program == nullptr) continue;
+    Program* saved_program = current_program_;
+    const std::string saved_module = current_module_;
+    current_program_ = program;
+    if (!pending.module_name.empty()) current_module_ = pending.module_name;
+    // The signature, the catalog entry and the TIR link were registered when the
+    // target was instantiated; only the body waits for a complete catalog.
+    check_function(*pending.declaration);
+    program->functions().push_back(std::move(pending.declaration));
+    current_program_ = saved_program;
+    current_module_ = saved_module;
+  }
+  }
+}
+
 // --------------------- function-level state save and restore -------------------
 
 TypeChecker::FunctionStateSnapshot TypeChecker::capture_function_state() const {
