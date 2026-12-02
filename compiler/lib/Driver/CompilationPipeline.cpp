@@ -190,6 +190,28 @@ int run_pipeline(const PipelineOptions& options,
     search_paths.emplace_back(path);
   }
 
+  // The standard library lives beside the program: walk up from each root source
+  // until a `lib/std` directory is found. Its modules resolve by their own file
+  // name, so `import result;` finds lib/std/result.nrqba and `import list;` finds
+  // lib/std/collections/list.nrqba, whether the program is a test fixture or a
+  // project with its own copy of the library.
+  for (const fs::path& root : root_paths) {
+    std::error_code walk_error;
+    fs::path directory = fs::absolute(root, walk_error).parent_path();
+    for (int depth = 0; depth < 8 && !directory.empty(); ++depth) {
+      const fs::path std_directory = directory / "lib" / "std";
+      if (fs::is_directory(std_directory)) {
+        search_paths.push_back(std_directory);
+        search_paths.push_back(std_directory / "collections");
+        search_paths.push_back(directory / "lib");
+        break;
+      }
+      const fs::path parent = directory.parent_path();
+      if (parent == directory) break;
+      directory = parent;
+    }
+  }
+
   ModuleResolver resolver(diagnostics, move(search_paths));
   vector<unique_ptr<ModuleUnit>> units = resolver.resolve(root_paths);
 
