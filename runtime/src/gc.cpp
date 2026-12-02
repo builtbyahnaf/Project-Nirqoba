@@ -386,6 +386,11 @@ struct GcPage {
   // reclamation path therefore has to see this at zero; a page that carries an
   // uncommitted object falls back to the per-object sweep, which only frees the
   // starts it can actually see.
+  // Cycle epoch in which a mutator reserved a TLAB slab or spare run from this
+  // page during an active cycle. Whole-page `all_dead` reclamation must not
+  // wipe free spans or re-release `[0..used)` on such a page while a mutator
+  // still owns reserved storage inside it.
+  uint64_t tlab_reserved_cycle = 0;
   std::atomic<uint32_t> uncommitted_objects{0};
 };
 
@@ -4330,7 +4335,8 @@ bool sweep_chunk_locked(size_t budget_bytes) {
       // filling - and the next reservation on the page would zero the header of
       // an object the collector is then asked to trace.
       const bool no_uncommitted =
-          page->uncommitted_objects.load(std::memory_order_relaxed) == 0;
+          page->uncommitted_objects.load(std::memory_order_relaxed) == 0 &&
+          page->tlab_reserved_cycle != active_cycle_epoch;
       const bool all_dead = no_uncommitted &&
           (active_collection_is_minor
                ? (live == young && page->marked_objects == 0 &&
@@ -5099,6 +5105,8 @@ bool reserve_spare_runs_locked(MutatorState& mutator, size_t minimum_span,
                                              minimum_span, page, runs, kind,
                                              nullptr);
   if (taken == 0) return false;
+  if (collection_phase.load(std::memory_order_relaxed) != CollectionPhase::Idle)
+    page->tlab_reserved_cycle = active_cycle_epoch;
   for (size_t index = 0; index < taken; ++index) {
     MutatorState::SpareRun& spare = mutator.spare_runs[mutator.spare_run_count];
     spare.page = page;
@@ -5600,6 +5608,7 @@ void reset_page_gc_metadata_locked(GcPage& page) {
   page.retired = false;
   page.pending_start_count = 0;
   page.starts_pending = false;
+  page.tlab_reserved_cycle = 0;
   page.uncommitted_objects.store(0, std::memory_order_relaxed);
   // The objects that named this page's shared-field table are gone with them. A
   // table that survived into the new class would release the shared references
@@ -6792,6 +6801,9 @@ bool reserve_tlab_locked(MutatorState& mutator, size_t minimum_span,
                                           minimum_span, run_offset, run_span,
                                           kind, nullptr);
     if (!reused) return false;
+    if (collection_phase.load(std::memory_order_relaxed) !=
+        CollectionPhase::Idle)
+      reused->tlab_reserved_cycle = active_cycle_epoch;
     install_tlab(mutator, reused, run_offset, run_span);
     return true;
   };
@@ -6877,6 +6889,8 @@ bool reserve_tlab_locked(MutatorState& mutator, size_t minimum_span,
       whole_object_grant(std::min(kGcTlabBytes, available), minimum_span);
   if (reserve < minimum_span) return false;
   unretire_page_locked(*page);
+  if (collection_phase.load(std::memory_order_relaxed) != CollectionPhase::Idle)
+    page->tlab_reserved_cycle = active_cycle_epoch;
   install_tlab(mutator, page, page->used, reserve);
   page->used += reserve;
   note_page_tail_locked(*page);
@@ -7085,6 +7099,9 @@ bool reserve_h0_tlab_locked(MutatorState& mutator,
     mutator.h0_slab_end = nullptr;
   };
   if (taken != 0) {
+    if (collection_phase.load(std::memory_order_relaxed) !=
+        CollectionPhase::Idle)
+      run_page->tlab_reserved_cycle = active_cycle_epoch;
     for (size_t index = 0; index < taken; ++index) {
       if (mutator.spare_run_count == MutatorState::kSpareRunCapacity) break;
       MutatorState::SpareRun& spare =
@@ -7107,6 +7124,8 @@ bool reserve_h0_tlab_locked(MutatorState& mutator,
       whole_object_grant(std::min(kGcTlabBytes, available), slot);
   if (reserve < slot) return false;
   release_h0_tail();
+  if (collection_phase.load(std::memory_order_relaxed) != CollectionPhase::Idle)
+    page->tlab_reserved_cycle = active_cycle_epoch;
   install_h0_tlab(mutator, page, page->used, reserve, layout, slot);
   page->used += reserve;
   note_page_tail_locked(*page);
