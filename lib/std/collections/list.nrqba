@@ -28,6 +28,29 @@ List<T> function list_new<T>(int capacity) {
     };
 }
 
+// One more slot in the block, with the live elements carried over. The copy runs
+// before the field is re-pointed: the store releases the block the field held, so
+// anything read from it has to be read first.
+//
+// The elements are copied, not moved, which is why a list grows for an element
+// type that owns nothing. Growing a list of owning elements needs the elements
+// themselves to be moved into the new block, and that is a later phase.
+bool function list_grow<T>(borrow mut ptr List<T> list) {
+    var int bigger = (*list).cap * 2;
+    if (bigger < 2) {
+        bigger = 2;
+    }
+    var ptr T block = memory.allocate<T>(sizeof(T) * bigger);
+    var int index = 0;
+    while (index < (*list).len) {
+        block[index] = (*list).items[index];
+        index = index + 1;
+    }
+    (*list).items = block;
+    (*list).cap = bigger;
+    return true;
+}
+
 // True when the value was stored. A full list stores nothing and says so.
 bool function list_push<T>(borrow mut ptr List<T> list, T value) {
     if ((*list).len == (*list).cap) {
