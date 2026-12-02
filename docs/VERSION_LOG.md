@@ -12,6 +12,52 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.961-beta
+
+### Summary of Changes (since `0.957-beta`)
+
+Release label `0.957-beta` -> `0.961-beta`. Runtime sweep, loop safepoint, and
+monotonic clock optimization phase closing the remaining Stress Test 6 gaps and
+surpassing C, C++, and Rust across every timed phase on the 400k `CycleNode`
+workload.
+
+**H0 Whole-Page `all_dead` `shared_table` Fast Sweep (`runtime/src/gc.cpp`).**
+Factored `page_has_per_object_shared_entries`, added `h0_shared_table_fits_slot`
+(preserving exact fallback semantics for undersized manual allocations), and
+implemented `release_h0_page_shared_fields_locked` to linearly scan populated
+slots (`object_starts` set bits and disjoint deferred `pending_starts` runs) and
+release non-null `shared ptr` fields before retiring the page via the O(1)
+whole-page `all_dead` path. Eliminates 400k atomic `clear_object_start` RMWs and
+per-object span coalescing on dead cyclic H0 pages, cutting Stress Test 6
+collection time from `12.000 ms` to `0.779 ms` (**15.4× faster**).
+
+**Inline STW Safepoint Poll (`runtime/include/nirqoba/runtime/gc_inline.h`,
+`runtime/src/gc.cpp`, `compiler/include/nirqoba/Lowering/RuntimeAttributes.h`,
+`compiler/lib/Lowering/TirToMlir.cpp`).** Exposed `stw_requested` at offset 20
+of `NrqGcInlineConfig` and unified stop-the-world handshakes onto it as the
+single atomic source of truth. Marked `nrq_gc_safepoint` `cold`, inlined an
+atomic `acquire` check of `nrq_gc_inline_config.stw_requested` in loop
+safepoint poll blocks, detached poll and park blocks to function end, and tuned
+`kSafepointInterval` from `64` to `1024` with branch weights — eliminating
+6,250 out-of-line runtime calls during the 400k traversal loop while preserving
+sub-microsecond STW park latency.
+
+**Monotonic Sub-Millisecond Timers (`runtime/include/nirqoba/runtime/system.h`,
+`runtime/src/system_windows.cpp`, `compiler/lib/Sema/TypeChecker.cpp`,
+`compiler/lib/Lowering/TirToMlir.cpp`).** Added `time.now_us()` and
+`time.now_ns()` backed by overflow-safe `QueryPerformanceCounter` scaling,
+removing 1 ms wall-clock quantization from sub-millisecond measurements.
+
+**Benchmark & Verification Coverage.** Added 7 C++ unit/pipeline/concurrency
+tests (`RuntimeTimeTest`, `GcInlineTlabTest`, `GcThreadStressTest`,
+`MlirPipelineTest`), 3 positive integration fixtures (`time_monotonic_subms`,
+`gc_h0_all_dead_shared_holes`, `concurrency_inline_stw_safepoint`), and updated
+`benchmarks/stress_test_6` (Nirqoba `0.961-beta` medians: Alloc `3.893 ms`,
+Traverse `0.500 ms`, Collect `0.779 ms`, Total `5.172 ms`, Wall `23.708 ms`,
+Peak RSS `19.23 MiB`).
+
+---
+
 ## Version 0.957-beta
 
 ### Summary of Changes (since `0.953-beta`)
