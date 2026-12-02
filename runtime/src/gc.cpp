@@ -4326,6 +4326,10 @@ bool sweep_chunk_locked(size_t budget_bytes) {
         sweep_cursor.word = 0;
         continue;
       }
+      // Ensure any deferred TLAB window runs have written their start bits
+      // before the sweeper inspects the bitmap; otherwise an unprobed page
+      // would skip live/dead objects whose start bits were still pending.
+      if (page->starts_pending) materialize_page_starts_locked(*page);
       // Snapshot the word. A mutator may set a start bit between slices, but
       // that object's birth epoch is past this cycle and it is skipped below.
       // Only this sweep clears start bits, and only for objects it has already
