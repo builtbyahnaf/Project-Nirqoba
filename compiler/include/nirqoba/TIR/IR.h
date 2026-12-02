@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -454,8 +455,25 @@ class Module {
   std::vector<std::unique_ptr<Function>>& functions() { return functions_; }
   const std::vector<std::unique_ptr<Function>>& functions() const { return functions_; }
 
+  // Maps concrete struct type names to their emitted `Drop::drop` link symbols
+  // across all modules so MLIR lowering can invoke user destructors even when
+  // a value is heap-allocated or returned from a call rather than built by a
+  // local AggregatePack literal.
+  void register_destructor(std::string type_name, std::string symbol) {
+    if (!type_name.empty() && !symbol.empty())
+      destructors_[std::move(type_name)] = std::move(symbol);
+  }
+  const std::unordered_map<std::string, std::string>& destructors() const {
+    return destructors_;
+  }
+  std::string destructor_for(const std::string& type_name) const {
+    const auto found = destructors_.find(type_name);
+    return found != destructors_.end() ? found->second : std::string{};
+  }
+
  private:
   std::vector<std::unique_ptr<Function>> functions_;
+  std::unordered_map<std::string, std::string> destructors_;
 };
 
 }  // namespace nirq::tir
