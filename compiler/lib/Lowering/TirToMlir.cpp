@@ -5840,7 +5840,23 @@ class FunctionTranslator {
         if (promoted_slots_.slots.count(op.lhs.id) != 0) return true;
         mlir::Value ptr = get(op.lhs);
         mlir::Value val = get(op.operand);
-        if (!ptr || !val) return true;
+        if (!ptr || !val) return true;
+        // An owned field being pointed at a fresh block: release the block it held
+        // first, or the storage it named is unreachable. The elements moved into
+        // the new block run no destructor here - the field's teardown is what
+        // destroys whatever the field ends up holding.
+        if (op.releases_previous_allocation) {
+          auto previous_load = builder_.create<mlir::LLVM::LoadOp>(
+              loc, llvm_ptr_type(ctx_), ptr);
+          previous_load.setAlignment(8);
+          mlir::Value previous = previous_load.getResult();
+          auto release = ensure_runtime_fn(module_, builder_,
+                                           "nrq_memory_deallocate_checked",
+                                           mlir::LLVM::LLVMVoidType::get(ctx_),
+                                           {llvm_ptr_type(ctx_)});
+          builder_.create<mlir::LLVM::CallOp>(loc, release,
+                                              mlir::ValueRange{previous});
+        }
         // A store into a field that holds a reference count is two ownership
         // operations: the value joins the field's ownership and whatever the field
         // held leaves it. `nullptr` is the case the value's own type cannot announce
