@@ -1,0 +1,23 @@
+import set;
+import hashmap;
+
+// A `Set<T>` from the standard library. An entry carries the element itself, and
+// the table is released by the CDMM field walk with the set.
+int function main() {
+    var ptr set.Set<int> seen =
+        memory.allocate<set.Set<int>>(sizeof(set.Set<int>));
+    (*seen).entries = memory.allocate<set.SetEntry<int>>(
+        sizeof(set.SetEntry<int>) * 8);
+    (*seen).capacity = 8;
+    (*seen).count = 0;
+
+    print(set.set_add<int>(seen, 7, hashmap.hash_int(7)));
+    print(set.set_add<int>(seen, 7, hashmap.hash_int(7)));
+    print(set.set_add<int>(seen, 11, hashmap.hash_int(11)));
+    print(set.set_len<int>(seen));
+    print(set.set_contains<int>(seen, 7, hashmap.hash_int(7)));
+    print(set.set_contains<int>(seen, 9, hashmap.hash_int(9)));
+    print(set.set_remove<int>(seen, 7, hashmap.hash_int(7)));
+    print(set.set_len<int>(seen));
+    return 0;
+}
