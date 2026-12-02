@@ -4218,8 +4218,12 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
                        "cannot replace an aggregate while a borrow of one of its fields is live");
     return;
   }
+  const bool indexed_member_target =
+      assignment.target().kind() == Expr::Kind::MemberAccess &&
+      static_cast<const MemberAccessExpr&>(assignment.target()).base().kind() ==
+          Expr::Kind::Index;
   if (assignment.target().kind() == Expr::Kind::MemberAccess &&
-      contains_owned_array(target_type)) {
+      !indexed_member_target && contains_owned_array(target_type)) {
     const Symbol* owner = symbols_.lookup(field_owner);
     // A `borrow mut ptr` receiver names an aggregate the caller owns and has
     // already initialized. Its block is live, and replacing it is what the callee
@@ -4480,6 +4484,30 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
     symbols_.set_capture_free_c_symbol(assignment.name(), std::move(c_sym));
   }
   consume_field_move(const_cast<Expr&>(assignment.value()), target_type);
+  // Storing an owning or Drop-implementing local/parameter into an indexed
+  // container slot (`items[i] = value` or `entries[slot].key = key`) transfers
+  // ownership into the buffer so the source's scope/parameter cleanup does not
+  // destroy the moved element.
+  if ((assignment.target().kind() == Expr::Kind::Index || indexed_member_target) &&
+      assignment.value().kind() == Expr::Kind::Name) {
+    const bool slot_owns_element =
+        target_type.is_owned_string() || target_type.is_owned_pointer() ||
+        target_type.is_owned_array() || target_type.is_dynamic_array() ||
+        target_type.is_soa() || contains_owned_array(target_type) ||
+        (target_type.is_struct() &&
+         find_destructor(target_type.struct_name()) != nullptr);
+    if (slot_owns_element) {
+      const auto& source_name = static_cast<const NameExpr&>(assignment.value());
+      const Symbol* source = symbols_.lookup(source_name.name());
+      if (source && !source->moved && !source->borrowed &&
+          !source->shared_allocation) {
+        const_cast<Expr&>(assignment.value()).set_transfers_ownership(true);
+        symbols_.mark_name_moved(source_name.name());
+        if (source->allocation_id != 0)
+          symbols_.mark_allocation_moved(source->allocation_id);
+      }
+    }
+  }
   if (assignment.is_simple_name() && symbol && symbol->is_mutable() &&
       ((target_type.is_pointer() && !target_type.is_c_function_pointer()) ||
        target_type.is_owned_array() ||
