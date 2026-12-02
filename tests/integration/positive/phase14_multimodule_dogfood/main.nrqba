@@ -1,8 +1,9 @@
+import result;
 import dogfood;
 
 // The error arrives from another module and leaves through this frame, so the
 // defer below is the evidence that a propagated failure unwinds like a return.
-Result<int, string> function attempt(int value) {
+result.Result<int, string> function attempt(int value) {
     defer print("release");
     var scaled = dogfood.triple_checked(value)?;
     return result.ok(scaled + 1);
