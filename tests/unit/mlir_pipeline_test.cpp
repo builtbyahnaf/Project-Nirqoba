@@ -1174,10 +1174,13 @@ TEST(MlirPipelineTest, LoopSafepointPollsInlineStwFlagBeforeColdCall) {
   constexpr const char* source = R"nrqba(
 struct Node {
     int value;
+    shared ptr Node next;
 }
 
 int function main() {
-    var int total = 0;
+    var node = memory.allocate<Node>(sizeof(Node));
+    *node = Node { value: 1, next: nullptr };
+    var int total = (*node).value;
     var int i = 0;
     while (i < 5000) {
         total = total + i;
