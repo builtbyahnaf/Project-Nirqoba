@@ -1,0 +1,16 @@
+struct Buffer {
+    owned ptr int items;
+    int cap;
+}
+
+void function wrong(borrow mut ptr Buffer buffer) {
+    (*buffer).items = memory.allocate<byte>(sizeof(byte) * 2);
+}
+
+int function main() {
+    var ptr Buffer buffer = memory.allocate<Buffer>(sizeof(Buffer));
+    (*buffer).items = memory.allocate<int>(sizeof(int));
+    (*buffer).cap = 1;
+    wrong(buffer);
+    return 0;
+}
