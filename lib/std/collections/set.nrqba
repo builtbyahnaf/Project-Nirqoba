@@ -1,0 +1,112 @@
+module set;
+
+// A set of `T`.
+//
+// An entry is the element itself plus the flag that says the slot is taken. The
+// table is one owned block, so the CDMM field walk releases it with the set; the
+// elements are compared with the language's own `==`, which is concrete by the
+// time a call is instantiated. The capacity is fixed at construction.
+struct SetEntry<T> {
+    bool used;
+    int hash;
+    T value;
+}
+
+struct Set<T> {
+    owned ptr SetEntry<T> entries;
+    int capacity;
+    int count;
+}
+
+Set<T> function set_new<T>(int capacity) {
+    var int room = capacity;
+    if (room < 1) {
+        room = 1;
+    }
+    var ptr SetEntry<T> block =
+        memory.allocate<SetEntry<T>>(sizeof(SetEntry<T>) * room);
+    var int index = 0;
+    while (index < room) {
+        block[index].used = false;
+        index = index + 1;
+    }
+    return Set<T> { entries: block, capacity: room, count: 0 };
+}
+
+int function set_slot(int hash, int capacity) {
+    var int slot = hash % capacity;
+    if (slot < 0) {
+        slot = slot + capacity;
+    }
+    return slot;
+}
+
+bool function set_contains<T>(borrow ptr Set<T> set, T value, int hash) {
+    var int slot = set.set_slot(hash, (*set).capacity);
+    var int probes = 0;
+    while (probes < (*set).capacity) {
+        if (!(*set).entries[slot].used) {
+            return false;
+        }
+        if ((*set).entries[slot].hash == hash &&
+            (*set).entries[slot].value == value) {
+            return true;
+        }
+        slot = (slot + 1) % (*set).capacity;
+        probes = probes + 1;
+    }
+    return false;
+}
+
+// True when the value was added; false when it was already there or the table is
+// full.
+bool function set_add<T>(borrow mut ptr Set<T> set, T value, int hash) {
+    var int slot = set.set_slot(hash, (*set).capacity);
+    var int probes = 0;
+    while (probes < (*set).capacity) {
+        if (!(*set).entries[slot].used) {
+            if ((*set).count * 2 >= (*set).capacity) {
+                return false;
+            }
+            (*set).entries[slot].used = true;
+            (*set).entries[slot].hash = hash;
+            (*set).entries[slot].value = value;
+            (*set).count = (*set).count + 1;
+            return true;
+        }
+        if ((*set).entries[slot].hash == hash &&
+            (*set).entries[slot].value == value) {
+            return false;
+        }
+        slot = (slot + 1) % (*set).capacity;
+        probes = probes + 1;
+    }
+    return false;
+}
+
+bool function set_remove<T>(borrow mut ptr Set<T> set, T value, int hash) {
+    var int slot = set.set_slot(hash, (*set).capacity);
+    var int probes = 0;
+    while (probes < (*set).capacity) {
+        if (!(*set).entries[slot].used) {
+            return false;
+        }
+        if ((*set).entries[slot].hash == hash &&
+            (*set).entries[slot].value == value) {
+            (*set).entries[slot].used = false;
+            (*set).count = (*set).count - 1;
+            return true;
+        }
+        slot = (slot + 1) % (*set).capacity;
+        probes = probes + 1;
+    }
+    return false;
+}
+
+int function set_len<T>(borrow ptr Set<T> set) {
+    return (*set).count;
+}
+
+int function set_capacity<T>(borrow ptr Set<T> set) {
+    return (*set).capacity;
+}
