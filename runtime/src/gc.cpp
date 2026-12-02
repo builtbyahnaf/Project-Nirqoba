@@ -1563,7 +1563,9 @@ size_t registered_mutator_count = 0;
 std::atomic<size_t> parked_mutator_count{0};
 // Read by every safepoint poll without a lock. Writers hold mutator_mutex and
 // publish with release ordering; waiters re-check while holding that mutex.
-std::atomic<bool> collection_requested{false};
+// Stop-the-world request flag lives directly in `nrq_gc_inline_config.stw_requested`
+// so compiled loop safepoints and runtime park checks share one atomic source of
+// truth inside the read-mostly inline-config cache line.
 thread_local bool thread_is_collector = false;
 thread_local MutatorState thread_mutator;
 // Objects whose page cannot be walked by a start bitmap, in publication order.
@@ -3121,12 +3123,14 @@ void publish_tlab_locked(MutatorState& mutator) {
 }
 
 bool collection_is_requested() {
-  return collection_requested.load(std::memory_order_acquire);
+  return std::atomic_ref<uint32_t>(nrq_gc_inline_config.stw_requested)
+             .load(std::memory_order_acquire) != 0u;
 }
 
 void wait_until_not_requested(std::unique_lock<std::mutex>& lock) {
   mutator_condition.wait(lock, [] {
-    return !collection_requested.load(std::memory_order_acquire);
+    return std::atomic_ref<uint32_t>(nrq_gc_inline_config.stw_requested)
+               .load(std::memory_order_acquire) == 0u;
   });
 }
 
@@ -3160,13 +3164,15 @@ void stop_mutators() {
   }
   // Mutators observe the request at their next safepoint poll, so raising it only
   // has to wake this collector once each mutator reports in.
-  collection_requested.store(true, std::memory_order_release);
+  std::atomic_ref<uint32_t>(nrq_gc_inline_config.stw_requested)
+      .store(1u, std::memory_order_release);
   collector_condition.wait(lock, [] { return all_mutators_parked(); });
 }
 
 void resume_mutators() {
   std::lock_guard<std::mutex> lock(mutator_mutex);
-  collection_requested.store(false, std::memory_order_release);
+  std::atomic_ref<uint32_t>(nrq_gc_inline_config.stw_requested)
+      .store(0u, std::memory_order_release);
   mutator_condition.notify_all();
 }
 
@@ -9856,6 +9862,8 @@ static_assert(offsetof(NrqGcInlineConfig, accounting_batch) == 8,
               "NrqGcInlineConfig::accounting_batch offset mismatch");
 static_assert(offsetof(NrqGcInlineConfig, store_barrier) == 16,
               "NrqGcInlineConfig::store_barrier offset mismatch");
+static_assert(offsetof(NrqGcInlineConfig, stw_requested) == 20,
+              "NrqGcInlineConfig::stw_requested offset mismatch");
 static_assert(std::atomic_ref<uint64_t>::is_always_lock_free,
               "NrqGcInlineConfig::packed_state must be lock-free");
 static_assert(std::atomic_ref<size_t>::is_always_lock_free,
