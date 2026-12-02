@@ -12,6 +12,52 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.957-beta
+
+### Summary of Changes (since `0.953-beta`)
+
+Release label `0.953-beta` -> `0.957-beta`. CDMM runtime hardening phase
+resolving both P0 runtime defects (`KD-001` and `KD-002`) and expanding
+concurrent collection stress coverage across `Task<T>`, `launch`, `Channel<T>`,
+`List<List<int>>`, and `HashMap<string_owned, string_owned>`.
+
+**KD-001 — Headerless Full-GC Mark-Loss Race Resolved (`runtime/src/gc.cpp`).**
+Eliminated `Preparing`-phase mark poisoning in `mark_value_locked`,
+`store_root_value_locked`, and `nrq_gc_root_copy` (barriers now mark strictly
+during `Marking` and `Sweeping`, never setting mark bits before
+`prepare_cycle_locked` resets `active_mark`), upgraded Dekker store-load fences
+in `begin_fast_barrier()` and `begin_cycle()` to `std::memory_order_seq_cst`,
+routed `nrq_gc_root_store` through the fast-barrier handshake while guarding
+`*slot == value` against active-cycle address reuse, stopped stamping
+pre-snapshot TLAB flushes in `Preparing` with `cycle - 1` birth bits,
+materialized deferred `page->starts_pending` runs before bitmap sweeping,
+preserved overwritten slots and newborn children across `Sweeping`, synchronized
+`nrq_gc_mutator_leave` against stop-the-world handshakes, cleared stale H0 TLAB
+cursors on page-generation rollover, and converted `mark_bits`, `born_bits`,
+`object_starts`, and `h0_states` operations to `std::atomic_ref`.
+
+**KD-002 — H0 TLAB Performance Inversion & Inline Bump Lowering Resolved
+(`runtime/src/gc.cpp`, `runtime/include/nirqoba/runtime/gc_inline.h`,
+`compiler/lib/Lowering/TirToMlir.cpp`).** Fixed `nrq_gc_register_shared_fields`
+to resolve unpublished H0 TLAB pages directly via the active TLS H0 page and
+`page_directory`, eliminating the per-object `std::unordered_map` RSS and lock
+overhead (plus lock-free `field_entry_count` checks during sweep). Added
+`clamp_h0_window` and `MutatorState::h0_slab_end` to remove double-counting in
+`nrq_gc_inline_try_allocate_h0`, introduced an adaptive 4 KiB -> 64 KiB H0 TLAB
+slab ramp with bounded free-run batching, extended `summarize_mutator_regions`
+for GC-classified `memory.allocate` sites, and emitted an inline H0 TLAB
+bump-pointer fast path (`emit_inline_h0_planned_allocation`) directly at
+`nrq_gc_allocate_planned` sites.
+
+**Concurrency Stress & Regression Coverage.** Added 5 C++ unit regression tests
+(`GcThreadStressTest` and `GcInlineTlabTest`), 4 positive integration stress
+fixtures (`concurrency_list_matrix_gc_stress`, `concurrency_hashmap_owned_stress`,
+`concurrency_collections_cyclic_gc_stress`, `gc_h0_tlab_cyclic_churn`), and 3
+memory-model fixtures (`concurrency_list_channel_gc_stress`,
+`concurrency_hashmap_owned_gc_stress`, `gc_h0_tlab_shared_fields`).
+
+---
+
 ## Version 0.953-beta
 
 ### Summary of Changes (since `0.951-beta`)
