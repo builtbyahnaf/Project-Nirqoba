@@ -855,8 +855,108 @@ const FunctionDecl* TypeChecker::find_destructor(
   return found != destructors_.end() ? found->second : nullptr;
 }
 
+void TypeChecker::register_generic_impl(const ImplDecl& impl, Program& program) {
+  (void)program;
+  const InterfaceInfo* iface = find_interface(impl.interface_name());
+  if (iface == nullptr) {
+    diagnostics_.error(diag::kUndefinedName, impl.location(),
+                       "unknown interface '" + impl.interface_name() + "'");
+    return;
+  }
+  const GenericStructInfo* target = find_generic_struct(impl.target_name());
+  if (target == nullptr) {
+    if (find_struct(impl.target_name()) != nullptr) {
+      diagnostics_.error(diag::kTypeMismatch, impl.location(),
+                         "'" + impl.target_name() + "' is not generic; 'impl<...> " +
+                             iface->name + " for " + impl.target_name() +
+                             "' names type parameters the target does not use");
+      return;
+    }
+    diagnostics_.error(diag::kUndefinedName, impl.location(),
+                       "unknown type '" + impl.target_name() + "' in 'impl " +
+                           iface->name + " for " + impl.target_name() + "<...>'");
+    return;
+  }
+  if (impl.type_parameters().size() != target->type_parameters.size()) {
+    diagnostics_.error(diag::kTypeMismatch, impl.location(),
+                       "'impl<...> " + iface->name + " for " + impl.target_name() +
+                           "' has to introduce one type parameter per type parameter "
+                           "of '" + target->name + "', which declares " +
+                           to_string(target->type_parameters.size()));
+    return;
+  }
+  // The target's arguments have to be the block's own parameters: `impl<T> Drop
+  // for Registry<T>` is a template, `impl<T> Drop for Registry<int>` would be a
+  // single implementation that merely happens to introduce a parameter.
+  for (const Type& argument : impl.target_arguments()) {
+    bool is_parameter = false;
+    if (argument.is_struct() && !argument.has_type_arguments()) {
+      for (const std::string& parameter : impl.type_parameters())
+        if (parameter == argument.struct_name()) is_parameter = true;
+    }
+    if (!is_parameter) {
+      diagnostics_.error(diag::kTypeMismatch, impl.location(),
+                         "'impl<...> " + iface->name + " for " +
+                             impl.target_name() +
+                             "' has to be written against its own type "
+                             "parameters, not '" + argument.to_string() + "'");
+      return;
+    }
+  }
+  const std::string key = iface->name + " for " + impl.target_name();
+  if (generic_impls_.count(key) != 0 || impls_.count(key) != 0) {
+    diagnostics_.error(diag::kDuplicateName, impl.location(),
+                       "'" + impl.target_name() + "' already implements '" +
+                           iface->name + "'");
+    return;
+  }
+
+  GenericImplInfo info;
+  info.interface_name = iface->name;
+  info.target_name = impl.target_name();
+  info.type_parameters = impl.type_parameters();
+  info.location = impl.location();
+  info.program = &program;
+  info.module_name = current_module_;
+  for (const std::unique_ptr<FunctionDecl>& method : impl.methods())
+    if (method) info.methods.push_back(method.get());
+
+  if (is_drop_interface(iface->name)) {
+    // The template's destructor is checked for shape once here so the diagnostic
+    // names the block, not a machine-generated clone.
+    const FunctionDecl* body = nullptr;
+    for (const FunctionDecl* method : info.methods)
+      if (method->name() == "drop") body = method;
+    if (body == nullptr) {
+      diagnostics_.error(diag::kTypeMismatch, impl.location(),
+                         "'impl<...> Drop for " + impl.target_name() +
+                             "<...>' must define 'function drop()'");
+      return;
+    }
+    if (!body->return_type().is_void()) {
+      diagnostics_.error(diag::kTypeMismatch, body->location(),
+                         "the destructor 'drop' returns '" +
+                             body->return_type().to_string() +
+                             "'; a destructor returns nothing");
+    }
+    if (body->parameters().size() != 1) {
+      diagnostics_.error(diag::kPrintArity, body->location(),
+                         "'drop' takes no parameters: the value being destroyed "
+                         "arrives as its implicit receiver");
+    }
+    const_cast<FunctionDecl*>(body)->mark_destructor();
+  }
+  generic_impls_.emplace(key, std::move(info));
+}
+
 void TypeChecker::check_impls(Program& program) {
   for (const auto& impl : program.impls()) {
+    // A generic block is a template: it has no receiver to emit a function for, so
+    // it is cataloged and cloned per concrete target later.
+    if (impl->is_generic()) {
+      register_generic_impl(*impl, program);
+      continue;
+    }
     const InterfaceInfo* iface = find_interface(impl->interface_name());
     if (iface == nullptr) {
       if (find_struct(impl->interface_name()) != nullptr) {
