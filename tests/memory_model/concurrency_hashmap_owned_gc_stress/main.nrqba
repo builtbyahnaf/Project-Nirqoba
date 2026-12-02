@@ -1,0 +1,86 @@
+import hashmap;
+
+int function run_owned_map_churn(int tid, int round) {
+    var int final_len = 0;
+    {
+        var hashmap.HashMap<string_owned, string_owned> map =
+            hashmap.map_new<string_owned, string_owned>(4);
+        var int i = 0;
+        while (i < 10) {
+            var string_owned k =
+                "t" + string.from_int(tid) + "-r" + string.from_int(round) + "-" + string.from_int(i);
+            var int h = hashmap.hash_owned_text(&k);
+            var string_owned v = "v-" + string.from_int(i);
+            hashmap.map_put<string_owned, string_owned>(&map, k, h, v);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < 10) {
+            var string_owned k =
+                "t" + string.from_int(tid) + "-r" + string.from_int(round) + "-" + string.from_int(i);
+            var int h = hashmap.hash_owned_text(&k);
+            var string_owned v = "new-" + string.from_int(i);
+            hashmap.map_put<string_owned, string_owned>(&map, k, h, v);
+            i = i + 2;
+        }
+        var int rem = 0;
+        while (rem < 3) {
+            var string_owned k =
+                "t" + string.from_int(tid) + "-r" + string.from_int(round) + "-" + string.from_int(rem);
+            var int h = hashmap.hash_owned_text(&k);
+            hashmap.map_remove<string_owned, string_owned>(&map, k, h);
+            rem = rem + 1;
+        }
+        final_len = hashmap.map_len<string_owned, string_owned>(&map);
+    }
+    return final_len;
+}
+
+async int function map_churn_task(int tid, Channel<int> ch) {
+    var int sum = 0;
+    var int round = 0;
+    while (round < 6) {
+        var int len = run_owned_map_churn(tid, round);
+        sum = sum + len;
+        gc.collect();
+        await channel.send(ch, len);
+        round = round + 1;
+    }
+    return sum;
+}
+
+int function main() {
+    task.configure(4, 2);
+    var ch = channel.create<int>(8);
+    defer channel.release(ch);
+
+    var int total = 0;
+    task_scope {
+        var handles = memory.dynamic_array<Task<int>>();
+        var int t = 1;
+        while (t <= 4) {
+            memory.array_append(handles, launch map_churn_task(t, ch));
+            t = t + 1;
+        }
+        var int n = 0;
+        while (n < 24) {
+            var int msg = 0;
+            if (await channel.receive(ch, &msg)) {
+                total = total + msg;
+            }
+            n = n + 1;
+        }
+        var int k = 0;
+        while (k < handles.length) {
+            Task<int> h = handles[k];
+            await h;
+            task.release(h);
+            k = k + 1;
+        }
+    }
+    gc.collect();
+    print(total);
+    print(file.text_live_count());
+    print(memory.array_live_count());
+    return 0;
+}
