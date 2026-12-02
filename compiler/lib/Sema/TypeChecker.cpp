@@ -4321,6 +4321,20 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
       // the handoff runs no destructor.
       const_cast<AssignmentStmt&>(assignment).set_destination_holds_live_value(
           true);
+      // The new block's ownership joins the field. A local that held it gives it
+      // up here, or its own teardown would free the block the field now owns.
+      if (assignment.value().kind() == Expr::Kind::Name) {
+        const auto& name = static_cast<const NameExpr&>(assignment.value());
+        if (const Symbol* source = symbols_.lookup(name.name())) {
+          if (source->owns_allocation)
+            symbols_.mark_allocation_moved(source->allocation_id);
+          symbols_.mark_name_moved(name.name());
+        }
+        // The handoff is a move, not a copy: lowering turns the read into a Move
+        // and clears the slot, which is what stops the local's own teardown from
+        // freeing the block the field now owns.
+        const_cast<Expr&>(assignment.value()).set_transfers_ownership(true);
+      }
       symbols_.clear_field_moved(field_owner, field_name);
       mark_field_initialized(field_owner, field_name);
       return;
