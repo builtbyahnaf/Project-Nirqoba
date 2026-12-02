@@ -7548,6 +7548,14 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
   }
   structs_.emplace(canonical, move(inst));
   struct_field_table_[canonical] = field_pairs;
+  // Generic impl blocks are cloned per concrete target, and this is the list of
+  // targets the program actually asked for.
+  instantiated_generic_structs_.emplace_back(info.name, canonical, type_args);
+  // The target now exists, so the generic impl blocks that match it can clone
+  // their methods against it. Only the clones' bodies wait for the end of the
+  // pass; their signatures and catalog entries are available to any call written
+  // after this instantiation.
+  instantiate_generic_impls(info.name, canonical, type_args);
   if (is_structurally_cyclic(Type::struct_type(canonical, field_pairs),
                              struct_field_table_)) {
     cyclic_structs_.insert(canonical);
