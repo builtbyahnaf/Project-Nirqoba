@@ -12,6 +12,11 @@ extern "C" {
 
 // Returns milliseconds since Unix epoch (January 1, 1970).
 int64_t nrq_time_now_ms(void);
+// Monotonic steady-clock timestamps in microseconds and nanoseconds, backed by
+// the OS high-resolution performance counter (QueryPerformanceCounter on Windows).
+// Use for elapsed-time intervals where millisecond wall clocks are too coarse.
+int64_t nrq_time_now_us(void);
+int64_t nrq_time_now_ns(void);
 // Monotonic cycle counter (`__rdtsc`), for measurements where milliseconds are too
 // coarse. Not a wall clock: compare deltas on one machine, do not convert to time
 // without calibrating the counter.
