@@ -1,0 +1,14 @@
+struct Plain {
+    int len;
+}
+
+impl<T> Drop for Plain {
+    void function drop() {
+        print(1);
+    }
+}
+
+int function main() {
+    let Plain value = Plain { len: 1 };
+    return 0;
+}
