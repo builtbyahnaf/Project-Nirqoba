@@ -1146,8 +1146,12 @@ unique_ptr<Program> Parser::parse_program() {
       }
       continue;
     }
+    // `impl Interface for T` and the generic `impl<T> Interface for T<U>` both
+    // open a declaration, so the lookahead has to accept the type parameter list
+    // as well as the bare interface name.
     if (check(TokenKind::Identifier) && peek().text == "impl" &&
-        peek(1).kind == TokenKind::Identifier) {
+        (peek(1).kind == TokenKind::Identifier ||
+         peek(1).kind == TokenKind::Less)) {
       seen_declaration = true;
       unique_ptr<ImplDecl> impl = parse_impl(vis);
       if (impl) {
