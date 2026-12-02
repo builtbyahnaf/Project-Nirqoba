@@ -2476,13 +2476,15 @@ void TypeChecker::check_function(FunctionDecl& function) {
     if ((parameter.type.is_pointer() && !parameter.type.is_c_function_pointer()) ||
         parameter.type.is_owned_array() ||
         contains_owned_array(parameter.type) || parameter.type.is_array_view() ||
-        parameter.type.is_dynamic_array()) {
+        parameter.type.is_dynamic_array() || parameter.type.is_owned_string()) {
       symbol.allocation_id = next_allocation_id_++;
       symbol.borrowed = parameter.borrowed || parameter.type.is_array_view();
       symbol.mutable_borrow = parameter.mutable_borrow;
       symbol.explicit_borrow = parameter.borrowed;
       if (parameter.borrowed) symbol.borrow_owner = parameter.name;
-    symbol.cleanup_callee = cleanup_for_borrow_domain(parameter.resource_domain);
+      symbol.cleanup_callee = parameter.type.is_owned_string()
+                                  ? std::string("file.free_text")
+                                  : cleanup_for_borrow_domain(parameter.resource_domain);
       symbol.owns_allocation = !symbol.borrowed;
       symbol.shared_allocation = parameter.shared;
     }
