@@ -76,6 +76,39 @@ bool contains_owned_array(const Type& type) {
   return false;
 }
 
+bool contains_owned_resource_tir(const Type& type,
+                                 std::unordered_set<std::string>& active) {
+  if (type.is_owned_array() || type.is_owned_pointer() || type.is_soa() ||
+      type.is_owned_string() || type.is_dynamic_array() ||
+      type.is_shared_pointer())
+    return true;
+  if (type.is_array())
+    return contains_owned_resource_tir(type.element_type(), active);
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (contains_owned_resource_tir(element, active)) return true;
+  }
+  if (type.is_struct() && !type.struct_fields().empty()) {
+    if (!active.insert(type.struct_name()).second) return false;
+    bool found = false;
+    for (const auto& field : type.struct_fields()) {
+      if (contains_owned_resource_tir(field.second, active)) {
+        found = true;
+        break;
+      }
+    }
+    active.erase(type.struct_name());
+    return found;
+  }
+  if (type.is_adt()) return adt_owns_resources_tir(type, active);
+  return false;
+}
+
+bool contains_owned_resource_tir(const Type& type) {
+  std::unordered_set<std::string> active;
+  return contains_owned_resource_tir(type, active);
+}
+
 // Ownership category of the value a release call destroys. The TIR value record
 // must say what the release means; a bare Trivial load would let a Drop look
 // like it discharged nothing.
@@ -514,43 +547,45 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
     function_ir->add_operation(move(store));
 
     scopes_.back().emplace(parameter.name, slot);
-    if (((parameter.type.is_pointer() && !parameter.type.is_c_function_pointer()) ||
-         parameter.type.is_owned_array() ||
-         contains_owned_array(parameter.type) ||
-         parameter.type.is_owned_string() ||
-         parameter.type.is_dynamic_array()) &&
-        !parameter.borrowed) {
-      DeferredCall cleanup;
-      // A dynamic array parameter owns its buffer, so the callee releases it at
-      // its own scope exit. The release takes the container value; the lowering
-      // hands the runtime the buffer field, which is the only part it owns.
-      cleanup.callee = parameter.shared ? "memory.shared_release"
-          : parameter.type.is_owned_array() ? "array.owned_release"
-          : contains_owned_array(parameter.type) ? "aggregate.owned_drop"
-          : parameter.type.is_owned_string() ? "file.free_text"
-          : parameter.type.is_dynamic_array() ? "nrq_array_free"
-          : !parameter.resource_domain.empty()
-                ? cleanup_for_resource_domain(parameter.resource_domain)
-                : "memory.deallocate";
-      cleanup.location = parameter.location;
-      cleanup.automatic = true;
-      cleanup.owner_slot = slot;
-      register_obligation(slot, cleanup.callee, parameter.location,
-                          *function_ir);
-      deferred_expressions_.front().push_back(std::move(cleanup));
-    }
-    // An owned parameter of a type with a user destructor is destroyed where this
-    // frame ends, exactly as a local of the same type would be.
     if (!parameter.borrowed) {
+      const bool needs_resource_release =
+          (parameter.type.is_pointer() &&
+           !parameter.type.is_c_function_pointer()) ||
+          parameter.type.is_owned_array() ||
+          contains_owned_array(parameter.type) ||
+          parameter.type.is_owned_string() ||
+          parameter.type.is_dynamic_array() ||
+          contains_owned_resource_tir(parameter.type);
       const std::string parameter_drop =
           destructor_symbol_for(parameter.type);
-      if (!parameter_drop.empty()) {
+      if (needs_resource_release || !parameter_drop.empty()) {
         DeferredCall cleanup;
-        cleanup.callee = "aggregate.user_drop";
+        if (needs_resource_release) {
+          // A dynamic array parameter owns its buffer, so the callee releases it at
+          // its own scope exit. The release takes the container value; the lowering
+          // hands the runtime the buffer field, which is the only part it owns.
+          cleanup.callee = parameter.shared ? "memory.shared_release"
+              : parameter.type.is_owned_array() ? "array.owned_release"
+              : parameter.type.is_owned_string() ? "file.free_text"
+              : parameter.type.is_dynamic_array() ? "nrq_array_free"
+              : (contains_owned_array(parameter.type) ||
+                 (!parameter.type.is_pointer() &&
+                  contains_owned_resource_tir(parameter.type)))
+                    ? "aggregate.owned_drop"
+              : !parameter.resource_domain.empty()
+                    ? cleanup_for_resource_domain(parameter.resource_domain)
+                    : "memory.deallocate";
+        } else {
+          cleanup.callee = "aggregate.user_drop";
+        }
         cleanup.location = parameter.location;
         cleanup.automatic = true;
         cleanup.owner_slot = slot;
         cleanup.drop_callee = parameter_drop;
+        if (needs_resource_release) {
+          register_obligation(slot, cleanup.callee, parameter.location,
+                              *function_ir);
+        }
         deferred_expressions_.front().push_back(std::move(cleanup));
       }
     }
@@ -777,10 +812,12 @@ void TirBuilder::emit_destruction(const DeferredCall& deferred,
     call.callee = deferred.drop_callee;
     call.arguments.push_back(address);
     function.add_operation(std::move(call));
-    // A type with no managed fields has nothing left to walk afterwards, so its
-    // destruction ends here. The slot is cleared for the same reason a field walk
-    // clears it: the obligation was discharged, and the value is gone.
-    if (deferred.field_releases.empty()) {
+    // A type with no managed fields or resource teardown has nothing left to
+    // walk afterwards, so its destruction ends here. When a resource cleanup
+    // (such as `aggregate.owned_drop` on a call-returned `List<T>`) accompanies
+    // the destructor, keep the slot intact so the follow-up release runs next.
+    if (deferred.field_releases.empty() &&
+        (deferred.callee.empty() || deferred.callee == "aggregate.user_drop")) {
       tir::Value null_value = function.allocate_value(aggregate);
       tir::Op null_op;
       null_op.kind = tir::OpKind::ConstantNull;
@@ -1239,11 +1276,24 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       }
       if (!drop_callee.empty()) {
         DeferredCall cleanup;
-        cleanup.callee = "aggregate.user_drop";
+        const std::string resource_cleanup =
+            initial.ownership == ValueOwnership::ArenaBound
+                ? std::string{}
+                : !declaration.cleanup_callee().empty()
+                      ? declaration.cleanup_callee()
+                      : contains_owned_resource_tir(slot_type)
+                            ? std::string("aggregate.owned_drop")
+                            : std::string{};
+        cleanup.callee = resource_cleanup.empty() ? "aggregate.user_drop"
+                                                  : resource_cleanup;
         cleanup.location = declaration.location();
         cleanup.automatic = true;
         cleanup.owner_slot = slot;
         cleanup.drop_callee = drop_callee;
+        if (!resource_cleanup.empty()) {
+          register_obligation(slot, cleanup.callee, declaration.location(),
+                              function);
+        }
         deferred_expressions_.back().push_back(std::move(cleanup));
         return;
       }
