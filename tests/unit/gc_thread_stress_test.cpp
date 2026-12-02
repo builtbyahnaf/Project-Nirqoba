@@ -26,6 +26,7 @@
 
 #include "nirqoba/runtime/cdmm.h"
 #include "nirqoba/runtime/gc.h"
+#include "nirqoba/runtime/gc_inline.h"
 
 namespace {
 
@@ -679,5 +680,65 @@ TEST(GcThreadStressTest, DeferredPageStartsSweepCleanlyWithChurningMutators) {
   nrq_gc_collect();
   ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
   nrq_gc_set_generational(0);
+  nrq_gc_enable();
+}
+
+// Phase 0.961-beta: tight mutator loops that check
+// `nrq_gc_inline_config.stw_requested` inline every 1024 iterations and enter
+// `nrq_gc_safepoint()` only when non-zero must park promptly on every STW
+// collection without deadlocking or leaking the flag.
+TEST(GcThreadStressTest, InlineStwFlagParksTightMutatorLoopsWithoutDeadlock) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  nrq_gc_collect();
+
+  constexpr int kWorkers = 4;
+  constexpr int kCollections = 150;
+  std::atomic<int> ready{0};
+  std::atomic<bool> done{false};
+  std::atomic<uint64_t> park_calls{0};
+  std::atomic<uint64_t> checksum{0};
+
+  std::vector<std::thread> workers;
+  workers.reserve(kWorkers);
+  for (int t = 0; t < kWorkers; ++t) {
+    workers.emplace_back([t, &ready, &done, &park_calls, &checksum] {
+      nrq_gc_mutator_enter();
+      ready.fetch_add(1, std::memory_order_release);
+      uint64_t acc = static_cast<uint64_t>(t + 1);
+      int64_t countdown = 1024;
+      while (!done.load(std::memory_order_acquire)) {
+        acc = (acc * 1664525ull) + 1013904223ull;
+        --countdown;
+        if (countdown <= 0) {
+          countdown = 1024;
+          if (std::atomic_ref<uint32_t>(nrq_gc_inline_config.stw_requested)
+                  .load(std::memory_order_acquire) != 0u) {
+            park_calls.fetch_add(1, std::memory_order_relaxed);
+            nrq_gc_safepoint();
+          }
+        }
+      }
+      checksum.fetch_add(acc, std::memory_order_relaxed);
+      nrq_gc_mutator_leave();
+    });
+  }
+
+  while (ready.load(std::memory_order_acquire) < kWorkers) {
+    std::this_thread::yield();
+  }
+
+  for (int c = 0; c < kCollections; ++c) {
+    nrq_gc_collect();
+  }
+
+  done.store(true, std::memory_order_release);
+  for (auto& w : workers) w.join();
+
+  ASSERT_EQ(std::atomic_ref<uint32_t>(nrq_gc_inline_config.stw_requested)
+                .load(std::memory_order_acquire),
+            uint32_t{0});
+  ASSERT_TRUE(park_calls.load(std::memory_order_relaxed) > uint64_t{0});
+  ASSERT_NE(checksum.load(std::memory_order_relaxed), uint64_t{0});
   nrq_gc_enable();
 }
