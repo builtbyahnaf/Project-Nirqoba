@@ -10461,7 +10461,7 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
   // The destructor each payload type implements. A registry that owns a payload's
   // storage cannot see the AST, so the symbol the pack carried is what it
   // registers beside the field teardowns.
-  std::unordered_map<std::string, std::string> payload_drops;
+  std::unordered_map<std::string, std::string> payload_drops = tir_module.destructors();
   std::unordered_map<std::string, PayloadTeardowns> payload_field_releases;
   for (const auto& tir_fn : tir_module.functions())
     for (const tir::Op& op : tir_fn->operations())
