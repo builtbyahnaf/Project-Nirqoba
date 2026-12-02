@@ -1,0 +1,27 @@
+import list;
+
+// Three-level ownership cascade: `List<List<string_owned>>` growing at both
+// levels. Exiting the scope drops every inner list, which in turn drops every
+// owned string before freeing each inner buffer and finally the outer buffer.
+int function main() {
+    {
+        var list.List<list.List<string_owned>> groups =
+            list.list_new<list.List<string_owned>>(1);
+
+        var list.List<string_owned> g0 = list.list_new<string_owned>(1);
+        list.list_push<string_owned>(&g0, "one" + "-a");
+        list.list_push<string_owned>(&g0, "two" + "-b");
+        list.list_push<list.List<string_owned>>(&groups, g0);
+
+        var list.List<string_owned> g1 = list.list_new<string_owned>(1);
+        list.list_push<string_owned>(&g1, "three" + "-c");
+        list.list_push<string_owned>(&g1, "four" + "-d");
+        list.list_push<string_owned>(&g1, "five" + "-e");
+        list.list_push<list.List<string_owned>>(&groups, g1);
+
+        print(list.list_len<list.List<string_owned>>(&groups));
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    return 0;
+}
