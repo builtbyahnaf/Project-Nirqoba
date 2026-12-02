@@ -1,0 +1,39 @@
+import list;
+
+// Nested `List<List<int>>`: pushing inner lists past capacity grows the outer
+// buffer without tearing down moved inner lists. Leaving scope executes the
+// cascading drop walk: outer `Drop` calls `drop.in_place<List<int>>` on each
+// inner list (releasing each inner backing block once), then the outer CDMM
+// field walk releases the outer backing block once.
+int function cell_at(borrow ptr list.List<list.List<int>> m, int r, int c) {
+    return (*m).items[r].items[c];
+}
+
+int function main() {
+    {
+        var list.List<list.List<int>> matrix = list.list_new<list.List<int>>(1);
+
+        var list.List<int> row0 = list.list_new<int>(1);
+        list.list_push<int>(&row0, 10);
+        list.list_push<int>(&row0, 20);
+        list.list_push<list.List<int>>(&matrix, row0);
+
+        var list.List<int> row1 = list.list_new<int>(1);
+        list.list_push<int>(&row1, 30);
+        list.list_push<int>(&row1, 40);
+        list.list_push<int>(&row1, 50);
+        list.list_push<list.List<int>>(&matrix, row1);
+
+        var list.List<int> row2 = list.list_new<int>(1);
+        list.list_push<int>(&row2, 60);
+        list.list_push<list.List<int>>(&matrix, row2);
+
+        print(list.list_len<list.List<int>>(&matrix));
+        print(list.list_capacity<list.List<int>>(&matrix));
+        print(cell_at(&matrix, 0, 0) + cell_at(&matrix, 0, 1));
+        print(cell_at(&matrix, 1, 0) + cell_at(&matrix, 1, 2));
+        print(cell_at(&matrix, 2, 0));
+    }
+    print("clean");
+    return 0;
+}
