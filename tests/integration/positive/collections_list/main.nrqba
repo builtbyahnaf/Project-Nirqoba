@@ -1,0 +1,26 @@
+import list;
+
+// A `List<T>` from the standard library. The block belongs to the list, so the
+// CDMM field walk releases it when the list is destroyed; a push into the full
+// list says so instead of growing.
+int function main() {
+    var ptr list.List<int> numbers =
+        memory.allocate<list.List<int>>(sizeof(list.List<int>));
+    (*numbers).items = memory.allocate<int>(sizeof(int) * 3);
+    (*numbers).len = 0;
+    (*numbers).cap = 3;
+
+    print(list.list_push<int>(numbers, 10));
+    print(list.list_push<int>(numbers, 20));
+    print(list.list_push<int>(numbers, 30));
+    print(list.list_len<int>(numbers));
+    print(list.list_get<int>(numbers, 2));
+
+    list.list_set<int>(numbers, 0, 40);
+    print(list.list_index_of<int>(numbers, 20).unwrap());
+    print(list.list_get_checked<int>(numbers, 3).is_none());
+    print(list.list_push<int>(numbers, 50));
+    list.list_clear<int>(numbers);
+    print(list.list_is_empty<int>(numbers));
+    return 0;
+}
