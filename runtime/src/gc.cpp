@@ -2998,10 +2998,17 @@ void publish_tlab_locked(MutatorState& mutator) {
                                  : std::chrono::steady_clock::time_point{};
   NrqGcFastTls& fast = *mutator.fast;
   sync_active_ranges(fast);
-  const bool collection_active =
-      collection_phase.load(std::memory_order_acquire) != CollectionPhase::Idle;
+  const CollectionPhase phase =
+      collection_phase.load(std::memory_order_acquire);
+  const bool collection_active = phase != CollectionPhase::Idle;
+  // Objects flushed during Preparing are pre-snapshot allocations that belong
+  // to the upcoming root snapshot, not newborns of the previous cycle (whose
+  // epoch is still in `next_cycle_epoch` until prepare_cycle_locked increments
+  // it). Only Marking and Sweeping stamp birth bits for the active cycle.
+  const bool stamp_born =
+      phase == CollectionPhase::Marking || phase == CollectionPhase::Sweeping;
   const uint64_t next_epoch =
-      collection_active ? next_cycle_epoch.load(std::memory_order_relaxed) : 0;
+      stamp_born ? next_cycle_epoch.load(std::memory_order_relaxed) : 0;
   // A window is closed at every page switch (see install_tlab), so its ranges
   // all describe the page its counters were spent on, and the mutator's own
   // counters give that page's object count and payload bytes without reading an
@@ -3025,12 +3032,12 @@ void publish_tlab_locked(MutatorState& mutator) {
     apply_window_locked(*window_page, window_objects, window_bytes, young_now);
   } else {
     for (const NrqGcPendingRange& range : mutator.deferred_ranges) {
-      publish_one_range_locked(range, collection_active, next_epoch);
+      publish_one_range_locked(range, stamp_born, next_epoch);
     }
     for (uint32_t range_index = 0; range_index < fast.pending_range_count;
          ++range_index) {
       publish_one_range_locked(fast.pending_ranges[range_index],
-                               collection_active, next_epoch);
+                               stamp_born, next_epoch);
     }
   }
   mutator.deferred_ranges.clear();
@@ -6482,20 +6489,17 @@ void account_new_object_locked(const ObjectRef& object, size_t payload_bytes,
   if (page.live_payload_bytes > SIZE_MAX - payload_bytes)
     nrq_runtime_fatal("GC page live-byte count overflow");
   page.live_payload_bytes += payload_bytes;
-  if (collection_phase.load(std::memory_order_acquire) !=
-      CollectionPhase::Idle)
-    {
-      mark_object_born(object, next_cycle_epoch.load(std::memory_order_relaxed));
-      // The same rule as the range path: an object born into a running cycle
-      // keeps its references only if they are marked as it arrives, because the
-      // transition pass cannot have seen this object and the marker refuses a
-      // newborn without walking it.
-      const CollectionPhase publication_phase =
-          collection_phase.load(std::memory_order_relaxed);
-      if (publication_phase == CollectionPhase::Sweeping ||
-          publication_phase == CollectionPhase::Marking)
-        trace_children(object, mark_reference_value, nullptr);
-    }
+  const CollectionPhase publication_phase =
+      collection_phase.load(std::memory_order_acquire);
+  if (publication_phase == CollectionPhase::Marking ||
+      publication_phase == CollectionPhase::Sweeping) {
+    mark_object_born(object, next_cycle_epoch.load(std::memory_order_relaxed));
+    // The same rule as the range path: an object born into a running cycle
+    // keeps its references only if they are marked as it arrives, because the
+    // transition pass cannot have seen this object and the marker refuses a
+    // newborn without walking it.
+    trace_children(object, mark_reference_value, nullptr);
+  }
   if (young) {
     ++page.young_objects;
   } else {
