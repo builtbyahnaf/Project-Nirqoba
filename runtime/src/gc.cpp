@@ -75,6 +75,9 @@ struct SharedFieldRegistrations {
   // several payload types, and one headerless page cannot hold a second table
   // either.
   std::unordered_map<void*, const SharedTable*> fields;
+  // Lock-free mirror of `fields.size()` so sweep and page classification skip
+  // taking `mutex` when all registrations live on headerless pages.
+  std::atomic<size_t> field_entry_count{0};
   // One immutable table per distinct compiler-emitted offset list.
   std::unordered_map<const size_t*, const SharedTable*> interned;
   size_t table_count = 0;
@@ -1669,13 +1672,15 @@ void release_shared_fields_page(void* payload, const void* page) {
   if (payload == nullptr) return;
   const GcPage* owner = static_cast<const GcPage*>(page);
   const SharedTable* table = nullptr;
-  {
-    SharedFieldRegistrations& registry = shared_field_registrations();
+  SharedFieldRegistrations& registry = shared_field_registrations();
+  if (registry.field_entry_count.load(std::memory_order_acquire) != 0) {
     std::lock_guard<std::mutex> lock(registry.mutex);
     const auto found = registry.fields.find(payload);
     if (found != registry.fields.end()) {
       table = found->second;
       registry.fields.erase(found);
+      registry.field_entry_count.store(registry.fields.size(),
+                                       std::memory_order_release);
     }
   }
   if (table == nullptr && owner != nullptr)
@@ -4094,6 +4099,8 @@ SweepCursor sweep_cursor;
 bool page_holds_shared_field_registrations(const GcPage& page) {
   if (page.shared_table.load(std::memory_order_acquire) != nullptr) return true;
   SharedFieldRegistrations& registry = shared_field_registrations();
+  if (registry.field_entry_count.load(std::memory_order_acquire) == 0)
+    return false;
   std::lock_guard<std::mutex> lock(registry.mutex);
   if (registry.fields.empty()) return false;
   const unsigned char* const begin = page.storage;
@@ -7667,24 +7674,47 @@ void nrq_gc_register_shared_fields(void* object, const size_t* offsets,
     return;
   const SharedTable* table = intern_shared_table(offsets, count);
   if (table == nullptr) return;
-  ObjectRef ref;
-  {
+  // Resolve the owning page even when `object` was just allocated from an H0
+  // TLAB and has not yet had its start bit published. Checking the thread's
+  // active H0 TLAB page first avoids `gc_mutex` completely, and falling back to
+  // `page_directory.find` handles unpublished H0 allocations across slab refills
+  // so they never bloat the per-object `registry.fields` hash map (KD-002).
+  GcPage* target_page = nullptr;
+  if (thread_mutator.depth != 0 && thread_mutator.fast &&
+      thread_mutator.fast->h0_page != nullptr &&
+      thread_mutator.h0_generation == generation) {
+    auto* candidate = static_cast<GcPage*>(thread_mutator.fast->h0_page);
+    if (candidate->kind == PageKind::Headerless &&
+        static_cast<void*>(candidate->storage) == page_base) {
+      target_page = candidate;
+    }
+  }
+  if (target_page == nullptr) {
     HeapLockGuard lock(gc_mutex);
-    ref = find_object_locked(object);
+    const ObjectRef ref = find_object_locked(object);
+    if (ref.valid()) {
+      target_page = ref.page;
+    } else {
+      GcPage* dir_page = page_directory.find(object);
+      if (dir_page && dir_page->kind == PageKind::Headerless &&
+          static_cast<void*>(dir_page->storage) == page_base) {
+        target_page = dir_page;
+      }
+    }
   }
   // A headerless page has one layout for every object on it, so the first
   // registration publishes the table there and the rest of the page's objects
   // cost a compare instead of a registry entry.
-  if (ref.valid() && ref.page->kind == PageKind::Headerless) {
+  if (target_page != nullptr && target_page->kind == PageKind::Headerless) {
     const SharedTable* expected = nullptr;
-    const bool published = ref.page->shared_table.compare_exchange_strong(
+    const bool published = target_page->shared_table.compare_exchange_strong(
         expected, table, std::memory_order_acq_rel,
         std::memory_order_acquire);
     if (published || expected == table) {
       // Only a page that carries the table can answer later objects from the
       // memo. A page that already held a different table keeps its per-object
       // entries, so it must not be remembered here.
-      if (static_cast<void*>(ref.page->storage) == page_base)
+      if (static_cast<void*>(target_page->storage) == page_base)
         shared_registration_memo =
             SharedRegistrationMemo{page_base, offsets, count, generation};
       return;
@@ -7693,6 +7723,8 @@ void nrq_gc_register_shared_fields(void* object, const size_t* offsets,
   SharedFieldRegistrations& registry = shared_field_registrations();
   std::lock_guard<std::mutex> lock(registry.mutex);
   registry.fields[object] = table;
+  registry.field_entry_count.store(registry.fields.size(),
+                                   std::memory_order_release);
 }
 
 size_t nrq_gc_shared_field_registrations(void) {
