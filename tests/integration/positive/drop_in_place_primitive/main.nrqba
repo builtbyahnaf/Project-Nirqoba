@@ -1,0 +1,22 @@
+// `drop.in_place<T>(&value)` destroys the value in storage the caller owns. A type
+// with a destructor runs it; a type that owns nothing makes the call a no-op.
+struct Cell {
+    int id;
+}
+
+impl Drop for Cell {
+    void function drop() {
+        print("cell");
+        print(self.id);
+    }
+}
+
+int function main() {
+    var ptr Cell heap = memory.allocate<Cell>(sizeof(Cell));
+    (*heap).id = 7;
+    drop.in_place<Cell>(heap);
+    var int number = 6;
+    drop.in_place<int>(&number);
+    print("after");
+    return 0;
+}
