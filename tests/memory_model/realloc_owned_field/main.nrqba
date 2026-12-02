@@ -1,0 +1,42 @@
+// Replacing the block an owned field holds: the new block is filled first, the
+// store releases the old one, and the field owns what it points at afterwards.
+// The runtime aborts on a double free, so a clean exit is the check.
+struct Buffer {
+    owned ptr int items;
+    int len;
+    int cap;
+}
+
+void function grow(borrow mut ptr Buffer buffer) {
+    var int bigger = (*buffer).cap * 2;
+    var ptr int block = memory.allocate<int>(sizeof(int) * bigger);
+    var int index = 0;
+    while (index < (*buffer).len) {
+        block[index] = (*buffer).items[index];
+        index = index + 1;
+    }
+    (*buffer).items = block;
+    (*buffer).cap = bigger;
+}
+
+void function set(borrow mut ptr Buffer buffer, int index, int value) {
+    (*buffer).items[index] = value;
+}
+
+int function main() {
+    var ptr Buffer buffer = memory.allocate<Buffer>(sizeof(Buffer));
+    (*buffer).items = memory.allocate<int>(sizeof(int) * 2);
+    (*buffer).len = 2;
+    (*buffer).cap = 2;
+    set(buffer, 0, 11);
+    set(buffer, 1, 22);
+
+    grow(buffer);
+    grow(buffer);
+    grow(buffer);
+
+    print((*buffer).cap);
+    print((*buffer).items[0]);
+    print((*buffer).items[1]);
+    return 0;
+}
