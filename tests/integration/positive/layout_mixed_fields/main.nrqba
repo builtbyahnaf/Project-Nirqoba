@@ -1,0 +1,33 @@
+// Memory layout regression: fields are stored widest-alignment first, so a
+// field's position in the aggregate is not its position in the declaration. Both
+// `value.count` and `self.count` have to reach the same bytes.
+interface Measured {
+    int function total();
+}
+
+struct Mixed {
+    bool flag;
+    int count;
+    int wide;
+}
+
+impl Measured for Mixed {
+    int function total() {
+        return self.count + self.wide;
+    }
+}
+
+int function main() {
+    let Mixed value = Mixed { flag: true, count: 9, wide: 3 };
+
+    print(value.count);
+    print(value.wide);
+    print(value.total());
+
+    print(value.flag);
+
+    let Mixed other = Mixed { flag: false, count: 40, wide: 2 };
+    print(other.count);
+    print(other.total());
+    return 0;
+}
