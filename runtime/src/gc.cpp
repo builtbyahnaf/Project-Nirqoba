@@ -3118,21 +3118,19 @@ void resume_mutators() {
 __forceinline bool begin_fast_barrier() {
   if (thread_mutator.depth == 0) return false;
   // The counter lives on this thread's own cache line: only its owner writes it
-  // and only the collector reads it, so no other thread can race the update.
-  // A relaxed store plus an acquire-release fence is therefore equivalent to the
-  // read-modify-write it replaces - the increment is ordered before everything
-  // the region does, and the region's work is ordered before the decrement -
-  // without a locked instruction. On x64 the fence is a compiler barrier only,
-  // so entering a region costs a plain store instead of `lock xadd`.
+  // and only the collector reads it. Dekker mutual exclusion between this
+  // store-then-load (`barrier_depth` -> `collection_phase`) and the collector's
+  // store-then-load (`collection_phase` -> `barrier_depth`) requires a full
+  // sequentially consistent fence so x86-64 store buffering cannot allow both
+  // sides to miss each other's store.
   const uint32_t previous =
       thread_mutator.barrier_depth.load(std::memory_order_relaxed);
   thread_mutator.barrier_depth.store(previous + 1, std::memory_order_relaxed);
-  std::atomic_thread_fence(std::memory_order_acq_rel);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
   if (collection_phase.load(std::memory_order_acquire) ==
       CollectionPhase::Idle)
     return true;
-  std::atomic_thread_fence(std::memory_order_acq_rel);
-  thread_mutator.barrier_depth.store(previous, std::memory_order_relaxed);
+  thread_mutator.barrier_depth.store(previous, std::memory_order_release);
   return false;
 }
 
@@ -6047,9 +6045,10 @@ void begin_cycle(bool young_only) {
     // lowered again if the cycle finishes with no old objects.
     raise_store_barrier();
     collection_phase.store(CollectionPhase::Preparing,
-                           std::memory_order_release);
+                           std::memory_order_seq_cst);
     refresh_inline_config_locked();
   }
+  std::atomic_thread_fence(std::memory_order_seq_cst);
   stop_mutators();
   wait_for_fast_barriers();
   {
