@@ -809,10 +809,10 @@ tir::Value TirBuilder::allocate_drop_live_flag(tir::Function& function,
   tir::Value truth = function.allocate_value(Type::bool_type());
   {
     tir::Op c;
-    c.kind = tir::OpKind::ConstantBool;
+    c.kind = tir::OpKind::ConstantInt;
     c.location = location;
     c.result = truth;
-    c.bool_value = true;
+    c.integer_value = 1;
     function.add_operation(std::move(c));
   }
   {
@@ -840,10 +840,10 @@ void TirBuilder::set_drop_live_flag(const tir::Value& owner_slot, bool live,
       tir::Value val = function.allocate_value(Type::bool_type());
       {
         tir::Op c;
-        c.kind = tir::OpKind::ConstantBool;
+        c.kind = tir::OpKind::ConstantInt;
         c.location = location;
         c.result = val;
-        c.bool_value = live;
+        c.integer_value = live ? 1 : 0;
         function.add_operation(std::move(c));
       }
       {
@@ -893,10 +893,10 @@ void TirBuilder::emit_destruction(const DeferredCall& deferred,
     tir::Value falsity = function.allocate_value(Type::bool_type());
     {
       tir::Op c;
-      c.kind = tir::OpKind::ConstantBool;
+      c.kind = tir::OpKind::ConstantInt;
       c.location = deferred.location;
       c.result = falsity;
-      c.bool_value = false;
+      c.integer_value = 0;
       function.add_operation(std::move(c));
     }
     {
@@ -913,7 +913,7 @@ void TirBuilder::emit_destruction(const DeferredCall& deferred,
       tir::Op jmp;
       jmp.kind = tir::OpKind::Branch;
       jmp.location = deferred.location;
-      jmp.target_label = skip_label;
+      jmp.label_id = skip_label;
       function.add_operation(std::move(jmp));
     }
     {

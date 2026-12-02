@@ -10496,8 +10496,7 @@ Type TypeChecker::check_call(CallExpr& call) {
         check_expression(const_cast<Expr&>(*argument));
       return Type::void_type();
     }
-    const Type element =
-        resolve_aggregate_type(resolve_generic_type(call.generic_argument()));
+    const Type element = resolve_aggregate_type(call.generic_argument());
     if (!element.is_valid()) {
       check_expression(const_cast<Expr&>(*call.arguments().front()));
       return Type::error();
