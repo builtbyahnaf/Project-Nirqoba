@@ -1,0 +1,201 @@
+module hashmap;
+import option;
+
+// A hash map from `K` to `V`.
+//
+// The table is one owned block of entries plus the count of the ones in use, so
+// the CDMM field walk releases it with the map. Keys are compared with the
+// language's own `==`, which is concrete by the time a call is instantiated, so
+// the map needs no equality object. Hashing cannot be derived from `K` (there is
+// no operator overloading), so the caller passes the hash it wants: `hash_text`,
+// `hash_int` and `hash_bool` below cover the usual keys, and any other type
+// supplies its own. The capacity is fixed at construction; a put into a table
+// that is half full reports the failure instead of growing.
+struct MapEntry<K, V> {
+    bool used;
+    int hash;
+    K key;
+    V value;
+}
+
+struct HashMap<K, V> {
+    owned ptr MapEntry<K, V> entries;
+    int capacity;
+    int count;
+}
+
+HashMap<K, V> function map_new<K, V>(int capacity) {
+    var int room = capacity;
+    if (room < 1) {
+        room = 1;
+    }
+    var ptr MapEntry<K, V> block =
+        memory.allocate<MapEntry<K, V>>(sizeof(MapEntry<K, V>) * room);
+    var int index = 0;
+    while (index < room) {
+        block[index].used = false;
+        index = index + 1;
+    }
+    return HashMap<K, V> { entries: block, capacity: room, count: 0 };
+}
+
+// Where a hash lands. A negative hash still names a slot: the remainder is moved
+// into the table instead of wrapping to a negative index.
+int function map_slot(int hash, int capacity) {
+    var int slot = hash % capacity;
+    if (slot < 0) {
+        slot = slot + capacity;
+    }
+    return slot;
+}
+
+// True when the value was stored or replaced an existing key.
+bool function map_put<K, V>(borrow mut ptr HashMap<K, V> map, K key, int hash,
+                           V value) {
+    var int slot = hashmap.map_slot(hash, (*map).capacity);
+    var int probes = 0;
+    while (probes < (*map).capacity) {
+        if (!(*map).entries[slot].used) {
+            if ((*map).count * 2 >= (*map).capacity) {
+                return false;
+            }
+            (*map).entries[slot].used = true;
+            (*map).entries[slot].hash = hash;
+            (*map).entries[slot].key = key;
+            (*map).entries[slot].value = value;
+            (*map).count = (*map).count + 1;
+            return true;
+        }
+        if ((*map).entries[slot].hash == hash &&
+            (*map).entries[slot].key == key) {
+            (*map).entries[slot].value = value;
+            return true;
+        }
+        slot = (slot + 1) % (*map).capacity;
+        probes = probes + 1;
+    }
+    return false;
+}
+
+// The value under `key`, or `None` when the key was never put. The probe stops
+// at the first free entry, because a put always fills the first free entry on the
+// key's own probe path.
+option.Option<V> function map_get<K, V>(borrow ptr HashMap<K, V> map, K key, int hash) {
+    var int slot = hashmap.map_slot(hash, (*map).capacity);
+    var int probes = 0;
+    while (probes < (*map).capacity) {
+        if (!(*map).entries[slot].used) {
+            return option.Option<V>.None;
+        }
+        if ((*map).entries[slot].hash == hash &&
+            (*map).entries[slot].key == key) {
+            return option.Option<V>.Some((*map).entries[slot].value);
+        }
+        slot = (slot + 1) % (*map).capacity;
+        probes = probes + 1;
+    }
+    return option.Option<V>.None;
+}
+
+// The same lookup, answered as a plain question. This is where the map reads its
+// own result: the two outcomes are a match, not a sentinel.
+bool function map_contains<K, V>(borrow ptr HashMap<K, V> map, K key, int hash) {
+    return match hashmap.map_get<K, V>(map, key, hash) {
+        option.Option.Some(found) => true,
+        option.Option.None => false
+    };
+}
+
+// The value under `key`, or the fallback when there is none.
+V function map_get_or<K, V>(borrow ptr HashMap<K, V> map, K key, int hash,
+                            V fallback) {
+    return match hashmap.map_get<K, V>(map, key, hash) {
+        option.Option.Some(found) => found,
+        option.Option.None => fallback
+    };
+}
+
+bool function map_remove<K, V>(borrow mut ptr HashMap<K, V> map, K key,
+                               int hash) {
+    var int slot = hashmap.map_slot(hash, (*map).capacity);
+    var int probes = 0;
+    while (probes < (*map).capacity) {
+        if (!(*map).entries[slot].used) {
+            return false;
+        }
+        if ((*map).entries[slot].hash == hash &&
+            (*map).entries[slot].key == key) {
+            (*map).entries[slot].used = false;
+            (*map).count = (*map).count - 1;
+            return true;
+        }
+        slot = (slot + 1) % (*map).capacity;
+        probes = probes + 1;
+    }
+    return false;
+}
+
+int function map_len<K, V>(borrow ptr HashMap<K, V> map) {
+    return (*map).count;
+}
+
+int function map_capacity<K, V>(borrow ptr HashMap<K, V> map) {
+    return (*map).capacity;
+}
+
+// Hash functions for the key types a program usually stores. They are ordinary
+// functions, so a program with its own key type writes its own hash and passes it
+// to the same map.
+int function hash_int(int value) {
+    var int mixed = value;
+    if (mixed < 0) {
+        mixed = -mixed;
+    }
+    return mixed;
+}
+
+int function hash_bool(bool value) {
+    if (value) {
+        return 1;
+    }
+    return 0;
+}
+
+int function hash_text(string value) {
+    var int total = 0;
+    var int index = 0;
+    while (index < value.length) {
+        total = (total * 31 + (value[index] as int)) % 1000003;
+        index = index + 1;
+    }
+    return total;
+}
+
+// A map keyed by text: the table above with `K` fixed to `string`, so a caller
+// never writes the hash by hand.
+struct TextMap<V> {
+    HashMap<string, V> table;
+}
+
+TextMap<V> function text_map_new<V>(int capacity) {
+    return TextMap<V> { table: hashmap.map_new<string, V>(capacity) };
+}
+
+bool function text_map_put<V>(borrow mut ptr TextMap<V> map, string key,
+                              V value) {
+    return hashmap.map_put<string, V>((*map).table, key, hashmap.hash_text(key),
+                                      value);
+}
+
+option.Option<V> function text_map_get<V>(borrow ptr TextMap<V> map, string key) {
+    return hashmap.map_get<string, V>((*map).table, key, hashmap.hash_text(key));
+}
+
+bool function text_map_contains<V>(borrow ptr TextMap<V> map, string key) {
+    return hashmap.map_contains<string, V>((*map).table, key,
+                                           hashmap.hash_text(key));
+}
+
+int function text_map_len<V>(borrow ptr TextMap<V> map) {
+    return hashmap.map_len<string, V>((*map).table);
+}
