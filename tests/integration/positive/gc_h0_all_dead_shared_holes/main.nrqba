@@ -1,0 +1,43 @@
+struct CycleNode {
+    int value;
+    shared ptr CycleNode next;
+}
+
+int function main() {
+    var kept = memory.dynamic_array<CycleNode*>();
+    var int i = 0;
+    while (i < 4096) {
+        var node = memory.allocate<CycleNode>(sizeof(CycleNode));
+        *node = CycleNode { value: i, next: nullptr };
+        if ((i & 1) == 0) {
+            memory.array_append(kept, node);
+        }
+        i = i + 1;
+    }
+    // Cycle 1 frees odd slots on the H0 page, leaving freed holes next to
+    // materialized surviving even slots.
+    gc.collect();
+
+    // Allocate fresh deferred-TLAB H0 nodes into the same layout while even
+    // survivors remain live, then drop everything so Cycle 2 exercises the
+    // whole-page all_dead shared_table fast sweep over mixed runs + holes.
+    var int j = 0;
+    var int sum = 0;
+    while (j < 8192) {
+        var extra = memory.allocate<CycleNode>(sizeof(CycleNode));
+        *extra = CycleNode { value: j, next: nullptr };
+        sum = sum + (*extra).value;
+        j = j + 1;
+    }
+
+    var int k = 0;
+    while (k < kept.length) {
+        sum = sum + (*kept[k]).value;
+        k = k + 1;
+    }
+    kept = memory.dynamic_array<CycleNode*>();
+    gc.collect();
+    gc.collect();
+    print(sum);
+    return 0;
+}

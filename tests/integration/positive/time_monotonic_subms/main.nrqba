@@ -1,0 +1,19 @@
+int function main() {
+    var int us0 = time.now_us();
+    var int ns0 = time.now_ns();
+    var int acc = 0;
+    var int i = 0;
+    while (i < 200000) {
+        acc = acc + (i & 7);
+        i = i + 1;
+    }
+    var int us1 = time.now_us();
+    var int ns1 = time.now_ns();
+    if (us0 >= 0 && ns0 >= 0 && us1 >= us0 && ns1 >= ns0 && (ns1 - ns0) > 0) {
+        print("OK");
+        print(acc);
+        return 0;
+    }
+    print("FAIL");
+    return 1;
+}
