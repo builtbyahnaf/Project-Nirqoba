@@ -1,0 +1,41 @@
+// `impl<T> Drop for Registry<T>` is a template. `Registry<int>` and
+// `Registry<Cell>` each get their own destructor clone, and the clone's receiver
+// is the concrete aggregate, so `self.items[index]` indexes the right layout.
+struct Cell {
+    int id;
+}
+
+struct Registry<T> {
+    owned ptr T items;
+    int len;
+}
+
+impl<T> Drop for Registry<T> {
+    void function drop() {
+        var int index = 0;
+        while (index < self.len) {
+            drop.in_place<T>(&self.items[index]);
+            index = index + 1;
+        }
+        print("registry");
+        print(self.len);
+    }
+}
+
+int function main() {
+    {
+        var Registry<int> numbers = Registry<int> {
+            items: memory.allocate<int>(sizeof(int) * 2),
+            len: 2
+        };
+        print("numbers");
+    }
+    {
+        var Registry<Cell> cells = Registry<Cell> {
+            items: memory.allocate<Cell>(sizeof(Cell)),
+            len: 0
+        };
+        print("cells");
+    }
+    return 0;
+}
