@@ -1,0 +1,42 @@
+import hashmap;
+
+// `HashMap<string_owned, string_owned>`: every live bucket owns both its key
+// and value strings. Overwriting a key drops the previous value and the
+// duplicate key argument, removing a key drops both stored strings, and leaving
+// scope invokes `HashMap<K, V>::drop` over all occupied buckets so
+// `file.text_live_count()` returns to zero.
+int function main() {
+    {
+        var hashmap.HashMap<string_owned, string_owned> table =
+            hashmap.map_new<string_owned, string_owned>(8);
+        var string_owned k1 = "lang" + "-1";
+        var int h1 = hashmap.hash_owned_text(&k1);
+        hashmap.map_put<string_owned, string_owned>(&table, k1, h1, "nirq" + "oba");
+
+        var string_owned k2 = "mode" + "-2";
+        var int h2 = hashmap.hash_owned_text(&k2);
+        hashmap.map_put<string_owned, string_owned>(&table, k2, h2, "cd" + "mm");
+
+        print(hashmap.map_len<string_owned, string_owned>(&table));
+        print(file.text_live_count());
+
+        // Overwrite existing key: previous value and duplicate key are freed.
+        var string_owned k1_dup = "lang" + "-1";
+        var int h1_dup = hashmap.hash_owned_text(&k1_dup);
+        hashmap.map_put<string_owned, string_owned>(&table, k1_dup, h1_dup, "v0" + ".953");
+        print(file.text_live_count());
+
+        var string_owned probe = "lang" + "-1";
+        var int h_probe = hashmap.hash_owned_text(&probe);
+        print(hashmap.map_contains<string_owned, string_owned>(&table, probe, h_probe));
+        print(file.text_live_count());
+
+        var string_owned rem = "mode" + "-2";
+        var int h_rem = hashmap.hash_owned_text(&rem);
+        print(hashmap.map_remove<string_owned, string_owned>(&table, rem, h_rem));
+        print(hashmap.map_len<string_owned, string_owned>(&table));
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    return 0;
+}
