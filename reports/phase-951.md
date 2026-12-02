@@ -17,9 +17,9 @@ at a fresh block from a mutable borrow, and `List<T>` grows.
 | 7 | Store records that it releases the block the field held | `compiler/include/nirqoba/TIR/IR.h`, `TIR/Builder.cpp` |
 | 8 | Lowering releases the old block before the store, without destructors | `compiler/lib/Lowering/TirToMlir.cpp` |
 | 9 | `list_grow<T>` and a growing `list_push<T>` | `lib/std/collections/list.nrqba` |
-| 10 | 3 positive fixtures (layout, growth) | `tests/integration/positive/layout_mixed_fields`, `layout_nested_fields`, `collections_list_growth` |
+| 10 | 6 positive fixtures (layout, growth, impl reallocation) | `tests/integration/positive/layout_mixed_fields`, `layout_nested_fields`, `layout_pointer_chain`, `collections_list_growth`, `realloc_sibling_fields`, `realloc_impl_method` |
 | 11 | 1 memory-model fixture (three reallocations) | `tests/memory_model/realloc_owned_field` |
-| 12 | 3 negative fixtures | `tests/integration/negative/realloc_immutable_receiver`, `realloc_value_field_needs_move`, `realloc_element_type_mismatch` |
+| 12 | 4 negative fixtures | `tests/integration/negative/realloc_immutable_receiver`, `realloc_value_field_needs_move`, `realloc_element_type_mismatch`, `realloc_borrowed_block` |
 | 13 | `collections_list` expectation: a full list grows | `tests/integration/positive/collections_list/expect.json` |
 
 ## The layout bug
@@ -104,7 +104,7 @@ instead of returning `false`.
 | Build (`build/run_build.bat`) | clean |
 | `nirqoba --version` | `0.951-beta (Phase 16)` |
 | Unit tests | 581 / 581 |
-| Integration tests | 931 / 931 (924 existing + 7 new) |
+| Integration tests | 935 / 935 (924 existing + 11 new) |
 
 `layout_mixed_fields` prints `9`, `3`, `12`, `true`, `40`, `42`: direct reads and
 method reads agree on every field. `layout_nested_fields` prints `7`, `5`, `35`:
