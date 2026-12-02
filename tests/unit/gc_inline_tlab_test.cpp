@@ -863,3 +863,65 @@ TEST(GcInlineTlabTest, ExhaustedH0SlabDeclinesThenResumesAfterTheSlowPath) {
   nrq_gc_collect();
   nrq_gc_enable();
 }
+
+// KD-002 regression: registering shared-field tables for unpublished H0 TLAB
+// objects must resolve the headerless page table instead of falling back to
+// per-object hash-map entries, and clamped H0 windows must trigger automatic
+// collection cleanly without double-counting unflushed bytes.
+TEST(GcInlineTlabTest, UnpublishedH0TlabObjectsUsePageSharedFieldTable) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  nrq_gc_collect();
+  const size_t regs_before = nrq_gc_shared_field_registrations();
+
+  nrq_gc_mutator_enter();
+  void* root = nullptr;
+  nrq_gc_root_register(&root);
+
+  constexpr size_t kPayload = 16;
+  const size_t kSlot = align_span(0, kPayload);
+  static const size_t kSharedOffsets[1] = {8};
+  void* cache = nullptr;
+
+  size_t fast_hits = 0;
+  size_t slow_hits = 0;
+  for (size_t i = 0; i < 10000; ++i) {
+    void* obj = nrq_gc_inline_try_allocate_h0(cache, kPayload, kSlot, &root);
+    if (obj) {
+      ++fast_hits;
+    } else {
+      ++slow_hits;
+      obj = nrq_gc_allocate_planned(&root, kPayload, nullptr, 0, &cache, 0);
+      ASSERT_NE(obj, nullptr);
+    }
+    nrq_gc_register_shared_fields(obj, kSharedOffsets, 1);
+  }
+
+  ASSERT_TRUE(fast_hits > size_t{9500});
+  ASSERT_TRUE(slow_hits < size_t{500});
+  // Only the interned SharedTable entry should be added — never 10,000
+  // per-object entries in `registry.fields`.
+  const size_t regs_after = nrq_gc_shared_field_registrations();
+  ASSERT_TRUE(regs_after <= regs_before + 2);
+
+  // Verify clamped H0 windows fire automatic collection promptly on tight
+  // thresholds.
+  const uint64_t collections_before = nrq_gc_get_collection_count();
+  nrq_gc_set_threshold(32 * 1024);
+  nrq_gc_enable();
+  for (size_t i = 0; i < 6000; ++i) {
+    void* obj = nrq_gc_inline_try_allocate_h0(cache, kPayload, kSlot, &root);
+    if (!obj) {
+      obj = nrq_gc_allocate_planned(&root, kPayload, nullptr, 0, &cache, 0);
+      ASSERT_NE(obj, nullptr);
+    }
+  }
+  ASSERT_TRUE(nrq_gc_get_collection_count() > collections_before);
+
+  nrq_gc_root_unregister(&root);
+  nrq_gc_mutator_leave();
+  nrq_gc_set_adaptive(1);
+  nrq_gc_collect();
+  nrq_gc_collect();
+  nrq_gc_enable();
+}
