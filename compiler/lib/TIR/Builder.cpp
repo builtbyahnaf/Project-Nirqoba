@@ -4619,6 +4619,25 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         function.add_operation(std::move(op));
         return measured;
       }
+      // `drop.in_place<T>(&value)`: the element's teardown, run on storage the
+      // caller keeps. A type that owns nothing has no destructor, and then the
+      // call is the no-op the generic teardown loop is written against.
+      if (call.callee() == "drop.in_place" && call.has_generic_argument()) {
+        if (call.arguments().empty()) return tir::Value{};
+        const std::string destructor =
+            destructor_symbol_for(call.generic_argument());
+        if (destructor.empty()) return tir::Value{};
+        const tir::Value address =
+            lower_expression(*call.arguments().front(), function);
+        if (!address.is_valid()) return tir::Value{};
+        tir::Op call_op;
+        call_op.kind = tir::OpKind::Call;
+        call_op.location = call.location();
+        call_op.callee = destructor;
+        call_op.arguments.push_back(address);
+        function.add_operation(std::move(call_op));
+        return tir::Value{};
+      }
       if (call.callee() == "print") {
         if (call.arguments().size() != 1) return tir::Value{};
         const Expr& argument = *call.arguments().front();
