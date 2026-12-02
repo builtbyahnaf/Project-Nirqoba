@@ -185,11 +185,19 @@ void desugar_class_methods(ClassDecl& decl, Program& program) {
 // both the type and the interface so two interfaces can each contribute a method
 // spelled the same way. The receiver is the implicit first parameter.
 void desugar_impl_methods(ImplDecl& decl, Program& program) {
-  const Type self_type = Type::pointer_type(Type::struct_type(decl.target_name()));
+  // A generic block's receiver is written with type variables (`ptr Box<T>`), so
+  // there is no ordinary function to emit for it: the methods stay in the block
+  // as templates and are cloned once per concrete target.
+  const Type target_type =
+      decl.is_generic()
+          ? Type::generic_type(decl.target_name(), decl.target_arguments())
+          : Type::struct_type(decl.target_name());
+  const Type self_type = Type::pointer_type(target_type);
   for (std::unique_ptr<FunctionDecl>& method : decl.methods()) {
     if (!method) continue;
     const std::string method_name = method->name();
-    method->set_name(decl.target_name() + "_" + decl.interface_name() + "_" + method_name);
+    if (!decl.is_generic())
+      method->set_name(decl.target_name() + "_" + decl.interface_name() + "_" + method_name);
     // `impl Drop for T` is the language's destructor hook, and only the parser
     // knows which impl block a body was written under. Marking the declaration
     // here keeps the TIR from having to re-derive the interface name.
