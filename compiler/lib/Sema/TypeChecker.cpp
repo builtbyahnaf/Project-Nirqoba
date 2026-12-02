@@ -10437,6 +10437,48 @@ Type TypeChecker::check_call(CallExpr& call) {
   // documented empty representation, so the value carries a null buffer and the
   // growth path (append) is what allocates later. The element type must have a
   // fixed layout, because its size and alignment are handed to the allocator.
+  // `drop.in_place<T>(&value)` runs T's destructor on a value whose storage the
+  // caller owns and frees itself. It is the teardown a generic container needs:
+  // the element type is only known once the instantiation has substituted it, and
+  // a type without a destructor makes this a no-op rather than an error.
+  if (call.callee() == "drop.in_place") {
+    if (!call.has_generic_argument()) {
+      diagnostics_.error(diag::kTypeMismatch, call.location(),
+                         "'drop.in_place' takes the element type: write "
+                         "'drop.in_place<T>(&value)'");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::void_type();
+    }
+    if (call.arguments().size() != 1) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'drop.in_place' takes one argument, the address of the "
+                         "value to destroy; found " +
+                             std::to_string(call.arguments().size()));
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::void_type();
+    }
+    const Type element = resolve_aggregate_type(call.generic_argument());
+    if (!element.is_valid()) {
+      check_expression(const_cast<Expr&>(*call.arguments().front()));
+      return Type::error();
+    }
+    Expr& argument = const_cast<Expr&>(*call.arguments().front());
+    const Type actual = check_expression(argument);
+    if (!actual.is_pointer() || actual.element_type() != element) {
+      diagnostics_.error(diag::kTypeMismatch, argument.location(),
+                         "'drop.in_place<" + element.to_string() +
+                             ">' takes the address of a value of type '" +
+                             element.to_string() + "', found '" +
+                             actual.to_string() + "'");
+    }
+    // The resolved element type travels with the call so lowering can look up the
+    // destructor the instantiation produced.
+    const_cast<CallExpr&>(call).set_generic_argument(element);
+    return Type::void_type();
+  }
+
   if (call.callee() == "memory.dynamic_array") {
     if (!call.has_generic_argument()) {
       diagnostics_.error(diag::kTypeMismatch, call.location(),
