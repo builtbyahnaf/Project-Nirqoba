@@ -1,0 +1,58 @@
+// Exercises both Phase 0.951-beta capabilities together: mixed-width struct
+// fields accessed through an impl method receiver (`self`) while dynamically
+// reallocating an owned pointer field inside that method.
+interface Growable {
+    void function grow();
+    int function sum();
+}
+
+struct MixedBuffer {
+    bool active;
+    owned ptr int items;
+    int len;
+    int cap;
+}
+
+impl Growable for MixedBuffer {
+    void function grow() {
+        var int bigger = self.cap * 2;
+        var ptr int block = memory.allocate<int>(sizeof(int) * bigger);
+        var int i = 0;
+        while (i < self.len) {
+            block[i] = self.items[i];
+            i = i + 1;
+        }
+        self.items = block;
+        self.cap = bigger;
+    }
+
+    int function sum() {
+        var int total = 0;
+        var int i = 0;
+        while (i < self.len) {
+            total = total + self.items[i];
+            i = i + 1;
+        }
+        return total;
+    }
+}
+
+int function main() {
+    var MixedBuffer buf = MixedBuffer {
+        active: true,
+        items: memory.allocate<int>(sizeof(int) * 2),
+        len: 2,
+        cap: 2
+    };
+    buf.items[0] = 15;
+    buf.items[1] = 27;
+
+    buf.grow();
+    buf.items[2] = 8;
+    buf.len = 3;
+
+    print(buf.active);
+    print(buf.cap);
+    print(buf.sum());
+    return 0;
+}

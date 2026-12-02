@@ -1,0 +1,17 @@
+struct Buffer {
+    owned ptr int items;
+    int cap;
+}
+
+void function steal(borrow mut ptr Buffer buffer, borrow ptr int alias) {
+    (*buffer).items = alias;
+}
+
+int function main() {
+    var ptr Buffer buffer = memory.allocate<Buffer>(sizeof(Buffer));
+    (*buffer).items = memory.allocate<int>(sizeof(int));
+    (*buffer).cap = 1;
+    var ptr int other = memory.allocate<int>(sizeof(int));
+    steal(buffer, other);
+    return 0;
+}
