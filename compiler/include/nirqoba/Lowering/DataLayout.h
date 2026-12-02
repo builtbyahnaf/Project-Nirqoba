@@ -41,7 +41,10 @@ uint64_t adt_payload_offset(const Type& adt_type);
 // keeps wide fields on naturally aligned offsets.
 std::vector<std::size_t> aggregate_physical_order(const Type& type);
 
-// Declaration index -> index of the same field in the physical layout.
+// Declaration index -> index of the same field in the physical layout. Every
+// address the lowering computes indexes the aggregate with this value, whether
+// the aggregate was named directly or reached through a pointer: the stored type
+// is in physical order, so the declaration index is never the GEP index.
 int aggregate_physical_index(const Type& type, int declaration_index);
 
 // Physical index -> declaration index, i.e. the inverse of the above.
