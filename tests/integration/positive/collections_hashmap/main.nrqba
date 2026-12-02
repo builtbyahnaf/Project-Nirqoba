@@ -1,0 +1,30 @@
+import hashmap;
+
+// A `HashMap<K, V>` from the standard library. Lookups answer with `Option`, and
+// `map_contains` reads that answer through `match`; the table is one owned block,
+// released by the CDMM field walk with the map.
+int function main() {
+    var ptr hashmap.HashMap<string, int> ages =
+        memory.allocate<hashmap.HashMap<string, int>>(
+            sizeof(hashmap.HashMap<string, int>));
+    (*ages).entries = memory.allocate<hashmap.MapEntry<string, int>>(
+        sizeof(hashmap.MapEntry<string, int>) * 8);
+    (*ages).capacity = 8;
+    (*ages).count = 0;
+
+    print(hashmap.map_put<string, int>(ages, "ada", hashmap.hash_text("ada"), 36));
+    print(hashmap.map_put<string, int>(ages, "grace",
+                                       hashmap.hash_text("grace"), 45));
+    print(hashmap.map_get_or<string, int>(ages, "grace",
+                                          hashmap.hash_text("grace"), -1));
+    print(hashmap.map_contains<string, int>(ages, "alan",
+                                           hashmap.hash_text("alan")));
+    print(hashmap.map_contains<string, int>(ages, "ada",
+                                           hashmap.hash_text("ada")));
+    print(hashmap.map_remove<string, int>(ages, "ada",
+                                          hashmap.hash_text("ada")));
+    print(hashmap.map_len<string, int>(ages));
+    print(hashmap.map_get_or<string, int>(ages, "ada",
+                                          hashmap.hash_text("ada"), -1));
+    return 0;
+}
