@@ -162,6 +162,9 @@ class TirBuilder {
   // teardown. A pointer names storage someone else owns, so it has no destructor
   // of its own here.
   std::string destructor_symbol_for(const Type& type) const;
+  bool has_nested_destructor(const Type& type) const;
+  bool type_contains_destructor(const Type& type,
+                                std::unordered_set<std::string>& active) const;
   tir::Module* current_module_ = nullptr;
   std::unordered_set<std::string> drop_functions_;
   // Every label in the body gets its block id before the first statement is

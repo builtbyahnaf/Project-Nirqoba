@@ -4848,23 +4848,84 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         function.add_operation(std::move(op));
         return measured;
       }
-      // `drop.in_place<T>(&value)`: the element's teardown, run on storage the
-      // caller keeps. A type that owns nothing has no destructor, and then the
-      // call is the no-op the generic teardown loop is written against.
+      // `drop.in_place<T>(&value)`: full in-place teardown on storage the
+      // caller keeps. Runs `T`'s user `Drop::drop` (if any), walks owned
+      // resources and nested `Drop` fields via `aggregate.owned_drop`, and
+      // zeroes the slot. Trivial types without destructors or owned resources
+      // lower to a no-op so generic teardown loops stay zero-cost.
       if (call.callee() == "drop.in_place" && call.has_generic_argument()) {
         if (call.arguments().empty()) return tir::Value{};
-        const std::string destructor =
-            destructor_symbol_for(call.generic_argument());
-        if (destructor.empty()) return tir::Value{};
+        const Type element = call.generic_argument();
+        const std::string destructor = destructor_symbol_for(element);
+        const bool has_resource_walk =
+            contains_owned_resource_tir(element) ||
+            has_nested_destructor(element);
+        if (destructor.empty() && !has_resource_walk) return tir::Value{};
         const tir::Value address =
             lower_expression(*call.arguments().front(), function);
         if (!address.is_valid()) return tir::Value{};
-        tir::Op call_op;
-        call_op.kind = tir::OpKind::Call;
-        call_op.location = call.location();
-        call_op.callee = destructor;
-        call_op.arguments.push_back(address);
-        function.add_operation(std::move(call_op));
+        if (!destructor.empty()) {
+          tir::Op call_op;
+          call_op.kind = tir::OpKind::Call;
+          call_op.location = call.location();
+          call_op.callee = destructor;
+          call_op.arguments.push_back(address);
+          function.add_operation(std::move(call_op));
+        }
+        tir::Value zero = function.allocate_value(Type::int_type());
+        {
+          tir::Op zero_op;
+          zero_op.kind = tir::OpKind::ConstantInt;
+          zero_op.location = call.location();
+          zero_op.integer_value = 0;
+          zero_op.result = zero;
+          function.add_operation(std::move(zero_op));
+        }
+        tir::Value elem_slot = function.allocate_value(element);
+        {
+          tir::Op gep;
+          gep.kind = tir::OpKind::GetElementPtr;
+          gep.location = call.location();
+          gep.lhs = address;
+          gep.operand = zero;
+          gep.field_index = -1;
+          gep.result = elem_slot;
+          function.add_operation(std::move(gep));
+        }
+        if (has_resource_walk) {
+          tir::Value value = function.allocate_value(element);
+          {
+            tir::Op ld;
+            ld.kind = tir::OpKind::Load;
+            ld.location = call.location();
+            ld.lhs = elem_slot;
+            ld.result = value;
+            function.add_operation(std::move(ld));
+          }
+          tir::Op drop_op;
+          drop_op.kind = tir::OpKind::Call;
+          drop_op.location = call.location();
+          drop_op.callee = "aggregate.owned_drop";
+          drop_op.arguments.push_back(value);
+          function.add_operation(std::move(drop_op));
+        }
+        tir::Value null_value = function.allocate_value(element);
+        {
+          tir::Op null_op;
+          null_op.kind = tir::OpKind::ConstantNull;
+          null_op.location = call.location();
+          null_op.result = null_value;
+          function.add_operation(std::move(null_op));
+        }
+        {
+          tir::Op clear;
+          clear.kind = tir::OpKind::Store;
+          clear.location = call.location();
+          clear.lhs = elem_slot;
+          clear.operand = null_value;
+          clear.result = elem_slot;
+          function.add_operation(std::move(clear));
+        }
         return tir::Value{};
       }
       if (call.callee() == "print") {
@@ -6491,6 +6552,48 @@ std::string TirBuilder::destructor_symbol_for(const Type& type) const {
   if (is_interface_object(type)) return {};
   const auto found = destructor_symbols_.find(type.struct_name());
   return found != destructor_symbols_.end() ? found->second : std::string{};
+}
+
+bool TirBuilder::type_contains_destructor(
+    const Type& type, std::unordered_set<std::string>& active) const {
+  if (type.is_array()) return type_contains_destructor(type.element_type(), active);
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (type_contains_destructor(element, active)) return true;
+    return false;
+  }
+  if (type.is_struct()) {
+    if (!destructor_symbol_for(type).empty()) return true;
+    if (type.struct_fields().empty()) return false;
+    if (!active.insert(type.struct_name()).second) return false;
+    bool found = false;
+    for (const auto& field : type.struct_fields()) {
+      if (type_contains_destructor(field.second, active)) {
+        found = true;
+        break;
+      }
+    }
+    active.erase(type.struct_name());
+    return found;
+  }
+  return false;
+}
+
+bool TirBuilder::has_nested_destructor(const Type& type) const {
+  std::unordered_set<std::string> active;
+  if (type.is_array()) return type_contains_destructor(type.element_type(), active);
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (type_contains_destructor(element, active)) return true;
+    return false;
+  }
+  if (type.is_struct() && !type.struct_fields().empty()) {
+    active.insert(type.struct_name());
+    for (const auto& field : type.struct_fields()) {
+      if (type_contains_destructor(field.second, active)) return true;
+    }
+  }
+  return false;
 }
 
 std::string TirBuilder::ensure_drop_function(const Type& entity_type) {
