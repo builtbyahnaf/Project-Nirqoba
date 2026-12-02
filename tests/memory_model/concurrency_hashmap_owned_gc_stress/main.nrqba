@@ -18,7 +18,7 @@ int function run_owned_map_churn(int tid, int round) {
     var int final_len = 0;
     {
         var hashmap.HashMap<string_owned, string_owned> table =
-            hashmap.map_new<string_owned, string_owned>(4);
+            hashmap.map_new<string_owned, string_owned>(32);
         var int i = 0;
         while (i < 10) {
             put_owned_entry(

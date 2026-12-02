@@ -18,7 +18,7 @@ int function hashmap_round(int worker_id, int round) {
     var int score = 0;
     {
         var hashmap.HashMap<string_owned, string_owned> table =
-            hashmap.map_new<string_owned, string_owned>(4);
+            hashmap.map_new<string_owned, string_owned>(32);
         var int i = 0;
         while (i < 12) {
             put_owned_entry(

@@ -10,6 +10,16 @@ int function cell_at(borrow ptr list.List<list.List<int>> m, int r, int c) {
     return (*m).items[r].items[c];
 }
 
+list.List<int> function make_row(int r, int cols) {
+    var list.List<int> row = list.list_new<int>(1);
+    var int c = 0;
+    while (c < cols) {
+        list.list_push<int>(&row, r + c);
+        c = c + 1;
+    }
+    return row;
+}
+
 void function put_owned_entry(
     borrow mut ptr hashmap.HashMap<string_owned, string_owned> table,
     string_owned key, string_owned val) {
@@ -37,13 +47,7 @@ int function combined_round(int worker_id, int round) {
         var list.List<list.List<int>> matrix = list.list_new<list.List<int>>(1);
         var int r = 0;
         while (r < 4) {
-            var list.List<int> row = list.list_new<int>(1);
-            var int c = 0;
-            while (c < 4) {
-                list.list_push<int>(&row, r + c);
-                c = c + 1;
-            }
-            list.list_push<list.List<int>>(&matrix, row);
+            list.list_push<list.List<int>>(&matrix, make_row(r, 4));
             r = r + 1;
         }
         var int i = 0;
@@ -60,7 +64,7 @@ int function combined_round(int worker_id, int round) {
     // 3. HashMap<string_owned, string_owned> allocation, overwrite, and drop.
     {
         var hashmap.HashMap<string_owned, string_owned> table =
-            hashmap.map_new<string_owned, string_owned>(4);
+            hashmap.map_new<string_owned, string_owned>(16);
         var int k = 0;
         while (k < 6) {
             put_owned_entry(

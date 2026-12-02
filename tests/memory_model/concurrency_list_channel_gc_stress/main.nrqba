@@ -4,19 +4,23 @@ int function cell_at(borrow ptr list.List<list.List<int>> m, int r, int c) {
     return (*m).items[r].items[c];
 }
 
+list.List<int> function make_row(int r, int cols) {
+    var list.List<int> row = list.list_new<int>(1);
+    var int c = 0;
+    while (c < cols) {
+        list.list_push<int>(&row, r * cols + c);
+        c = c + 1;
+    }
+    return row;
+}
+
 int function run_nested_list_churn() {
     var int sum = 0;
     {
         var list.List<list.List<int>> grid = list.list_new<list.List<int>>(1);
         var int r = 0;
         while (r < 5) {
-            var list.List<int> row = list.list_new<int>(1);
-            var int c = 0;
-            while (c < 5) {
-                list.list_push<int>(&row, r * 5 + c);
-                c = c + 1;
-            }
-            list.list_push<list.List<int>>(&grid, row);
+            list.list_push<list.List<int>>(&grid, make_row(r, 5));
             r = r + 1;
         }
         var int i = 0;
