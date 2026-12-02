@@ -1,0 +1,84 @@
+import list;
+
+int function matrix_round(int worker_id, int round) {
+    var int acc = 0;
+    {
+        var list.List<list.List<int>> matrix = list.list_new<list.List<int>>(1);
+        var int r = 0;
+        while (r < 8) {
+            var list.List<int> row = list.list_new<int>(1);
+            var int c = 0;
+            while (c < 8) {
+                list.list_push<int>(&row, worker_id + round + r + c);
+                c = c + 1;
+            }
+            list.list_push<list.List<int>>(&matrix, row);
+            r = r + 1;
+        }
+        var int i = 0;
+        while (i < 8) {
+            var int j = 0;
+            while (j < 8) {
+                acc = acc + matrix.items[i].items[j];
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+    }
+    return acc;
+}
+
+async int function matrix_worker(int worker_id, Channel<int> ch) {
+    var int total = 0;
+    var int round = 0;
+    while (round < 6) {
+        var int part = matrix_round(worker_id, round);
+        total = total + part;
+        if ((round % 2) == 0) {
+            gc.collect();
+        }
+        bool sent = await channel.send(ch, part);
+        if (!sent) {
+            return -1;
+        }
+        round = round + 1;
+    }
+    return total;
+}
+
+int function main() {
+    task.configure(4, 2);
+    var ch = channel.create<int>(16);
+    defer channel.release(ch);
+
+    var int task_total = 0;
+    var int chan_total = 0;
+    task_scope {
+        var handles = memory.dynamic_array<Task<int>>();
+        var int w = 1;
+        while (w <= 8) {
+            memory.array_append(handles, launch matrix_worker(w, ch));
+            w = w + 1;
+        }
+        var int received = 0;
+        while (received < 48) {
+            var int msg = 0;
+            bool ok = await channel.receive(ch, &msg);
+            if (ok) {
+                chan_total = chan_total + msg;
+            }
+            received = received + 1;
+        }
+        var int idx = 0;
+        while (idx < handles.length) {
+            Task<int> h = handles[idx];
+            task_total = task_total + (await h);
+            task.release(h);
+            idx = idx + 1;
+        }
+    }
+    print(chan_total);
+    print(task_total);
+    print(task.active_count());
+    return 0;
+}
