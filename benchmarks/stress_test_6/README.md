@@ -3,7 +3,8 @@
 **Author:** Muhammad Tahmid Ahnaf (@builtbyahnaf)
 
 This directory contains a controlled, reproducible comparison of Nirqoba's
-`0.957-beta` inline H0 TLAB allocator and collector against C, C++, Rust,
+`0.961-beta` inline H0 TLAB allocator, whole-page `all_dead` `shared_table`
+sweep fast path, and inline STW safepoint polling against C, C++, Rust,
 Python, and JavaScript (plus a Java track when JDK 25 is installed) on the
 KD-002 workload: **400,000 16-byte cyclic-capable `CycleNode` objects**.
 

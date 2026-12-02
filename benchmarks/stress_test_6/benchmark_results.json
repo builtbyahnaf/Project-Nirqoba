@@ -1,272 +1,272 @@
 {
   "suite": "stress_test_6",
   "workload": "400,000 16-byte CycleNode allocation + traversal + collection",
-  "timestamp": "2026-12-02T17:35:32.080063+00:00",
+  "timestamp": "2026-12-02T18:27:31.763226+00:00",
   "repeats": 15,
   "valid": true,
   "summary": {
     "c": {
       "alloc_ms": {
-        "median": 11.481,
-        "mean": 12.191,
-        "stdev": 2.316,
-        "min": 10.758,
-        "max": 20.219
+        "median": 11.704,
+        "mean": 11.54,
+        "stdev": 0.459,
+        "min": 10.651,
+        "max": 12.087
       },
       "traverse_ms": {
-        "median": 0.74,
-        "mean": 0.933,
-        "stdev": 0.347,
-        "min": 0.662,
-        "max": 1.642
+        "median": 0.687,
+        "mean": 0.797,
+        "stdev": 0.33,
+        "min": 0.666,
+        "max": 1.968
       },
       "collect_ms": {
-        "median": 6.849,
-        "mean": 7.324,
-        "stdev": 0.85,
-        "min": 6.478,
-        "max": 9.201
+        "median": 6.643,
+        "mean": 6.951,
+        "stdev": 0.646,
+        "min": 6.337,
+        "max": 8.706
       },
       "total_ms": {
-        "median": 19.239,
-        "mean": 20.448,
-        "stdev": 2.975,
-        "min": 18.41,
-        "max": 30.126
+        "median": 19.176,
+        "mean": 19.288,
+        "stdev": 0.845,
+        "min": 18.072,
+        "max": 21.371
       },
       "wall_ms": {
-        "median": 38.202,
-        "mean": 68.266,
-        "stdev": 109.703,
-        "min": 36.161,
-        "max": 464.494
+        "median": 37.686,
+        "mean": 72.818,
+        "stdev": 134.845,
+        "min": 35.653,
+        "max": 560.203
       },
       "peak_rss_mib": {
         "median": 23.914,
-        "mean": 23.936,
-        "stdev": 0.093,
-        "min": 23.898,
-        "max": 24.27
+        "mean": 23.916,
+        "stdev": 0.011,
+        "min": 23.902,
+        "max": 23.949
       }
     },
     "cpp": {
       "alloc_ms": {
-        "median": 12.663,
-        "mean": 12.813,
-        "stdev": 1.137,
-        "min": 11.358,
-        "max": 15.715
+        "median": 12.494,
+        "mean": 12.491,
+        "stdev": 0.364,
+        "min": 11.928,
+        "max": 13.096
       },
       "traverse_ms": {
-        "median": 0.678,
-        "mean": 0.792,
-        "stdev": 0.294,
-        "min": 0.662,
-        "max": 1.807
+        "median": 0.691,
+        "mean": 0.738,
+        "stdev": 0.178,
+        "min": 0.661,
+        "max": 1.372
       },
       "collect_ms": {
-        "median": 6.937,
-        "mean": 7.368,
-        "stdev": 0.791,
-        "min": 6.641,
-        "max": 9.329
+        "median": 7.263,
+        "mean": 7.274,
+        "stdev": 0.465,
+        "min": 6.655,
+        "max": 7.885
       },
       "total_ms": {
-        "median": 20.465,
-        "mean": 20.973,
-        "stdev": 1.276,
-        "min": 19.298,
-        "max": 23.724
+        "median": 20.405,
+        "mean": 20.503,
+        "stdev": 0.46,
+        "min": 19.878,
+        "max": 21.48
       },
       "wall_ms": {
-        "median": 38.502,
-        "mean": 61.806,
-        "stdev": 88.351,
-        "min": 36.361,
-        "max": 380.997
+        "median": 38.146,
+        "mean": 61.736,
+        "stdev": 90.322,
+        "min": 36.828,
+        "max": 388.164
       },
       "peak_rss_mib": {
         "median": 23.922,
-        "mean": 23.946,
-        "stdev": 0.092,
+        "mean": 23.923,
+        "stdev": 0.009,
         "min": 23.91,
-        "max": 24.277
+        "max": 23.949
       }
     },
     "rust": {
       "alloc_ms": {
-        "median": 12.51,
-        "mean": 12.531,
-        "stdev": 0.916,
-        "min": 11.392,
-        "max": 14.846
+        "median": 12.129,
+        "mean": 12.042,
+        "stdev": 0.452,
+        "min": 11.484,
+        "max": 12.626
       },
       "traverse_ms": {
-        "median": 0.895,
-        "mean": 0.956,
-        "stdev": 0.131,
-        "min": 0.842,
-        "max": 1.222
+        "median": 0.905,
+        "mean": 0.994,
+        "stdev": 0.203,
+        "min": 0.843,
+        "max": 1.626
       },
       "collect_ms": {
-        "median": 7.453,
-        "mean": 7.573,
-        "stdev": 0.66,
-        "min": 6.81,
-        "max": 9.016
+        "median": 7.646,
+        "mean": 7.478,
+        "stdev": 0.442,
+        "min": 6.765,
+        "max": 8.13
       },
       "total_ms": {
-        "median": 20.346,
-        "mean": 21.059,
-        "stdev": 1.303,
-        "min": 19.726,
-        "max": 23.601
+        "median": 20.338,
+        "mean": 20.514,
+        "stdev": 0.513,
+        "min": 19.891,
+        "max": 21.661
       },
       "wall_ms": {
-        "median": 37.681,
-        "mean": 60.083,
-        "stdev": 84.222,
-        "min": 35.686,
-        "max": 364.437
+        "median": 37.63,
+        "mean": 67.11,
+        "stdev": 114.081,
+        "min": 36.753,
+        "max": 479.481
       },
       "peak_rss_mib": {
         "median": 23.926,
-        "mean": 23.952,
-        "stdev": 0.106,
-        "min": 23.863,
-        "max": 24.328
+        "mean": 23.928,
+        "stdev": 0.004,
+        "min": 23.922,
+        "max": 23.934
       }
     },
     "python": {
       "alloc_ms": {
-        "median": 99.805,
-        "mean": 103.835,
-        "stdev": 8.595,
-        "min": 95.72,
-        "max": 120.4
+        "median": 100.106,
+        "mean": 101.002,
+        "stdev": 3.326,
+        "min": 97.37,
+        "max": 108.654
       },
       "traverse_ms": {
-        "median": 9.306,
-        "mean": 9.755,
-        "stdev": 1.157,
-        "min": 8.345,
-        "max": 13.017
+        "median": 9.867,
+        "mean": 9.99,
+        "stdev": 0.841,
+        "min": 8.698,
+        "max": 11.661
       },
       "collect_ms": {
-        "median": 10.09,
-        "mean": 9.84,
-        "stdev": 0.923,
-        "min": 8.313,
-        "max": 11.242
+        "median": 9.913,
+        "mean": 9.847,
+        "stdev": 1.199,
+        "min": 8.127,
+        "max": 12.537
       },
       "total_ms": {
-        "median": 120.177,
-        "mean": 123.431,
-        "stdev": 9.075,
-        "min": 114.917,
-        "max": 142.36
+        "median": 120.646,
+        "mean": 120.839,
+        "stdev": 4.14,
+        "min": 115.677,
+        "max": 129.144
       },
       "wall_ms": {
-        "median": 156.663,
-        "mean": 161.984,
-        "stdev": 12.304,
-        "min": 150.649,
-        "max": 186.941
+        "median": 160.136,
+        "mean": 161.153,
+        "stdev": 6.467,
+        "min": 153.67,
+        "max": 176.958
       },
       "peak_rss_mib": {
-        "median": 48.309,
-        "mean": 48.426,
-        "stdev": 0.354,
-        "min": 48.242,
-        "max": 49.438
+        "median": 48.285,
+        "mean": 48.672,
+        "stdev": 0.705,
+        "min": 48.246,
+        "max": 50.301
       }
     },
     "js": {
       "alloc_ms": {
-        "median": 30.332,
-        "mean": 31.278,
-        "stdev": 2.47,
-        "min": 28.534,
-        "max": 36.156
+        "median": 29.854,
+        "mean": 30.14,
+        "stdev": 2.223,
+        "min": 28.08,
+        "max": 37.582
       },
       "traverse_ms": {
-        "median": 2.736,
-        "mean": 3.048,
-        "stdev": 0.786,
-        "min": 2.53,
-        "max": 5.045
+        "median": 3.051,
+        "mean": 3.198,
+        "stdev": 0.664,
+        "min": 2.457,
+        "max": 4.8
       },
       "collect_ms": {
-        "median": 2.03,
-        "mean": 2.062,
-        "stdev": 0.182,
-        "min": 1.76,
-        "max": 2.431
+        "median": 2.024,
+        "mean": 2.22,
+        "stdev": 0.626,
+        "min": 1.853,
+        "max": 4.355
       },
       "total_ms": {
-        "median": 35.025,
-        "mean": 36.388,
-        "stdev": 3.143,
-        "min": 33.115,
-        "max": 43.056
+        "median": 35.021,
+        "mean": 35.558,
+        "stdev": 3.289,
+        "min": 32.761,
+        "max": 46.737
       },
       "wall_ms": {
-        "median": 132.661,
-        "mean": 330.997,
-        "stdev": 755.877,
-        "min": 126.831,
-        "max": 3063.167
+        "median": 131.535,
+        "mean": 142.917,
+        "stdev": 38.523,
+        "min": 128.259,
+        "max": 281.494
       },
       "peak_rss_mib": {
-        "median": 11.695,
-        "mean": 11.721,
-        "stdev": 0.072,
-        "min": 11.688,
-        "max": 11.973
+        "median": 11.699,
+        "mean": 11.704,
+        "stdev": 0.015,
+        "min": 11.691,
+        "max": 11.742
       }
     },
     "nirqoba": {
       "alloc_ms": {
-        "median": 4.0,
-        "mean": 4.333,
-        "stdev": 0.488,
-        "min": 4.0,
-        "max": 5.0
+        "median": 3.893,
+        "mean": 4.316,
+        "stdev": 0.739,
+        "min": 3.543,
+        "max": 5.707
       },
       "traverse_ms": {
-        "median": 1.0,
-        "mean": 0.8,
-        "stdev": 0.561,
-        "min": 0.0,
-        "max": 2.0
+        "median": 0.5,
+        "mean": 0.582,
+        "stdev": 0.254,
+        "min": 0.444,
+        "max": 1.474
       },
       "collect_ms": {
-        "median": 12.0,
-        "mean": 11.733,
-        "stdev": 0.961,
-        "min": 10.0,
-        "max": 14.0
+        "median": 0.779,
+        "mean": 0.806,
+        "stdev": 0.158,
+        "min": 0.657,
+        "max": 1.287
       },
       "total_ms": {
-        "median": 17.0,
-        "mean": 16.867,
-        "stdev": 0.99,
-        "min": 15.0,
-        "max": 19.0
+        "median": 5.172,
+        "mean": 5.704,
+        "stdev": 0.926,
+        "min": 4.775,
+        "max": 7.316
       },
       "wall_ms": {
-        "median": 35.286,
-        "mean": 43.52,
-        "stdev": 22.84,
-        "min": 33.003,
-        "max": 115.626
+        "median": 23.708,
+        "mean": 32.196,
+        "stdev": 20.95,
+        "min": 22.57,
+        "max": 91.104
       },
       "peak_rss_mib": {
-        "median": 19.332,
-        "mean": 19.32,
-        "stdev": 0.131,
-        "min": 19.188,
-        "max": 19.727
+        "median": 19.23,
+        "mean": 19.262,
+        "stdev": 0.064,
+        "min": 19.191,
+        "max": 19.367
       }
     }
   }
