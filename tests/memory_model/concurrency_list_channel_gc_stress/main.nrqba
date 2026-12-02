@@ -1,5 +1,9 @@
 import list;
 
+int function cell_at(borrow ptr list.List<list.List<int>> m, int r, int c) {
+    return (*m).items[r].items[c];
+}
+
 int function run_nested_list_churn() {
     var int sum = 0;
     {
@@ -19,7 +23,7 @@ int function run_nested_list_churn() {
         while (i < 5) {
             var int j = 0;
             while (j < 5) {
-                sum = sum + grid.items[i].items[j];
+                sum = sum + cell_at(&grid, i, j);
                 j = j + 1;
             }
             i = i + 1;

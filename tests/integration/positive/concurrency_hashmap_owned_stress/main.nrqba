@@ -1,5 +1,19 @@
 import hashmap;
 
+void function put_owned_entry(
+    borrow mut ptr hashmap.HashMap<string_owned, string_owned> table,
+    string_owned key, string_owned val) {
+    var int h = hashmap.hash_owned_text(&key);
+    hashmap.map_put<string_owned, string_owned>(table, key, h, val);
+}
+
+bool function remove_owned_entry(
+    borrow mut ptr hashmap.HashMap<string_owned, string_owned> table,
+    string_owned key) {
+    var int h = hashmap.hash_owned_text(&key);
+    return hashmap.map_remove<string_owned, string_owned>(table, key, h);
+}
+
 int function hashmap_round(int worker_id, int round) {
     var int score = 0;
     {
@@ -7,21 +21,19 @@ int function hashmap_round(int worker_id, int round) {
             hashmap.map_new<string_owned, string_owned>(4);
         var int i = 0;
         while (i < 12) {
-            var string_owned key =
-                "k-" + string.from_int(worker_id) + "-" + string.from_int(round) + "-" + string.from_int(i);
-            var int h = hashmap.hash_owned_text(&key);
-            var string_owned val = "v-" + string.from_int(i);
-            hashmap.map_put<string_owned, string_owned>(&table, key, h, val);
+            put_owned_entry(
+                &table,
+                "k-" + string.from_int(worker_id) + "-" + string.from_int(round) + "-" + string.from_int(i),
+                "v-" + string.from_int(i));
             i = i + 1;
         }
         // Overwrite even keys to exercise owned-value drop during mutation.
         i = 0;
         while (i < 12) {
-            var string_owned key =
-                "k-" + string.from_int(worker_id) + "-" + string.from_int(round) + "-" + string.from_int(i);
-            var int h = hashmap.hash_owned_text(&key);
-            var string_owned val = "u-" + string.from_int(i);
-            hashmap.map_put<string_owned, string_owned>(&table, key, h, val);
+            put_owned_entry(
+                &table,
+                "k-" + string.from_int(worker_id) + "-" + string.from_int(round) + "-" + string.from_int(i),
+                "u-" + string.from_int(i));
             i = i + 2;
         }
         var string_owned probe =
@@ -33,10 +45,9 @@ int function hashmap_round(int worker_id, int round) {
         // Remove 4 odd keys.
         var int r = 1;
         while (r < 8) {
-            var string_owned rem =
-                "k-" + string.from_int(worker_id) + "-" + string.from_int(round) + "-" + string.from_int(r);
-            var int hr = hashmap.hash_owned_text(&rem);
-            if (hashmap.map_remove<string_owned, string_owned>(&table, rem, hr)) {
+            if (remove_owned_entry(
+                    &table,
+                    "k-" + string.from_int(worker_id) + "-" + string.from_int(round) + "-" + string.from_int(r))) {
                 score = score + 1;
             }
             r = r + 2;

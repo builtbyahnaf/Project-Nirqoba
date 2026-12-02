@@ -6,6 +6,17 @@ struct CycleNode {
     shared ptr CycleNode next;
 }
 
+int function cell_at(borrow ptr list.List<list.List<int>> m, int r, int c) {
+    return (*m).items[r].items[c];
+}
+
+void function put_owned_entry(
+    borrow mut ptr hashmap.HashMap<string_owned, string_owned> table,
+    string_owned key, string_owned val) {
+    var int h = hashmap.hash_owned_text(&key);
+    hashmap.map_put<string_owned, string_owned>(table, key, h, val);
+}
+
 int function combined_round(int worker_id, int round) {
     var int acc = 0;
 
@@ -39,7 +50,7 @@ int function combined_round(int worker_id, int round) {
         while (i < 4) {
             var int j = 0;
             while (j < 4) {
-                acc = acc + matrix.items[i].items[j];
+                acc = acc + cell_at(&matrix, i, j);
                 j = j + 1;
             }
             i = i + 1;
@@ -52,11 +63,10 @@ int function combined_round(int worker_id, int round) {
             hashmap.map_new<string_owned, string_owned>(4);
         var int k = 0;
         while (k < 6) {
-            var string_owned key =
-                "w" + string.from_int(worker_id) + "-r" + string.from_int(round) + "-k" + string.from_int(k);
-            var int h = hashmap.hash_owned_text(&key);
-            var string_owned val = "val-" + string.from_int(k);
-            hashmap.map_put<string_owned, string_owned>(&table, key, h, val);
+            put_owned_entry(
+                &table,
+                "w" + string.from_int(worker_id) + "-r" + string.from_int(round) + "-k" + string.from_int(k),
+                "val-" + string.from_int(k));
             k = k + 1;
         }
         acc = acc + hashmap.map_len<string_owned, string_owned>(&table);

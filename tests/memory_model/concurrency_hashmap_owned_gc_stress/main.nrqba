@@ -1,37 +1,48 @@
 import hashmap;
 
+void function put_owned_entry(
+    borrow mut ptr hashmap.HashMap<string_owned, string_owned> table,
+    string_owned key, string_owned val) {
+    var int h = hashmap.hash_owned_text(&key);
+    hashmap.map_put<string_owned, string_owned>(table, key, h, val);
+}
+
+void function remove_owned_entry(
+    borrow mut ptr hashmap.HashMap<string_owned, string_owned> table,
+    string_owned key) {
+    var int h = hashmap.hash_owned_text(&key);
+    hashmap.map_remove<string_owned, string_owned>(table, key, h);
+}
+
 int function run_owned_map_churn(int tid, int round) {
     var int final_len = 0;
     {
-        var hashmap.HashMap<string_owned, string_owned> map =
+        var hashmap.HashMap<string_owned, string_owned> table =
             hashmap.map_new<string_owned, string_owned>(4);
         var int i = 0;
         while (i < 10) {
-            var string_owned k =
-                "t" + string.from_int(tid) + "-r" + string.from_int(round) + "-" + string.from_int(i);
-            var int h = hashmap.hash_owned_text(&k);
-            var string_owned v = "v-" + string.from_int(i);
-            hashmap.map_put<string_owned, string_owned>(&map, k, h, v);
+            put_owned_entry(
+                &table,
+                "t" + string.from_int(tid) + "-r" + string.from_int(round) + "-" + string.from_int(i),
+                "v-" + string.from_int(i));
             i = i + 1;
         }
         i = 0;
         while (i < 10) {
-            var string_owned k =
-                "t" + string.from_int(tid) + "-r" + string.from_int(round) + "-" + string.from_int(i);
-            var int h = hashmap.hash_owned_text(&k);
-            var string_owned v = "new-" + string.from_int(i);
-            hashmap.map_put<string_owned, string_owned>(&map, k, h, v);
+            put_owned_entry(
+                &table,
+                "t" + string.from_int(tid) + "-r" + string.from_int(round) + "-" + string.from_int(i),
+                "new-" + string.from_int(i));
             i = i + 2;
         }
         var int rem = 0;
         while (rem < 3) {
-            var string_owned k =
-                "t" + string.from_int(tid) + "-r" + string.from_int(round) + "-" + string.from_int(rem);
-            var int h = hashmap.hash_owned_text(&k);
-            hashmap.map_remove<string_owned, string_owned>(&map, k, h);
+            remove_owned_entry(
+                &table,
+                "t" + string.from_int(tid) + "-r" + string.from_int(round) + "-" + string.from_int(rem));
             rem = rem + 1;
         }
-        final_len = hashmap.map_len<string_owned, string_owned>(&map);
+        final_len = hashmap.map_len<string_owned, string_owned>(&table);
     }
     return final_len;
 }
