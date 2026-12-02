@@ -1,0 +1,78 @@
+import list;
+
+int function run_nested_list_churn() {
+    var int sum = 0;
+    {
+        var list.List<list.List<int>> grid = list.list_new<list.List<int>>(1);
+        var int r = 0;
+        while (r < 5) {
+            var list.List<int> row = list.list_new<int>(1);
+            var int c = 0;
+            while (c < 5) {
+                list.list_push<int>(&row, r * 5 + c);
+                c = c + 1;
+            }
+            list.list_push<list.List<int>>(&grid, row);
+            r = r + 1;
+        }
+        var int i = 0;
+        while (i < 5) {
+            var int j = 0;
+            while (j < 5) {
+                sum = sum + grid.items[i].items[j];
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+    }
+    return sum;
+}
+
+async int function list_churn_task(Channel<int> ch) {
+    var int total = 0;
+    var int round = 0;
+    while (round < 5) {
+        var int s = run_nested_list_churn();
+        total = total + s;
+        gc.collect();
+        await channel.send(ch, s);
+        round = round + 1;
+    }
+    return total;
+}
+
+int function main() {
+    task.configure(4, 2);
+    var ch = channel.create<int>(8);
+    defer channel.release(ch);
+
+    var int received_sum = 0;
+    task_scope {
+        var handles = memory.dynamic_array<Task<int>>();
+        var int i = 0;
+        while (i < 4) {
+            memory.array_append(handles, launch list_churn_task(ch));
+            i = i + 1;
+        }
+        var int n = 0;
+        while (n < 20) {
+            var int val = 0;
+            if (await channel.receive(ch, &val)) {
+                received_sum = received_sum + val;
+            }
+            n = n + 1;
+        }
+        var int k = 0;
+        while (k < handles.length) {
+            Task<int> h = handles[k];
+            await h;
+            task.release(h);
+            k = k + 1;
+        }
+    }
+    gc.collect();
+    print(received_sum);
+    print(memory.array_live_count());
+    print(task.active_count());
+    return 0;
+}
