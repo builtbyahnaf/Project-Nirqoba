@@ -4126,11 +4126,10 @@ struct SweepCursor {
 };
 SweepCursor sweep_cursor;
 
-// True when a payload with a registered reference-count table lives inside this
-// page's bump area. The whole-page reclaim path has to know: it never visits an
-// object, so the tables it holds would survive the storage they describe.
-bool page_holds_shared_field_registrations(const GcPage& page) {
-  if (page.shared_table.load(std::memory_order_acquire) != nullptr) return true;
+// True when any object inside this page's bump area has an individual entry in
+// the fallback per-address shared-field registry (as opposed to using only the
+// page-wide `page.shared_table`).
+bool page_has_per_object_shared_entries(const GcPage& page) {
   SharedFieldRegistrations& registry = shared_field_registrations();
   if (registry.field_entry_count.load(std::memory_order_acquire) == 0)
     return false;
@@ -4143,6 +4142,14 @@ bool page_holds_shared_field_registrations(const GcPage& page) {
     if (address >= begin && address < end) return true;
   }
   return false;
+}
+
+// True when a payload with a registered reference-count table lives inside this
+// page's bump area. The whole-page reclaim path has to know: it never visits an
+// object, so the tables it holds would survive the storage they describe.
+bool page_holds_shared_field_registrations(const GcPage& page) {
+  if (page.shared_table.load(std::memory_order_acquire) != nullptr) return true;
+  return page_has_per_object_shared_entries(page);
 }
 
 bool sweep_chunk_locked(size_t budget_bytes) {
