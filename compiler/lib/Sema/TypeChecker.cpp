@@ -4315,6 +4315,13 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
         value_type == target_type ||
         (target_type.is_owned_pointer() && value_type.is_pointer() &&
          value_type.element_type() == target_type.element_type());
+    if (borrowed_owner && fresh_block && !block_matches) {
+      diagnostics_.error(diag::kTypeMismatch, assignment.value().location(),
+                         "an owned field of type '" + target_type.to_string() +
+                             "' takes a block of that type, found '" +
+                             value_type.to_string() + "'");
+      return;
+    }
     if (borrowed_owner && fresh_block && block_matches) {
       // The destination holds a live block and lowering releases it before the
       // store. The elements were copied into the new block rather than dropped, so
