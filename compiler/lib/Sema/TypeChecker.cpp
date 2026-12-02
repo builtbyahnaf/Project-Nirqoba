@@ -1721,6 +1721,10 @@ bool TypeChecker::check(Program& program) {
   generic_functions_.clear();
   generic_instances_.clear();
   pending_generic_functions_.clear();
+  generic_impls_.clear();
+  instantiated_generic_impl_targets_.clear();
+  instantiated_generic_structs_.clear();
+  pending_generic_impl_methods_.clear();
   const FunctionDecl* main_function = nullptr;
   int main_count = 0;
 
