@@ -1,0 +1,39 @@
+// The same offset rule through a pointer receiver and a nested aggregate: a
+// `ptr Holder` reaches `pair.count` at the physical slot the value path uses.
+interface Total {
+    int function total();
+}
+
+struct Pair {
+    bool flag;
+    int count;
+}
+
+struct Holder {
+    bool ready;
+    Pair pair;
+    int extra;
+}
+
+impl Total for Holder {
+    int function total() {
+        return self.pair.count + self.extra;
+    }
+}
+
+int function read(borrow ptr Holder holder) {
+    return (*holder).pair.count + (*holder).extra;
+}
+
+int function main() {
+    var ptr Holder holder = memory.allocate<Holder>(sizeof(Holder));
+    (*holder).ready = true;
+    (*holder).pair.flag = false;
+    (*holder).pair.count = 6;
+    (*holder).extra = 4;
+
+    print((*holder).pair.count);
+    print(read(holder));
+    print(holder.total());
+    return 0;
+}
