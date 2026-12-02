@@ -1,0 +1,15 @@
+struct Cell {
+    int id;
+}
+
+impl Drop for Cell {
+    void function drop() {
+        print(1);
+    }
+}
+
+int function main() {
+    var Cell cell = Cell { id: 1 };
+    drop.in_place<int>(&cell);
+    return 0;
+}

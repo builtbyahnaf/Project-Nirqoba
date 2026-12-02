@@ -1,0 +1,7 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "'drop.in_place<int>' takes the address of a value of type 'int', found 'Cell*'"
+  ]
+}
