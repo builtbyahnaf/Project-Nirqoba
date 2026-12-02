@@ -1,0 +1,26 @@
+import list;
+
+// A list grows: pushing past the capacity allocates a bigger block, carries the
+// live elements over, and re-points the field. The store releases the block the
+// list held, so the copy has to run first - which is what this checks by reading
+// the values back after four growth steps.
+int function main() {
+    var ptr list.List<int> numbers =
+        memory.allocate<list.List<int>>(sizeof(list.List<int>));
+    (*numbers).items = memory.allocate<int>(sizeof(int));
+    (*numbers).len = 0;
+    (*numbers).cap = 1;
+
+    var int index = 0;
+    while (index < 5) {
+        list.list_push<int>(numbers, index * 10);
+        index = index + 1;
+    }
+
+    print(list.list_capacity<int>(numbers));
+    print(list.list_len<int>(numbers));
+    print(list.list_get<int>(numbers, 0));
+    print(list.list_get<int>(numbers, 2));
+    print(list.list_get<int>(numbers, 4));
+    return 0;
+}
