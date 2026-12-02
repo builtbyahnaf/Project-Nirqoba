@@ -3806,6 +3806,24 @@ ExprPtr Parser::parse_primary() {
         return make_unique<CallExpr>(token.location, "sizeof", vector<ExprPtr>{},
                                      std::move(measured));
       }
+      // `drop.in_place<T>(&value)` names the element type at the call, the way a
+      // typed allocation does: the teardown runs T's destructor, and only the call
+      // site knows which T this copy of a generic body stands for.
+      if (token.text == "drop" && check(TokenKind::Dot) &&
+          peek(1).kind == TokenKind::Identifier && peek(1).text == "in_place" &&
+          peek(2).kind == TokenKind::Less) {
+        advance();  // '.'
+        const Token operation = advance();
+        advance();  // '<'
+        Type element_type = parse_type_annotation();
+        expect(TokenKind::Greater, "after the element type to drop in place");
+        expect(TokenKind::LParen, "after 'drop.in_place<T>'");
+        vector<ExprPtr> arguments = parse_argument_list();
+        expect(TokenKind::RParen, "to close 'drop.in_place<T>'");
+        return make_unique<CallExpr>(token.location,
+                                     token.text + "." + operation.text,
+                                     move(arguments), element_type);
+      }
       if ((token.text == "memory" || token.text == "array") && check(TokenKind::Dot) &&
           peek(1).kind == TokenKind::Identifier &&
           (peek(1).text == "allocate" || peek(1).text == "manual_allocate" ||
