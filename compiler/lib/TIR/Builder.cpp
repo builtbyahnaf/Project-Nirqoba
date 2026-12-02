@@ -566,6 +566,7 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
           // hands the runtime the buffer field, which is the only part it owns.
           cleanup.callee = parameter.shared ? "memory.shared_release"
               : parameter.type.is_owned_array() ? "array.owned_release"
+              : parameter.type.is_soa() ? "soa.owned_release"
               : parameter.type.is_owned_string() ? "file.free_text"
               : parameter.type.is_dynamic_array() ? "nrq_array_free"
               : (contains_owned_array(parameter.type) ||
