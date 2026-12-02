@@ -1226,7 +1226,18 @@ const AdtInfo* TypeChecker::find_adt(const std::string& name) const {
     if (local != adts_.end()) return &local->second;
   }
   auto it = adts_.find(name);
-  return it != adts_.end() ? &it->second : nullptr;
+  if (it != adts_.end()) return &it->second;
+  // A type written without its module (`List<T>`) still names a declaration an
+  // imported module registered under `module.List`: the suffix is what the
+  // spelled name matches.
+  const std::string suffix = "." + name;
+  for (const auto& entry : adts_) {
+    const std::string& key = entry.first;
+    if (key.size() > suffix.size() &&
+        key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)
+      return &entry.second;
+  }
+  return nullptr;
 }
 
 const GenericStructInfo* TypeChecker::find_generic_struct(
@@ -1240,7 +1251,15 @@ const GenericStructInfo* TypeChecker::find_generic_struct(
     if (local != generic_structs_.end()) return &local->second;
   }
   auto it = generic_structs_.find(name);
-  return it != generic_structs_.end() ? &it->second : nullptr;
+  if (it != generic_structs_.end()) return &it->second;
+  const std::string suffix = "." + name;
+  for (const auto& entry : generic_structs_) {
+    const std::string& key = entry.first;
+    if (key.size() > suffix.size() &&
+        key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)
+      return &entry.second;
+  }
+  return nullptr;
 }
 
 const GenericEnumInfo* TypeChecker::find_generic_enum(
@@ -1254,7 +1273,15 @@ const GenericEnumInfo* TypeChecker::find_generic_enum(
     if (local != generic_enums_.end()) return &local->second;
   }
   auto it = generic_enums_.find(name);
-  return it != generic_enums_.end() ? &it->second : nullptr;
+  if (it != generic_enums_.end()) return &it->second;
+  const std::string suffix = "." + name;
+  for (const auto& entry : generic_enums_) {
+    const std::string& key = entry.first;
+    if (key.size() > suffix.size() &&
+        key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)
+      return &entry.second;
+  }
+  return nullptr;
 }
 
 const ConstInfo* TypeChecker::find_const(const std::string& name) const {
@@ -1806,6 +1833,9 @@ bool TypeChecker::check(Program& program) {
 }
 
 void TypeChecker::register_generated_struct(const Type& boxed) {
+  // An enum is registered by the declaration that introduces it. There is no
+  // compiler-created aggregate to add here.
+  if (boxed.is_adt()) return;
   const bool is_closure_env =
       boxed.is_struct() && boxed.struct_name().rfind("ClosureEnv_", 0) == 0;
   if (!boxed.is_nullable_scalar() && !boxed.is_result() && !is_closure_env) return;
@@ -5592,6 +5622,15 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
   }
 }
 
+namespace {
+// A declaration's name without the module it was registered under: a pattern may
+// spell `option.Option.Some` where the subject's type says `Option<int>`.
+std::string bare_declaration_name(const std::string& name) {
+  const std::size_t dot = name.rfind('.');
+  return dot == std::string::npos ? name : name.substr(dot + 1);
+}
+}  // namespace
+
 Type TypeChecker::check_match(MatchExpr& match) {
   const Type subject_type = check_expression(match.subject());
   const bool adt_subject = subject_type.is_adt();
@@ -5691,8 +5730,10 @@ Type TypeChecker::check_match(MatchExpr& match) {
       if (enum_subject && enum_info != nullptr) {
         // An enumerator names a value of its own enum and nothing else. A bare
         // `Red` is looked up against the subject, the way `Color.Red` is.
-        const bool enum_matches = arm.pattern_enum_name.empty() ||
-            arm.pattern_enum_name == enum_info->name;
+        const bool enum_matches =
+            arm.pattern_enum_name.empty() ||
+            arm.pattern_enum_name == enum_info->name ||
+            bare_declaration_name(arm.pattern_enum_name) == enum_info->name;
         if (!enum_matches) {
           diagnostics_.error(
               diag::kTypeMismatch, arm.pattern_location,
@@ -5726,8 +5767,11 @@ Type TypeChecker::check_match(MatchExpr& match) {
         Type pattern_adt = subject_type;
         bool enum_matches = arm.pattern_enum_name.empty() ||
             arm.pattern_enum_name == subject_type.adt_name() ||
+            bare_declaration_name(arm.pattern_enum_name) ==
+                bare_declaration_name(subject_type.adt_name()) ||
             (!subject_type.generic_base_name().empty() &&
-             arm.pattern_enum_name == subject_type.generic_base_name());
+             bare_declaration_name(arm.pattern_enum_name) ==
+                 subject_type.generic_base_name());
         if (!arm.pattern_type_args.empty() && !arm.pattern_enum_name.empty()) {
           pattern_adt = resolve_aggregate_type(Type::generic_type(
               arm.pattern_enum_name, arm.pattern_type_args));
@@ -7583,10 +7627,15 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
     }
     string bare = base;
     if (bare.rfind("memory.", 0) == 0) bare = bare.substr(string("memory.").size());
-    if (bare == "Result" && resolved_args.size() == 2) {
-      Type boxed = Type::result_type(resolved_args[0], resolved_args[1]);
-      register_generated_struct(boxed);
-      return boxed;
+    // `Result` is the standard library's enum and nothing else. It used to fall
+    // back to a compiler-created box here, which is why a program could write
+    // `Result<T, E>` without declaring it; that box is gone.
+    if (bare == "Result") {
+      diagnostics_.error(
+          diag::kUndefinedName, SourceLocation{},
+          "'Result' is the standard library's enum: add 'import result;' so the "
+          "canonical 'enum Result<T, E>' is in scope");
+      return Type::error();
     }
     diagnostics_.error(diag::kUndefinedName, SourceLocation{},
                        "unknown generic type '" + base + "'");
