@@ -171,31 +171,3 @@ int function hash_text(string value) {
     return total;
 }
 
-// A map keyed by text: the table above with `K` fixed to `string`, so a caller
-// never writes the hash by hand.
-struct TextMap<V> {
-    HashMap<string, V> table;
-}
-
-TextMap<V> function text_map_new<V>(int capacity) {
-    return TextMap<V> { table: hashmap.map_new<string, V>(capacity) };
-}
-
-bool function text_map_put<V>(borrow mut ptr TextMap<V> map, string key,
-                              V value) {
-    return hashmap.map_put<string, V>((*map).table, key, hashmap.hash_text(key),
-                                      value);
-}
-
-option.Option<V> function text_map_get<V>(borrow ptr TextMap<V> map, string key) {
-    return hashmap.map_get<string, V>((*map).table, key, hashmap.hash_text(key));
-}
-
-bool function text_map_contains<V>(borrow ptr TextMap<V> map, string key) {
-    return hashmap.map_contains<string, V>((*map).table, key,
-                                           hashmap.hash_text(key));
-}
-
-int function text_map_len<V>(borrow ptr TextMap<V> map) {
-    return hashmap.map_len<string, V>((*map).table);
-}

@@ -1,0 +1,39 @@
+module text_map;
+
+import hashmap;
+import option;
+
+// The text-keyed facade over the open-addressed table: `K` is fixed to `string`,
+// so a caller never writes the hash by hand. The table is the same `HashMap`, and
+// the hash is the one `hashmap.hash_text` defines, so a key has one hash on
+// every path.
+
+bool function text_map_put<V>(borrow mut ptr hashmap.HashMap<string, V> map,
+                              string key, V value) {
+    return hashmap.map_put<string, V>(map, key, hashmap.hash_text(key), value);
+}
+
+option.Option<V> function text_map_get<V>(borrow ptr hashmap.HashMap<string, V> map,
+                                          string key) {
+    return hashmap.map_get<string, V>(map, key, hashmap.hash_text(key));
+}
+
+bool function text_map_contains<V>(borrow ptr hashmap.HashMap<string, V> map,
+                                   string key) {
+    return match text_map.text_map_get<V>(map, key) {
+        option.Option.Some(found) => true,
+        option.Option.None => false
+    };
+}
+
+V function text_map_get_or<V>(borrow ptr hashmap.HashMap<string, V> map,
+                               string key, V fallback) {
+    return match text_map.text_map_get<V>(map, key) {
+        option.Option.Some(found) => found,
+        option.Option.None => fallback
+    };
+}
+
+int function text_map_len<V>(borrow ptr hashmap.HashMap<string, V> map) {
+    return hashmap.map_len<string, V>(map);
+}
