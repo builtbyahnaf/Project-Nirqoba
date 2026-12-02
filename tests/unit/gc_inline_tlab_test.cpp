@@ -925,3 +925,60 @@ TEST(GcInlineTlabTest, UnpublishedH0TlabObjectsUsePageSharedFieldTable) {
   nrq_gc_collect();
   nrq_gc_enable();
 }
+
+// KD-002 regression: a new mutator starts with a lean 4 KiB H0 slab so small
+// bursts avoid touching a full 64 KiB page, then adaptively ramps up to 64 KiB
+// slabs under sustained churn for >99% inline fast-path hit ratio.
+TEST(GcInlineTlabTest, AdaptiveH0TlabStartsLeanAndRampsForSustainedChurn) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+
+  nrq_gc_mutator_enter();
+  void* root = nullptr;
+  nrq_gc_root_register(&root);
+
+  constexpr size_t kPayload = 16;
+  const size_t kSlot = align_span(0, kPayload);
+  void* cache = nullptr;
+
+  // First allocation installs the initial 4 KiB H0 slab (minus one slot).
+  void* first = nrq_gc_allocate_planned(&root, kPayload, nullptr, 0, &cache, 0);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(cache, nullptr);
+  ASSERT_EQ(nrq_gc_fast_tls.h0_fast_layout, cache);
+  ASSERT_EQ(nrq_gc_fast_tls.h0_slot_bytes, kSlot);
+  const size_t initial_remaining =
+      static_cast<size_t>(nrq_gc_fast_tls.h0_end - nrq_gc_fast_tls.h0_cursor);
+  ASSERT_TRUE(initial_remaining > 0);
+  ASSERT_TRUE(initial_remaining <= size_t{4096});
+
+  // Sustained 40,000 x 16B = 640 KiB burst: adaptive doubling ramps from 4K ->
+  // 8K -> 16K -> 32K -> 64K, keeping slow refills well under 64 (>99.8% inline).
+  size_t fast_hits = 0;
+  size_t slow_hits = 0;
+  for (size_t i = 0; i < 40000; ++i) {
+    void* obj = nrq_gc_inline_try_allocate_h0(cache, kPayload, kSlot, &root);
+    if (obj) {
+      ++fast_hits;
+    } else {
+      ++slow_hits;
+      obj = nrq_gc_allocate_planned(&root, kPayload, nullptr, 0, &cache, 0);
+      ASSERT_NE(obj, nullptr);
+    }
+    auto* words = static_cast<uint64_t*>(obj);
+    words[0] = i;
+    words[1] = i ^ 0xA5A5A5A5A5A5A5A5ull;
+  }
+  ASSERT_TRUE(fast_hits > size_t{39900});
+  ASSERT_TRUE(slow_hits < size_t{64});
+
+  root = nullptr;
+  nrq_gc_root_unregister(&root);
+  nrq_gc_mutator_leave();
+  nrq_gc_collect();
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+  nrq_gc_enable();
+}
