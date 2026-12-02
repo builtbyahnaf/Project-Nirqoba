@@ -1,0 +1,29 @@
+import result;
+
+// One Result, declared by the standard library. `?`, `result.ok`, `result.err`,
+// `is_ok` and `unwrap` all read and build this same enum: there is no second
+// compiler-created representation.
+result.Result<int, string> function parse_positive(int value) {
+    if (value <= 0) {
+        return result.err("not positive");
+    }
+    return result.ok(value);
+}
+
+result.Result<int, string> function doubled(int value) {
+    let int parsed = parse_positive(value)?;
+    return result.ok(parsed * 2);
+}
+
+int function main() {
+    print(doubled(4).unwrap());
+    print(doubled(0).is_err());
+    print(doubled(0).unwrap_err());
+    let int fallback = result.result_unwrap_or<int, string>(doubled(0), -1);
+    print(fallback);
+
+    var result.Result<int, string> kept = result.ok(7);
+    print(kept.is_ok());
+    print(kept.is_err());
+    return 0;
+}
