@@ -10488,7 +10488,7 @@ Type TypeChecker::check_call(CallExpr& call) {
                          "'sizeof' was given a type it cannot measure");
       return Type::error();
     }
-    if (measured.is_string() || measured.is_array_view() || measured.is_soa() ||
+    if (measured.is_array_view() || measured.is_soa() ||
         measured.is_array() || measured.is_dynamic_array()) {
       diagnostics_.error(diag::kTypeMismatch, call.location(),
                          "'sizeof' needs a type with a fixed layout, found " +
