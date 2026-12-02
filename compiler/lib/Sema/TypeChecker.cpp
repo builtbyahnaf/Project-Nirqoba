@@ -11923,18 +11923,21 @@ Type TypeChecker::check_call(CallExpr& call) {
     // selects and the site is accepted for it. `--inspect-cdmm` names that reason.
     const bool cyclic_payload =
         is_structurally_cyclic(payload_type, struct_field_table_);
-    // A payload whose fields are owned or shared pointers now has a release that
-    // does run field destruction: the drop walks the block's fields and repeats
-    // for the child each one names, which is what recursive structures need. The
-    // kinds this release cannot describe - text, arrays, containers, resource
-    // handles - still have no walk and stay rejected here.
+    // Non-manual explicit allocations back generic containers (such as List<T>,
+    // HashMap<K, V>, and Set<T>) whose `Drop` implementations tear down valid
+    // elements via `drop.in_place<T>` before the backing block is freed.
+    // Borrowed references and views still cannot escape into heap buffers, and
+    // manual allocations retain their strict restriction.
+    const bool explicit_owning_buffer =
+        !manual_allocation_call && !contains_borrowed_field(payload_type) &&
+        !contains_array_view(payload_type);
     const bool payload_has_pointer_walk =
         aggregate_owns_pointer_fields(payload_type, struct_field_table_) ||
         (!manual_allocation_call && payload_type.is_adt() &&
          adt_owns_resources(payload_type));
     if (requires_deterministic_cleanup(payload_type) &&
-        (manual_allocation_call || !arena_payload) && !cyclic_payload &&
-        !payload_has_pointer_walk) {
+        (manual_allocation_call || (!arena_payload && !explicit_owning_buffer)) &&
+        !cyclic_payload && !payload_has_pointer_walk) {
       // An arena-eligible payload is one bulk release can reclaim whole: its
       // fields are plain data or pointers to more of the same, with no destructor
       // and no collector root. Releasing the block alone is then the whole answer,
