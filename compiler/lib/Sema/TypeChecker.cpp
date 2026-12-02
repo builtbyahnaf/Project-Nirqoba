@@ -4300,6 +4300,31 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
   if (assignment.target().kind() == Expr::Kind::MemberAccess &&
       contains_owned_array(target_type)) {
     const Symbol* owner = symbols_.lookup(field_owner);
+    // A `borrow mut ptr` receiver names an aggregate the caller owns and has
+    // already initialized. Its block is live, and replacing it is what the callee
+    // exists to do: the store releases the old block and points the field at the
+    // new one. The move rule below stays for a value binding, where re-pointing a
+    // field would strand the value the binding names.
+    const bool borrowed_owner =
+        owner != nullptr && owner->borrowed && owner->mutable_borrow &&
+        owner->type.is_pointer() && !owner->moved;
+    const bool fresh_block =
+        assignment.value().kind() == Expr::Kind::Call ||
+        assignment.value().kind() == Expr::Kind::Name;
+    const bool block_matches =
+        value_type == target_type ||
+        (target_type.is_owned_pointer() && value_type.is_pointer() &&
+         value_type.element_type() == target_type.element_type());
+    if (borrowed_owner && fresh_block && block_matches) {
+      // The destination holds a live block and lowering releases it before the
+      // store. The elements were copied into the new block rather than dropped, so
+      // the handoff runs no destructor.
+      const_cast<AssignmentStmt&>(assignment).set_destination_holds_live_value(
+          true);
+      symbols_.clear_field_moved(field_owner, field_name);
+      mark_field_initialized(field_owner, field_name);
+      return;
+    }
     if (!owner || !owner->owns_allocation || owner->moved ||
         !owner->is_mutable()) {
       diagnostics_.error(diag::kTypeMismatch, assignment.target().location(),
