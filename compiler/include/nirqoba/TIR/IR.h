@@ -242,6 +242,11 @@ struct Op {
   // use of uninitialized storage.
   bool destination_holds_live_value = false;
 
+  // Store: the destination field owns the block it points at and is being pointed
+  // somewhere else, so the old block is released before the store. Only the block
+  // is freed: the elements were copied into the new block, not destroyed.
+  bool releases_previous_allocation = false;
+
   // Ownership metadata carried by Move/Borrow/Drop operations.
   TransferKind transfer_kind = TransferKind::Local;
   bool mutable_borrow = false;    // Borrow: exclusive access
