@@ -2402,15 +2402,47 @@ class FunctionTranslator {
   // nothing is added between the branch and the loop header. Returns false when
   // the function needs no poll at all, and then the caller emits the plain
   // branch itself.
+  // Populates `poll_block`: reloads the safepoint countdown, checks the
+  // L1-resident `nrq_gc_inline_config.stw_requested` acquire flag, and only
+  // branches to a detached cold `nrq_gc_safepoint()` park block when a
+  // stop-the-world handshake is actually active.
+  void emit_safepoint_poll_body(mlir::Location loc, mlir::Block* poll_block,
+                                mlir::Block* resume_block) {
+    mlir::OpBuilder::InsertionGuard guard(builder_);
+    builder_.setInsertionPointToStart(poll_block);
+    reload_safepoint_counter(loc);
+    mlir::Value cfg_addr = ensure_inline_gc_config_global(loc);
+    mlir::Value stw_ptr = builder_.create<mlir::LLVM::GEPOp>(
+        loc, llvm_ptr_type(ctx_), builder_.getI8Type(), cfg_addr,
+        llvm::ArrayRef<mlir::LLVM::GEPArg>{
+            static_cast<int32_t>(offsetof(NrqGcInlineConfig, stw_requested))})
+                              .getResult();
+    auto stw_load = builder_.create<mlir::LLVM::LoadOp>(
+        loc, builder_.getI32Type(), stw_ptr);
+    stw_load.setAlignment(4);
+    stw_load.setOrdering(mlir::LLVM::AtomicOrdering::acquire);
+    mlir::Value zero = builder_.create<mlir::LLVM::ConstantOp>(
+        loc, builder_.getI32Type(), builder_.getI32IntegerAttr(0)).getResult();
+    mlir::Value stw_active = builder_.create<mlir::LLVM::ICmpOp>(
+        loc, mlir::LLVM::ICmpPredicate::ne, stw_load.getResult(), zero)
+                                 .getResult();
+    mlir::Block* park_block = new mlir::Block();
+    cold_alloc_blocks_.push_back(park_block);
+    const std::pair<uint32_t, uint32_t> unlikely_weights{1u, 2000u};
+    builder_.create<mlir::LLVM::CondBrOp>(
+        loc, stw_active, park_block, mlir::ValueRange{},
+        resume_block, mlir::ValueRange{}, unlikely_weights);
+    builder_.setInsertionPointToStart(park_block);
+    emit_safepoint_call(loc);
+    builder_.create<mlir::LLVM::BrOp>(loc, resume_block);
+  }
+
   bool emit_gc_safepoint(mlir::Location loc, mlir::Block* target) {
     if (!uses_gc_mutator_) return false;
     mlir::Value due = safepoint_due(loc);
     mlir::Block* poll_block = func_op_.addBlock();
     builder_.create<mlir::LLVM::CondBrOp>(loc, due, poll_block, target);
-    builder_.setInsertionPointToStart(poll_block);
-    emit_safepoint_call(loc);
-    reload_safepoint_counter(loc);
-    builder_.create<mlir::LLVM::BrOp>(loc, target);
+    emit_safepoint_poll_body(loc, poll_block, target);
     return true;
   }
 
@@ -2422,10 +2454,7 @@ class FunctionTranslator {
     mlir::Block* poll_block = func_op_.addBlock();
     mlir::Block* continue_block = func_op_.addBlock();
     builder_.create<mlir::LLVM::CondBrOp>(loc, due, poll_block, continue_block);
-    builder_.setInsertionPointToStart(poll_block);
-    emit_safepoint_call(loc);
-    reload_safepoint_counter(loc);
-    builder_.create<mlir::LLVM::BrOp>(loc, continue_block);
+    emit_safepoint_poll_body(loc, poll_block, continue_block);
     builder_.setInsertionPointToStart(continue_block);
   }
 
