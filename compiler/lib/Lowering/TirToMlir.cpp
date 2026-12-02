@@ -1244,11 +1244,33 @@ static CollectionSummary summarize_collections(const tir::Module& module) {
 // This is deliberately not the root-frame question. A function can need a region
 // while needing no root frame, and a function that only queries GC state still
 // needs neither.
+static bool function_has_collector_allocation(
+    const tir::Function& function, const StructFieldTable* struct_types) {
+  if (!struct_types) return false;
+  bool has_alloc = false;
+  for (const tir::Op& op : function.operations()) {
+    if (op.kind == tir::OpKind::Call && op.result.is_valid() &&
+        op.callee == "memory.allocate") {
+      has_alloc = true;
+      break;
+    }
+  }
+  if (!has_alloc) return false;
+  const tir::LifetimeAnalysis lifetimes =
+      tir::LifetimeAnalysis::analyze(function, struct_types);
+  for (const auto& entry : lifetimes.sites()) {
+    if (entry.second.cyclic_payload) return true;
+  }
+  return false;
+}
+
 static std::unordered_set<std::string> summarize_mutator_regions(
-    const tir::Module& module) {
+    const tir::Module& module, const StructFieldTable* struct_types) {
   std::unordered_set<std::string> regions;
   for (const auto& function : module.functions())
-    if (function_uses_gc(*function)) regions.insert(function->name());
+    if (function_uses_gc(*function) ||
+        function_has_collector_allocation(*function, struct_types))
+      regions.insert(function->name());
 
   // Least fixpoint over direct calls. A function that calls a region-needing
   // function joins, so a caller that reaches an allocation only through a helper
@@ -10511,7 +10533,7 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
       tir::analyze_call_site_arenas(tir_module);
   const CollectionSummary collections = summarize_collections(tir_module);
   const std::unordered_set<std::string> mutator_regions =
-      summarize_mutator_regions(tir_module);
+      summarize_mutator_regions(tir_module, struct_types);
   // The managed fields of every aggregate a literal packed with a release. An
   // arena allocation of such a payload registers one teardown per field, because
   // the chunk's bulk release cannot visit them: the release frees storage, and a
