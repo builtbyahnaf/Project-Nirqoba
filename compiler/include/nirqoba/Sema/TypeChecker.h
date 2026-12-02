@@ -2,6 +2,7 @@
 #pragma once
 
 #include <string>
+#include <tuple>
 #include <cstdint>
 #include <unordered_map>
 #include <unordered_set>
