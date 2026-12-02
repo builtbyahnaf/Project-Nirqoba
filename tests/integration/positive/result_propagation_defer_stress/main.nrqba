@@ -1,3 +1,4 @@
+import result;
 // The invariant behind `?`: an early error return is a return. Everything the
 // frame owns must be released, in the order a plain `return` would take.
 //
@@ -17,14 +18,14 @@ struct Box {
     owned ptr Box next;
 }
 
-Result<int, string> function leaf(int v) {
+result.Result<int, string> function leaf(int v) {
     if (v < 0) {
         return result.err("negative input");
     }
     return result.ok(v * 3);
 }
 
-Result<int, string> function middle(int v) {
+result.Result<int, string> function middle(int v) {
     var text = file.read_text_owned("tests/integration/positive/file_owned_annotation/data.txt");
     defer file.free_text(text);
     defer print(1);
