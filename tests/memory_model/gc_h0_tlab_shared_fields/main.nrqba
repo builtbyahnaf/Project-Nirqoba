@@ -1,0 +1,66 @@
+struct CycleNode {
+    int value;
+    shared ptr CycleNode next;
+}
+
+int function allocate_cycle_burst(int count) {
+    var kept = memory.dynamic_array<CycleNode*>();
+    var int acc = 0;
+    var int i = 0;
+    while (i < count) {
+        var node = memory.allocate<CycleNode>(sizeof(CycleNode));
+        *node = CycleNode { value: i, next: nullptr };
+        memory.array_append(kept, node);
+        acc = acc + (*node).value;
+        i = i + 1;
+    }
+    kept = memory.dynamic_array<CycleNode*>();
+    return acc;
+}
+
+async int function cycle_worker(Channel<int> ch) {
+    var int a = allocate_cycle_burst(2000);
+    gc.collect();
+    await channel.send(ch, a);
+    var int b = allocate_cycle_burst(2000);
+    gc.collect();
+    await channel.send(ch, b);
+    return a + b;
+}
+
+int function main() {
+    task.configure(4, 2);
+    var ch = channel.create<int>(16);
+    defer channel.release(ch);
+
+    var int total = 0;
+    task_scope {
+        var handles = memory.dynamic_array<Task<int>>();
+        var int w = 0;
+        while (w < 4) {
+            memory.array_append(handles, launch cycle_worker(ch));
+            w = w + 1;
+        }
+        var int n = 0;
+        while (n < 8) {
+            var int part = 0;
+            if (await channel.receive(ch, &part)) {
+                total = total + part;
+            }
+            n = n + 1;
+        }
+        var int k = 0;
+        while (k < handles.length) {
+            Task<int> h = handles[k];
+            await h;
+            task.release(h);
+            k = k + 1;
+        }
+    }
+    gc.collect();
+    gc.collect();
+    print(total);
+    print(memory.array_live_count());
+    print(task.active_count());
+    return 0;
+}
