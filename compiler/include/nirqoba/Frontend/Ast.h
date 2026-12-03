@@ -662,6 +662,15 @@ class VariableDeclarationStmt : public Stmt {
   void set_cleanup_callee(std::string callee) { cleanup_callee_ = std::move(callee); }
   bool is_boxed_capture() const { return boxed_capture_; }
   void set_boxed_capture(bool boxed = true) { boxed_capture_ = boxed; }
+  // Declared with `register`: the binding lives in a register. Sema refuses to
+  // take its address or capture it, which is what lets lowering keep it a pure
+  // SSA value with no stack slot and no CDMM tracking.
+  bool is_register() const { return register_; }
+  void set_register(bool is_register = true) { register_ = is_register; }
+  const SourceLocation& register_location() const { return register_location_; }
+  void set_register_location(SourceLocation location) {
+    register_location_ = std::move(location);
+  }
 
  private:
   BindingKind binding_;
@@ -672,6 +681,8 @@ class VariableDeclarationStmt : public Stmt {
   std::string cleanup_callee_;
   bool nullable_ = false;
   bool boxed_capture_ = false;
+  bool register_ = false;
+  SourceLocation register_location_;
 };
 
 class DestructuringStmt : public Stmt {
