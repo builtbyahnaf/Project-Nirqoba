@@ -1,0 +1,44 @@
+import file;
+import result;
+import string;
+import list;
+
+// Every fallible call answers a `Result`: a failure is an `Err` carrying the
+// Win32 error code, never a panic. The fixture walks a scratch directory:
+// create it, write a file, measure it, rename it, list it, and remove it all.
+int function main() {
+    // A missing path is an error, not a crash.
+    var missing = file.remove("build/tmp-969/absent.txt");
+    print(missing.is_err());
+    if (missing.is_err()) {
+        print(missing.unwrap_err());
+    }
+
+    var created = file.mkdir("build/tmp-969/scratch");
+    print(created.is_err());
+
+    var written = file.write_text("build/tmp-969/scratch/data.txt", "seven!!");
+    print(written);
+    var measured = file.metadata("build/tmp-969/scratch/data.txt");
+    print(measured.is_err());
+    var info = measured.unwrap();
+    print(file.size_of(&info));
+    print(file.modified_time_of(&info) > 0);
+
+    var listed = file.list_dir_count("build/tmp-969/scratch");
+    print(listed.unwrap());
+    print(file.list_dir_entry("build/tmp-969/scratch", 0).unwrap());
+
+    var renamed = file.rename("build/tmp-969/scratch/data.txt",
+                              "build/tmp-969/scratch/renamed.txt");
+    print(renamed.is_err());
+    print(file.list_dir_entry("build/tmp-969/scratch", 0).unwrap());
+
+    var removed = file.remove("build/tmp-969/scratch/renamed.txt");
+    print(removed.is_err());
+    print(file.list_dir_count("build/tmp-969/scratch").unwrap());
+
+    var removed_dir = file.remove("build/tmp-969/scratch");
+    print(removed_dir.is_err());
+    return 0;
+}
