@@ -187,6 +187,10 @@ uint64_t type_size(const Type& type) {
   if (type.is_owned_array() || type.is_array_view() || type.is_function()) return 16;
   // Each element occupies the whole bytes its type needs; an odd width rounds
   // up to one, so `int4[3]` is three bytes rather than two packed ones.
+  //
+  // Dense packing is deliberately off in this phase: LLVM's own array stride for
+  // `i4` is one byte per element, so a two-elements-per-byte layout would need
+  // a mask at every index site before the arrays lower correctly.
   if (type.is_array()) return type.array_length() * type_size(type.element_type());
   if (type.is_struct() || type.is_tuple()) {
     uint64_t size = 0;
