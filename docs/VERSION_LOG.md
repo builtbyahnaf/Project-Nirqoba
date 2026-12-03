@@ -12,6 +12,38 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.963-beta
+
+### Summary of Changes (since `0.961-beta`)
+
+Release label `0.961-beta` -> `0.963-beta`. The numeric type system now spells
+its widths out: `int8`..`int64`, `uint8`..`uint64`, `float`, `double` and
+`float16`, alongside sub-byte and odd widths (`int4`, `uint4`, `int12`, `uint12`,
+`int24`, `uint24`), 1.58-bit ternary `t1`, and the quantized floats `float4`,
+`float8`, `float12`, `float24` with their `ufloat` counterparts. `register`
+introduces a binding that cannot be addressed or captured.
+
+**Spellings.** `i8`..`i64`, `u8`..`u64`, `f32` and `f64` remain accepted as
+deprecated aliases; every diagnostic prints the canonical name, and the standard
+library and the fixtures were migrated. `int` stays the machine word it has been
+since Phase 1 (64-bit on this target), because the ABI, pointer arithmetic and
+the runtime all use it as one; `int32` names the 32-bit integer explicitly.
+
+**Layout.** A lone quantized value occupies the whole bytes its width needs:
+`int4` one, `int12` two, `int24` three. LLVM carries every integer width
+natively, so an `int12` lowers to `i12` and an array of one keeps LLVM's own
+stride. Dense bit packing of sub-byte arrays is not enabled in this phase.
+
+**Quantized floats.** `float4`, `float8`, `float12`, `float24` and the `ufloat`
+widths are bit patterns: they lower as integers of their width and are not IEEE
+values, so arithmetic on one is not available.
+
+**`register`.** `register let x = ...` and `register var x = ...` declare a
+binding with no address: `&x` is rejected, a closure cannot capture it, and it
+must be scalar. Lowering keeps it a plain SSA value.
+
+---
+
 ## Version 0.961-beta
 
 ### Summary of Changes (since `0.957-beta`)
