@@ -116,8 +116,9 @@ uint64_t type_alignment(const Type& type) {
     if (type.is_f16()) return 2;
     return 1;
   }
+  if (type.is_quantized_float() || type.is_ternary()) return 1;
   if (type.is_integer() || type.is_char())
-    return std::max<uint64_t>(1, std::min<uint64_t>(8, type.bit_width() / 8));
+    return std::max<uint64_t>(1, std::min<uint64_t>(8, (type.bit_width() + 7) / 8));
   return 1;
 }
 
