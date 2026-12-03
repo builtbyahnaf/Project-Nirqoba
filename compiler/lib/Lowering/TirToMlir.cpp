@@ -313,6 +313,14 @@ static bool runtime_call_consumes_borrow_without_retaining(
       "nrq_print_cstr",  "file.read",        "file.write",
       "file.read_text",  "file.write_text",  "file.append_text",
       "file.exists",     "file.close",       "file.read_text_owned",
+      "fs.remove",     "fs.rename",      "fs.mkdir",
+      "fs.list_count", "fs.list_name",   "fs.size",
+      "fs.modified_time", "fs.last_error",
+      "text.lower",    "text.upper",     "text.starts_with",
+      "text.element",  "text.join_list",
+      "text.ends_with", "text.replace",   "text.split_count",
+      "text.split_at", "text.code_point_count",
+      "text.code_point_at",
       "file.free_text",  "file.text_live_count",
       "socket.send",
       "socket.receive",  "socket.close",     "mutex.lock",
@@ -1176,6 +1184,10 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       // The text operations allocate from the deterministic allocator, never the
       // managed heap, so a concatenation in a loop is not a collection point.
       "env.args", "string.concat", "string.equals", "string.slice",
+      "text.lower", "text.upper", "text.starts_with",
+      "text.ends_with", "text.replace", "text.split_count",
+      "text.split_at", "text.code_point_count",
+      "text.code_point_at",
       "string.byte_at",
       "string.from_int",
       "string.from_float", "string.to_int", "string.to_float",
@@ -1183,7 +1195,10 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "file.read", "file.read_text", "file.read_text_owned",
       "file.free_text", "file.text_live_count", "file.write_text",
       "file.append_text",
-      "file.exists", "socket.connect", "socket.close", "socket.send",
+      "file.exists", "fs.remove", "fs.rename", "fs.mkdir",
+      "fs.list_count", "fs.list_name", "fs.size",
+      "fs.modified_time", "fs.last_error",
+      "socket.connect", "socket.close", "socket.send",
       "socket.receive", "system.exit", "panic", "runtime.assert_failed",
       // Scheduler telemetry, task handle, and coroutine state transitions.
       "task.configure", "task.is_initialized", "task.cpu_workers",
@@ -8701,6 +8716,35 @@ class FunctionTranslator {
           runtime_sym = "nrq_mutex_destroy";
           runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
           runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "fs.last_error") {
+          runtime_sym = "nrq_file_last_error";
+          runtime_ret_ty = builder_.getI32Type();
+          runtime_arg_tys = {};
+        } else if (callee == "fs.remove" || callee == "fs.mkdir") {
+          runtime_sym = callee == "fs.remove" ? "nrq_file_remove"
+                                                : "nrq_file_mkdir";
+          runtime_ret_ty = builder_.getI32Type();
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "fs.rename") {
+          runtime_sym = "nrq_file_rename";
+          runtime_ret_ty = builder_.getI32Type();
+          runtime_arg_tys = {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)};
+        } else if (callee == "fs.list_count") {
+          runtime_sym = "nrq_file_list_count";
+          runtime_ret_ty = builder_.getI32Type();
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "fs.list_name") {
+          runtime_sym = "nrq_file_list_name";
+          runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_), builder_.getI64Type()};
+        } else if (callee == "fs.size") {
+          runtime_sym = "nrq_file_size";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "fs.modified_time") {
+          runtime_sym = "nrq_file_modified_time";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
         } else if (callee == "file.open") {
           runtime_sym = "nrq_file_open_handle";
           runtime_ret_ty = llvm_ptr_type(ctx_);
@@ -8739,6 +8783,52 @@ class FunctionTranslator {
           runtime_sym = "nrq_file_text_live_count";
           runtime_ret_ty = builder_.getI32Type();
           runtime_arg_tys = {};
+        } else if (callee == "text.lower") {
+          runtime_sym = "nrq_string_to_lower";
+          runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "text.upper") {
+          runtime_sym = "nrq_string_to_upper";
+          runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "text.starts_with") {
+          runtime_sym = "nrq_string_starts_with";
+          runtime_ret_ty = builder_.getI32Type();
+          runtime_arg_tys = {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)};
+        } else if (callee == "text.ends_with") {
+          runtime_sym = "nrq_string_ends_with";
+          runtime_ret_ty = builder_.getI32Type();
+          runtime_arg_tys = {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)};
+        } else if (callee == "text.replace") {
+          runtime_sym = "nrq_string_replace";
+          runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_),
+                              llvm_ptr_type(ctx_)};
+        } else if (callee == "text.element") {
+          runtime_sym = "nrq_string_list_element";
+          runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_), builder_.getI64Type()};
+        } else if (callee == "text.join_list") {
+          runtime_sym = "nrq_string_join_list";
+          runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)};
+        } else if (callee == "text.split_count") {
+          runtime_sym = "nrq_string_split_count";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)};
+        } else if (callee == "text.split_at") {
+          runtime_sym = "nrq_string_split_at";
+          runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_),
+                              builder_.getI64Type()};
+        } else if (callee == "text.code_point_count") {
+          runtime_sym = "nrq_string_code_point_count";
+          runtime_ret_ty = builder_.getI64Type();
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "text.code_point_at") {
+          runtime_sym = "nrq_string_code_point_at";
+          runtime_ret_ty = builder_.getI32Type();
+          runtime_arg_tys = {llvm_ptr_type(ctx_), builder_.getI64Type()};
         } else if (callee == "string.concat") {
           // A concatenation hands back a buffer this program owns, so it is the
           // runtime's owned-text producer and the compiler's release for it.
