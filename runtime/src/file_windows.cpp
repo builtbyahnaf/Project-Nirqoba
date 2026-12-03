@@ -356,3 +356,152 @@ int64_t nrq_file_read_handle(void* opaque, void* destination, size_t capacity) {
 }
 
 }  // extern "C"
+
+namespace {
+thread_local DWORD nrq_last_file_error = ERROR_SUCCESS;
+
+void remember_file_error(DWORD error) { nrq_last_file_error = error; }
+
+// Builds the `path\*` pattern a directory enumeration starts from.
+bool directory_pattern(const char* path, char (&pattern)[MAX_PATH]) {
+    const size_t length = std::strlen(path);
+    if (length == 0 || length + 3 > sizeof(pattern)) return false;
+    std::memcpy(pattern, path, length);
+    pattern[length] = '\\';
+    pattern[length + 1] = '*';
+    pattern[length + 2] = '\0';
+    return true;
+}
+
+bool is_directory_entry(const char* name) {
+    return std::strcmp(name, ".") == 0 || std::strcmp(name, "..") == 0;
+}
+}  // namespace
+
+int32_t nrq_file_last_error(void) {
+    return static_cast<int32_t>(nrq_last_file_error);
+}
+
+int32_t nrq_file_remove(const char* path) {
+    if (!path || path[0] == '\0') {
+        remember_file_error(ERROR_INVALID_PARAMETER);
+        return static_cast<int32_t>(ERROR_INVALID_PARAMETER);
+    }
+    if (DeleteFileA(path)) return 0;
+    DWORD error = GetLastError();
+    // A directory is removed with RemoveDirectory rather than DeleteFile.
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_ACCESS_DENIED) {
+        if (RemoveDirectoryA(path)) return 0;
+        error = GetLastError();
+    }
+    remember_file_error(error);
+    return static_cast<int32_t>(error);
+}
+
+int32_t nrq_file_rename(const char* from, const char* to) {
+    if (!from || !to || from[0] == '\0' || to[0] == '\0') {
+        remember_file_error(ERROR_INVALID_PARAMETER);
+        return static_cast<int32_t>(ERROR_INVALID_PARAMETER);
+    }
+    if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING)) return 0;
+    const DWORD error = GetLastError();
+    remember_file_error(error);
+    return static_cast<int32_t>(error);
+}
+
+int32_t nrq_file_mkdir(const char* path) {
+    if (!path || path[0] == '\0') {
+        remember_file_error(ERROR_INVALID_PARAMETER);
+        return static_cast<int32_t>(ERROR_INVALID_PARAMETER);
+    }
+    if (CreateDirectoryA(path, nullptr)) return 0;
+    const DWORD error = GetLastError();
+    remember_file_error(error);
+    return static_cast<int32_t>(error);
+}
+
+int32_t nrq_file_list_count(const char* path) {
+    char pattern[MAX_PATH];
+    if (!path || !directory_pattern(path, pattern)) {
+        remember_file_error(ERROR_INVALID_PARAMETER);
+        return -1;
+    }
+    WIN32_FIND_DATAA entry;
+    HANDLE search = FindFirstFileA(pattern, &entry);
+    if (search == INVALID_HANDLE_VALUE) {
+        remember_file_error(GetLastError());
+        return -1;
+    }
+    int32_t count = 0;
+    do {
+        if (is_directory_entry(entry.cFileName)) continue;
+        ++count;
+    } while (FindNextFileA(search, &entry));
+    FindClose(search);
+    return count;
+}
+
+char* nrq_file_list_name(const char* path, int64_t index) {
+    char pattern[MAX_PATH];
+    if (index < 0 || !path || !directory_pattern(path, pattern)) {
+        return nrq_owned_text_allocate(1);
+    }
+    WIN32_FIND_DATAA entry;
+    HANDLE search = FindFirstFileA(pattern, &entry);
+    if (search == INVALID_HANDLE_VALUE) {
+        remember_file_error(GetLastError());
+        return nrq_owned_text_allocate(1);
+    }
+    int64_t current = 0;
+    char* name = nullptr;
+    do {
+        if (is_directory_entry(entry.cFileName)) continue;
+        if (current == index) {
+            const size_t length = std::strlen(entry.cFileName);
+            name = nrq_owned_text_allocate(static_cast<int64_t>(length) + 1);
+            if (name) {
+                std::memcpy(name, entry.cFileName, length);
+                name[length] = '\0';
+            }
+            break;
+        }
+        ++current;
+    } while (FindNextFileA(search, &entry));
+    FindClose(search);
+    return name ? name : nrq_owned_text_allocate(1);
+}
+
+int64_t nrq_file_size(const char* path) {
+    if (!path) {
+        remember_file_error(ERROR_INVALID_PARAMETER);
+        return -1;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &data)) {
+        remember_file_error(GetLastError());
+        return -1;
+    }
+    return (static_cast<int64_t>(data.nFileSizeHigh) << 32) |
+           static_cast<int64_t>(data.nFileSizeLow);
+}
+
+int64_t nrq_file_modified_time(const char* path) {
+    if (!path) {
+        remember_file_error(ERROR_INVALID_PARAMETER);
+        return -1;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &data)) {
+        remember_file_error(GetLastError());
+        return -1;
+    }
+    const uint64_t ticks = (static_cast<uint64_t>(data.ftLastWriteTime.dwHighDateTime)
+                            << 32) |
+                           static_cast<uint64_t>(data.ftLastWriteTime.dwLowDateTime);
+    // A FILETIME counts 100ns intervals since 1601-01-01; the offset to the Unix
+    // epoch and the division to milliseconds are exact for every value the API
+    // produces.
+    const uint64_t unix_ticks = 116444736000000000ULL;
+    if (ticks < unix_ticks) return 0;
+    return static_cast<int64_t>((ticks - unix_ticks) / 10000);
+}
