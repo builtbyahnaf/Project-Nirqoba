@@ -1,0 +1,38 @@
+// `+`, `-` and `==` on a struct are the standard traits: `a + b` is `a.add(b)`.
+// The compiler rewrites the operator into the method call, so the operands follow
+// the same ownership and borrow rules a written call would.
+
+struct Meters {
+    int value;
+}
+
+impl Add for Meters {
+    Meters function add(Meters rhs) {
+        return Meters { value: self.value + rhs.value };
+    }
+}
+
+impl Sub for Meters {
+    Meters function sub(Meters rhs) {
+        return Meters { value: self.value - rhs.value };
+    }
+}
+
+impl Eq for Meters {
+    bool function eq(Meters rhs) {
+        return self.value == rhs.value;
+    }
+}
+
+int function main() {
+    let Meters a = Meters { value: 7 };
+    let Meters b = Meters { value: 3 };
+    let Meters sum = a + b;
+    print(sum.value);
+    let Meters difference = sum - Meters { value: 2 };
+    print(difference.value);
+    let Meters same = Meters { value: 7 };
+    print(a == same);
+    print(a == Meters { value: 8 });
+    return 0;
+}
