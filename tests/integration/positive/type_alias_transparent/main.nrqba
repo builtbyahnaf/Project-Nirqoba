@@ -1,0 +1,29 @@
+import list;
+import string;
+
+// An alias is another spelling for a type the module already has. The compiler
+// substitutes it at the annotation, so every rule that applies to the target -
+// ownership, generic arguments, field layout - applies to the alias unchanged.
+
+type StringList = list.List<string_owned>;
+type Name = string;
+type Count = int;
+
+Count function size(borrow ptr StringList names) {
+    return list.list_len<string_owned>(names);
+}
+
+Name function label(borrow ptr StringList names, Count index) {
+    return string.at(names, index);
+}
+
+int function main() {
+    var StringList parts = string.split("red,green,blue", ",");
+    var Count total = size(&parts);
+    print(total);
+    print(label(&parts, 2));
+
+    // The alias names the target's size, not a type of its own.
+    print(sizeof(StringList) == sizeof(list.List<string_owned>));
+    return 0;
+}
