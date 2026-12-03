@@ -1,13 +1,13 @@
 // A capturing closure has an environment pointer and cannot degrade into a
 // plain C function pointer for C-FFI callbacks.
-extern void function qsort(ptr int base, u64 num, u64 size, ptr function cmp);
+extern void function qsort(ptr int base, uint64 num, uint64 size, ptr function cmp);
 
 int function main() {
     let direction = 1;
     var arr = [2, 1];
-    qsort(&arr[0], 2u64, 8u64, fn (a: ptr int, b: ptr int) -> i32 {
+    qsort(&arr[0], 2u64, 8u64, fn (a: ptr int, b: ptr int) -> int32 {
         if (*a < *b) { return -1i32; }
-        return direction as i32;
+        return direction as int32;
     });
     return 0;
 }

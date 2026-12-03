@@ -23,6 +23,6 @@ int function larger_int(int a, int b) {
 int function main() {
     print(factorial<int>(5));
     print(larger_int(3, 9));
-    print(pick<f64>(1.5, 2.25));
+    print(pick<double>(1.5, 2.25));
     return 0;
 }

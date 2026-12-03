@@ -1,9 +1,9 @@
 int function main() {
     var arena = memory.arena_allocator(1024);
-    if (memory.allocator_kind(arena) != (2 as i32)) {
+    if (memory.allocator_kind(arena) != (2 as int32)) {
         return 1;
     }
-    if (memory.cpu_count() < (1 as i32)) {
+    if (memory.cpu_count() < (1 as int32)) {
         return 1;
     }
     defer memory.destroy_allocator(arena);

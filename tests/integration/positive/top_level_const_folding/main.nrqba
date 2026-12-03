@@ -3,7 +3,7 @@
 const int LIMIT = 5;
 const int OFFSET = -2;
 const int DOUBLED = LIMIT * 2;
-const f64 FACTOR = 2.5;
+const double FACTOR = 2.5;
 const bool ENABLED = true;
 const char TAG = 'K';
 const string BANNER = "nirqoba";
@@ -20,7 +20,7 @@ int function main() {
     if (ENABLED) {
         print(LIMIT + OFFSET);
         print(DOUBLED);
-        print((LIMIT as f64) * FACTOR);
+        print((LIMIT as double) * FACTOR);
         print(TAG);
         print(BANNER);
     }

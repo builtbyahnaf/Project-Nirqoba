@@ -3,7 +3,7 @@ struct Node {
 }
 
 int function add_one(int value) {
-    var bytes = (memory.cpu_count() * (4 as i32)) as int;
+    var bytes = (memory.cpu_count() * (4 as int32)) as int;
     var buffer = memory.allocate<int>(bytes);
     *buffer = value + 1;
     let result = *buffer;

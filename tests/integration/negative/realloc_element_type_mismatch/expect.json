@@ -2,6 +2,6 @@
   "mode": "check",
   "expect_exit": 1,
   "expect_stderr_contains": [
-    "an owned field of type 'owned_ptr<int>' takes a block of that type, found 'u8*'"
+    "an owned field of type 'owned_ptr<int>' takes a block of that type, found 'uint8*'"
   ]
 }

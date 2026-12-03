@@ -3,7 +3,7 @@
 // A Nirqoba string is one null-terminated buffer - the same thing a C `char*`
 // parameter reads - so a byte-pointer parameter borrows it. Nothing transfers and
 // nothing is freed: the buffer is process-lifetime storage either way.
-extern i64 function strlen(ptr byte text);
+extern int64 function strlen(ptr byte text);
 
 int function main() {
     var text = "hello ffi";

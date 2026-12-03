@@ -13,7 +13,7 @@ managed<Node> function make_child() {
 }
 
 int function main() {
-    var bytes = (memory.cpu_count() * (64 as i32)) as int;
+    var bytes = (memory.cpu_count() * (64 as int32)) as int;
     var holder = memory.allocate<Node>(bytes);
     (*holder).child = make_child();
     gc.collect();

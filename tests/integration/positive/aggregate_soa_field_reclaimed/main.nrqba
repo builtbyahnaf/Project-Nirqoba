@@ -14,7 +14,7 @@ struct Holder {
     int marker;
 }
 
-u64 function build_and_drop() {
+uint64 function build_and_drop() {
     var node = array.allocate<Node>(1);
     node[0].value = 5;
 

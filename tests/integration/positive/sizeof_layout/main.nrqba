@@ -1,18 +1,18 @@
 struct Padded {
-    i8 small;
-    i64 wide;
+    int8 small;
+    int64 wide;
 }
 
 struct Vec3 {
-    f64 x;
-    f64 y;
-    f64 z;
+    double x;
+    double y;
+    double z;
 }
 
 int function main() {
     // Scalars and a pointer: the counts the layout defines, not a guess.
-    print(sizeof(int) + sizeof(bool) + sizeof(char) + sizeof(f64) + sizeof(ptr int));
-    // A padded struct measures its padded size: i8 then i64 is 16 bytes.
+    print(sizeof(int) + sizeof(bool) + sizeof(char) + sizeof(double) + sizeof(ptr int));
+    // A padded struct measures its padded size: int8 then int64 is 16 bytes.
     print(sizeof(Padded));
     print(sizeof(Vec3));
     // The size is a constant expression, so it scales a buffer exactly.

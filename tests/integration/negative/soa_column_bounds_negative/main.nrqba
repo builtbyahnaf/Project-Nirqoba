@@ -1,4 +1,4 @@
-// A negative row must die at the guard: sign-extended to i64 and compared unsigned,
+// A negative row must die at the guard: sign-extended to int64 and compared unsigned,
 // it reads as a huge index rather than wrapping to a valid one.
 struct Point {
     int x;

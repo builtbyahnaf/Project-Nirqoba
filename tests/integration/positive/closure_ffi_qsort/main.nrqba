@@ -1,10 +1,10 @@
 // Capture-free closures degrade into standard C function pointers so they can
 // be passed directly to C-FFI functions like `qsort` with zero allocations.
-extern void function qsort(ptr int base, u64 num, u64 size, fn(ptr int, ptr int) -> i32 cmp);
+extern void function qsort(ptr int base, uint64 num, uint64 size, fn(ptr int, ptr int) -> int32 cmp);
 
 int function main() {
     var arr = [40, 10, 30, 20];
-    qsort(&arr[0], 4u64, 8u64, fn (a: ptr int, b: ptr int) -> i32 {
+    qsort(&arr[0], 4u64, 8u64, fn (a: ptr int, b: ptr int) -> int32 {
         if (*a < *b) { return -1i32; }
         if (*a > *b) { return 1i32; }
         return 0i32;

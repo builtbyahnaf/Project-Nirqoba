@@ -19,6 +19,6 @@ int function main() {
     let Pair<int, string> both = pair<int, string>(3, "three");
     print(both.first);
     print(both.second);
-    show<int, f64>(7, 1.5);
+    show<int, double>(7, 1.5);
     return 0;
 }

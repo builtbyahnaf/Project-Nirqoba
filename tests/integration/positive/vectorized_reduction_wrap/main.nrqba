@@ -1,5 +1,5 @@
 // Fixed-width integer addition wraps, and a vectorized reduction must produce
-// the same wrapped total as the scalar loop. Summing (i64::MAX - i) for i in
+// the same wrapped total as the scalar loop. Summing (int64::MAX - i) for i in
 // [0, 8) wraps to -36.
 int function main(string[] args) {
     var n = 5 + args.length;

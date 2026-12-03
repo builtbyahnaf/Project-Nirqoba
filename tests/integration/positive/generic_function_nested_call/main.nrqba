@@ -18,7 +18,7 @@ int function main() {
     print(twice<string>("nested"));
     // A parameter that appears only in the return type still needs the call site to
     // name it: `sizeof(T)` is what the instance measures.
-    print(width<i32>());
-    print(width<f64>());
+    print(width<int32>());
+    print(width<double>());
     return 0;
 }
