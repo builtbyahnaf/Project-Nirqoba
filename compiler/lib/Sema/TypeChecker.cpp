@@ -10374,7 +10374,7 @@ Type TypeChecker::check_call(CallExpr& call) {
     // stops owning it here. A trivial payload moves nothing and is left alone.
     if (wanted.is_owned_string() || wanted.is_owned_pointer() ||
         wanted.is_owned_array() || wanted.is_dynamic_array() ||
-        wanted.is_soa())
+        wanted.is_soa() || wanted.is_struct())
       payload.set_transfers_ownership();
     return expected_result_type_;
   }
