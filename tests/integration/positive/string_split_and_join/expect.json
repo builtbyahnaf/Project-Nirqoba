@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "4\nalpha\n0\ngamma\nalpha|beta||gamma\n1\nno-delimiter\n1\n0\n0\n"
+}
