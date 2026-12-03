@@ -1,0 +1,25 @@
+import string;
+import list;
+
+// `a` is one byte, `é` two, `€` three and `😀` four, so the text is ten bytes
+// and four code points. A byte that does not begin a well-formed sequence is
+// one U+FFFD, so a truncated sequence still belongs to exactly one answer.
+int function main() {
+    var text = "aé€😀";
+    print(text.length);
+    var list.List<int> points = string.code_points(text);
+    print(list.list_len<int>(&points));
+    var int index = 0;
+    while (index < list.list_len<int>(&points)) {
+        print(list.list_get<int>(&points, index));
+        index = index + 1;
+    }
+
+    // A lone continuation byte is one replacement character.
+    var broken = string.slice("é", 0, 1);
+    print(broken.length);
+    var list.List<int> replacements = string.code_points_owned(string.slice("�", 0, 1));
+    print(list.list_len<int>(&replacements));
+    print(list.list_get<int>(&replacements, 0));
+    return 0;
+}
