@@ -218,3 +218,280 @@ void nrq_string_builder_free(void* handle) {
     std::free(builder->data);
     std::free(builder);
 }
+
+int32_t nrq_string_starts_with(const char* text, const char* affix) {
+    const char* head = or_empty(affix);
+    const size_t head_length = std::strlen(head);
+    return std::strncmp(or_empty(text), head, head_length) == 0 ? 1 : 0;
+}
+
+int32_t nrq_string_ends_with(const char* text, const char* affix) {
+    const char* source = or_empty(text);
+    const char* tail = or_empty(affix);
+    const size_t source_length = std::strlen(source);
+    const size_t tail_length = std::strlen(tail);
+    if (tail_length > source_length) return 0;
+    return std::memcmp(source + source_length - tail_length, tail,
+                       tail_length) == 0
+               ? 1
+               : 0;
+}
+
+char* nrq_string_to_lower(const char* text) {
+    const char* source = or_empty(text);
+    const size_t length = std::strlen(source);
+    char* copy = own_copy(source, length);
+    if (!copy) return nullptr;
+    for (size_t index = 0; index < length; ++index) {
+        const unsigned char byte = static_cast<unsigned char>(copy[index]);
+        if (byte >= 'A' && byte <= 'Z')
+            copy[index] = static_cast<char>(byte + ('a' - 'A'));
+    }
+    return copy;
+}
+
+char* nrq_string_to_upper(const char* text) {
+    const char* source = or_empty(text);
+    const size_t length = std::strlen(source);
+    char* copy = own_copy(source, length);
+    if (!copy) return nullptr;
+    for (size_t index = 0; index < length; ++index) {
+        const unsigned char byte = static_cast<unsigned char>(copy[index]);
+        if (byte >= 'a' && byte <= 'z')
+            copy[index] = static_cast<char>(byte - ('a' - 'A'));
+    }
+    return copy;
+}
+
+char* nrq_string_replace(const char* text, const char* needle,
+                         const char* replacement) {
+    const char* source = or_empty(text);
+    const char* target = or_empty(needle);
+    const char* insert = or_empty(replacement);
+    const size_t source_length = std::strlen(source);
+    const size_t needle_length = std::strlen(target);
+    // An empty needle occurs between every two bytes; replacing each occurrence
+    // has no finite answer, so the empty needle leaves the text alone.
+    if (needle_length == 0) return own_copy(source, source_length);
+
+    const size_t insert_length = std::strlen(insert);
+    int64_t occurrences = 0;
+    const char* scan = source;
+    while ((scan = std::strstr(scan, target)) != nullptr) {
+        ++occurrences;
+        scan += needle_length;
+    }
+    const int64_t result_length = static_cast<int64_t>(source_length) +
+                                  occurrences * (static_cast<int64_t>(insert_length) -
+                                                 static_cast<int64_t>(needle_length));
+    char* buffer = nrq_owned_text_allocate(result_length + 1);
+    if (!buffer) return nullptr;
+
+    const char* cursor = source;
+    char* out = buffer;
+    while (occurrences > 0) {
+        const char* found = std::strstr(cursor, target);
+        const size_t run = static_cast<size_t>(found - cursor);
+        if (run != 0) {
+            std::memcpy(out, cursor, run);
+            out += run;
+        }
+        if (insert_length != 0) {
+            std::memcpy(out, insert, insert_length);
+            out += insert_length;
+        }
+        cursor = found + needle_length;
+        --occurrences;
+    }
+    const size_t tail = std::strlen(cursor);
+    if (tail != 0) std::memcpy(out, cursor, tail);
+    out += tail;
+    *out = '\0';
+    return buffer;
+}
+
+int64_t nrq_string_split_count(const char* text, const char* delimiter) {
+    const char* source = or_empty(text);
+    const char* separator = or_empty(delimiter);
+    const size_t separator_length = std::strlen(separator);
+    // An empty delimiter cannot partition a string, so the text is one part.
+    if (separator_length == 0) return 1;
+    int64_t count = 1;
+    const char* scan = source;
+    while ((scan = std::strstr(scan, separator)) != nullptr) {
+        ++count;
+        scan += separator_length;
+    }
+    return count;
+}
+
+char* nrq_string_split_at(const char* text, const char* delimiter,
+                          int64_t index) {
+    if (index < 0) return own_copy("", 0);
+    const char* source = or_empty(text);
+    const char* separator = or_empty(delimiter);
+    const size_t separator_length = std::strlen(separator);
+    if (separator_length == 0) {
+        if (index != 0) return own_copy("", 0);
+        return own_copy(source, std::strlen(source));
+    }
+    const char* part = source;
+    int64_t current = 0;
+    while (current < index) {
+        const char* found = std::strstr(part, separator);
+        if (!found) return own_copy("", 0);
+        part = found + separator_length;
+        ++current;
+    }
+    const char* end = std::strstr(part, separator);
+    const size_t part_length =
+        end ? static_cast<size_t>(end - part) : std::strlen(part);
+    return own_copy(part, part_length);
+}
+
+namespace {
+
+// The number of bytes in the UTF-8 sequence `lead` begins: 1 for an ASCII byte
+// or a stray continuation/invalid lead, 2, 3 or 4 for a well-formed one. A
+// continuation byte is not a lead, so it yields one replacement character.
+int64_t utf8_sequence_length(unsigned char lead) {
+    if (lead < 0x80) return 1;
+    if ((lead & 0xe0) == 0xc0) return 2;
+    if ((lead & 0xf0) == 0xe0) return 3;
+    if ((lead & 0xf8) == 0xf0) return 4;
+    return 1;
+}
+
+bool continuation(unsigned char byte) { return (byte & 0xc0) == 0x80; }
+
+// Decodes the sequence at `source`, returning its scalar value and the number of
+// bytes consumed. A byte that does not begin a well-formed sequence is one
+// U+FFFD, and a truncated or overlong sequence is one U+FFFD too, so a byte
+// never belongs to two answers and iteration always advances.
+int32_t decode_code_point(const char* source, int64_t& consumed) {
+    const unsigned char lead = static_cast<unsigned char>(source[0]);
+    const int64_t width = utf8_sequence_length(lead);
+    if (width == 1) {
+        consumed = 1;
+        return lead < 0x80 ? static_cast<int32_t>(lead) : 0xfffd;
+    }
+    if (width == 2) {
+        const unsigned char second = static_cast<unsigned char>(source[1]);
+        if (second == 0 || !continuation(second)) {
+            consumed = 1;
+            return 0xfffd;
+        }
+        consumed = 2;
+        const int32_t value = ((lead & 0x1f) << 6) | (second & 0x3f);
+        return value < 0x80 ? 0xfffd : value;
+    }
+    if (width == 3) {
+        const unsigned char second = static_cast<unsigned char>(source[1]);
+        const unsigned char third = static_cast<unsigned char>(source[2]);
+        if (second == 0 || !continuation(second) || third == 0 ||
+            !continuation(third)) {
+            consumed = 1;
+            return 0xfffd;
+        }
+        consumed = 3;
+        const int32_t value = ((lead & 0x0f) << 12) |
+                              ((second & 0x3f) << 6) | (third & 0x3f);
+        if (value < 0x800 || (value >= 0xd800 && value <= 0xdfff))
+            return 0xfffd;
+        return value;
+    }
+    const unsigned char second = static_cast<unsigned char>(source[1]);
+    const unsigned char third = static_cast<unsigned char>(source[2]);
+    const unsigned char fourth = static_cast<unsigned char>(source[3]);
+    if (second == 0 || !continuation(second) || third == 0 ||
+        !continuation(third) || fourth == 0 || !continuation(fourth)) {
+        consumed = 1;
+        return 0xfffd;
+    }
+    consumed = 4;
+    const int32_t value = ((lead & 0x07) << 18) | ((second & 0x3f) << 12) |
+                          ((third & 0x3f) << 6) | (fourth & 0x3f);
+    if (value < 0x10000 || value > 0x10ffff) return 0xfffd;
+    return value;
+}
+
+}  // namespace
+
+int64_t nrq_string_code_point_count(const char* text) {
+    const char* cursor = or_empty(text);
+    int64_t count = 0;
+    while (*cursor != '\0') {
+        int64_t consumed = 1;
+        decode_code_point(cursor, consumed);
+        cursor += consumed;
+        ++count;
+    }
+    return count;
+}
+
+int32_t nrq_string_code_point_at(const char* text, int64_t index) {
+    if (index < 0) return 0xfffd;
+    const char* cursor = or_empty(text);
+    int64_t current = 0;
+    while (*cursor != '\0') {
+        int64_t consumed = 1;
+        const int32_t value = decode_code_point(cursor, consumed);
+        if (current == index) return value;
+        cursor += consumed;
+        ++current;
+    }
+    return 0xfffd;
+}
+
+namespace {
+struct StringListHeader {
+    char* const* items;
+    int64_t len;
+    int64_t cap;
+};
+}  // namespace
+
+const char* nrq_string_list_element(const void* list, int64_t index) {
+    if (list == nullptr || index < 0) return "";
+    const auto* header = static_cast<const StringListHeader*>(list);
+    if (index >= header->len) return "";
+    const char* element = header->items[index];
+    return element ? element : "";
+}
+
+char* nrq_string_join_list(const void* list, const char* separator) {
+    if (list == nullptr) return own_copy("", 0);
+    const auto* header = static_cast<const StringListHeader*>(list);
+    const char* between = or_empty(separator);
+    const size_t between_length = std::strlen(between);
+    int64_t total = 0;
+    int64_t index = 0;
+    while (index < header->len) {
+        const char* element = header->items[index];
+        total += element ? static_cast<int64_t>(std::strlen(element)) : 0;
+        if (index + 1 < header->len)
+            total += static_cast<int64_t>(between_length);
+        ++index;
+    }
+    char* buffer = nrq_owned_text_allocate(total + 1);
+    if (!buffer) return nullptr;
+    char* out = buffer;
+    index = 0;
+    while (index < header->len) {
+        const char* element = header->items[index];
+        if (element) {
+            const size_t length = std::strlen(element);
+            if (length != 0) {
+                std::memcpy(out, element, length);
+                out += length;
+            }
+        }
+        if (index + 1 < header->len && between_length != 0) {
+            std::memcpy(out, between, between_length);
+            out += between_length;
+        }
+        ++index;
+    }
+    *out = '\0';
+    return buffer;
+}
