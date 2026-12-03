@@ -1,0 +1,21 @@
+import string;
+
+// The case folds are ASCII: bytes outside `A`..`Z` / `a`..`z` pass through
+// unchanged. The affix tests are exact, and the empty affix matches every
+// string. An empty needle replaces nothing: it occurs between every two bytes,
+// so replacing each occurrence has no finite answer.
+int function main() {
+    var text = "Hello, Nirqoba!";
+    print(string.to_lower(text));
+    print(string.to_upper(text));
+    print(string.starts_with(text, "Hello"));
+    print(string.starts_with(text, "hello"));
+    print(string.ends_with(text, "qoba!"));
+    print(string.ends_with(text, ""));
+    print(string.replace(text, "l", "L"));
+    print(string.replace(text, "", "-"));
+    print(string.replace(text, "missing", "x"));
+    print(string.starts_with("", ""));
+    print(string.ends_with("", ""));
+    return 0;
+}
