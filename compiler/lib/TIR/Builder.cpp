@@ -1037,6 +1037,19 @@ void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
   tir::DestructionObligation* obligation =
       function.pending_obligation_for_owner(deferred.owner_slot);
   if (obligation != nullptr) {
+    // An ADT has no flat field layout: which half owns storage depends on the
+    // tag the value carries right now. The release is a real call, because the
+    // lowering expands it into a tag test per variant; a marker alone would
+    // leave the payload's storage behind.
+    if (deferred.callee == "aggregate.owned_drop" && owner.type.is_adt()) {
+      tir::Op call;
+      call.kind = tir::OpKind::Call;
+      call.location = deferred.location;
+      call.callee = deferred.callee;
+      call.arguments = {owner};
+      function.add_operation(std::move(call));
+      obligation->discharged = true;
+    } else {
     tir::Op drop;
     drop.kind = tir::OpKind::Drop;
     drop.location = deferred.location;
@@ -1045,6 +1058,7 @@ void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
     drop.string_value = deferred.callee;
     function.add_operation(std::move(drop));
     obligation->discharged = true;
+    }
   } else {
     tir::Op call;
     call.kind = tir::OpKind::Call;
@@ -4711,6 +4725,10 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
     }
     case Expr::Kind::Binary: {
       const auto& binary = static_cast<const BinaryExpr&>(expr);
+      // The checker rewrote an overloaded operator into the trait method call it
+      // means. Lowering sees the call, so the operator has no lowering of its own.
+      if (binary.has_desugared())
+        return lower_expression(binary.desugared(), function);
 
       // A `@Nullable` scalar compared against nullptr asks the presence flag and
       // never reads the payload, which is why an empty box compares safely.
@@ -5309,8 +5327,32 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
             const tir::Value slot = lookup_slot(call.callee().substr(0, dot));
             const tir::Value box =
                 slot.is_valid() ? load_value(function, call.location(), slot) : slot;
-            if (box.is_valid() && box.type.is_result())
-              return lower_result_operation(call, box, function);
+            if (box.is_valid() && box.type.is_result()) {
+              tir::Value payload = lower_result_operation(call, box, function);
+              // `unwrap` and `unwrap_err` consume the box: the payload leaves it
+              // and becomes the caller's value, so the scope's cleanup must not
+              // release it a second time. The box is emptied in place, exactly
+              // like every other move out of a binding.
+              if (payload.is_valid() &&
+                  (member == "unwrap" || member == "unwrap_err") &&
+                  slot.is_valid() && conditional_depth_ == 0) {
+                suppress_automatic_cleanup(slot);
+                tir::Value empty = function.allocate_value(slot.type);
+                tir::Op clear_op;
+                clear_op.kind = tir::OpKind::ConstantNull;
+                clear_op.location = call.location();
+                clear_op.result = empty;
+                function.add_operation(std::move(clear_op));
+                tir::Op store;
+                store.kind = tir::OpKind::Store;
+                store.location = call.location();
+                store.lhs = slot;
+                store.operand = empty;
+                store.result = slot;
+                function.add_operation(std::move(store));
+              }
+              return payload;
+            }
           }
         }
       }
