@@ -9816,8 +9816,17 @@ Type TypeChecker::check_call(CallExpr& call) {
         diagnostics_.error(diag::kPrintArity, call.location(),
                            "'" + member + "' takes no arguments");
       if (member == "is_ok" || member == "is_err") return Type::bool_type();
-      if (member == "unwrap") return receiver_type.result_value_type();
-      if (member == "unwrap_err") return receiver_type.result_error_type();
+      if (member == "unwrap" || member == "unwrap_err") {
+        // The payload leaves the Result and becomes the caller's value, so the
+        // binding that held the Result stops owning it: otherwise scope exit
+        // would release the payload a second time. A temporary Result and a
+        // borrowed one have no owner to move.
+        if (const Symbol* owner = find_root_symbol(*call.receiver(), symbols_))
+          if (!owner->borrowed && !checking_deferred_cleanup_)
+            symbols_.mark_allocation_moved(owner->allocation_id);
+        return member == "unwrap" ? receiver_type.result_value_type()
+                                  : receiver_type.result_error_type();
+      }
       diagnostics_.error(diag::kUndefinedName, call.location(),
                          "a 'Result' answers is_ok, is_err, unwrap and "
                          "unwrap_err, not '" + member + "'");
@@ -10364,7 +10373,8 @@ Type TypeChecker::check_call(CallExpr& call) {
     // The payload becomes the box's field, so the binding it may have come from
     // stops owning it here. A trivial payload moves nothing and is left alone.
     if (wanted.is_owned_string() || wanted.is_owned_pointer() ||
-        wanted.is_owned_array() || wanted.is_dynamic_array() || wanted.is_soa())
+        wanted.is_owned_array() || wanted.is_dynamic_array() ||
+        wanted.is_soa())
       payload.set_transfers_ownership();
     return expected_result_type_;
   }
