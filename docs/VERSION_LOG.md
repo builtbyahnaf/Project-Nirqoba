@@ -12,6 +12,36 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.967-beta
+
+### Summary of Changes (since `0.963-beta`)
+
+Release label `0.963-beta` -> `0.967-beta`. The two gaps the previous phase
+recorded are closed: sub-byte arrays pack densely, and a quantized float
+converts to and from the standard floats. `isize` and `usize` name the machine
+word beside `int`.
+
+**Packed arrays.** `int4`, `uint4` and `t1` pack: two `int4`/`uint4` per byte
+and four `t1` per byte. `sizeof(int4[4])` is 2, `sizeof(int4[1024])` is 512, and
+`sizeof(t1[100])` is 25. A read loads the byte, shifts the field down, masks it
+and sign-extends a signed field from its own width; a write clears the field's
+bits and inserts the new value at the same shift. The element is a bit field, so
+`&array[i]` is refused: there is no byte of its own to address.
+
+**Minifloat conversion.** `float4` (E2M1), `float8` (E4M3), `float12` (E5M6) and
+`float24` (E8M15) and the `ufloat` widths convert to and from `float`/`double`
+through `nrq_minifloat_encode_bits`/`nrq_minifloat_decode_bits`: a sign bit (when
+the format has one), a biased exponent and a mantissa, with rounding to nearest.
+The loss is the format's: `0.1 as float8 as float` is `0.1015625`, and
+`0.1 as float24 as double` is `0.100000381469727`. Arithmetic on a quantized
+float is still unavailable; convert to `float` first.
+
+**Machine-word spellings.** `isize` is the same type as `int` (the pointer-sized
+signed word) and `usize` is its unsigned sibling, so a value crosses between the
+spellings without a cast.
+
+---
+
 ## Version 0.963-beta
 
 ### Summary of Changes (since `0.961-beta`)
