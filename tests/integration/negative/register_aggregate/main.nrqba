@@ -1,0 +1,10 @@
+struct Point {
+    int x;
+    int y;
+}
+
+int function main() {
+    register let point = Point { x: 1, y: 2 };
+    print(point.x);
+    return 0;
+}
