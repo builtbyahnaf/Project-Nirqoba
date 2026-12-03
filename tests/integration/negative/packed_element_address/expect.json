@@ -1,0 +1,7 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "cannot take the address of a packed array element; read or write it by index"
+  ]
+}
