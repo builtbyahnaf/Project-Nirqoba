@@ -37,9 +37,14 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
     for (const auto& imp : imports) {
       const string& target_mod = imp->module_name();
 
-      // Check if standard library virtual namespace (e.g. io, file, math, time, system)
-      if (target_mod == "io" || target_mod == "file" || target_mod == "math" ||
-          target_mod == "time" || target_mod == "system") {
+      // A builtin's namespace used to be only virtual (`file` was a set of
+      // intrinsics and nothing to import). It stays virtual only while no
+      // module file backs it: once `lib/std/file.nrqba` exists, `import file;`
+      // is an ordinary module import.
+      if ((target_mod == "io" || target_mod == "file" ||
+           target_mod == "math" || target_mod == "time" ||
+           target_mod == "system") &&
+          find_module_file(target_mod, it->second->file_path).empty()) {
         continue;
       }
 
