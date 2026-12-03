@@ -33,6 +33,35 @@ string_view token_kind_name(TokenKind kind) {
     case TokenKind::KwF32: return "f32";
     case TokenKind::KwF64: return "f64";
     case TokenKind::KwAs: return "as";
+    case TokenKind::KwInt8: return "int8";
+    case TokenKind::KwInt16: return "int16";
+    case TokenKind::KwInt32: return "int32";
+    case TokenKind::KwInt64: return "int64";
+    case TokenKind::KwUInt: return "uint";
+    case TokenKind::KwUInt8: return "uint8";
+    case TokenKind::KwUInt16: return "uint16";
+    case TokenKind::KwUInt32: return "uint32";
+    case TokenKind::KwUInt64: return "uint64";
+    case TokenKind::KwInt4: return "int4";
+    case TokenKind::KwUInt4: return "uint4";
+    case TokenKind::KwInt12: return "int12";
+    case TokenKind::KwUInt12: return "uint12";
+    case TokenKind::KwInt24: return "int24";
+    case TokenKind::KwUInt24: return "uint24";
+    case TokenKind::KwTernary: return "t1";
+    case TokenKind::KwFloat: return "float";
+    case TokenKind::KwDouble: return "double";
+    case TokenKind::KwFloat16: return "float16";
+    case TokenKind::KwFloat4: return "float4";
+    case TokenKind::KwFloat8: return "float8";
+    case TokenKind::KwFloat12: return "float12";
+    case TokenKind::KwFloat24: return "float24";
+    case TokenKind::KwUFloat4: return "ufloat4";
+    case TokenKind::KwUFloat8: return "ufloat8";
+    case TokenKind::KwUFloat12: return "ufloat12";
+    case TokenKind::KwUFloat16: return "ufloat16";
+    case TokenKind::KwUFloat24: return "ufloat24";
+    case TokenKind::KwRegister: return "register";
     case TokenKind::KwString: return "string";
     case TokenKind::KwStringOwned: return "string_owned";
     case TokenKind::KwBool: return "bool";
@@ -135,6 +164,22 @@ TokenKind keyword_kind(string_view text) {
       {"byte", TokenKind::KwByte},         {"char", TokenKind::KwChar},
       {"f32", TokenKind::KwF32},           {"f64", TokenKind::KwF64},
       {"as", TokenKind::KwAs},
+      {"int8", TokenKind::KwInt8},         {"int16", TokenKind::KwInt16},
+      {"int32", TokenKind::KwInt32},       {"int64", TokenKind::KwInt64},
+      {"uint", TokenKind::KwUInt},         {"uint8", TokenKind::KwUInt8},
+      {"uint16", TokenKind::KwUInt16},     {"uint32", TokenKind::KwUInt32},
+      {"uint64", TokenKind::KwUInt64},     {"int4", TokenKind::KwInt4},
+      {"uint4", TokenKind::KwUInt4},       {"int12", TokenKind::KwInt12},
+      {"uint12", TokenKind::KwUInt12},     {"int24", TokenKind::KwInt24},
+      {"uint24", TokenKind::KwUInt24},     {"t1", TokenKind::KwTernary},
+      {"float", TokenKind::KwFloat},       {"double", TokenKind::KwDouble},
+      {"float16", TokenKind::KwFloat16},   {"float4", TokenKind::KwFloat4},
+      {"float8", TokenKind::KwFloat8},     {"float12", TokenKind::KwFloat12},
+      {"float24", TokenKind::KwFloat24},   {"ufloat4", TokenKind::KwUFloat4},
+      {"ufloat8", TokenKind::KwUFloat8},   {"ufloat12", TokenKind::KwUFloat12},
+      {"ufloat16", TokenKind::KwUFloat16},
+      {"ufloat24", TokenKind::KwUFloat24},
+      {"register", TokenKind::KwRegister},
       {"if", TokenKind::KwIf},             {"else", TokenKind::KwElse},
       {"while", TokenKind::KwWhile},       {"for", TokenKind::KwFor},
       {"break", TokenKind::KwBreak},       {"continue", TokenKind::KwContinue},
