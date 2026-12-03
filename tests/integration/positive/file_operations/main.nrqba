@@ -27,12 +27,19 @@ int function main() {
 
     var listed = file.list_dir_count("build/tmp-969/scratch");
     print(listed.unwrap());
-    print(file.list_dir_entry("build/tmp-969/scratch", 0).unwrap());
+    print(file.list_dir_entry("build/tmp-969/scratch", 9).unwrap_err());
+
+    // The whole listing arrives as one owning collection, so the names travel
+    // as a `List` payload inside the `Result` and leave it on unwrap.
+    var names = file.list_dir("build/tmp-969/scratch").unwrap();
+    print(list.list_len<string_owned>(&names));
+    print(string.at(&names, 0));
 
     var renamed = file.rename("build/tmp-969/scratch/data.txt",
                               "build/tmp-969/scratch/renamed.txt");
     print(renamed.is_err());
-    print(file.list_dir_entry("build/tmp-969/scratch", 0).unwrap());
+    var renamed_names = file.list_dir("build/tmp-969/scratch").unwrap();
+    print(string.at(&renamed_names, 0));
 
     var removed = file.remove("build/tmp-969/scratch/renamed.txt");
     print(removed.is_err());
