@@ -13519,6 +13519,14 @@ const Symbol* TypeChecker::lookup_symbol_or_capture(const string& name) {
       if (outer->param_node) outer->param_node->boxed_capture = true;
     }
 
+    // A `register` binding cannot leave its frame: a closure that outlives the
+    // frame would read a register that no longer exists.
+    if (outer->register_binding) {
+      diagnostics_.error(diag::kTypeMismatch, outer->location,
+                         "cannot capture '" + name +
+                             "', which was declared with 'register'");
+    }
+
     ClosureExpr::Capture cap;
     cap.name = name;
     cap.field_name = by_cell ? ("__cell_" + name) : name;
