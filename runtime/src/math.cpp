@@ -3,6 +3,7 @@
 #include "nirqoba/runtime/math.h"
 
 #include <cmath>
+#include <limits>
 
 using namespace std;
 
