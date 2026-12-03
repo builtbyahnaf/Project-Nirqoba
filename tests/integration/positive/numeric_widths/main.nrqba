@@ -1,0 +1,37 @@
+// The 0.963-beta spellings. Every width names the same value it stores, and
+// `sizeof` reports the whole bytes a lone value occupies: `int4` one byte,
+// `int12` two, `int24` three.
+int function main() {
+    let int8 small = 7 as int8;
+    let int16 medium = small as int16;
+    let int32 word = medium as int32;
+    let int64 wide = word as int64;
+    let uint count = 3 as uint;
+    let uint8 octet = 255 as uint8;
+    let int4 nibble = 5 as int4;
+    let int12 dozen = 300 as int12;
+    let int24 wide24 = 70000 as int24;
+    let t1 ternary = 1 as t1;
+
+    print(medium);
+    print(word);
+    print(wide);
+    print(count);
+    print(octet);
+    print(nibble);
+    print(dozen);
+    print(wide24);
+    print(ternary);
+    print(sizeof(int4));
+    print(sizeof(int12));
+    print(sizeof(int24));
+    print(sizeof(t1));
+    print(sizeof(float16));
+
+    let float single = 1.5 as float;
+    let double both = single as double;
+    let float16 half = 1.25 as float16;
+    print(both);
+    print(half as float);
+    return 0;
+}
