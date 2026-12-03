@@ -3480,8 +3480,12 @@ class FunctionTranslator {
             std::max<uint64_t>(1, type_alignment(payload_ty));
         if (p_align > 1) payload_load.setAlignment(p_align);
         llvm::SmallVector<int64_t, 8> empty_path;
+        // The payload is nested, not the root: a struct payload runs its own
+        // `Drop` before the field walk, the same way a struct-typed field of an
+        // aggregate does. Skipping it would free the container and leak the
+        // elements the container's `Drop` is responsible for.
         drop_aggregate_fields(payload_ty, payload_load.getResult(), empty_path,
-                              loc);
+                              loc, /*is_root=*/false);
       }
       builder_.create<mlir::LLVM::BrOp>(loc, done);
     }
