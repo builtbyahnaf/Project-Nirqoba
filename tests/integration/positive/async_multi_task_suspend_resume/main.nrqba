@@ -3,9 +3,9 @@ async int function double_async(int x) {
     return io + 1;
 }
 
-async f64 function half_async(int x) {
+async double function half_async(int x) {
     await task.sleep(10);
-    f64 scaled = (x as f64) * 0.5;
+    double scaled = (x as double) * 0.5;
     return scaled;
 }
 
@@ -15,9 +15,9 @@ async bool function is_even_async(int x) {
 }
 
 async int function compose(int a, int b) {
-    Task<int> t1 = launch double_async(a);
+    Task<int> first = launch double_async(a);
     Task<int> t2 = launch_io double_async(b);
-    int r1 = await t1;
+    int r1 = await first;
     int r2 = await t2;
     return r1 + r2;
 }
@@ -26,11 +26,11 @@ int function main() {
     task.configure(2, 2);
     task_scope {
         Task<int> c = launch compose(5, 10);
-        Task<f64> h = launch half_async(9);
+        Task<double> h = launch half_async(9);
         Task<bool> e = launch_io is_even_async(42);
 
         int cv = await c;
-        f64 hv = await h;
+        double hv = await h;
         bool ev = await e;
 
         print(cv);
