@@ -36,19 +36,17 @@ static mlir::Type tir_type_to_mlir(const Type& type, mlir::MLIRContext* ctx,
   // A container is one block of columns, so its value is a pointer to that block;
   // the same representation an owned array's data pointer uses.
   if (type.is_soa()) return mlir::LLVM::LLVMPointerType::get(ctx);
-  if (type.is_bool()) return builder.getI1Type();
-  if (type.is_char()) return builder.getI32Type();
-  if (type.is_f32()) return builder.getF32Type();
-  if (type.is_f64()) return builder.getF64Type();
-  if (type.is_integer()) {
-    switch (type.bit_width()) {
-      case 8: return builder.getI8Type();
-      case 16: return builder.getI16Type();
-      case 32: return builder.getI32Type();
-      case 64: return builder.getI64Type();
-      default: return builder.getI64Type();
-    }
-  }
+    if (type.is_bool()) return builder.getI1Type();
+  if (type.is_char()) return builder.getI32Type();
+  if (type.is_f32()) return builder.getF32Type();
+  if (type.is_f64()) return builder.getF64Type();
+  if (type.is_f16()) return builder.getF16Type();
+  // LLVM integers carry any width, so a quantized integer is the integer its
+  // width names; a ternary takes two bits, which is the value set it stores.
+  if (type.is_integer()) return builder.getIntegerType(type.bit_width());
+  // A quantized float has no LLVM type of its own: it travels as the same-width
+  // integer bit pattern, and the conversion helpers own the encoding.
+  if (type.is_quantized_float()) return builder.getIntegerType(type.bit_width());
   if (type.is_string()) return mlir::LLVM::LLVMPointerType::get(ctx);
   if (type.is_pointer() || type.is_managed_pointer() || type.is_task() ||
       type.is_channel() || type.is_stream() || type.is_async_mutex() ||
