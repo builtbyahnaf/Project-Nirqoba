@@ -220,6 +220,11 @@ class TypeChecker {
     std::vector<const FunctionDecl*> methods;
     std::unordered_map<std::string, size_t> method_index;
     SourceLocation location;
+    // The language's own operator traits: `Add`, `Sub` and `Eq`. Their method is
+    // found by name on the implementation instead of being compared against a
+    // declared signature, because the receiver's type is the type doing the
+    // implementing and cannot be written in a declaration.
+    bool operator_trait = false;
   };
   // One type's implementation of one interface.
   struct ImplInfo {
