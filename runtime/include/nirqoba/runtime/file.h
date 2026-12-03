@@ -51,6 +51,38 @@ int32_t nrq_file_write_handle(void* resource, const char* text);
 // Reads at most capacity bytes. Returns bytes read, or a negative Win32 error.
 int64_t nrq_file_read_handle(void* resource, void* destination, size_t capacity);
 
+// The Win32 error of the most recent failing call in this thread. A successful
+// call does not clear it, so read it only after a function reported failure.
+int32_t nrq_file_last_error(void);
+
+// Deletes `path`, which may name a file or an empty directory. Returns 0 on
+// success, or the Win32 error code; no failure aborts the program.
+int32_t nrq_file_remove(const char* path);
+
+// Renames `from` to `to`, replacing an existing `to`. Returns 0 on success, or
+// the Win32 error code.
+int32_t nrq_file_rename(const char* from, const char* to);
+
+// Creates `path` as a directory. Returns 0 on success, or the Win32 error code;
+// an existing directory is ERROR_ALREADY_EXISTS.
+int32_t nrq_file_mkdir(const char* path);
+
+// The number of entries `path` holds, without `.` and `..`. Returns -1 on
+// failure and keeps the error for nrq_file_last_error.
+int32_t nrq_file_list_count(const char* path);
+
+// The `index`th entry name of `path`, newly allocated as owned text, so the
+// language releases it like a file read. The empty string answers an index
+// outside `0 .. nrq_file_list_count(path) - 1`.
+char* nrq_file_list_name(const char* path, int64_t index);
+
+// The size in bytes of the file at `path`, or -1 when it cannot be read.
+int64_t nrq_file_size(const char* path);
+
+// The last-write time of `path` as Unix milliseconds, or -1 when the file
+// cannot be read.
+int64_t nrq_file_modified_time(const char* path);
+
 #ifdef __cplusplus
 }
 #endif
