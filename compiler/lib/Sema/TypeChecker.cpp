@@ -7231,6 +7231,19 @@ Type TypeChecker::check_expression(Expr& expr) {
                static_cast<const NameExpr&>(unary.operand()).folded_constant().is_valid()) ||
               (operand_kind == Expr::Kind::MemberAccess &&
                static_cast<const MemberAccessExpr&>(unary.operand()).folded_constant().is_valid());
+          // A `register` binding has no address at all: it is the SSA value it
+          // names, which is what lets lowering keep it out of the stack.
+          if (operand_kind == Expr::Kind::Name) {
+            const string& name = static_cast<const NameExpr&>(unary.operand()).name();
+            if (const Symbol* binding = lookup_symbol_or_capture(name);
+                binding != nullptr && binding->register_binding) {
+              diagnostics_.error(diag::kTypeMismatch, unary.location(),
+                                 "cannot take the address of '" + name +
+                                     "', which was declared with 'register'");
+              type = Type::error();
+              break;
+            }
+          }
           if (!addressable || is_folded_const) {
             diagnostics_.error(diag::kTypeMismatch, unary.location(),
                                is_folded_const
