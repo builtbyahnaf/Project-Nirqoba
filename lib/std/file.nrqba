@@ -86,6 +86,24 @@ result.Result<string_owned, int> function list_dir_entry(string path, int index)
     return result.ok(fs.list_name(path, index));
 }
 
+// Every entry name of the directory at `path`, in listing order, as owned
+// copies. The whole listing is one value: the `List` owns each name, so an
+// unwrapped directory hands the caller a collection that releases every name and
+// its backing block exactly once.
+result.Result<list.List<string_owned>, int> function list_dir(string path) {
+    var int count = fs.list_count(path);
+    if (count < 0) {
+        return result.err(fs.last_error());
+    }
+    var list.List<string_owned> names = list.list_new<string_owned>(count);
+    var int index = 0;
+    while (index < count) {
+        list.list_push<string_owned>(&names, fs.list_name(path, index));
+        index = index + 1;
+    }
+    return result.ok(names);
+}
+
 // The size and last-write time of `path`.
 // The fields of a `Metadata` value, read through the module so a program never
 // has to spell the imported struct's qualified name to reach them.
