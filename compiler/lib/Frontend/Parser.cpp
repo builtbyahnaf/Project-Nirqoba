@@ -44,6 +44,8 @@ bool is_type_keyword(TokenKind kind) {
     case TokenKind::KwUInt16:
     case TokenKind::KwUInt32:
     case TokenKind::KwUInt64:
+    case TokenKind::KwIsize:
+    case TokenKind::KwUsize:
     case TokenKind::KwInt4:
     case TokenKind::KwUInt4:
     case TokenKind::KwInt12:
