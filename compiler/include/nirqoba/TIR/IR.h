@@ -96,6 +96,11 @@ enum class OpKind {
   // Phase 4 aggregate operations:
   ArrayAlloca,       // alloca for a fixed-size array: result = ptr to array[length] of elem_type
   GetElementPtr,     // result = ptr to element: base_ptr + index (array) or field_index (struct/tuple)
+  // A sub-byte array packs its elements: `lhs[operand]` is a bit field inside
+  // the byte at `operand * packed_bit_width / 8`. The load shifts and masks the
+  // byte, and a store masks the field out and inserts the new value.
+  PackedArrayLoad,   // result = packed element lhs[operand]
+  PackedArrayStore,  // lhs[operand] = rhs; result names the array
   SoaColumnPtr,      // result = ptr to one column element: lhs = container, operand = row index, field_index = field
   AddressOf,         // result = address of a stack slot: operand names the slot
   AggregatePack,     // pack multiple operands into an aggregate (tuple/struct) slot
@@ -169,6 +174,11 @@ enum class CastKind {
   ZExt,
   SIToFP,
   UIToFP,
+  // A quantized float has no LLVM type of its own, so a conversion to or from
+  // one is a bit-twiddling call into the runtime: `MinifloatEncode` packs a
+  // standard float into `minifloat_width` bits, `MinifloatDecode` unpacks one.
+  MinifloatEncode,
+  MinifloatDecode,
   FPToSI,
   FPToUI,
   FPExt,
@@ -196,6 +206,22 @@ struct Op {
   BinaryOp binary_op = BinaryOp::Add;
   UnaryOp unary_op = UnaryOp::Negate;
   CastKind cast_kind = CastKind::Trunc;
+
+  // Packed array geometry and the minifloat parameters a cast needs. The width
+  // and signedness travel on the operation so lowering never has to recover a
+  // type from the MLIR integer it builds.
+  int packed_bit_width = 0;
+  int packed_signed = 1;
+  int minifloat_width = 0;
+  int minifloat_exponent_bits = 0;
+  int minifloat_has_sign = 1;
+  int minifloat_source_quantized = 0;
+  int minifloat_result_quantized = 0;
+  // The source format when both sides are quantized: `float4 as float8` decodes
+  // through the 4-bit format and re-encodes into the 8-bit one.
+  int minifloat_source_width = 0;
+  int minifloat_source_exponent_bits = 0;
+  int minifloat_source_has_sign = 1;
 
   long long integer_value = 0;
   double float_value = 0.0;
