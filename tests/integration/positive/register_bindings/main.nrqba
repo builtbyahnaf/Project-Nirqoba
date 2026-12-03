@@ -1,0 +1,16 @@
+// `register` bindings are plain values: they add, update and pass by value like
+// any other binding. What they cannot do is be addressed, which is what keeps
+// them out of the stack.
+int function total(int left, int right) {
+    return left + right;
+}
+
+int function main() {
+    register let base = 40;
+    register var count = 0;
+    count = count + base;
+    count = count + total(1, 1);
+    print(count);
+    print(base);
+    return 0;
+}
