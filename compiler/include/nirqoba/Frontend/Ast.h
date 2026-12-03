@@ -496,15 +496,27 @@ class BinaryExpr : public Expr {
       : Expr(Kind::Binary, std::move(location)), op_(op), lhs_(std::move(lhs)),
         rhs_(std::move(rhs)) {}
   BinaryOp op() const { return op_; }
-  const Expr& lhs() const { return *lhs_; }
-  const Expr& rhs() const { return *rhs_; }
+  // `a + b` on a type that implements `Add` becomes `a.add(b)` while the tree is
+  // checked. The operands have moved into that call, so a reader that arrives
+  // afterwards - a rewrite, a borrow query - sees an inert placeholder instead of
+  // a dangling node.
+  static const Expr& placeholder() {
+    static const NameExpr empty{SourceLocation{}, std::string{}};
+    return empty;
+  }
+  const Expr& lhs() const { return lhs_ ? *lhs_ : placeholder(); }
+  const Expr& rhs() const { return rhs_ ? *rhs_ : placeholder(); }
   ExprPtr& lhs_ref() { return lhs_; }
   ExprPtr& rhs_ref() { return rhs_; }
+  bool has_desugared() const { return desugared_ != nullptr; }
+  const Expr& desugared() const { return *desugared_; }
+  void set_desugared(ExprPtr call) { desugared_ = std::move(call); }
 
  private:
   BinaryOp op_;
   ExprPtr lhs_;
   ExprPtr rhs_;
+  ExprPtr desugared_;
 };
 
 // `cond ? a : b` evaluates the condition and then exactly one branch, which is
