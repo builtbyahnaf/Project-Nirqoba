@@ -1,0 +1,39 @@
+// Each quantized float keeps a sign, a biased exponent and a mantissa; the
+// formats differ in how many bits each part gets, so the same value survives
+// exactly in one and is rounded in the other.
+int function main() {
+    // Values that fit the format survive the round trip exactly.
+    print(1.5 as float8 as float);
+    print(1.25 as float8 as float);
+    print(0.5 as float8 as float);
+    print(2.0 as float8 as float);
+    print((0.0 - 1.5) as float8 as float);
+
+    // 0.1 needs more mantissa bits than E4M3 has: the nearest 8-bit value is
+    // 0.1015625, so the round trip reports the precision it kept.
+    print(0.1 as float8 as float);
+
+    // `float4` (E2M1) keeps one mantissa bit: 1.5 survives, 1.25 rounds to
+    // 1.5, and 3.0 does not fit at all.
+    print(1.5 as float4 as float);
+    print(1.25 as float4 as float);
+    print(3.0 as float4 as float);
+    print(6.0 as float4 as float);
+
+    // A wider mantissa keeps more of the value: 0.1 in E5M6 is 0.1015625 too,
+    // while `double` keeps every bit the literal had.
+    print(0.1 as float12 as float);
+    print(0.1 as float24 as double);
+
+    // The unsigned formats have no sign bit, so their mantissa is one bit wider:
+    // 1.5 survives in `ufloat4`, and a negative value cannot be represented.
+    print(1.5 as ufloat4 as float);
+    print(3.5 as ufloat8 as float);
+    print(0.5 as ufloat16 as float);
+
+    // The widest minifloat carries 15 mantissa bits, so a value `float` cannot
+    // distinguish is still recovered from `double`.
+    print(1234.5 as float24 as double);
+    print(0.0009765625 as float24 as double);
+    return 0;
+}
