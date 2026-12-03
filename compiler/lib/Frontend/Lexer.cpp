@@ -244,22 +244,27 @@ void Lexer::scan_number(Token& token, size_t start_offset) {
     }
   }
 
-  // Type suffixes: i8, i16, i32, i64, u8, u16, u32, u64, f32, f64
+  // Type suffixes: the canonical 0.963-beta spellings and the deprecated
+  // `i8`..`f64` aliases, longest first so `int12` is not read as `int`.
   size_t suffix_start = offset_;
-  if (!at_end() && (peek() == 'i' || peek() == 'u' || peek() == 'f')) {
-    const size_t rem = source_text_.size() - offset_;
-    if (rem >= 3 && (source_text_.substr(offset_, 3) == "i64" ||
-                     source_text_.substr(offset_, 3) == "i32" ||
-                     source_text_.substr(offset_, 3) == "i16" ||
-                     source_text_.substr(offset_, 3) == "u64" ||
-                     source_text_.substr(offset_, 3) == "u32" ||
-                     source_text_.substr(offset_, 3) == "u16" ||
-                     source_text_.substr(offset_, 3) == "f64" ||
-                     source_text_.substr(offset_, 3) == "f32")) {
-      offset_ += 3;
-    } else if (rem >= 2 && (source_text_.substr(offset_, 2) == "i8" ||
-                            source_text_.substr(offset_, 2) == "u8")) {
-      offset_ += 2;
+  {
+    static constexpr string_view kSuffixes[] = {
+        "ufloat16", "ufloat24", "ufloat12", "ufloat4", "ufloat8",
+        "float12",  "float16",  "float24",  "uint16",  "uint32",
+        "uint64",   "float4",   "float8",   "int16",   "int32",
+        "int64",    "uint12",   "uint24",   "uint4",   "uint8",
+        "int12",    "int24",    "int4",     "int8",    "double",
+        "float",    "uint",      "t1",       "i16",     "i32",
+        "i64",      "u16",      "u32",      "u64",     "f32",
+        "f64",      "i8",       "u8"};
+    if (!at_end()) {
+      for (const string_view suffix : kSuffixes) {
+        if (source_text_.size() - offset_ >= suffix.size() &&
+            source_text_.substr(offset_, suffix.size()) == suffix) {
+          offset_ += suffix.size();
+          break;
+        }
+      }
     }
   }
 
@@ -267,7 +272,11 @@ void Lexer::scan_number(Token& token, size_t start_offset) {
   string_view num_part = full_text.substr(0, suffix_start - start_offset);
   string suffix(full_text.substr(suffix_start - start_offset));
 
-  if (suffix == "f32" || suffix == "f64") {
+  if (suffix == "f32" || suffix == "f64" || suffix == "float" ||
+      suffix == "double" || suffix == "float16" || suffix == "float4" ||
+      suffix == "float8" || suffix == "float12" || suffix == "float24" ||
+      suffix == "ufloat4" || suffix == "ufloat8" || suffix == "ufloat12" ||
+      suffix == "ufloat16" || suffix == "ufloat24") {
     is_float = true;
   }
 
