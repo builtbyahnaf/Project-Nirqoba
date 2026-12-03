@@ -35,6 +35,34 @@ bool is_type_keyword(TokenKind kind) {
     case TokenKind::KwChar:
     case TokenKind::KwF32:
     case TokenKind::KwF64:
+    case TokenKind::KwInt8:
+    case TokenKind::KwInt16:
+    case TokenKind::KwInt32:
+    case TokenKind::KwInt64:
+    case TokenKind::KwUInt:
+    case TokenKind::KwUInt8:
+    case TokenKind::KwUInt16:
+    case TokenKind::KwUInt32:
+    case TokenKind::KwUInt64:
+    case TokenKind::KwInt4:
+    case TokenKind::KwUInt4:
+    case TokenKind::KwInt12:
+    case TokenKind::KwUInt12:
+    case TokenKind::KwInt24:
+    case TokenKind::KwUInt24:
+    case TokenKind::KwTernary:
+    case TokenKind::KwFloat:
+    case TokenKind::KwDouble:
+    case TokenKind::KwFloat16:
+    case TokenKind::KwFloat4:
+    case TokenKind::KwFloat8:
+    case TokenKind::KwFloat12:
+    case TokenKind::KwFloat24:
+    case TokenKind::KwUFloat4:
+    case TokenKind::KwUFloat8:
+    case TokenKind::KwUFloat12:
+    case TokenKind::KwUFloat16:
+    case TokenKind::KwUFloat24:
     case TokenKind::KwString:
     case TokenKind::KwStringOwned:
     case TokenKind::KwBool:
@@ -2281,6 +2309,25 @@ StmtPtr Parser::parse_statement() {
     return parse_resolve();
 
   if (check(TokenKind::LBrace)) return parse_block();
+  // `register let x = ...` / `register var x = ...`: the binding lives in a
+  // register, which Sema enforces by refusing to take its address or capture it.
+  if (check(TokenKind::KwRegister)) {
+    const Token keyword = advance();
+    if (!check(TokenKind::KwLet) && !check(TokenKind::KwVar)) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected 'let' or 'var' after 'register'");
+      synchronize();
+      return nullptr;
+    }
+    StmtPtr declaration = parse_variable_declaration();
+    if (declaration != nullptr &&
+        declaration->kind() == Stmt::Kind::VariableDeclaration) {
+      static_cast<VariableDeclarationStmt&>(*declaration).set_register(true);
+      static_cast<VariableDeclarationStmt&>(*declaration).set_register_location(
+          keyword.location);
+    }
+    return declaration;
+  }
   if ((check(TokenKind::KwLet) || check(TokenKind::KwVar)) &&
       (peek(1).kind == TokenKind::LParen || peek(1).kind == TokenKind::LBracket)) {
     // `var (int, int) pair = ...` declares a tuple-typed value, while
