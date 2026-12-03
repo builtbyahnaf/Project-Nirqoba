@@ -81,6 +81,7 @@ string_view token_kind_name(TokenKind kind) {
     case TokenKind::KwCase: return "case";
     case TokenKind::KwDefault: return "default";
     case TokenKind::KwStruct: return "struct";
+    case TokenKind::KwType: return "type";
     case TokenKind::KwEnum: return "enum";
     case TokenKind::KwClass: return "class";
     case TokenKind::KwTrait: return "trait";
@@ -198,6 +199,7 @@ TokenKind keyword_kind(string_view text) {
       {"defer", TokenKind::KwDefer},
       {"enum", TokenKind::KwEnum},         {"class", TokenKind::KwClass},
       {"trait", TokenKind::KwTrait},       {"interface", TokenKind::KwInterface},
+      {"type", TokenKind::KwType},
       {"do", TokenKind::KwDo},             {"goto", TokenKind::KwGoto},
       {"where", TokenKind::KwWhere},
   };

@@ -115,6 +115,8 @@ enum class TokenKind {
   // its value is the value of the whole expression.
   KwMatch,
   KwStruct,
+  // `type Name = Target;`: a second spelling for a type the module already has.
+  KwType,
   KwModule,
   KwImport,
   // `extern`: declares a symbol whose body lives in the C object the program is
