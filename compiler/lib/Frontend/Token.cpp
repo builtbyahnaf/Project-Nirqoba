@@ -42,6 +42,8 @@ string_view token_kind_name(TokenKind kind) {
     case TokenKind::KwUInt16: return "uint16";
     case TokenKind::KwUInt32: return "uint32";
     case TokenKind::KwUInt64: return "uint64";
+    case TokenKind::KwIsize: return "isize";
+    case TokenKind::KwUsize: return "usize";
     case TokenKind::KwInt4: return "int4";
     case TokenKind::KwUInt4: return "uint4";
     case TokenKind::KwInt12: return "int12";
@@ -168,7 +170,8 @@ TokenKind keyword_kind(string_view text) {
       {"int32", TokenKind::KwInt32},       {"int64", TokenKind::KwInt64},
       {"uint", TokenKind::KwUInt},         {"uint8", TokenKind::KwUInt8},
       {"uint16", TokenKind::KwUInt16},     {"uint32", TokenKind::KwUInt32},
-      {"uint64", TokenKind::KwUInt64},     {"int4", TokenKind::KwInt4},
+      {"uint64", TokenKind::KwUInt64},     {"isize", TokenKind::KwIsize},
+      {"usize", TokenKind::KwUsize},       {"int4", TokenKind::KwInt4},
       {"uint4", TokenKind::KwUInt4},       {"int12", TokenKind::KwInt12},
       {"uint12", TokenKind::KwUInt12},     {"int24", TokenKind::KwInt24},
       {"uint24", TokenKind::KwUInt24},     {"t1", TokenKind::KwTernary},
