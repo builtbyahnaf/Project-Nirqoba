@@ -1,0 +1,28 @@
+import file;
+import result;
+
+// `File` owns its handle: `drop` feeds it to `file.close` on scope exit, so a
+// loop that opens a file and leaves the scope closes every handle. Opening
+// more than the process can hold would fail with `Err` rather than leak, which
+// is what a missing `Drop` would eventually do.
+int function main() {
+    var int index = 0;
+    var int failures = 0;
+    while (index < 64) {
+        {
+            var opened = file.open("build/tmp-969/handle.txt", true);
+            if (!file.exists("build/tmp-969/handle.txt")) {
+                failures = failures + 1;
+            }
+        }
+        index = index + 1;
+    }
+    print(failures);
+    print(file.exists("build/tmp-969/handle.txt"));
+
+    // Every scope above closed its handle, so the file can be removed: a handle
+    // still open would keep it locked.
+    var removed = file.remove("build/tmp-969/handle.txt");
+    print(removed.is_err());
+    return 0;
+}
