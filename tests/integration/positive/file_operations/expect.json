@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "true\n2\nfalse\n0\nfalse\n7\ntrue\n1\ndata.txt\nfalse\nrenamed.txt\nfalse\n0\nfalse\n"
+}
