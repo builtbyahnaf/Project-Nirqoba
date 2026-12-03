@@ -185,13 +185,17 @@ uint64_t type_size(const Type& type) {
       type.is_async_mutex() || type.is_async_semaphore())
     return 8;
   if (type.is_owned_array() || type.is_array_view() || type.is_function()) return 16;
-  // Each element occupies the whole bytes its type needs; an odd width rounds
-  // up to one, so `int4[3]` is three bytes rather than two packed ones.
-  //
-  // Dense packing is deliberately off in this phase: LLVM's own array stride for
-  // `i4` is one byte per element, so a two-elements-per-byte layout would need
-  // a mask at every index site before the arrays lower correctly.
-  if (type.is_array()) return type.array_length() * type_size(type.element_type());
+  // A sub-byte element packs densely: two `int4`/`uint4` per byte, four `t1` per
+  // byte, and the last byte holds the remaining bits. Any other element keeps
+  // its own stride, so `int12[3]` is six bytes.
+  if (type.is_array()) {
+    if (type.element_type().is_bit_packed_element()) {
+      const uint64_t bits = static_cast<uint64_t>(type.array_length()) *
+                            static_cast<uint64_t>(type.element_type().packed_bit_width());
+      return (bits + 7) / 8;
+    }
+    return type.array_length() * type_size(type.element_type());
+  }
   if (type.is_struct() || type.is_tuple()) {
     uint64_t size = 0;
     uint64_t aggregate_alignment = 1;
