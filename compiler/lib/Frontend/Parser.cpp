@@ -1282,7 +1282,9 @@ unique_ptr<Program> Parser::parse_program() {
 
 unique_ptr<ModuleDecl> Parser::parse_module() {
   const Token kw = advance();  // 'module'
-  if (!check(TokenKind::Identifier)) {
+  // `string` is a type keyword, but it is also the standard text module's name,
+  // so a module may be spelled with it exactly as an import may.
+  if (!check(TokenKind::Identifier) && !check(TokenKind::KwString)) {
     error_at(peek(), diag::kExpectedToken, "expected module name after 'module'");
     synchronize();
     return nullptr;
