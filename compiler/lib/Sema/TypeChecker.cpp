@@ -11286,6 +11286,165 @@ Type TypeChecker::check_call(CallExpr& call) {
                              needle_type.to_string() + "'");
     return answer;
   }
+  // Case folding, affixes and replacement return owned buffers; the splitter
+  // answers how many parts the text has and produces each part as a copy; code
+  // point iteration decodes the UTF-8 scalar values.
+  if (call.callee() == "text.lower" || call.callee() == "text.upper" ||
+      call.callee() == "text.replace") {
+    const bool is_replace = call.callee() == "text.replace";
+    const size_t expected = is_replace ? 3 : 1;
+    if (call.arguments().size() != expected) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'" + call.callee() + "' takes " +
+                             to_string(expected) + " string argument" +
+                             (expected == 1 ? "" : "s") + ", but " +
+                             to_string(call.arguments().size()) + " were given");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::owned_string_type();
+    }
+    for (const ExprPtr& argument : call.arguments()) {
+      const Type type = check_expression(const_cast<Expr&>(*argument));
+      if (type.is_valid() && !type.is_string())
+        diagnostics_.error(diag::kTypeMismatch, argument->location(),
+                           "'" + call.callee() + "' requires a string, not '" +
+                               type.to_string() + "'");
+    }
+    return Type::owned_string_type();
+  }
+  if (call.callee() == "text.starts_with" ||
+      call.callee() == "text.ends_with") {
+    if (call.arguments().size() != 2) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'" + call.callee() + "' takes the text and the affix, but " +
+                             to_string(call.arguments().size()) + " were given");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::bool_type();
+    }
+    for (const ExprPtr& argument : call.arguments()) {
+      const Type type = check_expression(const_cast<Expr&>(*argument));
+      if (type.is_valid() && !type.is_string())
+        diagnostics_.error(diag::kTypeMismatch, argument->location(),
+                           "'" + call.callee() + "' requires a string, not '" +
+                               type.to_string() + "'");
+    }
+    return Type::bool_type();
+  }
+  if (call.callee() == "text.element") {
+    if (call.arguments().size() != 2) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'text.element' takes the list and the element index");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::string_type();
+    }
+    const Type list_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    const Type index_type = check_expression(const_cast<Expr&>(*call.arguments()[1]));
+    if (list_type.is_valid() && !list_type.is_pointer())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'text.element' requires the address of a string list");
+    if (index_type.is_valid() && !index_type.is_integer())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[1]->location(),
+                         "'text.element' index must be an integer");
+    return Type::string_type();
+  }
+  if (call.callee() == "text.join_list") {
+    if (call.arguments().size() != 2) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'text.join_list' takes the list and the separator");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::owned_string_type();
+    }
+    const Type list_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    const Type separator_type =
+        check_expression(const_cast<Expr&>(*call.arguments()[1]));
+    if (list_type.is_valid() && !list_type.is_pointer())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'text.join_list' requires the address of a string list");
+    if (separator_type.is_valid() && !separator_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[1]->location(),
+                         "'text.join_list' separator must be a string");
+    return Type::owned_string_type();
+  }
+  if (call.callee() == "text.split_count") {
+    if (call.arguments().size() != 2) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'string.split_count' takes the text and the delimiter");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::int_type();
+    }
+    for (const ExprPtr& argument : call.arguments()) {
+      const Type type = check_expression(const_cast<Expr&>(*argument));
+      if (type.is_valid() && !type.is_string())
+        diagnostics_.error(diag::kTypeMismatch, argument->location(),
+                           "'string.split_count' requires a string, not '" +
+                               type.to_string() + "'");
+    }
+    return Type::int_type();
+  }
+  if (call.callee() == "text.split_at") {
+    if (call.arguments().size() != 3) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'string.split_at' takes the text, the delimiter and the "
+                         "part index");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::owned_string_type();
+    }
+    const Type text_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    const Type delimiter_type = check_expression(const_cast<Expr&>(*call.arguments()[1]));
+    const Type index_type = check_expression(const_cast<Expr&>(*call.arguments()[2]));
+    if (text_type.is_valid() && !text_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'string.split_at' requires a string, not '" +
+                             text_type.to_string() + "'");
+    if (delimiter_type.is_valid() && !delimiter_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[1]->location(),
+                         "'string.split_at' delimiter must be a string");
+    if (index_type.is_valid() && !index_type.is_integer())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[2]->location(),
+                         "'string.split_at' part index must be an integer");
+    return Type::owned_string_type();
+  }
+  if (call.callee() == "text.code_point_count") {
+    if (call.arguments().size() != 1) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'string.code_point_count' takes exactly one string");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::int_type();
+    }
+    const Type text_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    if (text_type.is_valid() && !text_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'string.code_point_count' requires a string, not '" +
+                             text_type.to_string() + "'");
+    return Type::int_type();
+  }
+  if (call.callee() == "text.code_point_at") {
+    if (call.arguments().size() != 2) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'string.code_point_at' takes the text and the code point "
+                         "index");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::int_type();
+    }
+    const Type text_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    const Type index_type = check_expression(const_cast<Expr&>(*call.arguments()[1]));
+    if (text_type.is_valid() && !text_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'string.code_point_at' requires a string, not '" +
+                             text_type.to_string() + "'");
+    if (index_type.is_valid() && !index_type.is_integer())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[1]->location(),
+                         "'string.code_point_at' index must be an integer");
+    return Type::int_type();
+  }
+
   if (call.callee() == "string.trim") {
     if (call.arguments().size() != 1) {
       diagnostics_.error(diag::kPrintArity, call.location(),
@@ -12239,6 +12398,99 @@ Type TypeChecker::check_call(CallExpr& call) {
                         second_type.to_string() == first_type.to_string())))
       return first_type;
     return Type::f64_type();
+  }
+
+  // The fallible file operations answer with a Win32 error code and let the
+  // standard module wrap each one in a `Result`. No failure panics here.
+  if (call.callee() == "fs.last_error") {
+    if (!call.arguments().empty())
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'file.last_error' takes no arguments, but " +
+                             to_string(call.arguments().size()) + " were given");
+    for (const ExprPtr& argument : call.arguments())
+      check_expression(const_cast<Expr&>(*argument));
+    return Type::int_type();
+  }
+  if (call.callee() == "fs.remove" || call.callee() == "fs.mkdir") {
+    if (call.arguments().size() != 1) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'" + call.callee() + "' expects 1 argument (path: string)");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::int_type();
+    }
+    const Type path_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    if (path_type.is_valid() && !path_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'" + call.callee() + "' path must be a 'string', not '" +
+                             path_type.to_string() + "'");
+    return Type::int_type();
+  }
+  if (call.callee() == "fs.rename") {
+    if (call.arguments().size() != 2) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'file.rename' expects 2 arguments (from: string, to: string)");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::int_type();
+    }
+    for (const ExprPtr& argument : call.arguments()) {
+      const Type type = check_expression(const_cast<Expr&>(*argument));
+      if (type.is_valid() && !type.is_string())
+        diagnostics_.error(diag::kTypeMismatch, argument->location(),
+                           "'file.rename' paths must be 'string', not '" +
+                               type.to_string() + "'");
+    }
+    return Type::int_type();
+  }
+  if (call.callee() == "fs.list_count") {
+    if (call.arguments().size() != 1) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'file.list_count' expects 1 argument (path: string)");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::int_type();
+    }
+    const Type path_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    if (path_type.is_valid() && !path_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'file.list_count' path must be a 'string', not '" +
+                             path_type.to_string() + "'");
+    return Type::int_type();
+  }
+  if (call.callee() == "fs.list_name") {
+    if (call.arguments().size() != 2) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'file.list_name' expects 2 arguments (path: string, index: int)");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::owned_string_type();
+    }
+    const Type path_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    const Type index_type = check_expression(const_cast<Expr&>(*call.arguments()[1]));
+    if (path_type.is_valid() && !path_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'file.list_name' path must be a 'string', not '" +
+                             path_type.to_string() + "'");
+    if (index_type.is_valid() && !index_type.is_integer())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[1]->location(),
+                         "'file.list_name' index must be an integer");
+    return Type::owned_string_type();
+  }
+  if (call.callee() == "fs.size" || call.callee() == "fs.modified_time") {
+    if (call.arguments().size() != 1) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'" + call.callee() + "' expects 1 argument (path: string)");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::int_type();
+    }
+    const Type path_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    if (path_type.is_valid() && !path_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'" + call.callee() + "' path must be a 'string', not '" +
+                             path_type.to_string() + "'");
+    return Type::int_type();
   }
 
   // File I/O builtins: file.read_text, file.write_text, file.append_text, file.exists
