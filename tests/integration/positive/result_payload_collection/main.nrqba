@@ -1,0 +1,35 @@
+import list;
+import result;
+import string;
+
+// A `Result` may carry an owning collection. The payload leaves the box on
+// `unwrap`, so the list is released exactly once; a box that is never unwrapped
+// releases its live half when the binding dies, delegating to the list's own
+// `Drop` for the elements before the backing block goes back.
+result.Result<list.List<string_owned>, int> function names(int count) {
+    var list.List<string_owned> made = list.list_new<string_owned>(count);
+    var int index = 0;
+    while (index < count) {
+        list.list_push<string_owned>(&made, string.from_int(index) + "-name");
+        index = index + 1;
+    }
+    return result.ok(made);
+}
+
+int function main() {
+    {
+        var made = names(2);
+        print(file.text_live_count());
+    }
+    // Leaving the block released both names and the backing block.
+    print(file.text_live_count());
+
+    var kept = names(3);
+    var unwrapped = kept.unwrap();
+    print(list.list_len<string_owned>(&unwrapped));
+    print(string.at(&unwrapped, 2));
+
+    var result.Result<string_owned, int> failed = result.err(7);
+    print(failed.unwrap_err());
+    return 0;
+}
