@@ -1,0 +1,98 @@
+module string;
+import list;
+
+// The standard text surface on top of the compiler's `string` builtins.
+//
+// A `string` is a borrowed view and a `string_owned` is a buffer this program
+// owns; every function here that produces text returns the owned form, so the
+// caller's scope releases it exactly once. The functions that only inspect
+// text take the borrowed view and return a plain value, so they allocate
+// nothing the caller must release.
+//
+// The case folds and affix tests are ASCII; bytes outside `A`..`Z` / `a`..`z`
+// pass through unchanged, so Unicode case mapping is a documented gap of this
+// phase rather than a silent corruption of the text.
+
+// Splits `text` at every occurrence of `delimiter`. The parts are copies, so
+// the result never aliases the input and the list owns each part until its
+// own `Drop` runs. An empty delimiter yields the whole text as one part, and a
+// trailing delimiter yields a final empty part: `split("a,", ",")` has two
+// parts, `"a"` and `""`.
+list.List<string_owned> function split(string text, string delimiter) {
+    var int count = text.split_count(text, delimiter);
+    var list.List<string_owned> parts = list.list_new<string_owned>(count);
+    var int index = 0;
+    while (index < count) {
+        list.list_push<string_owned>(&parts, text.split_at(text, delimiter, index));
+        index = index + 1;
+    }
+    return parts;
+}
+
+// Joins the parts with `separator` between them, into a newly owned buffer.
+// The runtime reads the list's storage directly, so no element is moved out of
+// it and the list still releases every part exactly once.
+string_owned function join(borrow ptr list.List<string_owned> parts, string separator) {
+    return text.join_list(parts, separator);
+}
+
+// The `index`th part as a borrowed view. Reading through this never transfers
+// ownership, so the list keeps releasing every part and the caller must not
+// release the view.
+string function at(borrow ptr list.List<string_owned> parts, int index) {
+    return text.element(parts, index);
+}
+
+// ASCII lower case of `text`, newly owned.
+string_owned function to_lower(string text) {
+    return text.lower(text);
+}
+
+// ASCII upper case of `text`, newly owned.
+string_owned function to_upper(string text) {
+    return text.upper(text);
+}
+
+// 1 when `text` begins with `prefix`. The empty prefix matches every string.
+bool function starts_with(string text, string prefix) {
+    return text.starts_with(text, prefix);
+}
+
+// 1 when `text` ends with `suffix`. The empty suffix matches every string.
+bool function ends_with(string text, string suffix) {
+    return text.ends_with(text, suffix);
+}
+
+// Every occurrence of `old` replaced by `new`, newly owned. An empty `old`
+// replaces nothing and yields a copy of `text`: an empty string occurs between
+// every two bytes, and replacing each occurrence has no finite answer.
+string_owned function replace(string text, string old, string new) {
+    return text.replace(text, old, new);
+}
+
+// The UTF-8 code points of an owned buffer, read through the same decoder.
+list.List<int> function code_points_owned(string_owned text) {
+    var int count = text.code_point_count(text);
+    var list.List<int> points = list.list_new<int>(count);
+    var int index = 0;
+    while (index < count) {
+        list.list_push<int>(&points, text.code_point_at(text, index));
+        index = index + 1;
+    }
+    return points;
+}
+
+// The UTF-8 code points of `text`, decoded from the bytes. A byte that does not
+// begin a well-formed sequence - a stray continuation byte, an overlong or
+// truncated lead - is one U+FFFD, so every byte belongs to exactly one answer
+// and iteration terminates.
+list.List<int> function code_points(string text) {
+    var int count = text.code_point_count(text);
+    var list.List<int> points = list.list_new<int>(count);
+    var int index = 0;
+    while (index < count) {
+        list.list_push<int>(&points, text.code_point_at(text, index));
+        index = index + 1;
+    }
+    return points;
+}
