@@ -1,0 +1,5 @@
+int function main() {
+    register let base = 5;
+    let ptr int address = &base;
+    return 0;
+}
