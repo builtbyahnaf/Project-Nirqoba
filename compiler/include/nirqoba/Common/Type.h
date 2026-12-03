@@ -388,6 +388,30 @@ class Type {
            kind_ == TypeKind::I12 || kind_ == TypeKind::U12;
   }
   bool is_quantized() const { return is_odd_width() || is_quantized_float(); }
+  // The sub-byte widths an array packs densely: two `int4`/`uint4` per byte and
+  // four `t1` per byte. A lone value still occupies a whole byte.
+  bool is_bit_packed_element() const {
+    return is_ternary() || kind_ == TypeKind::I4 || kind_ == TypeKind::U4;
+  }
+  // Bits one packed element occupies inside the byte that holds it.
+  int packed_bit_width() const { return is_ternary() ? 2 : 4; }
+  // The exponent width a quantized float reserves. `float16` is IEEE binary16,
+  // so it never takes the minifloat path.
+  int minifloat_exponent_bits() const {
+    switch (kind_) {
+      case TypeKind::F4:
+      case TypeKind::UF4: return 2;
+      case TypeKind::F8:
+      case TypeKind::UF8: return 4;
+      case TypeKind::F12:
+      case TypeKind::UF12: return 5;
+      case TypeKind::UF16: return 6;
+      case TypeKind::F24:
+      case TypeKind::UF24: return 8;
+      default: return 0;
+    }
+  }
+  bool minifloat_has_sign() const { return !is_unsigned_float(); }
   bool is_array() const { return kind_ == TypeKind::Array; }
   bool is_dynamic_array() const { return kind_ == TypeKind::DynamicArray; }
   bool is_owned_array() const { return kind_ == TypeKind::OwnedArray; }
@@ -505,6 +529,8 @@ class Type {
       case TypeKind::U4:
       case TypeKind::F4:
       case TypeKind::UF4: return 4;
+      case TypeKind::F8:
+      case TypeKind::UF8: return 8;
       case TypeKind::I12:
       case TypeKind::U12:
       case TypeKind::F12:
