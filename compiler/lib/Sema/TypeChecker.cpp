@@ -7244,6 +7244,17 @@ Type TypeChecker::check_expression(Expr& expr) {
               break;
             }
           }
+          // A packed array element is a bit field inside a byte: it has no byte
+          // of its own to address, so the address is refused rather than formed
+          // at an offset that points into the neighbouring element.
+          if (operand_kind == Expr::Kind::Index &&
+              unary.operand().type().is_bit_packed_element()) {
+            diagnostics_.error(diag::kTypeMismatch, unary.location(),
+                               "cannot take the address of a packed array "
+                               "element; read or write it by index");
+            type = Type::error();
+            break;
+          }
           if (!addressable || is_folded_const) {
             diagnostics_.error(diag::kTypeMismatch, unary.location(),
                                is_folded_const
@@ -10493,8 +10504,20 @@ Type TypeChecker::check_call(CallExpr& call) {
                          "'sizeof' was given a type it cannot measure");
       return Type::error();
     }
-    if (measured.is_array_view() || measured.is_soa() ||
-        measured.is_array() || measured.is_dynamic_array()) {
+    // A fixed array has a fixed layout: its element's size times its length,
+    // and a sub-byte element packs densely, so `sizeof(int4[4])` is two bytes.
+    if (measured.is_array()) {
+      const Type element = measured.element_type();
+      const bool fixed_element = element.is_struct() || element.is_tuple() ||
+                                 element.byte_size() != 0;
+      if (!fixed_element) {
+        diagnostics_.error(diag::kTypeMismatch, call.location(),
+                           "'sizeof' needs a type with a fixed layout, found " +
+                               measured.to_string());
+        return Type::error();
+      }
+    } else if (measured.is_array_view() || measured.is_soa() ||
+               measured.is_dynamic_array()) {
       diagnostics_.error(diag::kTypeMismatch, call.location(),
                          "'sizeof' needs a type with a fixed layout, found " +
                              measured.to_string());
