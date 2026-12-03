@@ -67,6 +67,10 @@ enum class TokenKind {
   KwUInt16,
   KwUInt32,
   KwUInt64,
+  // The machine-word spellings: `isize` is `int` (the pointer-sized signed
+  // integer) and `usize` is its unsigned sibling.
+  KwIsize,
+  KwUsize,
   // Sub-byte and non-power-of-two widths. They occupy whole bytes on their
   // own (`int4` one byte, `int12` two) and pack densely inside an array.
   KwInt4,
