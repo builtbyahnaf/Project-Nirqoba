@@ -12,6 +12,38 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.972-beta
+
+### Summary of Changes (since `0.969-beta`)
+
+Release label `0.969-beta` -> `0.972-beta`. A `Result` can now carry an owning
+collection, types can be renamed, and a struct can spell its operators.
+
+**CDMM `Result<Aggregate>` teardown.** `unwrap` and `unwrap_err` consume the box:
+lowering empties the binding's slot and stands its cleanup down, so the payload
+belongs to the caller and is released once. A box that is never unwrapped emits a
+real `aggregate.owned_drop` call - not just a marker - and the ADT destructor
+walks the live variant's payload as a nested value, which runs the payload's own
+`Drop` before the field walk releases its storage. The double free and the leaked
+elements are both gone.
+
+**`list_dir`.** `lib/std/file.nrqba` answers
+`result.Result<list.List<string_owned>, int>` again: the whole directory is one
+owning value, and `list_dir_count`/`list_dir_entry` stay for callers that want one
+entry at a time.
+
+**Type aliases.** `type Name = Target;` names a type the module already has. The
+alias is substituted at the annotation, so type checking, generic arguments,
+`sizeof` and monomorphization see the target itself.
+
+**Operator traits.** `Add`, `Sub` and `Eq` are the language's own interfaces. A
+type opts in with `impl Add for Meters { Meters function add(Meters rhs) { ... } }`,
+after which `a + b`, `a - b` and `a == b` are rewritten into `a.add(b)`,
+`a.sub(b)` and `a.eq(b)` while the tree is checked. Ownership and borrows follow
+the written method call because that is what the operator became.
+
+---
+
 ## Version 0.969-beta
 
 ### Summary of Changes (since `0.967-beta`)
