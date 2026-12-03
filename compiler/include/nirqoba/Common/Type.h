@@ -1,9 +1,12 @@
 // The Nirqoba type model (Phase 1, 2, 3 & 4).
 //
 // Extensible value type covering all language scalar and aggregate types:
-// - Signed integers: i8, i16, i32, i64, int (= i64)
-// - Unsigned integers: u8, u16, u32, u64, byte (= u8)
-// - Floating point: f32, f64
+// - Signed integers: int8, int16, int32, int64, int (= 64-bit machine word)
+// - Unsigned integers: uint, uint8, uint16, uint32, uint64, byte (= uint8)
+// - Sub-byte and odd widths: int4, uint4, int12, uint12, int24, uint24
+// - Ternary: t1 (-1, 0, 1)
+// - Floating point: float (32-bit), double (64-bit), float16 (binary16)
+// - Quantized floats: float4, float8, float12, float24 and ufloat*
 // - Boolean: bool
 // - Character: char (32-bit Unicode scalar)
 // - String: string (UTF-8)
@@ -82,6 +85,30 @@ enum class TypeKind {
   U64,
   F32,
   F64,
+  // 0.963-beta: sub-byte and non-power-of-two integer widths. They are
+  // ordinary values of their stated width; only an array packs them, and the
+  // packing is a layout decision, not a different value.
+  I4,
+  U4,
+  I12,
+  U12,
+  I24,
+  U24,
+  // 1.58-bit ternary: -1, 0, 1, stored in two bits.
+  Ternary,
+  // IEEE binary16, and the quantized floats. A quantized float's value is a
+  // bit pattern of the stated width: it converts to and from `float`, but it
+  // is not an IEEE value, so arithmetic on one is refused.
+  F16,
+  F4,
+  F8,
+  F12,
+  F24,
+  UF4,
+  UF8,
+  UF12,
+  UF16,
+  UF24,
   Char,
   String,
   // A string whose buffer the language owns and frees. It has the same runtime
@@ -158,6 +185,34 @@ class Type {
   static Type byte_type() { return Type(TypeKind::U8); }
   static Type f32_type() { return Type(TypeKind::F32); }
   static Type f64_type() { return Type(TypeKind::F64); }
+  static Type int8_type() { return Type(TypeKind::I8); }
+  static Type int16_type() { return Type(TypeKind::I16); }
+  static Type int32_type() { return Type(TypeKind::I32); }
+  static Type int64_type() { return Type(TypeKind::I64); }
+  static Type uint_type() { return Type(TypeKind::U32); }
+  static Type uint8_type() { return Type(TypeKind::U8); }
+  static Type uint16_type() { return Type(TypeKind::U16); }
+  static Type uint32_type() { return Type(TypeKind::U32); }
+  static Type uint64_type() { return Type(TypeKind::U64); }
+  static Type int4_type() { return Type(TypeKind::I4); }
+  static Type uint4_type() { return Type(TypeKind::U4); }
+  static Type int12_type() { return Type(TypeKind::I12); }
+  static Type uint12_type() { return Type(TypeKind::U12); }
+  static Type int24_type() { return Type(TypeKind::I24); }
+  static Type uint24_type() { return Type(TypeKind::U24); }
+  static Type ternary_type() { return Type(TypeKind::Ternary); }
+  static Type float32_type() { return Type(TypeKind::F32); }
+  static Type float64_type() { return Type(TypeKind::F64); }
+  static Type float16_type() { return Type(TypeKind::F16); }
+  static Type float4_type() { return Type(TypeKind::F4); }
+  static Type float8_type() { return Type(TypeKind::F8); }
+  static Type float12_type() { return Type(TypeKind::F12); }
+  static Type float24_type() { return Type(TypeKind::F24); }
+  static Type ufloat4_type() { return Type(TypeKind::UF4); }
+  static Type ufloat8_type() { return Type(TypeKind::UF8); }
+  static Type ufloat12_type() { return Type(TypeKind::UF12); }
+  static Type ufloat16_type() { return Type(TypeKind::UF16); }
+  static Type ufloat24_type() { return Type(TypeKind::UF24); }
   static Type char_type() { return Type(TypeKind::Char); }
   static Type string_type() { return Type(TypeKind::String); }
   static Type owned_string_type() { return Type(TypeKind::OwnedString); }
@@ -229,6 +284,29 @@ class Type {
       case TypeKind::U32:
       case TypeKind::F32:
         return 4;
+      case TypeKind::I24:
+      case TypeKind::U24:
+      case TypeKind::F24:
+      case TypeKind::UF24:
+        return 3;
+      // The quantized widths occupy a whole number of bytes on their own; an
+      // array of one packs densely instead, which is a storage decision the
+      // array layout makes.
+      case TypeKind::I4:
+      case TypeKind::U4:
+      case TypeKind::F4:
+      case TypeKind::F8:
+      case TypeKind::UF4:
+      case TypeKind::UF8:
+      case TypeKind::Ternary:
+        return 1;
+      case TypeKind::I12:
+      case TypeKind::U12:
+      case TypeKind::F16:
+      case TypeKind::UF16:
+      case TypeKind::F12:
+      case TypeKind::UF12:
+        return 2;
       // The integer default is 64-bit, which is what the type mangler already
       // records (`int` prints as DA_i64 inside an array element).
       case TypeKind::Int:
@@ -287,6 +365,29 @@ class Type {
   bool is_f32() const { return kind_ == TypeKind::F32; }
   bool is_f64() const { return kind_ == TypeKind::F64; }
   bool is_u64() const { return kind_ == TypeKind::U64; }
+  bool is_f16() const { return kind_ == TypeKind::F16; }
+  bool is_ternary() const { return kind_ == TypeKind::Ternary; }
+  // A custom float: a bit pattern of its width that converts to and from a
+  // standard float, without being one.
+  bool is_custom_float() const {
+    return kind_ == TypeKind::F4 || kind_ == TypeKind::F8 ||
+           kind_ == TypeKind::F12 || kind_ == TypeKind::F24;
+  }
+  bool is_unsigned_float() const {
+    return kind_ == TypeKind::UF4 || kind_ == TypeKind::UF8 ||
+           kind_ == TypeKind::UF12 || kind_ == TypeKind::UF16 ||
+           kind_ == TypeKind::UF24;
+  }
+  bool is_quantized_float() const {
+    return is_custom_float() || is_unsigned_float();
+  }
+  // A width that is not a whole number of bytes: such a value still occupies
+  // whole bytes on its own, and an array of it packs densely.
+  bool is_odd_width() const {
+    return is_ternary() || kind_ == TypeKind::I4 || kind_ == TypeKind::U4 ||
+           kind_ == TypeKind::I12 || kind_ == TypeKind::U12;
+  }
+  bool is_quantized() const { return is_odd_width() || is_quantized_float(); }
   bool is_array() const { return kind_ == TypeKind::Array; }
   bool is_dynamic_array() const { return kind_ == TypeKind::DynamicArray; }
   bool is_owned_array() const { return kind_ == TypeKind::OwnedArray; }
@@ -343,12 +444,16 @@ class Type {
   bool is_signed_integer() const {
     return kind_ == TypeKind::Int || kind_ == TypeKind::I8 ||
            kind_ == TypeKind::I16 || kind_ == TypeKind::I32 ||
-           kind_ == TypeKind::I64;
+           kind_ == TypeKind::I64 || kind_ == TypeKind::I4 ||
+           kind_ == TypeKind::I12 || kind_ == TypeKind::I24 ||
+           kind_ == TypeKind::Ternary;
   }
 
   bool is_unsigned_integer() const {
     return kind_ == TypeKind::U8 || kind_ == TypeKind::U16 ||
-           kind_ == TypeKind::U32 || kind_ == TypeKind::U64;
+           kind_ == TypeKind::U32 || kind_ == TypeKind::U64 ||
+           kind_ == TypeKind::U4 || kind_ == TypeKind::U12 ||
+           kind_ == TypeKind::U24;
   }
 
   // An enum is integer-backed: it compares, switches and prints as its value.
@@ -359,10 +464,18 @@ class Type {
   }
 
   bool is_float() const {
-    return kind_ == TypeKind::F32 || kind_ == TypeKind::F64;
+    return kind_ == TypeKind::F32 || kind_ == TypeKind::F64 ||
+           kind_ == TypeKind::F16;
   }
 
+  // Numeric covers quantized values too: they compare and convert, but only the
+  // standard floats take arithmetic (a quantized float's bit pattern does not
+  // add), which is why `has_arithmetic()` asks separately.
   bool is_numeric() const {
+    return is_integer() || is_float() || is_quantized_float() || is_ternary();
+  }
+
+  bool has_arithmetic() const {
     return is_integer() || is_float();
   }
 
@@ -376,7 +489,9 @@ class Type {
       case TypeKind::I8:
       case TypeKind::U8: return 8;
       case TypeKind::I16:
-      case TypeKind::U16: return 16;
+      case TypeKind::U16:
+      case TypeKind::F16:
+      case TypeKind::UF16: return 16;
       case TypeKind::I32:
       case TypeKind::U32:
       case TypeKind::F32:
@@ -386,6 +501,19 @@ class Type {
       case TypeKind::Enum:
       case TypeKind::U64:
       case TypeKind::F64: return 64;
+      case TypeKind::I4:
+      case TypeKind::U4:
+      case TypeKind::F4:
+      case TypeKind::UF4: return 4;
+      case TypeKind::I12:
+      case TypeKind::U12:
+      case TypeKind::F12:
+      case TypeKind::UF12: return 12;
+      case TypeKind::I24:
+      case TypeKind::U24:
+      case TypeKind::F24:
+      case TypeKind::UF24: return 24;
+      case TypeKind::Ternary: return 2;
       default: return 0;
     }
   }
