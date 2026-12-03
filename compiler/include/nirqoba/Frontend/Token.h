@@ -55,6 +55,46 @@ enum class TokenKind {
   KwF64,
   KwAs,
 
+  // 0.963-beta type spellings. The standard names are canonical; the
+  // `i8`..`f64` tokens above stay as deprecated aliases so an older source
+  // keeps compiling, and every diagnostic prints the canonical name.
+  KwInt8,
+  KwInt16,
+  KwInt32,
+  KwInt64,
+  KwUInt,
+  KwUInt8,
+  KwUInt16,
+  KwUInt32,
+  KwUInt64,
+  // Sub-byte and non-power-of-two widths. They occupy whole bytes on their
+  // own (`int4` one byte, `int12` two) and pack densely inside an array.
+  KwInt4,
+  KwUInt4,
+  KwInt12,
+  KwUInt12,
+  KwInt24,
+  KwUInt24,
+  // `t1`: 1.58-bit ternary (-1, 0, 1), two bits of storage.
+  KwTernary,
+  // Floating point. `float` is 32-bit and `double` 64-bit; `float16` is IEEE
+  // binary16. The narrower/wider spellings name quantized floats whose
+  // representation is a bit pattern, not an IEEE value.
+  KwFloat,
+  KwDouble,
+  KwFloat16,
+  KwFloat4,
+  KwFloat8,
+  KwFloat12,
+  KwFloat24,
+  KwUFloat4,
+  KwUFloat8,
+  KwUFloat12,
+  KwUFloat16,
+  KwUFloat24,
+  // `register`: a binding that forbids address-taking and escaping capture.
+  KwRegister,
+
   // Reserved for later phases: recognized, never parsed in Phase 1 or 2.
   KwIf,
   KwElse,
