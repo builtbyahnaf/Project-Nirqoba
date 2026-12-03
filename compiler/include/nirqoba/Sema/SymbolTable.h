@@ -67,6 +67,9 @@ struct Symbol {
   // every lexical alias visible to the current type-checking pass.
   uint64_t allocation_id = 0;
   bool moved = false;
+  // Declared with `register`: nothing may take its address or capture it, so its
+  // whole lifetime is a register and lowering never gives it a stack slot.
+  bool register_binding = false;
   // True when the binding uniquely owns an explicit runtime allocation/resource.
   bool owns_allocation = false;
   bool shared_allocation = false;
