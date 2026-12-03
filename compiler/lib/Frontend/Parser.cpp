@@ -1313,7 +1313,7 @@ unique_ptr<ConstDecl> Parser::parse_const(Visibility visibility) {
 
 unique_ptr<ImportDecl> Parser::parse_import() {
   const Token kw = advance();  // 'import'
-  if (!check(TokenKind::Identifier)) {
+  if (!check(TokenKind::Identifier) && !check(TokenKind::KwString)) {
     error_at(peek(), diag::kExpectedToken, "expected module name after 'import'");
     synchronize();
     return nullptr;
