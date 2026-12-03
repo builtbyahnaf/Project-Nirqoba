@@ -196,6 +196,19 @@ tir::BinaryOp map_binary_op(BinaryOp op) {
 }
 
 tir::CastKind determine_cast_kind(Type src, Type dst) {
+  // A quantized float converts through the runtime minifloat routines: LLVM has
+  // no arithmetic or conversion for those widths, and the bit pattern is what
+  // the conversion is about.
+  if (src.is_quantized_float() && dst.is_float())
+    return tir::CastKind::MinifloatDecode;
+  if (src.is_float() && dst.is_quantized_float())
+    return tir::CastKind::MinifloatEncode;
+  if (src.is_quantized_float() && dst.is_quantized_float())
+    return tir::CastKind::MinifloatDecode;
+  if (src.is_integer() && dst.is_quantized_float())
+    return tir::CastKind::MinifloatEncode;
+  if (src.is_quantized_float() && dst.is_integer())
+    return tir::CastKind::MinifloatDecode;
   if (src.is_integer() && dst.is_integer()) {
     if (dst.bit_width() < src.bit_width()) return tir::CastKind::Trunc;
     if (src.is_signed_integer()) return tir::CastKind::SExt;
@@ -1473,6 +1486,35 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
     case Stmt::Kind::Assignment: {
       const auto& assignment = static_cast<const AssignmentStmt&>(statement);
       tir::Value value = lower_expression(assignment.value(), function);
+      // `array[i] = value` for a sub-byte element writes the bit field inside
+      // the byte: there is no whole-byte address to store through.
+      if (assignment.target().kind() == Expr::Kind::Index) {
+        const auto& index_expr =
+            static_cast<const IndexExpr&>(assignment.target());
+        const Type array_type = index_expr.base().type();
+        if (array_type.is_array() &&
+            array_type.element_type().is_bit_packed_element()) {
+          const tir::Value base_ptr =
+              resolve_lvalue_ptr(index_expr.base(), function);
+          const tir::Value position =
+              lower_expression(index_expr.index(), function);
+          if (base_ptr.is_valid() && position.is_valid()) {
+            tir::Op packed;
+            packed.kind = tir::OpKind::PackedArrayStore;
+            packed.location = assignment.location();
+            packed.lhs = base_ptr;
+            packed.operand = position;
+            packed.rhs = value;
+            packed.result = base_ptr;
+            packed.packed_bit_width =
+                array_type.element_type().packed_bit_width();
+            packed.packed_signed =
+                array_type.element_type().is_signed_integer() ? 1 : 0;
+            function.add_operation(std::move(packed));
+            return;
+          }
+        }
+      }
       const tir::Value slot = resolve_lvalue_ptr(assignment.target(), function);
       if (slot.is_valid() && slot.type.is_nullable_scalar()) {
         value = box_nullable_scalar(
@@ -4484,6 +4526,26 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       op.result = result;
       op.operand = operand;
       op.cast_kind = cast_kind;
+      {
+        const Type& cast_source = cast.operand().type();
+        const Type& cast_target = cast.target_type();
+        const Type target_format = cast_target.is_quantized_float()
+                                        ? cast_target
+                                        : cast_source;
+        const Type source_format = cast_source.is_quantized_float()
+                                       ? cast_source
+                                       : cast_target;
+        op.minifloat_width = target_format.bit_width();
+        op.minifloat_exponent_bits = target_format.minifloat_exponent_bits();
+        op.minifloat_has_sign = target_format.minifloat_has_sign() ? 1 : 0;
+        op.minifloat_source_quantized = cast_source.is_quantized_float() ? 1 : 0;
+        op.minifloat_result_quantized = cast_target.is_quantized_float() ? 1 : 0;
+        op.minifloat_source_width = source_format.bit_width();
+        op.minifloat_source_exponent_bits =
+            source_format.minifloat_exponent_bits();
+        op.minifloat_source_has_sign =
+            source_format.minifloat_has_sign() ? 1 : 0;
+      }
       function.add_operation(std::move(op));
       return result;
     }
@@ -5500,8 +5562,22 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
           function.add_operation(std::move(idx_op));
         }
 
-        // GEP to element pointer.
         const Type elem_type = arr_type.is_array() ? arr_type.element_type() : Type::error();
+        if (elem_type.is_bit_packed_element()) {
+          tir::Op packed;
+          packed.kind = tir::OpKind::PackedArrayStore;
+          packed.location = arr.location();
+          packed.lhs = arr_slot;
+          packed.operand = idx_val;
+          packed.rhs = elem_val;
+          packed.result = arr_slot;
+          packed.packed_bit_width = elem_type.packed_bit_width();
+          packed.packed_signed = elem_type.is_signed_integer() ? 1 : 0;
+          function.add_operation(std::move(packed));
+          continue;
+        }
+
+        // GEP to element pointer.
         tir::Value elem_ptr = function.allocate_value(elem_type);
         {
           tir::Op gep;
@@ -5599,6 +5675,46 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         read.result = byte;
         function.add_operation(std::move(read));
         return byte;
+      }
+
+      // A sub-byte element is packed: two `int4`/`uint4` per byte and four
+      // `t1` per byte, so the element is a bit field inside a byte rather than
+      // a whole byte. The read shifts and masks it out.
+      if (base_type.is_array() &&
+          base_type.element_type().is_bit_packed_element()) {
+        tir::Value base_ptr = resolve_lvalue_ptr(base_expr, function);
+        if (!base_ptr.is_valid()) {
+          const tir::Value array_value = lower_expression(base_expr, function);
+          base_ptr = function.allocate_value(array_value.type);
+          tir::Op alloca;
+          alloca.kind = tir::OpKind::Alloca;
+          alloca.location = base_expr.location();
+          alloca.result = base_ptr;
+          alloca.slot_name = "$packed_base";
+          function.add_operation(std::move(alloca));
+          tir::Op store;
+          store.kind = tir::OpKind::Store;
+          store.location = base_expr.location();
+          store.lhs = base_ptr;
+          store.operand = array_value;
+          store.result = base_ptr;
+          function.add_operation(std::move(store));
+        }
+        const tir::Value position =
+            lower_expression(idx_expr.index(), function);
+        tir::Value loaded = function.allocate_value(result_type);
+        tir::Op read;
+        read.kind = tir::OpKind::PackedArrayLoad;
+        read.location = idx_expr.location();
+        read.lhs = base_ptr;
+        read.operand = position;
+        read.result = loaded;
+        read.packed_bit_width =
+            base_type.element_type().packed_bit_width();
+        read.packed_signed =
+            base_type.element_type().is_signed_integer() ? 1 : 0;
+        function.add_operation(std::move(read));
+        return loaded;
       }
 
       // A fixed array lives in storage, so it is indexed through its address.
