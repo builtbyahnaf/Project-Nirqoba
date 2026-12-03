@@ -1,0 +1,31 @@
+// Two `int4` per byte: a four-element array is two bytes, and a 16-element
+// array is eight. The values read back exactly, both positive and negative.
+int function main() {
+    print(sizeof(int4[4]));
+    print(sizeof(int4[16]));
+    print(sizeof(int4[1024]));
+
+    var int4[4] nibbles = [1 as int4, 2 as int4, 3 as int4, 4 as int4];
+    print(nibbles[0] as int);
+    print(nibbles[1] as int);
+    print(nibbles[2] as int);
+    print(nibbles[3] as int);
+
+    nibbles[0] = 7 as int4;
+    nibbles[3] = 0 as int4;
+    print(nibbles[0] as int);
+    print(nibbles[1] as int);
+    print(nibbles[2] as int);
+    print(nibbles[3] as int);
+
+    // A nibble is signed: -1 packs as 0xF and reads back as -1, not 15.
+    var int4[2] negative = [(0 - 1) as int4, (0 - 8) as int4];
+    print(negative[0] as int);
+    print(negative[1] as int);
+    print(negative[0] as int4 as int);
+
+    var uint4[2] unsigned = [15 as uint4, 9 as uint4];
+    print(unsigned[0] as uint);
+    print(unsigned[1] as uint);
+    return 0;
+}
