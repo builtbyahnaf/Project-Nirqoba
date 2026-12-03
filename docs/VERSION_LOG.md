@@ -12,6 +12,42 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.969-beta
+
+### Summary of Changes (since `0.967-beta`)
+
+Release label `0.967-beta` -> `0.969-beta`. The two standard modules that a
+program reaches for first exist now: text manipulation and directories.
+
+**`lib/std/string.nrqba`.** `split(text, delimiter) -> List<string_owned>`,
+`join(parts, separator) -> string_owned`, `at(parts, index) -> string` (a
+borrowed view, never a moved element), `to_lower`/`to_upper` (ASCII: other bytes
+pass through unchanged), `starts_with`/`ends_with` (the empty affix matches),
+`replace(text, old, new)` (the empty needle replaces nothing), and
+`code_points`/`code_points_owned` (UTF-8, with one U+FFFD per byte that does not
+begin a well-formed sequence).
+
+**`lib/std/file.nrqba`.** `remove`, `rename`, `mkdir` answer `Result<bool, int>`;
+`metadata` answers `Result<Metadata, int>` with the size and the last-write time;
+`list_dir_count`/`list_dir_entry` answer `Result<int, int>` and
+`Result<string_owned, int>`; `open` answers a `File` whose owned handle field is
+what `Drop` closes. Every failure is an `Err` carrying the Win32 code from
+`fs.last_error`; nothing panics.
+
+**Builtins and runtime.** `text.*` and `fs.*` are the new intrinsic names, kept
+apart from the module surface so `string.replace` and `file.remove` mean the
+module functions. The runtime gains the byte-folding, affix, replacement,
+splitting and UTF-8 decoders, the directory listing and metadata calls, and the
+`nrq_file_last_error` thread-local.
+
+**Compiler.** A module named `string` or `file` is importable (a type keyword and
+a former builtin-only namespace), `result.ok`/`result.err` move a struct payload
+out of its binding, `unwrap`/`unwrap_err` move the Result out of its binding,
+and a fixed array's `sizeof` and the packed/minifloat surface from 0.967 stay
+unchanged.
+
+---
+
 ## Version 0.967-beta
 
 ### Summary of Changes (since `0.963-beta`)
