@@ -1,0 +1,28 @@
+import string;
+import list;
+
+// `string.split` copies each part, so the list owns them; `string.join` builds
+// the result through the builder, so many parts do not copy the whole each time.
+// An empty delimiter is one part (the whole text) and a trailing delimiter
+// leaves a final empty part.
+int function main() {
+    {
+        var list.List<string_owned> parts = string.split("alpha,beta,,gamma", ",");
+        print(list.list_len<string_owned>(&parts));
+        print(string.at(&parts, 0));
+        print(string.at(&parts, 2).length);
+        print(string.at(&parts, 3));
+        print(string.join(&parts, "|"));
+
+        var list.List<string_owned> whole = string.split("no-delimiter", "");
+        print(list.list_len<string_owned>(&whole));
+        print(string.at(&whole, 0));
+
+        var list.List<string_owned> empty = string.split("", ",");
+        print(list.list_len<string_owned>(&empty));
+        print(string.at(&empty, 0).length);
+    }
+    // The list's own Drop releases every part and the joined result.
+    print(file.text_live_count());
+    return 0;
+}
