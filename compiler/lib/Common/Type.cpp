@@ -477,16 +477,33 @@ string Type::to_string() const {
     case TypeKind::Void: return "void";
     case TypeKind::Bool: return "bool";
     case TypeKind::Int: return "int";
-    case TypeKind::I8: return "i8";
-    case TypeKind::I16: return "i16";
-    case TypeKind::I32: return "i32";
-    case TypeKind::I64: return "i64";
-    case TypeKind::U8: return "u8";
-    case TypeKind::U16: return "u16";
-    case TypeKind::U32: return "u32";
-    case TypeKind::U64: return "u64";
-    case TypeKind::F32: return "f32";
-    case TypeKind::F64: return "f64";
+    case TypeKind::I8: return "int8";
+    case TypeKind::I16: return "int16";
+    case TypeKind::I32: return "int32";
+    case TypeKind::I64: return "int64";
+    case TypeKind::U8: return "uint8";
+    case TypeKind::U16: return "uint16";
+    case TypeKind::U32: return "uint32";
+    case TypeKind::U64: return "uint64";
+    case TypeKind::I4: return "int4";
+    case TypeKind::U4: return "uint4";
+    case TypeKind::I12: return "int12";
+    case TypeKind::U12: return "uint12";
+    case TypeKind::I24: return "int24";
+    case TypeKind::U24: return "uint24";
+    case TypeKind::Ternary: return "t1";
+    case TypeKind::F32: return "float";
+    case TypeKind::F64: return "double";
+    case TypeKind::F16: return "float16";
+    case TypeKind::F4: return "float4";
+    case TypeKind::F8: return "float8";
+    case TypeKind::F12: return "float12";
+    case TypeKind::F24: return "float24";
+    case TypeKind::UF4: return "ufloat4";
+    case TypeKind::UF8: return "ufloat8";
+    case TypeKind::UF12: return "ufloat12";
+    case TypeKind::UF16: return "ufloat16";
+    case TypeKind::UF24: return "ufloat24";
     case TypeKind::Char: return "char";
     case TypeKind::String: return "string";
     case TypeKind::OwnedString: return "string_owned";
@@ -570,6 +587,25 @@ string Type::mangle() const {
     case TypeKind::U64: return "i64";
     case TypeKind::F32: return "f32";
     case TypeKind::F64: return "f64";
+    // A quantized width keeps its datum in the mangling: two types of different
+    // widths are different types at the ABI too.
+    case TypeKind::I4:
+    case TypeKind::U4: return "i4";
+    case TypeKind::I12:
+    case TypeKind::U12: return "i12";
+    case TypeKind::I24:
+    case TypeKind::U24: return "i24";
+    case TypeKind::Ternary: return "i2";
+    case TypeKind::F16: return "f16";
+    case TypeKind::F4:
+    case TypeKind::F8:
+    case TypeKind::F12:
+    case TypeKind::F24: return "q" + std::to_string(bit_width());
+    case TypeKind::UF4:
+    case TypeKind::UF8:
+    case TypeKind::UF12:
+    case TypeKind::UF16:
+    case TypeKind::UF24: return "uq" + std::to_string(bit_width());
     case TypeKind::String:
     case TypeKind::OwnedString: return "ptr";
     case TypeKind::Array:
@@ -701,17 +737,47 @@ Type parse_type_name(string_view spelling) {
   if (spelling == "void") return Type::void_type();
   if (spelling == "bool") return Type::bool_type();
   if (spelling == "int") return Type::int_type();
-  if (spelling == "i8") return Type::i8_type();
-  if (spelling == "i16") return Type::i16_type();
-  if (spelling == "i32") return Type::i32_type();
-  if (spelling == "i64") return Type::i64_type();
-  if (spelling == "u8") return Type::u8_type();
-  if (spelling == "u16") return Type::u16_type();
-  if (spelling == "u32") return Type::u32_type();
-  if (spelling == "u64") return Type::u64_type();
+  // Canonical spellings of 0.963-beta.
+  if (spelling == "int8") return Type::int8_type();
+  if (spelling == "int16") return Type::int16_type();
+  if (spelling == "int32") return Type::int32_type();
+  if (spelling == "int64") return Type::int64_type();
+  if (spelling == "uint") return Type::uint_type();
+  if (spelling == "uint8") return Type::uint8_type();
+  if (spelling == "uint16") return Type::uint16_type();
+  if (spelling == "uint32") return Type::uint32_type();
+  if (spelling == "uint64") return Type::uint64_type();
+  if (spelling == "int4") return Type::int4_type();
+  if (spelling == "uint4") return Type::uint4_type();
+  if (spelling == "int12") return Type::int12_type();
+  if (spelling == "uint12") return Type::uint12_type();
+  if (spelling == "int24") return Type::int24_type();
+  if (spelling == "uint24") return Type::uint24_type();
+  if (spelling == "t1") return Type::ternary_type();
+  if (spelling == "float") return Type::float32_type();
+  if (spelling == "double") return Type::float64_type();
+  if (spelling == "float16") return Type::float16_type();
+  if (spelling == "float4") return Type::float4_type();
+  if (spelling == "float8") return Type::float8_type();
+  if (spelling == "float12") return Type::float12_type();
+  if (spelling == "float24") return Type::float24_type();
+  if (spelling == "ufloat4") return Type::ufloat4_type();
+  if (spelling == "ufloat8") return Type::ufloat8_type();
+  if (spelling == "ufloat12") return Type::ufloat12_type();
+  if (spelling == "ufloat16") return Type::ufloat16_type();
+  if (spelling == "ufloat24") return Type::ufloat24_type();
+  // Deprecated spellings, kept so a 0.961-beta source keeps building.
+  if (spelling == "i8") return Type::int8_type();
+  if (spelling == "i16") return Type::int16_type();
+  if (spelling == "i32") return Type::int32_type();
+  if (spelling == "i64") return Type::int64_type();
+  if (spelling == "u8") return Type::uint8_type();
+  if (spelling == "u16") return Type::uint16_type();
+  if (spelling == "u32") return Type::uint32_type();
+  if (spelling == "u64") return Type::uint64_type();
   if (spelling == "byte") return Type::byte_type();
-  if (spelling == "f32") return Type::f32_type();
-  if (spelling == "f64") return Type::f64_type();
+  if (spelling == "f32") return Type::float32_type();
+  if (spelling == "f64") return Type::float64_type();
   if (spelling == "char") return Type::char_type();
   if (spelling == "string") return Type::string_type();
   if (spelling == "string_owned") return Type::owned_string_type();
