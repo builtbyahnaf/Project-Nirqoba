@@ -68,6 +68,55 @@ int64_t nrq_string_find(const char* text, const char* needle);
 // allocated so the language owns it. Text that is all whitespace yields "".
 char* nrq_string_trim(const char* text);
 
+// ASCII case fold of `text`, newly allocated. Bytes outside `A`..`Z` / `a`..`z`
+// pass through unchanged, so non-ASCII text keeps its bytes: the language does
+// not claim Unicode case mapping.
+char* nrq_string_to_lower(const char* text);
+char* nrq_string_to_upper(const char* text);
+
+// 1 when `text` begins (respectively ends) with `affix`, 0 otherwise. The empty
+// affix is a prefix and a suffix of every string, including the empty one.
+int32_t nrq_string_starts_with(const char* text, const char* affix);
+int32_t nrq_string_ends_with(const char* text, const char* affix);
+
+// Every occurrence of `needle` in `text` replaced by `replacement`, newly
+// allocated. The empty needle replaces nothing and yields a copy of `text`: an
+// empty string occurs between every two bytes, and replacing each would grow
+// without bound.
+char* nrq_string_replace(const char* text, const char* needle,
+                         const char* replacement);
+
+// The number of parts `text` splits into at `delimiter`: one more than the
+// number of non-overlapping occurrences. The empty delimiter yields one part,
+// which is the whole text, so a splitter never loops forever.
+int64_t nrq_string_split_count(const char* text, const char* delimiter);
+
+// The `index`th element of a `List<string_owned>` as a borrowed view, or the
+// empty string for an index outside it. The list's layout is the three-word
+// header `{ items, len, cap }` with the element strings stored inline, and the
+// answer is not a copy: the list still owns the buffer, so the caller must not
+// release it.
+const char* nrq_string_list_element(const void* list, int64_t index);
+
+// Joins the strings of a `List<string_owned>` with `separator` between them,
+// newly allocated. Reading the list's storage directly means no element is
+// moved out of it, so the list can still release every string once.
+char* nrq_string_join_list(const void* list, const char* separator);
+
+// The `index`th part of `text` split at `delimiter`, newly allocated, and the
+// empty string for an index outside `0 .. count - 1`. Every part is a copy, so
+// the result is owned and never aliases the input.
+char* nrq_string_split_at(const char* text, const char* delimiter,
+                          int64_t index);
+
+// UTF-8 code-point iteration. `nrq_string_code_point_count` counts the
+// sequences in `text`, and `nrq_string_code_point_at` decodes the `index`th one
+// to its Unicode scalar value. A byte that does not begin a well-formed sequence
+// - a stray continuation byte, an overlong or truncated lead - is one U+FFFD, so
+// every byte still belongs to exactly one answer and iteration terminates.
+int64_t nrq_string_code_point_count(const char* text);
+int32_t nrq_string_code_point_at(const char* text, int64_t index);
+
 // Text accumulator for building a string from many pieces without the quadratic
 // copying `a + b + c + ...` pays. The working buffer grows geometrically; a build
 // copies the accumulated bytes into a newly allocated owned buffer and leaves the
