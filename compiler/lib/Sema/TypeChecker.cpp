@@ -785,6 +785,19 @@ void TypeChecker::register_interfaces(Program& program) {
     }
     add(decl->name(), decl->methods(), decl->location());
   }
+  // The operator traits. A program opts a type in with `impl Add for Meters`, and
+  // `a + b` then reads `a.add(b)`. Declaring them here means overloading an
+  // operator needs no import.
+  for (const std::pair<const char*, const char*>& op :
+       {std::pair<const char*, const char*>{"Add", "add"},
+        std::pair<const char*, const char*>{"Sub", "sub"},
+        std::pair<const char*, const char*>{"Eq", "eq"}}) {
+    if (interfaces_.find(op.first) != interfaces_.end()) continue;
+    InterfaceInfo info;
+    info.name = op.first;
+    info.operator_trait = true;
+    interfaces_.emplace(op.first, std::move(info));
+  }
   // The language's own `Drop`: one method that takes only the implicit receiver,
   // which the parser inserts for every impl method. Registering the signature here
   // means `impl Drop for T` resolves without the program declaring the interface.
@@ -986,6 +999,25 @@ void TypeChecker::check_impls(Program& program) {
       // method is deliberately not added to the type's ordinary methods: a
       // destructor is run by the CDMM walks, not by a call the program writes.
       impls_[key] = info;
+      continue;
+    }
+
+    if (iface->operator_trait) {
+      const char* required = iface->name == "Add"   ? "add"
+                             : iface->name == "Sub" ? "sub"
+                                                     : "eq";
+      if (info.methods.find(required) == info.methods.end()) {
+        diagnostics_.error(diag::kTypeMismatch, impl->location(),
+                           "'impl " + iface->name + " for " +
+                               impl->target_name() +
+                               "' must define 'function " + required +
+                               "(rhs)'");
+      }
+      impls_[key] = info;
+      ClassInfo& owner = classes_[impl->target_name()];
+      owner.name = impl->target_name();
+      for (const auto& entry : impls_[key].methods)
+        owner.methods[entry.first] = entry.second;
       continue;
     }
 
@@ -7393,6 +7425,29 @@ Type TypeChecker::check_expression(Expr& expr) {
             }
             break;
           }
+          // An operator on a trait type is the trait's method. Rewriting the tree
+          // here means ownership, borrow checking and code generation all follow
+          // the ordinary method call, with no second path to keep in step.
+          if (lhs_type.is_struct() && !lhs_type.is_string() &&
+              (binary.op() == BinaryOp::Add ||
+               binary.op() == BinaryOp::Subtract)) {
+            const char* interface_name =
+                binary.op() == BinaryOp::Add ? "Add" : "Sub";
+            const std::string key =
+                std::string(interface_name) + " for " + lhs_type.struct_name();
+            if (impls_.count(key) != 0) {
+              const std::string method =
+                  binary.op() == BinaryOp::Add ? "add" : "sub";
+              std::vector<ExprPtr> operands;
+              operands.push_back(std::move(binary.rhs_ref()));
+              auto call = std::make_unique<CallExpr>(
+                  binary.location(), std::move(binary.lhs_ref()), method,
+                  std::move(operands));
+              binary.set_desugared(std::move(call));
+              type = check_expression(const_cast<Expr&>(binary.desugared()));
+              break;
+            }
+          }
           if (!lhs_type.is_numeric() || !rhs_type.is_numeric()) {
             diagnostics_.error(diag::kTypeMismatch, binary.location(),
                                "operator '" + spelling + "' requires numeric operands, found '" +
@@ -7450,6 +7505,20 @@ Type TypeChecker::check_expression(Expr& expr) {
             else
               const_cast<Expr&>(binary.rhs()).set_type(other);
             type = Type::bool_type();
+            break;
+          }
+          // `a == b` on a type that implements `Eq` is `a.eq(b)`, which is the
+          // only way a struct says what its equality means.
+          if (lhs_type.is_struct() && !lhs_type.is_string() &&
+              binary.op() == BinaryOp::Equal &&
+              impls_.count("Eq for " + lhs_type.struct_name()) != 0) {
+            std::vector<ExprPtr> operands;
+            operands.push_back(std::move(binary.rhs_ref()));
+            auto call = std::make_unique<CallExpr>(
+                binary.location(), std::move(binary.lhs_ref()), "eq",
+                std::move(operands));
+            binary.set_desugared(std::move(call));
+            type = check_expression(const_cast<Expr&>(binary.desugared()));
             break;
           }
           // Text compares by content, never by address, and the two string
