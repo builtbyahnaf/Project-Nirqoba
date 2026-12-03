@@ -1161,6 +1161,11 @@ unique_ptr<Program> Parser::parse_program() {
       if (s) program->structs().push_back(move(s));
       continue;
     }
+    if (check(TokenKind::KwType)) {
+      seen_declaration = true;
+      parse_type_alias(vis);
+      continue;
+    }
     if (check(TokenKind::KwEnum)) {
       seen_declaration = true;
       unique_ptr<EnumDecl> e = parse_enum(vis);
@@ -1650,6 +1655,32 @@ vector<unique_ptr<FunctionDecl>> Parser::parse_prototype_members(const char* own
   }
   expect(TokenKind::RBrace, std::string("to close the ") + owner + " body");
   return members;
+}
+
+void Parser::parse_type_alias(Visibility visibility) {
+  (void)visibility;
+  advance();  // 'type'
+  if (!check(TokenKind::Identifier)) {
+    error_at(peek(), diag::kExpectedToken, "expected an alias name after 'type'");
+    synchronize();
+    return;
+  }
+  const Token name = advance();
+  if (!match(TokenKind::Equal)) {
+    error_at(peek(), diag::kExpectedToken,
+             "expected '=' after 'type " + name.text + "'");
+    synchronize();
+    return;
+  }
+  const Type target = parse_type_annotation();
+  expect(TokenKind::Semicolon, "to close the type alias");
+  if (!target.is_valid()) return;
+  if (type_aliases_.count(name.text) != 0) {
+    diagnostics_.error(diag::kDuplicateName, name.location,
+                       "type alias '" + name.text + "' is declared more than once");
+    return;
+  }
+  type_aliases_.emplace(name.text, target);
 }
 
 unique_ptr<TraitDecl> Parser::parse_trait(Visibility visibility) {
@@ -2237,6 +2268,11 @@ Type Parser::parse_type_annotation() {
       // The coroutine-safe lock is a runtime handle with no fields to resolve,
       // so its spelling is a keyword rather than a struct reference.
       base_type = Type::async_mutex_type();
+    } else if (const auto alias = type_aliases_.find(name);
+               alias != type_aliases_.end()) {
+      // An alias is transparent: the annotation becomes the target itself, so
+      // type checking, generic bounds and monomorphization never see the name.
+      base_type = alias->second;
     } else {
       base_type = Type::struct_type(name);
     }

@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
@@ -19,6 +20,9 @@ class Parser {
   std::unique_ptr<Program> parse_program();
 
  private:
+  // The aliases this module has declared so far, keyed by their source name.
+  std::unordered_map<std::string, Type> type_aliases_;
+
   // Token helpers.
   const Token& peek(std::size_t lookahead = 0) const;
   const Token& previous() const;
@@ -43,6 +47,9 @@ class Parser {
                                    std::size_t& after_greater_offset) const;
   std::vector<Type> parse_generic_type_arguments();
   std::unique_ptr<StructDecl> parse_struct(Visibility visibility = Visibility::Public);
+  // `type Name = Target;` names a type the module already has. The alias is
+  // resolved here, so every annotation that follows sees the target itself.
+  void parse_type_alias(Visibility visibility);
   std::unique_ptr<ConstDecl> parse_const(Visibility visibility = Visibility::Public);
   // `external`: the declaration names a C symbol, so it ends at `;` instead of
   // opening a body.
