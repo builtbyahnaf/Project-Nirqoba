@@ -3218,6 +3218,18 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
       symbol.owns_allocation = true;
     }
   }
+  // A `register` binding lives in a register, so it holds a scalar: an address
+  // would be stack storage, and the rest of this phase's rules depend on the
+  // value never being addressed.
+  if (declaration.is_register()) {
+    symbol.register_binding = true;
+    if (!(binding_type.is_numeric() || binding_type.is_bool() ||
+          binding_type.is_pointer() || binding_type.is_char())) {
+      diagnostics_.error(diag::kTypeMismatch, declaration.location(),
+                         "'register' binds a scalar, not a '" +
+                             binding_type.to_string() + "'");
+    }
+  }
   const uint64_t allocation_id = symbol.allocation_id;
   const string new_name = declaration.name();
   if (!symbols_.declare(move(symbol))) {
