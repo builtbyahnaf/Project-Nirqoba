@@ -110,7 +110,12 @@ uint64_t type_alignment(const Type& type) {
     }
     return alignment;
   }
-  if (type.is_float()) return type.is_f32() ? 4 : 8;
+  if (type.is_float()) {
+    if (type.is_f32()) return 4;
+    if (type.is_f64()) return 8;
+    if (type.is_f16()) return 2;
+    return 1;
+  }
   if (type.is_integer() || type.is_char())
     return std::max<uint64_t>(1, std::min<uint64_t>(8, type.bit_width() / 8));
   return 1;
@@ -179,6 +184,8 @@ uint64_t type_size(const Type& type) {
       type.is_async_mutex() || type.is_async_semaphore())
     return 8;
   if (type.is_owned_array() || type.is_array_view() || type.is_function()) return 16;
+  // Each element occupies the whole bytes its type needs; an odd width rounds
+  // up to one, so `int4[3]` is three bytes rather than two packed ones.
   if (type.is_array()) return type.array_length() * type_size(type.element_type());
   if (type.is_struct() || type.is_tuple()) {
     uint64_t size = 0;
@@ -191,10 +198,18 @@ uint64_t type_size(const Type& type) {
     });
     return (size + aggregate_alignment - 1) & ~(aggregate_alignment - 1);
   }
-  if (type.is_float()) return type.is_f32() ? 4 : 8;
+  if (type.is_float()) {
+    if (type.is_f32()) return 4;
+    if (type.is_f64()) return 8;
+    if (type.is_f16()) return 2;
+    // A quantized float is a bit pattern: it occupies enough bytes for its width.
+    return std::max<uint64_t>(1, (type.bit_width() + 7) / 8);
+  }
+  if (type.is_quantized_float())
+    return std::max<uint64_t>(1, (type.bit_width() + 7) / 8);
   if (type.is_bool()) return 1;
   if (type.is_integer() || type.is_char())
-    return std::max<uint64_t>(1, type.bit_width() / 8);
+    return std::max<uint64_t>(1, (type.bit_width() + 7) / 8);
   return 0;
 }
 
