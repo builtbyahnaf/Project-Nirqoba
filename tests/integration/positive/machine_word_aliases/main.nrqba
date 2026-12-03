@@ -1,0 +1,14 @@
+// `isize` is `int` (the pointer-sized signed word) and `usize` is its unsigned
+// sibling, so a value crosses between the spellings without a cast.
+int function main() {
+    print(sizeof(isize));
+    print(sizeof(usize));
+    print(sizeof(int));
+
+    let isize signed_word = 42;
+    let usize unsigned_word = 7 as usize;
+    print(signed_word as int);
+    print(unsigned_word as uint64);
+    print((signed_word + 1) as isize as int);
+    return 0;
+}
