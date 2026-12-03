@@ -747,6 +747,10 @@ Type parse_type_name(string_view spelling) {
   if (spelling == "uint16") return Type::uint16_type();
   if (spelling == "uint32") return Type::uint32_type();
   if (spelling == "uint64") return Type::uint64_type();
+  // The machine-word spellings: `isize` is the same type as `int`, so a value
+  // crosses between them without a cast; `usize` is the unsigned word.
+  if (spelling == "isize") return Type::int_type();
+  if (spelling == "usize") return Type::uint64_type();
   if (spelling == "int4") return Type::int4_type();
   if (spelling == "uint4") return Type::uint4_type();
   if (spelling == "int12") return Type::int12_type();
