@@ -220,6 +220,11 @@ class TypeChecker {
     std::vector<const FunctionDecl*> methods;
     std::unordered_map<std::string, size_t> method_index;
     SourceLocation location;
+    // `interface Into<T>` is a template, registered in `interface_templates_`.
+    // An `impl Into<int> for ...` block instantiates it; the ordinary methods
+    // are checked against the clones the instantiation built.
+    std::vector<std::string> type_parameters;
+    std::vector<std::shared_ptr<FunctionDecl>> clones;
     // The language's own operator traits: `Add`, `Sub` and `Eq`. Their method is
     // found by name on the implementation instead of being compared against a
     // declared signature, because the receiver's type is the type doing the
@@ -233,6 +238,7 @@ class TypeChecker {
     std::unordered_map<std::string, const FunctionDecl*> methods;
   };
   const InterfaceInfo* find_interface(const std::string& name) const;
+  std::unordered_map<std::string, InterfaceInfo> interface_templates_;
   // A generic function declaration. It is a template, not a callable: every call
   // site names the type arguments it is written for, and Sema produces one
   // ordinary function per distinct set of them.

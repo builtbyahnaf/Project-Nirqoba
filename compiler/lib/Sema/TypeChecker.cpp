@@ -694,6 +694,37 @@ namespace {
 constexpr const char* kInterfaceObjectPrefix = "__iface_";
 }  // namespace
 
+namespace {
+// Replaces each interface type parameter with the argument the impl supplied.
+// Only the shapes an interface signature can name are rebuilt; anything else is
+// left alone, so a plain type is unchanged.
+Type substitute_interface_type(const Type& type,
+                               const std::unordered_map<std::string, Type>& substitutions) {
+  if (!type.is_valid()) return type;
+  if (type.is_struct() && !type.has_type_arguments()) {
+    const auto found = substitutions.find(type.struct_name());
+    return found == substitutions.end() ? type : found->second;
+  }
+  if (type.is_struct() && type.has_type_arguments()) {
+    std::vector<Type> arguments;
+    for (const Type& argument : type.type_arguments())
+      arguments.push_back(substitute_interface_type(argument, substitutions));
+    return Type::generic_type(type.generic_base_name(), std::move(arguments));
+  }
+  if (type.is_pointer())
+    return Type::pointer_type(
+        substitute_interface_type(type.element_type(), substitutions));
+  if (type.is_array())
+    return Type::array_type(
+        substitute_interface_type(type.element_type(), substitutions),
+        type.array_length());
+  if (type.is_dynamic_array())
+    return Type::dynamic_array_type(
+        substitute_interface_type(type.element_type(), substitutions));
+  return type;
+}
+}  // namespace
+
 Type TypeChecker::interface_object_type(const std::string& name) {
   return Type::struct_type(
       std::string(kInterfaceObjectPrefix) + name,
@@ -717,6 +748,11 @@ const TypeChecker::InterfaceInfo* TypeChecker::find_interface(
 
 const TypeChecker::InterfaceInfo* TypeChecker::interface_of(const Type& type) const {
   if (!type.is_struct()) return nullptr;
+  // A generic interface is written with its arguments: `Into<int>` names the
+  // instance the impl instantiated, so the annotation's own name is the key.
+  if (type.has_type_arguments() &&
+      interface_templates_.count(type.generic_base_name()) != 0)
+    return find_interface(type.struct_name());
   const std::string& name = type.struct_name();
   const std::string prefix(kInterfaceObjectPrefix);
   if (name.rfind(prefix, 0) != 0) return nullptr;
@@ -744,10 +780,12 @@ bool TypeChecker::interface_accepts(const Type& expected, const Type& actual) co
 void TypeChecker::register_interfaces(Program& program) {
   auto add = [&](const std::string& name,
                  const std::vector<std::unique_ptr<FunctionDecl>>& methods,
-                 const SourceLocation& location) {
+                 const SourceLocation& location,
+                 const std::vector<std::string>& type_parameters) {
     InterfaceInfo info;
     info.name = name;
     info.location = location;
+    info.type_parameters = type_parameters;
     for (const auto& method : methods) {
       if (!method) continue;
       if (info.method_index.count(method->name()) != 0) {
@@ -758,6 +796,10 @@ void TypeChecker::register_interfaces(Program& program) {
       }
       info.method_index[method->name()] = info.methods.size();
       info.methods.push_back(method.get());
+    }
+    if (!info.type_parameters.empty()) {
+      interface_templates_.emplace(name, std::move(info));
+      return;
     }
     if (!current_module_.empty())
       interfaces_.emplace(current_module_ + "." + name, info);
@@ -772,7 +814,8 @@ void TypeChecker::register_interfaces(Program& program) {
                              "declaring it");
       continue;
     }
-    add(decl->name(), decl->methods(), decl->location());
+    add(decl->name(), decl->methods(), decl->location(),
+        decl->type_parameters());
   }
   for (const auto& decl : program.traits()) {
     if (is_drop_interface(decl->name())) {
@@ -783,7 +826,7 @@ void TypeChecker::register_interfaces(Program& program) {
                              "declaring it");
       continue;
     }
-    add(decl->name(), decl->methods(), decl->location());
+    add(decl->name(), decl->methods(), decl->location(), {});
   }
   // The operator traits. A program opts a type in with `impl Add for Meters`, and
   // `a + b` then reads `a.add(b)`. Declaring them here means overloading an
@@ -929,6 +972,43 @@ void TypeChecker::check_impls(Program& program) {
       continue;
     }
     const InterfaceInfo* iface = find_interface(impl->interface_name());
+    if (iface == nullptr && !impl->interface_arguments().empty()) {
+      // `impl Into<int> for Meters` instantiates the template: each parameter
+      // is replaced by the argument at its position, and the methods that
+      // result are the ones the block is checked against.
+      const auto templ = interface_templates_.find(impl->interface_base_name());
+      if (templ != interface_templates_.end() &&
+          templ->second.type_parameters.size() ==
+              impl->interface_arguments().size()) {
+        std::unordered_map<std::string, Type> substitutions;
+        for (std::size_t i = 0; i < templ->second.type_parameters.size(); ++i)
+          substitutions[templ->second.type_parameters[i]] =
+              impl->interface_arguments()[i];
+        InterfaceInfo specialized;
+        specialized.name = impl->interface_name();
+        specialized.location = impl->location();
+        specialized.operator_trait = templ->second.operator_trait;
+        for (const FunctionDecl* signature : templ->second.methods) {
+          std::vector<Parameter> parameters;
+          for (const Parameter& written : signature->parameters()) {
+            Parameter parameter = written;
+            parameter.type =
+                substitute_interface_type(written.type, substitutions);
+            parameters.push_back(std::move(parameter));
+          }
+          auto clone = std::make_shared<FunctionDecl>(
+              substitute_interface_type(signature->return_type(), substitutions),
+              signature->name(), std::move(parameters), nullptr,
+              signature->location());
+          specialized.method_index[clone->name()] = specialized.methods.size();
+          specialized.methods.push_back(clone.get());
+          specialized.clones.push_back(std::move(clone));
+        }
+        iface = &interfaces_
+                     .emplace(specialized.name, std::move(specialized))
+                     .first->second;
+      }
+    }
     if (iface == nullptr) {
       if (find_struct(impl->interface_name()) != nullptr) {
         diagnostics_.error(diag::kTypeMismatch, impl->location(),
@@ -7510,14 +7590,23 @@ Type TypeChecker::check_expression(Expr& expr) {
           // `a == b` on a type that implements `Eq` is `a.eq(b)`, which is the
           // only way a struct says what its equality means.
           if (lhs_type.is_struct() && !lhs_type.is_string() &&
-              binary.op() == BinaryOp::Equal &&
+              (binary.op() == BinaryOp::Equal ||
+               binary.op() == BinaryOp::NotEqual) &&
               impls_.count("Eq for " + lhs_type.struct_name()) != 0) {
             std::vector<ExprPtr> operands;
             operands.push_back(std::move(binary.rhs_ref()));
             auto call = std::make_unique<CallExpr>(
                 binary.location(), std::move(binary.lhs_ref()), "eq",
                 std::move(operands));
-            binary.set_desugared(std::move(call));
+            ExprPtr desugared = std::move(call);
+            // `a != b` is the negation of the equality: `!a.eq(b)`. The
+            // trait decides what equality means, and the operator only negates
+            // its answer.
+            if (binary.op() == BinaryOp::NotEqual) {
+              desugared = std::make_unique<UnaryExpr>(
+                  binary.location(), UnaryOp::LogicalNot, std::move(desugared));
+            }
+            binary.set_desugared(std::move(desugared));
             type = check_expression(const_cast<Expr&>(binary.desugared()));
             break;
           }
