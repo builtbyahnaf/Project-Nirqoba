@@ -11030,8 +11030,14 @@ void expand_aggregate_field_teardowns(
     // binding is the aggregate itself.
     const Type& aggregate =
         base.type.is_pointer() ? base.type.element_type() : base.type;
-    const std::vector<std::pair<std::string, Type>> declared =
-        aggregate.struct_fields();
+    std::vector<std::pair<std::string, Type>> declared = aggregate.struct_fields();
+    // A tuple has no declaration behind it, so its element types are the field
+    // table the teardown walk addresses.
+    if (declared.empty() && aggregate.is_tuple()) {
+      const std::vector<Type> elements = aggregate.tuple_elements();
+      for (std::size_t i = 0; i < elements.size(); ++i)
+        declared.emplace_back("_" + std::to_string(i), elements[i]);
+    }
     for (std::size_t index = 0;
          index < op.release_fields.size() && index < op.release_callees.size();
          ++index) {
