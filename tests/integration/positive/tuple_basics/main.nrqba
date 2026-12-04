@@ -1,0 +1,23 @@
+// A tuple is a flat aggregate: it is built, indexed, passed and returned as one
+// value, and its element types need not match.
+
+(int, bool) function pair_of(int value) {
+    return (value * 2, value > 0);
+}
+
+int function sum_pair((int, int) pair) {
+    return pair.0 + pair.1;
+}
+
+int function main() {
+    var (int, string) labelled = (7, "seven");
+    print(labelled.0);
+    print(labelled.1);
+
+    let (int, bool) doubled = pair_of(21);
+    print(doubled.0);
+    print(doubled.1);
+
+    print(sum_pair((3, 4)));
+    return 0;
+}

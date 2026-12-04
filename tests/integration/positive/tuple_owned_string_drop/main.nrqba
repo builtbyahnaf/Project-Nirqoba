@@ -1,0 +1,49 @@
+// An owning element inside a tuple belongs to the tuple: the drop walk frees it
+// when the tuple's scope ends, and reassigning the tuple frees the old one.
+
+enum List<T> {
+    Cons(T, owned ptr List<T>),
+    Nil
+}
+
+void function exercise() {
+    let (int, string_owned) first = (1, "alpha" + "-one");
+    print(first.0);
+    print(first.1);
+    print(file.text_live_count());
+
+    var (string_owned, int) mutable_pair = ("beta" + "-two", 2);
+    print(mutable_pair.0);
+    mutable_pair = ("gamma" + "-three", 3);
+    print(mutable_pair.0);
+    print(file.text_live_count());
+
+    // A tuple also carries a recursive ADT element, which owns a node of its own.
+    let (string_owned, List<int>) nested = ("delta" + "-four", List<int>.Cons(4, nullptr));
+    switch (nested.1) {
+        case List.Cons(value, rest): { print(value); }
+        case List.Nil: { print(0); }
+    }
+    print(nested.0);
+    print(file.text_live_count());
+}
+
+// An owning tuple returned from a function moves its release to the caller.
+(int, string_owned) function make_pair(int value) {
+    return (value, "made" + "-text");
+}
+
+void function exercise_returned() {
+    let (int, string_owned) made = make_pair(3);
+    print(made.0);
+    print(made.1);
+    print(file.text_live_count());
+}
+
+int function main() {
+    exercise();
+    print(file.text_live_count());
+    exercise_returned();
+    print(file.text_live_count());
+    return 0;
+}

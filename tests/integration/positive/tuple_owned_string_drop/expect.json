@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "1\nalpha-one\n1\nbeta-two\ngamma-three\n2\n4\ndelta-four\n3\n0\n3\nmade-text\n1\n0\n"
+}
