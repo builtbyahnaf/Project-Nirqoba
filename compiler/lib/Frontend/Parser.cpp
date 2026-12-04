@@ -530,8 +530,11 @@ void desugar_async_function(FunctionDecl& function, Program& program,
   const SourceLocation location = function.location();
 
   if (!function.parameters().empty() && function.parameters().front().name == "self") {
+    // The receiver has to become a machine field so it survives a suspension,
+    // and aggregate fields cannot hold a pointer yet.
     diagnostics.error(diag::kAsyncUnsupported, location,
-                      "'async' is not supported on class methods yet");
+                      "'async' is not supported on class methods: the machine "
+                      "cannot store the receiver in its aggregate state yet");
     return;
   }
 
@@ -1704,10 +1707,12 @@ unique_ptr<InterfaceDecl> Parser::parse_interface(Visibility visibility) {
     return nullptr;
   }
   const Token name = advance();
+  vector<string> type_parameters;
+  if (check(TokenKind::Less)) type_parameters = parse_type_parameter_list();
   expect(TokenKind::LBrace, "to open the interface body");
   vector<unique_ptr<FunctionDecl>> methods = parse_prototype_members("interface");
   return make_unique<InterfaceDecl>(name.text, move(methods), interface_tok.location,
-                                    visibility);
+                                    visibility, move(type_parameters));
 }
 
 // `impl Shape for Circle { ... }`: one type's implementation of one interface.
@@ -1737,6 +1742,15 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility) {
     return nullptr;
   }
   const Token interface_name = advance();
+  // `impl Into<int> for Meters`: the interface's own type arguments. Each
+  // distinct list names a distinct interface, so the block is checked against
+  // the monomorphized declaration, not the template.
+  vector<Type> interface_arguments;
+  if (check(TokenKind::Less)) interface_arguments = parse_generic_type_arguments();
+  const std::string interface_instance =
+      interface_arguments.empty()
+          ? interface_name.text
+          : Type::generic_type(interface_name.text, interface_arguments).struct_name();
   if (!match(TokenKind::KwFor)) {
     error_at(peek(), diag::kExpectedToken,
              "expected 'for' after 'impl " + interface_name.text + "'");
@@ -1787,9 +1801,10 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility) {
     if (position_ == before) advance();
   }
   expect(TokenKind::RBrace, "to close the impl body");
-  return make_unique<ImplDecl>(interface_name.text, target_name.text,
+  return make_unique<ImplDecl>(interface_instance, target_name.text,
                                move(methods), impl_tok.location, visibility,
-                               move(type_parameters), move(target_arguments));
+                               move(type_parameters), move(target_arguments),
+                               move(interface_arguments));
 }
 
 // `do { ... } while (cond);`: the body runs once before the condition is read.
