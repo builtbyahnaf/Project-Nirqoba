@@ -1416,11 +1416,16 @@ class TraitDecl {
 class InterfaceDecl {
  public:
   InterfaceDecl(std::string name, std::vector<std::unique_ptr<FunctionDecl>> methods,
-                SourceLocation location, Visibility visibility = Visibility::Public)
+                SourceLocation location, Visibility visibility = Visibility::Public,
+                std::vector<std::string> type_parameters = {})
       : name_(std::move(name)), methods_(std::move(methods)),
-        location_(std::move(location)), visibility_(visibility) {}
+        location_(std::move(location)), visibility_(visibility),
+        type_parameters_(std::move(type_parameters)) {}
 
   const std::string& name() const { return name_; }
+  // `interface Into<T>` is a template: `impl Into<int> for Meters` supplies the
+  // argument, and each distinct set of them names a distinct interface.
+  const std::vector<std::string>& type_parameters() const { return type_parameters_; }
   const std::vector<std::unique_ptr<FunctionDecl>>& methods() const { return methods_; }
   const SourceLocation& location() const { return location_; }
   Visibility visibility() const { return visibility_; }
@@ -1430,6 +1435,7 @@ class InterfaceDecl {
   std::vector<std::unique_ptr<FunctionDecl>> methods_;
   SourceLocation location_;
   Visibility visibility_;
+  std::vector<std::string> type_parameters_;
 };
 
 // `impl Shape for Circle { f64 function area() { ... } }`: the methods one type
@@ -1442,16 +1448,24 @@ class ImplDecl {
            std::vector<std::unique_ptr<FunctionDecl>> methods,
            SourceLocation location, Visibility visibility = Visibility::Public,
            std::vector<std::string> type_parameters = {},
-           std::vector<Type> target_arguments = {})
+           std::vector<Type> target_arguments = {},
+           std::vector<Type> interface_arguments = {})
       : interface_name_(std::move(interface_name)),
         target_name_(std::move(target_name)),
         methods_(std::move(methods)),
         location_(std::move(location)),
         visibility_(visibility),
         type_parameters_(std::move(type_parameters)),
-        target_arguments_(std::move(target_arguments)) {}
+        target_arguments_(std::move(target_arguments)),
+        interface_arguments_(std::move(interface_arguments)) {}
 
   const std::string& interface_name() const { return interface_name_; }
+  // The arguments `impl Into<int> for ...` supplies, empty for a plain interface.
+  const std::vector<Type>& interface_arguments() const { return interface_arguments_; }
+  std::string interface_base_name() const {
+    const std::size_t lt = interface_name_.find('<');
+    return lt == std::string::npos ? interface_name_ : interface_name_.substr(0, lt);
+  }
   const std::string& target_name() const { return target_name_; }
   // `impl<T> Interface for Type<T>` introduces type parameters of its own. The
   // block is then a template: it has no receiver the program could lay out, so
@@ -1467,6 +1481,7 @@ class ImplDecl {
  private:
   std::string interface_name_;
   std::string target_name_;
+  std::vector<Type> interface_arguments_;
   std::vector<std::unique_ptr<FunctionDecl>> methods_;
   SourceLocation location_;
   Visibility visibility_;
