@@ -9546,10 +9546,23 @@ Type TypeChecker::check_launch(LaunchExpr& expr) {
   // receiver, so the method name and its owner both come from that expression.
   std::string launched_name = inner.callee();
   Type launched_owner;
+  // `instance.method(...)` arrives as one dotted name, so the head is the
+  // receiver and the segment after the dot is the method.
+  if (const std::size_t dot = launched_name.rfind('.');
+      dot != std::string::npos) {
+    const std::string head = launched_name.substr(0, dot);
+    launched_name = launched_name.substr(dot + 1);
+    if (const Symbol* symbol = symbols_.lookup(head))
+      launched_owner = symbol->type;
+  }
   // The receiver is checked first: its type is what names the class the method
   // belongs to, and it is only known after the call's arguments are typed.
   const Type machine_type = check_call(inner);
-  if (inner.receiver() != nullptr) launched_owner = inner.receiver()->type();
+  if (launched_owner.is_valid()) {
+    // already named by the symbol
+  } else if (inner.receiver() != nullptr) {
+    launched_owner = inner.receiver()->type();
+  }
   if (inner.callee_expr() != nullptr &&
       inner.callee_expr()->kind() == Expr::Kind::MemberAccess) {
     const auto& member = static_cast<const MemberAccessExpr&>(*inner.callee_expr());
