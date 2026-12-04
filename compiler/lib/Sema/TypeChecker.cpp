@@ -303,6 +303,8 @@ static bool contains_array_view(const Type& type) {
   return contains_array_view(type, active_structs);
 }
 
+static bool is_owned_element_type(const Type& type);
+
 static string cleanup_for_type(const Type& type) {
   if (type.is_owned_string()) return "file.free_text";
   if (type.is_soa()) return "soa.owned_release";
@@ -321,6 +323,10 @@ static string cleanup_for_type(const Type& type) {
     if (domain == "secure") return "memory.secure_release";
     return "memory.deallocate";
   }
+  // A tuple is not a declared aggregate, so nothing else would give a binding
+  // initialized by a call the field walk that frees its owning elements.
+  if (type.is_tuple() && is_owned_element_type(type))
+    return "aggregate.owned_drop";
   return contains_owned_array(type) ? "aggregate.owned_drop" : string{};
 }
 
@@ -3061,7 +3067,8 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
   if ((binding_type.is_pointer() && !binding_type.is_c_function_pointer()) ||
       binding_type.is_owned_array() ||
       contains_owned_array(binding_type) || binding_type.is_owned_string() ||
-      binding_type.is_dynamic_array()) {
+      binding_type.is_dynamic_array() ||
+      (binding_type.is_tuple() && is_owned_element_type(binding_type))) {
     symbol.owns_allocation = expression_creates_owned_pointer(declaration.initializer());
     if (declaration.initializer().kind() == Expr::Kind::Unary &&
         static_cast<const UnaryExpr&>(declaration.initializer()).op() ==
@@ -3091,6 +3098,13 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
     // A dynamic array value is created empty or moved in; either way the binding
     // is the container's owner, so it installs the array destructor.
     if (binding_type.is_dynamic_array() &&
+        declaration.initializer().ownership() == ValueOwnership::Owned) {
+      symbol.owns_allocation = true;
+      symbol.cleanup_callee = cleanup_for_type(binding_type);
+    }
+    // A tuple owns its implementing elements, so the binding is the owner even
+    // when the value arrived from a call rather than a literal.
+    if (binding_type.is_tuple() && is_owned_element_type(binding_type) &&
         declaration.initializer().ownership() == ValueOwnership::Owned) {
       symbol.owns_allocation = true;
       symbol.cleanup_callee = cleanup_for_type(binding_type);
