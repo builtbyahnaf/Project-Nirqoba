@@ -1,0 +1,43 @@
+import string;
+
+// `interface Into<T>` is a template. Every `impl Into<...> for Feet` instantiates
+// it for one concrete target type, and the instantiated return type is what the
+// call site sees.
+interface Into<T> {
+    T function into();
+}
+
+struct Feet {
+    int amount;
+}
+
+struct Grams {
+    int amount;
+}
+
+struct Kilos {
+    int amount;
+}
+
+impl Into<Grams> for Feet {
+    Grams function into() {
+        return Grams { amount: self.amount * 304 };
+    }
+}
+
+
+impl Into<Grams> for Kilos {
+    Grams function into() {
+        return Grams { amount: self.amount * 1000 };
+    }
+}
+
+int function main() {
+    let Feet twelve = Feet { amount: 12 };
+    let Grams grams = twelve.into();
+    print(grams.amount);
+    let Kilos heavy = Kilos { amount: 4 };
+    let Grams converted = heavy.into();
+    print(converted.amount);
+    return 0;
+}

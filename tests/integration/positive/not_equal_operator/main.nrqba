@@ -1,0 +1,22 @@
+// `a != b` on a struct is `!a.eq(b)`: the `Eq` trait decides what equality
+// means, and the operator negates that answer.
+
+struct Meters {
+    int value;
+}
+
+impl Eq for Meters {
+    bool function eq(Meters rhs) {
+        return self.value == rhs.value;
+    }
+}
+
+int function main() {
+    let Meters seven = Meters { value: 7 };
+    let Meters other = Meters { value: 7 };
+    let Meters nine = Meters { value: 9 };
+    print(seven != other);
+    print(seven != nine);
+    print(!(seven != other));
+    return 0;
+}
