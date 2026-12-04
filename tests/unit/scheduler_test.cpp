@@ -412,3 +412,43 @@ TEST(SchedulerTest, WaitAllResumesOnlyAfterEveryHandleResolves) {
   nrq_task_release(waiter);
   nrq_scheduler_shutdown();
 }
+
+int64_t multi_wait_fixed_step(void* raw) {
+  auto* frame = static_cast<MultiWaitFrame*>(raw);
+  if (frame->state == 0) {
+    const int32_t suspended =
+        frame->all_mode != 0
+            ? nrq_task_suspend_many_all(frame->first, frame->second, nullptr,
+                                        nullptr, 2)
+            : nrq_task_suspend_many_any(frame->first, frame->second, nullptr,
+                                        nullptr, 2);
+    if (suspended != 0) {
+      frame->state = 1;
+      return nrq_task_poll_step_status();
+    }
+    frame->state = 1;
+  }
+  nrq_task_set_current_result(1);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+TEST(SchedulerTest, FixedArityAnyWaitResumesOnTheFirstHandle) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 1);
+
+  void* first = nrq_task_pending();
+  void* second = nrq_task_pending();
+  MultiWaitFrame frame{first, second, 0, 0};
+  void* waiter = nrq_task_spawn(&frame, sizeof(frame), &multi_wait_fixed_step,
+                                NRQ_TASK_POOL_CPU);
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  ASSERT_EQ(nrq_task_status(waiter), int64_t{NRQ_TASK_STATUS_ACTIVE});
+
+  nrq_task_resolve(first, 11);
+  ASSERT_EQ(nrq_task_await_sync(waiter), int64_t{1});
+  ASSERT_EQ(nrq_task_status(waiter), int64_t{NRQ_TASK_STATUS_COMPLETED});
+
+  nrq_task_release(waiter);
+  nrq_task_release(second);
+  nrq_scheduler_shutdown();
+}

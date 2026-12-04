@@ -82,6 +82,14 @@ int32_t nrq_task_suspend_on(void* target_handle);
 // handle released before it resolves is dropped from the wait.
 int32_t nrq_task_suspend_any(void** handles, int64_t count);
 int32_t nrq_task_suspend_all(void** handles, int64_t count);
+// Fixed-arity forms the language lowers `task.join` and `task.select` to: up to
+// four handles plus the count actually in use. `nrq_task_wait_index` reports the
+// index a wait-any resumed on, or -1 outside a coroutine.
+int32_t nrq_task_suspend_many_all(void* h0, void* h1, void* h2, void* h3,
+                                  int64_t count);
+int32_t nrq_task_suspend_many_any(void* h0, void* h1, void* h2, void* h3,
+                                  int64_t count);
+int64_t nrq_task_wait_index(void);
 void nrq_task_yield_current(void);
 int32_t nrq_task_check_cancel(void);
 void nrq_task_set_current_result(int64_t bits);
