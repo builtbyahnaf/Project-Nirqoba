@@ -1,0 +1,21 @@
+// A tuple binding belongs to the async state machine, so both elements survive
+// each suspension and later reads see the values written before it.
+
+async int function accumulate(int start) {
+    var (int, int) pair = (start, 0);
+    await task.sleep(1);
+    pair.0 = pair.0 + 1;
+    pair.1 = pair.0 * 2;
+    await task.sleep(1);
+    pair.0 = pair.0 + 1;
+    return pair.0 + pair.1;
+}
+
+int function main() {
+    task_scope {
+        Task<int> running = launch accumulate(3);
+        int total = await running;
+        print(total);
+    }
+    return 0;
+}

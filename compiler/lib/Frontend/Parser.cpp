@@ -304,6 +304,16 @@ ExprPtr async_zero_value(const Type& type, const SourceLocation& location) {
                                                 /*null_pointer=*/true);
   }
   if (type.is_string()) return std::make_unique<StringLiteralExpr>(location, "");
+  if (type.is_tuple()) {
+    std::vector<ExprPtr> zeros;
+    zeros.reserve(type.tuple_elements().size());
+    for (const Type& element : type.tuple_elements()) {
+      ExprPtr zero = async_zero_value(element, location);
+      if (zero == nullptr) return nullptr;
+      zeros.push_back(std::move(zero));
+    }
+    return std::make_unique<TupleLiteralExpr>(location, std::move(zeros));
+  }
   return nullptr;
 }
 
