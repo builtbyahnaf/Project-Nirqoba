@@ -1,0 +1,34 @@
+// `task.select` resumes on the first handle to finish and yields the index that
+// won together with its result. The losing task is untouched and stays
+// awaitable, so a race does not throw work away.
+
+async int function slow_value(int value) {
+    await task.sleep(40);
+    return value;
+}
+
+async int function quick_value(int value) {
+    await task.sleep(1);
+    return value;
+}
+
+async int function race() {
+    Task<int> slow = launch slow_value(10);
+    Task<int> fast = launch_io quick_value(20);
+    (int, int) winner = await task.select(slow, fast);
+    print(winner.0);
+    print(winner.1);
+    int loser = await slow;
+    print(loser);
+    return winner.1;
+}
+
+int function main() {
+    task.configure(2, 2);
+    task_scope {
+        Task<int> raced = launch race();
+        print(await raced);
+    }
+    print(task.active_count());
+    return 0;
+}

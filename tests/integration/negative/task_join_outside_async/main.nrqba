@@ -1,0 +1,14 @@
+// A combinator suspends, so it can only be expanded in a body that can suspend.
+
+async int function work(int value) {
+    return value + 1;
+}
+
+int function main() {
+    task_scope {
+        Task<int> job = launch work(1);
+        (int, int) joined = await task.join(job);
+        print(joined.0);
+    }
+    return 0;
+}

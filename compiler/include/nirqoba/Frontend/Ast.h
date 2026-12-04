@@ -1007,10 +1007,17 @@ class ReturnStmt : public Stmt {
     implicit_promotion_shared_ = shared;
   }
 
+  // Set on the return a coroutine performs when it suspends: the step ends but
+  // the machine's hoisted state stays alive for the next step, so the lexical
+  // cleanups of this step must not run. They do run on the machine's real exits.
+  bool suspends_machine() const { return suspends_machine_; }
+  void set_suspends_machine(bool value) { suspends_machine_ = value; }
+
  private:
   ExprPtr value_;
   std::string implicit_promotion_name_;
   bool implicit_promotion_shared_ = false;
+  bool suspends_machine_ = false;
 };
 
 // Schedules a call expression to run in reverse order when its lexical block

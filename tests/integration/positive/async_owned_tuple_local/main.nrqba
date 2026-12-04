@@ -1,0 +1,21 @@
+// An owning element hoisted into an async machine starts as a null owner, so
+// the machine's initial state is well defined before the body assigns the real
+// value. The tuple survives the suspension and the text is still there after it.
+
+async int function count_text() {
+    var (string_owned, int) pair = ("async" + "-owned", 1);
+    await task.sleep(1);
+    pair.1 = pair.1 + 2;
+    print(pair.0);
+    print(pair.1);
+    return pair.1;
+}
+
+int function main() {
+    task_scope {
+        Task<int> job = launch count_text();
+        print(await job);
+    }
+    print(task.active_count());
+    return 0;
+}

@@ -1638,6 +1638,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         // names it: a destination an arena or a pool owns then matches the
         // region's aliases and the registry keeps the teardown instead.
         tir::Value destination = slot;
+        bool machine_field = false;
         for (auto op = function.operations().rbegin();
              op != function.operations().rend(); ++op) {
           if (!op->result.is_valid() || op->result.id != slot.id) continue;
@@ -1646,10 +1647,25 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           if (op->kind == tir::OpKind::Store) continue;
           if (op->kind == tir::OpKind::GetElementPtr && op->lhs.is_valid() &&
               op->lhs.type.is_pointer() &&
-              op->lhs.type.element_type().is_struct())
-            destination = op->lhs;
+              op->lhs.type.element_type().is_struct()) {
+            const std::string& owner =
+                op->lhs.type.element_type().struct_name();
+            // A coroutine's hoisted state outlives the step it was assigned in.
+            // Registering a cleanup against a machine field would run at the
+            // suspension return and free a value the next step still reads, so
+            // the field is left to the machine instead.
+            if (owner.rfind("AsyncState_", 0) == 0) machine_field = true;
+            // A dereference (`*name`, index -1) and an element walk (`arr[i]`)
+            // name the aggregate the pointer points at, so the pointer itself is
+            // what the region analysis tracks. A named field such as
+            // `self.pair` is a field of its own: folding it back to the struct
+            // would apply the field's release table to the wrong layout.
+            else if (op->field_index < 0 || op->operand.is_valid())
+              destination = op->lhs;
+          }
           break;
         }
+        if (machine_field) return;
         DeferredCall teardown;
         teardown.callee = "aggregate.field_destroy";
         teardown.location = assignment.location();
@@ -2677,7 +2693,10 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
             !destructor_symbol_for(returned.type).empty())
           returned_owner_slot = returned.id;
       }
-      emit_deferred_from(0, function, returned_owner_slot);
+      // A suspension return leaves the machine's hoisted bindings in place for
+      // the next step, so this step's cleanups must not fire here.
+      if (!return_statement.suspends_machine())
+        emit_deferred_from(0, function, returned_owner_slot);
       function.add_operation(std::move(op));
       return;
     }

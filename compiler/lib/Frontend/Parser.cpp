@@ -303,6 +303,12 @@ ExprPtr async_zero_value(const Type& type, const SourceLocation& location) {
     return std::make_unique<IntegerLiteralExpr>(location, 0, std::string(),
                                                 /*null_pointer=*/true);
   }
+  if (type.is_owned_string()) {
+    // An owning string starts as a null owner: the body fills it before the
+    // state is returned, and a cancellation that skips that write frees nothing.
+    return std::make_unique<IntegerLiteralExpr>(location, 0, std::string(),
+                                               /*null_pointer=*/true);
+  }
   if (type.is_string()) return std::make_unique<StringLiteralExpr>(location, "");
   if (type.is_tuple()) {
     std::vector<ExprPtr> zeros;
@@ -729,8 +735,9 @@ void desugar_async_function(FunctionDecl& function, Program& program,
     suspend_block->statements().push_back(std::make_unique<AssignmentStmt>(
         where, async_field(where, kAsyncStateField),
         std::make_unique<IntegerLiteralExpr>(where, suspension)));
-    suspend_block->statements().push_back(
-        std::make_unique<ReturnStmt>(where, nullptr));
+    auto suspend_return = std::make_unique<ReturnStmt>(where, nullptr);
+    suspend_return->set_suspends_machine(true);
+    suspend_block->statements().push_back(std::move(suspend_return));
     out.push_back(std::make_unique<IfStmt>(
         where,
         std::make_unique<CallExpr>(where, "task.__await_suspend",
@@ -765,6 +772,146 @@ void desugar_async_function(FunctionDecl& function, Program& program,
     emit_cancel_guard(out, where, {});
   };
 
+  // `task.join` and `task.select` are expanded here, where suspension points
+  // are: the language cannot suspend inside an expression, so a combinator
+  // becomes a multi-wait followed by one extraction per handle. The handles
+  // must be named, because the extraction after the resumption reads them
+  // again and a `launch` temporary would no longer exist.
+  auto combinator_call = [](const ExprPtr& operand) -> const CallExpr* {
+    if (!operand || operand->kind() != Expr::Kind::Call) return nullptr;
+    const auto& call = static_cast<const CallExpr&>(*operand);
+    if (call.receiver() != nullptr || call.callee_expr() != nullptr)
+      return nullptr;
+    if (call.callee() == "task.join" || call.callee() == "task.select")
+      return &call;
+    return nullptr;
+  };
+
+  auto clone_handle = [&](const Expr& handle) -> ExprPtr {
+    if (handle.kind() == Expr::Kind::Name) {
+      const auto& name = static_cast<const NameExpr&>(handle);
+      if (hoisted.find(name.name()) != hoisted.end())
+        return async_field(handle.location(), name.name());
+      return std::make_unique<NameExpr>(handle.location(), name.name());
+    }
+    if (handle.kind() == Expr::Kind::MemberAccess) {
+      const auto& member = static_cast<const MemberAccessExpr&>(handle);
+      if (member.base().kind() != Expr::Kind::Name) return nullptr;
+      const auto& base = static_cast<const NameExpr&>(member.base());
+      if (base.name() == "self")
+        return async_field(handle.location(), member.member());
+      return std::make_unique<MemberAccessExpr>(
+          handle.location(),
+          std::make_unique<NameExpr>(handle.location(), base.name()),
+          member.member());
+    }
+    return nullptr;
+  };
+
+  auto expand_combinator = [&](std::vector<StmtPtr>& out,
+                               const SourceLocation& where,
+                               const CallExpr& call,
+                               ExprPtr value_target) {
+    const bool is_select = call.callee() == "task.select";
+    const std::string& name = call.callee();
+    if (call.arguments().empty() || call.arguments().size() > 4) {
+      diagnostics.error(diag::kAsyncUnsupported, where,
+                        "'" + name +
+                            "' takes between one and four task handles, found " +
+                            std::to_string(call.arguments().size()));
+      return;
+    }
+    for (const ExprPtr& argument : call.arguments()) {
+      if (argument->kind() != Expr::Kind::Name &&
+          argument->kind() != Expr::Kind::MemberAccess) {
+        diagnostics.error(diag::kAsyncUnsupported, argument->location(),
+                          "'" + name +
+                              "' needs a named 'Task<T>' handle; bind the "
+                              "launch to a local first");
+        return;
+      }
+    }
+
+    ++suspension;
+    std::vector<ExprPtr> wait_args;
+    bool handles_ok = true;
+    for (const ExprPtr& argument : call.arguments()) {
+      ExprPtr handle = clone_handle(*argument);
+      if (handle == nullptr) {
+        diagnostics.error(diag::kAsyncUnsupported, argument->location(),
+                          "'" + name +
+                              "' needs a handle that is a name or a field of "
+                              "one");
+        handles_ok = false;
+        break;
+      }
+      wait_args.push_back(std::move(handle));
+    }
+    if (!handles_ok) return;
+
+    auto suspend_block = std::make_unique<BlockStmt>(where);
+    suspend_block->statements().push_back(std::make_unique<AssignmentStmt>(
+        where, async_field(where, kAsyncStateField),
+        std::make_unique<IntegerLiteralExpr>(where, suspension)));
+    auto suspend_return = std::make_unique<ReturnStmt>(where, nullptr);
+    suspend_return->set_suspends_machine(true);
+    suspend_block->statements().push_back(std::move(suspend_return));
+    out.push_back(std::make_unique<IfStmt>(
+        where,
+        std::make_unique<CallExpr>(
+            where,
+            is_select ? "task.__await_suspend_select"
+                      : "task.__await_suspend_join",
+            std::move(wait_args)),
+        std::move(suspend_block), nullptr));
+    out.push_back(std::make_unique<LabelStmt>(
+        where, async_resume_label(suspension), nullptr));
+    emit_cancel_guard(out, where, {});
+
+    if (value_target == nullptr) {
+      // `await task.join(...)` as a statement waits without taking the values.
+      emit_cancel_guard(out, where, {});
+      return;
+    }
+
+    if (is_select) {
+      // The winner index lives in a machine field: a resumption on another
+      // worker reads it back after the label.
+      const std::string index_field =
+          "__select_index_" + std::to_string(suspension);
+      extra_fields.push_back(AsyncMachineField{
+          index_field, Type::int_type(),
+          std::make_unique<IntegerLiteralExpr>(where, 0)});
+      out.push_back(std::make_unique<AssignmentStmt>(
+          where, async_field(where, index_field),
+          std::make_unique<CallExpr>(where, "task.__wait_index",
+                                     std::vector<ExprPtr>{})));
+      std::vector<ExprPtr> extract_args;
+      for (const ExprPtr& argument : call.arguments())
+        extract_args.push_back(clone_handle(*argument));
+      extract_args.push_back(async_field(where, index_field));
+      std::vector<ExprPtr> pair;
+      pair.push_back(async_field(where, index_field));
+      pair.push_back(std::make_unique<CallExpr>(
+          where, "task.__await_extract_at", std::move(extract_args)));
+      out.push_back(std::make_unique<AssignmentStmt>(
+          where, std::move(value_target),
+          std::make_unique<TupleLiteralExpr>(where, std::move(pair))));
+    } else {
+      std::vector<ExprPtr> elements;
+      for (const ExprPtr& argument : call.arguments()) {
+        std::vector<ExprPtr> extract_args;
+        extract_args.push_back(clone_handle(*argument));
+        elements.push_back(std::make_unique<CallExpr>(
+            where, "task.__await_extract", std::move(extract_args)));
+      }
+      out.push_back(std::make_unique<AssignmentStmt>(
+          where, std::move(value_target),
+          std::make_unique<TupleLiteralExpr>(where, std::move(elements))));
+    }
+    emit_cancel_guard(out, where, {});
+  };
+
   std::function<void(std::vector<StmtPtr>&, std::vector<StmtPtr>&, bool, bool)>
       rewrite_statements = [&](std::vector<StmtPtr>& in,
                                std::vector<StmtPtr>& out,
@@ -776,6 +923,13 @@ void desugar_async_function(FunctionDecl& function, Program& program,
         auto& declaration = static_cast<VariableDeclarationStmt&>(*statement);
         if (allow_suspend && declaration.initializer().kind() == Expr::Kind::Await) {
           auto& awaited = static_cast<AwaitExpr&>(*declaration.initializer_ref());
+          if (const CallExpr* combinator =
+                  combinator_call(awaited.operand_ref())) {
+            expand_combinator(out, awaited.location(), *combinator,
+                              async_field(declaration.location(),
+                                          declaration.name()));
+            continue;
+          }
           ExprPtr awaited_operand = std::move(awaited.operand_ref());
                   emit_await_suspension(
               out, awaited.location(), std::move(awaited_operand),
@@ -801,6 +955,12 @@ void desugar_async_function(FunctionDecl& function, Program& program,
               auto it = hoisted_types.find(mem.member());
               if (it != hoisted_types.end()) expected = it->second;
             }
+          }
+          if (const CallExpr* combinator =
+                  combinator_call(awaited.operand_ref())) {
+            expand_combinator(out, awaited.location(), *combinator,
+                              std::move(assignment.target_ref()));
+            continue;
           }
           ExprPtr awaited_operand = std::move(awaited.operand_ref());
           binding_rewriter.rewrite_expression(awaited_operand);
@@ -828,6 +988,10 @@ void desugar_async_function(FunctionDecl& function, Program& program,
           static_cast<const ExprStmt&>(*statement).expr().kind() == Expr::Kind::Await) {
         auto& expression_statement = static_cast<ExprStmt&>(*statement);
         auto& awaited = static_cast<AwaitExpr&>(*expression_statement.expr_ref());
+        if (const CallExpr* combinator = combinator_call(awaited.operand_ref())) {
+          expand_combinator(out, awaited.location(), *combinator, nullptr);
+          continue;
+        }
         ExprPtr awaited_operand = std::move(awaited.operand_ref());
               emit_await_suspension(out, awaited.location(),
                               std::move(awaited_operand), nullptr,

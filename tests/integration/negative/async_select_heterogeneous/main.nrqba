@@ -1,0 +1,27 @@
+// `task.select` races handles that must all produce the same type: the winner is
+// read without knowing which handle it is, so the tuple can only name one type.
+
+async int function produce_int() {
+    await task.sleep(1);
+    return 1;
+}
+
+async double function produce_double() {
+    await task.sleep(1);
+    return 2.0;
+}
+
+async int function race() {
+    Task<int> whole = launch produce_int();
+    Task<double> half = launch produce_double();
+    (int, int) winner = await task.select(whole, half);
+    return winner.1;
+}
+
+int function main() {
+    task_scope {
+        Task<int> raced = launch race();
+        print(await raced);
+    }
+    return 0;
+}

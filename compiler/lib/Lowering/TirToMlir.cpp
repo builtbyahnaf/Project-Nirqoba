@@ -1210,6 +1210,8 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "task.__await_suspend", "task.__check_cancel", "task.__await_extract",
       "task.__await_finish", "task.__release_raw", "task.__set_result",
       "task.__poll_step_status", "task.__scope_enter", "task.__spawn",
+      "task.__await_suspend_join", "task.__await_suspend_select",
+      "task.__wait_index", "task.__await_extract_at",
   };
   return collection_free.count(callee.str()) != 0;
 }
@@ -8283,7 +8285,35 @@ class FunctionTranslator {
           return true;
         }
 
+        // An aggregate result does not fit the single result word the scalar
+        // channel uses, so it is boxed: the producer stores the value in a box
+        // the task owns, and the consumer copies it back out on extraction.
+        auto aggregate_word = [](mlir::Type type) {
+          return type && mlir::isa<mlir::LLVM::LLVMStructType>(type);
+        };
+        auto box_aggregate = [&](mlir::Value value, const Type& declared) -> mlir::Value {
+          mlir::Value bytes = builder_.create<mlir::LLVM::ConstantOp>(
+              loc, builder_.getI64Type(),
+              builder_.getI64IntegerAttr(
+                  static_cast<int64_t>(type_size(declared)))).getResult();
+          auto box_fn = ensure_runtime_fn(module_, builder_, "nrq_task_result_box",
+                                          llvm_ptr_type(ctx_),
+                                          {builder_.getI64Type()});
+          mlir::Value box = builder_.create<mlir::LLVM::CallOp>(
+              loc, box_fn, mlir::ValueRange{bytes}).getResult();
+          builder_.create<mlir::LLVM::StoreOp>(loc, value, box);
+          return box;
+        };
+
         if (op.callee == "task.__set_result" && args.size() == 1) {
+          if (aggregate_word(args[0].getType())) {
+            mlir::Value box = box_aggregate(args[0], op.arguments[0].type);
+            auto set_fn = ensure_runtime_fn(
+                module_, builder_, "nrq_task_set_current_result_box",
+                mlir::LLVM::LLVMVoidType::get(ctx_), {llvm_ptr_type(ctx_)});
+            builder_.create<mlir::LLVM::CallOp>(loc, set_fn, mlir::ValueRange{box});
+            return true;
+          }
           mlir::Value bits = pack_to_i64(args[0], op.arguments[0].type);
           auto fn = ensure_runtime_fn(module_, builder_, "nrq_task_set_current_result",
                                       mlir::LLVM::LLVMVoidType::get(ctx_),
@@ -8293,6 +8323,28 @@ class FunctionTranslator {
         }
 
         if (op.callee == "task.__await_sync" && args.size() == 1) {
+          mlir::Type dst_ty = op.result.is_valid()
+                                  ? tir_type_to_mlir(op.result.type, ctx_, builder_)
+                                  : mlir::Type{};
+          if (aggregate_word(dst_ty)) {
+            // The blocking await copies the boxed result into a slot of its own,
+            // so a failed task leaves a defined aggregate instead of a null load.
+            mlir::Value slot = alloca_at_entry(dst_ty, loc);
+            mlir::Value bytes = builder_.create<mlir::LLVM::ConstantOp>(
+                loc, builder_.getI64Type(),
+                builder_.getI64IntegerAttr(static_cast<int64_t>(
+                    type_size(op.result.type)))).getResult();
+            auto sync_fn = ensure_runtime_fn(
+                module_, builder_, "nrq_task_await_sync_aggregate",
+                builder_.getI64Type(),
+                {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_), builder_.getI64Type()});
+            builder_.create<mlir::LLVM::CallOp>(
+                loc, sync_fn, mlir::ValueRange{args[0], slot, bytes});
+            mlir::Value loaded =
+                builder_.create<mlir::LLVM::LoadOp>(loc, dst_ty, slot).getResult();
+            set(op.result, loaded);
+            return true;
+          }
           auto fn = ensure_runtime_fn(module_, builder_, "nrq_task_await_sync",
                                       builder_.getI64Type(), {llvm_ptr_type(ctx_)});
           mlir::Value bits =
@@ -8306,17 +8358,164 @@ class FunctionTranslator {
 
         if ((op.callee == "task.__await_extract" || op.callee == "task.__await_finish") &&
             args.size() == 1) {
+          // The suspension stores the handle as a word so it survives the return
+          // an `await` performs, but `task.join` extracts a handle that is still
+          // the 'Task<T>' value itself; both forms narrow to the same word here.
+          mlir::Value handle_bits = args[0];
+          if (handle_bits.getType() != builder_.getI64Type()) {
+            handle_bits = builder_.create<mlir::LLVM::PtrToIntOp>(
+                loc, builder_.getI64Type(), handle_bits).getResult();
+          }
           auto from_i64 = ensure_runtime_fn(module_, builder_, "nrq_task_handle_from_i64",
                                             llvm_ptr_type(ctx_),
                                             {builder_.getI64Type()});
           mlir::Value handle_ptr =
-              builder_.create<mlir::LLVM::CallOp>(loc, from_i64, mlir::ValueRange{args[0]})
+              builder_.create<mlir::LLVM::CallOp>(loc, from_i64, mlir::ValueRange{handle_bits})
                   .getResult();
+          mlir::Type dst_ty = op.result.is_valid()
+                                  ? tir_type_to_mlir(op.result.type, ctx_, builder_)
+                                  : mlir::Type{};
+          if (aggregate_word(dst_ty)) {
+            mlir::Value slot = alloca_at_entry(dst_ty, loc);
+            mlir::Value bytes = builder_.create<mlir::LLVM::ConstantOp>(
+                loc, builder_.getI64Type(),
+                builder_.getI64IntegerAttr(static_cast<int64_t>(
+                    type_size(op.result.type)))).getResult();
+            auto agg_fn = ensure_runtime_fn(
+                module_, builder_, "nrq_task_extract_aggregate",
+                builder_.getI64Type(),
+                {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_), builder_.getI64Type()});
+            builder_.create<mlir::LLVM::CallOp>(
+                loc, agg_fn, mlir::ValueRange{handle_ptr, slot, bytes});
+            mlir::Value loaded =
+                builder_.create<mlir::LLVM::LoadOp>(loc, dst_ty, slot).getResult();
+            set(op.result, loaded);
+            return true;
+          }
           auto ext_fn = ensure_runtime_fn(module_, builder_, "nrq_task_extract_result",
                                           builder_.getI64Type(), {llvm_ptr_type(ctx_)});
           mlir::Value bits =
               builder_.create<mlir::LLVM::CallOp>(loc, ext_fn, mlir::ValueRange{handle_ptr})
                   .getResult();
+          if (op.result.is_valid()) {
+            set(op.result, unpack_from_i64(bits, op.result.type));
+          }
+          return true;
+        }
+
+        // `task.join` and `task.select` lower to one multi-wait suspension and a
+        // per-handle extraction on resumption. The runtime entry points are
+        // fixed at four handles, so a shorter list is padded with nulls, which
+        // the wait skips; no caller-side array and no polling loop is involved.
+        auto pad_handles = [&](const std::vector<mlir::Value>& values) {
+          std::vector<mlir::Value> handles;
+          handles.reserve(4);
+          for (mlir::Value value : values) {
+            if (value.getType() != llvm_ptr_type(ctx_)) {
+              value = builder_.create<mlir::LLVM::IntToPtrOp>(
+                  loc, llvm_ptr_type(ctx_), value).getResult();
+            }
+            handles.push_back(value);
+          }
+          mlir::Value none = builder_.create<mlir::LLVM::ZeroOp>(
+              loc, llvm_ptr_type(ctx_)).getResult();
+          while (handles.size() < 4) handles.push_back(none);
+          return handles;
+        };
+        auto to_i64 = [&](mlir::Value value) -> mlir::Value {
+          if (value.getType() == builder_.getI64Type()) return value;
+          if (mlir::isa<mlir::IntegerType>(value.getType())) {
+            const unsigned bits = value.getType().getIntOrFloatBitWidth();
+            return bits < 64
+                       ? builder_.create<mlir::LLVM::SExtOp>(
+                             loc, builder_.getI64Type(), value).getResult()
+                       : builder_.create<mlir::LLVM::TruncOp>(
+                             loc, builder_.getI64Type(), value).getResult();
+          }
+          return builder_.create<mlir::LLVM::PtrToIntOp>(
+              loc, builder_.getI64Type(), value).getResult();
+        };
+
+        if ((op.callee == "task.__await_suspend_join" ||
+             op.callee == "task.__await_suspend_select") &&
+            !args.empty()) {
+          const bool join_form = op.callee == "task.__await_suspend_join";
+          std::vector<mlir::Value> handles = pad_handles(args);
+          mlir::Value count = builder_.create<mlir::LLVM::ConstantOp>(
+              loc, builder_.getI64Type(),
+              builder_.getI64IntegerAttr(static_cast<int64_t>(args.size())))
+                                   .getResult();
+          auto wait_fn = ensure_runtime_fn(
+              module_, builder_,
+              join_form ? "nrq_task_suspend_many_all"
+                        : "nrq_task_suspend_many_any",
+              builder_.getI32Type(),
+              {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_), llvm_ptr_type(ctx_),
+               llvm_ptr_type(ctx_), builder_.getI64Type()});
+          mlir::Value rc = builder_.create<mlir::LLVM::CallOp>(
+              loc, wait_fn,
+              mlir::ValueRange{handles[0], handles[1], handles[2], handles[3],
+                               count})
+                               .getResult();
+          if (op.result.is_valid()) {
+            set(op.result, adapt_runtime_result(rc, op.result.type, loc));
+          }
+          return true;
+        }
+
+        if (op.callee == "task.__wait_index") {
+          auto index_fn = ensure_runtime_fn(module_, builder_,
+                                            "nrq_task_wait_index",
+                                            builder_.getI64Type(), {});
+          mlir::Value index = builder_.create<mlir::LLVM::CallOp>(
+              loc, index_fn, mlir::ValueRange{}).getResult();
+          if (op.result.is_valid()) {
+            set(op.result, adapt_runtime_result(index, op.result.type, loc));
+          }
+          return true;
+        }
+
+        if (op.callee == "task.__await_extract_at" && args.size() >= 2) {
+          mlir::Value index = to_i64(args.back());
+          std::vector<mlir::Value> named(args.begin(), args.end() - 1);
+          std::vector<mlir::Value> handles = pad_handles(named);
+          mlir::Value count = builder_.create<mlir::LLVM::ConstantOp>(
+              loc, builder_.getI64Type(),
+              builder_.getI64IntegerAttr(static_cast<int64_t>(named.size())))
+                                   .getResult();
+          mlir::Type dst_ty = op.result.is_valid()
+                                  ? tir_type_to_mlir(op.result.type, ctx_, builder_)
+                                  : mlir::Type{};
+          if (aggregate_word(dst_ty)) {
+            mlir::Value slot = alloca_at_entry(dst_ty, loc);
+            mlir::Value bytes = builder_.create<mlir::LLVM::ConstantOp>(
+                loc, builder_.getI64Type(),
+                builder_.getI64IntegerAttr(static_cast<int64_t>(
+                    type_size(op.result.type)))).getResult();
+            auto winner_fn = ensure_runtime_fn(
+                module_, builder_, "nrq_task_extract_at_into",
+                builder_.getI64Type(),
+                {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_), llvm_ptr_type(ctx_),
+                 llvm_ptr_type(ctx_), builder_.getI64Type(), builder_.getI64Type(),
+                 llvm_ptr_type(ctx_), builder_.getI64Type()});
+            builder_.create<mlir::LLVM::CallOp>(
+                loc, winner_fn,
+                mlir::ValueRange{handles[0], handles[1], handles[2], handles[3],
+                                 count, index, slot, bytes});
+            mlir::Value loaded =
+                builder_.create<mlir::LLVM::LoadOp>(loc, dst_ty, slot).getResult();
+            set(op.result, loaded);
+            return true;
+          }
+          auto winner_fn = ensure_runtime_fn(
+              module_, builder_, "nrq_task_extract_at", builder_.getI64Type(),
+              {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_), llvm_ptr_type(ctx_),
+               llvm_ptr_type(ctx_), builder_.getI64Type(), builder_.getI64Type()});
+          mlir::Value bits = builder_.create<mlir::LLVM::CallOp>(
+              loc, winner_fn,
+              mlir::ValueRange{handles[0], handles[1], handles[2], handles[3],
+                               count, index})
+                                 .getResult();
           if (op.result.is_valid()) {
             set(op.result, unpack_from_i64(bits, op.result.type));
           }

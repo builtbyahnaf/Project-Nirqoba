@@ -1,0 +1,33 @@
+// `task.join` waits for every handle in the list and yields their results in
+// the order written, even when the tasks produce different types.
+
+async int function add_later(int base, int extra) {
+    await task.sleep(2);
+    return base + extra;
+}
+
+async double function scale_later(int value) {
+    await task.sleep(1);
+    return (value as double) * 0.5;
+}
+
+async (int, double) function gather(int base) {
+    Task<int> numbers = launch add_later(base, 7);
+    Task<double> ratio = launch_io scale_later(base);
+    (int, double) both = await task.join(numbers, ratio);
+    print(both.0);
+    print(both.1);
+    return both;
+}
+
+int function main() {
+    task.configure(2, 2);
+    task_scope {
+        Task<(int, double)> job = launch gather(9);
+        (int, double) out = await job;
+        print(out.0);
+        print(out.1);
+    }
+    print(task.active_count());
+    return 0;
+}

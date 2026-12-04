@@ -1,0 +1,24 @@
+// An async function may hand back an aggregate. A tuple cannot travel in the
+// single result word the scalar channel uses, so the producer boxes it and the
+// awaiting side copies it back out: the whole pair arrives, not just one half.
+
+async (int, int) function accumulate(int start) {
+    var (int, int) pair = (0, 0);
+    await task.sleep(1);
+    pair.0 = start;
+    pair.1 = pair.0 * 2;
+    await task.sleep(1);
+    pair.0 = pair.0 + 1;
+    return pair;
+}
+
+int function main() {
+    task_scope {
+        Task<(int, int)> running = launch accumulate(5);
+        (int, int) total = await running;
+        print(total.0);
+        print(total.1);
+    }
+    print(task.active_count());
+    return 0;
+}

@@ -2952,7 +2952,8 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
       binding_type = boxed;
       nullable_scalar_binding = true;
     } else if (is_null_pointer_literal(declaration.initializer()) &&
-               (annotation.is_pointer() || annotation.is_task())) {
+               (annotation.is_pointer() || annotation.is_task() ||
+                annotation.is_owned_string())) {
       // Pointers are non-nullable by default, so holding nullptr requires '@Nullable'.
       if (annotation.is_pointer() && !declaration.is_nullable()) {
         diagnostics_.error(diag::kTypeMismatch, declaration.initializer().location(),
@@ -8649,7 +8650,23 @@ Type TypeChecker::check_tuple_literal(TupleLiteralExpr& expr) {
   vector<Type> element_types;
   element_types.reserve(expr.elements().size());
   bool ok = true;
-  for (const ExprPtr& elem : expr.elements()) {
+  // A tuple being initialized where a tuple is expected can start an owning
+  // element as a null owner, exactly as a single owning binding can.
+  const bool expected_tuple =
+      expected_value_type_.is_valid() && expected_value_type_.is_tuple() &&
+      expected_value_type_.tuple_elements().size() == expr.elements().size();
+  for (std::size_t element_index = 0; element_index < expr.elements().size();
+       ++element_index) {
+    const ExprPtr& elem = expr.elements()[element_index];
+    if (expected_tuple && is_null_pointer_literal(*elem) &&
+        expected_value_type_.tuple_elements()[element_index]
+            .is_owned_string()) {
+      const Type element =
+          expected_value_type_.tuple_elements()[element_index];
+      const_cast<Expr&>(*elem).set_type(element);
+      element_types.push_back(element);
+      continue;
+    }
     Type t = check_expression(const_cast<Expr&>(*elem));
     element_types.push_back(t);
     if (!t.is_valid()) ok = false;
@@ -9303,7 +9320,8 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
                  !(is_null_pointer_literal(*kv.second) &&
                    (resolve_aggregate_type(field_def->type).is_pointer() ||
                     resolve_aggregate_type(field_def->type).is_managed_pointer() ||
-                    resolve_aggregate_type(field_def->type).is_task())) &&
+                    resolve_aggregate_type(field_def->type).is_task() ||
+                    resolve_aggregate_type(field_def->type).is_owned_string())) &&
                  !(resolve_aggregate_type(field_def->type).is_owned_pointer() &&
                    init_type.is_pointer() && !init_type.is_owned_pointer() &&
                    init_type.element_type() ==
@@ -9322,7 +9340,7 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
         // holds a pointer word where the layout expects one.
         const Type field_type = resolve_aggregate_type(field_def->type);
         if (field_type.is_pointer() || field_type.is_managed_pointer() ||
-            field_type.is_task())
+            field_type.is_task() || field_type.is_owned_string())
           const_cast<Expr&>(*kv.second).set_type(field_type);
       }
       if (field_def)
@@ -10210,13 +10228,91 @@ Type TypeChecker::check_call(CallExpr& call) {
     }
     if (name == "task.__await_extract") {
       if (!require_arity(1)) return Type::error();
-      check_expression(const_cast<Expr&>(*call.arguments()[0]));
+      const Type handle_t = check_expression(const_cast<Expr&>(*call.arguments()[0]));
       if (call.has_generic_argument()) {
         const Type result_t = resolve_aggregate_type(call.generic_argument());
         call.set_generic_argument(result_t);
         return result_t;
       }
+      // Without an explicit type the handle names what it produces, so a joined
+      // tuple's element type comes from its task rather than from the writer.
+      if (handle_t.is_valid() && handle_t.is_task()) return handle_t.element_type();
       return Type::int_type();
+    }
+    if (name == "task.__await_suspend_join" ||
+        name == "task.__await_suspend_select") {
+      // One to four named handles; the parser expands a wider list instead of
+      // lowering it, so a call that reaches Sema is already bounded.
+      if (call.arguments().empty() || call.arguments().size() > 4) {
+        diagnostics_.error(diag::kPrintArity, call.location(),
+                           "'" + name + "' takes between one and four task handles");
+      }
+      for (const ExprPtr& argument : call.arguments()) {
+        const Type handle_t = check_expression(const_cast<Expr&>(*argument));
+        if (handle_t.is_valid() && !handle_t.is_task()) {
+          diagnostics_.error(diag::kTypeMismatch, argument->location(),
+                             "'" + name + "' expects 'Task<T>' handles, found '" +
+                                 handle_t.to_string() + "'");
+        }
+      }
+      return Type::bool_type();
+    }
+    if (name == "task.__wait_index") {
+      if (!require_arity(0)) return Type::int_type();
+      return Type::int_type();
+    }
+    if (name == "task.__await_extract_at") {
+      if (call.arguments().size() < 2) {
+        diagnostics_.error(diag::kPrintArity, call.location(),
+                           "'task.__await_extract_at' takes the handle list and a "
+                           "winner index");
+        for (const ExprPtr& argument : call.arguments())
+          check_expression(const_cast<Expr&>(*argument));
+        return Type::error();
+      }
+      Type element = Type::error();
+      for (std::size_t i = 0; i + 1 < call.arguments().size(); ++i) {
+        const Type handle_t =
+            check_expression(const_cast<Expr&>(*call.arguments()[i]));
+        if (!handle_t.is_valid()) continue;
+        if (!handle_t.is_task()) {
+          diagnostics_.error(diag::kTypeMismatch,
+                             call.arguments()[i]->location(),
+                             "'task.select' expects 'Task<T>' handles, found '" +
+                                 handle_t.to_string() + "'");
+          continue;
+        }
+        if (element.is_valid() && handle_t.element_type() != element) {
+          diagnostics_.error(
+              diag::kTypeMismatch, call.arguments()[i]->location(),
+              "'task.select' needs homogeneous handles: '#" +
+                  std::to_string(i) + "' produces '" +
+                  handle_t.element_type().to_string() + "' but '#0' produces '" +
+                  element.to_string() + "'");
+          continue;
+        }
+        if (!element.is_valid()) element = handle_t.element_type();
+      }
+      const Type index_t =
+          check_expression(const_cast<Expr&>(*call.arguments().back()));
+      if (index_t.is_valid() && !index_t.is_integer()) {
+        diagnostics_.error(diag::kTypeMismatch,
+                           call.arguments().back()->location(),
+                           "'task.select' winner index is an int");
+      }
+      return element.is_valid() ? element : Type::error();
+    }
+    if (name == "task.join" || name == "task.select") {
+      // The parser expands a direct `await task.join(...)` inside an async
+      // function into a multi-wait before Sema runs, so one reaching here was
+      // written where nothing can suspend.
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      diagnostics_.error(
+          diag::kInvalidAwait, call.location(),
+          "'" + name + "' must be awaited directly inside an 'async' function: " +
+              "write 'let pair: (int, int) = await " + name + "(a, b)'");
+      return Type::error();
     }
     if (name == "task.__await_finish" || name == "task.__release_raw" ||
         name == "task.__set_result") {
