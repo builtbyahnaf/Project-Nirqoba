@@ -1,61 +1,51 @@
-# Phase 0.977-beta — status, not a release
+# Phase 0.977-beta — status
 
 The release label was **not** moved: the compiler still reports
 `0.975-beta (Phase 16)`.
 
-## What landed (green tree)
+## Async class methods: working
 
-| # | Item | Where |
-|---|------|-------|
-| 1 | The compiler's own `AsyncState_<name>` struct may hold a pointer or an owned aggregate, where a source aggregate cannot | `Sema/TypeChecker.cpp` |
-| 2 | The receiver's borrow kind is kept on the machine field, so teardown does not release it | `TIR/Builder.cpp` |
-| 3 | The factory may return the machine even though it holds a borrow | `Sema/TypeChecker.cpp` |
-| 4 | `self` inside an `await` operand, and inside the callee of a method call, is rewritten to the machine's field | `Frontend/Parser.cpp` |
-| 5 | `launch value.method(...)` looks the class method up instead of failing on the call spelling | `Sema/TypeChecker.cpp` |
+A class method may now be `async`, mutate `self` before and after each
+suspension, and be started with `launch instance.method(...)`.
 
-Unit suite 596/596 and integration suite 974/974 are green; no existing fixture
-changed behaviour.
+The bug was phase ordering, twice over:
 
-## What still blocks `async` class methods
+1. `self.method(...)` reaches Sema as the *single callee string*
+   `self.method`, because a name before a dot is read as part of the call.
+   The binding rewriter only rewrote expressions, so the receiver inside that
+   string was never projected onto the machine's field, and method resolution
+   ran against `AsyncState_<name>` instead of the class.
+2. The rewriter then projected the head twice (`self.self.self`), because the
+   whole body is already rewritten before the `await` statement is rewritten
+   again in place.
 
-A fixture for the release would be:
+The fix splits a dotted callee into a receiver expression plus a member name
+during the rewrite (`CallExpr::set_callee`), so the head becomes `self.self`
+exactly once and `check_call` resolves the class method on the receiver's
+pointer target. `launch` reads the same head to find the class method and
+checks that method for the `async` modifier.
 
-```nirqoba
-class Counter {
-    int value;
+`tests/integration/positive/async_class_method_state` exercises it with two
+suspensions between mutations, and prints `7` and `7` for the task result and
+the instance field.
 
-    int function bump(int step) {
-        self.value = self.value + step;
-        return self.value;
-    }
+## Not implemented: `join` and `select`
 
-    async int function step_twice(int step) {
-        self.value = self.value + step;
-        var int paused = await self.bump(step);
-        self.value = self.value + 1;
-        return paused + self.value;
-    }
-}
-```
+Neither combinator exists. `lib/std/task.nrqba` does not exist either: `task.*`
+is a compiler-recognised namespace, not a module, and no runtime entry point
+waits on several handles at once — `runtime/` exposes only
+`nrq_task_suspend_on`, `nrq_task_resolve`, `nrq_task_pending` and
+`nrq_task_poll_step_status` for a single task. A real `join`/`select` therefore
+needs a scheduler-side wait-any/wait-all entry point plus result-carrying
+lowering, which this phase did not attempt.
 
-It does not compile yet. Two gaps remain:
-
-1. `self.bump(step)` inside the machine body is still dispatched against the
-   machine (`AsyncState_<name>`) instead of the receiver field. The rewrite runs,
-   but the indirect call that remains resolves the method on the machine's type.
-2. `launch counter.step_twice(5)` still reports that the call is not an async
-   function, even after checking the receiver first and looking the method up in
-   the class catalog.
-
-## Not started
-
-`join` and `select` are not implemented: no `task.join`, `task.select` or
-`lib/std/task.nrqba` exists yet. The scheduler already exposes
-`task.__await_prepare_*`, `task.__await_suspend` and `task.__poll_step_status`,
-which is where both combinators would be built.
+The cheapest in-language approximation, a polling loop over
+`channel.try_receive` plus `await task.sleep(...)`, would not have been a
+combinator: it would not await `Task` handles, and it would not return one
+tuple of results.
 
 ## Verification
 
 - `nirqoba --version`: `0.975-beta (Phase 16)`.
 - Unit suite: green (596).
-- Integration suite: green (974).
+- Integration suite: green (975, including the new fixture).
