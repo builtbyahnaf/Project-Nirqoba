@@ -67,6 +67,9 @@ struct Task {
   nrq_task_step_fn step_fn = nullptr;
 
   int64_t result_bits = 0;
+  // Set when the result is an aggregate: the pointer in `result_bits` is a box
+  // this task owns and frees with itself.
+  void* result_box = nullptr;
   int64_t error_code = 0;
 
   TaskScope* parent_scope = nullptr;
@@ -216,6 +219,7 @@ void release_task(Task* task) {
     }
     for (WaitGroup* group : groups) release_wait_group(group);
     if (task->frame) std::free(task->frame);
+    if (task->result_box) std::free(task->result_box);
     delete task;
   }
 }
@@ -1019,10 +1023,7 @@ void* nrq_task_io_work(int64_t milliseconds, int64_t payload) {
   return spawn_timer_task(milliseconds, payload);
 }
 
-int64_t nrq_task_await_sync(void* handle) {
-  Task* task = static_cast<Task*>(handle);
-  if (!task) return 0;
-
+void wait_for_completion(Task* task) {
   if (tls_is_worker_thread) {
     // Work-helping loop prevents worker pool starvation when a worker waits
     // synchronously on a child task.
@@ -1041,6 +1042,13 @@ int64_t nrq_task_await_sync(void* handle) {
     std::unique_lock<std::mutex> lock(task->mutex);
     task->done_cv.wait(lock, [&] { return task->is_terminal(); });
   }
+}
+
+int64_t nrq_task_await_sync(void* handle) {
+  Task* task = static_cast<Task*>(handle);
+  if (!task) return 0;
+
+  wait_for_completion(task);
 
   int64_t res = 0;
   {
@@ -1048,6 +1056,29 @@ int64_t nrq_task_await_sync(void* handle) {
     res = task->result_bits;
   }
   return res;
+}
+
+int64_t nrq_task_await_sync_aggregate(void* handle, void* dst, int64_t size) {
+  if (dst == nullptr || size <= 0) return 1;
+  std::memset(dst, 0, static_cast<std::size_t>(size));
+  Task* task = static_cast<Task*>(handle);
+  if (!task) return 1;
+
+  wait_for_completion(task);
+
+  TaskState st = TaskState::Completed;
+  int64_t res = 0;
+  {
+    std::lock_guard<std::mutex> lock(task->mutex);
+    st = task->state;
+    res = task->result_bits;
+  }
+  if (st != TaskState::Completed) return 1;
+  if (res != 0) {
+    std::memcpy(dst, reinterpret_cast<const void*>(static_cast<uintptr_t>(res)),
+                static_cast<std::size_t>(size));
+  }
+  return 0;
 }
 
 // Shared body of `nrq_task_suspend_any` and `nrq_task_suspend_all`: register the
@@ -1062,15 +1093,35 @@ int32_t suspend_many(void** raw_handles, int64_t count, int32_t any_mode) {
   group->handles.reserve(static_cast<size_t>(count));
 
   int64_t registered = 0;
+  int64_t satisfied = -1;
   for (int64_t i = 0; i < count; ++i) {
     Task* handle = static_cast<Task*>(raw_handles[i]);
     if (handle == nullptr) continue;
     group->handles.push_back(handle);
     std::lock_guard<std::mutex> lock(handle->mutex);
-    if (handle->is_terminal()) continue;
+    if (handle->is_terminal()) {
+      // A wait-any whose handle is already finished has nothing to park for:
+      // the winner is this handle, in argument order.
+      if (any_mode != 0 && satisfied < 0) satisfied = i;
+      continue;
+    }
     retain_wait_group(group);
     handle->group_waiters.push_back(group);
     ++registered;
+  }
+
+  if (any_mode != 0 && satisfied >= 0) {
+    // Drop the registrations gathered on the handles that are still running and
+    // name the finished one, so `task.select` reports the right winner without
+    // suspending at all.
+    for (Task* handle : group->handles) {
+      if (detach_wait_group(group, handle)) release_wait_group(group);
+    }
+    delete group;
+    if (current != nullptr) {
+      current->wait_index.store(satisfied, std::memory_order_relaxed);
+    }
+    return 0;
   }
 
   if (registered == 0) {
@@ -1244,6 +1295,98 @@ int64_t nrq_task_extract_result(void* target_handle) {
     return 0;
   }
   return res;
+}
+
+void* nrq_task_result_box(int64_t size) {
+  return std::malloc(static_cast<std::size_t>(size > 0 ? size : 1));
+}
+
+void nrq_task_set_current_result_box(void* box) {
+  Task* current = tls_current_task;
+  if (!current) {
+    if (box != nullptr) std::free(box);
+    return;
+  }
+  std::lock_guard<std::mutex> lock(current->mutex);
+  current->result_bits =
+      static_cast<int64_t>(reinterpret_cast<uintptr_t>(box));
+  if (current->result_box != box) {
+    if (current->result_box != nullptr) std::free(current->result_box);
+    current->result_box = box;
+  }
+}
+
+int64_t nrq_task_extract_aggregate(void* target_handle, void* dst,
+                                   int64_t size) {
+  if (dst == nullptr || size <= 0) return 1;
+  const std::size_t bytes = static_cast<std::size_t>(size);
+  std::memset(dst, 0, bytes);
+
+  Task* target = static_cast<Task*>(target_handle);
+  if (!target) return 1;
+
+  TaskState st = TaskState::Completed;
+  int64_t res = 0;
+  int64_t err = 0;
+  {
+    std::lock_guard<std::mutex> lock(target->mutex);
+    st = target->state;
+    res = target->result_bits;
+    err = target->error_code;
+  }
+
+  Task* current = tls_current_task;
+  if (st == TaskState::Failed) {
+    if (current) {
+      {
+        std::lock_guard<std::mutex> lock(current->mutex);
+        current->error_code = err != 0 ? err : 1;
+      }
+      tls_step_status = NRQ_TASK_STEP_FAILED;
+    }
+    return 1;
+  }
+  if (st == TaskState::Cancelled) {
+    if (current) tls_step_status = NRQ_TASK_STEP_CANCELLED;
+    return 1;
+  }
+  if (res != 0) {
+    std::memcpy(dst, reinterpret_cast<const void*>(static_cast<uintptr_t>(res)),
+                bytes);
+  }
+  return 0;
+}
+
+namespace {
+
+// The handle a `task.select` names as the winner, or null when the index falls
+// outside the handles actually passed.
+Task* select_winner(void* h0, void* h1, void* h2, void* h3, int64_t count,
+                    int64_t index) {
+  if (index < 0 || index >= count || count > 4) return nullptr;
+  void* handles[4] = {h0, h1, h2, h3};
+  return static_cast<Task*>(handles[index]);
+}
+
+}  // namespace
+
+int64_t nrq_task_extract_at(void* h0, void* h1, void* h2, void* h3,
+                            int64_t count, int64_t index) {
+  Task* winner = select_winner(h0, h1, h2, h3, count, index);
+  if (!winner) return 0;
+  return nrq_task_extract_result(static_cast<void*>(winner));
+}
+
+int64_t nrq_task_extract_at_into(void* h0, void* h1, void* h2, void* h3,
+                                 int64_t count, int64_t index, void* dst,
+                                 int64_t size) {
+  Task* winner = select_winner(h0, h1, h2, h3, count, index);
+  if (!winner) {
+    if (dst != nullptr && size > 0)
+      std::memset(dst, 0, static_cast<std::size_t>(size));
+    return 1;
+  }
+  return nrq_task_extract_aggregate(static_cast<void*>(winner), dst, size);
 }
 
 int64_t nrq_task_handle_to_i64(void* handle) {

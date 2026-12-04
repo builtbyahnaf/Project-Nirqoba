@@ -90,6 +90,26 @@ int32_t nrq_task_suspend_many_all(void* h0, void* h1, void* h2, void* h3,
 int32_t nrq_task_suspend_many_any(void* h0, void* h1, void* h2, void* h3,
                                   int64_t count);
 int64_t nrq_task_wait_index(void);
+
+// Aggregate task results. A `Task<(A, B)>` cannot travel in the single 64-bit
+// word the scalar result channel uses, so the producer boxes the value and the
+// consumer copies it back out. The box belongs to the task and is released with
+// it, which keeps a result readable more than once and frees a result nobody
+// awaited.
+void* nrq_task_result_box(int64_t size);
+void nrq_task_set_current_result_box(void* box);
+// Copies a completed aggregate result into `dst`, zeroing the slot first and
+// answering 1 when the task failed or was cancelled, so the caller can read its
+// slot on every path.
+int64_t nrq_task_extract_aggregate(void* target_handle, void* dst, int64_t size);
+int64_t nrq_task_await_sync_aggregate(void* handle, void* dst, int64_t size);
+// `task.select`: read the result of the handle the wait resumed on. `count` is
+// the number of handles named, `index` the one `nrq_task_wait_index` reported.
+int64_t nrq_task_extract_at(void* h0, void* h1, void* h2, void* h3,
+                            int64_t count, int64_t index);
+int64_t nrq_task_extract_at_into(void* h0, void* h1, void* h2, void* h3,
+                                 int64_t count, int64_t index, void* dst,
+                                 int64_t size);
 void nrq_task_yield_current(void);
 int32_t nrq_task_check_cancel(void);
 void nrq_task_set_current_result(int64_t bits);
