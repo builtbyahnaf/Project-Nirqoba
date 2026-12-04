@@ -1,0 +1,31 @@
+// The machine of an `async` method keeps the receiver in its own state struct,
+// so `self` survives every suspension and each mutation reaches the instance.
+
+class Counter {
+    int value;
+
+    int function bump(int step) {
+        self.value = self.value + step;
+        return self.value;
+    }
+
+    async int function step_twice(int step) {
+        self.value = self.value + step;
+        await task.sleep(5);
+        self.value = self.value + 1;
+        await task.sleep(5);
+        self.value = self.value + 1;
+        return self.value;
+    }
+}
+
+int function main() {
+    var Counter counter = Counter { value: 0 };
+    task_scope {
+        Task<int> running = launch counter.step_twice(5);
+        int total = await running;
+        print(total);
+    }
+    print(counter.value);
+    return 0;
+}
