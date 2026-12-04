@@ -29,6 +29,23 @@ checks that method for the `async` modifier.
 suspensions between mutations, and prints `7` and `7` for the task result and
 the instance field.
 
+## Tuples: working, including owning elements
+
+The frontend already parsed tuple types, literals and `.N` element access, and
+the type model already had `TypeKind::Tuple`. What was missing was ownership:
+a tuple literal lowered to an aggregate pack with no field-release metadata, so
+scope exit freed none of its implementing elements; the teardown walk looked up
+field types by declared name and a tuple has no declaration; and a tuple
+returned from a function was initialized by a call, so the binding never
+installed a field walk at all.
+
+All three are fixed. `tests/integration/positive/tuple_basics` builds, indexes,
+passes and returns tuples of mixed element types, and
+`tests/integration/positive/tuple_owned_string_drop` holds `string_owned` and a
+recursive `List<int>`, reassigns a tuple to prove the replaced value is freed,
+returns an owning tuple to a caller, and reaches `0` live text buffers at every
+scope exit. `gc_tuple_layout` continues to cover managed pointers inside tuples.
+
 ## Not implemented: `join` and `select`
 
 Neither combinator exists. `lib/std/task.nrqba` does not exist either: `task.*`
@@ -47,5 +64,6 @@ tuple of results.
 ## Verification
 
 - `nirqoba --version`: `0.975-beta (Phase 16)`.
-- Unit suite: green (596).
-- Integration suite: green (975, including the new fixture).
+- Unit suite: green (598, including wait-any and wait-all).
+- Integration suite: green (977, including the tuple fixtures and the async
+  class-method fixture).
