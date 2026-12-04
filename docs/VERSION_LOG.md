@@ -12,6 +12,66 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.981-beta
+
+### Summary of Changes (since `0.975-beta`)
+
+Release label `0.975-beta` -> `0.981-beta`. Async state machines keep tuples and
+owning elements, task results carry aggregates, and `task.join` / `task.select`
+gather or race several tasks without a polling loop.
+
+**Async class methods.** A method may be `async`, mutate `self` across
+suspensions and be started with `launch instance.method(...)`. A dotted callee is
+split into a receiver and a member name before the machine rewrite, so the
+receiver becomes `self.self` exactly once. The receiver stays a borrow on the
+machine's field and is not released when the machine dies.
+
+**Tuples.** Tuples are a native aggregate (`TypeKind::Tuple`): they are built,
+indexed, passed and returned as one value, and they own their managed elements.
+The aggregate pack records which positions need a release, the teardown walk has
+a field table for them, and a tuple binding that owns elements is the owner of
+what it carries - including an `owned ptr` node and a `string_owned` text. A
+tuple that crosses a suspension is a machine field: `async_zero_value` builds its
+zero element by element.
+
+**Task results are no longer one word.** A `Task<(A, B)>` boxes its result: the
+step adapter stores the aggregate in a box the task owns, and both the suspending
+and the blocking await copy it into the awaiting frame. A failed or cancelled
+task leaves a zeroed slot instead of a null load, and the box is freed with the
+task. `positive/accumulate` returns a tuple from an async function and awaits
+it.
+
+**Owning elements in the machine.** `async_zero_value` starts a `string_owned` as
+a null owner, so an owning binding (and a tuple that contains one) can be hoisted
+into `AsyncState_<name>`. The runtime text release is null-safe, so a machine
+cancelled before it filled the field frees nothing. A suspension return no longer
+runs the step's lexical cleanups, which used to destroy hoisted state before the
+next step read it.
+
+**`task.join(t1, ..., t4)`.** One to four named handles of any `Task<T>`. The
+parser expands the call at its suspension point, the runtime parks the coroutine
+on `nrq_task_suspend_many_all`, and resumption extracts one result per handle in
+the order written, producing a tuple of the yield types.
+
+**`task.select(h1, ..., h4)`.** The handles must produce the same `T`. The call
+parks on `nrq_task_suspend_many_any`, `nrq_task_wait_index` names the winner -
+including a handle that had already finished when the wait began - and
+`(index, value)` is built from that handle only. The losing task is untouched and
+can still be awaited.
+
+**Diagnostics.** `NRQ3015` rejects heterogeneous `select` handles; `NRQ3038`
+reports a combinator written where nothing can suspend.
+
+**Verification.** Unit 599 and integration 984: four new positive fixtures
+(`accumulate`, `async_join_combinator`, `async_select_combinator`,
+`async_owned_tuple_local`) and two new negative ones.
+
+**Still open.** A finished machine frame is freed without running a field
+destructor, so an owning value still held by hoisted state at machine death is
+not released; the suspension path no longer frees it early either.
+
+---
+
 ## Version 0.975-beta
 
 ### Summary of Changes (since `0.972-beta`)
