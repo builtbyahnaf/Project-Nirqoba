@@ -466,6 +466,9 @@ class AsyncBindingRewriter {
         return;
       case Expr::Kind::Call: {
         auto& call = static_cast<CallExpr&>(*expression);
+        // `value.method(...)` is an indirect call through the member access, so
+        // the receiver sits inside the callee expression rather than beside it.
+        rewrite_expression(call.callee_expr_ref());
         rewrite_expression(call.receiver_ref());
         for (ExprPtr& argument : call.arguments_mut()) rewrite_expression(argument);
         return;
@@ -509,6 +512,10 @@ struct AsyncMachineField {
   // The value the field starts with: the argument the parameter was passed, or
   // the zero of a local's type.
   ExprPtr initial;
+  // A receiver or a `borrow ptr` binding is held by address: the machine keeps
+  // the pointer but does not release it when the machine dies.
+  bool borrowed = false;
+  bool mutable_borrow = false;
 };
 
 StmtPtr async_finish_machine(const SourceLocation& location) {
@@ -529,14 +536,10 @@ void desugar_async_function(FunctionDecl& function, Program& program,
   if (!function.has_body()) return;
   const SourceLocation location = function.location();
 
-  if (!function.parameters().empty() && function.parameters().front().name == "self") {
-    // The receiver has to become a machine field so it survives a suspension,
-    // and aggregate fields cannot hold a pointer yet.
-    diagnostics.error(diag::kAsyncUnsupported, location,
-                      "'async' is not supported on class methods: the machine "
-                      "cannot store the receiver in its aggregate state yet");
-    return;
-  }
+  // A method's receiver is a `borrow ptr` (or `borrow mut ptr`) to the
+  // instance. It is hoisted like every other parameter: the machine is the
+  // compiler's own state struct, which may hold a pointer, so the receiver
+  // survives every suspension and the body reads it back through `self.self`.
 
   const Type result_type = function.return_type();
   const bool has_result = !result_type.is_void();
@@ -555,7 +558,8 @@ void desugar_async_function(FunctionDecl& function, Program& program,
     }
     fields.push_back(AsyncMachineField{
         parameter.name, parameter.type,
-        std::make_unique<NameExpr>(parameter.location, parameter.name)});
+        std::make_unique<NameExpr>(parameter.location, parameter.name),
+        parameter.borrowed, parameter.mutable_borrow});
     hoisted.insert(parameter.name);
   }
   for (const StmtPtr& statement : function.body_ref().statements()) {
@@ -591,7 +595,7 @@ void desugar_async_function(FunctionDecl& function, Program& program,
     hoisted_types.emplace(field.name, field.type);
     if (field.type.is_task()) hoisted_task_fields.push_back(field.name);
   }
-  AsyncBindingRewriter(hoisted).rewrite_block(function.body_ref());
+  AsyncBindingRewriter binding_rewriter(hoisted);
 
   BlockStmt& body = function.body_ref();
   std::vector<StmtPtr>& statements = body.statements();
@@ -745,8 +749,10 @@ void desugar_async_function(FunctionDecl& function, Program& program,
         auto& declaration = static_cast<VariableDeclarationStmt&>(*statement);
         if (allow_suspend && declaration.initializer().kind() == Expr::Kind::Await) {
           auto& awaited = static_cast<AwaitExpr&>(*declaration.initializer_ref());
+          ExprPtr awaited_operand = std::move(awaited.operand_ref());
+          binding_rewriter.rewrite_expression(awaited_operand);
           emit_await_suspension(
-              out, awaited.location(), std::move(awaited.operand_ref()),
+              out, awaited.location(), std::move(awaited_operand),
               async_field(declaration.location(), declaration.name()),
               declaration.annotation());
           continue;
@@ -770,8 +776,10 @@ void desugar_async_function(FunctionDecl& function, Program& program,
               if (it != hoisted_types.end()) expected = it->second;
             }
           }
+          ExprPtr awaited_operand = std::move(awaited.operand_ref());
+          binding_rewriter.rewrite_expression(awaited_operand);
           emit_await_suspension(out, awaited.location(),
-                                std::move(awaited.operand_ref()),
+                                std::move(awaited_operand),
                                 std::move(assignment.target_ref()), expected);
           continue;
         }
@@ -794,8 +802,10 @@ void desugar_async_function(FunctionDecl& function, Program& program,
           static_cast<const ExprStmt&>(*statement).expr().kind() == Expr::Kind::Await) {
         auto& expression_statement = static_cast<ExprStmt&>(*statement);
         auto& awaited = static_cast<AwaitExpr&>(*expression_statement.expr_ref());
+        ExprPtr awaited_operand = std::move(awaited.operand_ref());
+        binding_rewriter.rewrite_expression(awaited_operand);
         emit_await_suspension(out, awaited.location(),
-                              std::move(awaited.operand_ref()), nullptr,
+                              std::move(awaited_operand), nullptr,
                               Type::void_type());
         continue;
       }
@@ -948,6 +958,7 @@ void desugar_async_function(FunctionDecl& function, Program& program,
       !statements.empty() && statements.back()->kind() == Stmt::Kind::Return;
 
   auto rewritten_body_stmts = std::vector<StmtPtr>{};
+  binding_rewriter.rewrite_block(function.body_ref());
   rewrite_statements(statements, rewritten_body_stmts,
                      /*top_level=*/true, /*allow_suspend=*/true);
   if (!ends_with_return) {
@@ -985,7 +996,8 @@ void desugar_async_function(FunctionDecl& function, Program& program,
   construction.emplace_back(kAsyncStateField,
                             std::make_unique<IntegerLiteralExpr>(location, 0));
   for (AsyncMachineField& field : fields) {
-    machine_fields.push_back(Parameter{field.name, field.type, location});
+    machine_fields.push_back(Parameter{field.name, field.type, location,
+                                       field.borrowed, field.mutable_borrow});
     construction.emplace_back(field.name, std::move(field.initial));
   }
   for (AsyncMachineField& field : extra_fields) {

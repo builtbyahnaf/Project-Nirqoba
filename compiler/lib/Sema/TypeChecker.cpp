@@ -692,6 +692,14 @@ namespace {
 // prefix so a value of the interface type is distinguishable from the concrete
 // struct it was made from.
 constexpr const char* kInterfaceObjectPrefix = "__iface_";
+// The state struct of an `async` function is built by the compiler, not written
+// by the program. It holds the receiver and every binding that has to survive an
+// `await`, so it is allowed to hold a pointer or an owned aggregate where a
+// source aggregate cannot.
+bool is_async_state_struct(const std::string& name) {
+  constexpr const char* kPrefix = "AsyncState_";
+  return name.rfind(kPrefix, 0) == 0;
+}
 }  // namespace
 
 namespace {
@@ -4221,7 +4229,17 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
        assignment.target().kind() == Expr::Kind::Index) &&
       has_untracked_pointer_ownership(target_type,
                                       assignment.value().ownership()) &&
-      !is_null_pointer_literal(assignment.value())) {
+      !is_null_pointer_literal(assignment.value()) &&
+      !(assignment.target().kind() == Expr::Kind::MemberAccess &&
+        static_cast<const MemberAccessExpr&>(assignment.target())
+            .base()
+            .type()
+            .is_struct() &&
+        is_async_state_struct(
+            static_cast<const MemberAccessExpr&>(assignment.target())
+                .base()
+                .type()
+                .struct_name()))) {
     diagnostics_.error(diag::kTypeMismatch, assignment.value().location(),
                        "owned, shared, and borrowed pointers cannot be stored in aggregate fields");
     return;
@@ -6533,7 +6551,9 @@ void TypeChecker::check_return(ReturnStmt& statement) {
     }
   }
   const bool returns_borrowed = !current_return_borrow_parameter_.empty();
-  if (contains_borrowed_field(value_type) && !returns_borrowed) {
+  if (contains_borrowed_field(value_type) && !returns_borrowed &&
+      !(value_type.is_struct() &&
+        is_async_state_struct(value_type.struct_name()))) {
     diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                        "an aggregate holding borrowed references cannot escape through a return value");
   }
@@ -9211,7 +9231,8 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
       } else if (!fields[i].borrowed &&
                  has_untracked_pointer_ownership(fields[i].type,
                                                  positional_ownership) &&
-                 !is_null_pointer_literal(*expr.positional_inits()[i])) {
+                 !is_null_pointer_literal(*expr.positional_inits()[i]) &&
+                 !is_async_state_struct(expr.struct_name())) {
         diagnostics_.error(diag::kTypeMismatch,
                            expr.positional_inits()[i]->location(),
                            "owned, shared, and borrowed pointers cannot be stored in aggregate fields");
@@ -9302,7 +9323,9 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
                  !(is_null_pointer_literal(*kv.second) &&
                    resolve_aggregate_type(field_def->type).is_pointer()) &&
                  has_untracked_pointer_ownership(field_def->type,
-                                                 kv.second->ownership())) {
+                                                 kv.second->ownership()) &&
+                 !(is_async_state_struct(
+                     static_cast<const StructInitExpr&>(expr).struct_name()))) {
         diagnostics_.error(diag::kTypeMismatch, kv.second->location(),
                            "owned, shared, and borrowed pointers cannot be stored in aggregate fields");
       }
@@ -9519,8 +9542,32 @@ Type TypeChecker::check_external_call(CallExpr& call,
 
 Type TypeChecker::check_launch(LaunchExpr& expr) {
   CallExpr& inner = expr.call_mut();
-  const AsyncInfo* info = find_async_function(inner.callee());
+  // `launch counter.step(...)` names the method through an indirect call on the
+  // receiver, so the method name and its owner both come from that expression.
+  std::string launched_name = inner.callee();
+  Type launched_owner;
+  // The receiver is checked first: its type is what names the class the method
+  // belongs to, and it is only known after the call's arguments are typed.
   const Type machine_type = check_call(inner);
+  if (inner.receiver() != nullptr) launched_owner = inner.receiver()->type();
+  if (inner.callee_expr() != nullptr &&
+      inner.callee_expr()->kind() == Expr::Kind::MemberAccess) {
+    const auto& member = static_cast<const MemberAccessExpr&>(*inner.callee_expr());
+    launched_name = member.member();
+    launched_owner = member.base().type();
+  } else if (inner.receiver() != nullptr) {
+    launched_owner = inner.receiver()->type();
+  }
+  if (launched_owner.is_pointer()) launched_owner = launched_owner.element_type();
+  const AsyncInfo* info = find_async_function(launched_name);
+  if (info == nullptr && launched_owner.is_struct()) {
+    const auto owner = classes_.find(launched_owner.struct_name());
+    if (owner != classes_.end()) {
+      const auto method = owner->second.methods.find(launched_name);
+      if (method != owner->second.methods.end() && method->second != nullptr)
+        info = find_async_function(method->second->name());
+    }
+  }
   inner.set_type(machine_type);
   if (!info) {
     diagnostics_.error(diag::kTypeMismatch, expr.location(),
