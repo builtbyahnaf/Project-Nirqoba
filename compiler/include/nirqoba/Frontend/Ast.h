@@ -350,6 +350,7 @@ class CallExpr : public Expr {
   bool is_c_function_pointer_call() const { return c_fn_ptr_call_; }
   void set_c_function_pointer_call(bool c_call = true) { c_fn_ptr_call_ = c_call; }
   const std::string& callee() const { return callee_; }
+  void set_callee(std::string callee) { callee_ = std::move(callee); }
   const std::vector<ExprPtr>& arguments() const { return arguments_; }
   std::vector<ExprPtr>& arguments_mut() { return arguments_; }
   bool has_generic_argument() const { return generic_argument_.is_valid(); }

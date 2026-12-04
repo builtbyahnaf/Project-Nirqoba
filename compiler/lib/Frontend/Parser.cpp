@@ -466,6 +466,23 @@ class AsyncBindingRewriter {
         return;
       case Expr::Kind::Call: {
         auto& call = static_cast<CallExpr&>(*expression);
+        // A name before a dot is read as part of the call, so `self.method(...)`
+        // arrives as the callee string `self.method`. The head is a receiver,
+        // not a name: splitting it here is what lets the rewrite below project
+        // it onto the machine's field before method resolution runs.
+        if (call.receiver() == nullptr && call.callee_expr() == nullptr) {
+          const std::size_t dot = call.callee().rfind('.');
+          if (dot != std::string::npos) {
+            const std::string head = call.callee().substr(0, dot);
+            if (hoisted_.find(head) != hoisted_.end()) {
+              // The head is a plain name here; the rewrite below turns it into
+              // the machine field, so it must not be projected twice.
+              call.set_receiver(
+                  std::make_unique<NameExpr>(call.location(), head));
+              call.set_callee(call.callee().substr(dot + 1));
+            }
+          }
+        }
         // `value.method(...)` is an indirect call through the member access, so
         // the receiver sits inside the callee expression rather than beside it.
         rewrite_expression(call.callee_expr_ref());
@@ -750,8 +767,7 @@ void desugar_async_function(FunctionDecl& function, Program& program,
         if (allow_suspend && declaration.initializer().kind() == Expr::Kind::Await) {
           auto& awaited = static_cast<AwaitExpr&>(*declaration.initializer_ref());
           ExprPtr awaited_operand = std::move(awaited.operand_ref());
-          binding_rewriter.rewrite_expression(awaited_operand);
-          emit_await_suspension(
+                  emit_await_suspension(
               out, awaited.location(), std::move(awaited_operand),
               async_field(declaration.location(), declaration.name()),
               declaration.annotation());
@@ -803,8 +819,7 @@ void desugar_async_function(FunctionDecl& function, Program& program,
         auto& expression_statement = static_cast<ExprStmt&>(*statement);
         auto& awaited = static_cast<AwaitExpr&>(*expression_statement.expr_ref());
         ExprPtr awaited_operand = std::move(awaited.operand_ref());
-        binding_rewriter.rewrite_expression(awaited_operand);
-        emit_await_suspension(out, awaited.location(),
+              emit_await_suspension(out, awaited.location(),
                               std::move(awaited_operand), nullptr,
                               Type::void_type());
         continue;
