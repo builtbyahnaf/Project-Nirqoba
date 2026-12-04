@@ -46,6 +46,27 @@ recursive `List<int>`, reassigns a tuple to prove the replaced value is freed,
 returns an owning tuple to a caller, and reaches `0` live text buffers at every
 scope exit. `gc_tuple_layout` continues to cover managed pointers inside tuples.
 
+## Async tuple locals: working
+
+A tuple binding now belongs to the async state machine. `async_zero_value`
+builds a tuple's zero from its elements' zeros, so a tuple local can be hoisted
+across suspensions; `tests/integration/positive/async_tuple_local` mutates both
+elements between two `await`s and returns `13` from the resumed machine.
+
+A tuple as a *task result* still crashes the compiler (`--emit=tir` succeeds,
+`--emit=mlir` exits 139) because the result channel is one 64-bit word: the
+step adapter packs the tuple through `pack_to_i64` and the awaiting side unpacks
+it through `unpack_from_i64`, neither of which handles an aggregate. That is the
+blocker for returning a joined tuple from an async function.
+
+## Runtime surface for the combinators
+
+`nrq_task_suspend_many_all` / `nrq_task_suspend_many_any` take up to four
+handles plus a count, and `nrq_task_wait_index` reports the handle a wait-any
+resumed on. They are covered by `SchedulerTest.FixedArityAnyWaitResumesOnTheFirstHandle`.
+The parser expansion and Sema rules for `task.join`/`task.select` are not
+written, so the combinators remain unavailable.
+
 ## Not implemented: `join` and `select`
 
 Neither combinator exists. `lib/std/task.nrqba` does not exist either: `task.*`
@@ -64,6 +85,6 @@ tuple of results.
 ## Verification
 
 - `nirqoba --version`: `0.975-beta (Phase 16)`.
-- Unit suite: green (598, including wait-any and wait-all).
-- Integration suite: green (977, including the tuple fixtures and the async
-  class-method fixture).
+- Unit suite: green (599).
+- Integration suite: green (978, including the tuple fixtures, the async
+  class-method fixture and the async tuple-local fixture).
