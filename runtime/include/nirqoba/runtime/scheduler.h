@@ -74,6 +74,14 @@ int32_t nrq_timeout_exit(void* state);
 // Coroutine suspension, continuation registration, and awaiting.
 int64_t nrq_task_await_sync(void* handle);
 int32_t nrq_task_suspend_on(void* target_handle);
+// Multi-wait: park the current coroutine until one of the handles reaches a
+// terminal state (`nrq_task_suspend_any`) or all of them do
+// (`nrq_task_suspend_all`). Both answer 1 when the caller must suspend and 0
+// when the wait is already satisfied, so a lowering can fall through without a
+// spurious step. Handles may be spawned tasks, timers or pending tokens; a
+// handle released before it resolves is dropped from the wait.
+int32_t nrq_task_suspend_any(void** handles, int64_t count);
+int32_t nrq_task_suspend_all(void** handles, int64_t count);
 void nrq_task_yield_current(void);
 int32_t nrq_task_check_cancel(void);
 void nrq_task_set_current_result(int64_t bits);
