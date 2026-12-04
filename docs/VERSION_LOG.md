@@ -12,6 +12,32 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.975-beta
+
+### Summary of Changes (since `0.972-beta`)
+
+Release label `0.972-beta` -> `0.975-beta`. Interfaces take type parameters,
+`!=` routes through `Eq`, and generic interface dispatch works.
+
+**Generic interfaces.** `interface Into<T>` is a template. The parser keeps the
+parameter list, and Sema registers the declaration in `interface_templates_`
+instead of `interfaces_`. An `impl Into<int> for Meters` block instantiates the
+template: each parameter is substituted in the method signatures, and the
+monomorphized methods are checked against the block. Each distinct set of arguments
+names a distinct interface, so `Into<Grams>` and `Into<Kilos>` are separate
+declarations. Calls through `value.into()` resolve statically to the instantiated
+method for the concrete receiver type.
+
+**`!=`.** `a != b` on a type that implements `Eq` is rewritten to `!a.eq(b)`.
+The trait decides what equality means and the operator only negates that answer, so
+the operand rules are the same ones `==` follows.
+
+**Still open.** `async` class methods are still rejected: the machine would have to
+keep the receiver in its aggregate state, and aggregate fields cannot hold a
+pointer yet. The diagnostic now names that reason.
+
+---
+
 ## Version 0.972-beta
 
 ### Summary of Changes (since `0.969-beta`)
