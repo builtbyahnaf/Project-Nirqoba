@@ -12,6 +12,49 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.991-prerelease
+
+### Summary of Changes (since `0.989-beta`)
+
+Release label `0.989-beta` -> `0.991-prerelease`. Transitions the compiler from
+feature development into pre-release factory QA and establishes the foundational
+LLVM debug metadata (`!dbg`) translation pipeline with zero release-path overhead.
+
+**CLI `--debug` Flag (`compiler/include/nirqoba/CLI/CommandLine.h`,
+`compiler/include/nirqoba/Driver/CompilationPipeline.h`,
+`compiler/lib/CLI/Driver.cpp`).** Added `--debug` to control LLVM debug info
+emission independently of `--debug-enabled` (which selects the debug runtime
+library and development diagnostics).
+
+**MLIR Debug Location Preservation (`compiler/lib/Lowering/TirToMlir.cpp`,
+`compiler/lib/Lowering/PassPipeline.cpp`, `compiler/CMakeLists.txt`).**
+Propagated `emit_debug_info` into `translate_tir_to_mlir` and
+`build_lowering_pipeline`. When `--debug` is active, relocatable
+`FileLineColLoc`/`NameLoc` locations are emitted into MLIR and
+`mlir::LLVM::createDIScopeForLLVMFuncOpPass(LineTablesOnly)` attaches function
+scopes so `mlir::translateModuleToLLVMIR` preserves per-instruction line/column
+metadata; release builds omit the pass and keep `UnknownLoc`.
+
+**LLVM `DIBuilder` Backend Emitter (`compiler/include/nirqoba/Backend/LLVMEmitter.h`,
+`compiler/lib/Backend/LLVMEmitter.cpp`,
+`compiler/lib/Driver/CompilationPipeline.cpp`).** Added `LLVMEmitter` wrapping
+`mlir::translateModuleToLLVMIR`. On `--debug` builds, instantiates
+`llvm::DIBuilder`, emits a single canonical relocatable `DICompileUnit` mapped
+to the primary `.nrqba` source file (`producer = "nirqoba 0.991-prerelease"`),
+generates and attaches `DISubprogram` nodes to all defined LLVM functions,
+re-anchors per-instruction `!dbg` `DILocation` scopes (including synthetic
+instructions for LLVM verifier compliance), and verifies the resulting module
+with `llvm::verifyModule`. When `--debug` is omitted, bypasses `DIBuilder`
+completely for zero production-path overhead.
+
+**Factory QA Verification (`tests/unit/`, `tests/integration/`).** Added unit
+tests covering `--debug` CLI parsing, verified LLVM `!dbg`/`DICompileUnit`/
+`DISubprogram` emission, and release-mode metadata absence, plus `.nrqba`
+integration fixtures exercising `--debug --emit=llvm`, release `--emit=llvm`
+isolation, and `--debug` build-and-run execution at both `-O2` and `-O0`.
+
+---
+
 ## Version 0.989-beta
 
 ### Summary of Changes (since `0.987-beta`)
