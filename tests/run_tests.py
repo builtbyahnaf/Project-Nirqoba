@@ -15,13 +15,24 @@ import tempfile
 from pathlib import Path
 
 
-def run_command(cmd, cwd=None, stdin_text=None):
+def run_command(cmd, cwd=None, stdin_text=None, env_overrides=None):
     # A fixture that reads stdin declares it as `stdin` in its spec; the text is
     # handed to the compiler process, which the program it runs inherits.
+    # Optional `env` overrides let environment fixtures inject deterministic
+    # variables without mutating the runner's own environment.
+    env = None
+    if env_overrides:
+        env = os.environ.copy()
+        for key, value in env_overrides.items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = str(value)
     proc = subprocess.run(
         cmd,
         cwd=cwd,
         input=stdin_text,
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -359,7 +370,8 @@ def run_case(case_dir, compiler_exe, temp_dir):
         return False, f"Unknown mode: {mode}"
 
     code, out, err = run_command(cmd, cwd=project_cwd,
-                                 stdin_text=spec.get("stdin"))
+                                 stdin_text=spec.get("stdin"),
+                                 env_overrides=spec.get("env"))
 
     if code != expected_exit:
         return False, f"Exit code mismatch: expected {expected_exit}, got {code}.\nStderr: {err}\nStdout: {out}"
