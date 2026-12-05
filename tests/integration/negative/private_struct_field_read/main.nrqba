@@ -1,0 +1,8 @@
+// The struct is imported by name, so the literal parses: `Pair` is the type.
+// Its fields are still private to `units`, so the opener cannot fill them.
+import units.Pair;
+
+int function main() {
+    var pair = Pair { first: 1, second: 2 };
+    return 0;
+}

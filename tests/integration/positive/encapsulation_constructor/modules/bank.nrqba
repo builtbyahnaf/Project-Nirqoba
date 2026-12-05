@@ -1,0 +1,38 @@
+module bank;
+
+// The balance can only move through `deposit`, `withdraw` and the constructor:
+// the fields are private, and the class is only reachable through its public
+// operations. `new` is the one way to make an instance, so the invariant
+// (`balance` starts at the opening deposit) cannot be skipped with a literal.
+public class Account {
+    private int balance;
+    private int overdraft;
+
+    public static function new(int opening, int overdraft) -> Account {
+        return Account {
+            balance: opening,
+            overdraft: overdraft
+        };
+    }
+
+    public function deposit(int amount) -> int {
+        self.balance = self.balance + amount;
+        return self.balance;
+    }
+
+    public function withdraw(int amount) -> int {
+        if (amount > self.balance + self.overdraft) {
+            return -1;
+        }
+        self.balance = self.balance - amount;
+        return self.balance;
+    }
+
+    public function current() -> int {
+        return self.balance;
+    }
+
+    private function freeze() {
+        self.overdraft = 0;
+    }
+}

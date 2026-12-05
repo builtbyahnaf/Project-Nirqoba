@@ -1,0 +1,14 @@
+module vault;
+
+// `balance` is private: only the module that declares the class can read it.
+public class Vault {
+    private int balance;
+
+    public static function new(int opening) -> Vault {
+        return Vault { balance: opening };
+    }
+
+    public function current() -> int {
+        return self.balance;
+    }
+}

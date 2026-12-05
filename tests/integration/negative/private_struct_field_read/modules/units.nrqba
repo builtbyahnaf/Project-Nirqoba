@@ -1,0 +1,8 @@
+module units;
+
+// A struct's fields default to private exactly as a class's do: the module
+// that declares the pair is the only one that may read its components.
+public struct Pair {
+    private int first;
+    private int second;
+}

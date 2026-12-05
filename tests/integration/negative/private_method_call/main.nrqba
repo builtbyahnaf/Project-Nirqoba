@@ -1,0 +1,9 @@
+import vault;
+
+// `close` exists so the module can shut a vault down without releasing it;
+// another module calling it would leave the value in a state only `vault` knows.
+int function main() {
+    var account = vault.Vault.new(10);
+    account.close();
+    return 0;
+}

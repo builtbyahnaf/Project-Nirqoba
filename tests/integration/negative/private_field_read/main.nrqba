@@ -1,0 +1,9 @@
+import vault;
+
+// The opener holds the instance, but the field is private to the module that
+// declares it: only `current` may read it.
+int function main() {
+    var account = vault.Vault.new(10);
+    print(account.balance);
+    return 0;
+}

@@ -1,0 +1,36 @@
+// `Box<T>` is a generic class: it declares type parameters exactly like a
+// struct, and each `Box<S>` is one concrete type the program lays out and
+// monomorphizes its methods for. The field is private, so `new` is the only
+// way to fill it, and `Box<T> { ... }` below is only legal because it is
+// written in the module that declares `Box`.
+class Box<T> {
+    private T value;
+
+    public static function new(T value) -> Box<T> {
+        return Box<T> {
+            value: value
+        };
+    }
+
+    public function get() -> T {
+        return self.value;
+    }
+
+    public function replace(T next) -> T {
+        var T previous = self.value;
+        self.value = next;
+        return previous;
+    }
+}
+
+int function main() {
+    var numbers = Box<int>.new(7);
+    print(numbers.get());
+    print(numbers.replace(9));
+    print(numbers.get());
+    var labels = Box<string>.new("one");
+    print(labels.get());
+    print(labels.replace("two"));
+    print(labels.get());
+    return 0;
+}

@@ -1,0 +1,17 @@
+import bank;
+
+// `Account` keeps its fields and its `freeze` operation private, so the only
+// way to build one is its constructor and the only way to move the balance is
+// `deposit` and `withdraw`. The opener cannot touch `balance` at all, even
+// though it holds the instance.
+int function main() {
+    // `Type.new(...)` is a static method: the name before the dot is the class,
+    // and the call has no receiver.
+    var account = bank.Account.new(10, 5);
+    print(account.current());
+    print(account.deposit(4));
+    print(account.withdraw(25));
+    print(account.withdraw(6));
+    print(account.current());
+    return 0;
+}

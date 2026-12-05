@@ -1,0 +1,8 @@
+// The class is imported by name, so the literal parses: `Vault` is the type.
+// It still cannot be built here, because the field is private to `vault`.
+import vault.Vault;
+
+int function main() {
+    var account = Vault { balance: 10 };
+    return 0;
+}

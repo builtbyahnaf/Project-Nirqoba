@@ -1,0 +1,8 @@
+{
+  "mode": "check",
+  "module_paths": [
+    "modules"
+  ],
+  "expect_exit": 1,
+  "expect_stderr_contains": "with a struct literal outside its module: field 'first' is private"
+}

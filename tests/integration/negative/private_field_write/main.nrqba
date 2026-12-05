@@ -1,0 +1,9 @@
+import vault;
+
+// Writing the field is reaching it too: a store from another module would let
+// the opener break the invariant `new` and `current` share.
+int function main() {
+    var account = vault.Vault.new(10);
+    account.balance = 100;
+    return 0;
+}
