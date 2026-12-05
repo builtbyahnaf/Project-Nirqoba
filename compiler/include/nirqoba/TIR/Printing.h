@@ -10,6 +10,7 @@
 
 namespace nirq {
 
-std::string print_tir(const tir::Module& module);
+std::string print_tir(const tir::Module& module,
+                      bool include_locations = false);
 
 }  // namespace nirq

@@ -43,9 +43,21 @@ string_view transfer_name(tir::TransferKind kind) {
   return "unknown";
 }
 
+string format_tir_location(const SourceLocation& loc, bool generated) {
+  ostringstream out;
+  if (loc.is_valid()) {
+    out << " loc(\"" << escape(relocatable_source_path(loc.file)) << "\":"
+        << loc.line << ":" << loc.column << ")";
+  }
+  if (generated) {
+    out << " @generated";
+  }
+  return out.str();
+}
+
 }  // namespace
 
-string print_tir(const tir::Module& module) {
+string print_tir(const tir::Module& module, bool include_locations) {
   ostringstream out;
   out << "tir.module\n";
   for (const auto& function : module.functions()) {
@@ -57,12 +69,21 @@ string print_tir(const tir::Module& module) {
           << ownership_suffix(function->parameters()[i].ownership);
     }
     out << ") -> " << function->return_type().mangle()
-        << ownership_suffix(function->return_ownership()) << " {\n";
+        << ownership_suffix(function->return_ownership());
+    if (include_locations) {
+      out << format_tir_location(function->location(),
+                                 function->is_compiler_generated());
+    }
+    out << " {\n";
 
     for (const tir::Op& op : function->operations()) {
       out << "    ";
       if (op.kind == tir::OpKind::Label) {
-        out << "^bb" << op.label_id << ":\n";
+        out << "^bb" << op.label_id << ":";
+        if (include_locations) {
+          out << format_tir_location(op.location, op.compiler_generated);
+        }
+        out << "\n";
         continue;
       }
       if (op.result.is_valid() && op.kind != tir::OpKind::Store) {
@@ -235,6 +256,9 @@ string print_tir(const tir::Module& module) {
         out << " arena=" << op.result.arena_id;
       if (op.result.is_valid() && op.result.ownership != ValueOwnership::Trivial)
         out << " own=" << ownership_name(op.result.ownership);
+      if (include_locations) {
+        out << format_tir_location(op.location, op.compiler_generated);
+      }
       out << "\n";
     }
     for (const tir::LifetimeRecord& lifetime : function->lifetimes()) {

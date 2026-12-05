@@ -268,7 +268,7 @@ int run_pipeline(const PipelineOptions& options,
   }
 
   if (options.emit == EmitKind::Tir) {
-    cout << print_tir(*tir_module);
+    cout << print_tir(*tir_module, is_development(options.runtime_configuration));
     return 0;
   }
 
