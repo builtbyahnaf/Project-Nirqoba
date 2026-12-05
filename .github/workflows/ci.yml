@@ -52,3 +52,31 @@ jobs:
       with:
         name: test-logs
         path: build/logs/
+
+    # Job logs require a GitHub login even for public repositories, so surface
+    # the failing assertions in the step summary where anyone can read them.
+    - name: Summarize Test Failures
+      if: failure()
+      shell: powershell
+      run: |
+        $out = $env:GITHUB_STEP_SUMMARY
+        Add-Content -Path $out -Value '## Test failure summary'
+        foreach ($log in 'build/logs/ctest.log', 'build/logs/integration.log') {
+          if (-not (Test-Path $log)) { continue }
+          Add-Content -Path $out -Value "### $log"
+          $lines = @(Get-Content -Path $log)
+          $failures = @($lines | Select-String -Pattern '\[  FAILED  \]|\.\.\. FAIL|^Total: |Failure' | ForEach-Object { $_.Line })
+          Add-Content -Path $out -Value '```text'
+          if ($failures.Count -gt 0) {
+            $failures | Select-Object -First 40 | Add-Content -Path $out
+          } else {
+            Add-Content -Path $out -Value '(no failure lines matched)'
+          }
+          Add-Content -Path $out -Value '```'
+          Add-Content -Path $out -Value '<details><summary>Last 120 lines</summary>'
+          Add-Content -Path $out -Value ''
+          Add-Content -Path $out -Value '```text'
+          $lines | Select-Object -Last 120 | Add-Content -Path $out
+          Add-Content -Path $out -Value '```'
+          Add-Content -Path $out -Value '</details>'
+        }
