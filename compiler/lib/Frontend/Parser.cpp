@@ -2323,7 +2323,7 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
   } else {
     return_type = parse_type_annotation();
     expect(TokenKind::KwFunction, "after the return type");
-    if (!check(TokenKind::Identifier)) {
+    if (!check(TokenKind::Identifier) && !check(TokenKind::KwVar)) {
       error_at(peek(), diag::kExpectedToken,
                "expected a function name after 'function', found " +
                    describe_token(peek()));
@@ -3988,7 +3988,8 @@ ExprPtr Parser::parse_postfix() {
         advance();
         expr = make_unique<MemberAccessExpr>(
             expr->location(), move(expr), "", static_cast<int>(mem_tok.integer_value));
-      } else if (check(TokenKind::Identifier)) {
+      } else if (check(TokenKind::Identifier) ||
+                 (check(TokenKind::KwVar) && peek(1).kind == TokenKind::LParen)) {
         advance();
         if (check(TokenKind::LParen)) {
           // A call written after a value is an operation on that value, so the
@@ -4424,7 +4425,9 @@ ExprPtr Parser::parse_primary() {
       size_t qualified_parts = 0;
       size_t lookahead = 0;
       while (peek(lookahead).kind == TokenKind::Dot &&
-             peek(lookahead + 1).kind == TokenKind::Identifier) {
+             (peek(lookahead + 1).kind == TokenKind::Identifier ||
+              (peek(lookahead + 1).kind == TokenKind::KwVar &&
+               peek(lookahead + 2).kind == TokenKind::LParen))) {
         ++qualified_parts;
         lookahead += 2;
       }
@@ -4447,7 +4450,8 @@ ExprPtr Parser::parse_primary() {
       }
       // `module.name` is a member access, except when it is immediately called:
       // then it is a call to a function in another module (Phase 5).
-      if (check(TokenKind::Dot) && peek(1).kind == TokenKind::Identifier &&
+      if (check(TokenKind::Dot) &&
+          (peek(1).kind == TokenKind::Identifier || peek(1).kind == TokenKind::KwVar) &&
           peek(2).kind == TokenKind::LParen) {
         advance();  // '.'
         const Token member = advance();
