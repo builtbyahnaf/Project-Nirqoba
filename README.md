@@ -1,4 +1,7 @@
-# Project Nirqoba
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/header/nirqoba-banner-dark.svg">
+  <img src="assets/header/nirqoba-banner-light.svg" alt="NIRQOBA" width="100%">
+</picture>
 
 <p align="center">
   <strong>A modern programming language built for computation, creativity, and control.</strong>
@@ -149,7 +152,7 @@ Nirqoba uses a multi-tier compilation pipeline designed to preserve semantic and
 
 ## Development Status & Roadmap
 
-The language is actively progressing through its architectural milestones. Current active version: **`0.784-beta`** (Phase-13)
+The language is actively progressing through its architectural milestones. Current active version: **`0.991-prerelease`**
 
 | Phase | Description | Status |
 |---|---|---|
