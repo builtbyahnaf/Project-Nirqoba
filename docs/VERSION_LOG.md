@@ -12,6 +12,75 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.983-beta
+
+### Summary of Changes (since `0.981-beta`)
+
+Release label `0.981-beta` -> `0.983-beta`. Compilation becomes project-aware: a
+`Nirqoba.toml` describes a package, its entry points and its local path
+dependencies, and the driver builds the module graph the manifest implies instead
+of a list of files.
+
+**Manifest.** `compiler/lib/Project/Manifest.cpp` reads the subset of TOML a
+project needs: `[package]` (`name`, `version`, `authors`), `[bin]` and `[lib]`
+with a `path` and, for a library, a published `name`, and `[dependencies]` with
+`utils = { path = "../utils" }`. Unknown sections and keys are ignored, so a
+manifest written for a later feature still loads, and an unreadable or malformed
+manifest is reported as `NRQ5011` with the manifest path and the line it was
+found on.
+
+**Project graph.** `ProjectGraph` resolves the root project's `src/` tree, loads
+every path dependency recursively, and rejects a dependency that reaches a
+project already being loaded (`NRQ5013`) with the chain spelled out
+(`alpha -> beta -> alpha`) instead of recursing until the stack runs out. A
+dependency is a project directory with a library entry point; the key in
+`[dependencies]` is the module name, so a dependency that publishes a different
+name is rejected rather than importable under two names. A project's own library
+is importable under the name it publishes, which is how a `tests/` program
+reaches it.
+
+**Module resolution.** `import "name";` now accepts a string literal as the
+module name (`Parser::parse_import`), matching how a manifest names a dependency;
+the identifier form keeps working. `ModuleResolver::add_module_mapping` resolves
+a named module to its file before any directory is searched, and loaded modules
+are keyed by canonical path, so one file reached by two names is loaded once -
+that is what keeps a dependency's declarations from being emitted twice into the
+one executable.
+
+**Driver.** `nirqoba build`, `run` and `check` work from the project directory:
+with no source file, the driver reads `Nirqoba.toml`, names the artifact after
+the package, adds every `src/` tree of the graph to the search path, and maps
+each dependency module. A project with no entry point of its own still `check`s
+its library, and `build`/`run` report `NRQ5012` instead of failing deeper in the
+pipeline. `nirqoba new` now writes a `Nirqoba.toml` and a `src/greeting.nrqba`
+module, so a scaffolded project builds with no flags.
+
+**Tests.** `nirqoba test` builds and runs every `tests/**/*.nrqba` program
+against the project graph, prints `test <path> ... ok` or `FAILED`, and exits 1
+if any program fails. Each test is an ordinary program with `main`; the language
+has no test framework of its own.
+
+### Fixtures
+
+- `projects/graph_build` - a manifest, a `main` plus `alpha`, `beta` and
+  `shared` under `src/`, and a `utils` path dependency in `deps/utils`. `alpha`
+  imports the dependency and `shared`; `beta` imports `alpha` and `shared`; the
+  graph links one executable that prints `22`, `42`, `modules`.
+- `projects/graph_cycle` - `main -> alpha -> beta -> alpha`; `nirqoba build`
+  exits 1 with `NRQ3029` naming the cycle.
+- `projects/graph_test` - a `[lib]` project whose `tests/` programs (one nested)
+  import the library by name; `nirqoba test` runs both.
+- `tests/run_tests.py`: `project_build`, `project_run` and `project_test` modes
+  run from the project directory and pass `--out-dir`.
+
+### Verification
+
+- Unit tests: 600 ran, 600 passed.
+- Integration suite: 989 total, 989 passed, 0 failed, 0 skipped.
+- `nirqoba --version` reports `0.983-beta (Phase 17)`.
+
+---
+
 ## Version 0.981-beta
 
 ### Summary of Changes (since `0.975-beta`)
