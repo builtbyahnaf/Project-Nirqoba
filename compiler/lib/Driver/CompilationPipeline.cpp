@@ -16,12 +16,12 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Pass/PassManager.h"
-#include "mlir/Target/LLVMIR/Export.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
 
+#include "nirqoba/Backend/LLVMEmitter.h"
 #include "nirqoba/Backend/ObjectEmitter.h"
 #include "nirqoba/Backend/TargetInfo.h"
 #include "nirqoba/Diagnostics/Diagnostic.h"
@@ -140,7 +140,8 @@ bool defines_main(const ModuleUnit& unit) {
 // release builds keep the compact zero-overhead renderer.
 DiagnosticRenderOptions render_options_for(const PipelineOptions& options) {
   DiagnosticRenderOptions render_opts;
-  render_opts.debug_style = is_development(options.runtime_configuration);
+  render_opts.debug_style =
+      options.emit_debug_info || is_development(options.runtime_configuration);
   return render_opts;
 }
 
@@ -276,8 +277,11 @@ int run_pipeline(const PipelineOptions& options,
     return fail_with(diagnostics, sources, options);
   }
 
+  const bool include_debug_locs =
+      options.emit_debug_info || is_development(options.runtime_configuration);
+
   if (options.emit == EmitKind::Tir) {
-    cout << print_tir(*tir_module, is_development(options.runtime_configuration));
+    cout << print_tir(*tir_module, include_debug_locs);
     return 0;
   }
 
@@ -297,7 +301,8 @@ int run_pipeline(const PipelineOptions& options,
       translate_tir_to_mlir(*tir_module, mlir_context, diagnostics,
                             options.fast_math, options.runtime_configuration,
                             options.inspect_cdmm,
-                            &checker.struct_field_table());
+                            &checker.struct_field_table(),
+                            options.emit_debug_info);
   if (!mlir_module || diagnostics.has_errors()) {
     return fail_with(diagnostics, sources, options);
   }
@@ -313,7 +318,7 @@ int run_pipeline(const PipelineOptions& options,
 
   if (options.emit == EmitKind::Mlir) {
     mlir::OpPrintingFlags print_flags;
-    if (is_development(options.runtime_configuration)) {
+    if (include_debug_locs) {
       print_flags.enableDebugInfo();
     }
     llvm::outs() << "// === Unlowered MLIR (nrq dialect) ===\n";
@@ -321,7 +326,8 @@ int run_pipeline(const PipelineOptions& options,
     llvm::outs() << "\n\n";
 
     mlir::PassManager pm(&mlir_context);
-    build_lowering_pipeline(pm, options.optimization_level != OptimizationLevel::O0);
+    build_lowering_pipeline(pm, options.optimization_level != OptimizationLevel::O0,
+                            options.emit_debug_info);
     if (mlir::failed(pm.run(*mlir_module))) {
       diagnostics.error(diag::kInternalError, SourceLocation{}, "MLIR pass pipeline failed");
       return fail_with(diagnostics, sources, options);
@@ -335,19 +341,25 @@ int run_pipeline(const PipelineOptions& options,
 
   // Step 6: lower MLIR to the LLVM dialect.
   mlir::PassManager pm(&mlir_context);
-  build_lowering_pipeline(pm, options.optimization_level != OptimizationLevel::O0);
+  build_lowering_pipeline(pm, options.optimization_level != OptimizationLevel::O0,
+                          options.emit_debug_info);
   if (mlir::failed(pm.run(*mlir_module))) {
     diagnostics.error(diag::kInternalError, SourceLocation{}, "MLIR lowering failed");
     return fail_with(diagnostics, sources, options);
   }
 
-  // Step 7: MLIR to LLVM IR.
+  // Step 7: MLIR to LLVM IR (with DIBuilder metadata only when --debug is set).
   llvm::LLVMContext llvm_context;
-  unique_ptr<llvm::Module> llvm_module =
-      mlir::translateModuleToLLVMIR(*mlir_module, llvm_context);
+  LlvmEmitOptions llvm_emit_options;
+  llvm_emit_options.emit_debug_info = options.emit_debug_info;
+  llvm_emit_options.primary_source_file =
+      entry_unit != nullptr ? entry_unit->file_path.string()
+                            : options.source_paths.front();
+  llvm_emit_options.is_optimized =
+      options.optimization_level != OptimizationLevel::O0;
+  unique_ptr<llvm::Module> llvm_module = translate_mlir_to_llvm_ir(
+      *mlir_module, llvm_context, llvm_emit_options, diagnostics);
   if (!llvm_module) {
-    diagnostics.error(diag::kInternalError, SourceLocation{},
-                      "failed to translate MLIR to LLVM IR");
     return fail_with(diagnostics, sources, options);
   }
 
