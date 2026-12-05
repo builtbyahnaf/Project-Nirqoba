@@ -65,6 +65,9 @@ struct Task {
   int32_t pool_kind = NRQ_TASK_POOL_CPU;
   void* frame = nullptr;
   nrq_task_step_fn step_fn = nullptr;
+  // The owning state's teardown, when the frame has any: it runs once when the
+  // task is destroyed, either after completion or while still suspended.
+  nrq_task_frame_drop_fn frame_drop = nullptr;
 
   int64_t result_bits = 0;
   // Set when the result is an aggregate: the pointer in `result_bits` is a box
@@ -218,7 +221,14 @@ void release_task(Task* task) {
       groups.swap(task->group_waiters);
     }
     for (WaitGroup* group : groups) release_wait_group(group);
-    if (task->frame) std::free(task->frame);
+    if (task->frame) {
+      // The machine's hoisted owning bindings are released before the bytes go:
+      // the drop walk addresses them through the frame, so it has to run first.
+      // A null-initialized owning field is null-safe in the runtime release,
+      // so a cancellation before the body filled it frees nothing.
+      if (task->frame_drop) task->frame_drop(task->frame);
+      std::free(task->frame);
+    }
     if (task->result_box) std::free(task->result_box);
     delete task;
   }
@@ -931,14 +941,16 @@ void nrq_scheduler_shutdown(void) {
   nirq::runtime::shutdown_scheduler(true);
 }
 
-void* nrq_task_spawn(const void* initial_frame, size_t frame_size,
-                     nrq_task_step_fn step_fn, int32_t pool_kind) {
+static void* spawn_task(const void* initial_frame, size_t frame_size,
+                       nrq_task_step_fn step_fn,
+                       nrq_task_frame_drop_fn frame_drop, int32_t pool_kind) {
   if (!step_fn) nrq_runtime_fatal("nrq_task_spawn received a null step function");
   ensure_scheduler_initialized();
 
   Task* task = new Task();
   task->pool_kind = (pool_kind == NRQ_TASK_POOL_IO) ? NRQ_TASK_POOL_IO : NRQ_TASK_POOL_CPU;
   task->step_fn = step_fn;
+  task->frame_drop = frame_drop;
   if (frame_size > 0) {
     task->frame = std::malloc(frame_size);
     if (!task->frame) nrq_runtime_fatal("nrq_task_spawn failed to allocate coroutine frame");
@@ -958,6 +970,18 @@ void* nrq_task_spawn(const void* initial_frame, size_t frame_size,
   task->exec_state.store(ExecScheduled, std::memory_order_release);
   enqueue_task(task);
   return static_cast<void*>(task);
+}
+
+void* nrq_task_spawn(const void* initial_frame, size_t frame_size,
+                     nrq_task_step_fn step_fn, int32_t pool_kind) {
+  // Nothing in the frame is owned, so destroying it only frees its bytes.
+  return spawn_task(initial_frame, frame_size, step_fn, nullptr, pool_kind);
+}
+
+void* nrq_task_spawn_owning(const void* initial_frame, size_t frame_size,
+                           nrq_task_step_fn step_fn,
+                           nrq_task_frame_drop_fn frame_drop, int32_t pool_kind) {
+  return spawn_task(initial_frame, frame_size, step_fn, frame_drop, pool_kind);
 }
 
 void nrq_task_release(void* handle) {

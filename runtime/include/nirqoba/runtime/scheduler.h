@@ -28,6 +28,11 @@ extern "C" {
 #define NRQ_TASK_POOL_IO  1
 
 typedef int64_t (*nrq_task_step_fn)(void* frame);
+// Runs the frame's CDMM field teardown walk when the task is destroyed,
+// before the frame's memory goes. A frame generated for an `async` function
+// carries owning state (`string_owned`, tuples, `List`), and only this hook
+// knows how to release it: the runtime sees raw bytes.
+typedef void (*nrq_task_frame_drop_fn)(void* frame);
 
 // Configuration and telemetry (do not lazily initialize the scheduler).
 void nrq_scheduler_configure(int64_t cpu_workers, int64_t io_workers);
@@ -41,6 +46,11 @@ void nrq_scheduler_shutdown(void);
 // Task spawning and handle lifetime.
 void* nrq_task_spawn(const void* initial_frame, size_t frame_size,
                      nrq_task_step_fn step_fn, int32_t pool_kind);
+// Spawns a task whose frame owns state, so its teardown has to run when the
+// task is destroyed. Only a compiler-generated frame needs this.
+void* nrq_task_spawn_owning(const void* initial_frame, size_t frame_size,
+                           nrq_task_step_fn step_fn,
+                           nrq_task_frame_drop_fn frame_drop, int32_t pool_kind);
 void nrq_task_release(void* handle);
 
 // Non-blocking timer / async I/O tasks backed by the I/O reactor.

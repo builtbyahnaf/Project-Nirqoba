@@ -432,6 +432,36 @@ int64_t multi_wait_fixed_step(void* raw) {
   return NRQ_TASK_STEP_COMPLETED;
 }
 
+static int g_frame_drops = 0;
+
+void count_frame_drop(void* raw) {
+  (void)raw;
+  ++g_frame_drops;
+}
+
+int64_t count_drop_step(void* raw) {
+  auto* frame = static_cast<int64_t*>(raw);
+  nrq_task_set_current_result(*frame);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+TEST(SchedulerTest, FrameDropWalkRunsWhenTheTaskIsDestroyed) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+
+  g_frame_drops = 0;
+  int64_t state = 7;
+  void* handle = nrq_task_spawn_owning(&state, sizeof(state), &count_drop_step,
+                                      &count_frame_drop, NRQ_TASK_POOL_CPU);
+  ASSERT_EQ(nrq_task_await_sync(handle), int64_t{7});
+  // Completion does not destroy the frame: the owner still holds the handle.
+  ASSERT_EQ(g_frame_drops, 0);
+
+  nrq_task_release(handle);
+  ASSERT_EQ(g_frame_drops, 1);
+  nrq_scheduler_shutdown();
+}
+
 TEST(SchedulerTest, FixedArityAnyWaitResumesOnTheFirstHandle) {
   nrq_scheduler_shutdown();
   nrq_scheduler_configure(2, 1);
