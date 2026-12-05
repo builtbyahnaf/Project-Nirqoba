@@ -11566,7 +11566,7 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
     const std::string symbol = is_entry_with_args ? "nrq_entry_args" : tir_fn->name();
 
     const mlir::Location fn_loc = to_mlir_loc(
-        tir_fn->location(), &mlir_context, configuration,
+        tir_fn->location(), builder.getContext(), configuration,
         tir_fn->is_compiler_generated());
     auto func_op = builder.create<mlir::func::FuncOp>(
         fn_loc, symbol, fn_type);
