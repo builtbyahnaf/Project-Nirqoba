@@ -279,6 +279,10 @@ TEST(GcRepresentationTest, AHeaderlessObjectSurvivesPromotionUnchanged) {
   ASSERT_EQ(static_cast<Node*>(object)->value, uint64_t{1234});
   ASSERT_EQ(nrq_gc_object_state_bits(object) & NRQ_GC_STATE_YOUNG, 0u);
   root = nullptr;
+  // Release the slot before the frame that owns it goes away. A registration
+  // left behind points at a dead stack address that a later test can reuse,
+  // which would silently root whatever happens to land there.
+  nrq_gc_root_unregister(&root);
   nrq_gc_collect();
 }
 
