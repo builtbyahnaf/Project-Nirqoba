@@ -1,0 +1,207 @@
+#include "nirqoba/Project/ProjectGraph.h"
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
+#include "nirqoba/Diagnostics/Diagnostic.h"
+
+namespace nirq {
+using namespace std;
+namespace {
+
+namespace fs = filesystem;
+
+// Adds every directory of `root` to `directories`, deepest last, so a module in
+// a subdirectory resolves by its file name. The walk is bounded like the
+// standard-library search: a pathological tree cannot hang the driver.
+void collect_module_directories(const fs::path& root, int depth,
+                               vector<string>& directories) {
+  if (depth > 8 || !fs::is_directory(root)) return;
+  directories.push_back(root.string());
+  vector<fs::path> children;
+  error_code ec;
+  for (const auto& entry : fs::directory_iterator(root, ec)) {
+    if (!entry.is_directory()) continue;
+    children.push_back(entry.path());
+  }
+  sort(children.begin(), children.end());
+  for (const fs::path& child : children)
+    collect_module_directories(child, depth + 1, directories);
+}
+
+// A dependency's project directory is the one the manifest meant, whichever
+// spelling reached it: `.` and `..` are resolved before it is compared with
+// another dependency, so a cycle through two spellings is still a cycle.
+fs::path canonical_dependency(const Manifest& manifest,
+                              const ManifestDependency& dependency,
+                              bool& is_directory) {
+  error_code ec;
+  const fs::path candidate = fs::weakly_canonical(
+      manifest.root / dependency.path, ec);
+  is_directory = !ec && fs::is_directory(candidate);
+  return candidate;
+}
+
+class GraphLoader {
+ public:
+  GraphLoader(DiagnosticEngine& diagnostics, ProjectGraph& graph)
+      : diagnostics_(diagnostics), graph_(graph) {}
+
+  bool load(const fs::path& project_dir) {
+    Manifest manifest;
+    if (!load_manifest(project_dir, manifest, diagnostics_)) return false;
+
+    // The root project's own entry points decide what the build produces; a
+    // dependency never supplies a binary entry point to its consumer.
+    graph_.root = manifest.root;
+    graph_.manifest = manifest;
+
+    const fs::path bin_entry = bin_entry_point(manifest);
+    if (manifest.has_bin) {
+      if (!fs::exists(bin_entry)) {
+        diagnostics_.error(diag::kMissingEntryPoint, SourceLocation{},
+                           "'" + manifest.manifest_path().string() +
+                               "' names '[bin]' entry point '" +
+                               bin_entry.string() + "', which does not exist");
+        return false;
+      }
+      graph_.has_bin = true;
+      graph_.bin_entry = bin_entry;
+    } else if (fs::exists(bin_entry)) {
+      graph_.has_bin = true;
+      graph_.bin_entry = bin_entry;
+    }
+
+    const fs::path lib_entry = lib_entry_point(manifest);
+    if (manifest.has_lib || fs::exists(lib_entry)) {
+      if (manifest.has_lib && !fs::exists(lib_entry)) {
+        diagnostics_.error(diag::kMissingEntryPoint, SourceLocation{},
+                           "'" + manifest.manifest_path().string() +
+                               "' names '[lib]' entry point '" +
+                               lib_entry.string() + "', which does not exist");
+        return false;
+      }
+      graph_.has_lib = true;
+      graph_.lib_entry = lib_entry;
+      // A project's own library is importable under the name it publishes, so
+      // its test programs reach it exactly as a consumer would.
+      graph_.modules.push_back(
+          ProjectModule{lib_module_name(manifest), lib_entry});
+    }
+
+    const fs::path source_root = manifest.root / "src";
+    if (!fs::is_directory(source_root)) {
+      diagnostics_.error(diag::kMissingEntryPoint, SourceLocation{},
+                         "project '" + manifest.package_name +
+                             "' has no 'src' directory beside '" +
+                             manifest.manifest_path().string() + "'");
+      return false;
+    }
+    collect_module_directories(source_root, 0, graph_.module_search_paths);
+
+    vector<fs::path> chain{manifest.root};
+    vector<string> names{manifest.package_name};
+    if (!load_dependencies(manifest, chain, names)) return false;
+
+    // A name that two dependencies expose would make `import <name>;` depend on
+    // the order the manifests were written in, so it is rejected here.
+    for (size_t i = 0; i < graph_.modules.size(); ++i)
+      for (size_t j = i + 1; j < graph_.modules.size(); ++j)
+        if (graph_.modules[i].name == graph_.modules[j].name) {
+          diagnostics_.error(diag::kInvalidManifest, SourceLocation{},
+                             "two dependencies expose the module '" +
+                                 graph_.modules[i].name +
+                                 "'; a project can import each name once");
+          return false;
+        }
+    return !diagnostics_.has_errors();
+  }
+
+ private:
+  bool load_dependencies(const Manifest& manifest, vector<fs::path>& chain,
+                         vector<string>& names) {
+    for (const ManifestDependency& dependency : manifest.dependencies) {
+      bool is_directory = false;
+      const fs::path dependency_root =
+          canonical_dependency(manifest, dependency, is_directory);
+      if (!is_directory) {
+        diagnostics_.error(diag::kInvalidManifest, SourceLocation{},
+                           "'" + manifest.manifest_path().string() +
+                               "' depends on '" + dependency.name +
+                               "' at '" + dependency.path.string() +
+                               "', which is not a project directory");
+        return false;
+      }
+
+      // A dependency that is already being loaded is a cycle: the chain names
+      // the projects that led back to it, so the diagnostic can spell it.
+      if (const auto found =
+              find(chain.begin(), chain.end(), dependency_root);
+          found != chain.end()) {
+        const size_t start =
+            static_cast<size_t>(found - chain.begin());
+        string cycle;
+        for (size_t i = start; i + 1 < names.size(); ++i)
+          cycle += names[i] + " -> ";
+        cycle += names.back() + " -> " + dependency.name;
+        diagnostics_.error(diag::kDependencyCycle, SourceLocation{},
+                           "cyclic path dependency detected: " + cycle);
+        return false;
+      }
+
+      Manifest dependency_manifest;
+      if (!load_manifest(dependency_root, dependency_manifest, diagnostics_))
+        return false;
+
+      const fs::path library = lib_entry_point(dependency_manifest);
+      if (!fs::exists(library)) {
+        diagnostics_.error(diag::kMissingEntryPoint, SourceLocation{},
+                           "dependency '" + dependency.name +
+                               "' has no library entry point at '" +
+                               library.string() + "'");
+        return false;
+      }
+      // The key in `[dependencies]` is the module name, so it has to be the
+      // name the dependency's own manifest publishes; otherwise the same
+      // project would be spelled two ways depending on who imports it.
+      const string published = lib_module_name(dependency_manifest);
+      if (published != dependency.name) {
+        diagnostics_.error(
+            diag::kInvalidManifest, SourceLocation{},
+            "'" + manifest.manifest_path().string() + "' depends on '" +
+                dependency.name + "', but its manifest publishes module '" +
+                published +
+                "'; the key in [dependencies] names the module");
+        return false;
+      }
+      graph_.modules.push_back(ProjectModule{published, library});
+
+      const fs::path source_root = dependency_manifest.root / "src";
+      if (fs::is_directory(source_root))
+        collect_module_directories(source_root, 0,
+                                   graph_.module_search_paths);
+
+      chain.push_back(dependency_root);
+      names.push_back(dependency.name);
+      if (!load_dependencies(dependency_manifest, chain, names)) return false;
+      chain.pop_back();
+      names.pop_back();
+    }
+    return true;
+  }
+
+  DiagnosticEngine& diagnostics_;
+  ProjectGraph& graph_;
+};
+
+}  // namespace
+
+bool load_project_graph(const fs::path& project_dir, ProjectGraph& out,
+                        DiagnosticEngine& diagnostics) {
+  out = ProjectGraph{};
+  GraphLoader loader(diagnostics, out);
+  return loader.load(project_dir);
+}
+
+}  // namespace nirq

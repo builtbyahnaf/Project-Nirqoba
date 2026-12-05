@@ -96,6 +96,10 @@ add_library(nirqoba_compiler_lib STATIC
   lib/Backend/Optimization.cpp
   lib/Backend/TargetInfo.cpp
 
+  # Project graph and manifest
+  lib/Project/Manifest.cpp
+  lib/Project/ProjectGraph.cpp
+
   # Driver
   lib/Driver/LinkerEnvironment.cpp
   lib/Driver/ProcessRunner.cpp

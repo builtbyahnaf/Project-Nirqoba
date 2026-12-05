@@ -1,0 +1,245 @@
+#include "nirqoba/Project/Manifest.h"
+
+#include <algorithm>
+#include <cctype>
+#include <fstream>
+#include <sstream>
+
+#include "nirqoba/Diagnostics/Diagnostic.h"
+
+namespace nirq {
+using namespace std;
+namespace {
+
+namespace fs = filesystem;
+
+string trim(const string& text) {
+  size_t begin = 0;
+  size_t end = text.size();
+  while (begin < end && isspace(static_cast<unsigned char>(text[begin])))
+    ++begin;
+  while (end > begin && isspace(static_cast<unsigned char>(text[end - 1])))
+    --end;
+  return text.substr(begin, end - begin);
+}
+
+// Removes a trailing comment. A `#` inside a quoted string is text, so the
+// scanner tracks one level of quoting while looking for the comment marker.
+string strip_comment(const string& line) {
+  bool in_string = false;
+  for (size_t i = 0; i < line.size(); ++i) {
+    const char c = line[i];
+    if (c == '"' && (i == 0 || line[i - 1] != '\\')) in_string = !in_string;
+    if (c == '#' && !in_string) return line.substr(0, i);
+  }
+  return line;
+}
+
+string unquote(const string& text) {
+  if (text.size() < 2 || text.front() != '"' || text.back() != '"')
+    return {};
+  string value;
+  for (size_t i = 1; i + 1 < text.size(); ++i) {
+    if (text[i] == '\\' && i + 2 < text.size()) {
+      const char escaped = text[++i];
+      if (escaped == 'n') value.push_back('\n');
+      else if (escaped == 't') value.push_back('\t');
+      else value.push_back(escaped);
+      continue;
+    }
+    value.push_back(text[i]);
+  }
+  return value;
+}
+
+// Splits `text` at commas that are not inside a quoted string.
+vector<string> split_list(const string& text) {
+  vector<string> parts;
+  string current;
+  bool in_string = false;
+  for (size_t i = 0; i < text.size(); ++i) {
+    const char c = text[i];
+    if (c == '"' && (i == 0 || text[i - 1] != '\\')) in_string = !in_string;
+    if (c == ',' && !in_string) {
+      parts.push_back(trim(current));
+      current.clear();
+      continue;
+    }
+    current.push_back(c);
+  }
+  const string last = trim(current);
+  if (!last.empty()) parts.push_back(last);
+  return parts;
+}
+
+// Splits `key = value` at the first `=` that is not inside a quoted string.
+bool split_assignment(const string& line, string& key, string& value) {
+  bool in_string = false;
+  for (size_t i = 0; i < line.size(); ++i) {
+    const char c = line[i];
+    if (c == '"' && (i == 0 || line[i - 1] != '\\')) in_string = !in_string;
+    if (c == '=' && !in_string) {
+      key = trim(line.substr(0, i));
+      value = trim(line.substr(i + 1));
+      return !key.empty();
+    }
+  }
+  return false;
+}
+
+bool is_string_value(const string& value) {
+  return value.size() >= 2 && value.front() == '"' && value.back() == '"';
+}
+
+bool is_array_value(const string& value) {
+  return value.size() >= 2 && value.front() == '[' && value.back() == ']';
+}
+
+bool is_table_value(const string& value) {
+  return value.size() >= 2 && value.front() == '{' && value.back() == '}';
+}
+
+}  // namespace
+
+bool load_manifest(const fs::path& project_dir, Manifest& out,
+                   DiagnosticEngine& diagnostics) {
+  out = Manifest{};
+  out.root = project_dir;
+
+  const fs::path path = out.manifest_path();
+  ifstream file(path);
+  if (!file.is_open()) {
+    diagnostics.error(diag::kInvalidManifest, SourceLocation{},
+                      "cannot open project manifest '" + path.string() + "'");
+    return false;
+  }
+
+  auto fail = [&](int line_number, const string& message) {
+    diagnostics.error(diag::kInvalidManifest, SourceLocation{},
+                      path.string() + ":" + to_string(line_number) + ": " +
+                          message);
+    return false;
+  };
+
+  string section;
+  bool ignored_section = false;
+  string text;
+  int line_number = 0;
+  while (getline(file, text)) {
+    ++line_number;
+    const string line = trim(strip_comment(text));
+    if (line.empty()) continue;
+
+    if (line.front() == '[') {
+      if (line.back() != ']')
+        return fail(line_number, "expected ']' to close the section header");
+      section = trim(line.substr(1, line.size() - 2));
+      if (section == "package" || section == "bin" || section == "lib" ||
+          section == "dependencies") {
+        ignored_section = false;
+        if (section == "bin") out.has_bin = true;
+        if (section == "lib") out.has_lib = true;
+      } else {
+        // A section this release does not use (`[build]` and a future registry
+        // table) is skipped, so adding one is not an error here.
+        ignored_section = true;
+      }
+      continue;
+    }
+    if (ignored_section) continue;
+
+    string key;
+    string value;
+    if (!split_assignment(line, key, value))
+      return fail(line_number, "expected 'key = value'");
+
+    if (section == "package") {
+      if (key == "authors") {
+        if (!is_array_value(value))
+          return fail(line_number, "expected an array of strings for 'authors'");
+        out.authors = split_list(value.substr(1, value.size() - 2));
+        for (const string& author : out.authors)
+          if (!is_string_value(author))
+            return fail(line_number, "expected a quoted author name");
+        continue;
+      }
+      if (key != "name" && key != "version") continue;
+      if (!is_string_value(value))
+        return fail(line_number, "expected a quoted string for '" + key + "'");
+      if (key == "name") out.package_name = unquote(value);
+      else out.version = unquote(value);
+      continue;
+    }
+
+    if (section == "bin" || section == "lib") {
+      if (key != "path" && key != "name") continue;
+      if (!is_string_value(value))
+        return fail(line_number, "expected a quoted string for '" + key + "'");
+      if (key == "path") {
+        if (section == "bin") out.bin_path = unquote(value);
+        else out.lib_path = unquote(value);
+      } else if (section == "lib") {
+        out.lib_name = unquote(value);
+      }
+      continue;
+    }
+
+    if (section == "dependencies") {
+      if (!is_table_value(value))
+        return fail(line_number,
+                    "expected an inline table like { path = \"../name\" }");
+      const string body = value.substr(1, value.size() - 2);
+      string path_value;
+      for (const string& entry : split_list(body)) {
+        string field_key;
+        string field_value;
+        if (!split_assignment(entry, field_key, field_value))
+          return fail(line_number, "expected 'key = value' in the dependency");
+        if (field_key == "path") {
+          if (!is_string_value(field_value))
+            return fail(line_number, "expected a quoted path");
+          path_value = unquote(field_value);
+        }
+        // A future registry's `version` field is accepted and ignored: a path
+        // dependency only needs the path to build, and rejecting the key would
+        // make a manifest that is valid for a registry invalid here.
+      }
+      if (path_value.empty())
+        return fail(line_number, "dependency '" + key + "' has no 'path'");
+      for (const ManifestDependency& dependency : out.dependencies)
+        if (dependency.name == key)
+          return fail(line_number, "dependency '" + key +
+                                       "' is listed more than once");
+      out.dependencies.push_back(ManifestDependency{key, path_value});
+      continue;
+    }
+  }
+
+  if (out.package_name.empty())
+    diagnostics.error(diag::kInvalidManifest, SourceLocation{},
+                      path.string() +
+                          ": [package] must name the package with 'name'");
+  if (out.version.empty())
+    diagnostics.error(diag::kInvalidManifest, SourceLocation{},
+                      path.string() +
+                          ": [package] must name the package 'version'");
+  return out.package_name.empty() || out.version.empty() ? false
+                                                         : !diagnostics.has_errors();
+}
+
+fs::path bin_entry_point(const Manifest& manifest) {
+  if (!manifest.bin_path.empty()) return manifest.root / manifest.bin_path;
+  return manifest.root / "src" / "main.nrqba";
+}
+
+fs::path lib_entry_point(const Manifest& manifest) {
+  if (!manifest.lib_path.empty()) return manifest.root / manifest.lib_path;
+  return manifest.root / "src" / "lib.nrqba";
+}
+
+string lib_module_name(const Manifest& manifest) {
+  if (!manifest.lib_name.empty()) return manifest.lib_name;
+  return manifest.package_name;
+}
+
+}  // namespace nirq

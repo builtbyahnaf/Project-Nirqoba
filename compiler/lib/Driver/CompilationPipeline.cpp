@@ -213,6 +213,10 @@ int run_pipeline(const PipelineOptions& options,
   }
 
   ModuleResolver resolver(diagnostics, move(search_paths));
+  // A project's named modules are resolved before any directory is searched,
+  // so a path dependency's library is found by the name its manifest gave it.
+  for (const ModuleMapping& mapping : options.module_mappings)
+    resolver.add_module_mapping(mapping.name, mapping.path);
   vector<unique_ptr<ModuleUnit>> units = resolver.resolve(root_paths);
 
   vector<const SourceFile*> sources;

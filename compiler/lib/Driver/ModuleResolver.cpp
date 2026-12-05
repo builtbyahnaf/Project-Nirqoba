@@ -14,6 +14,7 @@ using namespace std;
 vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
     const vector<filesystem::path>& root_files) {
   loaded_modules_.clear();
+  loaded_paths_.clear();
   dependency_edges_.clear();
 
   vector<string> root_module_names;
@@ -22,6 +23,9 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
     if (!load_module(root_file, true, mod_name)) {
       return {};
     }
+    error_code path_error;
+    loaded_paths_[filesystem::weakly_canonical(root_file, path_error).string()] =
+        mod_name;
     root_module_names.push_back(mod_name);
   }
 
@@ -41,30 +45,53 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
       // intrinsics and nothing to import). It stays virtual only while no
       // module file backs it: once `lib/std/file.nrqba` exists, `import file;`
       // is an ordinary module import.
-      if ((target_mod == "io" || target_mod == "file" ||
+      if (module_mappings_.count(target_mod) == 0 &&
+          (target_mod == "io" || target_mod == "file" ||
            target_mod == "math" || target_mod == "time" ||
            target_mod == "system") &&
           find_module_file(target_mod, it->second->file_path).empty()) {
         continue;
       }
 
-      dependency_edges_[current_name].push_back(target_mod);
+      const filesystem::path target_file =
+          find_module_file(target_mod, it->second->file_path);
+      if (target_file.empty()) {
+        diagnostics_.error(diag::kModuleNotFound, imp->location(),
+                           "module '" + target_mod +
+                               "' not found in the project's 'src' tree or "
+                               "its path dependencies");
+        return {};
+      }
 
-      if (loaded_modules_.find(target_mod) == loaded_modules_.end()) {
-        filesystem::path target_file =
-            find_module_file(target_mod, it->second->file_path);
-        if (target_file.empty()) {
-          diagnostics_.error(diag::kModuleNotFound, imp->location(),
-                             "module '" + target_mod + "' not found in search paths");
-          return {};
-        }
-
-        string loaded_name;
-        if (!load_module(target_file, false, loaded_name)) {
+      // One file is one module however many names reach it: a dependency and a
+      // file in the tree can both point at it, and loading it twice would
+      // define every declaration in it twice.
+      error_code path_error;
+      const string target_key =
+          filesystem::weakly_canonical(target_file, path_error).string();
+      string loaded_name;
+      if (const auto already = loaded_paths_.find(target_key);
+          already != loaded_paths_.end()) {
+        loaded_name = already->second;
+      } else {
+        if (!load_module(target_file, false, loaded_name)) return {};
+        loaded_paths_[target_key] = loaded_name;
+        // A dependency exposes the name its `[dependencies]` key gave it, so
+        // the file it names has to declare that name. An import that resolved
+        // to another module's file would otherwise name one module and load
+        // the declarations of another.
+        if (module_mappings_.count(target_mod) != 0 &&
+            loaded_name != target_mod) {
+          diagnostics_.error(
+              diag::kImportConflict, imp->location(),
+              "dependency '" + target_mod + "' declares module '" +
+                  loaded_name + "' in '" + target_file.string() +
+                  "'; the key in [dependencies] is the module name");
           return {};
         }
         queue.push_back(loaded_name);
       }
+      dependency_edges_[current_name].push_back(loaded_name);
     }
   }
 
@@ -157,6 +184,13 @@ bool ModuleResolver::load_module(const filesystem::path& file_path, bool is_root
 
 filesystem::path ModuleResolver::find_module_file(
     const string& module_name, const filesystem::path& referencing_file) {
+  // A named module is resolved by its name: the project graph records which
+  // file a dependency exposes before any directory is searched.
+  if (const auto mapping = module_mappings_.find(module_name);
+      mapping != module_mappings_.end()) {
+    return mapping->second;
+  }
+
   // First, check directory of referencing file.
   if (!referencing_file.empty()) {
     filesystem::path candidate =

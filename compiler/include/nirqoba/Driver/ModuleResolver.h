@@ -35,6 +35,12 @@ class ModuleResolver {
     search_paths_.push_back(path);
   }
 
+  // A path dependency names the module it exposes, so `import <name>;`
+  // resolves to this file before any directory is searched.
+  void add_module_mapping(std::string name, std::filesystem::path file) {
+    module_mappings_[std::move(name)] = std::move(file);
+  }
+
   // Discovers and parses all dependencies starting from root files.
   // Performs cycle detection and returns modules in topological order (dependencies first).
   std::vector<std::unique_ptr<ModuleUnit>> resolve(
@@ -56,6 +62,11 @@ class ModuleResolver {
   std::vector<std::filesystem::path> search_paths_;
   std::unordered_map<std::string, std::unique_ptr<ModuleUnit>> loaded_modules_;
   std::unordered_map<std::string, std::vector<std::string>> dependency_edges_;
+  std::unordered_map<std::string, std::filesystem::path> module_mappings_;
+  // The module a file was loaded as, keyed by its canonical path. Two imports
+  // that reach one file through different names load it once.
+  std::unordered_map<std::string, std::string> loaded_paths_;
 };
+
 
 }  // namespace nirq

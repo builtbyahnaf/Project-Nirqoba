@@ -84,6 +84,16 @@ inline constexpr const char* kInvalidSourceExtension = "NRQ5007";
 inline constexpr const char* kProjectScaffoldFailed = "NRQ5008";
 inline constexpr const char* kPgoProfileMissing = "NRQ5009";
 inline constexpr const char* kArtifactPublishFailed = "NRQ5010";
+// A `Nirqoba.toml` that cannot be read, is malformed, or names a dependency
+// that is not a project directory.
+inline constexpr const char* kInvalidManifest = "NRQ5011";
+// A project whose `[bin]` / `[lib]` entry point does not exist, or that has no
+// `src` tree to build.
+inline constexpr const char* kMissingEntryPoint = "NRQ5012";
+// A path dependency that reaches a project already being loaded.
+inline constexpr const char* kDependencyCycle = "NRQ5013";
+// A project test program that exited non-zero.
+inline constexpr const char* kTestFailed = "NRQ5014";
 }  // namespace diag
 
 struct Diagnostic {

@@ -1585,12 +1585,19 @@ unique_ptr<ConstDecl> Parser::parse_const(Visibility visibility) {
 
 unique_ptr<ImportDecl> Parser::parse_import() {
   const Token kw = advance();  // 'import'
-  if (!check(TokenKind::Identifier) && !check(TokenKind::KwString)) {
+  if (!check(TokenKind::Identifier) && !check(TokenKind::KwString) &&
+      !check(TokenKind::StringLiteral)) {
     error_at(peek(), diag::kExpectedToken, "expected module name after 'import'");
     synchronize();
     return nullptr;
   }
   const Token mod_tok = advance();
+  // `import "utils";` names the module with a string literal, which is how a
+  // build manifest writes a dependency's module name. The literal's value is
+  // the name, without the quotes that delimit it in the source.
+  string module_name =
+      mod_tok.kind == TokenKind::StringLiteral ? mod_tok.string_value
+                                               : mod_tok.text;
   string item_name;
   string alias;
 
@@ -1613,7 +1620,8 @@ unique_ptr<ImportDecl> Parser::parse_import() {
   }
 
   expect(TokenKind::Semicolon, "after import statement");
-  return make_unique<ImportDecl>(mod_tok.text, move(item_name), move(alias), kw.location);
+  return make_unique<ImportDecl>(move(module_name), move(item_name), move(alias),
+                                 kw.location);
 }
 
 vector<string> Parser::parse_type_parameter_list() {

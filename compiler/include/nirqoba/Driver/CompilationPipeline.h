@@ -28,10 +28,21 @@ enum class EmitKind {
   Exe,    // link to executable (default)
 };
 
+// A module a project names explicitly: a path dependency's library, or a
+// module the project file tree indexes. The name is what `import <name>;`
+// resolves against, and the file is loaded without a search.
+struct ModuleMapping {
+  std::string name;
+  std::string path;
+};
+
 struct PipelineOptions {
   // Root source files named on the command line. Additional modules are found
   // through `import` declarations rather than being listed here.
   std::vector<std::string> source_paths;
+  // Name-to-file mappings from the project graph, applied before the search
+  // paths so a dependency is resolved by its name rather than by its filename.
+  std::vector<ModuleMapping> module_mappings;
   // Directories searched for imported modules, in addition to the directory of
   // the importing file.
   std::vector<std::string> module_search_paths;
