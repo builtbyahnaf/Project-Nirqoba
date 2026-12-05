@@ -2372,7 +2372,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
           function->location(),
           unit->name,
           function->visibility(),
-          is_entry ? function->name() : qualified
+          (is_entry || function->is_external()) ? function->name() : qualified
       };
       sig.returns_shared = function->returns_shared();
       sig.returns_borrowed = !function->return_borrow_parameter().empty();
