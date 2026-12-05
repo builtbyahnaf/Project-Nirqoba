@@ -1,0 +1,9 @@
+{
+  "mode": "build_and_run",
+  "env": {
+    "NRQ_TEST_ENV_VAR": "nirqoba_0989",
+    "NRQ_TEST_ENV_UNSET_0989": null
+  },
+  "expect_exit": 0,
+  "expect_stdout": "nirqoba_0989\n203\n"
+}

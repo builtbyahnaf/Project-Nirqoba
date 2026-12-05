@@ -1,0 +1,11 @@
+{
+  "mode": "check",
+  "args": ["--debug-enabled"],
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "error[NRQ3014]:",
+    "--> tests/integration/cli/debug_rust_diagnostics/main.nrqba:3:5",
+    "3 |     x = 2;",
+    "= help:"
+  ]
+}

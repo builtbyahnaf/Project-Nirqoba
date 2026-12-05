@@ -1,0 +1,12 @@
+{
+  "mode": "check",
+  "args": ["--emit=tir", "--debug-enabled"],
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "loc(\"tests/integration/cli/debug_tir_locations/main.nrqba\":",
+    "@generated"
+  ],
+  "expect_stdout_not_contains": [
+    ":\\"
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "args": ["--", "alpha", "beta", "42"],
+  "expect_exit": 0,
+  "expect_stdout": "3\nalpha\nbeta\n42\n"
+}

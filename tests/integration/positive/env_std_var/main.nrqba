@@ -1,0 +1,25 @@
+import env;
+import result;
+
+int function main() {
+    var present = env.var("NRQ_TEST_ENV_VAR");
+    if (!present.is_ok()) {
+        print("FAIL_PRESENT");
+        return 1;
+    }
+    var string_owned value = present.unwrap();
+    if (value != "nirqoba_0989") {
+        print("FAIL_VALUE");
+        return 1;
+    }
+    print(value);
+
+    var missing = env.var("NRQ_TEST_ENV_UNSET_0989");
+    if (!missing.is_err()) {
+        print("FAIL_MISSING");
+        return 1;
+    }
+    var int code = missing.unwrap_err();
+    print(code);
+    return 0;
+}

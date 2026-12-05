@@ -1,0 +1,8 @@
+import env;
+
+int function main() {
+    print("before");
+    env.exit(42);
+    print("unreachable");
+    return 0;
+}
