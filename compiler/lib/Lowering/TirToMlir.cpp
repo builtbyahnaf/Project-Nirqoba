@@ -1142,7 +1142,7 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "nrq_print_cstr", "nrq_strlen", "nrq_args_length", "nrq_args_get",
       "string.contains", "string.find", "string.trim", "string_builder.new",
       "string_builder.append", "string_builder.build", "string_builder.free",
-      "env.get", "input",
+      "env.get", "env.variable", "env.has", "input",
       "math.sqrt", "sqrt", "math.sin", "sin", "math.cos", "cos",
       "math.abs", "abs", "math.floor", "floor", "math.ceil", "ceil",
       "math.round", "round", "math.pow", "pow", "math.min", "min",
@@ -1183,7 +1183,7 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "memory.array_append",
       // The text operations allocate from the deterministic allocator, never the
       // managed heap, so a concatenation in a loop is not a collection point.
-      "env.args", "string.concat", "string.equals", "string.slice",
+      "env.args", "env.argument_table", "string.concat", "string.equals", "string.slice",
       "text.lower", "text.upper", "text.starts_with",
       "text.ends_with", "text.replace", "text.split_count",
       "text.split_at", "text.code_point_count",
@@ -1199,7 +1199,7 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "fs.list_count", "fs.list_name", "fs.size",
       "fs.modified_time", "fs.last_error",
       "socket.connect", "socket.close", "socket.send",
-      "socket.receive", "system.exit", "panic", "runtime.assert_failed",
+      "socket.receive", "system.exit", "env.exit", "panic", "runtime.assert_failed",
       // Scheduler telemetry, task handle, and coroutine state transitions.
       "task.configure", "task.is_initialized", "task.cpu_workers",
       "task.io_workers", "task.completed_count", "task.active_count",
@@ -7125,12 +7125,12 @@ class FunctionTranslator {
           return true;
         }
 
-        // `env.args()` is the process argument table, described as a view. The
-        // runtime keeps one descriptor for the whole process, so this reads its
-        // two words and builds the view the language sees: nothing is copied and
-        // nothing has to be released.
-        if (op.callee == "env.args" && op.result.is_valid() &&
-            op.result.type.is_array_view()) {
+        // `env.argument_table()` is the process argument table, described as a
+        // view. The runtime keeps one descriptor for the whole process, so this
+        // reads its two words and builds the view the language sees: nothing is
+        // copied and nothing has to be released.
+        if ((op.callee == "env.argument_table" || op.callee == "env.args") &&
+            op.result.is_valid() && op.result.type.is_array_view()) {
           mlir::Type i64 = builder_.getI64Type();
           mlir::Type table_type = mlir::LLVM::LLVMStructType::getLiteral(
               ctx_, {i64, llvm_ptr_type(ctx_)});
@@ -9206,9 +9206,13 @@ class FunctionTranslator {
           runtime_sym = "nrq_string_builder_free";
           runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
           runtime_arg_tys = {llvm_ptr_type(ctx_)};
-        } else if (callee == "env.get") {
+        } else if (callee == "env.variable" || callee == "env.get") {
           runtime_sym = "nrq_env_get";
           runtime_ret_ty = llvm_ptr_type(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "env.has") {
+          runtime_sym = "nrq_env_has";
+          runtime_ret_ty = builder_.getI32Type();
           runtime_arg_tys = {llvm_ptr_type(ctx_)};
         } else if (callee == "input") {
           runtime_sym = "nrq_input_line";
@@ -9309,6 +9313,11 @@ class FunctionTranslator {
           runtime_sym = "nrq_system_exit";
           runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
           runtime_arg_tys = {builder_.getI32Type()};
+        } else if (callee == "env.exit" &&
+                   !module_.lookupSymbol<mlir::func::FuncOp>(callee)) {
+          runtime_sym = "nrq_env_exit";
+          runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
+          runtime_arg_tys = {builder_.getI64Type()};
         } else if (callee == "math.sqrt" || callee == "sqrt") {
           runtime_sym = "nrq_sqrt";
           runtime_ret_ty = builder_.getF64Type();
@@ -11451,14 +11460,16 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
   // were translated, which is source order within a function.
   std::vector<std::string> cdmm_lines;
 
-  // A program that reads `env.args()` needs the runtime's argument descriptor even
+  // A program that reads `env.argument_table()` needs the runtime's argument
+  // descriptor even
   // when its `main` takes no parameters, and only the entry wrapper builds it. So
   // the wrapper is emitted for that program too: without it, main would be the C
   // entry point itself and the descriptor would stay empty.
   bool module_reads_process_arguments = false;
   for (const auto& tir_fn : tir_module.functions())
     for (const tir::Op& op : tir_fn->operations())
-      if (op.kind == tir::OpKind::Call && op.callee == "env.args")
+      if (op.kind == tir::OpKind::Call &&
+          (op.callee == "env.argument_table" || op.callee == "env.args"))
         module_reads_process_arguments = true;
 
   // Map function symbol names to their TIR declarations so closure/function
