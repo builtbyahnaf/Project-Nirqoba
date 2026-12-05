@@ -66,6 +66,7 @@ set(NIRQOBA_RUNTIME_SOURCES
   src/gc_debug_internal.h
   src/slot_index.h
   src/system_windows.cpp
+  src/env_windows.cpp
   src/args_windows.cpp
   src/allocator_windows.cpp
   src/alloc_hint.cpp
