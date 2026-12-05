@@ -1,0 +1,9 @@
+# A library project: the test programs under `tests/` import the library by the
+# module name its manifest publishes.
+[package]
+name = "checked"
+version = "0.1.0"
+
+[lib]
+name = "checked"
+path = "src/lib.nrqba"

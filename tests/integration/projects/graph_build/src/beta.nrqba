@@ -1,0 +1,10 @@
+module beta;
+
+import "alpha";
+import "shared";
+
+// `beta` reads `alpha`'s value: the modules are checked in dependency order,
+// so `alpha`'s declarations exist before this file is looked at.
+public int function value() {
+    return alpha.value() + shared.base();
+}

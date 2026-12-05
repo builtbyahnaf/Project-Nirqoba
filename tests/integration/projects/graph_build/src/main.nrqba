@@ -1,0 +1,10 @@
+import "alpha";
+import "beta";
+import "shared";
+
+int function main() {
+    print(alpha.value());
+    print(beta.value());
+    print(shared.identity<string>("modules"));
+    return 0;
+}

@@ -1,0 +1,8 @@
+module utils;
+
+// The path dependency's library. `import "utils";` in the project resolves to
+// this file, and a generic instantiation of `twice` is emitted beside its
+// caller rather than here.
+public T function twice<T>(T value) {
+    return value + value;
+}

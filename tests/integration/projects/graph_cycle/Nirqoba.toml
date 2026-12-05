@@ -1,0 +1,9 @@
+# A graph with a cycle: `alpha` imports `beta` and `beta` imports `alpha`, so
+# no module can be checked before the other.
+[package]
+name = "cycle"
+version = "0.1.0"
+
+[bin]
+name = "cycle"
+path = "src/main.nrqba"

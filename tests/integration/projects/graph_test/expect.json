@@ -1,0 +1,8 @@
+{
+  "mode": "project_test",
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "test tests/deep/arithmetic.nrqba ... ok",
+    "test tests/smoke.nrqba ... ok"
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "mode": "project_run",
+  "expect_exit": 0,
+  "expect_stdout": "22\n42\nmodules\n"
+}

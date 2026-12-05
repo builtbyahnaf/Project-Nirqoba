@@ -1,0 +1,13 @@
+# The project graph: the binary entry point imports the modules under `src/`,
+# and `alpha` imports the path dependency declared below.
+[package]
+name = "graph"
+version = "0.1.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "graph"
+path = "src/main.nrqba"
+
+[dependencies]
+utils = { path = "deps/utils" }

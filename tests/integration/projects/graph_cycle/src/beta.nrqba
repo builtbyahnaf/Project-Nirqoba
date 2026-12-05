@@ -1,0 +1,7 @@
+module beta;
+
+import "alpha";
+
+public int function value() {
+    return alpha.value() + 1;
+}

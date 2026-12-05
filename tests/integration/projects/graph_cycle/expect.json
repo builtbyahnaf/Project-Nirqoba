@@ -1,0 +1,5 @@
+{
+  "mode": "project_build",
+  "expect_exit": 1,
+  "expect_stderr_contains": "cyclic module dependency detected: alpha -> beta -> alpha"
+}

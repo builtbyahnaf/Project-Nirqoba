@@ -1,0 +1,7 @@
+import "checked";
+
+// A nested test directory is part of the same `test` run.
+int function main() {
+    print(checked.answer() - 40);
+    return 0;
+}

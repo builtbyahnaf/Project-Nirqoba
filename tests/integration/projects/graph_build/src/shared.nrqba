@@ -1,0 +1,12 @@
+module shared;
+
+// Both sub-modules import this file: `alpha` uses the generic with an int and
+// the entry point uses it with a string, so one module serves two
+// instantiations without either being defined twice.
+public T function identity<T>(T value) {
+    return value;
+}
+
+public int function base() {
+    return 20;
+}

@@ -1,0 +1,6 @@
+import "checked";
+
+int function main() {
+    print(checked.answer());
+    return 0;
+}

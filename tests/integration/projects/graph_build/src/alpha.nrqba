@@ -1,0 +1,10 @@
+module alpha;
+
+import "shared";
+import "utils";
+
+// `alpha` reaches the project's own `src/` tree and the path dependency, and
+// qualifies both names so the one executable keeps one copy of each.
+public int function value() {
+    return shared.identity<int>(shared.base()) + utils.twice<int>(1);
+}

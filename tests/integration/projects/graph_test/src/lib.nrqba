@@ -1,0 +1,5 @@
+module checked;
+
+public int function answer() {
+    return 42;
+}

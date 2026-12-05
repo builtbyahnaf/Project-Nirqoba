@@ -317,6 +317,14 @@ def run_case(case_dir, compiler_exe, temp_dir):
     if not source_file.exists() and "source_file" in spec:
         source_file = Path(spec["source_file"])
 
+    # A project fixture is a directory with a Nirqoba.toml. The project
+    # commands read their manifest, entry point and dependencies from the
+    # working directory, so a project case runs from the project root and names
+    # no source file at all.
+    project_cwd = None
+    if mode in ("project_build", "project_run", "project_test"):
+        project_cwd = str(case_dir / spec.get("project", "."))
+
     if mode == "pgo_roundtrip":
         return run_pgo_roundtrip(case_dir, source_file, compiler_exe, temp_dir, spec)
     if mode == "pgo_sample":
@@ -336,12 +344,22 @@ def run_case(case_dir, compiler_exe, temp_dir):
     elif mode in ("assembly_check", "target_assembly"):
         cmd.extend(["build", str(source_file), "--out-dir", str(temp_dir)])
         cmd.extend(extra_args)
+    elif mode == "project_build":
+        cmd.extend(["build", "--out-dir", str(temp_dir)])
+        cmd.extend(extra_args)
+    elif mode == "project_run":
+        cmd.extend(["run", "--out-dir", str(temp_dir)])
+        cmd.extend(extra_args)
+    elif mode == "project_test":
+        cmd.extend(["test", "--out-dir", str(temp_dir)])
+        cmd.extend(extra_args)
     elif mode == "raw":
         cmd.extend(extra_args)
     else:
         return False, f"Unknown mode: {mode}"
 
-    code, out, err = run_command(cmd, stdin_text=spec.get("stdin"))
+    code, out, err = run_command(cmd, cwd=project_cwd,
+                                 stdin_text=spec.get("stdin"))
 
     if code != expected_exit:
         return False, f"Exit code mismatch: expected {expected_exit}, got {code}.\nStderr: {err}\nStdout: {out}"
