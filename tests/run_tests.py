@@ -550,6 +550,21 @@ def main():
         print(f"Error: Integration tests directory '{integration_dir}' not found")
         sys.exit(1)
 
+    # The file fixtures share a scratch directory under build/. A fresh
+    # checkout has no such directory, and a run that failed part-way through
+    # can leave test-owned entries behind, so prepare it here instead of
+    # relying on leftovers from an earlier local run.
+    scratch_root = repo_root / "build" / "tmp-969"
+    scratch_root.mkdir(parents=True, exist_ok=True)
+    for leftover in (scratch_root / "scratch", scratch_root / "handle.txt"):
+        if leftover.is_dir():
+            shutil.rmtree(leftover, ignore_errors=True)
+        elif leftover.exists():
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
+
     # Memory-model cases use the same expect.json schema. Keeping them in their
     # own root makes the Phase 2 ownership suite readable without excluding it
     # from a full run.
