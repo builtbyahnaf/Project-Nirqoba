@@ -8,6 +8,7 @@
 #include "mlir/Conversion/ReconcileUnrealizedCasts/ReconcileUnrealizedCasts.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/LLVMIR/Transforms/Passes.h"
 #include "mlir/IR/BuiltinDialect.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/Support/raw_ostream.h"
@@ -1031,7 +1032,8 @@ void add_cleanup_passes(mlir::PassManager& pm) {
 
 }  // namespace
 
-void build_lowering_pipeline(mlir::PassManager& pm, bool optimize) {
+void build_lowering_pipeline(mlir::PassManager& pm, bool optimize,
+                             bool emit_debug_info) {
   // MLIR-level cleanup catches duplicated constants, unreachable blocks, and
   // dead alias-forming operations before they reach LLVM. At -O0 the direct
   // lowering is preserved for inspection and debugging.
@@ -1085,6 +1087,15 @@ void build_lowering_pipeline(mlir::PassManager& pm, bool optimize) {
   // runs last so it sees the final body. It runs at every optimization level:
   // the attribute is a property of the program, not of a pass run.
   pm.addPass(std::make_unique<InferFunctionMemoryEffectsPass>());
+
+  // Step 8 (debug-only): materialize MLIR DISubprogram scopes on LLVMFuncOps
+  // so MLIR-to-LLVM-IR translation preserves FileLineColLoc locations as !dbg
+  // metadata for LLVMEmitter's DIBuilder pass. Omitted on the release path.
+  if (emit_debug_info) {
+    mlir::LLVM::DIScopeForLLVMFuncOpPassOptions di_opts;
+    di_opts.emissionKind = mlir::LLVM::DIEmissionKind::LineTablesOnly;
+    pm.addPass(mlir::LLVM::createDIScopeForLLVMFuncOpPass(di_opts));
+  }
 }
 
 }  // namespace nirq

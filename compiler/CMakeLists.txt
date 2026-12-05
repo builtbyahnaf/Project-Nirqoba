@@ -47,6 +47,7 @@ set(NIRQOBA_MLIR_LIBS
   MLIRIR
   MLIRLLVMCommonConversion
   MLIRLLVMDialect
+  MLIRLLVMIRTransforms
   MLIRLLVMToLLVMIRTranslation
   MLIRParser
   MLIRPass

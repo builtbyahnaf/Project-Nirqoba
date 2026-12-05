@@ -70,6 +70,7 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
     bool fast_math = false,
     RuntimeConfiguration configuration = RuntimeConfiguration::Production,
     bool inspect_cdmm = false,
-    const StructFieldTable* struct_types = nullptr);
+    const StructFieldTable* struct_types = nullptr,
+    bool emit_debug_info = false);
 
 }  // namespace nirq

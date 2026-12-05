@@ -1746,10 +1746,10 @@ static GcRootPlan analyze_gc_root_plan(
 
 static mlir::Location to_mlir_loc(const SourceLocation& loc,
                                   mlir::MLIRContext* ctx,
-                                  RuntimeConfiguration configuration,
+                                  bool emit_locations,
                                   bool compiler_generated = false) {
   // Keep the release path free of debug location interning and metadata.
-  if (!is_development(configuration)) return mlir::UnknownLoc::get(ctx);
+  if (!emit_locations) return mlir::UnknownLoc::get(ctx);
   if (!loc.is_valid()) {
     if (compiler_generated) {
       return mlir::NameLoc::get(mlir::StringAttr::get(ctx, "compiler-generated"));
@@ -1989,6 +1989,7 @@ class FunctionTranslator {
                      DiagnosticEngine& diag,
                      bool fast_math,
                      RuntimeConfiguration configuration,
+                     bool emit_debug_info,
                      StringLiteralTable& string_literals,
                      bool emit_abi_reference,
                      bool needs_mutator_region,
@@ -2014,6 +2015,7 @@ class FunctionTranslator {
       : module_(module), tir_fn_(tir_fn), func_op_(func_op),
         builder_(builder), ctx_(ctx), diag_(diag), fast_math_(fast_math),
         configuration_(configuration),
+        emit_debug_info_(emit_debug_info),
         string_literals_(string_literals),
         emit_abi_reference_(emit_abi_reference),
         stack_allocations_(std::move(stack_allocations)),
@@ -6051,8 +6053,10 @@ class FunctionTranslator {
   }
 
   bool translate_op(const tir::Op& op) {
-    mlir::Location loc =
-        to_mlir_loc(op.location, ctx_, configuration_, op.compiler_generated);
+    mlir::Location loc = to_mlir_loc(
+        op.location, ctx_,
+        emit_debug_info_ || is_development(configuration_),
+        op.compiler_generated);
 
     switch (op.kind) {
       case tir::OpKind::Label: {
@@ -10616,6 +10620,7 @@ class FunctionTranslator {
   // provides. Off in every production build, which therefore has no hooks to
   // strip and no calls to them.
   RuntimeConfiguration configuration_ = RuntimeConfiguration::Production;
+  bool emit_debug_info_ = false;
   // True for the one function that is the program's C entry point.
   bool emit_abi_reference_ = false;
   std::unordered_map<int, StackAllocationLayout> stack_allocations_;
@@ -11421,7 +11426,8 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
     bool fast_math,
     RuntimeConfiguration configuration,
     bool inspect_cdmm,
-    const StructFieldTable* struct_types) {
+    const StructFieldTable* struct_types,
+    bool emit_debug_info) {
 
   mlir::OpBuilder builder(&context);
   mlir::OwningOpRef<mlir::ModuleOp> module =
@@ -11566,7 +11572,8 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
     const std::string symbol = is_entry_with_args ? "nrq_entry_args" : tir_fn->name();
 
     const mlir::Location fn_loc = to_mlir_loc(
-        tir_fn->location(), builder.getContext(), configuration,
+        tir_fn->location(), builder.getContext(),
+        emit_debug_info || is_development(configuration),
         tir_fn->is_compiler_generated());
     auto func_op = builder.create<mlir::func::FuncOp>(
         fn_loc, symbol, fn_type);
@@ -11787,7 +11794,8 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
         cdmm_lines.push_back(std::move(line));
     FunctionTranslator translator(
         *module, lowered_fn, borrowed_summary, collections, func_op, builder,
-        &context, diagnostics, fast_math, configuration, string_literals,
+        &context, diagnostics, fast_math, configuration, emit_debug_info,
+        string_literals,
         symbol == "main", mutator_regions.count(tir_fn->name()) != 0,
         stack_allocations, std::move(selection.regions),
         promoted_callee ? static_cast<int>(param_types.size()) - 1 : -1,

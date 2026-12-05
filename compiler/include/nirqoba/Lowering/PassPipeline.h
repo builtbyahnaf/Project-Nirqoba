@@ -33,6 +33,7 @@ void register_dialects(mlir::DialectRegistry& registry);
 // `optimize` is false for -O0 so debugging sees the direct lowering result.
 // The pipeline is intentionally a list so later passes can be inserted without
 // restructuring the driver.
-void build_lowering_pipeline(mlir::PassManager& pm, bool optimize = true);
+void build_lowering_pipeline(mlir::PassManager& pm, bool optimize = true,
+                             bool emit_debug_info = false);
 
 }  // namespace nirq
