@@ -12,16 +12,16 @@ import option;
 // supplies its own. The capacity is fixed at construction; a put into a table
 // that is half full reports the failure instead of growing.
 struct MapEntry<K, V> {
-    bool used;
-    int hash;
-    K key;
-    V value;
+    public bool used;
+    public int hash;
+    public K key;
+    public V value;
 }
 
 struct HashMap<K, V> {
-    owned ptr MapEntry<K, V> entries;
-    int capacity;
-    int count;
+    public owned ptr MapEntry<K, V> entries;
+    public int capacity;
+    public int count;
 }
 
 impl<K, V> Drop for HashMap<K, V> {

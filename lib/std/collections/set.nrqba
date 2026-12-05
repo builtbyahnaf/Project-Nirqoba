@@ -7,15 +7,15 @@ module set;
 // elements are compared with the language's own `==`, which is concrete by the
 // time a call is instantiated. The capacity is fixed at construction.
 struct SetEntry<T> {
-    bool used;
-    int hash;
-    T value;
+    public bool used;
+    public int hash;
+    public T value;
 }
 
 struct Set<T> {
-    owned ptr SetEntry<T> entries;
-    int capacity;
-    int count;
+    public owned ptr SetEntry<T> entries;
+    public int capacity;
+    public int count;
 }
 
 impl<T> Drop for Set<T> {

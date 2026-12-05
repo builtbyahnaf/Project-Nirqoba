@@ -10,9 +10,9 @@ import option;
 // the block: live elements transfer into the new block without invoking their
 // destructors, and replacing `items` releases only the old backing block.
 struct List<T> {
-    owned ptr T items;
-    int len;
-    int cap;
+    public owned ptr T items;
+    public int len;
+    public int cap;
 }
 
 impl<T> Drop for List<T> {
