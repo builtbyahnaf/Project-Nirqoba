@@ -12,6 +12,7 @@ enum class CommandKind {
   Build,
   Run,
   Check,
+  Test,
   New,
   Version,
   Help,
@@ -24,6 +25,9 @@ struct CommandLineOptions {
   // through `import` declarations, not listed here.
   std::vector<std::string> source_paths;
   std::vector<std::string> module_paths;
+  // Name-to-file mappings from the project graph. A path dependency's module
+  // is resolved by its name before any directory is searched.
+  std::vector<ModuleMapping> module_mappings;
   std::string project_dir;  // For `nirqoba new <dir>`
   std::string output_path;
   std::string out_dir = ".";
