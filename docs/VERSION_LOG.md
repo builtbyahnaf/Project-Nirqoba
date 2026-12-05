@@ -12,6 +12,82 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.985-beta
+
+### Summary of Changes (since `0.983-beta`)
+
+Release label `0.983-beta` -> `0.985-beta`, phase `17` -> `18`. Structs and
+variadic tails cross the C boundary: a `@repr(C)` struct is passed by value in
+the C ABI's layout, `extern "C" function printf(format: ptr byte, ...);`
+declares a variadic symbol, and ownership transfers with the value.
+
+**Struct layout.** `@repr(C)` on a struct declaration
+(`Parser::parse_struct` reads the annotation, `StructDecl::is_repr_c`) is carried
+on the type (`Type::is_repr_c`) and on the catalog entries. A repr(C) struct
+keeps declaration order with the C ABI's padding, so
+`aggregate_physical_order` returns the identity for it and the bytes a C
+function reads are the bytes this program wrote. A struct without the
+annotation keeps the language's widest-field-first order, and passing one by
+value to C is rejected (`NRQ3015`) instead of being silently mis-laid-out.
+
+**By-value structs.** A struct parameter of an `extern` declaration takes the
+struct by value. On x86-64 Windows the caller coerces it to the C shape: a 1,
+2, 4 or 8-byte struct is copied through a slot and read back as an integer,
+and a larger one is passed as a pointer to the caller's copy. The declaration
+emitted beside the call carries that same shape, so the backend's own aggregate
+lowering cannot disagree with the C compiler's.
+
+**Ownership across the boundary.** A struct of plain data crosses as a value.
+A struct that releases something - owned text, an owned or dynamic array, a
+counted or managed reference - is an owner, and the direction decides which
+side releases it:
+
+- *Passing it to C* transfers the fields. Sema requires the argument to name a
+  live tracked binding (`NRQ3015` otherwise), marks it as an ownership
+transfer, and the binding's drop walk stands down, so the buffer C now owns is
+  not also released here.
+- *Returning it from C* gives the language the fields. The binding owns what it
+  was handed, and its own walk releases each field when the value leaves scope,
+  exactly as for a struct built here.
+
+**Variadics.** `...` is a token (`DotDotDot`) and ends an `extern` parameter
+list: `Parser::parse_function` records `FunctionDecl::is_variadic`, and the
+signature carries it to `CallExpr` and to the TIR call. A call site may pass
+any number of arguments past the prefix; each keeps its own type, promoted the
+way a C call promotes it (`float` widens to `double`, `bool`/`char` and the
+narrow integers widen to `int`). The declaration and the call are emitted with
+a variadic function type and the `var_callee_type` attribute, so the call links
+against `printf` with the promoted operands. A variadic parameter list on a
+non-`extern` function is rejected, because only C defines what comes after the
+prefix.
+
+**`extern "C"`.** The ABI may be spelled out; `C` is the only one the backend
+emits, so a bare `extern` still means it and another name is rejected. The UCRT
+keeps `printf` and its siblings in `legacy_stdio_definitions.lib`, which the
+link line now names.
+
+### Fixtures
+
+- `positive/ffi_repr_c_struct` - a `@repr(C)` struct of `int32` and `float` is
+  passed by value to a C function; the byte layout gives `9`.
+- `positive/ffi_variadic_printf` - `printf` with an `int32`, a `string` and a
+  promoted `float` prints `42 variadic 1.50 2.5`.
+- `positive/ffi_struct_ownership` - a struct holding owned text is handed to C;
+  the live count is `1` before, `1` after the call (C owns it), then `0` once C
+  releases it - no double free on scope exit.
+- `positive/ffi_struct_return_ownership` - a C function returns a struct of
+  owned text; the value prints and the live count returns to `0` at scope exit.
+- `memory_model/ffi_struct_by_value_without_repr_c` - a struct without the
+  annotation passed by value is rejected with `NRQ3015`.
+
+### Verification
+
+- Unit tests: 600 ran, 600 passed.
+- Integration suite: 994 total, 994 passed, 0 failed, 0 skipped.
+- `nirqoba --version` reports `0.985-beta (Phase 18)`.
+
+---
+
 ## Version 0.983-beta
 
 ### Summary of Changes (since `0.981-beta`)
