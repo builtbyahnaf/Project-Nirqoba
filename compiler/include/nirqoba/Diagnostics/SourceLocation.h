@@ -25,4 +25,12 @@ struct SourceLocation {
   }
 };
 
+// Converts `path` into a portable, forward-slash relocatable path suitable for
+// debug TIR output, MLIR FileLineColLoc emission, and Rust-style debug
+// diagnostics. When `path` lies under `base_dir` (defaulting to the current
+// working directory), returns its relative path; otherwise strips drive and
+// host root prefixes so debug output stays relocatable across machines.
+std::string relocatable_source_path(const std::string& path,
+                                    const std::string& base_dir = {});
+
 }  // namespace nirq

@@ -197,6 +197,10 @@ std::string_view cast_kind_name(CastKind kind);
 struct Op {
   OpKind kind = OpKind::Return;
   SourceLocation location;
+  // True when this operation has no direct AST node (e.g. scope-exit teardown,
+  // async state-machine glue, or control-flow plumbing) and inherited its
+  // enclosing context's location or is purely synthetic.
+  bool compiler_generated = false;
 
   Value result;
   Value operand;
@@ -302,6 +306,44 @@ class Function {
   Function(std::string name, Type return_type) : name_(std::move(name)), return_type_(return_type) {}
 
   const std::string& name() const { return name_; }
+  const SourceLocation& location() const { return location_; }
+  void set_location(SourceLocation location) {
+    location_ = std::move(location);
+    if (!current_location_.is_valid() && location_.is_valid()) {
+      current_location_ = location_;
+    }
+  }
+  bool is_compiler_generated() const { return compiler_generated_; }
+  void set_compiler_generated(bool generated) {
+    compiler_generated_ = generated;
+    if (generated) current_compiler_generated_ = true;
+  }
+
+  // RAII scope that sets the ambient source location (and compiler-generated
+  // flag) inherited by any TIR operation appended without an explicit AST
+  // location inside its dynamic extent.
+  struct LocationScope {
+    Function& function;
+    SourceLocation previous_location;
+    bool previous_generated = false;
+
+    LocationScope(Function& fn, const SourceLocation& loc,
+                  bool generated = false)
+        : function(fn),
+          previous_location(fn.current_location_),
+          previous_generated(fn.current_compiler_generated_) {
+      if (loc.is_valid()) {
+        fn.current_location_ = loc;
+      }
+      fn.current_compiler_generated_ = generated || fn.compiler_generated_;
+    }
+    ~LocationScope() {
+      function.current_location_ = std::move(previous_location);
+      function.current_compiler_generated_ = previous_generated;
+    }
+    LocationScope(const LocationScope&) = delete;
+    LocationScope& operator=(const LocationScope&) = delete;
+  };
   Type return_type() const { return return_type_; }
   ValueOwnership return_ownership() const { return return_ownership_; }
   void set_return_ownership(ValueOwnership ownership) { return_ownership_ = ownership; }
@@ -389,6 +431,7 @@ class Function {
       Op release;
       release.kind = OpKind::Call;
       release.location = op.location;
+      release.compiler_generated = op.compiler_generated;
       release.callee = op.string_value;
       if (op.operand.is_valid()) release.arguments.push_back(op.operand);
       expanded.push_back(std::move(release));
@@ -447,7 +490,20 @@ class Function {
                        int arena_id = 0, int arena_kind = 0);
   int allocate_label() { return next_label_id_++; }
 
-  void add_operation(Op op) { operations_.push_back(std::move(op)); }
+  void add_operation(Op op) {
+    if (!op.location.is_valid()) {
+      if (current_location_.is_valid()) {
+        op.location = current_location_;
+      } else if (location_.is_valid()) {
+        op.location = location_;
+      }
+      op.compiler_generated = true;
+    }
+    if (current_compiler_generated_ || compiler_generated_) {
+      op.compiler_generated = true;
+    }
+    operations_.push_back(std::move(op));
+  }
 
   std::size_t value_count() const { return types_.size(); }
   Type value_type(int id) const { return types_[static_cast<std::size_t>(id)]; }
@@ -463,6 +519,10 @@ class Function {
 
  private:
   std::string name_;
+  SourceLocation location_;
+  bool compiler_generated_ = false;
+  SourceLocation current_location_;
+  bool current_compiler_generated_ = false;
   Type return_type_;
   ValueOwnership return_ownership_ = ValueOwnership::Trivial;
   std::string return_resource_domain_;
