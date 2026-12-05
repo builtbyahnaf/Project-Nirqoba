@@ -54,11 +54,54 @@ jobs:
         path: build/logs/
 
     # Job logs require a GitHub login even for public repositories, so surface
-    # the failing assertions in the step summary where anyone can read them.
+    # the failing assertions as annotations and in the step summary, where
+    # anyone can read them.
     - name: Summarize Test Failures
       if: failure()
       shell: powershell
       run: |
+        function Send-Annotation([string]$title, [string]$message) {
+          $t = $title -replace '%','%25' -replace "`r",'%0D' -replace "`n",'%0A'
+          $m = $message -replace '%','%25' -replace "`r",'%0D' -replace "`n",'%0A'
+          Write-Output "::error title=$t::$m"
+        }
+
+        $emitted = 0
+        if (Test-Path 'build/logs/ctest.log') {
+          $unit = @(Get-Content -Path 'build/logs/ctest.log')
+          for ($i = 0; $i -lt $unit.Count -and $emitted -lt 10; $i++) {
+            if ($unit[$i] -match '^\[  FAILED  \]') {
+              $message = $unit[$i]
+              if ($i -ge 1 -and $unit[$i - 1] -match '^\s') {
+                $message = $unit[$i - 1] + "`n" + $message
+              }
+              Send-Annotation 'Unit test failed' $message
+              $emitted++
+            }
+          }
+          if ($emitted -eq 0 -and $unit.Count -gt 0) {
+            Send-Annotation 'Unit suite failed' (($unit | Select-Object -Last 8) -join "`n")
+            $emitted++
+          }
+        }
+        if (Test-Path 'build/logs/integration.log') {
+          $integration = @(Get-Content -Path 'build/logs/integration.log')
+          for ($i = 0; $i -lt $integration.Count -and $emitted -lt 9; $i++) {
+            if ($integration[$i] -match '^Testing .+\.\.\. FAIL$') {
+              $message = $integration[$i]
+              $j = $i + 1
+              while ($j -lt $integration.Count -and $j -le $i + 6 -and $integration[$j] -match '^\s') {
+                $message += "`n" + $integration[$j]
+                $j++
+              }
+              Send-Annotation 'Integration test failed' $message
+              $emitted++
+            }
+          }
+          $total = $integration | Where-Object { $_ -match '^Total: ' } | Select-Object -Last 1
+          if ($total) { Send-Annotation 'Integration summary' $total }
+        }
+
         $out = $env:GITHUB_STEP_SUMMARY
         Add-Content -Path $out -Value '## Test failure summary'
         foreach ($log in 'build/logs/ctest.log', 'build/logs/integration.log') {
