@@ -67,6 +67,9 @@ struct PipelineOptions {
   // Report every automated memory decision (site, strategy, rationale) to
   // stderr while the strategy audit pass runs.
   bool inspect_cdmm = false;
+  // Emit LLVM debug metadata (DICompileUnit, DISubprogram, !dbg) and
+  // preserve TIR/MLIR source locations through lowering when `--debug` is set.
+  bool emit_debug_info = false;
   // Selects the runtime the program is built for. One value decides what the
   // lowering emits, which ABI symbol the module requires and which library the
   // link names, so the three cannot disagree.

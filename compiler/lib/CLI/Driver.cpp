@@ -75,6 +75,8 @@ static void print_command_help(string_view cmd) {
               << "  --fast-math          Allow FP reassociation and FMA contraction\n"
               << "  --inspect-cdmm       Report every automated memory decision to\n"
               << "                       stderr: site, strategy and why\n"
+              << "  --debug              Emit LLVM debug metadata (!dbg, CU, subprograms)\n"
+              << "                       and preserve TIR/MLIR source locations\n"
               << "  --debug-enabled      Development configuration: link the debug\n"
               << "                       runtime and emit GC instrumentation (tags,\n"
               << "                       events) for dev tooling\n"
@@ -105,6 +107,8 @@ static void print_command_help(string_view cmd) {
               << "  --fast-math          Allow FP reassociation and FMA contraction\n"
               << "  --inspect-cdmm       Report every automated memory decision to\n"
               << "                       stderr: site, strategy and why\n"
+              << "  --debug              Emit LLVM debug metadata (!dbg, CU, subprograms)\n"
+              << "                       and preserve TIR/MLIR source locations\n"
               << "  --debug-enabled      Development configuration: link the debug\n"
               << "                       runtime and emit GC instrumentation\n"
               << "  --verbose            Enable verbose output\n";
@@ -113,6 +117,7 @@ static void print_command_help(string_view cmd) {
               << "Options:\n"
               << "  --module-path <dir>  Extra directory searched for imported modules\n"
               << "  --emit=<kind>        Emit checked stage (ast or tir)\n"
+              << "  --debug              Enable relocatable Rust-style diagnostics and TIR locations\n"
               << "  --debug-enabled      Enable relocatable Rust-style diagnostics and TIR locations\n";
   } else if (cmd == "test") {
     cout << "Usage: nirqoba test [options] [-- <args>...]\n\n"
@@ -315,6 +320,7 @@ static PipelineOptions base_pipeline_options(const CommandLineOptions& options) 
   pipe_opts.remark_filter = options.remark_filter;
   pipe_opts.fast_math = options.fast_math;
   pipe_opts.inspect_cdmm = options.inspect_cdmm;
+  pipe_opts.emit_debug_info = options.emit_debug_info;
   // The flag is the only place the two configurations differ at the command
   // line; everything downstream is derived from this one value.
   pipe_opts.runtime_configuration = runtime_configuration(options.debug_enabled);
@@ -731,6 +737,10 @@ bool parse_command_line(int argc, const char* const* argv,
     }
     if (arg == "--inspect-cdmm") {
       options.inspect_cdmm = true;
+      continue;
+    }
+    if (arg == "--debug") {
+      options.emit_debug_info = true;
       continue;
     }
     if (arg == "--debug-enabled") {

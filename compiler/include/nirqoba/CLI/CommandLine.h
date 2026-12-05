@@ -63,6 +63,10 @@ struct CommandLineOptions {
   // strategy chosen for it and the fact that chose it. The report is diagnostic,
   // so it goes to stderr and changes nothing about what is emitted.
   bool inspect_cdmm = false;
+  // `--debug` enables LLVM debug metadata translation (DICompileUnit,
+  // DISubprogram, and !dbg locations) along with relocatable TIR/MLIR locations
+  // and Rust-style diagnostics. Omitting it leaves the production path pristine.
+  bool emit_debug_info = false;
   // `--debug-enabled` selects the development configuration: the compiler links
   // the debug runtime library and emits the instrumentation its extra entry
   // points consume (allocation-site tags, event emission). The default is the
