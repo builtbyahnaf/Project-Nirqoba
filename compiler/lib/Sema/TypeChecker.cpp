@@ -226,6 +226,28 @@ static bool contains_owned_array(const Type& type) {
   return contains_owned_array(type, active_structs);
 }
 
+// True when a variadic argument has a type C reads from the call itself: an
+// integer, float, bool, char, pointer, string or C function pointer. A struct is
+// not one, because C has no layout for it without a parameter to read one from.
+static bool is_variadic_argument_type(const Type& type) {
+  return type.is_integer() || type.is_float() || type.is_bool() ||
+         type.is_char() || type.is_pointer() || type.is_managed_pointer() ||
+         type.is_string() || type.is_owned_string() || type.is_function() ||
+         type.is_c_function_pointer();
+}
+
+// C promotes a variadic argument with its own default rules: `float` widens to
+// `double` and anything narrower than `int` widens to `int`, because no
+// prototype names the parameter and reads its type.
+static Type variadic_argument_type(const Type& type) {
+  if (type.is_f32()) return Type::float64_type();
+  if (type.is_bool() || type.is_char()) return Type::int32_type();
+  if (type.is_integer() && type.bit_width() < 32) {
+    return type.is_signed_integer() ? Type::int32_type() : Type::uint32_type();
+  }
+  return type;
+}
+
 // True when an aggregate owns reference-counted pointer fields at any depth.
 // Shared fields retain on copy and release on destruction, so aggregates holding
 // them are copyable rather than move-only.
@@ -1896,6 +1918,7 @@ bool TypeChecker::check(Program& program) {
       ginfo.location = decl->location();
       ginfo.module_name = current_module_;
       ginfo.visibility = decl->visibility();
+      ginfo.repr_c = decl->is_repr_c();
       if (!generic_structs_.emplace(decl->name(), move(ginfo)).second) {
         diagnostics_.error(diag::kDuplicateName, decl->location(),
                            "struct '" + decl->name() + "' is already defined");
@@ -1908,6 +1931,7 @@ bool TypeChecker::check(Program& program) {
     info.location = decl->location();
     info.module_name = current_module_;
     info.visibility = decl->visibility();
+    info.repr_c = decl->is_repr_c();
     if (!structs_.emplace(decl->name(), move(info)).second) {
       diagnostics_.error(diag::kDuplicateName, decl->location(),
                          "struct '" + decl->name() + "' is already defined");
@@ -1969,6 +1993,7 @@ bool TypeChecker::check(Program& program) {
     sig.return_borrow_parameter = function->return_borrow_parameter();
     sig.returns_mutable_borrow = function->returns_mutable_borrow();
     sig.is_external = function->is_external();
+    sig.is_variadic = function->is_external() && function->is_variadic();
     for (const Parameter& param : function->parameters()) {
       sig.parameter_borrowed.push_back(param.borrowed);
       sig.parameter_mutable_borrow.push_back(param.mutable_borrow);
@@ -2203,6 +2228,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
       info.location = decl->location();
       info.module_name = unit->name;
       info.visibility = decl->visibility();
+      info.repr_c = decl->is_repr_c();
 
       if (!structs_.emplace(unit->name + "." + decl->name(), info).second) {
         diagnostics_.error(diag::kDuplicateName, decl->location(),
@@ -2295,6 +2321,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
       sig.return_borrow_parameter = function->return_borrow_parameter();
               sig.returns_mutable_borrow = function->returns_mutable_borrow();
         sig.is_external = function->is_external();
+        sig.is_variadic = function->is_external() && function->is_variadic();
         for (const Parameter& param : function->parameters()) {
         sig.parameter_borrowed.push_back(param.borrowed);
         sig.parameter_mutable_borrow.push_back(param.mutable_borrow);
@@ -3084,6 +3111,20 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
     symbol.cleanup_callee.clear();
     symbol.explicit_borrow = true;
   }
+  // A struct a C function returns is filled with storage this language now
+  // owns. Its fields are released by the type's own walk, which is the same
+  // walk a struct built here would use - the C allocator is never the owner of
+  // a field the language releases itself.
+  if (!symbol.owns_allocation &&
+      declaration.initializer().kind() == Expr::Kind::Call &&
+      binding_type.is_struct() && type_owns_release(binding_type)) {
+    const auto& call = static_cast<const CallExpr&>(declaration.initializer());
+    const FunctionSignature* signature = find_function(call.callee());
+    if (signature != nullptr && signature->is_external) {
+      symbol.owns_allocation = true;
+      symbol.cleanup_callee = "aggregate.owned_drop";
+    }
+  }
   symbol.nullable = declaration.is_nullable();
   symbol.definitely_null = is_null_pointer_literal(declaration.initializer());
   if ((binding_type.is_owned_array() || contains_owned_array(binding_type)) &&
@@ -3181,6 +3222,14 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
         if (signature->is_external && signature->return_type.is_owned_string()) {
           symbol.owns_allocation = true;
           symbol.cleanup_callee = "nrq_ffi_free";
+        } else if (signature->is_external &&
+                   signature->return_type.is_struct() &&
+                   type_owns_release(signature->return_type)) {
+          // The C side filled the struct with storage it allocated. The value
+          // owns that storage from here, and its own drop walk releases the
+          // fields exactly as it would for a struct built in this language.
+          symbol.owns_allocation = true;
+          symbol.cleanup_callee = "aggregate.owned_drop";
         } else if (!signature->returns_borrowed &&
             (signature->return_type.is_pointer() || signature->return_type.is_owned_array() ||
              contains_owned_array(signature->return_type))) {
@@ -3985,6 +4034,62 @@ bool TypeChecker::contains_managed_reference(
           return true;
         }
       }
+    }
+    active.erase(name);
+  }
+  return false;
+}
+
+bool TypeChecker::type_owns_release(const Type& type) const {
+  std::unordered_set<std::string> active;
+  return type_owns_release(type, active);
+}
+
+bool TypeChecker::type_owns_release(
+    const Type& type, std::unordered_set<std::string>& active) const {
+  if (!type.is_valid()) return false;
+  // Text and buffers are the storage a value releases, and a counted or managed
+  // reference is the one that keeps a payload alive. Each of them crosses the
+  // FFI boundary as an owner, not as a copy.
+  if (type.is_owned_string() || type.is_owned_pointer() ||
+      type.is_owned_array() || type.is_dynamic_array() || type.is_soa() ||
+      type.is_shared_pointer() || type.is_managed_pointer())
+    return true;
+  if (type.is_array())
+    return type_owns_release(type.element_type(), active);
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (type_owns_release(element, active)) return true;
+  }
+  if (type.is_adt()) {
+    const std::string& name = type.adt_name();
+    if (!active.insert(name).second) return false;
+    for (const AdtVariant& variant : type.adt_variants())
+      for (const Type& payload : variant.payload_types)
+        if (type_owns_release(payload, active)) {
+          active.erase(name);
+          return true;
+        }
+    active.erase(name);
+  }
+  if (type.is_struct()) {
+    // A struct's fields travel on the type itself once it has been resolved.
+    // A named struct without them is read from the catalog, which is the only
+    // other place its fields are recorded.
+    const std::string& name = type.struct_name();
+    if (!active.insert(name).second) return false;
+    if (!type.struct_fields().empty()) {
+      for (const auto& field : type.struct_fields())
+        if (type_owns_release(field.second, active)) {
+          active.erase(name);
+          return true;
+        }
+    } else if (const StructInfo* info = find_struct(name)) {
+      for (const Parameter& field : info->fields)
+        if (type_owns_release(field.type, active)) {
+          active.erase(name);
+          return true;
+        }
     }
     active.erase(name);
   }
@@ -7813,7 +7918,7 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
                                "' has infinite size without pointer indirection");
         return Type::error();
       }
-      return Type::struct_type(canonical, {}, info.name, type_args);
+      return Type::struct_type(canonical, {}, info.name, type_args, info.repr_c);
     }
     vector<pair<string, Type>> fields;
     fields.reserve(existing->fields.size());
@@ -7823,7 +7928,8 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
                           resolve_aggregate_type(field.type, active, false));
     }
     active.erase(canonical);
-    return Type::struct_type(canonical, move(fields), info.name, type_args);
+    return Type::struct_type(canonical, move(fields), info.name, type_args,
+                             info.repr_c);
   }
 
   if (instantiating_structs_.count(canonical) != 0) {
@@ -7848,6 +7954,7 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
   inst.location = info.location;
   inst.module_name = info.module_name;
   inst.visibility = info.visibility;
+  inst.repr_c = info.repr_c;
   vector<pair<string, Type>> field_pairs;
   field_pairs.reserve(info.fields.size());
   for (const Parameter& template_field : info.fields) {
@@ -7882,7 +7989,8 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
                              struct_field_table_)) {
     cyclic_structs_.insert(canonical);
   }
-  return Type::struct_type(canonical, move(field_pairs), info.name, type_args);
+  return Type::struct_type(canonical, move(field_pairs), info.name, type_args,
+                           info.repr_c);
 }
 
 Type TypeChecker::instantiate_generic_enum(const GenericEnumInfo& info,
@@ -8151,7 +8259,7 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
                         resolve_aggregate_type(field.type, active, false));
   }
   active.erase(name);
-  return Type::struct_type(name, move(fields));
+  return Type::struct_type(name, move(fields), {}, {}, info->repr_c);
 }
 
 void TypeChecker::resolve_declaration_types(FunctionDecl& function) {
@@ -8333,6 +8441,7 @@ FunctionSignature TypeChecker::make_signature(const FunctionDecl& function,
   signature.return_borrow_parameter = function.return_borrow_parameter();
   signature.returns_mutable_borrow = function.returns_mutable_borrow();
   signature.is_external = function.is_external();
+  signature.is_variadic = function.is_external() && function.is_variadic();
   for (const Parameter& parameter : function.parameters()) {
     signature.parameter_borrowed.push_back(parameter.borrowed);
     signature.parameter_mutable_borrow.push_back(parameter.mutable_borrow);
@@ -8839,7 +8948,8 @@ Type TypeChecker::check_index_expr(IndexExpr& expr) {
         fields.reserve(info->fields.size());
         for (const Parameter& field : info->fields)
           fields.emplace_back(field.name, field.type);
-        element_type = Type::struct_type(element_type.struct_name(), move(fields));
+        element_type = Type::struct_type(element_type.struct_name(), move(fields),
+                                         {}, {}, info->repr_c);
       }
     }
     return element_type;
@@ -9486,7 +9596,32 @@ Type TypeChecker::check_external_call(CallExpr& call,
     if (abi_parameter_types[i].is_dynamic_array())
       abi_parameter_types[i] = Type::pointer_type(abi_parameter_types[i].element_type());
   }
+  // A variadic declaration fixes only its prefix. Each argument past it is passed
+  // by its own type, promoted the way a C call promotes it, because the callee
+  // has no parameter whose type could say otherwise.
+  const size_t fixed_parameters = signature.parameter_types.size();
+  if (signature.is_variadic) {
+    for (size_t i = fixed_parameters; i < call.arguments().size(); ++i) {
+      const Type argument_type =
+          check_expression(const_cast<Expr&>(*call.arguments()[i]));
+      if (!argument_type.is_valid()) {
+        abi_parameter_types.push_back(Type::error());
+        out_parameters.push_back(false);
+        continue;
+      }
+      if (!is_variadic_argument_type(argument_type)) {
+        diagnostics_.error(diag::kTypeMismatch, call.arguments()[i]->location(),
+                           "a variadic argument of '" + call.callee() +
+                               "' must be an integer, float, bool, char, "
+                               "pointer, string or C function pointer, not '" +
+                               argument_type.to_string() + "'");
+      }
+      abi_parameter_types.push_back(variadic_argument_type(argument_type));
+      out_parameters.push_back(false);
+    }
+  }
   call.set_external_abi(std::move(abi_parameter_types), std::move(out_parameters));
+  if (signature.is_variadic) call.set_external_variadic();
   const size_t count = min(call.arguments().size(), signature.parameter_types.size());
   for (size_t i = 0; i < count; ++i) {
     Expr& argument = const_cast<Expr&>(*call.arguments()[i]);
@@ -9536,6 +9671,57 @@ Type TypeChecker::check_external_call(CallExpr& call,
         } else {
           symbols_.set_cleanup_callee(name, "nrq_ffi_free");
         }
+      }
+      continue;
+    }
+
+    // A struct crosses by value in the C ABI's layout. Without `@repr(C)` the
+    // language would store its fields in its own order, so the bytes the callee
+    // reads would not be the value the caller built.
+    if (parameter_type.is_struct() && argument_type.is_struct() &&
+        argument_type == parameter_type) {
+      if (!parameter_type.is_repr_c()) {
+        diagnostics_.error(
+            diag::kTypeMismatch, argument.location(),
+            "extern parameter " + to_string(i + 1) + " takes '" +
+                parameter_type.to_string() +
+                "' by value, which needs '@repr(C)' so its bytes are the C ABI's");
+        continue;
+      }
+      // A struct of plain data crosses as a value; nothing is released by
+      // either side, so there is no ownership to transfer.
+      if (!type_owns_release(parameter_type)) continue;
+      const Symbol* source = argument.kind() == Expr::Kind::Name
+                                 ? find_root_symbol(argument, symbols_)
+                                 : nullptr;
+      if (source == nullptr) {
+        diagnostics_.error(
+            diag::kTypeMismatch, argument.location(),
+            "passing '" + parameter_type.to_string() +
+                "' to C transfers the fields it releases, so the argument "
+                "must name a binding that owns them");
+      } else if (source->borrowed) {
+        diagnostics_.error(
+            diag::kTypeMismatch, argument.location(),
+            "a borrowed value cannot be handed to C: the C side has no bound "
+            "on how long it keeps the fields");
+      } else if (source->moved) {
+        diagnostics_.error(diag::kUseAfterFree, argument.location(),
+                           "use of '" + source->name +
+                               "' after its fields were handed to C");
+      } else if (source->allocation_id != 0 &&
+                 symbols_.has_live_borrow(source->allocation_id)) {
+        diagnostics_.error(diag::kTypeMismatch, argument.location(),
+                           "cannot hand '" + source->name +
+                               "' to C while an array view of it is live");
+      } else {
+        // The C side owns the fields now: the binding's drop walk must not run
+        // when the scope exits, or every field it released would be released
+        // twice - once by C and once here.
+        argument.set_ownership(ValueOwnership::Owned);
+        argument.set_transfers_ownership();
+        if (source->allocation_id != 0)
+          symbols_.mark_allocation_moved(source->allocation_id);
       }
       continue;
     }
@@ -13305,7 +13491,12 @@ Type TypeChecker::check_call(CallExpr& call) {
   // Record the link-time symbol so TIR lowering does not have to repeat the
   // module-aware name resolution.
   call.set_resolved_symbol(sig.symbol);
-  if (call.arguments().size() != sig.parameter_types.size()) {
+  // A variadic declaration fixes only its prefix, so arguments past it are
+  // expected rather than surplus: the callee reads them with its own types.
+  const bool variadic_tail_supplied = sig.is_variadic &&
+      call.arguments().size() > sig.parameter_types.size();
+  if (!variadic_tail_supplied &&
+      call.arguments().size() != sig.parameter_types.size()) {
     diagnostics_.error(diag::kPrintArity, call.location(),
                        "function '" + call.callee() + "' expects " +
                            to_string(sig.parameter_types.size()) +

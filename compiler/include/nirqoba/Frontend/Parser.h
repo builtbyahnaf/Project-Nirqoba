@@ -46,7 +46,8 @@ class Parser {
   bool lookahead_generic_expr_args(std::size_t start_offset,
                                    std::size_t& after_greater_offset) const;
   std::vector<Type> parse_generic_type_arguments();
-  std::unique_ptr<StructDecl> parse_struct(Visibility visibility = Visibility::Public);
+  std::unique_ptr<StructDecl> parse_struct(Visibility visibility = Visibility::Public,
+                                           bool repr_c = false);
   // `type Name = Target;` names a type the module already has. The alias is
   // resolved here, so every annotation that follows sees the target itself.
   void parse_type_alias(Visibility visibility);

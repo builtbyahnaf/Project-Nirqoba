@@ -257,6 +257,10 @@ struct Op {
   // the operation. They differ from the argument types wherever an owned
   // aggregate is handed over as a raw pointer.
   bool external_call = false;
+  // The declaration ends in `...`: the emitted declaration and the call both
+  // carry a variadic function type, and every argument past the fixed prefix is
+  // one of its own operands.
+  bool external_variadic = false;
   std::vector<Type> external_parameter_types;
 
   // Store: the value is an existing shared reference, so the destination takes a

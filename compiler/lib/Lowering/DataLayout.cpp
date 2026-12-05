@@ -124,6 +124,14 @@ uint64_t type_alignment(const Type& type) {
 
 std::vector<std::size_t> aggregate_physical_order(const Type& type) {
   std::vector<std::size_t> order;
+  const std::size_t field_count = type.is_struct()
+      ? type.struct_fields().size()
+      : (type.is_tuple() ? type.tuple_elements().size() : 0);
+  order.resize(field_count);
+  for (std::size_t index = 0; index < field_count; ++index) order[index] = index;
+  // `@repr(C)` is the one aggregate whose byte layout C defines: the fields keep
+  // declaration order and the ABI's padding, so there is nothing to sort.
+  if (type.is_repr_c()) return order;
   std::vector<uint64_t> alignments;
   if (type.is_struct()) {
     for (const auto& field : type.struct_fields()) {
@@ -136,8 +144,6 @@ std::vector<std::size_t> aggregate_physical_order(const Type& type) {
   } else {
     return order;
   }
-  order.resize(alignments.size());
-  for (std::size_t index = 0; index < order.size(); ++index) order[index] = index;
   std::stable_sort(order.begin(), order.end(), [&](std::size_t lhs, std::size_t rhs) {
     return alignments[lhs] > alignments[rhs];
   });

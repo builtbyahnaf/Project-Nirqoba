@@ -239,8 +239,12 @@ class Type {
   static Type pointer_type(Type element_type);
   static Type managed_pointer_type(Type element_type);
   static Type tuple_type(std::vector<Type> elements);
+  // `repr_c` pins the struct's layout to declaration order, which is the layout
+  // a C compiler produces for the same field list. A struct without it keeps the
+  // language's widest-field-first order.
   static Type struct_type(std::string name, std::vector<std::pair<std::string, Type>> fields = {},
-                          std::string generic_base = {}, std::vector<Type> type_args = {});
+                          std::string generic_base = {}, std::vector<Type> type_args = {},
+                          bool repr_c = false);
   static Type generic_type(std::string base_name, std::vector<Type> type_arguments);
   static Type adt_type(std::string name, std::vector<AdtVariant> variants = {},
                        std::string generic_base = {}, std::vector<Type> type_args = {});
@@ -430,6 +434,11 @@ class Type {
   const std::string& resource_domain() const;
   bool is_tuple() const { return kind_ == TypeKind::Tuple; }
   bool is_struct() const { return kind_ == TypeKind::Struct; }
+  // `@repr(C)`: the struct's fields are stored in declaration order with the C
+  // ABI's padding, so its bytes are the ones a C declaration of the same fields
+  // would produce.
+  bool is_repr_c() const;
+  void set_repr_c(bool repr_c);
   bool is_enum() const { return kind_ == TypeKind::Enum; }
   bool is_adt() const { return kind_ == TypeKind::Adt; }
   // The declared name of an enum type, stored where a struct keeps its own.
@@ -582,6 +591,7 @@ struct TypeData {
   std::vector<Type> tuple_elements;
   std::string struct_name;
   std::vector<std::pair<std::string, Type>> struct_fields;
+  bool repr_c = false;
   std::string resource_domain;
   std::vector<Type> function_parameters;
   Type function_return_type;

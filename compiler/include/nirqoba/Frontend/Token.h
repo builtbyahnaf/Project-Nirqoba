@@ -156,6 +156,9 @@ enum class TokenKind {
   Colon,
   Question,
   Dot,
+  // `...` in an `extern` parameter list: the rest of the call is C's variadic
+  // tail, whose types only the call site knows.
+  DotDotDot,
   Arrow,
   // `=>`, the arm arrow of a `match` expression.
   FatArrow,

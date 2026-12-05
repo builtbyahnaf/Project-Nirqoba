@@ -140,7 +140,13 @@ Token Lexer::scan_token() {
     case ':': return make_token(TokenKind::Colon, start);
     // Postfix propagation: `lookup()?` returns the payload or returns the error.
     case '?': return make_token(TokenKind::Question, start);
-    case '.': return make_token(TokenKind::Dot, start);
+    case '.':
+      // `...` is one token: an extern declaration's variadic tail.
+      if (match('.')) {
+        if (match('.')) return make_token(TokenKind::DotDotDot, start);
+        return make_token(TokenKind::Dot, start);
+      }
+      return make_token(TokenKind::Dot, start);
     case '+':
       if (match('=')) return make_token(TokenKind::PlusEqual, start);
       // `++` is one operator, not two unary pluses: the lexer decides it before

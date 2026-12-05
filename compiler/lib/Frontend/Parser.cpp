@@ -1422,9 +1422,41 @@ unique_ptr<Program> Parser::parse_program() {
       continue;
     }
 
+    // `@repr(C) struct Name { ... }` pins the declaration's byte layout to the C
+    // ABI's. It is the only annotation the language reads, and it only means
+    // something on a struct, because it describes how fields are laid out.
+    bool repr_c = false;
+    if (check(TokenKind::At)) {
+      const size_t annotation_start = position_;
+      advance();  // '@'
+      if (check(TokenKind::Identifier) && peek().text == "repr" &&
+          peek(1).kind == TokenKind::LParen) {
+        advance();  // 'repr'
+        advance();  // '('
+        if (check(TokenKind::Identifier) && peek().text == "C") {
+          advance();
+          expect(TokenKind::RParen, "after '@repr(C'");
+          repr_c = true;
+        } else {
+          error_at(peek(), diag::kExpectedToken,
+                   "expected 'C' in '@repr(C)', the only layout annotation");
+          advance();
+        }
+      } else {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected 'repr(C)' after '@'");
+        if (position_ == annotation_start) advance();
+      }
+      if (!check(TokenKind::KwStruct)) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected 'struct' after '@repr(C)'");
+        continue;
+      }
+    }
+
     if (check(TokenKind::KwStruct)) {
       seen_declaration = true;
-      unique_ptr<StructDecl> s = parse_struct(vis);
+      unique_ptr<StructDecl> s = parse_struct(vis, repr_c);
       if (s) program->structs().push_back(move(s));
       continue;
     }
@@ -1742,7 +1774,7 @@ vector<Type> Parser::parse_generic_type_arguments() {
   return type_args;
 }
 
-unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility) {
+unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility, bool repr_c) {
   const Token struct_tok = advance();  // 'struct'
   if (!check(TokenKind::Identifier)) {
     error_at(peek(), diag::kExpectedToken, "expected struct name after 'struct'");
@@ -1810,7 +1842,7 @@ unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility) {
   }
   expect(TokenKind::RBrace, "to close struct body");
   return make_unique<StructDecl>(name_tok.text, move(fields), struct_tok.location,
-                                visibility, move(type_parameters));
+                                visibility, move(type_parameters), repr_c);
 }
 
 unique_ptr<EnumDecl> Parser::parse_enum(Visibility visibility) {
@@ -2182,6 +2214,18 @@ StmtPtr Parser::parse_label() {
 unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool external,
                                                bool prototype) {
   if (external) advance();  // 'extern'
+  // `extern "C"`: the ABI is written out. C is the only ABI the backend emits,
+  // and a bare `extern` already means it, so the spelling is documentation rather
+  // than a different declaration - but a different name is rejected instead of
+  // silently lowering as C.
+  if (external && check(TokenKind::StringLiteral)) {
+    const Token abi = advance();
+    if (abi.string_value != "C") {
+      error_at(abi, diag::kTypeMismatch,
+               "unsupported ABI '" + abi.string_value +
+                   "' on an extern declaration; only \"C\" is available");
+    }
+  }
   // `async int function name(...)`: the keyword qualifies the declaration, while
   // the return type stays the value the body produces.
   const bool is_async = match(TokenKind::KwAsync);
@@ -2231,10 +2275,16 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
   vector<string> type_parameters = parse_type_parameter_list();
 
   vector<Parameter> parameters;
+  bool variadic = false;
   if (expect(TokenKind::LParen, "after the function name").kind == TokenKind::LParen) {
-    if (!check(TokenKind::RParen)) {
-      do {
-        if (check(TokenKind::RParen)) break;
+    while (!check(TokenKind::RParen) && !check(TokenKind::EndOfFile)) {
+      // `...` closes the declared prefix: every argument past it is the call
+      // site's, with the type and the C promotion that argument has.
+      if (check(TokenKind::DotDotDot)) {
+        advance();
+        variadic = true;
+        break;
+      }
         // `out` marks a parameter the callee writes through. It is read here, at
         // the only place a declaration can say it, and carried on the parameter
         // so Sema can require the caller's binding to be mutable.
@@ -2288,9 +2338,15 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
         parameters.push_back(
             Parameter{parameter_name.text, parameter_type, parameter_type_token.location,
                       borrowed, mutable_borrow, shared, resource_domain, out_parameter});
-      } while (match(TokenKind::Comma));
+      if (!match(TokenKind::Comma)) break;
     }
     expect(TokenKind::RParen, "after the parameter list");
+  }
+  // A variadic tail has no Nirqoba body to bind its arguments: only a C symbol
+  // receives one, because only C defines what the caller passes after the prefix.
+  if (variadic && !external) {
+    error_at(name_token, diag::kTypeMismatch,
+             "a variadic parameter list is only allowed on an 'extern' declaration");
   }
 
   // The bounds a generic declaration puts on its type parameters. They are part
@@ -2323,7 +2379,7 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
         type_token.location.is_valid() ? type_token.location : name_token.location,
         visibility, returns_shared, return_resource_domain,
         return_borrow_parameter, returns_mutable_borrow, /*is_external=*/external,
-        move(type_parameters), move(bounds));
+        move(type_parameters), move(bounds), variadic);
   }
 
   if (!check(TokenKind::LBrace)) {

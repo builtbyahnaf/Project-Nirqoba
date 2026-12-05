@@ -443,6 +443,11 @@ int run_pipeline(const PipelineOptions& options,
     runtime_lib,
     "msvcrt.lib",
     "ucrt.lib",
+    // UCRT keeps the classic stdio entry points (`printf` and friends) in
+    // this compatibility archive rather than in ucrt.lib, so a variadic C call
+    // to one of them resolves here. clang adds it through its own runtime
+    // libraries; Nirqoba invokes the linker directly.
+    "legacy_stdio_definitions.lib",
     "vcruntime.lib",
     "kernel32.lib",
     "dxgi.lib",

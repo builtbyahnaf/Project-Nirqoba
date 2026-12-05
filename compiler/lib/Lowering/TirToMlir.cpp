@@ -1773,6 +1773,24 @@ static mlir::LLVM::LLVMFuncOp ensure_runtime_fn(
   return fn;
 }
 
+// The same declaration for a variadic C symbol: its function type ends in `...`,
+// so the call site has to name the whole type and pass each argument past the
+// fixed prefix as an operand of its own.
+static mlir::LLVM::LLVMFuncOp ensure_variadic_fn(
+    mlir::ModuleOp module, mlir::OpBuilder& builder,
+    llvm::StringRef symbol, mlir::Type retTy, llvm::ArrayRef<mlir::Type> argTys) {
+  if (auto fn = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(symbol)) {
+    return fn;
+  }
+  mlir::OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPointToStart(module.getBody());
+  auto fnTy = mlir::LLVM::LLVMFunctionType::get(retTy, argTys, /*isVarArg=*/true);
+  auto fn = builder.create<mlir::LLVM::LLVMFuncOp>(
+      module.getLoc(), symbol, fnTy, mlir::LLVM::Linkage::External);
+  nirq::runtime::apply_runtime_function_attributes(fn, builder);
+  return fn;
+}
+
 // The frontend owns every local slot: `alloca`, `store` of the initial value,
 // then a `load` per use. When that is the whole story, the slot is pure spill and
 // the stored value can be used directly: no slot, no store, no loads. A slot is
@@ -6656,6 +6674,43 @@ class FunctionTranslator {
               }
               continue;
             }
+            // Windows x64 passes a struct by value as an integer when it is 1,
+            // 2, 4 or 8 bytes wide, and otherwise as a pointer to the caller's
+            // own copy. The C ABI is the one the declaration describes, so the
+            // argument is coerced to that shape here: the bytes are copied
+            // through a slot and read back as the ABI's value, which is the same
+            // value in the same layout.
+            if (described && op.external_parameter_types[index].is_struct() &&
+                op.external_parameter_types[index].is_repr_c() &&
+                mlir::isa<mlir::LLVM::LLVMStructType>(args[index].getType())) {
+              const uint64_t bytes = type_size(op.external_parameter_types[index]);
+              const mlir::Type i8 = builder_.getI8Type();
+              const mlir::Type i16 = builder_.getI16Type();
+              const mlir::Type i32 = builder_.getI32Type();
+              const mlir::Type i64 = builder_.getI64Type();
+              mlir::Type word;
+              if (bytes == 1) word = i8;
+              else if (bytes == 2) word = i16;
+              else if (bytes == 4) word = i32;
+              else if (bytes == 8) word = i64;
+              const mlir::Type slot_type = args[index].getType();
+              mlir::Value slot = alloca_at_entry(slot_type, loc);
+              if (!slot) {
+                diag_.error("NRQ4005", op.location,
+                            "internal: no entry block for a by-value struct argument");
+                return false;
+              }
+              builder_.create<mlir::LLVM::StoreOp>(loc, args[index], slot);
+              if (word) {
+                abi_args.push_back(
+                    builder_.create<mlir::LLVM::LoadOp>(loc, word, slot).getResult());
+                abi_parameter_types.push_back(word);
+              } else {
+                abi_args.push_back(slot);
+                abi_parameter_types.push_back(llvm_ptr_type(ctx_));
+              }
+              continue;
+            }
             mlir::Type target = described
                 ? tir_type_to_mlir(op.external_parameter_types[index], ctx_, builder_)
                 : mlir::Type{};
@@ -6671,6 +6726,15 @@ class FunctionTranslator {
                             .create<mlir::LLVM::ExtractValueOp>(
                                 loc, value, builder_.getDenseI64ArrayAttr({0}))
                             .getResult();
+              } else if (mlir::isa<mlir::FloatType>(value.getType()) &&
+                         mlir::isa<mlir::FloatType>(target) &&
+                         value.getType().getIntOrFloatBitWidth() <
+                             target.getIntOrFloatBitWidth()) {
+                // C promotes a variadic `float` to `double`; the declaration's
+                // type is the promoted one, so the value has to meet it.
+                value = builder_
+                            .create<mlir::LLVM::FPExtOp>(loc, target, value)
+                            .getResult();
               } else if (mlir::isa<mlir::IntegerType>(value.getType()) &&
                          mlir::isa<mlir::IntegerType>(target)) {
                 const unsigned from = value.getType().getIntOrFloatBitWidth();
@@ -6685,10 +6749,21 @@ class FunctionTranslator {
           mlir::Type result_type = op.result.is_valid()
               ? tir_type_to_mlir(op.result.type, ctx_, builder_)
               : mlir::Type(mlir::LLVM::LLVMVoidType::get(ctx_));
-          auto foreign_fn = ensure_runtime_fn(module_, builder_, op.callee,
-                                              result_type, abi_parameter_types);
+          // A variadic declaration ends in `...`: the emitted C declaration and
+          // the call share a variadic function type, and every argument past the
+          // fixed prefix is its own operand.
+          auto foreign_fn = op.external_variadic
+              ? ensure_variadic_fn(module_, builder_, op.callee, result_type,
+                                    abi_parameter_types)
+              : ensure_runtime_fn(module_, builder_, op.callee, result_type,
+                                  abi_parameter_types);
           auto foreign_call = builder_.create<mlir::LLVM::CallOp>(
               loc, foreign_fn, abi_args);
+          if (op.external_variadic) {
+            foreign_call->setAttr(
+                "var_callee_type",
+                mlir::TypeAttr::get(foreign_fn.getFunctionType()));
+          }
           if (op.result.is_valid() && foreign_call->getNumResults() != 0) {
             set(op.result, adapt_runtime_result(foreign_call.getResult(),
                                                 op.result.type, loc));

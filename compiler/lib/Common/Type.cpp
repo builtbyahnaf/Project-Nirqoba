@@ -391,14 +391,29 @@ Type Type::result_error_type() const {
 }
 
 Type Type::struct_type(string name, vector<pair<string, Type>> fields,
-                         string generic_base, vector<Type> type_args) {
+                         string generic_base, vector<Type> type_args,
+                         bool repr_c) {
   Type t(TypeKind::Struct);
   t.data_ = make_shared<TypeData>();
   t.data_->struct_name = move(name);
   t.data_->struct_fields = move(fields);
   t.data_->generic_base_name = move(generic_base);
   t.data_->type_arguments = move(type_args);
+  t.data_->repr_c = repr_c;
   return t;
+}
+
+bool Type::is_repr_c() const {
+  return kind_ == TypeKind::Struct && data_ != nullptr && data_->repr_c;
+}
+
+void Type::set_repr_c(bool repr_c) {
+  if (kind_ != TypeKind::Struct || data_ == nullptr || data_->repr_c == repr_c) return;
+  // `data_` is shared with every copy of the type, so the flag is set on a fresh
+  // payload instead of mutating a type another value may still describe.
+  auto copy = make_shared<TypeData>(*data_);
+  copy->repr_c = repr_c;
+  data_ = std::move(copy);
 }
 
 Type Type::generic_type(string base_name, vector<Type> type_arguments) {

@@ -62,6 +62,9 @@ struct FunctionSignature {
   // An `extern` declaration: the symbol is a C function, so there is no body to
   // read ownership from and the argument rules are the declared ABI's.
   bool is_external = false;
+  // The declaration ends in `...`: the parameters above are the fixed prefix and
+  // the call site supplies the rest, each with the type it was written with.
+  bool is_variadic = false;
 };
 
 // Lightweight catalog entry for a registered struct type.
@@ -71,6 +74,8 @@ struct StructInfo {
   SourceLocation location;
   std::string module_name;
   Visibility visibility = Visibility::Public;
+  // `@repr(C)`: the declaration's fields are stored in declaration order.
+  bool repr_c = false;
 };
 
 // A C-style enum: variants numbered from zero, each one an integer constant.
@@ -89,6 +94,7 @@ struct GenericStructInfo {
   SourceLocation location;
   std::string module_name;
   Visibility visibility = Visibility::Public;
+  bool repr_c = false;
 };
 
 struct GenericEnumVariant {
@@ -443,6 +449,13 @@ class TypeChecker {
   // the collector. Secure storage has no rooted allocation contract, so such
   // payloads cannot be released there.
   bool contains_managed_reference(const Type& type) const;
+  // True when destroying a value of this type releases storage: owned text, an
+  // owned or dynamic buffer, a counted or managed reference, or a struct that
+  // carries one. Passing such a value across the FFI boundary hands that release
+  // to the C side, so Sema must not also keep the caller's teardown.
+  bool type_owns_release(const Type& type) const;
+  bool type_owns_release(const Type& type,
+                         std::unordered_set<std::string>& active) const;
   // True when any field of this aggregate was declared `shared` or `borrow`. Such
   // a field carries a lifetime the type alone does not show, so an allocation
   // whose payload holds one cannot be bulk-released.

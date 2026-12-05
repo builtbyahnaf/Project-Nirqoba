@@ -378,6 +378,14 @@ class CallExpr : public Expr {
     external_parameter_types_ = std::move(parameter_types);
     external_out_parameters_ = std::move(out_parameters);
   }
+  // The call names a variadic C symbol, so the declaration's type ends in `...`
+  // and every argument past the fixed prefix travels as its own promoted type.
+  void set_external_variadic(bool variadic = true) { external_variadic_ = variadic; }
+  // The declaration the call resolved to names C with `...`, so the emitted
+  // declaration and the call site both carry a variadic function type.
+  void set_variadic(bool variadic = true) { external_variadic_ = variadic; }
+  bool is_external_variadic() const { return external_variadic_; }
+  bool is_variadic() const { return external_variadic_; }
   // Set when the call names a class method: the receiver is the instance and
   // becomes the first argument of the flattened function.
   void set_method_call(bool method = true) { method_call_ = method; }
@@ -431,6 +439,7 @@ class CallExpr : public Expr {
   bool indirect_call_ = false;
   bool c_fn_ptr_call_ = false;
   bool external_call_ = false;
+  bool external_variadic_ = false;
   std::vector<Type> external_parameter_types_;
   std::vector<bool> external_out_parameters_;
 };
@@ -1183,9 +1192,11 @@ class StructDecl {
  public:
   StructDecl(std::string name, std::vector<Parameter> fields, SourceLocation location,
              Visibility visibility = Visibility::Public,
-             std::vector<std::string> type_parameters = {})
+             std::vector<std::string> type_parameters = {},
+             bool repr_c = false)
       : name_(std::move(name)), fields_(std::move(fields)), location_(std::move(location)),
-        visibility_(visibility), type_parameters_(std::move(type_parameters)) {}
+        visibility_(visibility), type_parameters_(std::move(type_parameters)),
+        repr_c_(repr_c) {}
 
   const std::string& name() const { return name_; }
   const std::vector<Parameter>& fields() const { return fields_; }
@@ -1193,6 +1204,9 @@ class StructDecl {
   Visibility visibility() const { return visibility_; }
   bool is_public() const { return visibility_ == Visibility::Public; }
   const std::vector<std::string>& type_parameters() const { return type_parameters_; }
+  // `@repr(C)`: the declaration asked for the C ABI's field order instead of the
+  // language's own, which is what lets the value cross an `extern` boundary.
+  bool is_repr_c() const { return repr_c_; }
 
  private:
   std::string name_;
@@ -1200,6 +1214,7 @@ class StructDecl {
   SourceLocation location_;
   Visibility visibility_;
   std::vector<std::string> type_parameters_;
+  bool repr_c_ = false;
 };
 
 class FunctionDecl {
@@ -1212,7 +1227,8 @@ class FunctionDecl {
                bool returns_mutable_borrow = false,
                bool is_external = false,
                std::vector<std::string> type_parameters = {},
-               std::vector<TypeBound> bounds = {})
+               std::vector<TypeBound> bounds = {},
+               bool variadic = false)
       : return_type_(return_type), name_(std::move(name)),
         parameters_(std::move(parameters)), body_(std::move(body)),
         location_(std::move(location)), visibility_(visibility),
@@ -1222,7 +1238,8 @@ class FunctionDecl {
         returns_mutable_borrow_(returns_mutable_borrow),
         is_external_(is_external),
         type_parameters_(std::move(type_parameters)),
-        bounds_(std::move(bounds)) {}
+        bounds_(std::move(bounds)),
+        variadic_(variadic) {}
 
   Type return_type() const { return return_type_; }
   void set_return_type(Type type) { return_type_ = type; }
@@ -1253,6 +1270,9 @@ class FunctionDecl {
   // emit. Its parameters describe a C ABI, not a Nirqoba scope.
   bool is_external() const { return is_external_; }
   bool has_body() const { return body_ != nullptr; }
+  // `extern int function printf(ptr byte format, ...);`: the declaration fixes a
+  // prefix of the arguments and leaves the rest to C's variadic tail.
+  bool is_variadic() const { return variadic_; }
 
   // A generic function names type variables in its signature. It is a template,
   // not a function: it is never checked or lowered on its own, only through the
@@ -1301,6 +1321,7 @@ class FunctionDecl {
   std::string return_borrow_parameter_;
   bool returns_mutable_borrow_ = false;
   bool is_external_ = false;
+  bool variadic_ = false;
   bool is_async_ = false;
   bool is_destructor_ = false;
   std::vector<std::string> type_parameters_;

@@ -109,6 +109,7 @@ string_view token_kind_name(TokenKind kind) {
     case TokenKind::Colon: return ":";
     case TokenKind::Question: return "?";
     case TokenKind::Dot: return ".";
+    case TokenKind::DotDotDot: return "...";
     case TokenKind::Arrow: return "->";
     case TokenKind::FatArrow: return "=>";
     case TokenKind::At: return "@";
