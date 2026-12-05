@@ -1,0 +1,14 @@
+// `...` lets a declaration describe a C variadic function. The format is the
+// fixed prefix; every argument past it carries its own type, promoted the way a
+// C call promotes it, because the callee has no parameter to read a type from.
+extern "C" int32 function printf(ptr byte format, ...);
+
+int function main() {
+    var int32 count = 42 as int32;
+    var double ratio = 1.5;
+    // A `float` widens to `double` in the tail: `%.1f` reads that promoted
+    // value, not the four-byte one the variable holds.
+    var float single = 2.5 as float;
+    printf("%d %s %.2f %.1f", count, "variadic", ratio, single);
+    return 0;
+}

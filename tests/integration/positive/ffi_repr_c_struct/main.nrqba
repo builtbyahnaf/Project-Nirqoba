@@ -1,0 +1,16 @@
+// A C struct crosses the boundary by value. `@repr(C)` stores the fields in
+// declaration order with the C ABI's padding, so the bytes the C function
+// reads are the bytes this program wrote.
+@repr(C)
+struct Sample {
+    int32 number;
+    float scale;
+}
+
+extern "C" float function nrq_ffi_sample_scale(Sample sample);
+
+int function main() {
+    var Sample sample = Sample { number: 6 as int32, scale: 1.5 as float };
+    print(nrq_ffi_sample_scale(sample));
+    return 0;
+}

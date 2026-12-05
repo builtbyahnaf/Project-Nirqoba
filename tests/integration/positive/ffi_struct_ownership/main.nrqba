@@ -1,0 +1,20 @@
+// A struct of owned text crosses the boundary by value: C owns the fields from
+// the call on, so this frame's drop walk must not release the text when it
+// exits. The C side releases it once and the live count proves both halves.
+@repr(C)
+struct Held {
+    string_owned text;
+}
+
+extern "C" int32 function nrq_ffi_text_hold(Held value);
+extern "C" void function nrq_ffi_text_release();
+
+int function main() {
+    var Held held = Held { text: "handed" + "-to-c" };
+    print(file.text_live_count());
+    print(nrq_ffi_text_hold(held));
+    print(file.text_live_count());
+    nrq_ffi_text_release();
+    print(file.text_live_count());
+    return 0;
+}

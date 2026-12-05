@@ -1,0 +1,15 @@
+// A struct handed to C by value has to say its bytes are the C ABI's. Without
+// `@repr(C)` the language would store the fields in its own order, so the value
+// the callee read would not be the value the caller built.
+struct Sample {
+    int32 number;
+    float scale;
+}
+
+extern "C" float function nrq_ffi_sample_scale(Sample sample);
+
+int function main() {
+    var Sample sample = Sample { number: 6 as int32, scale: 1.5 as float };
+    print(nrq_ffi_sample_scale(sample));
+    return 0;
+}

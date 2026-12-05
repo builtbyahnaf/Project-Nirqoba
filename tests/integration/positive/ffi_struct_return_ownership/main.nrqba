@@ -1,0 +1,19 @@
+// A C function returns a struct containing owned text. The language takes the
+// fields over, and its own drop walk releases them when the value leaves scope.
+@repr(C)
+struct OwnedText {
+    string_owned text;
+}
+
+extern "C" OwnedText function nrq_ffi_text_make(ptr byte text);
+
+int function main() {
+    {
+        var OwnedText value = nrq_ffi_text_make("returned");
+        print(value.text);
+        print(file.text_live_count());
+    }
+    // The scope exited, so the drop walk has released the returned buffer.
+    print(file.text_live_count());
+    return 0;
+}
