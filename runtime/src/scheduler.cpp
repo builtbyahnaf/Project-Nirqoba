@@ -402,6 +402,14 @@ void finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
   {
     std::lock_guard<std::mutex> lock(task->mutex);
     if (task->is_terminal()) return;
+    // Account for the finishing task before publishing it as terminal. A
+    // synchronous waiter observes `is_terminal()` (directly, or through the
+    // condition variable) and may read the active count as soon as it wakes,
+    // so the decrement has to happen-before that observation. The task mutex
+    // is what orders the two: every waiter takes it before checking the state.
+    Scheduler& sched = scheduler();
+    sched.active_tasks.fetch_sub(1, std::memory_order_relaxed);
+    sched.completed_tasks.fetch_add(1, std::memory_order_relaxed);
     task->state = terminal_state;
     task->result_bits = result_bits;
     task->error_code = error_code;
@@ -413,10 +421,6 @@ void finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
     scope = task->parent_scope;
   }
   task->done_cv.notify_all();
-
-  Scheduler& sched = scheduler();
-  sched.active_tasks.fetch_sub(1, std::memory_order_relaxed);
-  sched.completed_tasks.fetch_add(1, std::memory_order_relaxed);
 
   // If this task failed, immediately initiate cancellation across its parent
   // scope and all siblings before marking the child completed.
