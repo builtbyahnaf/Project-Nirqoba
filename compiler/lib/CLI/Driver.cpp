@@ -112,7 +112,8 @@ static void print_command_help(string_view cmd) {
     cout << "Usage: nirqoba check <file.nrqba>... [options]\n\n"
               << "Options:\n"
               << "  --module-path <dir>  Extra directory searched for imported modules\n"
-              << "  --emit=<kind>        Emit checked stage (ast or tir)\n";
+              << "  --emit=<kind>        Emit checked stage (ast or tir)\n"
+              << "  --debug-enabled      Enable relocatable Rust-style diagnostics and TIR locations\n";
   } else if (cmd == "test") {
     cout << "Usage: nirqoba test [options] [-- <args>...]\n\n"
               << "Builds and runs every program under the current project's\n"

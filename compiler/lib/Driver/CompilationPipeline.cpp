@@ -135,10 +135,19 @@ bool defines_main(const ModuleUnit& unit) {
 }
 
 // Renders every diagnostic with the source file it belongs to and returns the
-// exit code the driver should report for a compilation failure.
+// exit code the driver should report for a compilation failure. Debug builds
+// (`--debug-enabled`) render relocatable Rust-style diagnostics with fix hints;
+// release builds keep the compact zero-overhead renderer.
+DiagnosticRenderOptions render_options_for(const PipelineOptions& options) {
+  DiagnosticRenderOptions render_opts;
+  render_opts.debug_style = is_development(options.runtime_configuration);
+  return render_opts;
+}
+
 int fail_with(const DiagnosticEngine& diagnostics,
-              const vector<const SourceFile*>& sources) {
-  render_diagnostics(diagnostics, sources);
+              const vector<const SourceFile*>& sources,
+              const PipelineOptions& options) {
+  render_diagnostics(diagnostics, sources, render_options_for(options));
   return 1;
 }
 
@@ -151,7 +160,7 @@ int run_pipeline(const PipelineOptions& options,
   if (options.source_paths.empty()) {
     diagnostics.error(diag::kMissingSourceFile, SourceLocation{},
                       "no source file was given to the compiler");
-    render_diagnostics(diagnostics, no_sources);
+    render_diagnostics(diagnostics, no_sources, render_options_for(options));
     return 2;
   }
 
@@ -163,14 +172,14 @@ int run_pipeline(const PipelineOptions& options,
       diagnostics.error(diag::kInvalidSourceExtension, SourceLocation{},
                         "source file '" + path +
                             "' must have extension '.nrqba' (ADR 0002)");
-      render_diagnostics(diagnostics, no_sources);
+      render_diagnostics(diagnostics, no_sources, render_options_for(options));
       return 1;
     }
     ifstream probe(path);
     if (!probe.good()) {
       diagnostics.error(diag::kMissingSourceFile, SourceLocation{},
                         "cannot open source file '" + path + "'");
-      render_diagnostics(diagnostics, no_sources);
+      render_diagnostics(diagnostics, no_sources, render_options_for(options));
       return 3;  // Exit code 3: input I/O error
     }
   }
@@ -226,7 +235,7 @@ int run_pipeline(const PipelineOptions& options,
   }
 
   if (units.empty() || diagnostics.has_errors()) {
-    return fail_with(diagnostics, sources);
+    return fail_with(diagnostics, sources, options);
   }
 
   if (options.emit == EmitKind::Ast) {
@@ -240,7 +249,7 @@ int run_pipeline(const PipelineOptions& options,
   // Step 3: semantic analysis across every module.
   TypeChecker checker(diagnostics);
   if (!checker.check_modules(units) || diagnostics.has_errors()) {
-    return fail_with(diagnostics, sources);
+    return fail_with(diagnostics, sources, options);
   }
 
   // Step 4: lower each module into one TIR module. Non-root modules qualify
@@ -264,7 +273,7 @@ int run_pipeline(const PipelineOptions& options,
                              *unit->ast, *tir_module);
   }
   if (!verify_tir_module(*tir_module, diagnostics) || diagnostics.has_errors()) {
-    return fail_with(diagnostics, sources);
+    return fail_with(diagnostics, sources, options);
   }
 
   if (options.emit == EmitKind::Tir) {
@@ -290,7 +299,7 @@ int run_pipeline(const PipelineOptions& options,
                             options.inspect_cdmm,
                             &checker.struct_field_table());
   if (!mlir_module || diagnostics.has_errors()) {
-    return fail_with(diagnostics, sources);
+    return fail_with(diagnostics, sources, options);
   }
 
   if (options.verbose) {
@@ -315,7 +324,7 @@ int run_pipeline(const PipelineOptions& options,
     build_lowering_pipeline(pm, options.optimization_level != OptimizationLevel::O0);
     if (mlir::failed(pm.run(*mlir_module))) {
       diagnostics.error(diag::kInternalError, SourceLocation{}, "MLIR pass pipeline failed");
-      return fail_with(diagnostics, sources);
+      return fail_with(diagnostics, sources, options);
     }
 
     llvm::outs() << "// === Lowered MLIR (LLVM dialect) ===\n";
@@ -329,7 +338,7 @@ int run_pipeline(const PipelineOptions& options,
   build_lowering_pipeline(pm, options.optimization_level != OptimizationLevel::O0);
   if (mlir::failed(pm.run(*mlir_module))) {
     diagnostics.error(diag::kInternalError, SourceLocation{}, "MLIR lowering failed");
-    return fail_with(diagnostics, sources);
+    return fail_with(diagnostics, sources, options);
   }
 
   // Step 7: MLIR to LLVM IR.
@@ -339,7 +348,7 @@ int run_pipeline(const PipelineOptions& options,
   if (!llvm_module) {
     diagnostics.error(diag::kInternalError, SourceLocation{},
                       "failed to translate MLIR to LLVM IR");
-    return fail_with(diagnostics, sources);
+    return fail_with(diagnostics, sources, options);
   }
 
   // Configure the target before optimizing: target IR analyses drive inline
@@ -363,7 +372,7 @@ int run_pipeline(const PipelineOptions& options,
   TargetConfiguration target_config;
   if (!resolve_target_configuration(backend_options, target_config,
                                     diagnostics)) {
-    return fail_with(diagnostics, sources);
+    return fail_with(diagnostics, sources, options);
   }
 
   if (options.emit == EmitKind::LlvmRaw) {
@@ -374,7 +383,7 @@ int run_pipeline(const PipelineOptions& options,
   unique_ptr<llvm::TargetMachine> target_machine =
       create_target_machine(*llvm_module, backend_options, target_config,
                             diagnostics);
-  if (!target_machine) return fail_with(diagnostics, sources);
+  if (!target_machine) return fail_with(diagnostics, sources, options);
 
   if (options.verbose) {
     cerr << "optimization: " << optimization_level_name(options.optimization_level)
@@ -393,7 +402,7 @@ int run_pipeline(const PipelineOptions& options,
 
   if (!optimize_llvm_module(*llvm_module, *target_machine, backend_options,
                             diagnostics)) {
-    return fail_with(diagnostics, sources);
+    return fail_with(diagnostics, sources, options);
   }
 
   if (options.emit == EmitKind::Llvm) {
@@ -405,9 +414,9 @@ int run_pipeline(const PipelineOptions& options,
   if (options.emit == EmitKind::Obj) {
     if (!emit_object_file(*llvm_module, options.output_path, *target_machine,
                           diagnostics)) {
-      return fail_with(diagnostics, sources);
+      return fail_with(diagnostics, sources, options);
     }
-    render_diagnostics(diagnostics, sources);
+    render_diagnostics(diagnostics, sources, render_options_for(options));
     return diagnostics.has_errors() ? 1 : 0;
   }
 
@@ -417,13 +426,13 @@ int run_pipeline(const PipelineOptions& options,
   }
 
   if (!emit_object_file(*llvm_module, obj_file, *target_machine, diagnostics)) {
-    return fail_with(diagnostics, sources);
+    return fail_with(diagnostics, sources, options);
   }
 
   // Step 9: link against the Nirqoba runtime.
   LinkerEnvironment linker_env = load_linker_environment(options.toolchain_json, diagnostics);
   if (!linker_env.is_valid) {
-    render_diagnostics(diagnostics, sources);
+    render_diagnostics(diagnostics, sources, render_options_for(options));
     return 4;  // Exit code 4: environment/toolchain error
   }
 
@@ -436,7 +445,7 @@ int run_pipeline(const PipelineOptions& options,
         "cannot find " + runtime_lib_name + "; build the " +
             runtime_library_target(options.runtime_configuration) +
             " target first");
-    return fail_with(diagnostics, sources);
+    return fail_with(diagnostics, sources, options);
   }
 
   vector<string> link_args = {
@@ -470,7 +479,7 @@ int run_pipeline(const PipelineOptions& options,
           "pinned LLVM SDK ships no compiler-rt, so the profile runtime must "
           "be installed under toolchain/<name>/lib/clang/<version>/lib/"
           "windows/ (NRQ5003)");
-      return fail_with(diagnostics, sources);
+      return fail_with(diagnostics, sources, options);
     }
     link_args.push_back(profile_runtime);
   }
@@ -485,10 +494,10 @@ int run_pipeline(const PipelineOptions& options,
                       "linking failed with exit code " +
                           to_string(link_res.exit_code) + ":\n" + link_res.output +
                           link_res.error_output);
-    return fail_with(diagnostics, sources);
+    return fail_with(diagnostics, sources, options);
   }
 
-  render_diagnostics(diagnostics, sources);
+  render_diagnostics(diagnostics, sources, render_options_for(options));
   return diagnostics.has_errors() ? 1 : 0;
 }
 
