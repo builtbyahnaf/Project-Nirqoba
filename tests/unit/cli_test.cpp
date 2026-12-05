@@ -352,3 +352,29 @@ TEST(CliTest, ParsesFastMath) {
     ASSERT_FALSE(opts.fast_math);
   }
 }
+
+TEST(CliTest, ParseRunForwardsPostScriptArgsWithoutDashDash) {
+  const char* argv[] = {"nirqoba", "run", "prog.nrqba", "alpha", "beta", "--flag"};
+  CommandLineOptions opts;
+  std::string err;
+  ASSERT_TRUE(parse_command_line(6, argv, opts, err));
+  ASSERT_EQ(opts.command, CommandKind::Run);
+  ASSERT_EQ(opts.source_paths.size(), 1u);
+  ASSERT_EQ(opts.source_paths[0], "prog.nrqba");
+  ASSERT_EQ(opts.trailing_args.size(), 3u);
+  ASSERT_EQ(opts.trailing_args[0], "alpha");
+  ASSERT_EQ(opts.trailing_args[1], "beta");
+  ASSERT_EQ(opts.trailing_args[2], "--flag");
+}
+
+TEST(CliTest, ParseTestForwardsArgsAfterDashDash) {
+  const char* argv[] = {"nirqoba", "test", "--", "filter", "--verbose"};
+  CommandLineOptions opts;
+  std::string err;
+  ASSERT_TRUE(parse_command_line(5, argv, opts, err));
+  ASSERT_EQ(opts.command, CommandKind::Test);
+  ASSERT_TRUE(opts.source_paths.empty());
+  ASSERT_EQ(opts.trailing_args.size(), 2u);
+  ASSERT_EQ(opts.trailing_args[0], "filter");
+  ASSERT_EQ(opts.trailing_args[1], "--verbose");
+}

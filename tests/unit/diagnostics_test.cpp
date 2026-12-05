@@ -37,3 +37,43 @@ TEST(DiagnosticsTest, RenderingWithSourceFile) {
   // Render to stderr should not throw or crash
   render_diagnostics(diag, &src);
 }
+
+TEST(DiagnosticsTest, DebugRendererProducesRelocatableRustStyleAndFixHints) {
+  SourceFile src("D:\\workspace\\proj\\src\\demo.nrqba",
+                 "int function main() {\n"
+                 "    let x = 1;\n"
+                 "    x = 2;\n"
+                 "    return x;\n"
+                 "}\n");
+  SourceLocation loc;
+  loc.file = "D:\\workspace\\proj\\src\\demo.nrqba";
+  loc.line = 3;
+  loc.column = 5;
+  loc.length = 1;
+
+  Diagnostic d;
+  d.severity = Severity::Error;
+  d.code = diag::kImmutableAssignment;
+  d.location = loc;
+  d.message = "cannot assign to immutable variable 'x'";
+
+  DiagnosticRenderOptions release_opts;
+  release_opts.debug_style = false;
+  const std::string release_out = format_diagnostic(d, &src, release_opts);
+  ASSERT_TRUE(release_out.find("error[NRQ3014]: cannot assign to immutable variable 'x'") !=
+              std::string::npos);
+  ASSERT_TRUE(release_out.find("--> ") == std::string::npos);
+  ASSERT_TRUE(release_out.find("= help:") == std::string::npos);
+
+  DiagnosticRenderOptions debug_opts;
+  debug_opts.debug_style = true;
+  debug_opts.base_dir = "D:\\workspace\\proj";
+  const std::string debug_out = format_diagnostic(d, &src, debug_opts);
+  ASSERT_TRUE(debug_out.find("error[NRQ3014]: cannot assign to immutable variable 'x'") !=
+              std::string::npos);
+  ASSERT_TRUE(debug_out.find("--> src/demo.nrqba:3:5") != std::string::npos);
+  ASSERT_TRUE(debug_out.find("3 |     x = 2;") != std::string::npos);
+  ASSERT_TRUE(debug_out.find("= help: declare 'x' with `var` instead of `let`") !=
+              std::string::npos);
+  ASSERT_TRUE(debug_out.find("D:\\") == std::string::npos);
+}

@@ -641,3 +641,53 @@ TEST(TirTest, AcceptsOwnedArrayOfOwningElements) {
   ASSERT_TRUE(module != nullptr);
   ASSERT_TRUE(verify_tir_module(*module, diag));
 }
+
+TEST(TirTest, PropagatesAstSourceLocationsAndMarksGeneratedOps) {
+  DiagnosticEngine diag;
+  SourceFile src("src/loc_sample.nrqba",
+                 "int function main() {\n"
+                 "  var int total = 0;\n"
+                 "  var int i = 0;\n"
+                 "  while (i < 3) {\n"
+                 "    total = total + i;\n"
+                 "    i = i + 1;\n"
+                 "  }\n"
+                 "  return total;\n"
+                 "}\n");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+
+  const tir::Function* main_fn = find_function(*module, "main");
+  ASSERT_TRUE(main_fn != nullptr);
+  ASSERT_TRUE(main_fn->location().is_valid());
+  ASSERT_EQ(main_fn->location().line, std::size_t{1});
+
+  bool saw_ast_op = false;
+  bool saw_generated_op = false;
+  for (const tir::Op& op : main_fn->operations()) {
+    ASSERT_TRUE(op.location.is_valid());
+    ASSERT_EQ(op.location.file, std::string("src/loc_sample.nrqba"));
+    ASSERT_TRUE(op.location.line >= std::size_t{1});
+    if (op.compiler_generated) {
+      saw_generated_op = true;
+    } else {
+      saw_ast_op = true;
+    }
+  }
+  ASSERT_TRUE(saw_ast_op);
+  ASSERT_TRUE(saw_generated_op);
+
+  const std::string release_tir = print_tir(*module, false);
+  const std::string debug_tir = print_tir(*module, true);
+  ASSERT_TRUE(release_tir.find("loc(\"") == std::string::npos);
+  ASSERT_TRUE(debug_tir.find("loc(\"src/loc_sample.nrqba\":") != std::string::npos);
+  ASSERT_TRUE(debug_tir.find("@generated") != std::string::npos);
+}
