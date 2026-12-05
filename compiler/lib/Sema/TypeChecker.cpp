@@ -3424,7 +3424,8 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
                          "a mutable array view must be bound with 'var'");
     if (declaration.initializer().kind() == Expr::Kind::Call) {
       const auto& call = static_cast<const CallExpr&>(declaration.initializer());
-      if (call.callee() == "env.args") {
+      if (call.callee() == "env.argument_table" ||
+          (call.callee() == "env.args" && find_function("env.args") == nullptr)) {
         // The argument table is process storage, so the view outlives every scope
         // in the program: it borrows something that has no owner inside the
         // program to track.
@@ -12382,10 +12383,11 @@ Type TypeChecker::check_call(CallExpr& call) {
   // An environment variable. The CRT owns the bytes and keeps them for the life
   // of the process, so the answer is borrowed: nothing in the language releases
   // it and a value read here stays valid wherever it is passed.
-  if (call.callee() == "env.get") {
+  if (call.callee() == "env.variable" ||
+      (call.callee() == "env.get" && find_function("env.get") == nullptr)) {
     if (call.arguments().size() != 1) {
       diagnostics_.error(diag::kPrintArity, call.location(),
-                         "'env.get' takes exactly one variable name, but " +
+                         "'" + call.callee() + "' takes exactly one variable name, but " +
                              to_string(call.arguments().size()) + " were given");
       for (const ExprPtr& argument : call.arguments())
         check_expression(const_cast<Expr&>(*argument));
@@ -12394,19 +12396,40 @@ Type TypeChecker::check_call(CallExpr& call) {
     const Type name_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
     if (name_type.is_valid() && !name_type.is_string())
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
-                         "'env.get' requires the variable name as a string, not '" +
+                         "'" + call.callee() + "' requires the variable name as a string, not '" +
                              name_type.to_string() + "'");
     return Type::string_type();
+  }
+
+  // Presence probe for an environment variable: distinguishes an unset variable
+  // from one explicitly set to an empty string.
+  if (call.callee() == "env.has" && find_function("env.has") == nullptr) {
+    if (call.arguments().size() != 1) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'env.has' takes exactly one variable name, but " +
+                             to_string(call.arguments().size()) + " were given");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::bool_type();
+    }
+    const Type name_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    if (name_type.is_valid() && !name_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'env.has' requires the variable name as a string, not '" +
+                             name_type.to_string() + "'");
+    return Type::bool_type();
   }
 
   // The process arguments, as a view over the table the runtime built at startup.
   // A view rather than an array because the storage belongs to the process: the
   // caller borrows it, so reading the arguments never moves them and a program can
-  // ask as often as it likes.
-  if (call.callee() == "env.args") {
+  // ask as often as it likes. When `import env;` is present, `env.args()` resolves
+  // to `lib/std/env.nrqba` which copies `env.argument_table()` into `List<string_owned>`.
+  if (call.callee() == "env.argument_table" ||
+      (call.callee() == "env.args" && find_function("env.args") == nullptr)) {
     if (!call.arguments().empty()) {
       diagnostics_.error(diag::kPrintArity, call.location(),
-                         "'env.args' takes no arguments");
+                         "'" + call.callee() + "' takes no arguments");
       for (const ExprPtr& argument : call.arguments())
         check_expression(const_cast<Expr&>(*argument));
     }
@@ -13640,17 +13663,18 @@ Type TypeChecker::check_call(CallExpr& call) {
     return Type::void_type();
   }
 
-  if (call.callee() == "system.exit") {
+  if (call.callee() == "system.exit" ||
+      (call.callee() == "env.exit" && find_function("env.exit") == nullptr)) {
     if (call.arguments().size() != 1) {
       diagnostics_.error(diag::kPrintArity, call.location(),
-                         "'system.exit' expects 1 argument (code: int), but " +
+                         "'" + call.callee() + "' expects 1 argument (code: int), but " +
                              to_string(call.arguments().size()) + " were given");
       return Type::void_type();
     }
     const Type code_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
     if (code_type.is_valid() && !code_type.is_integer()) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
-                         "'system.exit' exit code must be an integer, not '" + code_type.to_string() + "'");
+                         "'" + call.callee() + "' exit code must be an integer, not '" + code_type.to_string() + "'");
     }
     return Type::void_type();
   }
