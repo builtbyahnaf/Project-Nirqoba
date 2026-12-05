@@ -1,0 +1,26 @@
+@import url('https://fonts.googleapis.com/css2?family=Jost:wght@300;400;500&family=Jura:wght@500&family=JetBrains+Mono:wght@400&display=swap');
+:root {
+  --nq-abyss: #05184A;
+  --nq-core: #071D5C;
+  --nq-navy: #0B246B;
+  --nq-cobalt: #1C4AC2;
+  --nq-azure: #2C6CF4;
+  --nq-sky: #62B6FF;
+  --nq-indigo: #22116E;
+  --nq-violet-deep: #3A1EA4;
+  --nq-violet: #5B35EC;
+  --nq-iris: #7651FA;
+  --nq-lavender: #A094FF;
+  --nq-paper: #FDFDFE;
+  --nq-mist: #EEF0F8;
+  --nq-slate: #8791AD;
+  --nq-slate-ink: #555F7E;
+  --nq-gradient-blue: linear-gradient(135deg, #0B246B 0%, #1C4AC2 50%, #2C6CF4 80%, #62B6FF 100%);
+  --nq-gradient-violet: linear-gradient(135deg, #22116E 0%, #3A1EA4 35%, #5B35EC 65%, #A094FF 100%);
+  --nq-gradient-signature: linear-gradient(135deg, #1C4AC2 0%, #5B35EC 100%);
+  --nq-font-brand: 'Jost', system-ui, sans-serif;
+  --nq-font-lambda: 'Jura', 'Jost', sans-serif;
+  --nq-font-code: 'JetBrains Mono', ui-monospace, monospace;
+}
+.nq-wordmark { font-family: var(--nq-font-brand); font-weight: 300; letter-spacing: .16em; }
+.nq-wordmark .lambda { font-family: var(--nq-font-lambda); font-weight: 500; }
