@@ -12,6 +12,93 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.987-beta
+
+### Summary of Changes (since `0.985-beta`)
+
+Release label `0.985-beta` -> `0.987-beta`, phase `18` -> `19`. The audit of
+`0.983-beta` found three P0 gaps on the object surface: no member-level
+encapsulation, no constructor other than the transparent struct literal, and no
+way to write a generic class. All three close here.
+
+**Members have a visibility, and it defaults to private.** `Parser::parse_class`
+and `Parser::parse_struct` read `public` or `private` before each member, and the
+member carries it on `Parameter::visibility` and `FunctionDecl::visibility`.
+Omitting it leaves the member private, so a declaration only shares state or an
+operation when it says so. Sema enforces it where access is resolved:
+
+- a field read and a field write are rejected from another module
+  (`field 'balance' is private`, `NRQ3030`);
+- a method call is rejected from another module
+  (`method 'close' of 'Vault' is private`);
+- a struct literal on a type with any private field is rejected from another
+  module, so the constructor is the only way in. That is what keeps the
+  invariant the constructor and the public operations share.
+
+`TypeChecker::checked_module_` is the unit the code being checked was written
+in, not the unit that monomorphized it: a generic function or a generic class
+method cloned at a call site in another module still reaches its own module's
+private members. `capture_function_state` saves and restores it.
+
+**Static methods.** A class method may be `static` (`KwStatic`, a new keyword):
+`public static function new(int opening) -> Account`. A static method has no
+implicit `self`, so it is not flattened with the receiver the instance methods
+get, and `ClassInfo` still lists it. A call names the class rather than a
+value, with the dot or the namespace operator: `Account.new(...)`,
+`mod.Account.new(...)` and `Account::new(...)`. The class may also be written
+with its module (`bank.Account.new`), and the resolved symbol is the one the
+declaration was emitted under (`bank.Account_new` in a non-entry module).
+
+**Class methods are parsed.** A member is written either `function name(...) ->
+Type` (the constructor and operation form this phase adds) or `Type function
+name(...)` (the language-wide order the class fixtures already used); both read
+as one method. The loop that classifies members still decides with the
+`function` keyword, and structurally-invalid `static` spells an error instead
+of being read as a field type.
+
+**Generic classes.** `class Box<T>` parses its type parameters exactly as a
+struct does (`ClassDecl::type_parameters`, `is_generic`). A generic class is a
+template: `desugar_class_methods` leaves its methods in the declaration and
+`register_generic_class` registers its fields as one `GenericStructInfo` with
+`is_class`, so no layout or function exists until an instance is asked for.
+`instantiate_generic_struct` then registers the concrete `StructInfo` and
+clones each method for the instance: the clone is monomorphized with the
+standard `instantiate_generic_function` path (substituting the class's type
+variables in the signature and the body), the receiver becomes
+`ptr Box<S>`, and the body is checked from the pending queue once the catalog
+is complete. `Box<int>` and `Box<string>` therefore share the declaration and
+have separate layouts and separate methods.
+
+### Fixtures
+
+- `positive/encapsulation_constructor` - a multi-file class whose balance is
+  private, built only through `public static new`, and read and moved only
+  through its public operations across four states (`10 / 14 / -1 / 8`).
+- `positive/generic_class_constructor` - `Box<T>` with two instantiations,
+  `Box<int>` and `Box<string>`, built by a static constructor and mutated
+  through a public method (`7 / 7 / 9 / one / one / two`).
+- `negative/private_field_read`, `negative/private_field_write`,
+  `negative/private_method_call` - an opener in another module cannot read the
+  private field, write it, or call the private `close`.
+- `negative/private_struct_literal`, `negative/private_struct_field_read` - a
+  struct literal cannot build a type with a private field outside its module.
+- The standard library declares the fields its API exposes as `public`
+  (`List`, `HashMap`, `Set`, and the multimodule fixture's `Node`); the fields
+  a module keeps to itself stay private and default that way.
+
+### Verification
+
+- Unit tests: 600 ran, 600 passed.
+- Integration suite: 1001 total, 1001 passed, 0 failed, 0 skipped.
+- `nirqoba --version` reports `0.987-beta (Phase 19)`.
+
+Not covered yet: a generic *class* whose method itself takes type arguments
+(the clone monomorphizes the class's type variables, not a second parameter
+list), and a private field reached through a pointer returned by a public
+method once that method is the only escape hatch.
+
+---
+
 ## Version 0.985-beta
 
 ### Summary of Changes (since `0.983-beta`)
