@@ -378,3 +378,22 @@ TEST(CliTest, ParseTestForwardsArgsAfterDashDash) {
   ASSERT_EQ(opts.trailing_args[0], "filter");
   ASSERT_EQ(opts.trailing_args[1], "--verbose");
 }
+
+TEST(CliTest, ParsesDebugInfoFlagSeparatelyFromDebugRuntime) {
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--debug"};
+    CommandLineOptions opts;
+    std::string err;
+    ASSERT_TRUE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(opts.emit_debug_info);
+    ASSERT_FALSE(opts.debug_enabled);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba"};
+    CommandLineOptions opts;
+    std::string err;
+    ASSERT_TRUE(parse_command_line(3, argv, opts, err));
+    ASSERT_FALSE(opts.emit_debug_info);
+    ASSERT_FALSE(opts.debug_enabled);
+  }
+}

@@ -14,6 +14,12 @@
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 
+#include "llvm/IR/DebugInfoMetadata.h"
+#include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/Module.h"
+#include "llvm/IR/Verifier.h"
+
+#include "nirqoba/Backend/LLVMEmitter.h"
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
 #include "nirqoba/Frontend/Lexer.h"
 #include "nirqoba/Frontend/Parser.h"
@@ -1264,4 +1270,147 @@ int function main() {
 
   ASSERT_TRUE(printed.find("nrq_time_now_us") != std::string::npos);
   ASSERT_TRUE(printed.find("nrq_time_now_ns") != std::string::npos);
+}
+
+TEST(MlirPipelineTest, EmitsVerifiedLlvmDebugMetadataWhenDebugEnabled) {
+  constexpr const char* source = R"nrqba(
+int function add_one(int x) {
+    return x + 1;
+}
+
+int function main() {
+    var int a = add_one(41);
+    return a;
+}
+)nrqba";
+
+  nirq::DiagnosticEngine diagnostics;
+  nirq::SourceFile file("src/debug_sample.nrqba", source);
+  nirq::Lexer lexer(file, diagnostics);
+  nirq::Parser parser(lexer.tokenize(), diagnostics);
+  auto program = parser.parse_program();
+  ASSERT_FALSE(diagnostics.has_errors());
+  nirq::TypeChecker checker(diagnostics);
+  ASSERT_TRUE(checker.check(*program));
+  nirq::TirBuilder builder(diagnostics);
+  auto tir_mod = builder.lower(*program);
+  ASSERT_TRUE(tir_mod != nullptr);
+  ASSERT_TRUE(nirq::verify_tir_module(*tir_mod, diagnostics));
+
+  mlir::DialectRegistry registry;
+  nirq::register_all_dialects(registry);
+  mlir::MLIRContext mlir_context(registry);
+  mlir_context.loadAllAvailableDialects();
+
+  auto mlir_mod = nirq::translate_tir_to_mlir(
+      *tir_mod, mlir_context, diagnostics, /*fast_math=*/false,
+      nirq::RuntimeConfiguration::Production, /*inspect_cdmm=*/false,
+      &checker.struct_field_table(), /*emit_debug_info=*/true);
+  ASSERT_FALSE(diagnostics.has_errors());
+  ASSERT_TRUE(static_cast<bool>(mlir_mod));
+
+  mlir::PassManager pm(&mlir_context);
+  nirq::build_lowering_pipeline(pm, /*optimize=*/false,
+                                /*emit_debug_info=*/true);
+  ASSERT_TRUE(mlir::succeeded(pm.run(*mlir_mod)));
+
+  llvm::LLVMContext llvm_context;
+  nirq::LlvmEmitOptions emit_opts;
+  emit_opts.emit_debug_info = true;
+  emit_opts.primary_source_file = "src/debug_sample.nrqba";
+  emit_opts.is_optimized = false;
+  auto llvm_mod = nirq::translate_mlir_to_llvm_ir(*mlir_mod, llvm_context,
+                                                  emit_opts, diagnostics);
+  ASSERT_FALSE(diagnostics.has_errors());
+  ASSERT_TRUE(llvm_mod != nullptr);
+
+  std::string verify_err;
+  llvm::raw_string_ostream verify_os(verify_err);
+  ASSERT_FALSE(llvm::verifyModule(*llvm_mod, &verify_os));
+
+  llvm::NamedMDNode* cu_nodes = llvm_mod->getNamedMetadata("llvm.dbg.cu");
+  ASSERT_TRUE(cu_nodes != nullptr);
+  ASSERT_EQ(cu_nodes->getNumOperands(), 1u);
+  auto* cu = llvm::dyn_cast<llvm::DICompileUnit>(cu_nodes->getOperand(0));
+  ASSERT_TRUE(cu != nullptr);
+  ASSERT_EQ(cu->getFilename().str(), std::string("debug_sample.nrqba"));
+  ASSERT_EQ(cu->getDirectory().str(), std::string("src"));
+
+  llvm::Function* add_fn = llvm_mod->getFunction("add_one");
+  llvm::Function* main_fn = llvm_mod->getFunction("main");
+  ASSERT_TRUE(add_fn != nullptr);
+  ASSERT_TRUE(main_fn != nullptr);
+  ASSERT_TRUE(add_fn->getSubprogram() != nullptr);
+  ASSERT_TRUE(main_fn->getSubprogram() != nullptr);
+
+  bool saw_nonzero_line = false;
+  for (llvm::BasicBlock& bb : *main_fn) {
+    for (llvm::Instruction& inst : bb) {
+      ASSERT_TRUE(static_cast<bool>(inst.getDebugLoc()));
+      if (inst.getDebugLoc().getLine() > 0) {
+        saw_nonzero_line = true;
+      }
+    }
+  }
+  ASSERT_TRUE(saw_nonzero_line);
+}
+
+TEST(MlirPipelineTest, ReleaseLlvmEmissionContainsNoDebugInfoMetadata) {
+  constexpr const char* source = R"nrqba(
+int function main() {
+    var int x = 7;
+    return x;
+}
+)nrqba";
+
+  nirq::DiagnosticEngine diagnostics;
+  nirq::SourceFile file("src/release_sample.nrqba", source);
+  nirq::Lexer lexer(file, diagnostics);
+  nirq::Parser parser(lexer.tokenize(), diagnostics);
+  auto program = parser.parse_program();
+  ASSERT_FALSE(diagnostics.has_errors());
+  nirq::TypeChecker checker(diagnostics);
+  ASSERT_TRUE(checker.check(*program));
+  nirq::TirBuilder builder(diagnostics);
+  auto tir_mod = builder.lower(*program);
+  ASSERT_TRUE(tir_mod != nullptr);
+  ASSERT_TRUE(nirq::verify_tir_module(*tir_mod, diagnostics));
+
+  mlir::DialectRegistry registry;
+  nirq::register_all_dialects(registry);
+  mlir::MLIRContext mlir_context(registry);
+  mlir_context.loadAllAvailableDialects();
+
+  auto mlir_mod = nirq::translate_tir_to_mlir(
+      *tir_mod, mlir_context, diagnostics, /*fast_math=*/false,
+      nirq::RuntimeConfiguration::Production, /*inspect_cdmm=*/false,
+      &checker.struct_field_table(), /*emit_debug_info=*/false);
+  ASSERT_FALSE(diagnostics.has_errors());
+  ASSERT_TRUE(static_cast<bool>(mlir_mod));
+
+  mlir::PassManager pm(&mlir_context);
+  nirq::build_lowering_pipeline(pm, /*optimize=*/true,
+                                /*emit_debug_info=*/false);
+  ASSERT_TRUE(mlir::succeeded(pm.run(*mlir_mod)));
+
+  llvm::LLVMContext llvm_context;
+  nirq::LlvmEmitOptions emit_opts;
+  emit_opts.emit_debug_info = false;
+  emit_opts.primary_source_file = "src/release_sample.nrqba";
+  emit_opts.is_optimized = true;
+  auto llvm_mod = nirq::translate_mlir_to_llvm_ir(*mlir_mod, llvm_context,
+                                                  emit_opts, diagnostics);
+  ASSERT_FALSE(diagnostics.has_errors());
+  ASSERT_TRUE(llvm_mod != nullptr);
+  ASSERT_EQ(llvm_mod->getNamedMetadata("llvm.dbg.cu"), nullptr);
+
+  for (llvm::Function& fn : *llvm_mod) {
+    if (fn.isDeclaration()) continue;
+    ASSERT_EQ(fn.getSubprogram(), nullptr);
+    for (llvm::BasicBlock& bb : fn) {
+      for (llvm::Instruction& inst : bb) {
+        ASSERT_FALSE(static_cast<bool>(inst.getDebugLoc()));
+      }
+    }
+  }
 }
