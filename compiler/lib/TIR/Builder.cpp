@@ -402,6 +402,13 @@ void TirBuilder::lower_module(const string& symbol_prefix, const Program& progra
 void TirBuilder::lower_function(const FunctionDecl& function, const string& symbol,
                                 tir::Module& module) {
   auto body = make_unique<tir::Function>(symbol, function.return_type());
+  body->set_location(function.location());
+  if (!function.location().is_valid() ||
+      symbol.find("AsyncState_") != string::npos ||
+      symbol.rfind("__iface_drop_", 0) == 0 ||
+      symbol.find("__async_") != string::npos) {
+    body->set_compiler_generated(true);
+  }
   if (!function.return_resource_domain().empty()) {
     body->set_return_ownership(ValueOwnership::Owned);
     body->set_return_resource_domain(function.return_resource_domain());
@@ -677,6 +684,7 @@ static bool contains_shared_pointer(const Type& type) {
 }
 
 void TirBuilder::lower_block(const BlockStmt& block, tir::Function& function) {
+  tir::Function::LocationScope block_loc(function, block.location());
   push_scope();
   borrow_scopes_.emplace_back();
   deferred_expressions_.emplace_back();
@@ -692,6 +700,8 @@ void TirBuilder::lower_block(const BlockStmt& block, tir::Function& function) {
   if (!block_terminated(function)) {
     // Ends borrows before the owning scope releases its values: a borrow must
     // never outlive the owner whose cleanup runs at this boundary.
+    tir::Function::LocationScope cleanup_loc(function, block.location(),
+                                             /*generated=*/true);
     emit_end_borrows(function);
     emit_deferred_from(deferred_expressions_.size() - 1, function);
   }
@@ -877,6 +887,8 @@ void TirBuilder::set_drop_live_flag(const tir::Value& owner_slot, bool live,
 void TirBuilder::emit_destruction(const DeferredCall& deferred,
                                   tir::Function& function) {
   if (!deferred.owner_slot.is_valid()) return;
+  tir::Function::LocationScope cleanup_loc(function, deferred.location,
+                                           /*generated=*/true);
   if (!deferred.drop_callee.empty() && deferred.drop_live_slot.is_valid()) {
     tir::Value is_live = function.allocate_value(Type::bool_type());
     {
@@ -1210,6 +1222,7 @@ void TirBuilder::track_assignment_cleanup(const tir::Value& slot,
 }
 
 void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function) {
+  tir::Function::LocationScope stmt_loc(function, statement.location());
   switch (statement.kind()) {
     case Stmt::Kind::Block:
       lower_block(static_cast<const BlockStmt&>(statement), function);
@@ -4224,6 +4237,7 @@ tir::Value TirBuilder::lower_is_test(const IsExpr& test, tir::Value subject,
 }
 
 tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& function) {
+  tir::Function::LocationScope expr_loc(function, expr.location());
   switch (expr.kind()) {
     case Expr::Kind::IntegerLiteral: {
       const auto& literal = static_cast<const IntegerLiteralExpr&>(expr);
@@ -6878,6 +6892,10 @@ std::string TirBuilder::ensure_drop_function(const Type& entity_type) {
   // knows what it is releasing. It is a real function in the module so the table
   // can hold its address, and every table the type appears in shares it.
   auto body = std::make_unique<tir::Function>(symbol, Type::void_type());
+  body->set_compiler_generated(true);
+  if (current_function_ != nullptr && current_function_->location().is_valid()) {
+    body->set_location(current_function_->location());
+  }
   const Type typed_pointer =
       Type::pointer_type(entity_type.is_struct() ? entity_type
                                                  : Type::void_type());
@@ -6913,6 +6931,8 @@ std::string TirBuilder::ensure_drop_function(const Type& entity_type) {
 void TirBuilder::emit_interface_drop(const DeferredCall& deferred,
                                      tir::Function& function) {
   if (!deferred.owner_slot.is_valid()) return;
+  tir::Function::LocationScope cleanup_loc(function, deferred.location,
+                                           /*generated=*/true);
   const Type object_pointer = Type::pointer_type(Type::void_type());
   tir::Value object = load_value(function, deferred.location, deferred.owner_slot);
   if (!object.is_valid()) return;
