@@ -1,0 +1,33 @@
+// `Into<T>` is a template, so each concrete target is a separate interface and
+// one type can implement several of them. The interface object carries the
+// vtable of the impl the binding was made from, so `into` dispatches to the
+// monomorphized method for that argument rather than to whichever came last.
+interface Into<T> {
+    T function into();
+}
+
+struct Meters {
+    int amount;
+}
+
+impl Into<int> for Meters {
+    int function into() {
+        return self.amount;
+    }
+}
+
+impl Into<double> for Meters {
+    double function into() {
+        return (self.amount as double) / 1000.0;
+    }
+}
+
+int function main() {
+    let Meters m = Meters { amount: 2500 };
+    let Into<int> whole = m;
+    print(whole.into());
+    let Meters n = Meters { amount: 3000 };
+    let Into<double> part = n;
+    print(part.into());
+    return 0;
+}
