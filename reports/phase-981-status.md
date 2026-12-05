@@ -113,18 +113,54 @@ prints `10`.
   `SchedulerTest.FixedArityAnyWaitResumesOnTheFirstHandle`.
 - `nrq_task_extract_at`, `nrq_task_extract_at_into` - the select winner's result.
 
-## Known limitation
+## Async-state teardown: wired to frame destruction
 
-A finished machine frame is freed with `std::free`, without running a field
-destructor. An owning value still held by hoisted state when the machine dies is
-therefore not released. This phase stopped the old early release at suspension
-(the value is now read correctly after resumption) but did not add a destructor
-to the generated state class, because the factory's returned machine is moved
-into the task frame and a naive destructor would free the fields twice.
+The generated `AsyncState_<name>` struct now has a generated drop walk
+(`__nrq_async_drop_<name>`). It releases each hoisted parameter and local that
+owns something - `file.free_text` for a `string_owned`, `aggregate.owned_drop`
+for a tuple, an owning pointer or a `List` - in reverse declaration order, so a
+release that ends a borrow does not run before a field the next release reads
+through it.
+
+The walk is not called from the factory (the machine is moved into the task
+frame, and a destructor there would free the fields twice). `nrq_task_spawn_owning`
+stores the generated function's address on the task, and `release_task` runs it
+before `std::free(frame)`. That is the one place every route reaches:
+completion, `task_scope` cancellation and `with_timeout` cancellation all drop
+the task's last reference. The result is deliberately not walked - it was handed
+to the awaiting side or boxed for the runtime, so the frame no longer owns it -
+and a field that was never filled holds null, which every runtime release treats
+as "nothing to free".
+
+`positive/async_cancel_drops_owned` hoists a `string_owned` and a `List<int>`,
+cancels the parked task through `with_timeout`, and prints `0` for the live text
+count and the active task count. `SchedulerTest.FrameDropWalkRunsWhenTheTaskIs
+Destroyed` checks the runtime hook directly.
+
+## Generic interfaces: one interface per argument set
+
+The tree already parsed `interface Into<T>` and registered the declaration as a
+template, but the instance an annotation named was never materialized, so
+`let Into<int> whole = m;` was rejected and `Into<int>` did not resolve.
+
+`instantiate_interface` now builds the instance on demand: the template's
+parameters are substituted into its method signatures, and the instance is
+registered in `interfaces_` under its written name (`Into<int>`), which also
+gives it an object type when an annotation names it. `impl_vtables_` falls back
+to the template's method order for an instantiated interface, so the vtable is
+built for `Into<int> for Meters`.
+
+Two impls of the template for one type no longer overwrite each other's methods
+in the type's plain method table: a call whose destination type names one of the
+instances selects that impl before the plain table is consulted.
+
+`positive/generic_interface_multiple_impls` binds one `Meters` value as
+`Into<int>` and as `Into<double>` and prints `2500` and `3`, so each object
+dispatched through its own vtable.
 
 ## Verification
 
 - `nirqoba --version`: `0.981-beta (Phase 16)`.
-- Unit suite: green (599).
-- Integration suite: green (984, including four new positive fixtures and two
+- Unit suite: green (600).
+- Integration suite: green (986, including six new positive fixtures and two
   new negative ones).

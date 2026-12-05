@@ -62,13 +62,37 @@ can still be awaited.
 **Diagnostics.** `NRQ3015` rejects heterogeneous `select` handles; `NRQ3038`
 reports a combinator written where nothing can suspend.
 
-**Verification.** Unit 599 and integration 984: four new positive fixtures
+**Verification.** Unit 600 and integration 986: six new positive fixtures
 (`accumulate`, `async_join_combinator`, `async_select_combinator`,
-`async_owned_tuple_local`) and two new negative ones.
+`async_owned_tuple_local`, `async_cancel_drops_owned`,
+`generic_interface_multiple_impls`) and two new negative ones, plus a unit test
+that the frame drop walk runs when the task is destroyed.
 
-**Still open.** A finished machine frame is freed without running a field
-destructor, so an owning value still held by hoisted state at machine death is
-not released; the suspension path no longer frees it early either.
+**Async-state teardown.** The parser now generates a drop walk for each
+`AsyncState_<name>`: every hoisted parameter and local that owns something
+(`string_owned`, tuple, `List`, `owned ptr`) is released with
+`aggregate.owned_drop` or `file.free_text`, in reverse declaration order. The
+walk is registered with the spawn (`nrq_task_spawn_owning`, called through a
+generated trampoline) and the runtime runs it when the task's refcount reaches
+zero - after natural completion, and also when a parked task is cancelled by
+`task_scope` or `with_timeout`. The result is not walked: it was handed to the
+awaiting side or boxed for the runtime, so the frame no longer owns it. A field
+that was never filled is null, and the runtime release is null-safe, so an early
+cancellation frees nothing.
+
+**Generic interface instances.** `Into<int>` is materialized from the `Into`
+template the first time an annotation or an impl names it: Sema substitutes the
+arguments into the method signatures, registers the instance as its own
+interface, and builds its object type. `impl Into<int>` and `impl Into<double>`
+for one type are then two interfaces, not one overwritten table; the vtable the
+object carries is the one its impl built, and a call whose destination type
+selects the impl dispatches to that monomorphized method.
+
+**Fixtures.** `positive/async_cancel_drops_owned` hoists a `string_owned` and a
+`List<int>` across an `await` and cancels the parked task with
+`with_timeout`; the live text count reaches `0`. `positive/generic_interface_
+multiple_impls` binds the same `Meters` value as `Into<int>` and as
+`Into<double>` and prints `2500` and `3`.
 
 ---
 
