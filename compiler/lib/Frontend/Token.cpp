@@ -89,6 +89,7 @@ string_view token_kind_name(TokenKind kind) {
     case TokenKind::KwDo: return "do";
     case TokenKind::KwGoto: return "goto";
     case TokenKind::KwWhere: return "where";
+    case TokenKind::KwStatic: return "static";
     case TokenKind::KwModule: return "module";
     case TokenKind::KwImport: return "import";
     case TokenKind::KwPublic: return "public";
@@ -107,6 +108,7 @@ string_view token_kind_name(TokenKind kind) {
     case TokenKind::Comma: return ",";
     case TokenKind::Semicolon: return ";";
     case TokenKind::Colon: return ":";
+    case TokenKind::ColonColon: return "::";
     case TokenKind::Question: return "?";
     case TokenKind::Dot: return ".";
     case TokenKind::DotDotDot: return "...";
@@ -191,6 +193,7 @@ TokenKind keyword_kind(string_view text) {
       {"switch", TokenKind::KwSwitch},     {"case", TokenKind::KwCase},
       {"match", TokenKind::KwMatch},
       {"default", TokenKind::KwDefault},
+      {"static", TokenKind::KwStatic},
       {"struct", TokenKind::KwStruct},     {"module", TokenKind::KwModule},
       {"import", TokenKind::KwImport},     {"public", TokenKind::KwPublic},
       {"extern", TokenKind::KwExtern},

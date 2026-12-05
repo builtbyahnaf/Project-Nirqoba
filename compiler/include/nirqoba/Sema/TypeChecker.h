@@ -95,6 +95,11 @@ struct GenericStructInfo {
   std::string module_name;
   Visibility visibility = Visibility::Public;
   bool repr_c = false;
+  // A generic class is a template too: its methods are written against its type
+  // variables and stay in the declaration until an instantiation clones them.
+  std::vector<const FunctionDecl*> methods;
+  Program* program = nullptr;
+  bool is_class = false;
 };
 
 struct GenericEnumVariant {
@@ -169,6 +174,9 @@ struct ConstInfo {
 struct ClassInfo {
   std::string name;
   std::unordered_map<std::string, const FunctionDecl*> methods;
+  // The unit that declared the class: its private members are visible to the
+  // code in that unit and to nothing else.
+  std::string module_name;
 };
 
 // Catalog entry for a desugared `async` function so `launch` expressions can
@@ -208,6 +216,9 @@ class TypeChecker {
   // Registers a class's fields as its instances' shape and links its methods to
   // the ordinary functions they were flattened into.
   void register_classes(Program& program);
+  // A generic class's fields are one template struct, and its methods are
+  // cloned per instantiation; nothing is emitted for the template itself.
+  void register_generic_class(const ClassDecl& decl, Program& program);
   void register_async_links(Program& program, bool register_bare);
   // Catalogs every interface (and trait) signature set, then validates each
   // `impl` against it: every method present, matching, and nothing extra.
@@ -279,6 +290,9 @@ class TypeChecker {
   Type check_interface_call(CallExpr& call, const Type& receiver_type);
   // `instance.method(args)` is `Class_method(&instance, args)`: the receiver is
   // the implicit `self` argument, so the written arguments line up after it.
+  // `Box.new()` and `Box::new()`: the callee names a class, not a value, so
+  // the method must be `static` and receives no instance argument.
+  Type check_static_call(CallExpr& call, const std::string& type_name);
   Type check_method_call(CallExpr& call, const Type& receiver_type,
                          const FunctionDecl& method);
 
@@ -553,6 +567,9 @@ class TypeChecker {
   std::vector<std::vector<SymbolTable>> loop_continue_states_;
   std::vector<std::size_t> loop_deferred_scope_depths_;
   std::string current_module_;
+  // The unit whose members the code being checked may reach: a function is
+  // written in one unit even when a call site in another monomorphizes it.
+  std::string checked_module_;
   uint64_t next_allocation_id_ = 1;
   // Monotonic identity for each tracked arena/pool. It is deliberately a
   // separate namespace from allocation ids so every reset/destroy check can
@@ -707,6 +724,7 @@ class TypeChecker {
     std::vector<std::vector<DeferredCleanup>> deferred_calls;
     Type expected_value_type;
     Type expected_result_type;
+    std::string checked_module;
   };
   FunctionStateSnapshot capture_function_state() const;
   void restore_function_state(FunctionStateSnapshot& state);

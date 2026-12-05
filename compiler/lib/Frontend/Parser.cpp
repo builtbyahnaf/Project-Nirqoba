@@ -191,21 +191,28 @@ namespace {
 // it out of the class body here means Sema, lowering and the ABI see one ordinary
 // function called `Class_method`, which is the symbol it is emitted under.
 void desugar_class_methods(ClassDecl& decl, Program& program) {
+  // A generic class is a template: its methods are written against its type
+  // variables, so they stay in the declaration and each instance clones them.
+  if (decl.is_generic()) return;
   const Type self_type = Type::pointer_type(Type::struct_type(decl.name()));
   for (std::unique_ptr<FunctionDecl>& method : decl.take_methods()) {
     if (!method) continue;
     const std::string method_name = method->name();
     method->set_name(decl.name() + "_" + method_name);
-    Parameter self;
-    self.name = "self";
-    self.type = self_type;
-    self.location = method->location();
-    // The instance belongs to the caller, so the method borrows it rather than
-    // owning a copy: the borrow is what keeps the method from releasing storage
-    // its caller still holds, and the mutability is what lets it write fields.
-    self.borrowed = true;
-    self.mutable_borrow = true;
-    method->parameters().insert(method->parameters().begin(), self);
+    // A static method acts on the class, so it has no instance to receive and
+    // the call has no implicit first argument.
+    if (!method->is_static()) {
+      Parameter self;
+      self.name = "self";
+      self.type = self_type;
+      self.location = method->location();
+      // The instance belongs to the caller, so the method borrows it rather than
+      // owning a copy: the borrow is what keeps the method from releasing storage
+      // its caller still holds, and the mutability is what lets it write fields.
+      self.borrowed = true;
+      self.mutable_borrow = true;
+      method->parameters().insert(method->parameters().begin(), self);
+    }
     FunctionDecl* flattened = method.get();
     program.functions().push_back(std::move(method));
     program.methods().push_back(Program::MethodLink{decl.name(), method_name, flattened});
@@ -1787,6 +1794,13 @@ unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility, bool repr_c) 
 
   vector<Parameter> fields;
   while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
+    // A field is private unless the declaration says otherwise.
+    Visibility field_visibility = Visibility::Private;
+    if (check(TokenKind::KwPublic) || check(TokenKind::KwPrivate)) {
+      field_visibility = check(TokenKind::KwPrivate) ? Visibility::Private
+                                                     : Visibility::Public;
+      advance();
+    }
     // 17.1: fields use the same ownership qualifier grammar as parameters. `owned`
     // takes an optional resource domain; a borrowed field may also name one.
     bool borrowed = false;
@@ -1838,7 +1852,8 @@ unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility, bool repr_c) 
     Token field_name = advance();
     expect(TokenKind::Semicolon, "after struct field declaration");
     fields.push_back(Parameter{field_name.text, field_type, field_name.location,
-                               borrowed, mutable_borrow, shared, resource_domain});
+                               borrowed, mutable_borrow, shared, resource_domain,
+                               false, false, field_visibility});
   }
   expect(TokenKind::RBrace, "to close struct body");
   return make_unique<StructDecl>(name_tok.text, move(fields), struct_tok.location,
@@ -1899,12 +1914,28 @@ unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility) {
     return nullptr;
   }
   const Token name = advance();
+  // `class Box<T>`: a class may name type parameters, exactly as a struct and
+  // an interface may; each instance is one concrete struct.
+  vector<string> type_parameters;
+  if (check(TokenKind::Less)) type_parameters = parse_type_parameter_list();
   expect(TokenKind::LBrace, "to open the class body");
 
   vector<Parameter> fields;
   vector<unique_ptr<FunctionDecl>> methods;
   while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
     const size_t before = position_;
+    // A member is private unless it says otherwise; `public` shares it with
+    // other modules and `private` states the default. A `static` method acts
+    // on the class rather than on an instance.
+    Visibility member_visibility = Visibility::Private;
+    if (check(TokenKind::KwPublic) || check(TokenKind::KwPrivate)) {
+      member_visibility = check(TokenKind::KwPrivate) ? Visibility::Private
+                                                     : Visibility::Public;
+      advance();
+    }
+    const bool is_static = check(TokenKind::KwStatic) &&
+                           peek(1).kind == TokenKind::KwFunction;
+    if (is_static) advance();
     bool is_method = false;
     {
       int depth = 0;
@@ -1922,9 +1953,20 @@ unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility) {
       }
     }
     if (is_method) {
-      unique_ptr<FunctionDecl> method = parse_function(Visibility::Public, /*external=*/false);
-      if (method) methods.push_back(move(method));
+      unique_ptr<FunctionDecl> method = parse_function(
+          member_visibility, /*external=*/false, /*prototype=*/false,
+          /*member=*/true);
+      if (method) {
+        method->set_static(is_static);
+        methods.push_back(move(method));
+      }
     } else {
+      if (is_static) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected 'function' after 'static' in the class body");
+        synchronize();
+        continue;
+      }
       const Token field_start = peek();
       const Type field_type = parse_type_annotation();
       if (!check(TokenKind::Identifier)) {
@@ -1934,14 +1976,16 @@ unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility) {
         break;
       }
       const Token field_name = advance();
-      fields.push_back(Parameter{field_name.text, field_type, field_start.location});
+      fields.push_back(Parameter{field_name.text, field_type, field_start.location,
+                                 false, false, false, std::string(), false, false,
+                                 member_visibility});
       expect(TokenKind::Semicolon, "after the field declaration");
     }
     if (position_ == before) advance();
   }
   expect(TokenKind::RBrace, "to close the class body");
   return make_unique<ClassDecl>(name.text, move(fields), move(methods), class_tok.location,
-                                visibility);
+                                visibility, move(type_parameters));
 }
 
 vector<unique_ptr<FunctionDecl>> Parser::parse_prototype_members(const char* owner) {
@@ -2212,7 +2256,7 @@ StmtPtr Parser::parse_label() {
 }
 
 unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool external,
-                                               bool prototype) {
+                                               bool prototype, bool member) {
   if (external) advance();  // 'extern'
   // `extern "C"`: the ABI is written out. C is the only ABI the backend emits,
   // and a bare `extern` already means it, so the spelling is documentation rather
@@ -2260,15 +2304,34 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
                "expected file, socket, mutex, mapping, or secure after 'owned'");
     }
   }
-  const Type return_type = parse_type_annotation();
-  expect(TokenKind::KwFunction, "after the return type");
-  if (!check(TokenKind::Identifier)) {
-    error_at(peek(), diag::kExpectedToken,
-             "expected a function name after 'function', found " + describe_token(peek()));
-    synchronize();
-    return nullptr;
+  Type return_type = Type::void_type();
+  Token name_token;
+  // `function name(...) -> Type` writes the name first and the return type
+  // after the parameters; `Type function name(...)` keeps the language-wide
+  // order. Both spell one method, so both are read here.
+  const bool return_after_parameters = member && check(TokenKind::KwFunction);
+  if (return_after_parameters) {
+    expect(TokenKind::KwFunction, "to start the method");
+    if (!check(TokenKind::Identifier)) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected a method name after 'function', found " +
+                   describe_token(peek()));
+      synchronize();
+      return nullptr;
+    }
+    name_token = advance();
+  } else {
+    return_type = parse_type_annotation();
+    expect(TokenKind::KwFunction, "after the return type");
+    if (!check(TokenKind::Identifier)) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected a function name after 'function', found " +
+                   describe_token(peek()));
+      synchronize();
+      return nullptr;
+    }
+    name_token = advance();
   }
-  const Token name_token = advance();
 
   // `function max<T, U>(...)`: a generic declaration names its type variables
   // between the function name and the parameter list.
@@ -2342,6 +2405,10 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
     }
     expect(TokenKind::RParen, "after the parameter list");
   }
+  // A method's return type follows its parameter list: `function drop()` is a
+  // method that returns nothing.
+  if (return_after_parameters && match(TokenKind::Arrow))
+    return_type = parse_type_annotation();
   // A variadic tail has no Nirqoba body to bind its arguments: only a C symbol
   // receives one, because only C defines what the caller passes after the prefix.
   if (variadic && !external) {
@@ -3915,7 +3982,7 @@ ExprPtr Parser::parse_postfix() {
       propagated.push_back(move(expr));
       expr = make_unique<CallExpr>(location, "result.propagate",
                                    move(propagated));
-    } else if (match(TokenKind::Dot)) {
+    } else if (match(TokenKind::Dot) || match(TokenKind::ColonColon)) {
       const Token mem_tok = peek();
       if (check(TokenKind::IntegerLiteral)) {
         advance();

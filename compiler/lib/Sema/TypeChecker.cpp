@@ -1434,6 +1434,12 @@ void TypeChecker::resolve_non_generic_adts(const Program& program,
 // parsed, and this links each one back to the class it belongs to.
 void TypeChecker::register_classes(Program& program) {
   for (const auto& decl : program.classes()) {
+    // `class Box<T>` is a template: it has no layout of its own, only its
+    // instances do, so it registers as one generic struct.
+    if (decl->is_generic()) {
+      register_generic_class(*decl, program);
+      continue;
+    }
     unordered_set<string> seen_fields;
     for (const Parameter& field : decl->fields()) {
       if (!seen_fields.insert(field.name).second) {
@@ -1451,13 +1457,37 @@ void TypeChecker::register_classes(Program& program) {
     if (!current_module_.empty()) structs_.emplace(current_module_ + "." + decl->name(), info);
     structs_.emplace(decl->name(), info);
     classes_[decl->name()].name = decl->name();
+    classes_[decl->name()].module_name = current_module_;
   }
   for (const Program::MethodLink& link : program.methods()) {
     if (link.declaration == nullptr) continue;
     ClassInfo& info = classes_[link.class_name];
     info.name = link.class_name;
+    if (info.module_name.empty()) info.module_name = current_module_;
     info.methods[link.method_name] = link.declaration;
   }
+}
+
+void TypeChecker::register_generic_class(const ClassDecl& decl,
+                                         Program& program) {
+  GenericStructInfo info;
+  info.name = decl.name();
+  info.type_parameters = decl.type_parameters();
+  info.fields = decl.fields();
+  info.location = decl.location();
+  info.module_name = current_module_;
+  info.visibility = decl.visibility();
+  info.program = &program;
+  info.is_class = true;
+  for (const std::unique_ptr<FunctionDecl>& method : decl.methods())
+    if (method) info.methods.push_back(method.get());
+  if (!generic_structs_.emplace(decl.name(), info).second) {
+    diagnostics_.error(diag::kDuplicateName, decl.location(),
+                       "'" + decl.name() + "' is declared more than once");
+    return;
+  }
+  if (!current_module_.empty())
+    generic_structs_.emplace(current_module_ + "." + decl.name(), info);
 }
 
 const EnumInfo* TypeChecker::find_enum(const std::string& name) const {
@@ -1806,8 +1836,30 @@ const AsyncInfo* TypeChecker::find_async_function(const std::string& name) const
 // The receiver becomes the implicit `self` argument, so the written arguments are
 // checked against the parameters after it and the call keeps the symbol the
 // flattened method is emitted under.
+// A member is reachable from another module only when the declaration made it
+// public: everything else defaults to private.
+static bool member_visible_to(const std::string& module_name,
+                              Visibility visibility,
+                              const std::string& current_module);
+
 Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
                                     const FunctionDecl& method) {
+  // A method is reachable from another module only when the class declared it
+  // public: Sema enforces the visibility where the call is resolved.
+  const Type owner = receiver_type.is_pointer() ? receiver_type.element_type()
+                                                : receiver_type;
+  const ClassInfo* declaring =
+      owner.is_struct() ? find_class(owner.struct_name()) : nullptr;
+  if (declaring != nullptr &&
+      !member_visible_to(declaring->module_name, method.visibility(),
+                          checked_module_)) {
+    diagnostics_.error(diag::kPrivateAccessViolation, call.location(),
+                       "method '" + call.callee() + "' of '" +
+                           owner.struct_name() + "' is private");
+    for (const ExprPtr& argument : call.arguments())
+      check_expression(const_cast<Expr&>(*argument));
+    return Type::error();
+  }
   const Expr* receiver = call.receiver();
   // A pointer receiver is already the address the method needs.
   const bool receiver_is_addressable =
@@ -1850,7 +1902,13 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
                              "expects '" + parameter_type.to_string() + "'");
     }
   }
-  call.set_resolved_symbol(method.name());
+  const std::string written = declaring == nullptr || declaring->module_name.empty()
+                                  ? method.name()
+                                  : declaring->module_name + "." + method.name();
+  const FunctionSignature* emitted = find_function(written);
+  call.set_resolved_symbol(
+      emitted != nullptr && !emitted->symbol.empty() ? emitted->symbol
+                                                    : method.name());
   call.set_method_call();
   return method.return_type();
 }
@@ -1860,6 +1918,7 @@ bool TypeChecker::check(Program& program) {
   structs_.clear();
   generic_structs_.clear();
   current_module_ = program.module_name();
+  checked_module_ = current_module_;
   enums_.clear();
   generic_enums_.clear();
   adts_.clear();
@@ -2578,6 +2637,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   for (const auto& unit : modules) {
     if (!unit || !unit->ast) continue;
     current_module_ = unit->name;
+    checked_module_ = current_module_;
     current_program_ = unit->ast.get();
     pending_closure_functions_.clear();
     generated_fn_thunks_.clear();
@@ -2614,6 +2674,12 @@ void TypeChecker::check_function(FunctionDecl& function) {
   // its instance and checks it before the call itself is typed. The caller's
   // function-level state is saved here and restored on the way out.
   FunctionStateSnapshot outer = capture_function_state();
+  // The body is written in its own module, even when a call site in another
+  // module monomorphizes it: the members of that module stay visible here.
+  const FunctionSignature* written_in = find_function(function.name());
+  checked_module_ = written_in != nullptr && !written_in->module_name.empty()
+                        ? written_in->module_name
+                        : current_module_;
   labels_inside_groups_.clear();
   attempt_group_depth_ = 0;
   // A foreign declaration has no body. Its parameters are a C ABI, not a
@@ -7890,6 +7956,124 @@ const StructInfo* TypeChecker::find_struct(const string& name) const {
   return it != structs_.end() ? &it->second : nullptr;
 }
 
+// A member is reachable from another module only when the declaration made it
+// public: everything else defaults to private.
+static bool member_visible_to(const std::string& module_name,
+                              Visibility visibility,
+                              const std::string& current_module) {
+  if (visibility == Visibility::Public) return true;
+  if (module_name.empty()) return true;
+  return module_name == current_module;
+}
+
+// Defined below, beside the generic instantiation it belongs to.
+static std::string mangle_generic_symbol(const std::string& base,
+                                         const std::vector<Type>& type_args);
+
+Type TypeChecker::check_static_call(CallExpr& call,
+                                    const std::string& type_name) {
+  std::string member = call.callee();
+  if (const std::size_t dot = member.rfind('.'); dot != std::string::npos)
+    member = member.substr(dot + 1);
+  const auto check_arguments = [&]() {
+    for (const ExprPtr& argument : call.arguments())
+      check_expression(const_cast<Expr&>(*argument));
+  };
+  // `bank.Account.new(...)`: the class may be written with the module that
+  // declares it, and the catalog keeps the unqualified name it was declared
+  // under.
+  std::string class_name = type_name;
+  if (find_class(class_name) == nullptr &&
+      find_generic_struct(class_name) == nullptr) {
+    if (const std::size_t dot = class_name.rfind('.'); dot != std::string::npos)
+      class_name = class_name.substr(dot + 1);
+  }
+  Type owner_type = Type::struct_type(class_name);
+  if (const GenericStructInfo* generic = find_generic_struct(class_name)) {
+    if (call.type_arguments().empty()) {
+      diagnostics_.error(diag::kTypeMismatch, call.location(),
+                         "generic class '" + type_name +
+                             "' needs its type arguments: name the instance "
+                             "the method acts on");
+      check_arguments();
+      return Type::error();
+    }
+    unordered_set<string> active;
+    owner_type = instantiate_generic_struct(*generic, call.type_arguments(),
+                                             call.location(), active, false);
+    if (!owner_type.is_struct()) return Type::error();
+  }
+  const ClassInfo* owner = find_class(owner_type.struct_name());
+  if (owner == nullptr) {
+    diagnostics_.error(diag::kUndefinedName, call.location(),
+                       "undefined class '" + type_name + "'");
+    check_arguments();
+    return Type::error();
+  }
+  const auto method = owner->methods.find(member);
+  if (method == owner->methods.end()) {
+    diagnostics_.error(diag::kUnknownField, call.location(),
+                       "class '" + owner_type.struct_name() +
+                           "' has no static method '" + member + "'");
+    check_arguments();
+    return Type::error();
+  }
+  const FunctionDecl& declaration = *method->second;
+  if (!declaration.is_static()) {
+    diagnostics_.error(diag::kTypeMismatch, call.location(),
+                       "'" + member + "' is a method of '" +
+                           owner_type.struct_name() +
+                           "'; call it on an instance, not on the class");
+    check_arguments();
+    return Type::error();
+  }
+  if (!member_visible_to(owner->module_name, declaration.visibility(),
+                         checked_module_)) {
+    diagnostics_.error(diag::kPrivateAccessViolation, call.location(),
+                       "static method '" + member + "' of '" +
+                           owner_type.struct_name() + "' is private");
+    check_arguments();
+    return Type::error();
+  }
+  const vector<Parameter>& declared = declaration.parameters();
+  if (call.arguments().size() != declared.size()) {
+    diagnostics_.error(diag::kPrintArity, call.location(),
+                       "static method '" + member + "' of '" +
+                           owner_type.struct_name() + "' expects " +
+                           to_string(declared.size()) + " argument" +
+                           (declared.size() == 1 ? "" : "s") + ", but " +
+                           to_string(call.arguments().size()) + " were given");
+  }
+  const size_t count = std::min(call.arguments().size(), declared.size());
+  for (size_t index = 0; index < count; ++index) {
+    const Type expected = resolve_aggregate_type(declared[index].type);
+    const Type outer_expected = expected_value_type_;
+    expected_value_type_ = expected;
+    const Type actual = check_expression(const_cast<Expr&>(*call.arguments()[index]));
+    expected_value_type_ = outer_expected;
+    if (actual.is_valid() && actual != expected &&
+        !interface_accepts(expected, actual)) {
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[index]->location(),
+                         "argument " + to_string(index + 1) + " of '" +
+                             member + "' must be of type '" +
+                             expected.to_string() + "', not '" +
+                             actual.to_string() + "'");
+    }
+  }
+  for (size_t index = count; index < call.arguments().size(); ++index)
+    check_expression(const_cast<Expr&>(*call.arguments()[index]));
+  // The symbol is the one the declaration was emitted under: a module other
+  // than the entry one registers its functions under its qualified name.
+  const std::string written = owner->module_name.empty()
+                                  ? declaration.name()
+                                  : owner->module_name + "." + declaration.name();
+  const FunctionSignature* emitted = find_function(written);
+  call.set_resolved_symbol(
+      emitted != nullptr && !emitted->symbol.empty() ? emitted->symbol
+                                                    : declaration.name());
+  return resolve_aggregate_type(declaration.return_type());
+}
+
 Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
                                              const vector<Type>& type_args,
                                              const SourceLocation& location,
@@ -7985,6 +8169,43 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
   // pass; their signatures and catalog entries are available to any call written
   // after this instantiation.
   instantiate_generic_impls(info.name, canonical, type_args);
+  // A generic class's methods are templates too: this instance gets its own
+  // clone of each, checked against the concrete receiver.
+  if (info.is_class) {
+    ClassInfo& owner = classes_[canonical];
+    owner.name = canonical;
+    owner.module_name = info.module_name;
+    for (const FunctionDecl* source : info.methods) {
+      if (source == nullptr) continue;
+      const std::string instance_name = info.name + "_" + source->name();
+      const std::string symbol = mangle_generic_symbol(instance_name, type_args);
+      std::unique_ptr<FunctionDecl> instance =
+          instantiate_generic_function(*source, symbol, subst);
+      if (!instance) continue;
+      instance->set_monomorphization(instance_name, type_args);
+      instance->set_link_symbol(symbol);
+      instance->set_static(source->is_static());
+      if (!source->is_static()) {
+        Parameter receiver;
+        receiver.name = "self";
+        receiver.type = Type::pointer_type(Type::struct_type(canonical));
+        receiver.borrowed = true;
+        receiver.mutable_borrow = true;
+        instance->parameters().insert(instance->parameters().begin(), receiver);
+      }
+      resolve_declaration_types(*instance);
+      functions_[symbol] = make_signature(*instance, symbol, info.module_name);
+      owner.methods[source->name()] = instance.get();
+      PendingGenericImplMethod pending;
+      pending.declaration = std::move(instance);
+      pending.receiver = canonical;
+      pending.symbol = symbol;
+      pending.instance_name = instance_name;
+      pending.module_name = info.module_name;
+      pending.program = info.program;
+      pending_generic_impl_methods_.push_back(std::move(pending));
+    }
+  }
   if (is_structurally_cyclic(Type::struct_type(canonical, field_pairs),
                              struct_field_table_)) {
     cyclic_structs_.insert(canonical);
@@ -8704,6 +8925,7 @@ TypeChecker::FunctionStateSnapshot TypeChecker::capture_function_state() const {
   state.deferred_calls = deferred_calls_;
   state.expected_value_type = expected_value_type_;
   state.expected_result_type = expected_result_type_;
+  state.checked_module = checked_module_;
   return state;
 }
 
@@ -8735,6 +8957,7 @@ void TypeChecker::restore_function_state(FunctionStateSnapshot& state) {
   deferred_calls_ = std::move(state.deferred_calls);
   expected_value_type_ = state.expected_value_type;
   expected_result_type_ = state.expected_result_type;
+  checked_module_ = std::move(state.checked_module);
 }
 
 Type TypeChecker::check_array_literal(ArrayLiteralExpr& expr) {
@@ -9137,6 +9360,14 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
     }
     for (const Parameter& field : info->fields) {
       if (field.name == expr.member()) {
+        // A field is reachable from another module only when the declaration
+        // made it public; everything else defaults to private.
+        if (!member_visible_to(info->module_name, field.visibility,
+                                checked_module_)) {
+          diagnostics_.error(diag::kPrivateAccessViolation, expr.location(),
+                             "field '" + field.name + "' is private");
+          return Type::error();
+        }
         const Type field_type = resolve_aggregate_type(field.type);
         check_mutable_read(expr);
         string root;
@@ -9293,6 +9524,28 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
         check_expression(const_cast<Expr&>(*kv.second));
     }
     return Type::error();
+  }
+
+  // A type with private state cannot be built from a struct literal in another
+  // module: the constructor method is the only way in, and it is what keeps the
+  // invariants those fields carry.
+  if (!info->module_name.empty() && info->module_name != checked_module_) {
+    for (const Parameter& field : info->fields) {
+      if (field.visibility != Visibility::Private) continue;
+      diagnostics_.error(
+          diag::kPrivateAccessViolation, expr.location(),
+          "cannot build '" + expr.struct_name() +
+              "' with a struct literal outside its module: field '" +
+              field.name + "' is private");
+      if (expr.is_positional()) {
+        for (const ExprPtr& value : expr.positional_inits())
+          check_expression(const_cast<Expr&>(*value));
+      } else {
+        for (const auto& value : expr.field_inits())
+          check_expression(const_cast<Expr&>(*value.second));
+      }
+      return Type::error();
+    }
   }
 
   const vector<Parameter>& fields = info->fields;
@@ -10271,6 +10524,15 @@ Type TypeChecker::check_call(CallExpr& call) {
   // Only a `Result` has operations - the language has no methods - so the
   // receiver's type is what decides whether the call means anything.
   if (call.receiver() != nullptr) {
+    // `Box.new()`: the name before the dot is a class, not a value, so the
+    // method it names must be static.
+    if (call.receiver()->kind() == Expr::Kind::Name) {
+      const std::string& type_name =
+          static_cast<const NameExpr&>(*call.receiver()).name();
+      if (find_class(type_name) != nullptr ||
+          find_generic_struct(type_name) != nullptr)
+        return check_static_call(call, type_name);
+    }
     const Type receiver_type =
         check_expression(const_cast<Expr&>(*call.receiver()));
     if (!receiver_type.is_valid()) return Type::error();
@@ -11018,6 +11280,18 @@ Type TypeChecker::check_call(CallExpr& call) {
       dot != std::string::npos) {
     const std::string receiver = call.callee().substr(0, dot);
     const std::string member = call.callee().substr(dot + 1);
+    // `Box<int>::new()` reaches here as one dotted name, with the class on the
+    // left of the dot rather than an instance.
+    std::string class_name = receiver;
+    if (find_class(class_name) == nullptr &&
+        find_generic_struct(class_name) == nullptr) {
+      if (const std::size_t prefix_dot = class_name.rfind('.');
+          prefix_dot != std::string::npos)
+        class_name = class_name.substr(prefix_dot + 1);
+    }
+    if (find_class(class_name) != nullptr ||
+        find_generic_struct(class_name) != nullptr)
+      return check_static_call(call, receiver);
     const Symbol* symbol = symbols_.lookup(receiver);
     // `instance.method(...)` reaches here as a dotted name, because a name before
     // a dot is read as part of the call. The head is the instance, so it becomes

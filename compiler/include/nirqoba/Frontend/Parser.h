@@ -54,9 +54,12 @@ class Parser {
   std::unique_ptr<ConstDecl> parse_const(Visibility visibility = Visibility::Public);
   // `external`: the declaration names a C symbol, so it ends at `;` instead of
   // opening a body.
+  // `member`: a class method, written `function name(...) -> Type`; its return
+  // type follows the parameter list instead of preceding the keyword.
   std::unique_ptr<FunctionDecl> parse_function(Visibility visibility = Visibility::Public,
                                                bool external = false,
-                                               bool prototype = false);
+                                               bool prototype = false,
+                                               bool member = false);
   Type parse_type_annotation();
 
   // Statements.

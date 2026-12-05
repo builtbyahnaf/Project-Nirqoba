@@ -122,6 +122,9 @@ enum class TokenKind {
   // `extern`: declares a symbol whose body lives in the C object the program is
   // linked against. The declaration stops at the parameter list.
   KwExtern,
+  // `static`: a class method that acts on the type instead of on an instance.
+  // It takes no implicit `self` receiver, so a call names the class.
+  KwStatic,
   KwPublic,
   KwPrivate,
   KwProtected,
@@ -154,6 +157,8 @@ enum class TokenKind {
   Comma,
   Semicolon,
   Colon,
+  // `Class::method`: the namespace operator names a static method on a type.
+  ColonColon,
   Question,
   Dot,
   // `...` in an `extern` parameter list: the rest of the call is C's variadic

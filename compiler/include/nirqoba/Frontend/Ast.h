@@ -1186,6 +1186,9 @@ struct Parameter {
   // Set by Sema when a mutable parameter is captured by a closure and needs
   // a shared cell so mutations stay visible across the closure and its frame.
   bool boxed_capture = false;
+  // A struct or class member's own visibility. Members default to private, so
+  // a declaration only shares its state and operations when it says so.
+  Visibility visibility = Visibility::Private;
 };
 
 class StructDecl {
@@ -1273,6 +1276,11 @@ class FunctionDecl {
   // `extern int function printf(ptr byte format, ...);`: the declaration fixes a
   // prefix of the arguments and leaves the rest to C's variadic tail.
   bool is_variadic() const { return variadic_; }
+  // `static function new() -> Box`: a method of the type itself. There is no
+  // instance to receive, so the declaration has no implicit `self` parameter and
+  // a call names the class rather than a value.
+  bool is_static() const { return is_static_; }
+  void set_static(bool is_static) { is_static_ = is_static; }
 
   // A generic function names type variables in its signature. It is a template,
   // not a function: it is never checked or lowered on its own, only through the
@@ -1310,6 +1318,7 @@ class FunctionDecl {
   void mark_destructor(bool destructor = true) { is_destructor_ = destructor; }
 
  private:
+  bool is_static_ = false;
   Type return_type_;
   std::string name_;
   std::vector<Parameter> parameters_;
@@ -1402,11 +1411,17 @@ class ClassDecl {
  public:
   ClassDecl(std::string name, std::vector<Parameter> fields,
             std::vector<std::unique_ptr<FunctionDecl>> methods, SourceLocation location,
-            Visibility visibility = Visibility::Public)
+            Visibility visibility = Visibility::Public,
+            std::vector<std::string> type_parameters = {})
       : name_(std::move(name)), fields_(std::move(fields)), methods_(std::move(methods)),
-        location_(std::move(location)), visibility_(visibility) {}
+        location_(std::move(location)), visibility_(visibility),
+        type_parameters_(std::move(type_parameters)) {}
 
   const std::string& name() const { return name_; }
+  // `class Box<T>` is a template: each distinct `Box<S>` is one struct the
+  // program can lay out and monomorphize on its own.
+  const std::vector<std::string>& type_parameters() const { return type_parameters_; }
+  bool is_generic() const { return !type_parameters_.empty(); }
   const std::vector<Parameter>& fields() const { return fields_; }
   const std::vector<std::unique_ptr<FunctionDecl>>& methods() const { return methods_; }
   // Methods leave the class body when it is parsed: each becomes an ordinary
@@ -1423,6 +1438,7 @@ class ClassDecl {
   std::vector<std::unique_ptr<FunctionDecl>> methods_;
   SourceLocation location_;
   Visibility visibility_;
+  std::vector<std::string> type_parameters_;
 };
 
 // Traits and interfaces both declare method signatures and no state, so their

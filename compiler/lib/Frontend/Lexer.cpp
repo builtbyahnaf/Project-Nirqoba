@@ -137,7 +137,11 @@ Token Lexer::scan_token() {
     case ']': return make_token(TokenKind::RBracket, start);
     case ',': return make_token(TokenKind::Comma, start);
     case ';': return make_token(TokenKind::Semicolon, start);
-    case ':': return make_token(TokenKind::Colon, start);
+    case ':':
+      // `Class::method` is the namespace spelling of the same static method a
+      // dot names, so both become one postfix access.
+      if (match(':')) return make_token(TokenKind::ColonColon, start);
+      return make_token(TokenKind::Colon, start);
     // Postfix propagation: `lookup()?` returns the payload or returns the error.
     case '?': return make_token(TokenKind::Question, start);
     case '.':
