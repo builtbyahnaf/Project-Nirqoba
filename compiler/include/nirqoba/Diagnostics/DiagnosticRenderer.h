@@ -19,18 +19,33 @@
 
 namespace nirq {
 
+// Controls diagnostic formatting. Release builds leave `debug_style` false to
+// preserve compact output with zero fix-suggestion overhead; development
+// (`--debug-enabled`) builds enable relocatable Rust-style diagnostics with
+// line gutters and fix suggestions.
+struct DiagnosticRenderOptions {
+  bool debug_style = false;
+  std::string base_dir;
+};
+
+// Formats a single diagnostic to a string without performing I/O.
+std::string format_diagnostic(const Diagnostic& diag, const SourceFile* source,
+                              const DiagnosticRenderOptions& options = {});
+
 // Renders all diagnostics in `engine` to stderr. Call after every compilation
 // stage that may have added diagnostics; duplicates are not filtered.
 //
 // `source` may be nullptr when no source file is available (e.g. for toolchain
 // errors before a file is opened); in that case the source-line underline is
 // skipped. Locations whose `file` field is empty are rendered without position.
-void render_diagnostics(const DiagnosticEngine& engine, const SourceFile* source);
+void render_diagnostics(const DiagnosticEngine& engine, const SourceFile* source,
+                        const DiagnosticRenderOptions& options = {});
 
 // Multi-file variant: each diagnostic is underlined against the file recorded
 // in its location. Used once compilation can span several modules, where a
 // single SourceFile is no longer enough to render a caret line.
 void render_diagnostics(const DiagnosticEngine& engine,
-                        const std::vector<const SourceFile*>& sources);
+                        const std::vector<const SourceFile*>& sources,
+                        const DiagnosticRenderOptions& options = {});
 
 }  // namespace nirq

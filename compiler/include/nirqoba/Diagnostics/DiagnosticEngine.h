@@ -15,12 +15,23 @@ namespace nirq {
 
 class DiagnosticEngine {
  public:
-  void report(Severity severity, std::string code, SourceLocation location, std::string message) {
-    diagnostics_.push_back(Diagnostic{severity, std::move(code), std::move(location), std::move(message)});
+  void report(Severity severity, std::string code, SourceLocation location,
+              std::string message, std::string help = {},
+              std::string suggestion = {}) {
+    diagnostics_.push_back(Diagnostic{severity, std::move(code),
+                                      std::move(location), std::move(message),
+                                      std::move(help), std::move(suggestion)});
   }
 
   void error(std::string code, SourceLocation location, std::string message) {
     report(Severity::Error, std::move(code), std::move(location), std::move(message));
+  }
+
+  void error_with_fix(std::string code, SourceLocation location,
+                      std::string message, std::string help,
+                      std::string suggestion = {}) {
+    report(Severity::Error, std::move(code), std::move(location),
+           std::move(message), std::move(help), std::move(suggestion));
   }
 
   void note(std::string code, SourceLocation location, std::string message) {

@@ -101,6 +101,9 @@ struct Diagnostic {
   std::string code;
   SourceLocation location;
   std::string message;
+  // Optional debug-mode fix guidance rendered only on the development path.
+  std::string help;
+  std::string suggestion;
 
   bool is_error() const {
     return severity == Severity::Error || severity == Severity::Fatal;
