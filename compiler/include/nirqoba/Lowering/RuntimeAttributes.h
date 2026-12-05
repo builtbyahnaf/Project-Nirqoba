@@ -88,13 +88,21 @@ inline std::optional<RuntimeFunctionPolicy> get_runtime_function_policy(llvm::St
     policy.nocapture_args_mask = (1u << 0);
     return policy;
   }
-  if (symbol == "nrq_system_exit") {
+  if (symbol == "nrq_system_exit" || symbol == "nrq_env_exit") {
     RuntimeFunctionPolicy policy;
     policy.nounwind = true;
     policy.noreturn = true;
     policy.cold = true;
     // Flushes the standard streams before terminating.
     policy.memory = MemoryEffectKind::OtherReadWrite;
+    return policy;
+  }
+  if (symbol == "nrq_env_has") {
+    RuntimeFunctionPolicy policy;
+    policy.nounwind = true;
+    policy.willreturn = true;
+    policy.memory = MemoryEffectKind::OtherReadWriteArgRead;
+    policy.nocapture_args_mask = (1u << 0);
     return policy;
   }
 
