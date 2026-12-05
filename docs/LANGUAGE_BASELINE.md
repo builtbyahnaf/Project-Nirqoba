@@ -1,28 +1,347 @@
 # Nirqoba Language Baseline — Version 1.0 Audit
 
-**Version audited:** `0.670-beta` (HEAD at audit time)
-**Synchronized:** `0.761-beta` (2026-11-28), see §0; the `0.733-beta`
-correction is kept as §0b
-**Method:** read-only audit of `compiler/lib/Frontend` (lexer, parser, AST),
-`compiler/lib/Sema`, `compiler/include/nirqoba/Common/Type.h`, and `runtime/`,
-cross-checked against sixteen probe programs compiled with the shipped compiler.
-No compiler, runtime or test file was modified.
+**Version audited:** `0.918-beta` (2026-12-01, §0). The body below is the
+`0.670-beta` measurement; §0a is the `0.761-beta` correction and §0b the
+`0.733-beta` correction.
+**Synchronized:** `0.918-beta` (2026-12-01)
+**Method (body, `0.670-beta`):** read-only audit of `compiler/lib/Frontend`
+(lexer, parser, AST), `compiler/lib/Sema`,
+`compiler/include/nirqoba/Common/Type.h`, and `runtime/`, cross-checked against
+sixteen probe programs compiled with the shipped compiler. No compiler, runtime
+or test file was modified.
 **Probe sources:** `build/tmp/14a/*.nrqba` (scratch, not committed).
 
-Rows marked **✔ run** were compiled and executed during the audit; the printed
-result is quoted. Rows marked **code** are established from the implementation
-without a probe. Anything absent is absent, not merely undocumented.
+Rows in the body marked **✔ run** were compiled and executed during that audit;
+the printed result is quoted. Rows marked **code** are established from the
+implementation without a probe. Anything absent there is absent at `0.670-beta`,
+not necessarily today; §0 is the current measurement.
 
 ---
 
-## 0. Status at `0.761-beta`
+## 0. Language surface audit at `0.918-beta` (2026-12-01)
+
+**Method:** read-only audit of the current working tree (HEAD `12b5ae4c`, plus
+the uncommitted TIR/MLIR interface changes present in the tree). The lexer keyword
+table (`compiler/lib/Frontend/Token.cpp`), grammar (`Frontend/Parser.cpp`), type
+model (`Common/Type.h`), checker (`Sema/TypeChecker.cpp`), TIR/MLIR lowering, the
+diagnostic catalogue and the integration fixture names were read. No compiler,
+runtime, test or source file was modified, and nothing was built or executed.
+Every claim below is **source- or fixture-derived**, not a probe result.
+
+**Current version:** `0.918-beta` (`CMakeLists.txt:11`), Macro Phase 16e.
+**Corpus:** 407 positive and 269 negative integration fixtures.
+
+### 0.1 Short answer
+
+The language is no longer the thin Phase 1 surface described in the body. It has
+first-class functions and closures, payload-bearing enums, generics over
+structs/enums, interfaces with dynamic dispatch, a value-based error channel
+(`Result`, `?`, inline and grouped `attempt`/`fetch_error`), structured
+concurrency (`async`/`await`, tasks, channels, streams, locks, timeouts),
+ownership qualifiers, CDMM, FFI, modules and a substantial builtin surface.
+
+What it still lacks is **breadth**: generic functions and bounds, real
+collections, expression-level pattern matching, a standard library that returns
+`Result` from fallible operations, user constructors/destructors, formatter /
+LSP / debug-info / package tooling, and fixes for two open runtime defects. The
+core model is strong; the product surface is not yet 1.0.
+
+### 0.2 What exists today
+
+| Area | At `0.918-beta` | Evidence |
+|---|---|---|
+| Literals | Decimal, hex `0x`, binary `0b`, float, char, string, escapes, numeric suffixes; no octal | Lexer |
+| Operators | Arithmetic, `**`, unary, `++`/`--`, `&`/`*`, index, member/tuple index, assignment and compound assignment, comparisons, logical, bitwise, shifts, `as`, ternary; no `??`, `?.`, ranges, comma | Parser |
+| Control flow | `if`/`else`, `while`, `for`, `do`/`while`, unlabelled `break`/`continue`, `switch` (int, char, bool, string, enum, ADT; exhaustive for closed sets), `goto` + labels, `defer`, blocks, destructuring, `@Nullable` | Fixtures |
+| Declarations | `function`, `extern … function`, `struct`, `class` (fields + methods), `enum` (C-style and payload ADT), `interface`/`trait`, `impl … for`, `const`, `module`/`import` (with item alias), `public`/`private` | Parser, fixtures |
+| Type model | Scalars, `string`/`string_owned`, fixed/dynamic/owned arrays, array views, owned/shared/managed/raw pointers, tuples, structs, enums, SOA, `Task`/`Channel`/`Stream`/`Mutex`/`Semaphore`, function types, ADTs, generic structs/enums, `@Nullable`, `Result` | `Common/Type.h` |
+| Closures | `fn(...) -> T { … }` and `\|...\| -> T { … }`; capture by value or boxed cell; escaping environments go to GC, non-escaping ones stay in frame arenas; capture-free closures degrade to C function pointers | Phase 15, `closure_*` fixtures |
+| Interfaces | Non-generic `interface`/`trait`, `impl … for`, dynamic dispatch with implicit `self`, concrete-to-interface coercion. The committed surface builds a table per coercion; the working tree contains an uncommitted static-vtable (`VtableRef`) and interface-drop path (see 0.6, items 30–33) | Phase 16d, `interface_*` fixtures |
+| Error channel | `Result<T,E>`, postfix `?`, `panic`/`assert`, inline `attempt expr fetch_error { … }`, grouped `attempt { … } fetch_error { … }`, `resolve`, `fallback`, `is` with payload binding, `error_type` arms, `OR` routing, drop-walk on failure | Phases 16b–16e |
+| Concurrency | `async` functions, `await` (standalone or on `Task<T>`), `Task<T>`, `launch`/`launch_io`, `task_scope`, cancellation, `Channel`, `Stream`/`await for`, `Mutex`, `Semaphore`, `with_timeout` | Phases 10–12, `async_*` fixtures |
+| Memory | `borrow`/`borrow mut`/`shared`/`owned`/`out`, move checking, `defer`, CDMM stack/arena/pool/GC selection, `memory.*` allocators, SOA, secure memory, mapped files, GC controls | Fixtures |
+| FFI | `extern` C functions, C function pointers (`ptr fn(...)`, `ptr function`), string/byte-pointer interop, capture-free closure degradation; no struct-by-value, no variadics | Fixtures, Phase 15 |
+| Modules | One `module` per file, `import` with item alias, `--module-path`, private enforcement, cross-module IPO | Fixtures |
+| Builtins | ~170 dispatch entries across `memory` (64), `task` (29), `stream` (11), `file` (11), `string` (9), `channel` (9), `mutex` (7), `gc` (6), `semaphore` (6), `string_builder` (4), `socket` (4), `result` (3), `array` (2), `time` (2), `env` (2), `aggregate`/`soa`/`system` (1 each), plus 10 `math` functions. Some `task.__*` names are internal lowering helpers | `TypeChecker.cpp` |
+| CLI | `build`, `run`, `check`, `new`, `version`, `help`; `--emit=ast\|layout\|tir\|mlir\|llvm\|llvm-raw\|obj`; `-O0..3`/`Os`/`Oz`; IPO; PGO; target CPU/features; optimization remarks; `--fast-math`; `--inspect-cdmm` | `CLI/Driver.cpp` |
+| Tests | 407 positive, 269 negative integration fixtures | `tests/integration` |
+
+### 0.3 Keywords that are usable today
+
+**52 spellings are lexed as keywords; 51 are usable; one (`protected`) is dead.**
+
+| Category | Keywords |
+|---|---|
+| Declarations | `function`, `struct`, `enum`, `class`, `interface`, `trait`, `const`, `extern`, `public`, `private`, `module`, `import` |
+| Statements / control | `let`, `var`, `return`, `if`, `else`, `while`, `for`, `break`, `continue`, `switch`, `case`, `default`, `do`, `goto`, `defer`, `async`, `await` |
+| Types | `int`, `string`, `string_owned`, `bool`, `void`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `byte`, `char`, `f32`, `f64` |
+| Literals | `true`, `false` |
+| Cast / import alias | `as` |
+| Expression | `print`, `fn` (`fn` is a closure/function-type keyword, **not** a function-declaration keyword — declarations use `function`) |
+
+**Contextual keywords** (lex as identifiers, recognised by the parser): `impl`,
+`attempt`, `resolve`, `fetch_error`, `fallback`, `is`, `ptr`, `owned`, `shared`,
+`borrow`, `mut`, `out`, `soa`, `managed`, `array_view`, `array_view_mut`,
+`dynamic_array`, `owned_array`, `owned_ptr`, `owned_array_aligned`, `owned_soa`,
+`Nullable`, `uninit`, `null`, `nullptr`, `NULL`, `sizeof`, `with_timeout`,
+`task_scope`, `OR`, `in`, `launch`, `launch_io`, `self`, `error_type`, `create`,
+`channel`, `stream`, `file`, `socket`, `mutex`, `mapping`, `secure`.
+
+### 0.4 Frequently used keywords that are missing
+
+| Keyword | Common role | Verdict at `0.918-beta` |
+|---|---|---|
+| `match` | Expression-level pattern matching with guards | **Missing.** `switch` is statement-only; ADT destructuring and `is` cover part of the use case, but there is no match expression, no guards, no ranges, and no binding outside a `switch` arm or `if` condition |
+| `loop` | Unconditional loop | Missing; `while (true)` works |
+| `type` | Type alias / newtype | Missing; no alias or distinct-type declaration exists |
+| `static` | File/global storage | Missing; no global variables or statics |
+| `where` | Generic bounds | Missing; no bounds or constraints at all |
+| `operator` | Operator overloading | Missing |
+| `yield` | Generator / block value | Deliberately replaced by `resolve` inside `attempt` blocks; no general generator |
+| `try` / `catch` / `throw` / `finally` | Exception handling | Deliberately replaced by `Result` + `?` + `attempt`/`fetch_error`; no stack unwinding by design |
+| `new` / `delete` | Heap construction | Deliberately replaced by `memory.*` allocators and CDMM |
+| `namespace` / `using` / `package` | Namespace and package ergonomics | Missing; modules are file-level with `module`/`import` |
+| `virtual` / `override` / `abstract` / `final` / `sealed` | Class inheritance control | Deliberately absent; interfaces provide dispatch, but there is no inheritance |
+| `constexpr` / `inline` | Compile-time evaluation / inlining control | Missing; `const` folds initializers but is not a general comptime system |
+| `ref` | By-reference parameter | Covered by `borrow`, `borrow mut`, `out`, and pointer types |
+| `pub` | Public visibility | Covered by `public` |
+| `protected` | Protected visibility | **Lexed but unusable** — see 0.6 |
+
+Keywords that exist and are often assumed missing: `async`, `await`, `fn`,
+`impl` (contextual), `trait`, `interface`, `enum`, `class`, `do`, `goto`,
+`defer`, `switch`, `case`, `default`, `as`.
+
+### 0.5 Crucial gaps blocking a production-ready stable release
+
+Ordered by how much they block ordinary programs, not by implementation cost.
+
+| Priority | Gap | Why it blocks 1.0 |
+|---|---|---|
+| P0 | **No generic functions, bounds or `where` clauses** | Only structs/enums are generic and monomorphized. Reusable algorithms (`map`, `filter`, sorting, containers) cannot be written once; every element type needs a copy |
+| P0 | **No standard collections** | No map, set, list, deque or hash table. Only fixed arrays, `dynamic_array`, array views and SOA. Real programs must build their own containers |
+| P0 | **No `match` expression / guards** | `switch` is a statement with constant arms and ADT destructuring; it cannot produce a value, guard an arm, or bind outside a narrow context |
+| P0 | **Standard library is narrow** | Strings lack split, case conversion, formatting and code-point iteration; files lack remove/rename/list-dir; sockets lack listen/accept/DNS; math lacks tan/log/exp/random; no JSON, regex or serialization |
+| P0 | **Error handling is not universal** | `attempt` accepts only a source-declared `enum Result<T,E>`; the built-in `Result` box is a second representation. Fallible stdlib calls do not uniformly return `Result`, and there is no error-type conversion |
+| P0 | **Two open runtime defects** | KD-001 (headerless mark-loss race in full GC) and KD-002 (H0 TLAB performance inversion) are open and unmitigated |
+| P0 | **No production tooling** | No formatter, language server, REPL, package manager, test runner, doc generator or debug-info switch; the CLI is compiler-only |
+| P1 | **Async is partial** | No `async` methods; state hoisting is limited to scalars, strings and one-word handles (pointer/task/channel/stream/mutex/semaphore); non-`Task` `await` must be a standalone statement; no `select`/`join`/`Future` combinators; no atomics or OS threads |
+| P1 | **Interfaces are partial** | No generic interfaces or bounds. The committed surface has no interface ownership and builds a table per coercion; the uncommitted working-tree fix adds a static table and `__iface_drop`, but only for pointer-initialized interfaces and without field destructors |
+| P1 | **No constructors or destructors** | Destruction is compiler-generated only. User resource types cannot define their own teardown, and there is no constructor syntax beyond struct literals and factories |
+| P1 | **No type aliases or newtypes** | Long generic spellings cannot be named, and primitive types cannot be made distinct for API safety |
+| P1 | **No operator overloading / conversions** | Numeric and container types cannot define arithmetic or comparison; every operation is spelled as a builtin call |
+| P1 | **FFI is incomplete** | No struct-by-value parameters or returns, no variadics; C++ interop and binding generation (Phase 14) are not started |
+| P1 | **No labelled `break`/`continue`** | Nested loops cannot break the outer loop directly; `goto` is the only escape and is function-scoped |
+| P1 | **Platform validation** | Windows x64 is the primary tested target; other targets are not validated by this audit |
+| P2 | **No `??`, `?.`, ranges, comma operator** | Ergonomics, not expressiveness; each has a spelling today |
+| P2 | **No default arguments, variadics or overloading** | Every call site must spell every argument; no convenience APIs |
+| P2 | **No statics/globals, `constexpr`, comptime** | Program-wide constants must be threaded through parameters or rebuilt |
+| P2 | **No inheritance** | Interfaces cover dispatch, but classes cannot share state or override behaviour |
+| P2 | **`protected` is a dead keyword** | It is lexed and then rejected as a phase gap, so the surface advertises a feature that does not exist |
+
+### 0.6 Every existing hole to plug
+
+Grouped by area. Items 35–36 are tracked as open defects in
+`docs/KNOWN_DEFECTS.md`; the rest are source-visible limits or documented phase
+boundaries.
+
+**Language and grammar**
+
+1. **`protected` is dead.** It is in the keyword table and in
+   `is_reserved_future_keyword`, but `parse_program` accepts only `public` and
+   `private`. In statement position it reports `NRQ2100` with "Phase 5", and the
+   shared `report_phase_gap` message hard-codes "is not available in Phase 4" —
+   two phases that are long past. Implement it or remove it from the keyword set.
+2. **No generic functions.** `parse_function` goes from the name straight to
+   `(`, so `function f<T>(…)` is a parse error. Only `struct` and `enum` call
+   `parse_type_parameter_list`.
+3. **No bounds or `where` clauses.** Generic parameters are unconstrained names;
+   an operation on `T` is checked only after monomorphization.
+4. **No type aliases or newtypes.** There is no `type` declaration or AST node.
+5. **No `match` expression.** `switch` is a statement; `case` arms are constants
+   or ADT variant patterns; there are no guards, ranges, or-patterns or binding
+   outside the arm.
+6. **`is` binds only in an `if` condition.** A bare `is` is an ordinary `bool`
+   with no payload binding.
+7. **No constructors or destructors.** Struct literals and factory functions are
+   the only construction path; destruction is entirely compiler-generated.
+8. **No operator overloading or user-defined conversions.**
+9. **No labelled `break`/`continue`.** `parse_break`/`parse_continue` consume
+   only the keyword and `;`.
+10. **`goto` is function-scoped** and cannot cross an `attempt` block boundary or
+    jump over a declaration.
+11. **No default arguments, variadics or function overloading.**
+12. **No `??`, `?.`, range or comma operators.** `->` is now consumed by closure
+    syntax, so the old "tokenized but unused" defect is closed.
+13. **No statics/globals, `static`, `constexpr` or general comptime evaluation.**
+    `const` folds an initializer but is not a compile-time execution model.
+14. **No inheritance.** `class` holds fields and methods only; `impl` supplies
+    interface methods, not inherent methods on structs.
+
+**Error handling**
+
+15. **Two `Result` representations coexist.** `attempt` requires a
+    source-declared `enum Result<T,E>`; the built-in `Type::result_type` box is a
+    different representation and is rejected by `attempt`.
+16. **No error-type conversion.** `?` propagates the enclosing function's error
+    type; there is no `From`/conversion between error types.
+17. **Payload and `error` bindings are views.** Moving out of them or destroying
+    them is not supported, because the `Result` value remains the owner.
+18. **Grouped blocks have no error-type annotation.** The block's error type is
+    inferred only from its own `attempt <expr>` statements; an empty handler is a
+    diagnostic rather than an annotation-driven check.
+19. **Mixed inline/grouped arms are rejected.** An inline `attempt` whose arm
+    falls through is still an error, while a grouped statement arm may fall out.
+20. **`resolve`/`fallback` share one slot.** An owned aggregate produced on
+    several paths is not released separately per path, because the slot is
+    written only on the path that reaches the merge.
+21. **`fallback` must be the last statement in an arm.** An arm cannot compute
+    after yielding.
+22. **No `goto` inside a grouped block.**
+23. **A fallible call hidden inside another expression** is caught by the
+    ordinary type rule, not by the explicit-failure-point diagnostic.
+
+**Async and concurrency**
+
+24. **No `async` on class methods.** The desugaring rejects a leading `self`
+    parameter with `NRQ3039`.
+25. **State hoisting is limited.** Parameters and top-level bindings must be a
+    scalar, a string or a one-word handle (pointer/task/channel/stream/mutex/
+    semaphore) to survive an `await`; aggregates, owned values and resource
+    handles cannot cross a suspension point.
+26. **Non-`Task` `await` must be a standalone statement** in an `async` body.
+    `await` in an arbitrary value position requires a `Task<T>` handle
+    (`NRQ3038`).
+27. **No `select`, `join`, `Future` combinators or task groups** beyond
+    `task_scope` and `with_timeout`.
+28. **No atomics or OS threads exposed.** Concurrency is coroutine tasks,
+    channels, streams, mutexes and semaphores only.
+29. **Cancellation and timeout are scope-based.** There is no per-task timeout
+    handle beyond `with_timeout(ms) { … }`.
+
+**Interfaces**
+
+30. **Interface tables and drop are in flux.** The committed surface materializes
+    a table per coercion. The working tree adds `OpKind::VtableRef` (one static
+    table per implementation) and `__iface_drop`; that change is uncommitted, has
+    no fixtures, and is not counted as shipped above.
+31. **An interface cannot be returned from a frame that owns its object.** The
+    object must already outlive the return.
+32. **Interface-typed parameters are not implicitly converted at a dispatch
+    call.** The caller must pass an interface-shaped value.
+33. **Interface ownership is incomplete.** The working-tree `__iface_drop` calls
+    `memory.deallocate(self)` but does not run the concrete type's field
+    destructors; a borrowed pointer would be deallocated as if owned, and a
+    value-initialized interface registers no drop at all. Uncommitted and
+    unverified.
+34. **No generic interfaces or bounds.**
+
+**Memory and runtime**
+
+35. **KD-001: headerless mark-loss race** in full collections (open,
+    unmitigated). See `docs/KNOWN_DEFECTS.md`.
+36. **KD-002: H0 TLAB performance inversion** and refill overhead (open,
+    unmitigated).
+37. **`dynamic_array` cannot be embedded in an array or tuple** because element
+    destruction is not implemented; the checker rejects it explicitly.
+38. **`shared ptr` cycles are refcounted, not collected.** The collector reclaims
+    managed cycles; a shared cycle stays alive until its count is broken.
+39. **No user destructors**, so resource-bearing user types depend entirely on
+    compiler drop rules.
+40. **Arena eligibility excludes owned text, containers, shared/managed
+    references and resource handles**; such values cannot live in a bulk-release
+    arena.
+
+**FFI**
+
+41. **No struct-by-value parameters or returns.** An extern parameter takes the
+    struct's parts or a pointer to its buffer.
+42. **No variadics.**
+43. **Capturing closures cannot degrade to C function pointers**; only
+    capture-free closures and named functions can be passed to C-FFI.
+44. **C++ interop and binding generation are not started** (Phase 14 of the
+    roadmap).
+
+**Standard library**
+
+45. **No map, set, list, deque or hash table.** Only arrays, views,
+    `dynamic_array` and SOA.
+46. **Strings are byte-oriented and thin.** No split, case conversion, format,
+    code-point iteration or pattern matching; `string` has 9 dispatch entries.
+47. **Files lack remove, rename, list-directory and metadata operations.**
+    `file.*` has open/read/read_text/read_text_owned/write/append_text/exists/
+    close/free_text/text_live_count.
+48. **Sockets are client-only in the surface:** connect/send/receive/close; no
+    listen/accept/DNS.
+49. **Math is 10 functions:** `abs`, `sqrt`, `sin`, `cos`, `floor`, `ceil`,
+    `round`, `pow`, `min`, `max`; no `tan`, inverse trig, `log`, `exp` or random.
+50. **Time is `time.now` and `time.cycles` only**; no formatting or calendar.
+51. **No JSON, regex, serialization or CLI flag parser.**
+
+**Tooling and diagnostics**
+
+52. **No formatter, LSP, REPL, package manager, test runner, doc generator or
+    debug-info flag.** The CLI is `build`/`run`/`check`/`new`/`version`/`help`.
+53. **Whole-program compilation per invocation**; there is no documented
+    incremental or cached build story.
+54. **Diagnostic names lag implementation.** `NRQ3040` is still named
+    `kClosureNotLowered`, but now reports "a closure body must be a block"; the
+    name describes a limitation that no longer exists. `NRQ2100` is still named
+    `kNotImplementedInPhase1`, although it is the generic phase-gap code.
+55. **`is_reserved_future_keyword` lists keywords that are implemented**
+    (`if`, `while`, `for`, `break`, `continue`, `struct`, `module`, `import`,
+    `public`, `private`, `fn`). It is only consulted after the real handlers, so
+    it is harmless today but is stale as a specification.
+56. **`report_phase_gap` hard-codes "is not available in Phase 4"** and
+    `phase_for_keyword` maps `protected` to "Phase 5". Both messages are stale
+    for a 0.918-beta compiler and mislead a user about what is missing.
+
+### 0.7 Rows in the body that `0.918-beta` makes stale
+
+| Body location | Body says | At `0.918-beta` |
+|---|---|---|
+| §1.2 keywords | `async`, `await`, `fn` are reserved and reported as a phase gap; `do`, `goto`, `enum`, `class`, `trait`, `interface` do not exist | All are usable. Only `protected` is still a phase gap |
+| §2.2 `->` | Tokenized but unused | Consumed by closure return types (`fn(...) -> T`) |
+| §3 statements | `do … while`, `goto`, `switch` absent; no labels | All exist, plus ADT destructuring in `switch` and labels for `goto` |
+| §4.2 functions | No generics, function pointers, closures, methods | Generic structs/enums, function types, closures and class methods all exist; generic **functions** are still absent |
+| §4.3 structs | Fields only | Still true for inherent methods, but `impl Interface for Struct` adds interface methods |
+| §5 type system | No function type, no ADTs, no generics | `TypeKind::Function`, `TypeKind::Adt`, generic structs/enums, SOA, tasks/channels/streams |
+| §5.7 `Result` | One `Result<T,E>` struct | Also a source-declared `enum Result<T,E>` accepted by `attempt` |
+| §8 error handling | `Result` + `?` only | Inline and grouped `attempt`/`fetch_error`, `resolve`, `fallback`, `is`, drop-walk |
+| §10 blockers B1–B10 | Closures, generics, interfaces, async, channels listed as future work | All delivered in Phases 10–16; the remaining blockers are the ones in 0.5, not the old B-list |
+
+### 0.8 What is genuinely solid at `0.918-beta`
+
+- A real ownership model: `borrow`/`borrow mut`/`shared`/`owned`/`out`, move
+  checking, resource domains and deterministic `defer` cleanup.
+- CDMM: automatic stack/arena/pool/GC selection with per-site inspection
+  (`--inspect-cdmm`), plus secure and mapped memory.
+- First-class functions with capture analysis, GC/arena placement and C-FFI
+  degradation.
+- Payload ADTs with exhaustive `switch`, `is` binding and tag-switched drop
+  walks.
+- Interfaces with real dynamic dispatch and validated `impl` blocks.
+- A value-based error channel with grouped blocks and a failure-path drop walk
+  that replaces stack unwinding.
+- Structured concurrency with cancellation, channels, streams, locks and
+  timeouts.
+- A working module system with private enforcement and cross-module IPO.
+- A broad builtin surface for memory, files, sockets, GC and math.
+
+The foundation is a systems language with a strong memory and concurrency model.
+The 1.0 work is now in **breadth and productization**: generic functions and
+bounds, collections, pattern matching, a `Result`-based standard library,
+constructors/destructors, tooling, and the two open runtime defects.
+
+---
+
+## 0a. Status at `0.761-beta`
 
 The audit body is the `0.670-beta` measurement and §0b is the `0.733-beta`
-correction. This section is the current answer wherever the three disagree: Phase
-10 added declarations, control flow and coroutines, and every row names the
-fixture that shows it at `0.761-beta`.
+correction. This section was the current answer at `0.761-beta` wherever those
+two disagreed: Phase 10 added declarations, control flow and coroutines, and
+every row names the fixture that shows it at `0.761-beta`. §0 supersedes it.
 
-### 0.1 Added by Phase 10 (`0.739-beta` -> `0.761-beta`)
+### 0a.1 Added by Phase 10 (`0.739-beta` -> `0.761-beta`)
 
 | Feature | Status at `0.761-beta` | Evidence |
 |---|---|---|
@@ -43,7 +362,7 @@ fixture that shows it at `0.761-beta`.
 | `with_timeout(ms) { … }` | A child scope with a deadline. Expiry cancels the region scope with `NRQ_TIMEOUT_ERROR` (`124`) and cancels the coroutine parked in it, so `task.scope_error()` reports `124` and the enclosing scope is cancelled | `positive/async_timeout_region` |
 | Channel/stream/lock diagnostics | `NRQ3015` for a non-word element type, a message of the wrong type, a receive without an `&` slot and a non-integer timeout; `NRQ3038` for `await for` outside an `async` function | `negative/channel_wrong_element`, `negative/channel_create_bad_element`, `negative/channel_receive_slot`, `negative/with_timeout_non_integer`, `negative/await_for_outside_async` |
 
-### 0.2 Rows in the body that Phase 10 makes stale
+### 0a.2 Rows in the body that Phase 10 makes stale
 
 | Body location | Body says | At `0.761-beta` |
 |---|---|---|
@@ -54,7 +373,7 @@ fixture that shows it at `0.761-beta`.
 | §4.2 functions | no methods | True of structs: a `class` is what declares methods, flattened to `Class_method(self, …)` |
 | §0.3 interfaces and traits | out of scope, absent | Out of scope still, but a declared construct rejected with `NRQ3036` |
 
-### 0.15 Rows superseded at `0.784-beta`
+### 0a.15 Rows superseded at `0.784-beta`
 
 | Body says | At `0.784-beta` |
 |---|---|
@@ -62,7 +381,7 @@ fixture that shows it at `0.761-beta`.
 | no executor or `Future` type | `Task<T>` plus `await`; `launch`/`launch_io` supply the executor |
 | no coordination primitives | `Channel<T>`, `Stream<T>`, `Mutex`, `Semaphore`, `with_timeout` land in `0.784-beta` |
 
-### 0.3 Deliberate limits of the coroutine lowering
+### 0a.3 Deliberate limits of the coroutine lowering
 
 An `await` inside a nested block, an `await` whose value is consumed, `async` on a
 class method, cancellation, and any executor or `Future` type are not implemented
@@ -77,8 +396,8 @@ reported as `NRQ3038` rather than lowered.
 
 The body below is the `0.670-beta` audit: it records what the probes measured at
 that version, so its "absent" rows mean "absent when the audit ran". This section
-was the current answer at `0.733-beta` wherever the two disagreed; §0 supersedes
-it. Each entry names the fixture or probe that shows the behavior at `0.733-beta`.
+was the current answer at `0.733-beta` wherever the two disagreed; §0 and §0a
+supersede it. Each entry names the fixture or probe that shows the behavior at `0.733-beta`.
 
 ### 0b.1 Implemented, though the audit body lists it absent
 

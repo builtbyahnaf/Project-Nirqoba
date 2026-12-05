@@ -113,3 +113,117 @@ switch (file_res) {
 }
 
 ```
+## 4. Grouped Actions: The `attempt` Block
+
+When executing a sequence of operations where multiple steps can fail, Nirqoba provides the `attempt { ... }` block. This serves a similar structural purpose to `try { ... }` in exception-based languages (like Java or C++), but it forces failure points to remain explicitly visible, preserves strict linear control flow, and guarantees deterministic CDMM cleanup without stack unwinding.
+
+### A. Core Philosophy: No Invisible Breakages
+
+In traditional exception models, any function call inside a `try` block might throw an error invisibly. In Nirqoba, operations that return a `Result<T, E>` inside a grouped block **must still be prefixed with the `attempt` keyword**.
+
+This provides a visual guarantee to the developer: if a line does not have `attempt`, it is mathematically impossible for that line to trigger the `fetch_error` handler.
+
+### B. Statement Blocks (Side-Effect Grouping)
+
+Used for executing sequential steps that perform actions but do not yield a final value to a variable.
+
+```nirqoba
+attempt {
+    // 1. Point of failure: If this fails, execution jumps to fetch_error.
+    attempt parse_resource(); 
+    
+    // 2. Safe allocation: Cannot trigger an error jump.
+    let CustomsRes ccr = CustomsRes.new(); 
+    
+    // 3. Nested points of failure are perfectly valid.
+    attempt SchemaUtils.append(attempt ccr.fetch_data());
+
+} fetch_error {
+    
+    error_type ParseError:
+        print("Failed to parse the resource.");
+        // No 'fallback' needed for statement blocks. 
+        // Execution simply exits the handler and continues below.
+
+    error_type NetworkError OR FileCorrupted:
+        return Err(error); // Propagate the implicitly bound 'error' upward
+        
+    error_type default:
+        panic("Critical failure during CustomsRes processing: " + error.message());
+}
+
+// Execution continues here smoothly if no errors occurred, 
+// or if an error was handled without returning/panicking.
+server.start();
+
+```
+
+### C. Expression Blocks (Grouped Assignments)
+
+Because Nirqoba is an expression-oriented language, an entire `attempt` block can evaluate to a value and be assigned to a variable.
+
+* **`resolve`**: Used inside the successful path of the block to pass the final computed value out to the assignment.
+* **`fallback`**: Used inside the `fetch_error` block to provide a replacement value if the block fails.
+
+```nirqoba
+// The compiler requires both the 'resolve' and all 'fallback' paths 
+// to evaluate to the same type (or automatically coerces them).
+let string final_data = attempt {
+    attempt parse_resource();
+    let CustomsRes ccr = CustomsRes.new();
+    
+    // Yield the successful string out of the block to 'final_data'
+    resolve attempt ccr.fetch_data(); 
+    
+} fetch_error {
+    error_type NetworkError:
+        fallback "OFFLINE_CACHE_DATA"; 
+        
+    error_type default:
+        fallback "DEFAULT_DATA"; 
+};
+
+```
+
+### D. Scope, Lifetimes, & CDMM Safety (Under the Hood)
+
+The most critical advantage of the `attempt` block over C++ `try/catch` is how it interacts with memory.
+
+1. **Context-Aware Routing:** When the compiler encounters an `attempt <expr>` *outside* a block, a failure returns from the entire function. When it encounters it *inside* an `attempt { ... }` block, the compiler rewrites the failure to perform a fast, local `goto` jump to the attached `fetch_error` block instead.
+2. **Predictable Teardown (Drop-Walks):** Memory is tracked sequentially line-by-line. If `ccr.fetch_data()` fails in the example above, the compiler knows exactly which local variables have been initialized up to that exact line.
+* It injects the CDMM drop-walk to free `ccr` *before* the jump to `fetch_error` occurs.
+* There are no memory leaks, no dangling resources, and no massive LLVM `invoke/landingpad` overhead.
+
+
+
+### E. Nested Blocks and Error Bubbling
+
+`attempt` blocks can be nested. If an inner block fails and its `fetch_error` handler uses `return Err(error)`, that return exits the *entire function*, skipping the outer block completely.
+
+If you want an inner block to bubble an error up to the *outer* block's `fetch_error` handler instead of returning from the function, you explicitly `attempt` the inner block itself:
+
+```nirqoba
+attempt {
+    // If the inner block fails and does not recover, it throws to the outer block
+    let string data = attempt {
+        resolve attempt fragile_network_call();
+    } fetch_error {
+        error_type Timeout: 
+            fallback "CACHE"; // Inner block recovers! Outer block keeps running.
+        error_type default:
+            return Err(error); // This exits the ENTIRE function.
+    };
+    
+} fetch_error {
+    // Handles errors only from the outer scope
+};
+
+```
+
+### F. Strict Control Flow Restrictions
+
+To maintain absolute determinism in the compiler's semantic analysis, Nirqoba enforces the following rules inside an `attempt { ... }` block:
+
+1. **No `goto` crossing:** You cannot `goto` into or out of an `attempt` block or a `fetch_error` block.
+2. **`return` semantics:** Using `return` anywhere inside the `attempt` body or the `fetch_error` body immediately terminates the enclosing function, not just the block.
+3. **Completion guarantees:** In an Expression Block (assignment), the compiler statically verifies that every possible path either reaches a `resolve`, hits a `fallback`, executes a `return`, or calls `panic()`. Uninitialized memory is mathematically impossible.
