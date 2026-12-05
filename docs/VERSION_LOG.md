@@ -12,6 +12,47 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.989-beta
+
+### Summary of Changes (since `0.987-beta`)
+
+Release label `0.987-beta` -> `0.989-beta`. Environment integration, CLI
+argument forwarding, debug-only TIR/MLIR source locations, and relocatable
+Rust-style debug diagnostics with fix suggestions.
+
+**Environment Standard Library & Runtime (`lib/std/env.nrqba`,
+`runtime/include/nirqoba/runtime/env.h`, `runtime/src/env_windows.cpp`).**
+Added `lib/std/env.nrqba` exposing `args() -> List<string_owned>`,
+`var(string) -> Result<string_owned, int>` (returning `Err(203)` for unset
+variables and `Ok(value)` for defined variables, including empty strings via
+Win32 `nrq_env_has`), and `exit(int)` backed by `nrq_env_exit` (`fflush` +
+`ExitProcess`, marked `noreturn` in `RuntimeAttributes.h`). Preserved
+backward-compatible built-in `env.args()` / `env.get()` resolution when
+`import env;` is absent while routing to `lib/std/env.nrqba` when imported.
+
+**CLI Argument Forwarding (`compiler/lib/CLI/Driver.cpp`).** Updated
+`nirqoba run` to forward positional arguments after the `.nrqba` script name
+(as well as arguments after `--`) and updated `nirqoba test` to forward `--`
+arguments to executed project test binaries.
+
+**TIR Source Locations & Debug-Only Relocatable Lowering (`TIR/IR.h`,
+`TIR/Builder.cpp`, `TIR/Printing.cpp`, `Lowering/TirToMlir.cpp`).** Added
+function locations, `Op::compiler_generated`, and RAII `LocationScope`
+inheritance in `TirBuilder` so every AST-lowered TIR op carries its exact
+`(file, line, column)` while compiler-synthesized teardown and `AsyncState`
+ops inherit enclosing context and are tagged `@generated`. Emits relocatable
+`loc(...)` in `--debug-enabled --emit=tir` and relocatable MLIR
+`FileLineColLoc`/`NameLoc` strictly on the development (`--debug-enabled`)
+path, leaving the production release path location-free and full-speed.
+
+**Debug-Only Relocatable Rust-Style Diagnostics (`Diagnostics/`).** Extended
+`DiagnosticRenderer` with a development-only Rust-style layout (`-->` with
+relocatable forward-slash paths, line-number gutters, caret spans, and
+contextual `= help:` / fix suggestions) while keeping the release diagnostic
+path compact with zero fix-synthesis overhead.
+
+---
+
 ## Version 0.987-beta
 
 ### Summary of Changes (since `0.985-beta`)
