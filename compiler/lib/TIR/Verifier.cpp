@@ -217,7 +217,11 @@ bool release_matches_type(const std::string& callee, const Type& type) {
   // takes the dynamic array value and frees one of its fields.
   if (callee == "nrq_array_free") return type.is_dynamic_array();
   if (callee == "soa.owned_release") return type.is_soa();
-  if (callee == "aggregate.owned_drop") return is_aggregate_type(type);
+  // The walk also runs the destructor of the payload an owned pointer names, so
+  // a hoisted `List<T>` is released by the same callee as a tuple of owning
+  // elements.
+  if (callee == "aggregate.owned_drop")
+    return is_aggregate_type(type) || type.is_owned_pointer();
   // Resource domains and shared/managed pointer kinds live in Sema and in the
   // TIR ownership/domain fields, not in the MLIR-visible pointer shape. The
   // runtime identity check here is therefore the pointer/array/aggregate shape;

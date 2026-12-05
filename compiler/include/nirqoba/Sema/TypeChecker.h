@@ -171,6 +171,7 @@ struct AsyncInfo {
   std::string function_name;
   std::string machine_name;
   std::string step_function_name;
+  std::string drop_function_name;
   Type result_type;
   std::string module_name;
 };
@@ -238,6 +239,9 @@ class TypeChecker {
     std::unordered_map<std::string, const FunctionDecl*> methods;
   };
   const InterfaceInfo* find_interface(const std::string& name) const;
+  // `Into<int>` is a distinct interface from `Into<double>`, materialized from
+  // the template the first time a type or an impl names it.
+  const InterfaceInfo* instantiate_interface(const Type& type);
   std::unordered_map<std::string, InterfaceInfo> interface_templates_;
   // A generic function declaration. It is a template, not a callable: every call
   // site names the type arguments it is written for, and Sema produces one

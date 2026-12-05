@@ -303,9 +303,17 @@ ExprPtr async_zero_value(const Type& type, const SourceLocation& location) {
     return std::make_unique<IntegerLiteralExpr>(location, 0, std::string(),
                                                 /*null_pointer=*/true);
   }
-  if (type.is_owned_string()) {
-    // An owning string starts as a null owner: the body fills it before the
+  if (type.is_struct() && type.has_type_arguments()) {
+    // `List<int>` is one of the template's instances: like every other owning
+    // shape it starts as a null owner until the body assigns it.
+    return std::make_unique<IntegerLiteralExpr>(location, 0, std::string(),
+                                               /*null_pointer=*/true);
+  }
+  if (type.is_owned_string() || type.is_adt() || type.is_owned_array() ||
+      type.is_dynamic_array() || type.is_soa()) {
+    // An owning value starts as a null owner: the body fills it before the
     // state is returned, and a cancellation that skips that write frees nothing.
+    // An ADT is one word of storage holding the variant tag the null names.
     return std::make_unique<IntegerLiteralExpr>(location, 0, std::string(),
                                                /*null_pointer=*/true);
   }
@@ -1269,8 +1277,63 @@ void desugar_async_function(FunctionDecl& function, Program& program,
       Type::int_type(), step_name, std::vector<Parameter>{step_self},
       std::move(step_body), location);
   program.functions().push_back(std::move(step_fn));
+
+  // The frame's teardown. The hoisted parameters and locals are the machine's
+  // fields, so a CDMM walk over each owning one releases what the frame holds
+  // when the task is destroyed - after it finished or while it was still
+  // suspended and got cancelled. The result is deliberately not walked: it was
+  // handed to the awaiting side, or copied into the runtime's result box, so the
+  // frame no longer owns it. A null-initialized field frees nothing.
+  std::function<bool(const Type&)> owning_value =
+      [&](const Type& type) -> bool {
+    if (!type.is_valid()) return false;
+    if (type.is_owned_string() || type.is_owned_array() ||
+        type.is_dynamic_array() || type.is_soa() || type.is_owned_pointer() ||
+        type.is_adt() || (type.is_struct() && type.has_type_arguments()))
+      return true;
+    if (type.is_tuple()) {
+      for (const Type& element : type.tuple_elements())
+        if (owning_value(element)) return true;
+      return false;
+    }
+    if (type.is_struct() && !type.has_type_arguments())
+      for (const std::pair<std::string, Type>& field : type.struct_fields())
+        if (owning_value(field.second)) return true;
+    return false;
+  };
+  std::string drop_name;
+  auto drop_body = std::make_unique<BlockStmt>(location);
+  // The fields are released in reverse declaration order, like a scope's own
+  // bindings: the owner a release ends can itself be the borrow the next read
+  // walks through, so only what no later release reads may go first.
+  for (auto field_it = fields.rbegin(); field_it != fields.rend(); ++field_it) {
+    const AsyncMachineField& field = *field_it;
+    if (!owning_value(field.type)) continue;
+    // A text buffer has its own release; every other owning shape is walked by
+    // the CDMM field teardown, which recurses into a tuple or a payload.
+    const std::string callee = field.type.is_owned_string()
+                                   ? "file.free_text"
+                                   : "aggregate.owned_drop";
+    std::vector<ExprPtr> drop_args;
+    drop_args.push_back(async_field(location, field.name));
+    drop_body->statements().push_back(std::make_unique<ExprStmt>(
+        location,
+        std::make_unique<CallExpr>(location, callee, std::move(drop_args))));
+  }
+  if (!drop_body->statements().empty()) {
+    drop_name = "__nrq_async_drop_" + function.name();
+    Parameter drop_self;
+    drop_self.name = "self";
+    drop_self.type = Type::pointer_type(Type::struct_type(machine_name));
+    drop_self.location = location;
+    drop_self.borrowed = true;
+    drop_self.mutable_borrow = true;
+    program.functions().push_back(std::make_unique<FunctionDecl>(
+        Type::void_type(), drop_name, std::vector<Parameter>{drop_self},
+        std::move(drop_body), location));
+  }
   program.async_links().push_back(Program::AsyncLink{
-      function.name(), machine_name, step_name, result_type});
+      function.name(), machine_name, step_name, drop_name, result_type});
 
   // The declared function becomes the machine's constructor. Returning the
   // aggregate by value is a move, so the caller owns the state it drives.

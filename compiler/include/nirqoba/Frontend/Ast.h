@@ -570,6 +570,10 @@ class LaunchExpr : public Expr {
   bool is_io_pool() const { return io_pool_; }
   const std::string& step_symbol() const { return step_symbol_; }
   void set_step_symbol(std::string symbol) { step_symbol_ = std::move(symbol); }
+  // The generated function that releases the machine's hoisted owning bindings
+  // when the task frame is destroyed. Empty when the machine owns none.
+  const std::string& drop_symbol() const { return drop_symbol_; }
+  void set_drop_symbol(std::string symbol) { drop_symbol_ = std::move(symbol); }
   Type frame_type() const { return frame_type_; }
   void set_frame_type(Type type) { frame_type_ = std::move(type); }
 
@@ -577,6 +581,7 @@ class LaunchExpr : public Expr {
   std::unique_ptr<CallExpr> call_;
   bool io_pool_ = false;
   std::string step_symbol_;
+  std::string drop_symbol_;
   Type frame_type_;
 };
 
@@ -1543,6 +1548,7 @@ class Program {
     std::string function_name;
     std::string machine_name;
     std::string step_function_name;
+    std::string drop_function_name;
     Type result_type;
   };
   std::vector<AsyncLink>& async_links() { return async_links_; }

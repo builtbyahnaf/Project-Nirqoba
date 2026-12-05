@@ -350,6 +350,16 @@ static bool has_untracked_pointer_ownership(const Type& type,
          ownership == ValueOwnership::ArenaBound;
 }
 
+// A null literal fills an owning field of any aggregate shape: the null owner
+// owns nothing, so it needs no transfer and holds no resource. A compiler-built
+// state machine starts every hoisted owning binding this way.
+static bool is_owning_aggregate_type(const Type& type) {
+  return type.is_owned_string() || type.is_owned_pointer() ||
+         type.is_owned_array() || type.is_dynamic_array() ||
+         type.is_soa() || type.is_adt() ||
+         (type.is_struct() && type.has_type_arguments());
+}
+
 static bool statement_can_fall_through(const Stmt& stmt);
 
 // 17.1/17.5: validate each field against its declared ownership contract. Owned and
@@ -758,6 +768,44 @@ const TypeChecker::InterfaceInfo* TypeChecker::find_interface(
   }
   auto it = interfaces_.find(name);
   return it != interfaces_.end() ? &it->second : nullptr;
+}
+
+const TypeChecker::InterfaceInfo* TypeChecker::instantiate_interface(
+    const Type& type) {
+  if (const InterfaceInfo* found = find_interface(type.struct_name()))
+    return found;
+  if (!type.has_type_arguments()) return nullptr;
+  const std::string full = type.struct_name();
+  const std::string base = !type.generic_base_name().empty()
+                               ? type.generic_base_name()
+                               : full.substr(0, full.find('<'));
+  const auto templ = interface_templates_.find(base);
+  if (templ == interface_templates_.end()) return nullptr;
+  if (templ->second.type_parameters.size() != type.type_arguments().size())
+    return nullptr;
+  std::unordered_map<std::string, Type> substitutions;
+  for (std::size_t i = 0; i < templ->second.type_parameters.size(); ++i)
+    substitutions[templ->second.type_parameters[i]] = type.type_arguments()[i];
+  InterfaceInfo specialized;
+  specialized.name = full;
+  specialized.location = templ->second.location;
+  specialized.operator_trait = templ->second.operator_trait;
+  for (const FunctionDecl* signature : templ->second.methods) {
+    std::vector<Parameter> parameters;
+    for (const Parameter& written : signature->parameters()) {
+      Parameter parameter = written;
+      parameter.type = substitute_interface_type(written.type, substitutions);
+      parameters.push_back(std::move(parameter));
+    }
+    auto clone = std::make_shared<FunctionDecl>(
+        substitute_interface_type(signature->return_type(), substitutions),
+        signature->name(), std::move(parameters), nullptr,
+        signature->location());
+    specialized.method_index[clone->name()] = specialized.methods.size();
+    specialized.methods.push_back(clone.get());
+    specialized.clones.push_back(std::move(clone));
+  }
+  return &interfaces_.emplace(full, std::move(specialized)).first->second;
 }
 
 const TypeChecker::InterfaceInfo* TypeChecker::interface_of(const Type& type) const {
@@ -1710,6 +1758,7 @@ void TypeChecker::register_async_links(Program& program, bool register_bare) {
         (!register_bare && !current_module_.empty())
             ? current_module_ + "." + link.step_function_name
             : link.step_function_name;
+    info.drop_function_name = link.drop_function_name;
     info.result_type = link.result_type;
     info.module_name = current_module_;
 
@@ -7935,9 +7984,11 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
                                         bool behind_pointer) {
   if (!type.is_valid()) return type;
   // `Shape` as an annotation is the interface's object, not a struct with fields
-  // that no declaration introduced.
+  // that no declaration introduced. A generic annotation (`Into<int>`) names one
+  // of the template's instances, so the instance is materialized here before its
+  // object type is built.
   if (type.is_struct() && type.struct_fields().empty()) {
-    if (const InterfaceInfo* iface = find_interface(type.struct_name()))
+    if (const InterfaceInfo* iface = instantiate_interface(type))
       return interface_object_type(iface->name);
   }
   if (type.is_array()) {
@@ -9239,7 +9290,12 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
       const Type init_type = check_expression(const_cast<Expr&>(*expr.positional_inits()[i]));
       expected_value_type_ = outer_expected;
       consume_field_move(const_cast<Expr&>(*expr.positional_inits()[i]), field_type);
-      if (init_type.is_valid() && init_type != field_type &&
+      if (is_null_pointer_literal(*expr.positional_inits()[i]) &&
+          is_owning_aggregate_type(field_type)) {
+        // The machine's hoisted binding starts empty, so the null takes the
+        // field's type and the slot holds a word no destructor will follow.
+        const_cast<Expr&>(*expr.positional_inits()[i]).set_type(field_type);
+      } else if (init_type.is_valid() && init_type != field_type &&
           !(field_type.is_owned_pointer() && init_type.is_pointer() &&
             !init_type.is_owned_pointer() &&
             init_type.element_type() == field_type.element_type()) &&
@@ -9321,7 +9377,8 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
                    (resolve_aggregate_type(field_def->type).is_pointer() ||
                     resolve_aggregate_type(field_def->type).is_managed_pointer() ||
                     resolve_aggregate_type(field_def->type).is_task() ||
-                    resolve_aggregate_type(field_def->type).is_owned_string())) &&
+                    is_owning_aggregate_type(
+                        resolve_aggregate_type(field_def->type)))) &&
                  !(resolve_aggregate_type(field_def->type).is_owned_pointer() &&
                    init_type.is_pointer() && !init_type.is_owned_pointer() &&
                    init_type.element_type() ==
@@ -9340,7 +9397,7 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
         // holds a pointer word where the layout expects one.
         const Type field_type = resolve_aggregate_type(field_def->type);
         if (field_type.is_pointer() || field_type.is_managed_pointer() ||
-            field_type.is_task() || field_type.is_owned_string())
+            field_type.is_task() || is_owning_aggregate_type(field_type))
           const_cast<Expr&>(*kv.second).set_type(field_type);
       }
       if (field_def)
@@ -9621,6 +9678,7 @@ Type TypeChecker::check_launch(LaunchExpr& expr) {
     return Type::error();
   }
   expr.set_step_symbol(info->step_function_name);
+  expr.set_drop_symbol(info->drop_function_name);
   expr.set_frame_type(resolve_aggregate_type(machine_type));
   return Type::task_type(resolve_aggregate_type(info->result_type));
 }
@@ -10038,6 +10096,23 @@ Type TypeChecker::check_call(CallExpr& call) {
     if (interface_of(receiver_type) != nullptr)
       return check_interface_call(call, receiver_type);
     if (method_owner.is_struct()) {
+      // Two impls may provide the same method name for one type, as `Into<int>`
+      // and `Into<double>` do. The destination's type is what names the one the
+      // call means, so it decides before the type's plain method table does.
+      if (expected_value_type_.is_valid()) {
+        for (const auto& entry : impls_) {
+          if (entry.second.target_name != method_owner.struct_name()) continue;
+          const InterfaceInfo* iface = find_interface(entry.second.interface_name);
+          if (iface == nullptr) continue;
+          const auto method_it = iface->method_index.find(call.callee());
+          if (method_it == iface->method_index.end()) continue;
+          const FunctionDecl& signature = *iface->methods[method_it->second];
+          if (signature.return_type() != expected_value_type_) continue;
+          const auto concrete = entry.second.methods.find(call.callee());
+          if (concrete == entry.second.methods.end()) continue;
+          return check_method_call(call, receiver_type, *concrete->second);
+        }
+      }
       const ClassInfo* owner = find_class(method_owner.struct_name());
       if (owner != nullptr) {
         const auto method = owner->methods.find(call.callee());
@@ -12851,6 +12926,20 @@ Type TypeChecker::check_call(CallExpr& call) {
                              path_type.to_string() + "'");
     }
     return Type::owned_string_type();
+  }
+
+  // The compiler's generated frame teardown: it walks the value's managed fields
+  // and releases each one. Lowering expands the walk, so only the value's type
+  // decides what is released.
+  if (call.callee() == "aggregate.owned_drop") {
+    if (call.arguments().size() != 1) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'aggregate.owned_drop' expects 1 argument (value), but " +
+                             to_string(call.arguments().size()) + " were given");
+      return Type::void_type();
+    }
+    check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    return Type::void_type();
   }
 
   if (call.callee() == "file.free_text") {

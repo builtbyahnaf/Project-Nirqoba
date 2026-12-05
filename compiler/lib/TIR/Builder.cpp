@@ -4542,6 +4542,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       spawn.location = launched.location();
       spawn.callee = "task.__spawn";
       spawn.string_value = launched.step_symbol();
+      spawn.frame_drop_callee = launched.drop_symbol();
       spawn.arguments.push_back(frame_val);
       spawn.arguments.push_back(pool_val);
       spawn.result = result;
@@ -6537,7 +6538,15 @@ void TirBuilder::register_interface_catalog(const Program& program) {
   // Each implementation's table lists the symbols in the interface's own order,
   // so the index a call uses is the index the interface declared.
   for (const auto& impl : program.impls()) {
-    const auto order = interface_methods_.find(impl->interface_name());
+    // `impl Into<int> for Meters` instantiates the `Into` template; the method
+    // order the table follows is the template's.
+    auto order = interface_methods_.find(impl->interface_name());
+    if (order == interface_methods_.end()) {
+      const std::string& written = impl->interface_name();
+      const std::size_t lt = written.find('<');
+      if (lt != std::string::npos)
+        order = interface_methods_.find(written.substr(0, lt));
+    }
     if (order == interface_methods_.end()) continue;
     std::vector<std::string> symbols;
     for (const std::string& method : order->second) {
@@ -6690,8 +6699,17 @@ tir::Value TirBuilder::lower_interface_value(const tir::Value& concrete,
 tir::Value TirBuilder::lower_interface_method_call(const CallExpr& call,
                                                    tir::Function& function) {
   const Type receiver_type = call.receiver()->type();
-  const std::string interface_name = interface_name_of(receiver_type);
-  const auto order = interface_methods_.find(interface_name);
+  std::string interface_name = interface_name_of(receiver_type);
+  auto order = interface_methods_.find(interface_name);
+  // `Into<int>` is an instance of the `Into` template; the method order is the
+  // template's, which is what the catalog records.
+  if (order == interface_methods_.end()) {
+    const std::size_t lt = interface_name.find('<');
+    if (lt != std::string::npos) {
+      interface_name = interface_name.substr(0, lt);
+      order = interface_methods_.find(interface_name);
+    }
+  }
   if (order == interface_methods_.end()) {
     diagnostics_.error(kUnresolvedSymbol, call.location(),
                        "internal: no interface named '" + interface_name + "'");

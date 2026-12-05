@@ -243,6 +243,10 @@ struct Op {
   // field a destructor has to visit.
   std::vector<int> release_fields;
   std::vector<std::string> release_callees;
+  // Call to `task.__spawn`: the generated function that releases the frame's
+  // hoisted owning bindings when the task is destroyed. Empty when the machine
+  // owns nothing.
+  std::string frame_drop_callee;
   // AggregatePack: the destructor the packed type's `Drop` implementation
   // provides. Storage registries cannot see the AST, so the symbol travels with
   // the pack and is registered where the payload's storage is created.

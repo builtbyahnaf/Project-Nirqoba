@@ -8274,13 +8274,48 @@ class FunctionTranslator {
             pool_kind = builder_.create<mlir::LLVM::TruncOp>(
                 loc, builder_.getI32Type(), pool_kind).getResult();
           }
+          // The frame's owning state is released by a generated drop walk
+          // when the task is destroyed; a machine that owns nothing passes a
+          // null callback.
+          mlir::Value drop_ptr;
+          if (!op.frame_drop_callee.empty()) {
+            // The drop walk is an ordinary TIR function, so it reaches the
+            // runtime through a trampoline the same way the step adapter does.
+            const std::string drop_sym = op.frame_drop_callee;
+            const std::string drop_tramp_sym = "__nrq_trampoline_" + drop_sym;
+            auto drop_tramp =
+                module_.lookupSymbol<mlir::LLVM::LLVMFuncOp>(drop_tramp_sym);
+            if (!drop_tramp) {
+              mlir::OpBuilder::InsertionGuard guard(builder_);
+              builder_.setInsertionPointToEnd(module_.getBody());
+              auto drop_ty = mlir::LLVM::LLVMFunctionType::get(
+                  mlir::LLVM::LLVMVoidType::get(ctx_), {llvm_ptr_type(ctx_)});
+              drop_tramp = builder_.create<mlir::LLVM::LLVMFuncOp>(
+                  loc, drop_tramp_sym, drop_ty, mlir::LLVM::Linkage::Internal);
+              mlir::Block* entry = new mlir::Block();
+              drop_tramp.getBody().push_back(entry);
+              mlir::Value raw_frame =
+                  entry->addArgument(llvm_ptr_type(ctx_), loc);
+              builder_.setInsertionPointToStart(entry);
+              builder_.create<mlir::func::CallOp>(
+                  loc, drop_sym, mlir::TypeRange{}, mlir::ValueRange{raw_frame});
+              builder_.create<mlir::LLVM::ReturnOp>(loc, mlir::ValueRange{});
+            }
+            drop_ptr = builder_.create<mlir::LLVM::AddressOfOp>(
+                loc, llvm_ptr_type(ctx_), drop_tramp_sym).getResult();
+          } else {
+            drop_ptr = builder_.create<mlir::LLVM::ZeroOp>(
+                loc, llvm_ptr_type(ctx_)).getResult();
+          }
           auto spawn_fn = ensure_runtime_fn(
-              module_, builder_, "nrq_task_spawn", llvm_ptr_type(ctx_),
+              module_, builder_, "nrq_task_spawn_owning", llvm_ptr_type(ctx_),
               {llvm_ptr_type(ctx_), builder_.getI64Type(), llvm_ptr_type(ctx_),
-               builder_.getI32Type()});
+               llvm_ptr_type(ctx_), builder_.getI32Type()});
           mlir::Value handle = builder_.create<mlir::LLVM::CallOp>(
               loc, spawn_fn,
-              mlir::ValueRange{frame_slot, size_val, step_ptr, pool_kind}).getResult();
+              mlir::ValueRange{frame_slot, size_val, step_ptr, drop_ptr,
+                               pool_kind})
+                                   .getResult();
           if (op.result.is_valid()) set(op.result, handle);
           return true;
         }

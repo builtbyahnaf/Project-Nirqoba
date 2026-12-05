@@ -1,0 +1,28 @@
+enum List<T> {
+    Cons(T, owned ptr List<T>),
+    Nil
+}
+
+// A task cancelled while it is parked releases the owning state it hoisted. The
+// text and the list are fields of its frame, so the drop walk frees them as the
+// frame goes. A cancellation before the assignment would meet a null owner and
+// free nothing.
+async int function hoard() {
+    var string_owned text = "timed" + "-out";
+    var List<int> numbers = List<int>.Cons(1, nullptr);
+    await task.sleep(200);
+    print(text);
+    return 0;
+}
+
+int function main() {
+    with_timeout(10) {
+        task_scope {
+            Task<int> job = launch hoard();
+            print(await job);
+        }
+    }
+    print(file.text_live_count());
+    print(task.active_count());
+    return 0;
+}
