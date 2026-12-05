@@ -1,0 +1,16 @@
+{
+  "mode": "build",
+  "args": ["--debug", "--emit=llvm"],
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "!DICompileUnit(",
+    "!DISubprogram(",
+    "!DILocation(",
+    "!dbg !",
+    "filename: \"main.nrqba\"",
+    "directory: \"tests/integration/cli/debug_llvm_metadata\""
+  ],
+  "expect_stdout_not_contains": [
+    ":\\"
+  ]
+}

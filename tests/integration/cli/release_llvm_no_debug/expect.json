@@ -1,0 +1,11 @@
+{
+  "mode": "build",
+  "args": ["--emit=llvm"],
+  "expect_exit": 0,
+  "expect_stdout_not_contains": [
+    "!DICompileUnit",
+    "!DISubprogram",
+    "!DILocation",
+    "!dbg"
+  ]
+}

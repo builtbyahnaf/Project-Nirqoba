@@ -1,0 +1,15 @@
+int function accumulate(int limit) {
+    var int total = 0;
+    var int i = 0;
+    while (i < limit) {
+        total = total + i;
+        i = i + 1;
+    }
+    return total;
+}
+
+int function main() {
+    var int result = accumulate(10);
+    print(result);
+    return 0;
+}

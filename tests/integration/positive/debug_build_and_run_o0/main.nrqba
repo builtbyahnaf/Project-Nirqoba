@@ -1,0 +1,14 @@
+int function triple(int n) {
+    return n * 3;
+}
+
+int function main() {
+    var int acc = 0;
+    var int i = 1;
+    while (i <= 4) {
+        acc = acc + triple(i);
+        i = i + 1;
+    }
+    print(acc);
+    return 0;
+}

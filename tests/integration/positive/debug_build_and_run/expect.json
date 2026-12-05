@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "args": ["--debug"],
+  "expect_exit": 0,
+  "expect_stdout": "170\n"
+}

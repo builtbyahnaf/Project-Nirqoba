@@ -1,0 +1,20 @@
+struct Pair {
+    public int left;
+    public int right;
+}
+
+int function combine(Pair p) {
+    return p.left * 10 + p.right;
+}
+
+int function main() {
+    var int sum = 0;
+    var int i = 1;
+    while (i <= 5) {
+        var Pair p = Pair { left: i, right: i + 1 };
+        sum = sum + combine(p);
+        i = i + 1;
+    }
+    print(sum);
+    return 0;
+}

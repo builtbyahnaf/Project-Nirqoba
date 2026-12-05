@@ -1,0 +1,8 @@
+int function square(int x) {
+    return x * x;
+}
+
+int function main() {
+    print(square(6));
+    return 0;
+}
