@@ -114,9 +114,10 @@ static void print_command_help(string_view cmd) {
               << "  --module-path <dir>  Extra directory searched for imported modules\n"
               << "  --emit=<kind>        Emit checked stage (ast or tir)\n";
   } else if (cmd == "test") {
-    cout << "Usage: nirqoba test [options]\n\n"
+    cout << "Usage: nirqoba test [options] [-- <args>...]\n\n"
               << "Builds and runs every program under the current project's\n"
-              << "tests/ tree. A project is a directory with a Nirqoba.toml.\n";
+              << "tests/ tree. A project is a directory with a Nirqoba.toml.\n"
+              << "Arguments after '--' are forwarded to each test executable.\n";
   } else if (cmd == "new") {
     cout << "Usage: nirqoba new <dir>\n\n"
               << "Creates <dir> with Nirqoba.toml, src/main.nrqba,\n"
@@ -390,7 +391,8 @@ static int run_project_tests(const ProjectGraph& project,
       continue;
     }
 
-    const ProcessResult run_res = run_process(pipe_opts.output_path, {});
+    const ProcessResult run_res =
+        run_process(pipe_opts.output_path, options.trailing_args);
     if (!run_res.launched) {
       cout << "test " << name << " ... FAILED (start)\n";
       ++failed;
@@ -808,6 +810,19 @@ bool parse_command_line(int argc, const char* const* argv,
     if (arg.rfind("-", 0) == 0) {
       error_message = "unknown option '" + arg + "'";
       return false;
+    }
+
+    // For `nirqoba run`, positional arguments that appear after the script name
+    // (and do not name an additional `.nrqba` source file) belong to the
+    // executed program, just like arguments after `--`.
+    const bool is_nrqba_source =
+        arg.size() >= 6 &&
+        arg.compare(arg.size() - 6, 6, ".nrqba") == 0;
+    if (options.command == CommandKind::Run && !options.source_paths.empty() &&
+        !is_nrqba_source) {
+      options.trailing_args.push_back(move(arg));
+      seen_dash_dash = true;
+      continue;
     }
 
     options.source_paths.push_back(move(arg));
