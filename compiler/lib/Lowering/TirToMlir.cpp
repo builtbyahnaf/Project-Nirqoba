@@ -1744,12 +1744,28 @@ static GcRootPlan analyze_gc_root_plan(
   return plan;
 }
 
-static mlir::Location to_mlir_loc(const SourceLocation& loc, mlir::MLIRContext* ctx) {
-  if (!loc.is_valid()) return mlir::UnknownLoc::get(ctx);
-  return mlir::FileLineColLoc::get(ctx,
-    llvm::StringRef(loc.file),
-    static_cast<unsigned>(loc.line),
-    static_cast<unsigned>(loc.column));
+static mlir::Location to_mlir_loc(const SourceLocation& loc,
+                                  mlir::MLIRContext* ctx,
+                                  RuntimeConfiguration configuration,
+                                  bool compiler_generated = false) {
+  // Keep the release path free of debug location interning and metadata.
+  if (!is_development(configuration)) return mlir::UnknownLoc::get(ctx);
+  if (!loc.is_valid()) {
+    if (compiler_generated) {
+      return mlir::NameLoc::get(mlir::StringAttr::get(ctx, "compiler-generated"));
+    }
+    return mlir::UnknownLoc::get(ctx);
+  }
+  const std::string rel_file = relocatable_source_path(loc.file);
+  mlir::Location base = mlir::FileLineColLoc::get(
+      ctx, llvm::StringRef(rel_file),
+      static_cast<unsigned>(loc.line),
+      static_cast<unsigned>(loc.column));
+  if (compiler_generated) {
+    return mlir::NameLoc::get(
+        mlir::StringAttr::get(ctx, "compiler-generated"), base);
+  }
+  return base;
 }
 
 static llvm::StringRef ownership_spelling(ValueOwnership ownership) {
@@ -6035,7 +6051,8 @@ class FunctionTranslator {
   }
 
   bool translate_op(const tir::Op& op) {
-    mlir::Location loc = to_mlir_loc(op.location, ctx_);
+    mlir::Location loc =
+        to_mlir_loc(op.location, ctx_, configuration_, op.compiler_generated);
 
     switch (op.kind) {
       case tir::OpKind::Label: {
@@ -11548,8 +11565,11 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
         (!tir_fn->parameters().empty() || module_reads_process_arguments);
     const std::string symbol = is_entry_with_args ? "nrq_entry_args" : tir_fn->name();
 
+    const mlir::Location fn_loc = to_mlir_loc(
+        tir_fn->location(), &mlir_context, configuration,
+        tir_fn->is_compiler_generated());
     auto func_op = builder.create<mlir::func::FuncOp>(
-        builder.getUnknownLoc(), symbol, fn_type);
+        fn_loc, symbol, fn_type);
     func_op->setAttr("passthrough",
                      builder.getArrayAttr({builder.getStringAttr("nounwind")}));
     if (tir_fn->return_ownership() != ValueOwnership::Trivial)

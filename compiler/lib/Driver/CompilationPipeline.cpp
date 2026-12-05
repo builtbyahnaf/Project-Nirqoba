@@ -303,8 +303,12 @@ int run_pipeline(const PipelineOptions& options,
   }
 
   if (options.emit == EmitKind::Mlir) {
+    mlir::OpPrintingFlags print_flags;
+    if (is_development(options.runtime_configuration)) {
+      print_flags.enableDebugInfo();
+    }
     llvm::outs() << "// === Unlowered MLIR (nrq dialect) ===\n";
-    mlir_module->print(llvm::outs());
+    mlir_module->print(llvm::outs(), print_flags);
     llvm::outs() << "\n\n";
 
     mlir::PassManager pm(&mlir_context);
@@ -315,7 +319,7 @@ int run_pipeline(const PipelineOptions& options,
     }
 
     llvm::outs() << "// === Lowered MLIR (LLVM dialect) ===\n";
-    mlir_module->print(llvm::outs());
+    mlir_module->print(llvm::outs(), print_flags);
     llvm::outs() << "\n";
     return 0;
   }
