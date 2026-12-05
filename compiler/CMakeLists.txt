@@ -93,6 +93,7 @@ add_library(nirqoba_compiler_lib STATIC
   lib/Lowering/TirToMlir.cpp
 
   # Backend
+  lib/Backend/LLVMEmitter.cpp
   lib/Backend/ObjectEmitter.cpp
   lib/Backend/Optimization.cpp
   lib/Backend/TargetInfo.cpp
