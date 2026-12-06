@@ -1,4 +1,4 @@
-# Phase 0.991-prerelease — LLVM Debug Translation & Factory QA
+# Phase 0.991-prerelease: LLVM Debug Translation & Factory QA
 
 Release label `0.989-beta` -> `0.991-prerelease`. Transitions the compiler from
 feature development into factory quality-check and establishes the foundational

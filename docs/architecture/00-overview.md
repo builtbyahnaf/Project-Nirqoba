@@ -1,4 +1,4 @@
-# 00 — Architecture Overview
+# 00: Architecture Overview
 
 **Current Release:** `0.991-prerelease` (LLVM/MLIR 23.1.4, Windows x64 MSVC)
 

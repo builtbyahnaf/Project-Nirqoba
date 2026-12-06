@@ -1,5 +1,5 @@
 <a id="nirqoba-syntax-guidelines--complete-language-reference"></a>
-# Nirqoba Syntax Guidelines — Complete Language Reference
+# Nirqoba Syntax Guidelines: Complete Language Reference
 
 > **Release:** `0.991-prerelease` (Phase 19, LLVM/MLIR 23.1.4)  
 > **Audience:** Human Developers & AI Coding Agents  
@@ -62,7 +62,7 @@
   - [7.1 Function Declarations](#s7-1)
   - [7.2 Function Types (`fn(...) -> T`)](#s7-2)
   - [7.3 Closures & Capture Semantics](#s7-3)
-- **[Part 8: Compound Data Types — Arrays, Tuples, Pointers, and Views](#part-8)**
+- **[Part 8: Compound Data Types: Arrays, Tuples, Pointers, and Views](#part-8)**
   - [8.1 Fixed-Size Arrays (`T[N]`)](#s8-1)
   - [8.2 Packed Sub-Byte Arrays (`int4[N]`, `uint4[N]`, `t1[N]`)](#s8-2)
   - [8.3 Tuples (`(T1, T2, ...)`)](#s8-3)
@@ -83,7 +83,7 @@
   - [12.1 Lazy Monomorphization & `where` Bounds](#s12-1)
   - [12.2 Interfaces & Dynamic Dispatch Vtables](#s12-2)
   - [12.3 Deterministic Destructors (`impl Drop for T` & `drop.in_place<T>`)](#s12-3)
-- **[Part 13: Error Handling — `Result`, `Option`, `?`, and `attempt`](#part-13)**
+- **[Part 13: Error Handling: `Result`, `Option`, `?`, and `attempt`](#part-13)**
   - [13.1 `Option<T>` and `Result<T, E>`](#s13-1)
   - [13.2 Postfix Error Propagation (`?`)](#s13-2)
   - [13.3 Single-Expression `attempt ... fetch_error`](#s13-3)
@@ -151,7 +151,7 @@
 <a id="part-0"></a>
 ## Part 0: Quick-Reference Syntax Cheat Sheet
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Next: Part 1 — Lexical Structure](#part-1)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Next: Part 1: Lexical Structure](#part-1)
 
 This cheat sheet gives humans and AI coding agents an instant 60-second overview of Nirqoba `0.991-prerelease` syntax. Every construct below is valid in the `0.991-prerelease` compiler.
 
@@ -204,7 +204,7 @@ This cheat sheet gives humans and AI coding agents an instant 60-second overview
 2. **Type BEFORE variable name**: Write `let int x = 5;` or `var string s = "hi";` (or inferred `let x = 5;`), **never** `let x: int = 5;`. *(Exception: closure parameter lists use `x: int`, e.g., `fn (x: int) -> int`.)*
 3. **`register` BEFORE `let`/`var`**: Write `register var i = 0;` or `register let k = 10;`, **never** `var register int i = 0;`.
 4. **Explicit `as` casts for ALL numeric conversions**: `int`, `int32`, `int64`, `uint`, `float`, `double`, `int4`, `t1` never implicitly convert to each other. Always cast explicitly (`x as double`, `1 as int4`).
-5. **No implicit `self` parameter in `impl` / `class` methods**: Inside `impl` or `class`, write `int function get() { return self.value; }` — `self` is bound automatically.
+5. **No implicit `self` parameter in `impl` / `class` methods**: Inside `impl` or `class`, write `int function get() { return self.value; }`: `self` is bound automatically.
 6. **Pointer syntax is `ptr T`, not `T*`**: Write `var ptr int p = &x;`, `borrow ptr List<int> xs`, `borrow mut ptr List<int> xs`.
 7. **Standard collections use module functions, not OOP dot methods**:
    - `import list;` -> `list.list_new<T>(cap)`, `list.list_push<T>(&xs, val)`, `list.list_get<T>(&xs, i)`, `list.list_len<T>(&xs)`.
@@ -212,7 +212,7 @@ This cheat sheet gives humans and AI coding agents an instant 60-second overview
    - `import set;` -> `set.set_new<T>(cap)`, `set.set_add<T>(&s, v, h)`, `set.set_contains<T>(&s, v, h)`.
 8. **Enum variants use `.` (dot), static class methods use `.` or `::`**: `Shape.Circle(5)`, `option.Option<int>.Some(42)`, `result.ok(10)`, `Account.new(10, 5)` or `Account::new(10, 5)`.
 9. **Parentheses are required around `if`, `while`, `for`, `switch` conditions**: `if (x > 0) { ... }`, `while (i < n) { ... }`, `switch (code) { ... }`. (`match` does NOT require parentheses: `match value { ... }`.)
-10. **Semicolons terminate all statements, `let`/`var`/`const` declarations, `return`, `defer`, `type` aliases, and `extern` declarations** — including `match` expressions used as initializers (`let x = match v { ... };`).
+10. **Semicolons terminate all statements, `let`/`var`/`const` declarations, `return`, `defer`, `type` aliases, and `extern` declarations**: including `match` expressions used as initializers (`let x = match v { ... };`).
 11. **`string` is borrowed; `string_owned` is owned**: Functions that construct new text return `string_owned`; `"" + borrowed_str` creates an owned copy.
 12. **Every file is `.nrqba` and every non-`void` function must return on all control paths** (`NRQ3006`).
 
@@ -221,7 +221,7 @@ This cheat sheet gives humans and AI coding agents an instant 60-second overview
 <a id="part-1"></a>
 ## Part 1: Lexical Structure, Source Files, and Complete Keyword Reference
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 0](#part-0) | [Next: Part 2 — Literals & Constants](#part-2)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 0](#part-0) | [Next: Part 2: Literals & Constants](#part-2)
 
 <a id="s1-1"></a>
 ### 1.1 Source File Encoding & Extension
@@ -234,7 +234,7 @@ This cheat sheet gives humans and AI coding agents an instant 60-second overview
 <a id="s1-2"></a>
 ### 1.2 Whitespace and Comments
 
-Whitespace characters (`' '`, `'\t'`, `'\r'`, `'\n'`) separate tokens and have no syntactic significance. Nirqoba is brace-delimited and semicolon-terminated—indentation never affects semantics.
+Whitespace characters (`' '`, `'\t'`, `'\r'`, `'\n'`) separate tokens and have no syntactic significance. Nirqoba is brace-delimited and semicolon-terminated; indentation never affects semantics.
 
 Two comment styles are supported:
 
@@ -417,7 +417,7 @@ if (a >= b) {
 <a id="part-2"></a>
 ## Part 2: Literals, Escape Sequences, and Constant Expressions
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 1](#part-1) | [Next: Part 3 — Primitive & Quantized Types](#part-3)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 1](#part-1) | [Next: Part 3: Primitive & Quantized Types](#part-3)
 
 <a id="s2-1"></a>
 ### 2.1 Integer Literals
@@ -557,7 +557,7 @@ int function main() {
 <a id="part-3"></a>
 ## Part 3: Complete Primitive & Quantized Type System
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 2](#part-2) | [Next: Part 4 — Variables, Mutability & `register`](#part-4)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 2](#part-2) | [Next: Part 4: Variables, Mutability & `register`](#part-4)
 
 Nirqoba `0.991-prerelease` features a strictly typed numeric hierarchy with **zero implicit numeric conversions**, arbitrary bit-width integers, IEEE floats, quantized ML floats, and 1.58-bit ternary values.
 
@@ -566,10 +566,10 @@ Nirqoba `0.991-prerelease` features a strictly typed numeric hierarchy with **ze
 
 | Canonical Type | Legacy Alias | Signedness | Bit Width | Standalone `sizeof` | Value Range |
 |---|---|---|---|---|---|
-| `int` | — | Signed | 64-bit (machine word) | 8 bytes | `-2^63 .. 2^63 - 1` |
-| `uint` | — | Unsigned | 64-bit (machine word) | 8 bytes | `0 .. 2^64 - 1` |
-| `isize` | — | Signed | Pointer width (64-bit on x64) | 8 bytes | `-2^63 .. 2^63 - 1` |
-| `usize` | — | Unsigned | Pointer width (64-bit on x64) | 8 bytes | `0 .. 2^64 - 1` |
+| `int` | None | Signed | 64-bit (machine word) | 8 bytes | `-2^63 .. 2^63 - 1` |
+| `uint` | None | Unsigned | 64-bit (machine word) | 8 bytes | `0 .. 2^64 - 1` |
+| `isize` | None | Signed | Pointer width (64-bit on x64) | 8 bytes | `-2^63 .. 2^63 - 1` |
+| `usize` | None | Unsigned | Pointer width (64-bit on x64) | 8 bytes | `0 .. 2^64 - 1` |
 | `int8` | `i8` | Signed | 8-bit | 1 byte | `-128 .. 127` |
 | `int16` | `i16` | Signed | 16-bit | 2 bytes | `-32,768 .. 32,767` |
 | `int32` | `i32` | Signed | 32-bit | 4 bytes | `-2,147,483,648 .. 2,147,483,647` |
@@ -578,7 +578,7 @@ Nirqoba `0.991-prerelease` features a strictly typed numeric hierarchy with **ze
 | `uint16` | `u16` | Unsigned | 16-bit | 2 bytes | `0 .. 65,535` |
 | `uint32` | `u32` | Unsigned | 32-bit | 4 bytes | `0 .. 4,294,967,295` |
 | `uint64` | `u64` | Unsigned | 64-bit | 8 bytes | `0 .. 2^64 - 1` |
-| `byte` | — | Unsigned | 8-bit | 1 byte | `0 .. 255` (raw memory / FFI buffers) |
+| `byte` | None | Unsigned | 8-bit | 1 byte | `0 .. 255` (raw memory / FFI buffers) |
 
 > **Rule for AI Agents:** Always emit the canonical `0.963+` names (`int`, `int8`, `int16`, `int32`, `int64`, `uint`, `uint8`, `uint16`, `uint32`, `uint64`, `float`, `double`, `float16`). Never emit legacy `i8`/`i32`/`f32`/`f64` in new code.
 
@@ -619,12 +619,12 @@ int function main() {
 |---|---|---|---|---|
 | `float` | `f32` | 32-bit | IEEE 754 `binary32` | 4 bytes |
 | `double` | `f64` | 64-bit | IEEE 754 `binary64` (default float literal) | 8 bytes |
-| `float16` | — | 16-bit | IEEE 754 `binary16` | 2 bytes |
-| `float4` / `ufloat4` | — | 4-bit | Signed / unsigned quantized float | 1 byte (packed in arrays) |
-| `float8` / `ufloat8` | — | 8-bit | Signed / unsigned quantized float | 1 byte |
-| `float12` / `ufloat12` | — | 12-bit | Signed / unsigned quantized float | 2 bytes |
-| `ufloat16` | — | 16-bit | Unsigned 16-bit quantized float | 2 bytes |
-| `float24` / `ufloat24` | — | 24-bit | Signed / unsigned 24-bit quantized float | 3 bytes |
+| `float16` | None | 16-bit | IEEE 754 `binary16` | 2 bytes |
+| `float4` / `ufloat4` | None | 4-bit | Signed / unsigned quantized float | 1 byte (packed in arrays) |
+| `float8` / `ufloat8` | None | 8-bit | Signed / unsigned quantized float | 1 byte |
+| `float12` / `ufloat12` | None | 12-bit | Signed / unsigned quantized float | 2 bytes |
+| `ufloat16` | None | 16-bit | Unsigned 16-bit quantized float | 2 bytes |
+| `float24` / `ufloat24` | None | 24-bit | Signed / unsigned 24-bit quantized float | 3 bytes |
 
 <a id="s3-4"></a>
 ### 3.4 Non-Numeric Primitive Types
@@ -662,7 +662,7 @@ int function main() {
 #### Common Cast Pitfalls (WRONG vs RIGHT)
 
 ```nirqoba
-// WRONG: NRQ3015 — cannot assign `int` literal to `float` without `as`
+// WRONG: NRQ3015: cannot assign `int` literal to `float` without `as`
 // let float x = 1.5;      // 1.5 is `double`!
 // let int32 n = 10;       // 10 is `int`!
 
@@ -676,7 +676,7 @@ let int32 n = 10 as int32;
 <a id="part-4"></a>
 ## Part 4: Variables, Mutability, Scoping, and `register` Bindings
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 3](#part-3) | [Next: Part 5 — Operators & Precedence](#part-5)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 3](#part-3) | [Next: Part 5: Operators & Precedence](#part-5)
 
 <a id="s4-1"></a>
 ### 4.1 Grammar
@@ -769,7 +769,7 @@ x = x + 1;
 <a id="part-5"></a>
 ## Part 5: Operators, Precedence, Associativity, and Operator Traits
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 4](#part-4) | [Next: Part 6 — Control Flow](#part-6)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 4](#part-4) | [Next: Part 6: Control Flow](#part-6)
 
 <a id="s5-1"></a>
 ### 5.1 Complete Operator Precedence Table (Highest to Lowest)
@@ -861,7 +861,7 @@ int function main() {
 <a id="part-6"></a>
 ## Part 6: Expressions, Statements, and Control Flow
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 5](#part-5) | [Next: Part 7 — Functions & Closures](#part-7)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 5](#part-5) | [Next: Part 7: Functions & Closures](#part-7)
 
 <a id="s6-1"></a>
 ### 6.1 `if` / `else if` / `else`
@@ -982,7 +982,7 @@ int function eval(Value v) {
 <a id="s6-5"></a>
 ### 6.5 `defer` Statements (LIFO Deterministic Cleanup)
 
-`defer stmt;` schedules `stmt` to run when the enclosing lexical block exits—whether by normal fallthrough, `return`, `break`, `continue`, or `attempt` error unwinding.
+`defer stmt;` schedules `stmt` to run when the enclosing lexical block exits, whether by normal fallthrough, `return`, `break`, `continue`, or `attempt` error unwinding.
 
 - Multiple `defer` statements in the same block execute in **Last-In, First-Out (LIFO)** order.
 - Deferred statements observe variable values at the point of execution (or capture pointers/handles cleanly).
@@ -1024,7 +1024,7 @@ int function main() {
 <a id="part-7"></a>
 ## Part 7: Functions, Recursion, Function Types, and Closures
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 6](#part-6) | [Next: Part 8 — Arrays, Tuples, Pointers & Views](#part-8)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 6](#part-6) | [Next: Part 8: Arrays, Tuples, Pointers & Views](#part-8)
 
 <a id="s7-1"></a>
 ### 7.1 Function Declarations
@@ -1118,9 +1118,9 @@ int function main() {
 ---
 
 <a id="part-8"></a>
-## Part 8: Compound Data Types — Arrays, Tuples, Pointers, and Views
+## Part 8: Compound Data Types: Arrays, Tuples, Pointers, and Views
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 7](#part-7) | [Next: Part 9 — Structs & Layout](#part-9)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 7](#part-7) | [Next: Part 9: Structs & Layout](#part-9)
 
 <a id="s8-1"></a>
 ### 8.1 Fixed-Size Arrays (`T[N]`)
@@ -1243,7 +1243,7 @@ int function main() {
 <a id="part-9"></a>
 ## Part 9: Structs, Memory Layout, and `@repr(C)`
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 8](#part-8) | [Next: Part 10 — Classes & OOP Encapsulation](#part-10)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 8](#part-8) | [Next: Part 10: Classes & OOP Encapsulation](#part-10)
 
 <a id="s9-1"></a>
 ### 9.1 Struct Declaration & Instantiation
@@ -1306,14 +1306,14 @@ struct Buffer {
 }
 ```
 
-When an owned field on a live mutable owner (or `borrow mut ptr` receiver) is reassigned (`(*buf).data = new_block;`), the compiler automatically lowers a checked CDMM deallocation of the old buffer before storing the new buffer—preventing memory leaks on dynamic growth.
+When an owned field on a live mutable owner (or `borrow mut ptr` receiver) is reassigned (`(*buf).data = new_block;`), the compiler automatically lowers a checked CDMM deallocation of the old buffer before storing the new buffer, preventing memory leaks on dynamic growth.
 
 ---
 
 <a id="part-10"></a>
 ## Part 10: Classes and OOP Encapsulation
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 9](#part-9) | [Next: Part 11 — Enums, ADTs & Pattern Matching](#part-11)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 9](#part-9) | [Next: Part 11: Enums, ADTs & Pattern Matching](#part-11)
 
 <a id="s10-1"></a>
 ### 10.1 Class Declarations, Visibility, and `static` Constructors
@@ -1382,7 +1382,7 @@ class Box<T> {
 <a id="part-11"></a>
 ## Part 11: Enums, Algebraic Data Types (ADTs), and Pattern Matching
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 10](#part-10) | [Next: Part 12 — Generics, Interfaces, `impl` & `Drop`](#part-12)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 10](#part-10) | [Next: Part 12: Generics, Interfaces, `impl` & `Drop`](#part-12)
 
 <a id="s11-1"></a>
 ### 11.1 Unit Enums & Explicit Discriminants
@@ -1398,7 +1398,7 @@ enum HttpStatus {
 <a id="s11-2"></a>
 ### 11.2 Payload Enums (Tagged Unions / ADTs)
 
-Enum variants may carry zero, one, or multiple typed payload fields—and enums may be generic:
+Enum variants may carry zero, one, or multiple typed payload fields, and enums may be generic:
 
 ```nirqoba
 enum Shape {
@@ -1448,7 +1448,7 @@ int function handle(Message msg) {
 <a id="part-12"></a>
 ## Part 12: Generics, Type Aliases, Interfaces, `impl`, and `Drop`
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 11](#part-11) | [Next: Part 13 — Error Handling](#part-13)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 11](#part-11) | [Next: Part 13: Error Handling](#part-13)
 
 <a id="s12-1"></a>
 ### 12.1 Lazy Monomorphization & `where` Bounds
@@ -1536,9 +1536,9 @@ impl<T> Drop for Buffer<T> {
 ---
 
 <a id="part-13"></a>
-## Part 13: Error Handling — `Result`, `Option`, `?`, and `attempt`
+## Part 13: Error Handling: `Result`, `Option`, `?`, and `attempt`
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 12](#part-12) | [Next: Part 14 — Memory Model & CDMM](#part-14)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 12](#part-12) | [Next: Part 14: Memory Model & CDMM](#part-14)
 
 Nirqoba has **no hidden exceptions** (`try`/`catch` does not exist). All recoverable errors are explicit values using `Result<T, E>`, `Option<T>`, postfix `?`, and `attempt ... fetch_error`.
 
@@ -1641,7 +1641,7 @@ int function pipeline(int mode) {
 <a id="part-14"></a>
 ## Part 14: Memory Model & Compiler-Driven Memory Management (CDMM)
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 13](#part-13) | [Next: Part 15 — Allocators, Arenas, Pools & GC](#part-15)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 13](#part-13) | [Next: Part 15: Allocators, Arenas, Pools & GC](#part-15)
 
 Nirqoba's hybrid memory model gives deterministic ownership and zero-cost borrowing by default while letting the compiler (CDMM) and developer choose stack promotion, arenas, pools, sharded reference counting, manual allocation, or opt-in generational GC per allocation site.
 
@@ -1692,7 +1692,7 @@ int function main() {
 <a id="s14-4"></a>
 ### 14.4 Escape Analysis, Stack Promotion & `--inspect-cdmm`
 
-- Local `memory.owned_array<T>` and `memory.allocate<T>` calls that do not escape the function are automatically promoted to entry-block stack slots (`alloca_at_entry`) with a 16-byte SIMD alignment floor—eliminating heap traffic completely.
+- Local `memory.owned_array<T>` and `memory.allocate<T>` calls that do not escape the function are automatically promoted to entry-block stack slots (`alloca_at_entry`) with a 16-byte SIMD alignment floor, eliminating heap traffic completely.
 - Loop-scoped allocations that do not escape the loop are promoted to scoped loop arenas.
 - Pass `--inspect-cdmm` to `nirqoba build` or `nirqoba run` to print every automated CDMM placement decision (`stack`, `arena`, `owned`, `gc`) and its justification to `stderr`.
 
@@ -1701,7 +1701,7 @@ int function main() {
 <a id="part-15"></a>
 ## Part 15: Explicit Allocators, Arenas, Pools, and Opt-In GC
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 14](#part-14) | [Next: Part 16 — Async & Concurrency](#part-16)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 14](#part-14) | [Next: Part 16: Async & Concurrency](#part-16)
 
 <a id="s15-1"></a>
 ### 15.1 Core `memory.*` Primitives
@@ -1740,7 +1740,7 @@ Nirqoba's tracing garbage collector is **strictly opt-in**:
 <a id="part-16"></a>
 ## Part 16: Concurrency & Asynchronous Programming
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 15](#part-15) | [Next: Part 17 — Modules & `Nirqoba.toml`](#part-17)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 15](#part-15) | [Next: Part 17: Modules & `Nirqoba.toml`](#part-17)
 
 Nirqoba implements **stackless coroutine state machines** with structured concurrency, lazy thread-pool initialization (zero background threads unless concurrency is used), and cooperative cancellation.
 
@@ -1767,7 +1767,7 @@ int function main() {
 ```
 
 - `await` outside an `async` function (except structured top-level awaits supported in `main`) emits `NRQ3038`.
-- `task_scope { ... }` guarantees every child `Task<T>` launched inside completes (or is cancelled and joined) before the scope exits—preventing orphan background tasks.
+- `task_scope { ... }` guarantees every child `Task<T>` launched inside completes (or is cancelled and joined) before the scope exits, preventing orphan background tasks.
 - Owned locals live across `await` suspension points are stored in the coroutine frame and dropped deterministically even on cancellation.
 
 <a id="s16-2"></a>
@@ -1826,7 +1826,7 @@ For streaming sequences, create a stream with `stream.create<T>(cap)` (released 
 <a id="part-17"></a>
 ## Part 17: Modules, Visibility, and `Nirqoba.toml` Projects
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 16](#part-16) | [Next: Part 18 — C FFI](#part-18)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 16](#part-16) | [Next: Part 18: C FFI](#part-18)
 
 <a id="s17-1"></a>
 ### 17.1 `module` and `import` Declarations
@@ -1885,7 +1885,7 @@ utils = { path = "../utils" }
 <a id="part-18"></a>
 ## Part 18: C Foreign Function Interface (FFI)
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 17](#part-17) | [Next: Part 19 — Standard Library & Intrinsics](#part-19)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 17](#part-17) | [Next: Part 19: Standard Library & Intrinsics](#part-19)
 
 <a id="s18-1"></a>
 ### 18.1 `extern "C"` Declarations & Variadics (`...`)
@@ -1919,7 +1919,7 @@ int function main() {
 <a id="part-19"></a>
 ## Part 19: Complete Standard Library (`lib/std/`) & Built-In Intrinsics Reference
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 18](#part-18) | [Next: Part 20 — CLI, Optimization & `--debug`](#part-20)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 18](#part-18) | [Next: Part 20: CLI, Optimization & `--debug`](#part-20)
 
 <a id="s19-0"></a>
 ### 19.0 Built-In Compiler Intrinsics (No `import` Required)
@@ -2837,7 +2837,7 @@ T function result_unwrap_or<T, E>(Result<T, E> value, T fallback) {
 <a id="part-20"></a>
 ## Part 20: Compiler CLI, Optimization Pipelines, and `--debug` LLVM Translation
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 19](#part-19) | [Next: Part 21 — Diagnostic Code Catalog](#part-21)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 19](#part-19) | [Next: Part 21: Diagnostic Code Catalog](#part-21)
 
 <a id="s20-1"></a>
 ### 20.1 Subcommands & Common Workflows
@@ -2890,7 +2890,7 @@ nirqoba build main.nrqba --debug --emit=llvm
 <a id="part-21"></a>
 ## Part 21: Complete Diagnostic Code Catalog (`NRQ1005`–`NRQ5014`)
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 20](#part-20) | [Next: Part 22 — Verified Reference Corpus](#part-22)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 20](#part-20) | [Next: Part 22: Verified Reference Corpus](#part-22)
 
 <a id="s21-1"></a>
 ### 21.1 Master Diagnostic Table
@@ -2957,10 +2957,10 @@ Pass `--debug` or `--debug-enabled` to `nirqoba check`, `nirqoba build`, or `nir
 
 Every snippet below is **intentionally invalid Nirqoba** from the compiler's negative regression suite (`tests/integration/negative/`). AI agents must avoid generating these patterns.
 
-#### Rejected Pattern: `adt_non_exhaustive_switch` — Expected: `enum 'Option<int>'`
+#### Rejected Pattern: `adt_non_exhaustive_switch`: Expected: `enum 'Option<int>'`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`enum 'Option<int>'`)
+// INVALID: Rejected by compiler (`enum 'Option<int>'`)
 enum Option<T> {
     Some(T),
     None
@@ -2975,10 +2975,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `aggregate_borrow_alias_copy` — Expected: `an aggregate with a mutable borrowed field cannot be copied`
+#### Rejected Pattern: `aggregate_borrow_alias_copy`: Expected: `an aggregate with a mutable borrowed field cannot be copied`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`an aggregate with a mutable borrowed field cannot be copied`)
+// INVALID: Rejected by compiler (`an aggregate with a mutable borrowed field cannot be copied`)
 struct P { int x; }
 struct Doc { borrow mut ptr int value; }
 
@@ -2992,10 +2992,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `aggregate_borrow_call` — Expected: `an aggregate holding borrowed references cannot escape through a call`
+#### Rejected Pattern: `aggregate_borrow_call`: Expected: `an aggregate holding borrowed references cannot escape through a call`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`an aggregate holding borrowed references cannot escape through a call`)
+// INVALID: Rejected by compiler (`an aggregate holding borrowed references cannot escape through a call`)
 struct Doc { borrow ptr int value; }
 
 void function consume(Doc doc) { }
@@ -3007,10 +3007,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `aggregate_borrow_field_storage` — Expected: `an aggregate holding borrowed references cannot be stored in aggregate or allocated memory`
+#### Rejected Pattern: `aggregate_borrow_field_storage`: Expected: `an aggregate holding borrowed references cannot be stored in aggregate or allocated memory`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`an aggregate holding borrowed references cannot be stored in aggregate or allocated memory`)
+// INVALID: Rejected by compiler (`an aggregate holding borrowed references cannot be stored in aggregate or allocated memory`)
 struct Doc { borrow ptr int value; }
 struct Wrapper { Doc doc; }
 
@@ -3023,10 +3023,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `aggregate_borrow_inner_escape` — Expected: `an aggregate holding a borrow of 'inner' cannot outlive that owner`
+#### Rejected Pattern: `aggregate_borrow_inner_escape`: Expected: `an aggregate holding a borrow of 'inner' cannot outlive that owner`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`an aggregate holding a borrow of 'inner' cannot outlive that owner`)
+// INVALID: Rejected by compiler (`an aggregate holding a borrow of 'inner' cannot outlive that owner`)
 struct Doc { borrow ptr int value; }
 
 int function main() {
@@ -3041,10 +3041,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `aggregate_borrow_nested_return` — Expected: `an aggregate holding borrowed references cannot escape through a return value`
+#### Rejected Pattern: `aggregate_borrow_nested_return`: Expected: `an aggregate holding borrowed references cannot escape through a return value`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`an aggregate holding borrowed references cannot escape through a return value`)
+// INVALID: Rejected by compiler (`an aggregate holding borrowed references cannot escape through a return value`)
 struct Inner { borrow ptr int value; }
 struct Outer { Inner inner; }
 
@@ -3059,10 +3059,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `aggregate_borrow_owner_replacement` — Expected: `cannot replace an aggregate while a borrow of one of its fields is live`
+#### Rejected Pattern: `aggregate_borrow_owner_replacement`: Expected: `cannot replace an aggregate while a borrow of one of its fields is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot replace an aggregate while a borrow of one of its fields is live`)
+// INVALID: Rejected by compiler (`cannot replace an aggregate while a borrow of one of its fields is live`)
 struct S { int value; }
 struct Doc { borrow ptr int value; }
 
@@ -3074,10 +3074,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `aggregate_borrow_return` — Expected: `an aggregate holding borrowed references cannot escape through a return value`
+#### Rejected Pattern: `aggregate_borrow_return`: Expected: `an aggregate holding borrowed references cannot escape through a return value`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`an aggregate holding borrowed references cannot escape through a return value`)
+// INVALID: Rejected by compiler (`an aggregate holding borrowed references cannot escape through a return value`)
 struct Doc { borrow ptr int value; }
 
 Doc function make(borrow int* source) {
@@ -3091,10 +3091,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `aggregate_borrow_self_conflict` — Expected: `borrowed fields in one aggregate cannot create conflicting aliases`
+#### Rejected Pattern: `aggregate_borrow_self_conflict`: Expected: `borrowed fields in one aggregate cannot create conflicting aliases`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`borrowed fields in one aggregate cannot create conflicting aliases`)
+// INVALID: Rejected by compiler (`borrowed fields in one aggregate cannot create conflicting aliases`)
 struct Doc { borrow ptr int read_value; borrow mut ptr int write_value; }
 
 int function main() {
@@ -3106,10 +3106,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `allocation_use_after_move` — Expected: `after its allocation was deallocated`
+#### Rejected Pattern: `allocation_use_after_move`: Expected: `after its allocation was deallocated`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`after its allocation was deallocated`)
+// INVALID: Rejected by compiler (`after its allocation was deallocated`)
 int function main() {
     let allocation = memory.allocate<byte>(8);
     let owner = allocation;
@@ -3120,10 +3120,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `allocator_owned_array_invalid_arity` — Expected: `takes an element count and an optional allocator handle`
+#### Rejected Pattern: `allocator_owned_array_invalid_arity`: Expected: `takes an element count and an optional allocator handle`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`takes an element count and an optional allocator handle`)
+// INVALID: Rejected by compiler (`takes an element count and an optional allocator handle`)
 int function main() {
     var arena = memory.arena_allocator(4096);
     defer memory.destroy_allocator(arena);
@@ -3132,20 +3132,20 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `allocator_owned_array_non_integer_handle` — Expected: `owned array allocator handle must be an integer`
+#### Rejected Pattern: `allocator_owned_array_non_integer_handle`: Expected: `owned array allocator handle must be an integer`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`owned array allocator handle must be an integer`)
+// INVALID: Rejected by compiler (`owned array allocator handle must be an integer`)
 int function main() {
     var values = memory.owned_array<int>(4, "not_an_int");
     return 0;
 }
 ```
 
-#### Rejected Pattern: `array_view_aggregate_escape` — Expected: `borrowed array views cannot be stored in aggregates`
+#### Rejected Pattern: `array_view_aggregate_escape`: Expected: `borrowed array views cannot be stored in aggregates`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`borrowed array views cannot be stored in aggregates`)
+// INVALID: Rejected by compiler (`borrowed array views cannot be stored in aggregates`)
 struct SavedView {
     array_view<int> view;
 }
@@ -3155,10 +3155,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `array_view_of_released_block` — Expected: `use of 'block' after its allocation was deallocated`
+#### Rejected Pattern: `array_view_of_released_block`: Expected: `use of 'block' after its allocation was deallocated`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`use of 'block' after its allocation was deallocated`)
+// INVALID: Rejected by compiler (`use of 'block' after its allocation was deallocated`)
 // A view borrows storage without owning it, so the block it names has to outlive
 // it. Releasing the block and then viewing it would hand out a pointer into freed
 // memory that nothing in the type system could take back, so the checker refuses
@@ -3173,10 +3173,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `assignment_use_after_move` — Expected: `after its allocation was deallocated`
+#### Rejected Pattern: `assignment_use_after_move`: Expected: `after its allocation was deallocated`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`after its allocation was deallocated`)
+// INVALID: Rejected by compiler (`after its allocation was deallocated`)
 int function main() {
     var first = memory.allocate<byte>(8);
     var second = memory.allocate<byte>(8);
@@ -3188,10 +3188,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `async_select_heterogeneous` — Expected: `'task.select' needs homogeneous handles`
+#### Rejected Pattern: `async_select_heterogeneous`: Expected: `'task.select' needs homogeneous handles`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`'task.select' needs homogeneous handles`)
+// INVALID: Rejected by compiler (`'task.select' needs homogeneous handles`)
 // `task.select` races handles that must all produce the same type: the winner is
 // read without knowing which handle it is, so the tuple can only name one type.
 
@@ -3221,10 +3221,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `attempt_arm_falls_through` — Expected: `must leave control`
+#### Rejected Pattern: `attempt_arm_falls_through`: Expected: `must leave control`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`must leave control`)
+// INVALID: Rejected by compiler (`must leave control`)
 // An arm that neither yields a value, returns, nor panics would leave the
 // assignment unresolved, so it is rejected.
 enum Result<T, E> {
@@ -3250,10 +3250,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `attempt_block_arm_falls_out` — Expected: `must leave control`
+#### Rejected Pattern: `attempt_block_arm_falls_out`: Expected: `must leave control`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`must leave control`)
+// INVALID: Rejected by compiler (`must leave control`)
 enum Result<T, E> { Ok(T), Err(E) }
 enum E1 { A, B }
 
@@ -3273,10 +3273,10 @@ int function f() {
 int function main() { return 0; }
 ```
 
-#### Rejected Pattern: `attempt_block_missing_prefix` — Expected: `inside an attempt block write 'attempt`
+#### Rejected Pattern: `attempt_block_missing_prefix`: Expected: `inside an attempt block write 'attempt`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`inside an attempt block write 'attempt`)
+// INVALID: Rejected by compiler (`inside an attempt block write 'attempt`)
 enum Result<T, E> { Ok(T), Err(E) }
 enum E1 { A, B }
 
@@ -3296,10 +3296,10 @@ void function f() {
 int function main() { return 0; }
 ```
 
-#### Rejected Pattern: `attempt_block_missing_prefix_statement` — Expected: `inside an attempt block write 'attempt`
+#### Rejected Pattern: `attempt_block_missing_prefix_statement`: Expected: `inside an attempt block write 'attempt`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`inside an attempt block write 'attempt`)
+// INVALID: Rejected by compiler (`inside an attempt block write 'attempt`)
 enum Result<T, E> { Ok(T), Err(E) }
 enum E1 { A, B }
 
@@ -3318,10 +3318,10 @@ void function f() {
 int function main() { return 0; }
 ```
 
-#### Rejected Pattern: `attempt_block_statement_fallback` — Expected: `needs an 'attempt' that produces a value`
+#### Rejected Pattern: `attempt_block_statement_fallback`: Expected: `needs an 'attempt' that produces a value`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`needs an 'attempt' that produces a value`)
+// INVALID: Rejected by compiler (`needs an 'attempt' that produces a value`)
 enum Result<T, E> { Ok(T), Err(E) }
 enum E1 { A, B }
 
@@ -3340,10 +3340,10 @@ void function f() {
 int function main() { return 0; }
 ```
 
-#### Rejected Pattern: `attempt_non_exhaustive` — Expected: `does not handle 'error_type AccessDenied'`
+#### Rejected Pattern: `attempt_non_exhaustive`: Expected: `does not handle 'error_type AccessDenied'`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`does not handle 'error_type AccessDenied'`)
+// INVALID: Rejected by compiler (`does not handle 'error_type AccessDenied'`)
 // Every error variant must be handled, either by name or by 'error_type default'.
 enum Result<T, E> {
     Ok(T),
@@ -3367,10 +3367,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `await_for_outside_async` — Expected: `[NRQ3038]`
+#### Rejected Pattern: `await_for_outside_async`: Expected: `[NRQ3038]`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`[NRQ3038]`)
+// INVALID: Rejected by compiler (`[NRQ3038]`)
 int function main() {
     var s = stream.create<int>(1);
     defer stream.release(s);
@@ -3381,10 +3381,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `await_not_statement` — Expected: `[NRQ3038]`
+#### Rejected Pattern: `await_not_statement`: Expected: `[NRQ3038]`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`[NRQ3038]`)
+// INVALID: Rejected by compiler (`[NRQ3038]`)
 int function stage() {
     return 1;
 }
@@ -3399,10 +3399,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `await_outside_async` — Expected: `[NRQ3038]`
+#### Rejected Pattern: `await_outside_async`: Expected: `[NRQ3038]`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`[NRQ3038]`)
+// INVALID: Rejected by compiler (`[NRQ3038]`)
 int function stage() {
     return 1;
 }
@@ -3413,10 +3413,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrow_alias_conflict` — Expected: `conflicting borrows`
+#### Rejected Pattern: `borrow_alias_conflict`: Expected: `conflicting borrows`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`conflicting borrows`)
+// INVALID: Rejected by compiler (`conflicting borrows`)
 void function conflict(borrow byte* first, borrow mut byte* second) { }
 int function main() {
     var buffer = memory.allocate<byte>(8);
@@ -3426,20 +3426,20 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrow_deallocate` — Expected: `borrowed pointers cannot be deallocated`
+#### Rejected Pattern: `borrow_deallocate`: Expected: `borrowed pointers cannot be deallocated`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`borrowed pointers cannot be deallocated`)
+// INVALID: Rejected by compiler (`borrowed pointers cannot be deallocated`)
 void function release(borrow byte* input) {
     memory.deallocate(input);
 }
 int function main() { return 0; }
 ```
 
-#### Rejected Pattern: `borrow_escape` — Expected: `borrowed pointer cannot escape`
+#### Rejected Pattern: `borrow_escape`: Expected: `borrowed pointer cannot escape`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`borrowed pointer cannot escape`)
+// INVALID: Rejected by compiler (`borrowed pointer cannot escape`)
 byte* function escape(borrow byte* input) {
     return input;
 }
@@ -3448,10 +3448,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrow_field_aggregate_replacement` — Expected: `cannot write to 'p' while borrow 'p.x' is live`
+#### Rejected Pattern: `borrow_field_aggregate_replacement`: Expected: `cannot write to 'p' while borrow 'p.x' is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot write to 'p' while borrow 'p.x' is live`)
+// INVALID: Rejected by compiler (`cannot write to 'p' while borrow 'p.x' is live`)
 struct P {
     int x;
     int y;
@@ -3465,10 +3465,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrow_field_compound_replacement` — Expected: `cannot replace aggregate field 'x' while a borrow of it is live`
+#### Rejected Pattern: `borrow_field_compound_replacement`: Expected: `cannot replace aggregate field 'x' while a borrow of it is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot replace aggregate field 'x' while a borrow of it is live`)
+// INVALID: Rejected by compiler (`cannot replace aggregate field 'x' while a borrow of it is live`)
 struct P {
     int x;
     int y;
@@ -3482,10 +3482,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrow_field_forwarded_replacement` — Expected: `cannot replace aggregate field 'x' while a borrow of it is live`
+#### Rejected Pattern: `borrow_field_forwarded_replacement`: Expected: `cannot replace aggregate field 'x' while a borrow of it is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot replace aggregate field 'x' while a borrow of it is live`)
+// INVALID: Rejected by compiler (`cannot replace aggregate field 'x' while a borrow of it is live`)
 struct P {
     int x;
     int y;
@@ -3507,10 +3507,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrow_field_nested_replacement` — Expected: `cannot replace aggregate field 'inner' while a borrow of it is live`
+#### Rejected Pattern: `borrow_field_nested_replacement`: Expected: `cannot replace aggregate field 'inner' while a borrow of it is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot replace aggregate field 'inner' while a borrow of it is live`)
+// INVALID: Rejected by compiler (`cannot replace aggregate field 'inner' while a borrow of it is live`)
 struct Inner {
     int value;
 }
@@ -3528,10 +3528,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrow_field_owned_field_move` — Expected: `cannot move an owned field while an array view is live`
+#### Rejected Pattern: `borrow_field_owned_field_move`: Expected: `cannot move an owned field while an array view is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot move an owned field while an array view is live`)
+// INVALID: Rejected by compiler (`cannot move an owned field while an array view is live`)
 struct Holder {
     owned_array<int> data;
     int tag;
@@ -3545,10 +3545,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrow_field_owner_escape` — Expected: `borrow of 'p' cannot outlive its owner`
+#### Rejected Pattern: `borrow_field_owner_escape`: Expected: `borrow of 'p' cannot outlive its owner`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`borrow of 'p' cannot outlive its owner`)
+// INVALID: Rejected by compiler (`borrow of 'p' cannot outlive its owner`)
 struct P {
     int x;
 }
@@ -3563,10 +3563,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrow_field_owner_move` — Expected: `cannot move an owner while an array view is live`
+#### Rejected Pattern: `borrow_field_owner_move`: Expected: `cannot move an owner while an array view is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot move an owner while an array view is live`)
+// INVALID: Rejected by compiler (`cannot move an owner while an array view is live`)
 struct Holder {
     owned_array<int> data;
     int tag;
@@ -3580,10 +3580,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrow_field_replacement` — Expected: `cannot replace aggregate field 'x' while a borrow of it is live`
+#### Rejected Pattern: `borrow_field_replacement`: Expected: `cannot replace aggregate field 'x' while a borrow of it is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot replace aggregate field 'x' while a borrow of it is live`)
+// INVALID: Rejected by compiler (`cannot replace aggregate field 'x' while a borrow of it is live`)
 struct P {
     int x;
     int y;
@@ -3597,10 +3597,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrow_immutable_source` — Expected: `mutable borrowing requires a mutable binding`
+#### Rejected Pattern: `borrow_immutable_source`: Expected: `mutable borrowing requires a mutable binding`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`mutable borrowing requires a mutable binding`)
+// INVALID: Rejected by compiler (`mutable borrowing requires a mutable binding`)
 void function clear_first(borrow mut byte* buffer) { buffer[0] = 0u8; }
 int function main() {
     let buffer = memory.allocate<byte>(8);
@@ -3610,10 +3610,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrow_lifetime_escape_call` — Expected: `cannot outlive its owner`
+#### Rejected Pattern: `borrow_lifetime_escape_call`: Expected: `cannot outlive its owner`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot outlive its owner`)
+// INVALID: Rejected by compiler (`cannot outlive its owner`)
 borrow source int* function alias(borrow int* source) {
     return source;
 }
@@ -3631,10 +3631,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrow_struct_immutable_write` — Expected: `cannot write through immutable borrowed pointer 'p'`
+#### Rejected Pattern: `borrow_struct_immutable_write`: Expected: `cannot write through immutable borrowed pointer 'p'`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot write through immutable borrowed pointer 'p'`)
+// INVALID: Rejected by compiler (`cannot write through immutable borrowed pointer 'p'`)
 // Writing a field through an immutable `borrow T*` parameter is rejected.
 struct Point {
     int x;
@@ -3652,10 +3652,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrow_struct_mut_requires_var` — Expected: `mutable borrowing requires a mutable binding`
+#### Rejected Pattern: `borrow_struct_mut_requires_var`: Expected: `mutable borrowing requires a mutable binding`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`mutable borrowing requires a mutable binding`)
+// INVALID: Rejected by compiler (`mutable borrowing requires a mutable binding`)
 // Passing `&s` to a `borrow mut T*` parameter requires a mutable (`var`) binding.
 struct Point {
     int x;
@@ -3673,10 +3673,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_array_view_return_owner_move` — Expected: `cannot move an owner while an array view is live`
+#### Rejected Pattern: `borrowed_array_view_return_owner_move`: Expected: `cannot move an owner while an array view is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot move an owner while an array view is live`)
+// INVALID: Rejected by compiler (`cannot move an owner while an array view is live`)
 borrow source array_view<int> function identity_view(borrow array_view<int> source) {
     return source;
 }
@@ -3690,10 +3690,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_array_view_subview_owner_move` — Expected: `cannot move an owner while an array view is live`
+#### Rejected Pattern: `borrowed_array_view_subview_owner_move`: Expected: `cannot move an owner while an array view is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot move an owner while an array view is live`)
+// INVALID: Rejected by compiler (`cannot move an owner while an array view is live`)
 borrow source array_view<int> function first_value(borrow array_view<int> source) {
     return memory.array_view<int>(source, 1, 1);
 }
@@ -3706,10 +3706,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_array_view_subview_wrong_source` — Expected: `returned borrow must come from the declared source parameter 'source'`
+#### Rejected Pattern: `borrowed_array_view_subview_wrong_source`: Expected: `returned borrow must come from the declared source parameter 'source'`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`returned borrow must come from the declared source parameter 'source'`)
+// INVALID: Rejected by compiler (`returned borrow must come from the declared source parameter 'source'`)
 borrow source array_view<int> function invalid(
     borrow array_view<int> source,
     borrow array_view<int> other
@@ -3722,10 +3722,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_array_view_wrong_source` — Expected: `returned borrow must come from the declared source parameter 'source'`
+#### Rejected Pattern: `borrowed_array_view_wrong_source`: Expected: `returned borrow must come from the declared source parameter 'source'`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`returned borrow must come from the declared source parameter 'source'`)
+// INVALID: Rejected by compiler (`returned borrow must come from the declared source parameter 'source'`)
 borrow source array_view<int> function invalid_view(borrow array_view<int> source) {
     var local_values = memory.owned_array<int>(1);
     let local_view = memory.array_view<int>(local_values, 0, 1);
@@ -3740,10 +3740,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_field_addressof` — Expected: `cannot take an address through immutable borrowed field 'value'`
+#### Rejected Pattern: `borrowed_field_addressof`: Expected: `cannot take an address through immutable borrowed field 'value'`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot take an address through immutable borrowed field 'value'`)
+// INVALID: Rejected by compiler (`cannot take an address through immutable borrowed field 'value'`)
 struct Doc { borrow ptr int value; }
 
 int function main() {
@@ -3755,10 +3755,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_field_deref_write` — Expected: `cannot write through borrowed field 'value'; declare it 'borrow mut'`
+#### Rejected Pattern: `borrowed_field_deref_write`: Expected: `cannot write through borrowed field 'value'; declare it 'borrow mut'`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot write through borrowed field 'value'; declare it 'borrow mut'`)
+// INVALID: Rejected by compiler (`cannot write through borrowed field 'value'; declare it 'borrow mut'`)
 struct Doc { borrow ptr int value; }
 
 int function main() {
@@ -3769,10 +3769,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_field_extract` — Expected: `a borrowed field cannot be extracted as an independent pointer`
+#### Rejected Pattern: `borrowed_field_extract`: Expected: `a borrowed field cannot be extracted as an independent pointer`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`a borrowed field cannot be extracted as an independent pointer`)
+// INVALID: Rejected by compiler (`a borrowed field cannot be extracted as an independent pointer`)
 struct Doc { borrow ptr int value; }
 
 int function main() {
@@ -3790,10 +3790,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_field_non_pointer` — Expected: `borrowed field 'value' must be a raw pointer type`
+#### Rejected Pattern: `borrowed_field_non_pointer`: Expected: `borrowed field 'value' must be a raw pointer type`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`borrowed field 'value' must be a raw pointer type`)
+// INVALID: Rejected by compiler (`borrowed field 'value' must be a raw pointer type`)
 // A borrowed field must reference something; it cannot be a plain value.
 struct Doc {
     borrow int value;
@@ -3804,10 +3804,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_field_write` — Expected: `cannot write through borrowed field 'value'; declare it 'borrow mut'`
+#### Rejected Pattern: `borrowed_field_write`: Expected: `cannot write through borrowed field 'value'; declare it 'borrow mut'`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot write through borrowed field 'value'; declare it 'borrow mut'`)
+// INVALID: Rejected by compiler (`cannot write through borrowed field 'value'; declare it 'borrow mut'`)
 // An immutable borrowed field is read-only through the borrow.
 struct Doc {
     borrow ptr int value;
@@ -3821,10 +3821,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_pointer_deref_write` — Expected: `cannot write through immutable borrowed pointer 'source'`
+#### Rejected Pattern: `borrowed_pointer_deref_write`: Expected: `cannot write through immutable borrowed pointer 'source'`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot write through immutable borrowed pointer 'source'`)
+// INVALID: Rejected by compiler (`cannot write through immutable borrowed pointer 'source'`)
 void function mutate(borrow ptr int source) {
     *source = 9;
 }
@@ -3836,10 +3836,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_pointer_index_write` — Expected: `cannot write through immutable borrowed pointer 'view'`
+#### Rejected Pattern: `borrowed_pointer_index_write`: Expected: `cannot write through immutable borrowed pointer 'view'`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot write through immutable borrowed pointer 'view'`)
+// INVALID: Rejected by compiler (`cannot write through immutable borrowed pointer 'view'`)
 borrow source int* function alias(borrow int* source) {
     return source;
 }
@@ -3852,10 +3852,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_resource_domain_mismatch` — Expected: `borrow parameter requires a 'socket' resource handle`
+#### Rejected Pattern: `borrowed_resource_domain_mismatch`: Expected: `borrow parameter requires a 'socket' resource handle`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`borrow parameter requires a 'socket' resource handle`)
+// INVALID: Rejected by compiler (`borrow parameter requires a 'socket' resource handle`)
 void function use_as_socket(borrow socket byte* handle) { }
 
 int function main() {
@@ -3866,10 +3866,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_resource_domain_use` — Expected: `socket.send requires a socket or borrowed socket handle`
+#### Rejected Pattern: `borrowed_resource_domain_use`: Expected: `socket.send requires a socket or borrowed socket handle`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`socket.send requires a socket or borrowed socket handle`)
+// INVALID: Rejected by compiler (`socket.send requires a socket or borrowed socket handle`)
 void function use_file_as_socket(borrow file byte* handle) {
     socket.send(handle, "wrong domain");
 }
@@ -3879,10 +3879,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_return_expired_source` — Expected: `cannot outlive its owner`
+#### Rejected Pattern: `borrowed_return_expired_source`: Expected: `cannot outlive its owner`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot outlive its owner`)
+// INVALID: Rejected by compiler (`cannot outlive its owner`)
 borrow source byte* function alias(borrow byte* source) {
     return source;
 }
@@ -3897,10 +3897,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_return_local_owner` — Expected: `returned borrow must come from the declared source parameter`
+#### Rejected Pattern: `borrowed_return_local_owner`: Expected: `returned borrow must come from the declared source parameter`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`returned borrow must come from the declared source parameter`)
+// INVALID: Rejected by compiler (`returned borrow must come from the declared source parameter`)
 borrow source byte* function invalid(borrow byte* source) {
     var local = 7u8;
     return &local;
@@ -3911,10 +3911,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_return_moved_source` — Expected: `borrow return requires a named live source argument`
+#### Rejected Pattern: `borrowed_return_moved_source`: Expected: `borrow return requires a named live source argument`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`borrow return requires a named live source argument`)
+// INVALID: Rejected by compiler (`borrow return requires a named live source argument`)
 borrow source byte* function alias(borrow byte* source) {
     return source;
 }
@@ -3927,10 +3927,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_return_mutability_escalation` — Expected: `mutable borrow return requires the declared mutable source`
+#### Rejected Pattern: `borrowed_return_mutability_escalation`: Expected: `mutable borrow return requires the declared mutable source`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`mutable borrow return requires the declared mutable source`)
+// INVALID: Rejected by compiler (`mutable borrow return requires the declared mutable source`)
 borrow source byte* function readonly(borrow byte* source) {
     return source;
 }
@@ -3944,10 +3944,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_return_owner_conflict` — Expected: `cannot deallocate an owner while a borrow is live`
+#### Rejected Pattern: `borrowed_return_owner_conflict`: Expected: `cannot deallocate an owner while a borrow is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot deallocate an owner while a borrow is live`)
+// INVALID: Rejected by compiler (`cannot deallocate an owner while a borrow is live`)
 borrow source byte* function alias(borrow byte* source) {
     return source;
 }
@@ -3960,10 +3960,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_return_owner_move_call` — Expected: `cannot transfer an owner while a borrow is live`
+#### Rejected Pattern: `borrowed_return_owner_move_call`: Expected: `cannot transfer an owner while a borrow is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot transfer an owner while a borrow is live`)
+// INVALID: Rejected by compiler (`cannot transfer an owner while a borrow is live`)
 borrow source byte* function alias(borrow byte* source) {
     return source;
 }
@@ -3979,10 +3979,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_return_selected_parameter_owner` — Expected: `cannot deallocate an owner while a borrow is live`
+#### Rejected Pattern: `borrowed_return_selected_parameter_owner`: Expected: `cannot deallocate an owner while a borrow is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot deallocate an owner while a borrow is live`)
+// INVALID: Rejected by compiler (`cannot deallocate an owner while a borrow is live`)
 borrow backing byte* function select(borrow byte* other, borrow byte* backing) {
     return backing;
 }
@@ -3997,10 +3997,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_return_temporary_owner` — Expected: `returned borrow must come from the declared source parameter`
+#### Rejected Pattern: `borrowed_return_temporary_owner`: Expected: `returned borrow must come from the declared source parameter`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`returned borrow must come from the declared source parameter`)
+// INVALID: Rejected by compiler (`returned borrow must come from the declared source parameter`)
 borrow source byte* function invalid(borrow byte* source) {
     return memory.allocate<byte>(1);
 }
@@ -4010,10 +4010,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_return_wrong_parameter` — Expected: `returned borrow must come from the declared source parameter`
+#### Rejected Pattern: `borrowed_return_wrong_parameter`: Expected: `returned borrow must come from the declared source parameter`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`returned borrow must come from the declared source parameter`)
+// INVALID: Rejected by compiler (`returned borrow must come from the declared source parameter`)
 borrow source byte* function invalid(borrow byte* source, borrow byte* other) {
     return other;
 }
@@ -4023,10 +4023,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_return_wrong_source` — Expected: `returned borrow must come from the declared source parameter`
+#### Rejected Pattern: `borrowed_return_wrong_source`: Expected: `returned borrow must come from the declared source parameter`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`returned borrow must come from the declared source parameter`)
+// INVALID: Rejected by compiler (`returned borrow must come from the declared source parameter`)
 borrow source byte* function invalid(borrow byte* source) {
     let local = memory.allocate<byte>(1);
     return local;
@@ -4037,10 +4037,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `borrowed_view_pointer_store` — Expected: `owned, shared, and borrowed pointers cannot be stored in aggregate fields`
+#### Rejected Pattern: `borrowed_view_pointer_store`: Expected: `owned, shared, and borrowed pointers cannot be stored in aggregate fields`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`owned, shared, and borrowed pointers cannot be stored in aggregate fields`)
+// INVALID: Rejected by compiler (`owned, shared, and borrowed pointers cannot be stored in aggregate fields`)
 // The escape analysis assumes a borrowed view can only be used to move plain
 // data out to the caller, never to publish a pointer into it. That is a promise
 // the checker makes, so it is pinned here: storing a pointer through a borrowed
@@ -4054,10 +4054,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `brace_initializer_requires_struct` — Expected: `a brace initializer requires a struct type, not 'int*'`
+#### Rejected Pattern: `brace_initializer_requires_struct`: Expected: `a brace initializer requires a struct type, not 'int*'`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`a brace initializer requires a struct type, not 'int*'`)
+// INVALID: Rejected by compiler (`a brace initializer requires a struct type, not 'int*'`)
 // A bare brace initializer needs a struct type; a pointer has no field list.
 int function main() {
     ptr int p = {1};
@@ -4065,10 +4065,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `branch_borrow_paths_alias_conflict` — Expected: `'p.x' or 'p.y'`
+#### Rejected Pattern: `branch_borrow_paths_alias_conflict`: Expected: `'p.x' or 'p.y'`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`'p.x' or 'p.y'`)
+// INVALID: Rejected by compiler (`'p.x' or 'p.y'`)
 struct P {
     int x;
     int y;
@@ -4099,10 +4099,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `branch_borrow_paths_call_overlap` — Expected: `cannot create a borrow of 'p.x' while a mutable borrow is live`
+#### Rejected Pattern: `branch_borrow_paths_call_overlap`: Expected: `cannot create a borrow of 'p.x' while a mutable borrow is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot create a borrow of 'p.x' while a mutable borrow is live`)
+// INVALID: Rejected by compiler (`cannot create a borrow of 'p.x' while a mutable borrow is live`)
 struct P {
     int x;
     int y;
@@ -4131,10 +4131,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `branch_borrow_paths_nested_overlap` — Expected: `cannot create a borrow of 'o.inner.a' while a mutable borrow is live`
+#### Rejected Pattern: `branch_borrow_paths_nested_overlap`: Expected: `cannot create a borrow of 'o.inner.a' while a mutable borrow is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot create a borrow of 'o.inner.a' while a mutable borrow is live`)
+// INVALID: Rejected by compiler (`cannot create a borrow of 'o.inner.a' while a mutable borrow is live`)
 struct Inner {
     int a;
     int b;
@@ -4165,10 +4165,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `branch_borrow_paths_overlap` — Expected: `cannot create a borrow of 'p.x' while a mutable borrow is live`
+#### Rejected Pattern: `branch_borrow_paths_overlap`: Expected: `cannot create a borrow of 'p.x' while a mutable borrow is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot create a borrow of 'p.x' while a mutable borrow is live`)
+// INVALID: Rejected by compiler (`cannot create a borrow of 'p.x' while a mutable borrow is live`)
 struct P {
     int x;
     int y;
@@ -4195,10 +4195,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `branch_borrow_paths_read_overlap` — Expected: `cannot read aggregate field 'x' while a mutable borrow of it is live`
+#### Rejected Pattern: `branch_borrow_paths_read_overlap`: Expected: `cannot read aggregate field 'x' while a mutable borrow of it is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot read aggregate field 'x' while a mutable borrow of it is live`)
+// INVALID: Rejected by compiler (`cannot read aggregate field 'x' while a mutable borrow of it is live`)
 struct P {
     int x;
     int y;
@@ -4225,10 +4225,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `branch_owner_identity_alias` — Expected: `borrow of 'view' selects between multiple owners`
+#### Rejected Pattern: `branch_owner_identity_alias`: Expected: `borrow of 'view' selects between multiple owners`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`borrow of 'view' selects between multiple owners`)
+// INVALID: Rejected by compiler (`borrow of 'view' selects between multiple owners`)
 struct P { int x; int y; int z; }
 
 borrow mut source int* function writable(borrow mut int* source) {
@@ -4251,10 +4251,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `branch_owner_identity_primary_conflict` — Expected: `cannot create a borrow of 'p.x' while a mutable borrow is live`
+#### Rejected Pattern: `branch_owner_identity_primary_conflict`: Expected: `cannot create a borrow of 'p.x' while a mutable borrow is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot create a borrow of 'p.x' while a mutable borrow is live`)
+// INVALID: Rejected by compiler (`cannot create a borrow of 'p.x' while a mutable borrow is live`)
 struct P { int x; int y; int z; }
 
 borrow mut source int* function writable(borrow mut int* source) {
@@ -4277,10 +4277,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `branch_owner_identity_secondary_conflict` — Expected: `cannot create a borrow of 'q.x' while a mutable borrow is live`
+#### Rejected Pattern: `branch_owner_identity_secondary_conflict`: Expected: `cannot create a borrow of 'q.x' while a mutable borrow is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot create a borrow of 'q.x' while a mutable borrow is live`)
+// INVALID: Rejected by compiler (`cannot create a borrow of 'q.x' while a mutable borrow is live`)
 struct P { int x; int y; int z; }
 
 borrow mut source int* function writable(borrow mut int* source) {
@@ -4303,10 +4303,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `c_style_uninitialized` — Expected: `must be initialized`
+#### Rejected Pattern: `c_style_uninitialized`: Expected: `must be initialized`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`must be initialized`)
+// INVALID: Rejected by compiler (`must be initialized`)
 // A declaration still requires an initializer.
 int function main() {
     int x;
@@ -4314,10 +4314,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `channel_create_bad_element` — Expected: `[NRQ3015]`
+#### Rejected Pattern: `channel_create_bad_element`: Expected: `[NRQ3015]`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`[NRQ3015]`)
+// INVALID: Rejected by compiler (`[NRQ3015]`)
 int function main() {
     var ch = channel.create<string>(1);
     defer channel.release(ch);
@@ -4325,10 +4325,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `channel_receive_slot` — Expected: `[NRQ3015]`
+#### Rejected Pattern: `channel_receive_slot`: Expected: `[NRQ3015]`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`[NRQ3015]`)
+// INVALID: Rejected by compiler (`[NRQ3015]`)
 int function main() {
     var ch = channel.create<int>(1);
     defer channel.release(ch);
@@ -4337,10 +4337,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `channel_wrong_element` — Expected: `[NRQ3015]`
+#### Rejected Pattern: `channel_wrong_element`: Expected: `[NRQ3015]`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`[NRQ3015]`)
+// INVALID: Rejected by compiler (`[NRQ3015]`)
 async int function producer(Channel<int> ch) {
     bool ok = await channel.send(ch, "not an int");
     return 0;
@@ -4353,10 +4353,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `class_unknown_method` — Expected: `[NRQ3025]`
+#### Rejected Pattern: `class_unknown_method`: Expected: `[NRQ3025]`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`[NRQ3025]`)
+// INVALID: Rejected by compiler (`[NRQ3025]`)
 class Point {
     int x;
 
@@ -4372,10 +4372,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `closure_capturing_to_ffi` — Expected: `capturing closure cannot degrade to a C function pointer`
+#### Rejected Pattern: `closure_capturing_to_ffi`: Expected: `capturing closure cannot degrade to a C function pointer`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`capturing closure cannot degrade to a C function pointer`)
+// INVALID: Rejected by compiler (`capturing closure cannot degrade to a C function pointer`)
 // A capturing closure has an environment pointer and cannot degrade into a
 // plain C function pointer for C-FFI callbacks.
 extern void function qsort(ptr int base, uint64 num, uint64 size, ptr function cmp);
@@ -4391,10 +4391,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `closure_immutable_capture_mutation` — Expected: `declared as let and cannot be mutated`
+#### Rejected Pattern: `closure_immutable_capture_mutation`: Expected: `declared as let and cannot be mutated`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`declared as let and cannot be mutated`)
+// INVALID: Rejected by compiler (`declared as let and cannot be mutated`)
 // Mutating a captured immutable `let` binding inside a closure is rejected.
 int function main() {
     let k = 7;
@@ -4406,10 +4406,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `conditional_borrow_fallthrough` — Expected: `borrow of 'view' may not be live on every branch`
+#### Rejected Pattern: `conditional_borrow_fallthrough`: Expected: `borrow of 'view' may not be live on every branch`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`borrow of 'view' may not be live on every branch`)
+// INVALID: Rejected by compiler (`borrow of 'view' may not be live on every branch`)
 struct P {
     int x;
     int y;
@@ -4437,10 +4437,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `conditional_borrow_null_path` — Expected: `borrow of 'view' may not be live on every branch`
+#### Rejected Pattern: `conditional_borrow_null_path`: Expected: `borrow of 'view' may not be live on every branch`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`borrow of 'view' may not be live on every branch`)
+// INVALID: Rejected by compiler (`borrow of 'view' may not be live on every branch`)
 struct P {
     int x;
     int y;
@@ -4467,10 +4467,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `conditional_borrow_refined_overlap` — Expected: `cannot create a borrow of 'p.x' while a mutable borrow is live`
+#### Rejected Pattern: `conditional_borrow_refined_overlap`: Expected: `cannot create a borrow of 'p.x' while a mutable borrow is live`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`cannot create a borrow of 'p.x' while a mutable borrow is live`)
+// INVALID: Rejected by compiler (`cannot create a borrow of 'p.x' while a mutable borrow is live`)
 struct P {
     int x;
     int y;
@@ -4497,10 +4497,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `conditional_borrow_short_circuit_and` — Expected: `borrow of 'view' may not be live on every branch`
+#### Rejected Pattern: `conditional_borrow_short_circuit_and`: Expected: `borrow of 'view' may not be live on every branch`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`borrow of 'view' may not be live on every branch`)
+// INVALID: Rejected by compiler (`borrow of 'view' may not be live on every branch`)
 struct P { int x; int y; int z; }
 
 borrow mut source int* function writable(borrow mut int* source) {
@@ -4520,10 +4520,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `conditional_borrow_short_circuit_or` — Expected: `borrow of 'view' may not be live on every branch`
+#### Rejected Pattern: `conditional_borrow_short_circuit_or`: Expected: `borrow of 'view' may not be live on every branch`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`borrow of 'view' may not be live on every branch`)
+// INVALID: Rejected by compiler (`borrow of 'view' may not be live on every branch`)
 struct P { int x; int y; int z; }
 
 borrow mut source int* function writable(borrow mut int* source) {
@@ -4543,10 +4543,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `defer_then_call_transfer` — Expected: `NRQ3033`, `after a defer scheduled its cleanup`
+#### Rejected Pattern: `defer_then_call_transfer`: Expected: `NRQ3033`, `after a defer scheduled its cleanup`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`NRQ3033`, `after a defer scheduled its cleanup`)
+// INVALID: Rejected by compiler (`NRQ3033`, `after a defer scheduled its cleanup`)
 void function consume(byte* buffer) {
 }
 
@@ -4558,10 +4558,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `defer_then_move` — Expected: `NRQ3033`, `after a defer scheduled its cleanup`
+#### Rejected Pattern: `defer_then_move`: Expected: `NRQ3033`, `after a defer scheduled its cleanup`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`NRQ3033`, `after a defer scheduled its cleanup`)
+// INVALID: Rejected by compiler (`NRQ3033`, `after a defer scheduled its cleanup`)
 int function main() {
     let buffer = memory.allocate<byte>(8);
     defer memory.deallocate(buffer);
@@ -4570,10 +4570,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `defer_then_return` — Expected: `NRQ3033`, `after a defer scheduled its cleanup`
+#### Rejected Pattern: `defer_then_return`: Expected: `NRQ3033`, `after a defer scheduled its cleanup`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`NRQ3033`, `after a defer scheduled its cleanup`)
+// INVALID: Rejected by compiler (`NRQ3033`, `after a defer scheduled its cleanup`)
 byte* function make_buffer() {
     let buffer = memory.allocate<byte>(8);
     defer memory.deallocate(buffer);
@@ -4585,10 +4585,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `deferred_double_free` — Expected: `NRQ3033`, `deferred cleanup releases an allocation that was already released`
+#### Rejected Pattern: `deferred_double_free`: Expected: `NRQ3033`, `deferred cleanup releases an allocation that was already released`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`NRQ3033`, `deferred cleanup releases an allocation that was already released`)
+// INVALID: Rejected by compiler (`NRQ3033`, `deferred cleanup releases an allocation that was already released`)
 int function main() {
     var buffer = memory.allocate<byte>(8);
     defer memory.deallocate(buffer);
@@ -4597,10 +4597,10 @@ int function main() {
 }
 ```
 
-#### Rejected Pattern: `deferred_use_after_scope` — Expected: `NRQ3033`, `after its allocation was deallocated`
+#### Rejected Pattern: `deferred_use_after_scope`: Expected: `NRQ3033`, `after its allocation was deallocated`
 
 ```nirqoba
-// INVALID — Rejected by compiler (`NRQ3033`, `after its allocation was deallocated`)
+// INVALID: Rejected by compiler (`NRQ3033`, `after its allocation was deallocated`)
 int function main() {
     var buffer = memory.allocate<byte>(8);
     {
@@ -4616,7 +4616,7 @@ int function main() {
 <a id="part-22"></a>
 ## Part 22: Compiler-Verified Reference Corpus & Idiomatic Cookbook
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 21](#part-21) | [Next: Part 23 — Cross-Language Migration & Anti-Patterns](#part-23)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 21](#part-21) | [Next: Part 23: Cross-Language Migration & Anti-Patterns](#part-23)
 
 Every single `.nrqba` program in Part 22 is drawn directly from Nirqoba `0.991-prerelease`'s passing integration and memory-model verification suites (`1,011/1,011` green). Humans and AI agents can treat every pattern here as 100% compiler-verified ground truth.
 
@@ -14667,7 +14667,7 @@ int function main() {
 <a id="part-23"></a>
 ## Part 23: Cross-Language Migration & Anti-Patterns
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 22](#part-22) | [Next: Part 24 — Consolidated EBNF Grammar](#part-24)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 22](#part-22) | [Next: Part 24: Consolidated EBNF Grammar](#part-24)
 
 AI agents trained heavily on Rust, C++, TypeScript, Python, or Go frequently slip into foreign syntax. Use this translation table to avoid every common mistake:
 
@@ -14720,7 +14720,7 @@ AI agents trained heavily on Rust, C++, TypeScript, Python, or Go frequently sli
 <a id="part-24"></a>
 ## Part 24: Consolidated EBNF Grammar Reference
 
-> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 23](#part-23) | [Next: Part 25 — AI Agent Checklist & Index](#part-25)
+> **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 23](#part-23) | [Next: Part 25: AI Agent Checklist & Index](#part-25)
 
 ```ebnf
 Program         ::= ModuleDecl? ImportDecl* TopLevelDecl*
@@ -14835,13 +14835,13 @@ ClosureParams   ::= Identifier ':' Type (',' Identifier ':' Type)*
 Before returning or saving any `.nrqba` file, verify all 15 checkpoints:
 
 1. **Extension:** Filename ends in `.nrqba`.
-2. **Function headers:** Every function uses `ReturnType function name(ParamType param)` — never `fn name(...) -> T` or `function name(...)`.
+2. **Function headers:** Every function uses `ReturnType function name(ParamType param)`: never `fn name(...) -> T` or `function name(...)`.
 3. **Variable declarations:** Type precedes name (`let int x = 1;`, `var string_owned s = ...;`) or is inferred (`let x = 1;`). Never `let x: int = 1;`.
-4. **`register` placement:** `register let` / `register var` — never `var register`. Never take `&` of a `register` binding.
+4. **`register` placement:** `register let` / `register var`: never `var register`. Never take `&` of a `register` binding.
 5. **Canonical numeric types & casts:** Use `int`, `int8`..`int64`, `uint`, `uint8`..`uint64`, `float`, `double`, `float16`, `int4`, `t1`. Cast EVERY cross-width or int/float conversion explicitly with `as`.
 6. **Control flow syntax:** Parentheses around `if (...)`, `while (...)`, `for (...)`, `switch (...)`. No parentheses required on `match x { ... }`.
 7. **Semicolons:** Present on all statements, declarations, `return`, `defer`, `type`, `extern`, and `let x = match ... { ... };` / `let x = attempt ... fetch_error { ... };`.
-8. **Pointers & borrows:** Use `ptr T`, `borrow ptr T`, `borrow mut ptr T` — never `T*`, `&T`, `&mut T`.
+8. **Pointers & borrows:** Use `ptr T`, `borrow ptr T`, `borrow mut ptr T`: never `T*`, `&T`, `&mut T`.
 9. **Implicit `self`:** Inside `class` and `impl` instance methods, omit `self` from the parameter list and read/write `self.field` directly.
 10. **Standard collections:** Import `list`, `hashmap`, `set`, `text_map` and call module functions (`list.list_new<T>`, `list.list_push<T>(&xs, v)`, `hashmap.map_put<K, V>(&m, k, h, v)`).
 11. **Enums & ADTs:** Construct with dot (`Enum.Variant(...)`); exhaustively cover all variants in `switch` / `match`.

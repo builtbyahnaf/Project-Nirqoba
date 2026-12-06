@@ -1,4 +1,4 @@
-# AGENTS.md — Writing Correct Nirqoba Code (`0.991-prerelease`)
+# AGENTS.md: Writing Correct Nirqoba Code (`0.991-prerelease`)
 
 > **Drop-In Companion:** Pair this file with [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md) (complete 14,800+ line reference with EBNF grammar, stdlib APIs, diagnostics, and compiler-verified examples). Together, these two files are self-contained: drop both into any AI coding agent or project workspace to generate 100% valid Nirqoba `0.991-prerelease` code.
 
@@ -8,24 +8,24 @@
 
 Follow these 15 hard rules on **every** `.nrqba` file you generate. Violating any of them causes an immediate compile error:
 
-1. **File extension is always `.nrqba`** — never `.nrq`, `.nq`, or `.nrb` (`NRQ5007`).
-2. **Return type comes BEFORE `function`** — write `int function add(int a, int b)`, `public void function run()`, `async int function fetch()`. **Never** write `fn add(a: int) -> int` or `function add(a: int)`.
-3. **Variable type comes BEFORE the variable name** — write `let int x = 5;`, `var string_owned s = "" + "hi";`, or inferred `let x = 5;`, `var count = 0;`. **Never** write `let x: int = 5;` or `let mut x = 5;`.
-4. **Closure parameters are the ONE exception that use `name: Type`** — write `fn (x: int) -> int { return x + 1; }` or `|x: int| -> int { return x + 1; }` or `|| -> int { return 0; }`. Function types are `fn(int, int) -> int`.
-5. **`register` comes BEFORE `let` / `var`** — write `register let base = 40;`, `register var i = 0;`. **Never** write `var register int i = 0;`. Never take `&` of a `register` binding or capture it in an escaping closure.
-6. **Zero implicit numeric conversions** — always cast explicitly with `as` (`x as double`, `1.5 as float`, `42 as int32`, `7 as int4`, `(0 - 1) as t1`, `ch as int`). Use canonical `0.963+` names (`int`, `int8`..`int64`, `uint`, `uint8`..`uint64`, `float`, `double`, `float16`, `int4`, `uint4`, `int12`, `int24`, `t1`), not legacy `i32`/`f64`.
-7. **Pointers use prefix `ptr T`**, not `T*` or `&T` — write `var ptr int p = &x;`, `borrow ptr List<T> xs`, `borrow mut ptr List<T> xs`, `owned ptr T items`.
-8. **Parentheses are mandatory on `if`, `while`, `for`, `switch`** — `if (x > 0) { ... }`, `while (i < n) { ... }`, `switch (v) { ... }`. **`match` omits parentheses**: `match val { ... }`.
-9. **Semicolons terminate all statements and expression initializers** — including `let x = match v { ... };` and `let x = attempt f() fetch_error { ... };`.
-10. **Implicit `self` in `class` and `impl` methods** — do **not** declare `self` in the parameter list. Write `public int function current() { return self.value; }` and `void function drop() { ... }`.
-11. **Standard collections use module functions, not dot methods** —
+1. **File extension is always `.nrqba`.** Never use `.nrq`, `.nq`, or `.nrb` (`NRQ5007`).
+2. **Return type comes BEFORE `function`.** Write `int function add(int a, int b)`, `public void function run()`, `async int function fetch()`. **Never** write `fn add(a: int) -> int` or `function add(a: int)`.
+3. **Variable type comes BEFORE the variable name.** Write `let int x = 5;`, `var string_owned s = "" + "hi";`, or inferred `let x = 5;`, `var count = 0;`. **Never** write `let x: int = 5;` or `let mut x = 5;`.
+4. **Closure parameters are the ONE exception that use `name: Type`.** Write `fn (x: int) -> int { return x + 1; }` or `|x: int| -> int { return x + 1; }` or `|| -> int { return 0; }`. Function types are `fn(int, int) -> int`.
+5. **`register` comes BEFORE `let` / `var`.** Write `register let base = 40;`, `register var i = 0;`. **Never** write `var register int i = 0;`. Never take `&` of a `register` binding or capture it in an escaping closure.
+6. **Zero implicit numeric conversions.** Always cast explicitly with `as` (`x as double`, `1.5 as float`, `42 as int32`, `7 as int4`, `(0 - 1) as t1`, `ch as int`). Use canonical `0.963+` names (`int`, `int8`..`int64`, `uint`, `uint8`..`uint64`, `float`, `double`, `float16`, `int4`, `uint4`, `int12`, `int24`, `t1`), not legacy `i32`/`f64`.
+7. **Pointers use prefix `ptr T` (not `T*` or `&T`).** Write `var ptr int p = &x;`, `borrow ptr List<T> xs`, `borrow mut ptr List<T> xs`, `owned ptr T items`.
+8. **Parentheses are mandatory on `if`, `while`, `for`, `switch`.** Write `if (x > 0) { ... }`, `while (i < n) { ... }`, `switch (v) { ... }`. **`match` omits parentheses**: `match val { ... }`.
+9. **Semicolons terminate all statements and expression initializers**, including `let x = match v { ... };` and `let x = attempt f() fetch_error { ... };`.
+10. **Implicit `self` in `class` and `impl` methods.** Do **not** declare `self` in the parameter list. Write `public int function current() { return self.value; }` and `void function drop() { ... }`.
+11. **Standard collections use module functions, not dot methods:**
     - `import list;` -> `list.List<T>`, `list.list_new<T>(cap)`, `list.list_push<T>(&xs, v)`, `list.list_get<T>(&xs, i)`, `list.list_set<T>(&xs, i, v)`, `list.list_len<T>(&xs)`, `list.list_clear<T>(&xs)`, `list.list_get_checked<T>(&xs, i)`.
     - `import hashmap;` -> `hashmap.HashMap<K, V>`, `hashmap.map_new<K, V>(cap)`, `hashmap.map_put<K, V>(&m, k, hash, v)`, `hashmap.map_get<K, V>(&m, k, hash)`, `hashmap.map_contains<K, V>(&m, k, hash)`, `hashmap.map_remove<K, V>(&m, k, hash)`, `hashmap.hash_int(k)`, `hashmap.hash_text(s)`, `hashmap.hash_owned_text(&s)`.
     - `import set;` -> `set.Set<T>`, `set.set_new<T>(cap)`, `set.set_add<T>(&s, v, hash)`, `set.set_contains<T>(&s, v, hash)`, `set.set_remove<T>(&s, v, hash)`.
-12. **No `try`/`catch` exceptions** — use `Result<T, E>` (`import result; result.ok(v)` / `result.err(e)`), `Option<T>` (`import option; option.Option<T>.Some(v)` / `option.Option<T>.None`), postfix `?`, or `attempt ... fetch_error { error_type E1 OR E2: fallback v; };`.
-13. **Use `interface` + `impl`, not `trait`** — `trait` is reserved post-1.0 (`NRQ3036`). Write `interface Foo { ... }` and `impl Foo for Bar { ... }`. Standard operator traits (`Add`, `Sub`, `Eq`) and `Drop` are implemented via `impl Add for T`, `impl Drop for T`.
-14. **Entry point `main` takes zero parameters** — write `int function main() { return 0; }` or `void function main() { }`. Read CLI arguments and environment variables via `import env;`: `env.args()`, `env.var("KEY")`, `env.exit(code)`.
-15. **`string` is borrowed; `string_owned` is owned** — functions creating new strings return `string_owned`; `"" + borrowed` creates an owned copy. Pass owned collections/strings by `borrow ptr` when the caller must retain ownership.
+12. **No `try`/`catch` exceptions.** Use `Result<T, E>` (`import result; result.ok(v)` / `result.err(e)`), `Option<T>` (`import option; option.Option<T>.Some(v)` / `option.Option<T>.None`), postfix `?`, or `attempt ... fetch_error { error_type E1 OR E2: fallback v; };`.
+13. **Use `interface` + `impl`, not `trait`.** `trait` is reserved post-1.0 (`NRQ3036`). Write `interface Foo { ... }` and `impl Foo for Bar { ... }`. Standard operator traits (`Add`, `Sub`, `Eq`) and `Drop` are implemented via `impl Add for T`, `impl Drop for T`.
+14. **Entry point `main` takes zero parameters.** Write `int function main() { return 0; }` or `void function main() { }`. Read CLI arguments and environment variables via `import env;`: `env.args()`, `env.var("KEY")`, `env.exit(code)`.
+15. **`string` is borrowed; `string_owned` is owned.** Functions creating new strings return `string_owned`; `"" + borrowed` creates an owned copy. Pass owned collections/strings by `borrow ptr` when the caller must retain ownership.
 
 ---
 
@@ -179,4 +179,4 @@ When a shell and `nirqoba` compiler are available:
    nirqoba build path/to/file.nrqba --debug -O0 -o app_debug.exe
    ```
 
-If any error occurs, look up the exact `NRQxxxx` code in [SYNTAX_GUIDELINES.md — Part 21](SYNTAX_GUIDELINES.md#part-21) and cross-check working examples in [Part 22](SYNTAX_GUIDELINES.md#part-22).
+If any error occurs, look up the exact `NRQxxxx` code in [SYNTAX_GUIDELINES.md (Part 21)](SYNTAX_GUIDELINES.md#part-21) and cross-check working examples in [Part 22](SYNTAX_GUIDELINES.md#part-22).

@@ -1,4 +1,4 @@
-# 05 — Backend and Linker Architecture
+# 05: Backend and Linker Architecture
 
 **Current Release:** `0.991-prerelease` (LLVM/MLIR 23.1.4)
 

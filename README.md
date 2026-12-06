@@ -303,14 +303,14 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 
 ## Documentation Index
 
-- **[docs/SYNTAX_GUIDELINES.md](docs/SYNTAX_GUIDELINES.md)** — Complete Nirqoba syntax, type system, memory model, stdlib, concurrency, FFI, and idioms reference for humans and AI agents.
-- **[docs/AGENTS.md](docs/AGENTS.md)** — Concise drop-in instruction guide for AI coding agents generating Nirqoba code.
-- **[docs/readiness.md](docs/readiness.md)** — Prerelease readiness status and historical Phase 6 audit.
-- **[docs/compiler/cli.md](docs/compiler/cli.md)** — Full CLI reference, artifact ownership, and diagnostic codes.
-- **[docs/architecture/00-overview.md](docs/architecture/00-overview.md)** — Compiler pipeline and stage boundaries.
-- **[docs/memory-model/overview.md](docs/memory-model/overview.md)** — CDMM and hybrid memory model specification.
-- **[docs/KNOWN_DEFECTS.md](docs/KNOWN_DEFECTS.md)** — Defect tracker (including resolved `KD-001` and `KD-002`).
-- **[docs/VERSION_LOG.md](docs/VERSION_LOG.md)** — Chronological release log from `0.102-beta` to `0.991-prerelease`.
+- **[docs/SYNTAX_GUIDELINES.md](docs/SYNTAX_GUIDELINES.md)**: Complete Nirqoba syntax, type system, memory model, stdlib, concurrency, FFI, and idioms reference for humans and AI agents.
+- **[docs/AGENTS.md](docs/AGENTS.md)**: Concise drop-in instruction guide for AI coding agents generating Nirqoba code.
+- **[docs/readiness.md](docs/readiness.md)**: Prerelease readiness status and historical Phase 6 audit.
+- **[docs/compiler/cli.md](docs/compiler/cli.md)**: Full CLI reference, artifact ownership, and diagnostic codes.
+- **[docs/architecture/00-overview.md](docs/architecture/00-overview.md)**: Compiler pipeline and stage boundaries.
+- **[docs/memory-model/overview.md](docs/memory-model/overview.md)**: CDMM and hybrid memory model specification.
+- **[docs/KNOWN_DEFECTS.md](docs/KNOWN_DEFECTS.md)**: Defect tracker (including resolved `KD-001` and `KD-002`).
+- **[docs/VERSION_LOG.md](docs/VERSION_LOG.md)**: Chronological release log from `0.102-beta` to `0.991-prerelease`.
 
 ---
 
