@@ -145,4 +145,31 @@ int32_t nrq_fs_write_bytes(const char* path, const void* data, int64_t len) {
   return 0;
 }
 
+
+int32_t nrq_fs_exists(const char* path) {
+  if (path == nullptr) return 0;
+  FILE* fp = nullptr;
+  if (open_binary(&fp, path, "rb") != 0) return 0;
+  std::fclose(fp);
+  return 1;
+}
+
+int32_t nrq_fs_byte_size(const char* path, int64_t* out_size) {
+  if (path == nullptr || out_size == nullptr) return EINVAL;
+  *out_size = 0;
+  FILE* fp = nullptr;
+  const int open_err = open_binary(&fp, path, "rb");
+  if (open_err != 0) return static_cast<int32_t>(open_err);
+  if (seek_end_64(fp) != 0) {
+    const int err = errno != 0 ? errno : EIO;
+    std::fclose(fp);
+    return static_cast<int32_t>(err);
+  }
+  const int64_t size = tell_64(fp);
+  std::fclose(fp);
+  if (size < 0) return EIO;
+  *out_size = size;
+  return 0;
+}
+
 }  // extern "C"
