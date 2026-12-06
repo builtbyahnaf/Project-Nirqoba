@@ -3296,7 +3296,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
           // fields exactly as it would for a struct built in this language.
           symbol.owns_allocation = true;
           symbol.cleanup_callee = "aggregate.owned_drop";
-        } else if (!signature->returns_borrowed &&
+        } else if (!signature->is_external && !signature->returns_borrowed &&
             (signature->return_type.is_pointer() || signature->return_type.is_owned_array() ||
              contains_owned_array(signature->return_type))) {
           symbol.cleanup_callee = !signature->return_resource_domain.empty()
@@ -3312,13 +3312,18 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
     if (!symbol.owns_allocation && declaration.initializer().kind() == Expr::Kind::Call) {
       const auto& call = static_cast<const CallExpr&>(declaration.initializer());
       const FunctionSignature* signature = find_function(call.callee());
-      symbol.owns_allocation = signature && !signature->returns_borrowed &&
+      // Pointers returned by `extern "C"` functions (such as Win32 HANDLEs or
+      // C API pointers) are unowned raw pointers by default so CDMM never emits
+      // `memory.deallocate` on foreign storage at scope exit.
+      symbol.owns_allocation = signature && !signature->is_external &&
+          !signature->returns_borrowed &&
           (signature->return_type.is_pointer() || signature->return_type.is_owned_array() ||
            contains_owned_array(signature->return_type));
       if (symbol.owns_allocation && symbol.cleanup_callee.empty() &&
-          !signature->returns_shared)
+          !signature->returns_shared) {
         symbol.cleanup_callee = cleanup_for_type(signature->return_type);
         if (symbol.cleanup_callee.empty()) symbol.cleanup_callee = "memory.deallocate";
+      }
       if (signature && signature->returns_borrowed) {
         const int source_index = signature->return_borrow_parameter_index;
         if (source_index < 0) {
@@ -4974,7 +4979,7 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
       const auto& call = static_cast<const CallExpr&>(assignment.value());
       const FunctionSignature* signature = find_function(call.callee());
       owns_allocation = expression_creates_owned_pointer(assignment.value()) ||
-                        (signature && !signature->returns_borrowed &&
+                        (signature && !signature->is_external && !signature->returns_borrowed &&
                          (signature->return_type.is_pointer() ||
                           signature->return_type.is_owned_array() ||
                           contains_owned_array(signature->return_type)));
@@ -7446,7 +7451,8 @@ Type TypeChecker::check_expression(Expr& expr) {
           expr.set_ownership(ValueOwnership::Shared);
         else
           expr.set_ownership(expression_creates_owned_pointer(expr) ||
-                                     (signature && signature->return_type.is_pointer())
+                                     (signature && !signature->is_external &&
+                                      signature->return_type.is_pointer())
                                  ? ValueOwnership::Owned : ValueOwnership::Raw);
       } else if (type.is_managed_pointer()) {
         expr.set_ownership(ValueOwnership::GcManaged);
@@ -14040,7 +14046,7 @@ Type TypeChecker::check_call(CallExpr& call) {
               find_function(argument_call.callee())) {
         actual_resource = !argument_signature->return_resource_domain.empty()
             ? cleanup_for_return_domain(argument_signature->return_resource_domain)
-            : argument_signature->return_type.is_pointer()
+            : (!argument_signature->is_external && argument_signature->return_type.is_pointer())
                   ? "memory.deallocate" : std::string{};
       }
     }
