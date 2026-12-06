@@ -92,7 +92,7 @@ class Pair {
     public int left;
     public int right;
 
-    public static Pair function new(int left, int right) {
+    public static function new(int left, int right) -> Pair {
         return Pair { left: left, right: right };
     }
 

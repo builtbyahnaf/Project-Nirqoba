@@ -53,7 +53,7 @@ int function main() {
 class Counter {
     private int count;
 
-    public static Counter function new(int start) {
+    public static function new(int start) -> Counter {
         return Counter { count: start };
     }
 

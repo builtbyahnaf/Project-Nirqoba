@@ -180,7 +180,7 @@ This cheat sheet gives humans and AI coding agents an instant 60-second overview
 | Borrowed slice view | `let view = memory.array_view<int>(arr, 0, len);` | `borrow array_view<T>`, `borrow mut source array_view<T>` |
 | Struct | `struct Point { public int x; public int y; }` | Value semantics by default; `@repr(C)` for C ABI |
 | Struct literal | `Point { x: 1, y: 2 }` | Named field initializer |
-| Class (OOP) | `class Account { private int balance; public static Account function new(...) { ... } }` | Supports `public`/`private`/`protected`, `static`, implicit `self` |
+| Class (OOP) | `class Account { private int balance; public static function new(...) -> Account { ... } }` | Supports `public`/`private`/`protected`, `static`, implicit `self` |
 | Enum / ADT | `enum Shape { Circle(int), Rect(int, int), Point }` | Variants accessed as `Shape.Circle(r)` |
 | Match expression | `match s { Shape.Circle(r) if r > 5 => ..., Shape.Point => 0 }` | Expression returning a value; must be exhaustive |
 | Switch statement | `switch (v) { case 1: ... default: ... }` | Statement; no fallthrough; exhaustive for `bool`/`enum` |
@@ -1335,7 +1335,7 @@ class Counter {
     private int value;
     private int step;
 
-    public static Counter function new(int initial, int step) {
+    public static function new(int initial, int step) -> Counter {
         return Counter { value: initial, step: step };
     }
 
@@ -1367,7 +1367,7 @@ Classes support generic type parameters (`class Box<T> { ... }`) and `async` met
 class Box<T> {
     private T item;
 
-    public static Box<T> function wrap(T value) {
+    public static function wrap(T value) -> Box<T> {
         return Box<T> { item: value };
     }
 
