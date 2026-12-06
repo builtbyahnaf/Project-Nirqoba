@@ -113,3 +113,30 @@ TEST(LexerTest, Phase2KeywordsAndOperatorsRecognized) {
   ASSERT_EQ(tokens[10].kind, TokenKind::EqualEqual);
   ASSERT_EQ(tokens[11].kind, TokenKind::BangEqual);
 }
+
+TEST(LexerTest, HexAndEscapeSequencesInStringsAndChars) {
+  DiagnosticEngine diag;
+  SourceFile src("ansi.nrqba", R"("\e[32mOK\x1b[0m\x41" '\e' '\x1b' '\x7A')");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_EQ(tokens[0].kind, TokenKind::StringLiteral);
+  ASSERT_EQ(tokens[0].string_value, std::string("\x1b[32mOK\x1b[0mA"));
+  ASSERT_EQ(tokens[1].kind, TokenKind::CharLiteral);
+  ASSERT_EQ(tokens[1].char_value, 0x1Bu);
+  ASSERT_EQ(tokens[2].kind, TokenKind::CharLiteral);
+  ASSERT_EQ(tokens[2].char_value, 0x1Bu);
+  ASSERT_EQ(tokens[3].kind, TokenKind::CharLiteral);
+  ASSERT_EQ(tokens[3].char_value, 0x7Au);
+}
+
+TEST(LexerTest, RejectsInvalidHexEscapeSequence) {
+  DiagnosticEngine diag;
+  SourceFile src("bad_hex.nrqba", R"("\x1G")");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_EQ(diag.diagnostics()[0].code, diag::kUnknownEscape);
+}

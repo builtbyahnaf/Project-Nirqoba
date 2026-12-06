@@ -397,3 +397,34 @@ TEST(CliTest, ParsesDebugInfoFlagSeparatelyFromDebugRuntime) {
     ASSERT_FALSE(opts.debug_enabled);
   }
 }
+
+TEST(CliTest, ParsesLinkLibAndLinkArgFlags) {
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--link-lib", "user32",
+                          "--link-lib=gdi32.lib",
+                          "--link-arg", "/STACK:4194304",
+                          "--link-arg=/OPT:REF"};
+    CommandLineOptions opts;
+    std::string err;
+    ASSERT_TRUE(parse_command_line(9, argv, opts, err));
+    ASSERT_EQ(opts.link_libs.size(), 2u);
+    ASSERT_EQ(opts.link_libs[0], "user32");
+    ASSERT_EQ(opts.link_libs[1], "gdi32.lib");
+    ASSERT_EQ(opts.link_args.size(), 2u);
+    ASSERT_EQ(opts.link_args[0], "/STACK:4194304");
+    ASSERT_EQ(opts.link_args[1], "/OPT:REF");
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--link-lib"};
+    CommandLineOptions opts;
+    std::string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--link-arg="};
+    CommandLineOptions opts;
+    std::string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+  }
+}
