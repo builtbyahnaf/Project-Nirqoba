@@ -1,0 +1,50 @@
+import math;
+import fs;
+import list;
+import result;
+import types;
+import user32;
+import time;
+import audio;
+import graphics;
+import win32;
+
+graphics.PixelBuffer function decode_sprite(borrow ptr list.List<uint8> raw) {
+    let int32 sw = list.list_get<uint8>(raw, 4) as int32;
+    let int32 sh = list.list_get<uint8>(raw, 5) as int32;
+    var graphics.PixelBuffer spr = graphics.PixelBuffer.create(sw, sh);
+    var int offset = 6;
+    var int32 y = 0 as int32;
+    while (y < sh) {
+        var int32 x = 0 as int32;
+        while (x < sw) {
+            let uint32 a = list.list_get<uint8>(raw, offset) as uint32;
+            let uint32 r = list.list_get<uint8>(raw, offset + 1) as uint32;
+            let uint32 g = list.list_get<uint8>(raw, offset + 2) as uint32;
+            let uint32 b = list.list_get<uint8>(raw, offset + 3) as uint32;
+            spr.set_pixel(x, y, graphics.PixelBuffer.pack_argb(a, r, g, b));
+            offset = offset + 4;
+            x = x + (1 as int32);
+        }
+        y = y + (1 as int32);
+    }
+    return spr;
+}
+
+int function main() {
+    // 1. Load binary sprite asset into a CDMM-owned List<uint8>.
+    var graphics.PixelBuffer sprite = graphics.PixelBuffer.create(2 as int32, 2 as int32);
+    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes("assets/sprite.bin");
+    match loaded {
+        result.Result.Ok(bytes) => {
+            let int n = list.list_len<uint8>(&bytes);
+            print("asset_bytes:" + (n as string));
+            sprite = decode_sprite(&bytes);
+        }
+        result.Result.Err(err_code) => {
+            print("asset_load_failed");
+            return 1;
+        }
+    }
+    return 0;
+}
