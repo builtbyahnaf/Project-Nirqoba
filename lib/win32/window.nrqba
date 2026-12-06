@@ -67,6 +67,18 @@ public types.LRESULT function window_proc(
         user32.SetWindowLongPtrA(hwnd, types.GWLP_USERDATA, pack_mouse_state(mx, my, down));
         return 0 as types.LRESULT;
     }
+    if (msg == types.WM_LBUTTONDOWN) {
+        let int32 mx = extract_loword_signed(lparam);
+        let int32 my = extract_hiword_signed(lparam);
+        user32.SetWindowLongPtrA(hwnd, types.GWLP_USERDATA, pack_mouse_state(mx, my, true));
+        return 0 as types.LRESULT;
+    }
+    if (msg == types.WM_LBUTTONUP) {
+        let int32 mx = extract_loword_signed(lparam);
+        let int32 my = extract_hiword_signed(lparam);
+        user32.SetWindowLongPtrA(hwnd, types.GWLP_USERDATA, pack_mouse_state(mx, my, false));
+        return 0 as types.LRESULT;
+    }
     if (msg == types.WM_DESTROY) {
         user32.PostQuitMessage(0 as int32);
         return 0 as types.LRESULT;
