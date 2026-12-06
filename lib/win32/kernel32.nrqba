@@ -1,0 +1,13 @@
+module kernel32;
+
+import types;
+
+// High-resolution performance counter bindings from `kernel32.dll`.
+
+public extern "C" __stdcall types.BOOL function QueryPerformanceCounter(
+    ptr int64 lpPerformanceCount
+);
+
+public extern "C" __stdcall types.BOOL function QueryPerformanceFrequency(
+    ptr int64 lpFrequency
+);
