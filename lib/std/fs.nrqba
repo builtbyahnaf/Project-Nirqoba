@@ -44,3 +44,22 @@ public result.Result<list.List<uint8>, int> function read_bytes(string path) {
     nrq_fs_free_bytes(raw);
     return result.ok(bytes);
 }
+// Writes all bytes from data to path in binary mode ("wb").
+public result.Result<int, int> function write_bytes(
+    string path,
+    borrow ptr list.List<uint8> data
+) {
+    let int count = (*data).len;
+    if (count <= 0) {
+        let int32 empty_status = nrq_fs_write_bytes(path, nullptr, 0 as int64);
+        if (empty_status != (0 as int32)) {
+            return result.err(empty_status as int);
+        }
+        return result.ok(0);
+    }
+    let int32 status = nrq_fs_write_bytes(path, &(*data).items[0], count as int64);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(count);
+}
