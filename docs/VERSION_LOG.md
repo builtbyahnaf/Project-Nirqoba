@@ -12,6 +12,48 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.992-prerelease
+
+### Summary of Changes (since `0.991-prerelease`)
+
+Release label `0.991-prerelease` -> `0.992-prerelease`. Lays the compiler,
+CLI, and standard-library groundwork for TUI frameworks and color-supported
+console games.
+
+**Variadic FFI State-Leak Fix (`Frontend/Ast.h`, `TIR/IR.h`,
+`Sema/TypeChecker.cpp`, `TIR/Builder.cpp`, `Lowering/TirToMlir.cpp`).**
+Tracked `external_fixed_parameter_count` per variadic `extern "C"` call site
+and updated `TirToMlir` to declare variadic symbols using only their fixed
+prefix while constructing `var_callee_type` dynamically per call site. Prevents
+argument types from the first variadic call from leaking into subsequent calls
+of different shapes.
+
+**FFI Raw Pointer Ownership Fix (`Sema/TypeChecker.cpp`).** Updated Sema and
+CDMM ownership tracking so raw pointers (`ptr T`, such as Win32 `GetStdHandle`
+handles) returned from `extern "C"` functions default to unowned/raw pointers
+rather than emitting a fatal `memory.deallocate` at scope exit, while
+preserving explicit `string_owned` (`nrq_ffi_free`) and owning-struct
+(`aggregate.owned_drop`) FFI return rules.
+
+**Lexer Escape Sequences (`Frontend/Lexer.cpp`).** Added `\e` (`0x1B`) and
+`\xNN` two-digit hex escape parsing to string and character literals for
+natural ANSI/VT terminal sequence authoring, emitting `NRQ1006` on malformed
+`\x` escapes.
+
+**CLI Linker Forwarding (`CLI/CommandLine.h`, `Driver/CompilationPipeline.h`,
+`CLI/Driver.cpp`, `Driver/CompilationPipeline.cpp`).** Added `--link-lib <name>`
+(auto-appending `.lib` when no extension is provided) and `--link-arg <arg>` to
+unlock additional Win32/system libraries such as `user32` and `gdi32`.
+
+**Standard Library Additions (`lib/std/time.nrqba`, `lib/std/random.nrqba`,
+`lib/std/terminal.nrqba`).** Added synchronous blocking `time.sleep_ms(int32)`
+(documented against asynchronous `task.sleep`), a local-state PCG32 `random.Rng`
+class avoiding global state and FFI `rand()` overhead, and the Win32 Console
+API + ANSI/TrueColor `terminal.Terminal` module with raw-mode toggling, ANSI
+flushing, and non-blocking `poll_key()` input polling.
+
+---
+
 ## Version 0.991-prerelease
 
 ### Summary of Changes (since `0.989-beta`)
