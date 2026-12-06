@@ -45,6 +45,11 @@ public const uint32 WM_CREATE = 0x0001;
 public const uint32 WM_DESTROY = 0x0002;
 public const uint32 WM_CLOSE = 0x0010;
 public const uint32 WM_QUIT = 0x0012;
+public const uint32 WM_MOUSEMOVE = 0x0200;
+public const uint32 WM_LBUTTONDOWN = 0x0201;
+public const uint32 WM_LBUTTONUP = 0x0202;
+public const uint32 WM_RBUTTONDOWN = 0x0204;
+public const uint32 WM_RBUTTONUP = 0x0205;
 
 // GDI DIB compression and color usage constants.
 public const uint32 BI_RGB = 0;
