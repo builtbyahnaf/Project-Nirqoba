@@ -1,0 +1,66 @@
+module time;
+
+import kernel32;
+
+// High-resolution monotonic frame timer backed by Win32
+// `QueryPerformanceCounter` and `QueryPerformanceFrequency`.
+
+public class Timer {
+    private int64 freq;
+    private int64 start_ticks;
+    private int64 last_ticks;
+
+    public static function create() -> Timer {
+        var int64 frequency = 1 as int64;
+        var int64 now = 0 as int64;
+        kernel32.QueryPerformanceFrequency(&frequency);
+        if (frequency <= (0 as int64)) {
+            frequency = 1 as int64;
+        }
+        kernel32.QueryPerformanceCounter(&now);
+        return Timer {
+            freq: frequency,
+            start_ticks: now,
+            last_ticks: now
+        };
+    }
+
+    public function frequency() -> int64 {
+        return self.freq;
+    }
+
+    public function reset() -> void {
+        var int64 now = 0 as int64;
+        kernel32.QueryPerformanceCounter(&now);
+        self.start_ticks = now;
+        self.last_ticks = now;
+    }
+
+    // Advances the frame timestamp and returns delta time in seconds.
+    public function tick_seconds() -> double {
+        var int64 now = 0 as int64;
+        kernel32.QueryPerformanceCounter(&now);
+        let int64 delta = now - self.last_ticks;
+        self.last_ticks = now;
+        if (delta <= (0 as int64)) {
+            return 0.0;
+        }
+        return (delta as double) / (self.freq as double);
+    }
+
+    // Advances the frame timestamp and returns delta time in milliseconds.
+    public function tick_ms() -> double {
+        return self.tick_seconds() * 1000.0;
+    }
+
+    // Returns total elapsed time in seconds since creation or last reset.
+    public function elapsed_seconds() -> double {
+        var int64 now = 0 as int64;
+        kernel32.QueryPerformanceCounter(&now);
+        let int64 delta = now - self.start_ticks;
+        if (delta <= (0 as int64)) {
+            return 0.0;
+        }
+        return (delta as double) / (self.freq as double);
+    }
+}
