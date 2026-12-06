@@ -23,3 +23,24 @@ extern "C" __cdecl int32 function nrq_fs_byte_size(
     ptr byte path,
     ptr int64 out_size
 );
+// Opens path in binary mode ("rb"), reads all bytes, and returns a CDMM-owned
+// List<uint8> wrapped in Result. The temporary C read buffer is always
+// released before returning.
+public result.Result<list.List<uint8>, int> function read_bytes(string path) {
+    var ptr void raw = nullptr;
+    var int64 byte_len = 0 as int64;
+    let int32 status = nrq_fs_read_bytes(path, &raw, &byte_len);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    let int count = byte_len as int;
+    var list.List<uint8> bytes = list.list_new<uint8>(count);
+    var int i = 0;
+    while (i < count) {
+        let uint8 b = nrq_fs_byte_at(raw, i as int64);
+        list.list_push<uint8>(&bytes, b);
+        i = i + 1;
+    }
+    nrq_fs_free_bytes(raw);
+    return result.ok(bytes);
+}
