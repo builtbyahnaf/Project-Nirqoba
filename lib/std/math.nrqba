@@ -1,4 +1,4 @@
-﻿module math;
+module math;
 
 // Standard mathematics, trigonometry, and 2D physics primitives for Nirqoba.
 // Backed by standard C math library (libucrt / libm) extern bindings.
