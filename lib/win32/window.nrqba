@@ -92,6 +92,9 @@ public class NativeWindow {
     private types.HWND hwnd;
     private types.HINSTANCE hinstance;
     private bool closed;
+    private int32 mx;
+    private int32 my;
+    private bool mouse_down;
 
     // Registers the window class and creates a native Win32 window.
     // Pass `visible = false` for offscreen or headless CI verification.
@@ -145,7 +148,10 @@ public class NativeWindow {
         return NativeWindow {
             hwnd: created,
             hinstance: hinst,
-            closed: created == nullptr
+            closed: created == nullptr,
+            mx: 0 as int32,
+            my: 0 as int32,
+            mouse_down: false
         };
     }
 
