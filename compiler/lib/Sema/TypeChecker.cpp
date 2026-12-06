@@ -2400,15 +2400,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
       if (!decl->type_parameters().empty()) continue;
       validate_struct_field_contracts(decl->fields(), diagnostics_);
       for (const Parameter& field : decl->fields()) {
-        Type field_type = field.type;
-        if (!info->module_name.empty()) {
-          const std::string saved_module = current_module_;
-          current_module_ = info->module_name;
-          field_type = resolve_aggregate_type(field_type);
-          current_module_ = saved_module;
-        } else {
-          field_type = resolve_aggregate_type(field_type);
-        }
+        const Type field_type = resolve_aggregate_type(field.type);
         if (contains_array_view(field_type))
           diagnostics_.error(diag::kTypeMismatch, field.location,
                              "borrowed array views cannot be stored in aggregates");
