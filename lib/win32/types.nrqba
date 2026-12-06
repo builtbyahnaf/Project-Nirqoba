@@ -4,6 +4,7 @@ module types;
 // structures matching the Windows x64 SDK (`windef.h`, `winuser.h`).
 
 public type HWND = ptr void;
+public type HDC = ptr void;
 public type HINSTANCE = ptr void;
 public type HICON = ptr void;
 public type HCURSOR = ptr void;
@@ -15,6 +16,7 @@ public type UINT = uint32;
 public type DWORD = uint32;
 public type BOOL = int32;
 public type LONG = int32;
+public type WORD = uint16;
 public type ATOM = uint16;
 public type WPARAM = uint64;
 public type LPARAM = int64;
@@ -43,6 +45,10 @@ public const uint32 WM_CREATE = 0x0001;
 public const uint32 WM_DESTROY = 0x0002;
 public const uint32 WM_CLOSE = 0x0010;
 public const uint32 WM_QUIT = 0x0012;
+
+// GDI DIB compression and color usage constants.
+public const uint32 BI_RGB = 0;
+public const uint32 DIB_RGB_COLORS = 0;
 
 // Exact 8-byte Win32 `POINT` layout (align 4).
 public @repr(C) struct POINT {
