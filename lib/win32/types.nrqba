@@ -51,6 +51,9 @@ public const uint32 WM_LBUTTONUP = 0x0202;
 public const uint32 WM_RBUTTONDOWN = 0x0204;
 public const uint32 WM_RBUTTONUP = 0x0205;
 
+// Per-window user data slot index for GetWindowLongPtrA / SetWindowLongPtrA.
+public const int32 GWLP_USERDATA = -21;
+
 // GDI DIB compression and color usage constants.
 public const uint32 BI_RGB = 0;
 public const uint32 DIB_RGB_COLORS = 0;
