@@ -1757,7 +1757,8 @@ bool Parser::lookahead_generic_expr_args(size_t start_offset,
     if (depth == 0) break;
   }
   after_greater_offset = pos;
-  if (peek(pos).kind == TokenKind::Dot &&
+  if ((peek(pos).kind == TokenKind::Dot ||
+       peek(pos).kind == TokenKind::ColonColon) &&
       peek(pos + 1).kind == TokenKind::Identifier) {
     return true;
   }
@@ -4400,7 +4401,8 @@ ExprPtr Parser::parse_primary() {
             call->set_type_arguments(move(type_args));
             return call;
           }
-          if (match(TokenKind::Dot) && check(TokenKind::Identifier)) {
+          if ((match(TokenKind::Dot) || match(TokenKind::ColonColon)) &&
+              check(TokenKind::Identifier)) {
             const Token member = advance();
             if (match(TokenKind::LParen)) {
               vector<ExprPtr> arguments = parse_argument_list();
@@ -4442,6 +4444,35 @@ ExprPtr Parser::parse_primary() {
         expect(TokenKind::RParen, "to close the qualified call");
         return make_unique<CallExpr>(token.location, move(qualified_name),
                                      move(arguments));
+      }
+      // `module.Class::method(...)` or `Class::method(...)`: static method call
+      // using the `::` namespace separator.
+      if (peek(lookahead).kind == TokenKind::ColonColon &&
+          peek(lookahead + 1).kind == TokenKind::Identifier &&
+          peek(lookahead + 2).kind == TokenKind::LParen) {
+        string qualified_name = token.text;
+        for (size_t part = 0; part < qualified_parts; ++part) {
+          advance();  // '.'
+          qualified_name += "." + advance().text;
+        }
+        advance();  // '::'
+        const Token member = advance();
+        advance();  // '('
+        vector<ExprPtr> arguments = parse_argument_list();
+        expect(TokenKind::RParen, "to close the qualified call");
+        return make_unique<CallExpr>(token.location,
+                                     qualified_name + "." + member.text,
+                                     move(arguments));
+      }
+      // `module.Struct { ... }`: qualified struct or class literal.
+      if (allow_struct_init_ && qualified_parts != 0 &&
+          peek(lookahead).kind == TokenKind::LBrace) {
+        string qualified_name = token.text;
+        for (size_t part = 0; part < qualified_parts; ++part) {
+          advance();  // '.'
+          qualified_name += "." + advance().text;
+        }
+        return parse_struct_init(move(qualified_name), token.location);
       }
       if ((token.text == "nullptr" || token.text == "NULL")) {
         // §8.7: `nullptr` is the null pointer literal. It is intentionally untyped
