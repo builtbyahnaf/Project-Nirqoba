@@ -110,4 +110,15 @@ int32_t nrq_fs_read_bytes(const char* path, void** out_data, int64_t* out_len) {
   return 0;
 }
 
+
+uint8_t nrq_fs_byte_at(const void* data, int64_t index) {
+  if (data == nullptr || index < 0) return 0;
+  const auto* bytes = static_cast<const uint8_t*>(data);
+  return bytes[static_cast<size_t>(index)];
+}
+
+void nrq_fs_free_bytes(void* data) {
+  if (data != nullptr) std::free(data);
+}
+
 }  // extern "C"
