@@ -103,3 +103,9 @@ public int function abs_int(int x) {
     if (x < 0) { return 0 - x; }
     return x;
 }
+
+// 2D floating-point physics vector.
+public struct Vec2 {
+    public double x;
+    public double y;
+}
