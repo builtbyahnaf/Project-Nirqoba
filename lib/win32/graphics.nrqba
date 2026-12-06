@@ -142,6 +142,37 @@ public class PixelBuffer {
         }
     }
 
+    public function draw_circle(
+        int32 cx,
+        int32 cy,
+        int32 radius,
+        uint32 color
+    ) -> void {
+        if (radius <= (0 as int32)) {
+            return;
+        }
+        let int r2 = (radius as int) * (radius as int);
+        var int32 dy = (0 as int32) - radius;
+        while (dy <= radius) {
+            let int32 py = cy + dy;
+            if (py >= (0 as int32) && py < self.h) {
+                let int row = (py as int) * (self.w as int);
+                let int dy2 = (dy as int) * (dy as int);
+                var int32 dx = (0 as int32) - radius;
+                while (dx <= radius) {
+                    let int32 px = cx + dx;
+                    if (px >= (0 as int32) && px < self.w) {
+                        if ((dx as int) * (dx as int) + dy2 <= r2) {
+                            self.pixels[row + (px as int)] = color;
+                        }
+                    }
+                    dx = dx + (1 as int32);
+                }
+            }
+            dy = dy + (1 as int32);
+        }
+    }
+
     public function fill_gradient(uint32 phase) -> void {
         var int32 y = 0 as int32;
         while (y < self.h) {
