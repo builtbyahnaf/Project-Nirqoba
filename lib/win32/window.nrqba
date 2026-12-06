@@ -159,6 +159,18 @@ public class NativeWindow {
         return self.hwnd != nullptr;
     }
 
+    public function mouse_x() -> int32 {
+        return self.mx;
+    }
+
+    public function mouse_y() -> int32 {
+        return self.my;
+    }
+
+    public function is_mouse_down() -> bool {
+        return self.mouse_down;
+    }
+
     public function handle() -> types.HWND {
         return self.hwnd;
     }
