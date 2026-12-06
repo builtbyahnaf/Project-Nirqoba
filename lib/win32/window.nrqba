@@ -192,6 +192,31 @@ public class NativeWindow {
     // Requests clean window shutdown by posting `WM_CLOSE`, which triggers
     // `DefWindowProcA` -> `DestroyWindow` -> `window_proc(WM_DESTROY)` ->
     // `PostQuitMessage(0)` -> `WM_QUIT`.
+    // Posts a synthetic WM_MOUSEMOVE event into this window's message queue.
+    public function post_mouse_move(int32 x, int32 y) -> void {
+        if (self.hwnd != nullptr && !self.closed) {
+            user32.PostMessageA(
+                self.hwnd,
+                types.WM_MOUSEMOVE,
+                0 as types.WPARAM,
+                make_mouse_lparam(x, y)
+            );
+        }
+    }
+
+    // Posts a synthetic WM_LBUTTONDOWN or WM_LBUTTONUP event into this window's queue.
+    public function post_mouse_button(bool down, int32 x, int32 y) -> void {
+        if (self.hwnd != nullptr && !self.closed) {
+            let types.UINT msg_id = down ? types.WM_LBUTTONDOWN : types.WM_LBUTTONUP;
+            user32.PostMessageA(
+                self.hwnd,
+                msg_id,
+                0 as types.WPARAM,
+                make_mouse_lparam(x, y)
+            );
+        }
+    }
+
     public function request_close() -> void {
         if (self.hwnd != nullptr && !self.closed) {
             user32.PostMessageA(
