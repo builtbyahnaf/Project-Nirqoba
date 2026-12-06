@@ -1,0 +1,25 @@
+module fs;
+
+import list;
+import result;
+
+// Binary filesystem I/O for loading game assets (sprites, levels, waveforms)
+// into CDMM-owned byte lists.
+
+extern "C" __cdecl int32 function nrq_fs_read_bytes(
+    ptr byte path,
+    ptr ptr void out_data,
+    ptr int64 out_len
+);
+extern "C" __cdecl uint8 function nrq_fs_byte_at(ptr void data, int64 index);
+extern "C" __cdecl void function nrq_fs_free_bytes(ptr void data);
+extern "C" __cdecl int32 function nrq_fs_write_bytes(
+    ptr byte path,
+    ptr void data,
+    int64 len
+);
+extern "C" __cdecl int32 function nrq_fs_exists(ptr byte path);
+extern "C" __cdecl int32 function nrq_fs_byte_size(
+    ptr byte path,
+    ptr int64 out_size
+);
