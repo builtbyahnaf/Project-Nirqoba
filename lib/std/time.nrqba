@@ -1,0 +1,27 @@
+module time;
+
+// Synchronous process sleep and timing utilities.
+//
+// `time.sleep_ms(ms)` is a SYNCHRONOUS, BLOCKING call backed by the operating
+// system's thread sleep primitive (`Sleep` on Windows x64, equivalent to POSIX
+// `usleep`). It parks the current OS thread for at least `ms` milliseconds
+// without initializing or touching the Nirqoba asynchronous task scheduler.
+//
+// Difference from `task.sleep(ms)`:
+//   - Use `time.sleep_ms(ms)` inside synchronous main/game loops, TUI frame
+//     pacers, or CLI tools where blocking the current thread is desired and no
+//     coroutine runtime overhead is wanted.
+//   - Use `await task.sleep(ms)` inside `async` functions and `task_scope`
+//     blocks to suspend only the current coroutine without blocking worker
+//     threads from executing other concurrent tasks.
+
+extern "C" void function Sleep(uint32 ms);
+
+// Blocks the calling OS thread for at least `ms` milliseconds.
+// Non-positive durations return immediately without calling into the OS.
+public void function sleep_ms(int32 ms) {
+    if (ms <= (0 as int32)) {
+        return;
+    }
+    Sleep(ms as uint32);
+}

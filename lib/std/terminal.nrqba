@@ -1,0 +1,220 @@
+module terminal;
+
+// Windows Console API and ANSI/VT terminal control module.
+//
+// Wraps the native Win32 Console API (`GetStdHandle`, `GetConsoleMode`,
+// `SetConsoleMode`, `GetNumberOfConsoleInputEvents`, `ReadConsoleInputA`,
+// `FlushFileBuffers`) to provide raw-mode toggling, ANSI/24-bit TrueColor
+// sequence emission, and non-blocking keyboard event polling for TUI apps
+// and console games.
+
+// Exact 20-byte Win32 `INPUT_RECORD` layout (KEY_EVENT_RECORD arm).
+@repr(C)
+struct WinInputRecord {
+    public uint16 event_type;
+    public uint16 reserved_pad;
+    public int32 key_down;
+    public uint16 repeat_count;
+    public uint16 virtual_key_code;
+    public uint16 virtual_scan_code;
+    public uint16 ascii_or_unicode_char;
+    public uint32 control_key_state;
+}
+
+extern "C" ptr byte function GetStdHandle(int32 std_handle);
+extern "C" int32 function GetConsoleMode(ptr byte handle, ptr uint32 mode);
+extern "C" int32 function SetConsoleMode(ptr byte handle, uint32 mode);
+extern "C" int32 function GetNumberOfConsoleInputEvents(ptr byte handle, ptr uint32 count);
+extern "C" int32 function ReadConsoleInputA(ptr byte handle, ptr WinInputRecord buffer, uint32 length, ptr uint32 events_read);
+extern "C" int32 function FlushFileBuffers(ptr byte handle);
+extern "C" int32 function printf(ptr byte format, ...);
+extern "C" int32 function fflush(ptr byte stream);
+
+// High-level keyboard event returned by `Terminal.poll_key()`.
+struct KeyEvent {
+    public bool has_event;
+    public bool key_down;
+    public uint16 virtual_key;
+    public char ch;
+    public uint32 modifiers;
+}
+
+// Manages Win32 console handles, original mode restoration, ANSI output,
+// and non-blocking key polling.
+class Terminal {
+    private ptr byte stdin_handle;
+    private ptr byte stdout_handle;
+    private uint32 original_in_mode;
+    private uint32 original_out_mode;
+    private bool raw_enabled;
+    private bool has_console;
+
+    // Initializes a `Terminal` bound to the current process's stdin/stdout
+    // handles and snapshots their initial Win32 console modes.
+    public static Terminal function new() {
+        let ptr byte in_h = GetStdHandle((0 - 10) as int32);
+        let ptr byte out_h = GetStdHandle((0 - 11) as int32);
+        var uint32 in_mode = 0 as uint32;
+        var uint32 out_mode = 0 as uint32;
+        let int32 ok_in = GetConsoleMode(in_h, &in_mode);
+        let int32 ok_out = GetConsoleMode(out_h, &out_mode);
+        let bool tty = (ok_in != (0 as int32)) && (ok_out != (0 as int32));
+        return Terminal {
+            stdin_handle: in_h,
+            stdout_handle: out_h,
+            original_in_mode: in_mode,
+            original_out_mode: out_mode,
+            raw_enabled: false,
+            has_console: tty
+        };
+    }
+
+    // Returns true when both stdin and stdout are attached to a live console.
+    public bool function is_tty() {
+        return self.has_console;
+    }
+
+    // Returns true when raw mode is currently active.
+    public bool function is_raw_mode() {
+        return self.raw_enabled;
+    }
+
+    // Enables raw input mode (disables line buffering, echo, and Ctrl+C
+    // translation) and activates `ENABLE_VIRTUAL_TERMINAL_PROCESSING` (0x0004)
+    // on stdout for full ANSI/24-bit color escape sequence support.
+    public bool function enable_raw_mode() {
+        if (!self.has_console) {
+            return false;
+        }
+        // Output: ENABLE_PROCESSED_OUTPUT (0x0001) | ENABLE_VIRTUAL_TERMINAL_PROCESSING (0x0004)
+        let uint32 vt_out = self.original_out_mode | (0x0001 as uint32) | (0x0004 as uint32);
+        // Input: clear PROCESSED_INPUT (0x0001), LINE_INPUT (0x0002), ECHO_INPUT (0x0004);
+        // enable WINDOW_INPUT (0x0008) | VIRTUAL_TERMINAL_INPUT (0x0200).
+        let uint32 clear_mask = (0x0001 as uint32) | (0x0002 as uint32) | (0x0004 as uint32);
+        let uint32 raw_in = (self.original_in_mode & (~clear_mask)) | (0x0008 as uint32) | (0x0200 as uint32);
+        let int32 set_out = SetConsoleMode(self.stdout_handle, vt_out);
+        let int32 set_in = SetConsoleMode(self.stdin_handle, raw_in);
+        if (set_out != (0 as int32) && set_in != (0 as int32)) {
+            self.raw_enabled = true;
+            return true;
+        }
+        return false;
+    }
+
+    // Restores the original Win32 console input and output modes captured by
+    // `Terminal.new()`.
+    public bool function disable_raw_mode() {
+        if (!self.has_console) {
+            self.raw_enabled = false;
+            return false;
+        }
+        let int32 restore_out = SetConsoleMode(self.stdout_handle, self.original_out_mode);
+        let int32 restore_in = SetConsoleMode(self.stdin_handle, self.original_in_mode);
+        self.raw_enabled = false;
+        return (restore_out != (0 as int32)) && (restore_in != (0 as int32));
+    }
+
+    // Flushes buffered ANSI/text output to the terminal immediately.
+    public void function flush() {
+        fflush(nullptr);
+        if (self.has_console) {
+            FlushFileBuffers(self.stdout_handle);
+        }
+    }
+
+    // Writes a raw string or ANSI escape sequence and flushes stdout.
+    public void function write_ansi(string seq) {
+        printf("%s", seq);
+        self.flush();
+    }
+
+    // Clears the entire viewport and moves the cursor to row 1, column 1.
+    public void function clear_screen() {
+        printf("\e[2J\e[H");
+        self.flush();
+    }
+
+    // Moves the terminal cursor to 1-based `(row, col)`.
+    public void function move_cursor(int32 row, int32 col) {
+        printf("\e[%d;%dH", row, col);
+    }
+
+    // Sets 24-bit TrueColor foreground RGB `(r, g, b)`.
+    public void function set_fg_rgb(int32 r, int32 g, int32 b) {
+        printf("\x1b[38;2;%d;%d;%dm", r, g, b);
+    }
+
+    // Sets 24-bit TrueColor background RGB `(r, g, b)`.
+    public void function set_bg_rgb(int32 r, int32 g, int32 b) {
+        printf("\x1b[48;2;%d;%d;%dm", r, g, b);
+    }
+
+    // Resets all ANSI text attributes and colors to terminal defaults.
+    public void function reset_style() {
+        printf("\e[0m");
+    }
+
+    // Hides the terminal cursor (useful for flicker-free TUI/game rendering).
+    public void function hide_cursor() {
+        printf("\e[?25l");
+        self.flush();
+    }
+
+    // Restores cursor visibility.
+    public void function show_cursor() {
+        printf("\e[?25h");
+        self.flush();
+    }
+
+    // Non-blocking keyboard poller. Inspects the Win32 console input queue and
+    // returns the next `KEY_EVENT` without blocking. When no key event is
+    // queued (or stdout/stdin is not attached to a console), returns a
+    // `KeyEvent` with `has_event == false`.
+    public KeyEvent function poll_key() {
+        let KeyEvent empty = KeyEvent {
+            has_event: false,
+            key_down: false,
+            virtual_key: 0 as uint16,
+            ch: '\0',
+            modifiers: 0 as uint32
+        };
+        if (!self.has_console) {
+            return empty;
+        }
+        var uint32 pending = 0 as uint32;
+        if (GetNumberOfConsoleInputEvents(self.stdin_handle, &pending) == (0 as int32)) {
+            return empty;
+        }
+        var uint32 remaining = pending;
+        while (remaining > (0 as uint32)) {
+            var WinInputRecord rec = WinInputRecord {
+                event_type: 0 as uint16,
+                reserved_pad: 0 as uint16,
+                key_down: 0 as int32,
+                repeat_count: 0 as uint16,
+                virtual_key_code: 0 as uint16,
+                virtual_scan_code: 0 as uint16,
+                ascii_or_unicode_char: 0 as uint16,
+                control_key_state: 0 as uint32
+            };
+            var uint32 read_count = 0 as uint32;
+            let int32 ok = ReadConsoleInputA(self.stdin_handle, &rec, 1 as uint32, &read_count);
+            if (ok == (0 as int32) || read_count == (0 as uint32)) {
+                return empty;
+            }
+            remaining = remaining - (1 as uint32);
+            // KEY_EVENT == 0x0001
+            if (rec.event_type == (1 as uint16)) {
+                let int ascii_byte = (rec.ascii_or_unicode_char & (0x00FF as uint16)) as int;
+                return KeyEvent {
+                    has_event: true,
+                    key_down: rec.key_down != (0 as int32),
+                    virtual_key: rec.virtual_key_code,
+                    ch: ascii_byte as char,
+                    modifiers: rec.control_key_state
+                };
+            }
+        }
+        return empty;
+    }
+}

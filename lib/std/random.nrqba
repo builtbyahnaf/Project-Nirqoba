@@ -1,0 +1,76 @@
+module random;
+
+// Fast, local-state PCG32 (XSH-RR) pseudorandom number generator.
+//
+// Encapsulates all state inside an `Rng` instance so callers avoid global
+// mutable state, thread contention, and C FFI `rand()` call overhead inside
+// tight game loops, simulations, and procedural generators.
+
+class Rng {
+    private uint64 state;
+    private uint64 inc;
+
+    // Creates a new deterministic PRNG seeded from `seed` on the default stream.
+    public static Rng function new(uint64 seed) {
+        return Rng.with_stream(seed, 1442695040888963407 as uint64);
+    }
+
+    // Creates a new PRNG seeded from `seed` on an independent sequence `stream`.
+    // Distinct stream values produce statistically independent sequences even
+    // when initialized with the same seed.
+    public static Rng function with_stream(uint64 seed, uint64 stream) {
+        let uint64 increment = (stream << (1 as uint64)) | (1 as uint64);
+        var Rng rng = Rng {
+            state: 0 as uint64,
+            inc: increment
+        };
+        let uint32 warm1 = rng.next_u32();
+        rng.state = rng.state + seed;
+        let uint32 warm2 = rng.next_u32();
+        return rng;
+    }
+
+    // Advances the 64-bit LCG state and returns a permuted 32-bit unsigned word.
+    public uint32 function next_u32() {
+        let uint64 oldstate = self.state;
+        self.state = oldstate * (6364136223846793005 as uint64) + self.inc;
+        let uint64 xored = ((oldstate >> (18 as uint64)) ^ oldstate) >> (27 as uint64);
+        let uint32 xorshifted = xored as uint32;
+        let uint32 rot = (oldstate >> (59 as uint64)) as uint32;
+        let uint32 inv_rot = ((0 as uint32) - rot) & (31 as uint32);
+        return (xorshifted >> rot) | (xorshifted << inv_rot);
+    }
+
+    // Returns a 64-bit unsigned value composed from two PCG32 outputs.
+    public uint64 function next_u64() {
+        let uint64 hi = (self.next_u32() as uint64) << (32 as uint64);
+        let uint64 lo = self.next_u32() as uint64;
+        return hi | lo;
+    }
+
+    // Returns a non-negative `int` in `[0, 2^31 - 1]`.
+    public int function next_int() {
+        return (self.next_u32() as int) & 2147483647;
+    }
+
+    // Returns a pseudorandom `int` in the half-open interval `[min_val, max_val)`.
+    // If `max_val <= min_val`, returns `min_val`.
+    public int function range(int min_val, int max_val) {
+        if (max_val <= min_val) {
+            return min_val;
+        }
+        let int span = max_val - min_val;
+        let int offset = (self.next_u32() as int) % span;
+        return min_val + offset;
+    }
+
+    // Returns a pseudorandom `double` uniformly distributed in `[0.0, 1.0)`.
+    public double function next_double() {
+        return (self.next_u32() as double) / 4294967296.0;
+    }
+
+    // Returns a fair pseudorandom boolean (`true` or `false`).
+    public bool function next_bool() {
+        return (self.next_u32() & (1 as uint32)) != (0 as uint32);
+    }
+}
