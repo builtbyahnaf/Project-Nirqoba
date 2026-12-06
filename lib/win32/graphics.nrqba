@@ -126,4 +126,48 @@ public class PixelBuffer {
         self.w = clamped_w;
         self.h = clamped_h;
     }
+
+    // Presents the 32-bit ARGB pixel buffer to the target window via GDI
+    // `SetDIBitsToDevice`, acquiring and releasing the Device Context cleanly.
+    public function present(borrow types.HWND hwnd) -> int32 {
+        if (hwnd == nullptr) {
+            return 0 as int32;
+        }
+        let types.HDC hdc = user32.GetDC(hwnd);
+        if (hdc == nullptr) {
+            return 0 as int32;
+        }
+        var types.BITMAPINFO bmi = types.BITMAPINFO {
+            bmiHeader: types.BITMAPINFOHEADER {
+                biSize: sizeof(types.BITMAPINFOHEADER) as types.DWORD,
+                biWidth: self.w as types.LONG,
+                biHeight: ((0 as int32) - self.h) as types.LONG,
+                biPlanes: 1 as types.WORD,
+                biBitCount: 32 as types.WORD,
+                biCompression: types.BI_RGB,
+                biSizeImage: 0 as types.DWORD,
+                biXPelsPerMeter: 0 as types.LONG,
+                biYPelsPerMeter: 0 as types.LONG,
+                biClrUsed: 0 as types.DWORD,
+                biClrImportant: 0 as types.DWORD
+            },
+            bmiColors: 0 as types.DWORD
+        };
+        let int32 lines = gdi32.SetDIBitsToDevice(
+            hdc,
+            0 as int32,
+            0 as int32,
+            self.w as types.DWORD,
+            self.h as types.DWORD,
+            0 as int32,
+            0 as int32,
+            0 as types.UINT,
+            self.h as types.UINT,
+            &self.pixels[0],
+            &bmi,
+            types.DIB_RGB_COLORS
+        );
+        user32.ReleaseDC(hwnd, hdc);
+        return lines;
+    }
 }
