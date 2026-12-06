@@ -11,6 +11,26 @@ import gdi32;
 // previous backing array on `resize()` and frees the final buffer when the
 // `PixelBuffer` goes out of scope.
 
+// Software ARGB alpha-blending formula:
+//   Result = (Src * A + Dest * (255 - A)) / 255 per RGB channel.
+public uint32 function blend_argb_pixel(uint32 src, uint32 dst) {
+    let uint32 a = (src >> (24 as uint32)) & (255 as uint32);
+    let uint32 inv_a = (255 as uint32) - a;
+    let uint32 sr = (src >> (16 as uint32)) & (255 as uint32);
+    let uint32 sg = (src >> (8 as uint32)) & (255 as uint32);
+    let uint32 sb = src & (255 as uint32);
+    let uint32 dr = (dst >> (16 as uint32)) & (255 as uint32);
+    let uint32 dg = (dst >> (8 as uint32)) & (255 as uint32);
+    let uint32 db = dst & (255 as uint32);
+    let uint32 rr = (sr * a + dr * inv_a) / (255 as uint32);
+    let uint32 rg = (sg * a + dg * inv_a) / (255 as uint32);
+    let uint32 rb = (sb * a + db * inv_a) / (255 as uint32);
+    return ((255 as uint32) << (24 as uint32)) |
+           (rr << (16 as uint32)) |
+           (rg << (8 as uint32)) |
+           rb;
+}
+
 public class PixelBuffer {
     private owned ptr uint32 pixels;
     private int32 w;
