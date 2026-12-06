@@ -1,0 +1,71 @@
+import types;
+import user32;
+import time;
+import graphics;
+import win32;
+
+int function main() {
+    // Verify exact Win32 x64 GDI struct layouts.
+    print(sizeof(types.BITMAPINFOHEADER));
+    print(sizeof(types.BITMAPINFO));
+
+    var win32.NativeWindow window = win32.NativeWindow.create(
+        "NirqobaWin32GdiFixtureClass",
+        "Nirqoba GDI PixelBuffer Loop",
+        800 as int32,
+        600 as int32,
+        false
+    );
+    if (!window.is_valid()) {
+        print("window_failed");
+        return 1;
+    }
+
+    var time.Timer timer = time.Timer.create();
+    if (timer.frequency() <= (0 as int64)) {
+        print("timer_failed");
+        return 2;
+    }
+    print("timer_ok");
+
+    var graphics.PixelBuffer buffer = graphics.PixelBuffer.create(
+        800 as int32,
+        600 as int32
+    );
+    print(buffer.pixel_count());
+
+    var int frames = 0;
+    var double accum_sec = 0.0;
+    while (window.poll_events()) {
+        let double dt = timer.tick_seconds();
+        if (dt >= 0.0) {
+            accum_sec = accum_sec + dt;
+        }
+
+        if (user32.is_key_down(user32.VK_ESCAPE)) {
+            window.request_close();
+        }
+
+        let uint32 phase = ((frames * 16) as uint32) + ((accum_sec * 60.0) as uint32);
+        buffer.fill_gradient(phase);
+        buffer.present(window.handle());
+
+        // Exercise CDMM-safe resize (releases previous 800x600 block cleanly).
+        if (frames == 1) {
+            buffer.resize(320 as int32, 240 as int32);
+            print(buffer.pixel_count());
+        }
+
+        frames = frames + 1;
+        if (frames >= 4) {
+            window.request_close();
+        }
+        if (frames > 1000) {
+            print("timeout");
+            return 3;
+        }
+    }
+
+    print("graphics_loop_ok");
+    return 0;
+}
