@@ -1,0 +1,20 @@
+import geom;
+
+int function point_sum(geom.Point p) {
+    return p.x + p.y;
+}
+
+int function main() {
+    let geom.Point p1 = geom.make_point(1, 2);
+    let geom.Point p2 = geom.Point { x: 4, y: 6 };
+    let geom.Segment s1 = geom.make_segment(p1, p2);
+    let geom.Segment s2 = geom.Segment { start: p1, end: p2 };
+
+    print(p1.x);
+    print(p2.y);
+    print(s1.start.y);
+    print(s2.end.x);
+    print(point_sum(p2));
+    print(geom.span_sum(s1));
+    return 0;
+}

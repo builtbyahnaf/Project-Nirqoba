@@ -1,0 +1,7 @@
+import alpha;
+import beta;
+
+int function main() {
+    let alpha.Token wrong = beta.Token.new(1);
+    return 0;
+}

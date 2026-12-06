@@ -1,0 +1,24 @@
+import alpha;
+import beta;
+
+int function read_alpha(alpha.Token t) {
+    return t.value();
+}
+
+int function read_beta(beta.Token t) {
+    return t.value();
+}
+
+int function main() {
+    let alpha.Token a = alpha.Token.new(3);
+    let beta.Token b = beta.Token::new(4);
+    let alpha.Holder h = alpha.Holder.new(7);
+    let alpha.Token from_h = h.take();
+
+    print(a.value());
+    print(b.value());
+    print(from_h.value());
+    print(read_alpha(a));
+    print(read_beta(b));
+    return 0;
+}

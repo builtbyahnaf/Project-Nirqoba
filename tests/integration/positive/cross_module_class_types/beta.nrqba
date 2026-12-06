@@ -1,0 +1,14 @@
+module beta;
+
+// Same bare class name `Token` as `alpha.Token` to verify module isolation.
+class Token {
+    private int id;
+
+    public static function new(int id) -> Token {
+        return Token { id: id };
+    }
+
+    public int function value() {
+        return self.id * 100;
+    }
+}

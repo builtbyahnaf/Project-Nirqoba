@@ -1,10 +1,10 @@
 import terminal;
 
 int function main() {
-    var term = terminal.Terminal.new();
+    var terminal.Terminal term = terminal.Terminal.new();
     // Under redirected stdout in CI/tests, `is_tty()` is false and `poll_key()`
-    // returns immediately with `has_event == false` without blocking.
-    let ev = term.poll_key();
+    // returns immediately with `is_present() == false` without blocking.
+    let terminal.KeyEvent ev = term.poll_key();
     print(ev.is_present());
     print(term.is_raw_mode());
     term.flush();

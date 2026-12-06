@@ -1,0 +1,25 @@
+module alpha;
+
+class Token {
+    private int id;
+
+    public static function new(int id) -> Token {
+        return Token { id: id };
+    }
+
+    public int function value() {
+        return self.id + 10;
+    }
+}
+
+class Holder {
+    private Token inner;
+
+    public static function new(int id) -> Holder {
+        return Holder { inner: Token.new(id) };
+    }
+
+    public Token function take() {
+        return self.inner;
+    }
+}

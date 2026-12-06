@@ -1,0 +1,23 @@
+module geom;
+
+struct Point {
+    public int x;
+    public int y;
+}
+
+struct Segment {
+    public Point start;
+    public Point end;
+}
+
+public Point function make_point(int x, int y) {
+    return Point { x: x, y: y };
+}
+
+public Segment function make_segment(Point a, Point b) {
+    return Segment { start: a, end: b };
+}
+
+public int function span_sum(Segment s) {
+    return (s.end.x - s.start.x) + (s.end.y - s.start.y);
+}

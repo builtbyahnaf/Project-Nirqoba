@@ -1,0 +1,9 @@
+module beta;
+
+class Token {
+    private int id;
+
+    public static function new(int id) -> Token {
+        return Token { id: id };
+    }
+}
