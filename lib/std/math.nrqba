@@ -34,3 +34,5 @@ public extern "C" __cdecl float function sinf(float x);
 public extern "C" __cdecl float function cosf(float x);
 public extern "C" __cdecl float function tanf(float x);
 public extern "C" __cdecl float function sqrtf(float x);
+public extern "C" __cdecl float function atan2f(float y, float x);
+public extern "C" __cdecl float function powf(float base, float exp);
