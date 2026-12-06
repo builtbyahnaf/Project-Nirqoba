@@ -1,0 +1,11 @@
+﻿module math;
+
+// Standard mathematics, trigonometry, and 2D physics primitives for Nirqoba.
+// Backed by standard C math library (libucrt / libm) extern bindings.
+
+public const double PI = 3.14159265358979323846;
+public const double TAU = 6.28318530717958647692;
+public const double HALF_PI = 1.57079632679489661923;
+public const double E = 2.71828182845904523536;
+public const double DEG_TO_RAD = 0.01745329251994329577;
+public const double RAD_TO_DEG = 57.29577951308232087680;
