@@ -1,0 +1,5 @@
+{
+  "mode": "project_run",
+  "expect_exit": 0,
+  "expect_stdout": "0\n200\n100\n100\n255\n0\nclip_ok\n"
+}

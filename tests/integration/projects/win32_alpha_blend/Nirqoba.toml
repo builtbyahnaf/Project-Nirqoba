@@ -1,0 +1,11 @@
+[package]
+name = "win32_alpha_blend"
+version = "0.995.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "win32_alpha_blend"
+path = "src/main.nrqba"
+
+[dependencies]
+win32 = { path = "../../../../lib/win32" }

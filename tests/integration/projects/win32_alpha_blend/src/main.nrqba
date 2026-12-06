@@ -1,0 +1,45 @@
+import graphics;
+
+int function main() {
+    var graphics.PixelBuffer canvas = graphics.PixelBuffer.create(8 as int32, 8 as int32);
+    // Solid blue background (R=0, G=0, B=200).
+    canvas.clear(graphics.PixelBuffer.pack_rgb(0 as uint32, 0 as uint32, 200 as uint32));
+
+    var graphics.PixelBuffer sprite = graphics.PixelBuffer.create(3 as int32, 1 as int32);
+    // Pixel 0: fully transparent red (A=0) -> leaves destination blue untouched.
+    sprite.set_pixel(0 as int32, 0 as int32,
+        graphics.PixelBuffer.pack_argb(0 as uint32, 255 as uint32, 0 as uint32, 0 as uint32));
+    // Pixel 1: ~50% alpha red (A=128, R=200) over (R=0, B=200) -> R=100, B=99..100.
+    sprite.set_pixel(1 as int32, 0 as int32,
+        graphics.PixelBuffer.pack_argb(128 as uint32, 200 as uint32, 0 as uint32, 0 as uint32));
+    // Pixel 2: fully opaque red (A=255, R=255, G=0, B=0).
+    sprite.set_pixel(2 as int32, 0 as int32,
+        graphics.PixelBuffer.pack_argb(255 as uint32, 255 as uint32, 0 as uint32, 0 as uint32));
+
+    canvas.blit_alpha(&sprite, 2, 2);
+
+    let uint32 p0 = canvas.get_pixel(2 as int32, 2 as int32);
+    let uint32 p1 = canvas.get_pixel(3 as int32, 2 as int32);
+    let uint32 p2 = canvas.get_pixel(4 as int32, 2 as int32);
+
+    // p0: transparent -> R=0, B=200
+    print(((p0 >> (16 as uint32)) & (255 as uint32)) as int);
+    print((p0 & (255 as uint32)) as int);
+    // p1: (200 * 128 + 0 * 127) / 255 = 100, (0 * 128 + 200 * 127) / 255 = 99 -> check R=100, G+B=99+1? wait: (200*127)/255 = 99
+    // Let's print R of p1 and exact formula check:
+    let uint32 p1_r = (p1 >> (16 as uint32)) & (255 as uint32);
+    let uint32 p1_b = p1 & (255 as uint32);
+    print(p1_r as int);
+    print((p1_b + (1 as uint32)) as int);
+    // p2: opaque -> R=255, B=0
+    print(((p2 >> (16 as uint32)) & (255 as uint32)) as int);
+    print((p2 & (255 as uint32)) as int);
+
+    // Off-screen clipping on all four edges must not crash or corrupt memory.
+    canvas.blit_alpha(&sprite, -2, -1);
+    canvas.blit_alpha(&sprite, 7, 7);
+    canvas.blit_alpha(&sprite, -100, -100);
+    canvas.blit_alpha(&sprite, 100, 100);
+    print("clip_ok");
+    return 0;
+}
