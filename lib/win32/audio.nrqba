@@ -10,3 +10,8 @@ public const uint32 SND_NODEFAULT = 0x0002;
 public const uint32 SND_LOOP = 0x0008;
 public const uint32 SND_NOSTOP = 0x0010;
 public const uint32 SND_FILENAME = 0x00020000;
+public extern "C" __stdcall types.BOOL function PlaySoundA(
+    types.LPCSTR pszSound,
+    types.HINSTANCE hmod,
+    types.DWORD fdwSound
+);
