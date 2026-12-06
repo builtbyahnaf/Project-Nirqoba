@@ -21,3 +21,14 @@ public bool function play_sound(string path) {
     let types.DWORD flags = (SND_FILENAME | SND_ASYNC | SND_NODEFAULT) as types.DWORD;
     return PlaySoundA(path, nullptr, flags) != (0 as types.BOOL);
 }
+// Plays a .wav sound asynchronously in a continuous background loop.
+public bool function play_sound_loop(string path) {
+    let types.DWORD flags =
+        (SND_FILENAME | SND_ASYNC | SND_LOOP | SND_NODEFAULT) as types.DWORD;
+    return PlaySoundA(path, nullptr, flags) != (0 as types.BOOL);
+}
+
+// Immediately stops any active asynchronous PlaySoundA playback.
+public void function stop_sound() {
+    PlaySoundA(nullptr, nullptr, 0 as types.DWORD);
+}
