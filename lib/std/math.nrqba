@@ -25,3 +25,4 @@ public double function abs(double x) {
 }
 
 public extern "C" __cdecl double function floor(double x);
+public extern "C" __cdecl double function ceil(double x);
