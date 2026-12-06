@@ -1,0 +1,129 @@
+module graphics;
+
+import types;
+import user32;
+import gdi32;
+
+// CDMM-owned 32-bit ARGB/XRGB software pixel buffer with native Win32 GDI
+// presentation via `SetDIBitsToDevice`.
+//
+// `pixels` is declared `owned ptr uint32`, so CDMM automatically releases the
+// previous backing array on `resize()` and frees the final buffer when the
+// `PixelBuffer` goes out of scope.
+
+public class PixelBuffer {
+    private owned ptr uint32 pixels;
+    private int32 w;
+    private int32 h;
+
+    public static function pack_rgb(uint32 r, uint32 g, uint32 b) -> uint32 {
+        let uint32 alpha = (255 as uint32) << (24 as uint32);
+        let uint32 red = (r & (255 as uint32)) << (16 as uint32);
+        let uint32 green = (g & (255 as uint32)) << (8 as uint32);
+        let uint32 blue = b & (255 as uint32);
+        return alpha | red | green | blue;
+    }
+
+    public static function create(int32 width, int32 height) -> PixelBuffer {
+        var int32 clamped_w = width;
+        var int32 clamped_h = height;
+        if (clamped_w < (1 as int32)) {
+            clamped_w = 1 as int32;
+        }
+        if (clamped_h < (1 as int32)) {
+            clamped_h = 1 as int32;
+        }
+        let int count = (clamped_w as int) * (clamped_h as int);
+        var ptr uint32 block = memory.allocate<uint32>(sizeof(uint32) * count);
+        var int i = 0;
+        while (i < count) {
+            block[i] = 0 as uint32;
+            i = i + 1;
+        }
+        return PixelBuffer {
+            pixels: block,
+            w: clamped_w,
+            h: clamped_h
+        };
+    }
+
+    public function width() -> int32 {
+        return self.w;
+    }
+
+    public function height() -> int32 {
+        return self.h;
+    }
+
+    public function pixel_count() -> int {
+        return (self.w as int) * (self.h as int);
+    }
+
+    public function clear(uint32 color) -> void {
+        let int count = (self.w as int) * (self.h as int);
+        var int i = 0;
+        while (i < count) {
+            self.pixels[i] = color;
+            i = i + 1;
+        }
+    }
+
+    public function set_pixel(int32 x, int32 y, uint32 color) -> void {
+        if (x < (0 as int32) || y < (0 as int32) || x >= self.w || y >= self.h) {
+            return;
+        }
+        let int idx = (y as int) * (self.w as int) + (x as int);
+        self.pixels[idx] = color;
+    }
+
+    public function get_pixel(int32 x, int32 y) -> uint32 {
+        if (x < (0 as int32) || y < (0 as int32) || x >= self.w || y >= self.h) {
+            return 0 as uint32;
+        }
+        let int idx = (y as int) * (self.w as int) + (x as int);
+        return self.pixels[idx];
+    }
+
+    public function fill_gradient(uint32 phase) -> void {
+        var int32 y = 0 as int32;
+        while (y < self.h) {
+            let int row = (y as int) * (self.w as int);
+            let uint32 g = ((y as uint32) + phase) & (255 as uint32);
+            var int32 x = 0 as int32;
+            while (x < self.w) {
+                let uint32 r = ((x as uint32) + phase) & (255 as uint32);
+                let uint32 b = (255 as uint32) - g;
+                let uint32 pixel = ((255 as uint32) << (24 as uint32)) |
+                                   (r << (16 as uint32)) |
+                                   (g << (8 as uint32)) |
+                                   b;
+                self.pixels[row + (x as int)] = pixel;
+                x = x + (1 as int32);
+            }
+            y = y + (1 as int32);
+        }
+    }
+
+    // Reallocates the backing buffer cleanly; reassigning `self.pixels` triggers
+    // deterministic CDMM release of the previous pixel allocation.
+    public function resize(int32 new_width, int32 new_height) -> void {
+        var int32 clamped_w = new_width;
+        var int32 clamped_h = new_height;
+        if (clamped_w < (1 as int32)) {
+            clamped_w = 1 as int32;
+        }
+        if (clamped_h < (1 as int32)) {
+            clamped_h = 1 as int32;
+        }
+        let int count = (clamped_w as int) * (clamped_h as int);
+        var ptr uint32 next = memory.allocate<uint32>(sizeof(uint32) * count);
+        var int i = 0;
+        while (i < count) {
+            next[i] = 0 as uint32;
+            i = i + 1;
+        }
+        self.pixels = next;
+        self.w = clamped_w;
+        self.h = clamped_h;
+    }
+}
