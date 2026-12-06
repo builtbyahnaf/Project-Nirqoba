@@ -32,3 +32,5 @@ public extern "C" __cdecl double function fmod(double x, double y);
 // Single-precision (32-bit float) C math library bindings.
 public extern "C" __cdecl float function sinf(float x);
 public extern "C" __cdecl float function cosf(float x);
+public extern "C" __cdecl float function tanf(float x);
+public extern "C" __cdecl float function sqrtf(float x);
