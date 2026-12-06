@@ -1,0 +1,145 @@
+module win32;
+
+import types;
+import user32;
+
+// Native Win32 window procedure and non-blocking game event loop wrapper.
+
+// Standard Win32 `WNDPROC` callback invoked synchronously by `CreateWindowExA`
+// and `DispatchMessageA`. Handles `WM_DESTROY` by posting `WM_QUIT` and routes
+// all other messages to `DefWindowProcA`.
+public types.LRESULT function window_proc(
+    borrow types.HWND hwnd,
+    types.UINT msg,
+    uint64 wparam,
+    int64 lparam
+) {
+    if (msg == types.WM_DESTROY) {
+        user32.PostQuitMessage(0 as int32);
+        return 0 as types.LRESULT;
+    }
+    return user32.DefWindowProcA(hwnd, msg, wparam, lparam);
+}
+
+// Encapsulates a native Win32 `HWND` and exposes a non-blocking `poll_events`
+// loop suitable for real-time game and application rendering.
+public class NativeWindow {
+    private types.HWND hwnd;
+    private types.HINSTANCE hinstance;
+    private bool closed;
+
+    // Registers the window class and creates a native Win32 window.
+    // Pass `visible = false` for offscreen or headless CI verification.
+    public static function create(
+        string class_name,
+        string title,
+        int32 width,
+        int32 height,
+        bool visible
+    ) -> NativeWindow {
+        let types.HINSTANCE hinst = user32.GetModuleHandleA(nullptr);
+        var types.WNDCLASSEXA wc = types.WNDCLASSEXA {
+            cbSize: sizeof(types.WNDCLASSEXA) as types.UINT,
+            style: (types.CS_HREDRAW | types.CS_VREDRAW) as types.UINT,
+            lpfnWndProc: window_proc,
+            cbClsExtra: 0 as int32,
+            cbWndExtra: 0 as int32,
+            hInstance: hinst,
+            hIcon: nullptr,
+            hCursor: nullptr,
+            hbrBackground: nullptr,
+            lpszMenuName: nullptr,
+            lpszClassName: class_name,
+            hIconSm: nullptr
+        };
+        user32.RegisterClassExA(&wc);
+
+        let types.HWND created = user32.CreateWindowExA(
+            0 as types.DWORD,
+            class_name,
+            title,
+            types.WS_OVERLAPPEDWINDOW,
+            types.CW_USEDEFAULT,
+            types.CW_USEDEFAULT,
+            width,
+            height,
+            nullptr,
+            nullptr,
+            hinst,
+            nullptr
+        );
+
+        if (created != nullptr) {
+            if (visible) {
+                user32.ShowWindow(created, types.SW_SHOW);
+            } else {
+                user32.ShowWindow(created, types.SW_HIDE);
+            }
+        }
+
+        return NativeWindow {
+            hwnd: created,
+            hinstance: hinst,
+            closed: created == nullptr
+        };
+    }
+
+    public function is_valid() -> bool {
+        return self.hwnd != nullptr;
+    }
+
+    public function handle() -> types.HWND {
+        return self.hwnd;
+    }
+
+    public function show() -> void {
+        if (self.hwnd != nullptr) {
+            user32.ShowWindow(self.hwnd, types.SW_SHOW);
+        }
+    }
+
+    // Requests clean window shutdown by posting `WM_CLOSE`, which triggers
+    // `DefWindowProcA` -> `DestroyWindow` -> `window_proc(WM_DESTROY)` ->
+    // `PostQuitMessage(0)` -> `WM_QUIT`.
+    public function request_close() -> void {
+        if (self.hwnd != nullptr && !self.closed) {
+            user32.PostMessageA(
+                self.hwnd,
+                types.WM_CLOSE,
+                0 as types.WPARAM,
+                0 as types.LPARAM
+            );
+        }
+    }
+
+    // Drains all pending messages using `PeekMessageA(..., PM_REMOVE)`,
+    // translating and dispatching each message. Returns `false` when `WM_QUIT`
+    // (`0x0012`) is received so the caller's game loop exits cleanly.
+    public function poll_events() -> bool {
+        if (self.closed) {
+            return false;
+        }
+        var types.MSG msg = types.MSG {
+            hwnd: nullptr,
+            message: 0 as types.UINT,
+            wParam: 0 as types.WPARAM,
+            lParam: 0 as types.LPARAM,
+            time: 0 as types.DWORD,
+            pt: types.POINT { x: 0 as types.LONG, y: 0 as types.LONG }
+        };
+        while (user32.PeekMessageA(
+                   &msg,
+                   nullptr,
+                   0 as types.UINT,
+                   0 as types.UINT,
+                   types.PM_REMOVE) != (0 as types.BOOL)) {
+            if (msg.message == types.WM_QUIT) {
+                self.closed = true;
+                return false;
+            }
+            user32.TranslateMessage(&msg);
+            user32.DispatchMessageA(&msg);
+        }
+        return !self.closed;
+    }
+}
