@@ -92,6 +92,36 @@ public class PixelBuffer {
         return self.pixels[idx];
     }
 
+    public function fill_rect(
+        int32 rx,
+        int32 ry,
+        int32 rw,
+        int32 rh,
+        uint32 color
+    ) -> void {
+        if (rw <= (0 as int32) || rh <= (0 as int32)) {
+            return;
+        }
+        var int32 x0 = rx;
+        var int32 y0 = ry;
+        var int32 x1 = rx + rw;
+        var int32 y1 = ry + rh;
+        if (x0 < (0 as int32)) { x0 = 0 as int32; }
+        if (y0 < (0 as int32)) { y0 = 0 as int32; }
+        if (x1 > self.w) { x1 = self.w; }
+        if (y1 > self.h) { y1 = self.h; }
+        var int32 y = y0;
+        while (y < y1) {
+            let int row = (y as int) * (self.w as int);
+            var int32 x = x0;
+            while (x < x1) {
+                self.pixels[row + (x as int)] = color;
+                x = x + (1 as int32);
+            }
+            y = y + (1 as int32);
+        }
+    }
+
     public function fill_gradient(uint32 phase) -> void {
         var int32 y = 0 as int32;
         while (y < self.h) {
