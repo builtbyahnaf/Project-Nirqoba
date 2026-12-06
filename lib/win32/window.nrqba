@@ -88,8 +88,12 @@ public class NativeWindow {
         return self.hwnd != nullptr;
     }
 
-    public function handle() -> types.HWND {
-        return self.hwnd;
+    public function destroy() -> void {
+        if (self.hwnd != nullptr) {
+            user32.DestroyWindow(self.hwnd);
+            self.hwnd = nullptr;
+            self.closed = true;
+        }
     }
 
     public function show() -> void {
