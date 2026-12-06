@@ -32,8 +32,7 @@ graphics.PixelBuffer function decode_sprite(borrow ptr list.List<uint8> raw) {
 }
 
 int function main() {
-    // 1. Load binary sprite asset via runtime 
-rq_fs_read_bytes.
+    // 1. Load binary sprite asset via runtime `nrq_fs_read_bytes`.
     var graphics.PixelBuffer sprite = graphics.PixelBuffer.create(2 as int32, 2 as int32);
     var int asset_len = 0;
     let result.Result<list.List<uint8>, int> loaded = fs.read_bytes("assets/sprite.bin");
