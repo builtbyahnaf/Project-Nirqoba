@@ -11,14 +11,14 @@ class Rng {
     private uint64 inc;
 
     // Creates a new deterministic PRNG seeded from `seed` on the default stream.
-    public static Rng function new(uint64 seed) {
+    public static function new(uint64 seed) -> Rng {
         return Rng.with_stream(seed, 1442695040888963407 as uint64);
     }
 
     // Creates a new PRNG seeded from `seed` on an independent sequence `stream`.
     // Distinct stream values produce statistically independent sequences even
     // when initialized with the same seed.
-    public static Rng function with_stream(uint64 seed, uint64 stream) {
+    public static function with_stream(uint64 seed, uint64 stream) -> Rng {
         let uint64 increment = (stream << (1 as uint64)) | (1 as uint64);
         var Rng rng = Rng {
             state: 0 as uint64,

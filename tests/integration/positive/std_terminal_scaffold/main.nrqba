@@ -4,8 +4,8 @@ int function main() {
     var term = terminal.Terminal.new();
     // Under redirected stdout in CI/tests, `is_tty()` is false and `poll_key()`
     // returns immediately with `has_event == false` without blocking.
-    let terminal.KeyEvent ev = term.poll_key();
-    print(ev.has_event);
+    let ev = term.poll_key();
+    print(ev.is_present());
     print(term.is_raw_mode());
     term.flush();
     print("term_ok");

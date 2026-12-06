@@ -28,15 +28,45 @@ extern "C" int32 function GetNumberOfConsoleInputEvents(ptr byte handle, ptr uin
 extern "C" int32 function ReadConsoleInputA(ptr byte handle, ptr WinInputRecord buffer, uint32 length, ptr uint32 events_read);
 extern "C" int32 function FlushFileBuffers(ptr byte handle);
 extern "C" int32 function printf(ptr byte format, ...);
-extern "C" int32 function fflush(ptr byte stream);
+extern "C" int32 function fflush(int64 stream);
 
 // High-level keyboard event returned by `Terminal.poll_key()`.
-struct KeyEvent {
-    public bool has_event;
-    public bool key_down;
-    public uint16 virtual_key;
-    public char ch;
-    public uint32 modifiers;
+class KeyEvent {
+    private bool present;
+    private bool down;
+    private uint16 vkey;
+    private char key_char;
+    private uint32 ctrl_state;
+
+    public static function empty() -> KeyEvent {
+        return KeyEvent {
+            present: false,
+            down: false,
+            vkey: 0 as uint16,
+            key_char: '\0',
+            ctrl_state: 0 as uint32
+        };
+    }
+
+    public bool function is_present() {
+        return self.present;
+    }
+
+    public bool function is_key_down() {
+        return self.down;
+    }
+
+    public uint16 function key_code() {
+        return self.vkey;
+    }
+
+    public char function character() {
+        return self.key_char;
+    }
+
+    public uint32 function modifiers() {
+        return self.ctrl_state;
+    }
 }
 
 // Manages Win32 console handles, original mode restoration, ANSI output,
@@ -51,7 +81,7 @@ class Terminal {
 
     // Initializes a `Terminal` bound to the current process's stdin/stdout
     // handles and snapshots their initial Win32 console modes.
-    public static Terminal function new() {
+    public static function new() -> Terminal {
         let ptr byte in_h = GetStdHandle((0 - 10) as int32);
         let ptr byte out_h = GetStdHandle((0 - 11) as int32);
         var uint32 in_mode = 0 as uint32;
@@ -116,7 +146,7 @@ class Terminal {
 
     // Flushes buffered ANSI/text output to the terminal immediately.
     public void function flush() {
-        fflush(nullptr);
+        fflush(0 as int64);
         if (self.has_console) {
             FlushFileBuffers(self.stdout_handle);
         }
@@ -168,22 +198,15 @@ class Terminal {
 
     // Non-blocking keyboard poller. Inspects the Win32 console input queue and
     // returns the next `KEY_EVENT` without blocking. When no key event is
-    // queued (or stdout/stdin is not attached to a console), returns a
-    // `KeyEvent` with `has_event == false`.
+    // queued (or stdout/stdin is not attached to a console), returns an empty
+    // `KeyEvent` (`ev.is_present() == false`).
     public KeyEvent function poll_key() {
-        let KeyEvent empty = KeyEvent {
-            has_event: false,
-            key_down: false,
-            virtual_key: 0 as uint16,
-            ch: '\0',
-            modifiers: 0 as uint32
-        };
         if (!self.has_console) {
-            return empty;
+            return KeyEvent.empty();
         }
         var uint32 pending = 0 as uint32;
         if (GetNumberOfConsoleInputEvents(self.stdin_handle, &pending) == (0 as int32)) {
-            return empty;
+            return KeyEvent.empty();
         }
         var uint32 remaining = pending;
         while (remaining > (0 as uint32)) {
@@ -200,21 +223,21 @@ class Terminal {
             var uint32 read_count = 0 as uint32;
             let int32 ok = ReadConsoleInputA(self.stdin_handle, &rec, 1 as uint32, &read_count);
             if (ok == (0 as int32) || read_count == (0 as uint32)) {
-                return empty;
+                return KeyEvent.empty();
             }
             remaining = remaining - (1 as uint32);
             // KEY_EVENT == 0x0001
             if (rec.event_type == (1 as uint16)) {
                 let int ascii_byte = (rec.ascii_or_unicode_char & (0x00FF as uint16)) as int;
                 return KeyEvent {
-                    has_event: true,
-                    key_down: rec.key_down != (0 as int32),
-                    virtual_key: rec.virtual_key_code,
-                    ch: ascii_byte as char,
-                    modifiers: rec.control_key_state
+                    present: true,
+                    down: rec.key_down != (0 as int32),
+                    vkey: rec.virtual_key_code,
+                    key_char: ascii_byte as char,
+                    ctrl_state: rec.control_key_state
                 };
             }
         }
-        return empty;
+        return KeyEvent.empty();
     }
 }
