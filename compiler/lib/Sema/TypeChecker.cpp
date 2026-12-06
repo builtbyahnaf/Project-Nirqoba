@@ -950,7 +950,12 @@ bool TypeChecker::is_drop_interface(const std::string& name) const {
 const FunctionDecl* TypeChecker::find_destructor(
     const std::string& type_name) const {
   const auto found = destructors_.find(type_name);
-  return found != destructors_.end() ? found->second : nullptr;
+  if (found != destructors_.end()) return found->second;
+  if (type_name.find('.') == std::string::npos && !current_module_.empty()) {
+    const auto local = destructors_.find(current_module_ + "." + type_name);
+    if (local != destructors_.end()) return local->second;
+  }
+  return nullptr;
 }
 
 void TypeChecker::register_generic_impl(const ImplDecl& impl, Program& program) {
@@ -1105,14 +1110,16 @@ void TypeChecker::check_impls(Program& program) {
       }
       continue;
     }
-    if (find_struct(impl->target_name()) == nullptr) {
+    const StructInfo* target_info = find_struct(impl->target_name());
+    if (target_info == nullptr) {
       diagnostics_.error(diag::kUndefinedName, impl->location(),
                          "unknown type '" + impl->target_name() +
                              "' in 'impl " + iface->name + " for " +
                              impl->target_name() + "'");
       continue;
     }
-    const std::string key = iface->name + " for " + impl->target_name();
+    const std::string target_canonical = canonical_struct_name(*target_info);
+    const std::string key = iface->name + " for " + target_canonical;
     if (impls_.count(key) != 0) {
       diagnostics_.error(diag::kDuplicateName, impl->location(),
                          "'" + impl->target_name() + "' already implements '" +
@@ -1122,7 +1129,7 @@ void TypeChecker::check_impls(Program& program) {
 
     ImplInfo info;
     info.interface_name = iface->name;
-    info.target_name = impl->target_name();
+    info.target_name = target_canonical;
     for (const Program::ImplMethodLink& link : program.impl_methods()) {
       if (link.interface_name != impl->interface_name() ||
           link.target_name != impl->target_name() || link.declaration == nullptr)
@@ -1157,7 +1164,12 @@ void TypeChecker::check_impls(Program& program) {
                              "arrives as its implicit receiver");
         }
         const_cast<FunctionDecl&>(body).mark_destructor();
-        destructors_[impl->target_name()] = &body;
+        destructors_[target_canonical] = &body;
+        if (target_canonical != impl->target_name() &&
+            (target_info->module_name.empty() ||
+             target_info->module_name == entry_module_)) {
+          destructors_[impl->target_name()] = &body;
+        }
       }
       // The implementation is recorded so a bound on `Drop` answers true, but its
       // method is deliberately not added to the type's ordinary methods: a
@@ -1178,8 +1190,9 @@ void TypeChecker::check_impls(Program& program) {
                                "(rhs)'");
       }
       impls_[key] = info;
-      ClassInfo& owner = classes_[impl->target_name()];
-      owner.name = impl->target_name();
+      ClassInfo& owner = classes_[target_canonical];
+      owner.name = target_info->name;
+      if (owner.module_name.empty()) owner.module_name = target_info->module_name;
       for (const auto& entry : impls_[key].methods)
         owner.methods[entry.first] = entry.second;
       continue;
@@ -1245,8 +1258,9 @@ void TypeChecker::check_impls(Program& program) {
     impls_[key] = info;
     // The methods are also the type's own: `circle.area()` resolves statically to
     // the same body the vtable entry points at.
-    ClassInfo& owner = classes_[impl->target_name()];
-    owner.name = impl->target_name();
+    ClassInfo& owner = classes_[target_canonical];
+    owner.name = target_info->name;
+    if (owner.module_name.empty()) owner.module_name = target_info->module_name;
     for (const auto& entry : impls_[key].methods)
       owner.methods[entry.first] = entry.second;
   }
@@ -1432,12 +1446,12 @@ void TypeChecker::resolve_non_generic_adts(const Program& program,
 // A class's fields are the shape of its instances, so they register as a struct
 // type; its methods were flattened into program functions when the body was
 // parsed, and this links each one back to the class it belongs to.
-void TypeChecker::register_classes(Program& program) {
+void TypeChecker::register_classes(Program& program, bool register_bare) {
   for (const auto& decl : program.classes()) {
     // `class Box<T>` is a template: it has no layout of its own, only its
     // instances do, so it registers as one generic struct.
     if (decl->is_generic()) {
-      register_generic_class(*decl, program);
+      register_generic_class(*decl, program, register_bare);
       continue;
     }
     unordered_set<string> seen_fields;
@@ -1454,22 +1468,45 @@ void TypeChecker::register_classes(Program& program) {
     info.location = decl->location();
     info.module_name = current_module_;
     info.visibility = decl->visibility();
-    if (!current_module_.empty()) structs_.emplace(current_module_ + "." + decl->name(), info);
-    structs_.emplace(decl->name(), info);
-    classes_[decl->name()].name = decl->name();
-    classes_[decl->name()].module_name = current_module_;
+    const std::string qualified =
+        current_module_.empty() ? decl->name() : current_module_ + "." + decl->name();
+    if (!structs_.emplace(qualified, info).second) {
+      diagnostics_.error(diag::kDuplicateName, decl->location(),
+                         "class '" + decl->name() + "' is already defined in module '" +
+                             current_module_ + "'");
+    }
+    if (register_bare && qualified != decl->name()) {
+      structs_.emplace(decl->name(), info);
+    }
+    ClassInfo& cinfo = classes_[qualified];
+    cinfo.name = decl->name();
+    cinfo.module_name = current_module_;
+    if (register_bare && qualified != decl->name()) {
+      ClassInfo& bare_info = classes_[decl->name()];
+      bare_info.name = decl->name();
+      bare_info.module_name = current_module_;
+    }
   }
   for (const Program::MethodLink& link : program.methods()) {
     if (link.declaration == nullptr) continue;
-    ClassInfo& info = classes_[link.class_name];
+    const std::string qualified =
+        current_module_.empty() ? link.class_name : current_module_ + "." + link.class_name;
+    ClassInfo& info = classes_[qualified];
     info.name = link.class_name;
     if (info.module_name.empty()) info.module_name = current_module_;
     info.methods[link.method_name] = link.declaration;
+    if (register_bare && qualified != link.class_name) {
+      ClassInfo& bare_info = classes_[link.class_name];
+      bare_info.name = link.class_name;
+      if (bare_info.module_name.empty()) bare_info.module_name = current_module_;
+      bare_info.methods[link.method_name] = link.declaration;
+    }
   }
 }
 
 void TypeChecker::register_generic_class(const ClassDecl& decl,
-                                         Program& program) {
+                                         Program& program,
+                                         bool register_bare) {
   GenericStructInfo info;
   info.name = decl.name();
   info.type_parameters = decl.type_parameters();
@@ -1481,13 +1518,15 @@ void TypeChecker::register_generic_class(const ClassDecl& decl,
   info.is_class = true;
   for (const std::unique_ptr<FunctionDecl>& method : decl.methods())
     if (method) info.methods.push_back(method.get());
-  if (!generic_structs_.emplace(decl.name(), info).second) {
+  const std::string qualified =
+      current_module_.empty() ? decl.name() : current_module_ + "." + decl.name();
+  if (!generic_structs_.emplace(qualified, info).second) {
     diagnostics_.error(diag::kDuplicateName, decl.location(),
                        "'" + decl.name() + "' is declared more than once");
     return;
   }
-  if (!current_module_.empty())
-    generic_structs_.emplace(current_module_ + "." + decl.name(), info);
+  if (register_bare && qualified != decl.name())
+    generic_structs_.emplace(decl.name(), info);
 }
 
 const EnumInfo* TypeChecker::find_enum(const std::string& name) const {
@@ -1796,7 +1835,24 @@ void TypeChecker::register_consts(Program& program, bool register_bare) {
   }
 }
 
+std::string TypeChecker::canonical_struct_name(const StructInfo& info) const {
+  if (info.module_name.empty() || info.module_name == entry_module_) {
+    return info.name;
+  }
+  const std::string prefix = info.module_name + ".";
+  if (info.name.rfind(prefix, 0) == 0) return info.name;
+  return prefix + info.name;
+}
+
 const ClassInfo* TypeChecker::find_class(const std::string& name) const {
+  if (name.find('.') != std::string::npos) {
+    auto it = classes_.find(name);
+    return it == classes_.end() ? nullptr : &it->second;
+  }
+  if (!current_module_.empty()) {
+    auto local = classes_.find(current_module_ + "." + name);
+    if (local != classes_.end()) return &local->second;
+  }
   auto it = classes_.find(name);
   return it == classes_.end() ? nullptr : &it->second;
 }
@@ -1892,7 +1948,15 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
     Expr& argument = const_cast<Expr&>(*call.arguments()[index]);
     const Type argument_type = check_expression(argument);
     if (index + 1 >= parameters.size()) continue;
-    const Type& parameter_type = parameters[index + 1].type;
+    Type parameter_type = parameters[index + 1].type;
+    if (declaring != nullptr && !declaring->module_name.empty()) {
+      const std::string saved_module = current_module_;
+      current_module_ = declaring->module_name;
+      parameter_type = resolve_aggregate_type(parameter_type);
+      current_module_ = saved_module;
+    } else {
+      parameter_type = resolve_aggregate_type(parameter_type);
+    }
     if (!argument_type.is_valid() || !parameter_type.is_valid()) continue;
     if (argument_type != parameter_type) {
       diagnostics_.error(diag::kTypeMismatch, argument.location(),
@@ -1910,7 +1974,14 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
       emitted != nullptr && !emitted->symbol.empty() ? emitted->symbol
                                                     : method.name());
   call.set_method_call();
-  return method.return_type();
+  if (declaring != nullptr && !declaring->module_name.empty()) {
+    const std::string saved_module = current_module_;
+    current_module_ = declaring->module_name;
+    const Type resolved_return = resolve_aggregate_type(method.return_type());
+    current_module_ = saved_module;
+    return resolved_return;
+  }
+  return resolve_aggregate_type(method.return_type());
 }
 
 bool TypeChecker::check(Program& program) {
@@ -1919,6 +1990,7 @@ bool TypeChecker::check(Program& program) {
   generic_structs_.clear();
   current_module_ = program.module_name();
   checked_module_ = current_module_;
+  entry_module_ = current_module_;
   enums_.clear();
   generic_enums_.clear();
   adts_.clear();
@@ -1946,7 +2018,7 @@ bool TypeChecker::check(Program& program) {
   // has to be the enum rather than a struct that no declaration introduced.
   register_enums(program, /*register_bare=*/true);
   register_consts(program, /*register_bare=*/true);
-  register_classes(program);
+  register_classes(program, /*register_bare=*/true);
   register_interfaces(program);
   register_async_links(program, /*register_bare=*/true);
 
@@ -2189,8 +2261,15 @@ void TypeChecker::analyze_struct_types() {
   for (const auto& entry : structs_) {
     std::vector<std::pair<std::string, Type>> fields;
     fields.reserve(entry.second.fields.size());
-    for (const Parameter& field : entry.second.fields)
-      fields.emplace_back(field.name, field.type);
+    const std::string saved_module = current_module_;
+    current_module_ = entry.second.module_name;
+    for (const Parameter& field : entry.second.fields) {
+      std::unordered_set<std::string> active;
+      active.insert(canonical_struct_name(entry.second));
+      fields.emplace_back(
+          field.name, resolve_aggregate_type(field.type, active, /*behind_pointer=*/true));
+    }
+    current_module_ = saved_module;
     struct_field_table_.emplace(entry.first, std::move(fields));
   }
   // A struct is cyclic when its own fields lead back to it. The walk is the one
@@ -2240,6 +2319,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
       }
     }
   }
+  entry_module_ = entry_unit != nullptr ? entry_unit->name : "";
 
   // The driver checks through this entry point, not through check(Program&), so
   // the declaration gaps are reported per module here.
@@ -2307,7 +2387,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     current_module_ = unit->name;
     register_enums(*unit->ast, unit.get() == entry_unit);
     register_consts(*unit->ast, unit.get() == entry_unit);
-    register_classes(*unit->ast);
+    register_classes(*unit->ast, unit.get() == entry_unit);
     register_interfaces(*unit->ast);
     register_async_links(*unit->ast, unit.get() == entry_unit);
   }
@@ -2320,7 +2400,15 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
       if (!decl->type_parameters().empty()) continue;
       validate_struct_field_contracts(decl->fields(), diagnostics_);
       for (const Parameter& field : decl->fields()) {
-        const Type field_type = resolve_aggregate_type(field.type);
+        Type field_type = field.type;
+        if (!info->module_name.empty()) {
+          const std::string saved_module = current_module_;
+          current_module_ = info->module_name;
+          field_type = resolve_aggregate_type(field_type);
+          current_module_ = saved_module;
+        } else {
+          field_type = resolve_aggregate_type(field_type);
+        }
         if (contains_array_view(field_type))
           diagnostics_.error(diag::kTypeMismatch, field.location,
                              "borrowed array views cannot be stored in aggregates");
@@ -2462,6 +2550,9 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
                                "import of '" + qualified + "' conflicts with an existing '" +
                                    imp->item_name() + "'");
           }
+          if (auto cl = classes_.find(qualified); cl != classes_.end()) {
+            classes_.emplace(imp->item_name(), cl->second);
+          }
           continue;
         }
         auto gs = generic_structs_.find(qualified);
@@ -2545,6 +2636,19 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
         }
         for (const StructInfo& info : module_structs) {
           structs_.emplace(imp->alias() + "." + info.name, info);
+        }
+
+        vector<ClassInfo> module_classes;
+        for (const auto& kv : classes_) {
+          if (kv.second.module_name == module) {
+            const auto st = structs_.find(module + "." + kv.second.name);
+            if (st == structs_.end() || st->second.visibility == Visibility::Public) {
+              module_classes.push_back(kv.second);
+            }
+          }
+        }
+        for (const ClassInfo& info : module_classes) {
+          classes_.emplace(imp->alias() + "." + info.name, info);
         }
 
         vector<GenericStructInfo> module_generic_structs;
@@ -7986,15 +8090,10 @@ Type TypeChecker::check_static_call(CallExpr& call,
     for (const ExprPtr& argument : call.arguments())
       check_expression(const_cast<Expr&>(*argument));
   };
-  // `bank.Account.new(...)`: the class may be written with the module that
-  // declares it, and the catalog keeps the unqualified name it was declared
-  // under.
+  // Look up the class directly first (preserving module qualification such as
+  // `bank.Account` so classes with the same name in different modules never
+  // collide).
   std::string class_name = type_name;
-  if (find_class(class_name) == nullptr &&
-      find_generic_struct(class_name) == nullptr) {
-    if (const std::size_t dot = class_name.rfind('.'); dot != std::string::npos)
-      class_name = class_name.substr(dot + 1);
-  }
   Type owner_type = Type::struct_type(class_name);
   if (const GenericStructInfo* generic = find_generic_struct(class_name)) {
     if (call.type_arguments().empty()) {
@@ -8053,7 +8152,15 @@ Type TypeChecker::check_static_call(CallExpr& call,
   }
   const size_t count = std::min(call.arguments().size(), declared.size());
   for (size_t index = 0; index < count; ++index) {
-    const Type expected = resolve_aggregate_type(declared[index].type);
+    Type expected = declared[index].type;
+    if (!owner->module_name.empty()) {
+      const std::string saved_module = current_module_;
+      current_module_ = owner->module_name;
+      expected = resolve_aggregate_type(expected);
+      current_module_ = saved_module;
+    } else {
+      expected = resolve_aggregate_type(expected);
+    }
     const Type outer_expected = expected_value_type_;
     expected_value_type_ = expected;
     const Type actual = check_expression(const_cast<Expr&>(*call.arguments()[index]));
@@ -8078,6 +8185,13 @@ Type TypeChecker::check_static_call(CallExpr& call,
   call.set_resolved_symbol(
       emitted != nullptr && !emitted->symbol.empty() ? emitted->symbol
                                                     : declaration.name());
+  if (!owner->module_name.empty()) {
+    const std::string saved_module = current_module_;
+    current_module_ = owner->module_name;
+    const Type resolved_return = resolve_aggregate_type(declaration.return_type());
+    current_module_ = saved_module;
+    return resolved_return;
+  }
   return resolve_aggregate_type(declaration.return_type());
 }
 
@@ -8148,16 +8262,21 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
   inst.repr_c = info.repr_c;
   vector<pair<string, Type>> field_pairs;
   field_pairs.reserve(info.fields.size());
-  for (const Parameter& template_field : info.fields) {
-    Parameter concrete = template_field;
-    concrete.type = resolve_aggregate_type(
-        substitute_type_variables(template_field.type, subst), active, false);
-    if (contains_array_view(concrete.type)) {
-      diagnostics_.error(diag::kTypeMismatch, concrete.location,
-                         "borrowed array views cannot be stored in aggregates");
+  {
+    const std::string saved_module = current_module_;
+    current_module_ = info.module_name;
+    for (const Parameter& template_field : info.fields) {
+      Parameter concrete = template_field;
+      concrete.type = resolve_aggregate_type(
+          substitute_type_variables(template_field.type, subst), active, false);
+      if (contains_array_view(concrete.type)) {
+        diagnostics_.error(diag::kTypeMismatch, concrete.location,
+                           "borrowed array views cannot be stored in aggregates");
+      }
+      field_pairs.emplace_back(concrete.name, concrete.type);
+      inst.fields.push_back(move(concrete));
     }
-    field_pairs.emplace_back(concrete.name, concrete.type);
-    inst.fields.push_back(move(concrete));
+    current_module_ = saved_module;
   }
   validate_struct_field_contracts(inst.fields, diagnostics_);
   active.erase(canonical);
@@ -8200,9 +8319,20 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
         receiver.mutable_borrow = true;
         instance->parameters().insert(instance->parameters().begin(), receiver);
       }
-      resolve_declaration_types(*instance);
+      {
+        const std::string saved_module = current_module_;
+        current_module_ = info.module_name;
+        resolve_declaration_types(*instance);
+        current_module_ = saved_module;
+      }
       functions_[symbol] = make_signature(*instance, symbol, info.module_name);
       owner.methods[source->name()] = instance.get();
+      if (!info.module_name.empty()) {
+        ClassInfo& qual_owner = classes_[info.module_name + "." + canonical];
+        qual_owner.name = canonical;
+        qual_owner.module_name = info.module_name;
+        qual_owner.methods[source->name()] = instance.get();
+      }
       PendingGenericImplMethod pending;
       pending.declaration = std::move(instance);
       pending.receiver = canonical;
@@ -8466,28 +8596,33 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
                        "generic type '" + name + "' requires type arguments");
     return Type::error();
   }
-  if (!active.insert(name).second) {
+  const StructInfo* info = find_struct(name);
+  if (info == nullptr) {
+    return type;
+  }
+  const string canonical = canonical_struct_name(*info);
+  if (!active.insert(canonical).second) {
     if (!behind_pointer) {
       diagnostics_.error(diag::kTypeMismatch, SourceLocation{},
-                         "recursive struct '" + name +
+                         "recursive struct '" + canonical +
                              "' has infinite size without pointer indirection");
       return Type::error();
     }
-    return type;
-  }
-  const StructInfo* info = find_struct(name);
-  if (info == nullptr) {
-    active.erase(name);
-    return type;
+    return Type::struct_type(canonical, {}, {}, {}, info->repr_c);
   }
   vector<pair<string, Type>> fields;
   fields.reserve(info->fields.size());
-  for (const Parameter& field : info->fields) {
-    fields.emplace_back(field.name,
-                        resolve_aggregate_type(field.type, active, false));
+  {
+    const std::string saved_module = current_module_;
+    current_module_ = info->module_name;
+    for (const Parameter& field : info->fields) {
+      fields.emplace_back(field.name,
+                          resolve_aggregate_type(field.type, active, false));
+    }
+    current_module_ = saved_module;
   }
-  active.erase(name);
-  return Type::struct_type(name, move(fields), {}, {}, info->repr_c);
+  active.erase(canonical);
+  return Type::struct_type(canonical, move(fields), {}, {}, info->repr_c);
 }
 
 void TypeChecker::resolve_declaration_types(FunctionDecl& function) {
@@ -9375,7 +9510,15 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
                              "field '" + field.name + "' is private");
           return Type::error();
         }
-        const Type field_type = resolve_aggregate_type(field.type);
+        Type field_type = field.type;
+        if (!info->module_name.empty()) {
+          const std::string saved_module = current_module_;
+          current_module_ = info->module_name;
+          field_type = resolve_aggregate_type(field_type);
+          current_module_ = saved_module;
+        } else {
+          field_type = resolve_aggregate_type(field_type);
+        }
         check_mutable_read(expr);
         string root;
         string path;
@@ -9532,6 +9675,22 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
     }
     return Type::error();
   }
+  const std::string canonical_name =
+      (expr.type_arguments().empty() &&
+       explicit_generic_resolved.generic_base_name().empty())
+          ? canonical_struct_name(*info)
+          : expr.struct_name();
+  expr.set_struct_name(canonical_name);
+  auto resolve_field_type = [&](const Type& raw) -> Type {
+    if (!info->module_name.empty()) {
+      const std::string saved_module = current_module_;
+      current_module_ = info->module_name;
+      const Type resolved = resolve_aggregate_type(raw);
+      current_module_ = saved_module;
+      return resolved;
+    }
+    return resolve_aggregate_type(raw);
+  };
 
   // A type with private state cannot be built from a struct literal in another
   // module: the constructor method is the only way in, and it is what keeps the
@@ -9617,7 +9776,7 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
           "construct a fresh borrow instead");
     }
     if (value.kind() == Expr::Kind::MemberAccess &&
-        contains_borrowed_field(resolve_aggregate_type(field.type))) {
+        contains_borrowed_field(resolve_field_type(field.type))) {
       diagnostics_.error(
           diag::kTypeMismatch, value.location(),
           "an aggregate holding borrowed references cannot be copied through "
@@ -9654,7 +9813,7 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
     }
     const size_t count = min(expr.positional_inits().size(), fields.size());
     for (size_t i = 0; i < count; ++i) {
-      const Type field_type = resolve_aggregate_type(fields[i].type);
+      const Type field_type = resolve_field_type(fields[i].type);
       const Type outer_expected = expected_value_type_;
       expected_value_type_ = field_type;
       const Type init_type = check_expression(const_cast<Expr&>(*expr.positional_inits()[i]));
@@ -9730,7 +9889,9 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
         if (f.name == field_name) { field_def = &f; break; }
       }
       const Type outer_expected = expected_value_type_;
-      if (field_def) expected_value_type_ = resolve_aggregate_type(field_def->type);
+      const Type expected_field_type =
+          field_def ? resolve_field_type(field_def->type) : Type{};
+      if (field_def) expected_value_type_ = expected_field_type;
       const Type init_type = check_expression(const_cast<Expr&>(*kv.second));
       expected_value_type_ = outer_expected;
       if (field_def == nullptr) {
@@ -9738,41 +9899,36 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
                            "struct '" + expr.struct_name() + "' has no field '" +
                                field_name + "'");
       } else if (init_type.is_valid() &&
-                 init_type != resolve_aggregate_type(field_def->type) &&
+                 init_type != expected_field_type &&
                  // A null pointer literal fills a pointer field of any ownership:
                  // a null owner owns nothing, so it needs no transfer and holds no
                  // resource. Without this the last node of a list could not say
                  // where the list ends.
                  !(is_null_pointer_literal(*kv.second) &&
-                   (resolve_aggregate_type(field_def->type).is_pointer() ||
-                    resolve_aggregate_type(field_def->type).is_managed_pointer() ||
-                    resolve_aggregate_type(field_def->type).is_task() ||
-                    is_owning_aggregate_type(
-                        resolve_aggregate_type(field_def->type)))) &&
-                 !(resolve_aggregate_type(field_def->type).is_owned_pointer() &&
+                   (expected_field_type.is_pointer() ||
+                    expected_field_type.is_managed_pointer() ||
+                    expected_field_type.is_task() ||
+                    is_owning_aggregate_type(expected_field_type))) &&
+                 !(expected_field_type.is_owned_pointer() &&
                    init_type.is_pointer() && !init_type.is_owned_pointer() &&
-                   init_type.element_type() ==
-                       resolve_aggregate_type(field_def->type).element_type()) &&
-                 !(resolve_aggregate_type(field_def->type).is_shared_pointer() &&
+                   init_type.element_type() == expected_field_type.element_type()) &&
+                 !(expected_field_type.is_shared_pointer() &&
                    init_type.is_pointer() && !init_type.is_shared_pointer() &&
-                   init_type.element_type() ==
-                       resolve_aggregate_type(field_def->type).element_type())) {
+                   init_type.element_type() == expected_field_type.element_type())) {
         diagnostics_.error(diag::kTypeMismatch, kv.second->location(),
                            "field '" + field_name + "' of struct '" + expr.struct_name() +
-                           "' has type '" + resolve_aggregate_type(field_def->type).to_string() +
+                           "' has type '" + expected_field_type.to_string() +
                                "', but was given '" + init_type.to_string() + "'");
       }
       if (field_def && is_null_pointer_literal(*kv.second)) {
         // The literal takes the field's type, so the aggregate it is packed into
         // holds a pointer word where the layout expects one.
-        const Type field_type = resolve_aggregate_type(field_def->type);
-        if (field_type.is_pointer() || field_type.is_managed_pointer() ||
-            field_type.is_task() || is_owning_aggregate_type(field_type))
-          const_cast<Expr&>(*kv.second).set_type(field_type);
+        if (expected_field_type.is_pointer() || expected_field_type.is_managed_pointer() ||
+            expected_field_type.is_task() || is_owning_aggregate_type(expected_field_type))
+          const_cast<Expr&>(*kv.second).set_type(expected_field_type);
       }
       if (field_def)
-        consume_field_move(const_cast<Expr&>(*kv.second),
-                           resolve_aggregate_type(field_def->type));
+        consume_field_move(const_cast<Expr&>(*kv.second), expected_field_type);
       if (field_def && borrowed_field_value_violation(*field_def, *kv.second)) {
         diagnostics_.error(diag::kTypeMismatch, kv.second->location(),
                            "borrowed field '" + field_def->name +
@@ -9780,7 +9936,7 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
       } else if (field_def &&
                  !field_def->borrowed &&
                  !(is_null_pointer_literal(*kv.second) &&
-                   resolve_aggregate_type(field_def->type).is_pointer()) &&
+                   expected_field_type.is_pointer()) &&
                  has_untracked_pointer_ownership(field_def->type,
                                                  kv.second->ownership()) &&
                  !(is_async_state_struct(
@@ -9790,12 +9946,11 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
       }
       if (field_def && !field_def->borrowed &&
           !is_null_pointer_literal(*kv.second))
-        check_resource_field_value(*field_def,
-                                   resolve_aggregate_type(field_def->type),
+        check_resource_field_value(*field_def, expected_field_type,
                                    *kv.second, symbols_, diagnostics_);
       if (field_def) record_field_borrow(*field_def, *kv.second);
       if (field_def && !is_null_pointer_literal(*kv.second) &&
-          contains_owned_array(resolve_aggregate_type(field_def->type))) {
+          contains_owned_array(expected_field_type)) {
         Expr& value = const_cast<Expr&>(*kv.second);
         const Symbol* source = value.kind() == Expr::Kind::Name
                                    ? find_root_symbol(value, symbols_) : nullptr;
@@ -9818,10 +9973,11 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
   vector<pair<string, Type>> resolved_fields;
   resolved_fields.reserve(fields.size());
   for (const Parameter& field : fields)
-    resolved_fields.emplace_back(field.name, resolve_aggregate_type(field.type));
-  return Type::struct_type(expr.struct_name(), move(resolved_fields),
+    resolved_fields.emplace_back(field.name, resolve_field_type(field.type));
+  return Type::struct_type(canonical_name, move(resolved_fields),
                            explicit_generic_resolved.generic_base_name(),
-                           explicit_generic_resolved.type_arguments());
+                           explicit_generic_resolved.type_arguments(),
+                           info->repr_c);
 }
 
 // An element kind whose values own storage has to be destroyed element by
@@ -10540,6 +10696,15 @@ Type TypeChecker::check_call(CallExpr& call) {
       if (find_class(type_name) != nullptr ||
           find_generic_struct(type_name) != nullptr)
         return check_static_call(call, type_name);
+    } else if (call.receiver()->kind() == Expr::Kind::MemberAccess) {
+      const auto& ma = static_cast<const MemberAccessExpr&>(*call.receiver());
+      if (!ma.is_tuple_access() && ma.base().kind() == Expr::Kind::Name) {
+        const std::string qualified =
+            static_cast<const NameExpr&>(ma.base()).name() + "." + ma.member();
+        if (find_class(qualified) != nullptr ||
+            find_generic_struct(qualified) != nullptr)
+          return check_static_call(call, qualified);
+      }
     }
     const Type receiver_type =
         check_expression(const_cast<Expr&>(*call.receiver()));
@@ -10579,7 +10744,15 @@ Type TypeChecker::check_call(CallExpr& call) {
       if (const StructInfo* sinfo = find_struct(method_owner.struct_name())) {
         for (const Parameter& field : sinfo->fields) {
           if (field.name == call.callee()) {
-            const Type resolved_field = resolve_aggregate_type(field.type);
+            Type resolved_field = field.type;
+            if (!sinfo->module_name.empty()) {
+              const std::string saved_module = current_module_;
+              current_module_ = sinfo->module_name;
+              resolved_field = resolve_aggregate_type(resolved_field);
+              current_module_ = saved_module;
+            } else {
+              resolved_field = resolve_aggregate_type(resolved_field);
+            }
             if (resolved_field.is_function() || resolved_field.is_c_function_pointer()) {
               auto member = make_unique<MemberAccessExpr>(
                   call.location(), move(call.receiver_ref()), call.callee());
@@ -11288,17 +11461,10 @@ Type TypeChecker::check_call(CallExpr& call) {
       dot != std::string::npos) {
     const std::string receiver = call.callee().substr(0, dot);
     const std::string member = call.callee().substr(dot + 1);
-    // `Box<int>::new()` reaches here as one dotted name, with the class on the
-    // left of the dot rather than an instance.
-    std::string class_name = receiver;
-    if (find_class(class_name) == nullptr &&
-        find_generic_struct(class_name) == nullptr) {
-      if (const std::size_t prefix_dot = class_name.rfind('.');
-          prefix_dot != std::string::npos)
-        class_name = class_name.substr(prefix_dot + 1);
-    }
-    if (find_class(class_name) != nullptr ||
-        find_generic_struct(class_name) != nullptr)
+    // `Box<int>::new()` or `bank.Account.new()` reaches here as one dotted
+    // name, with the class on the left of the dot rather than an instance.
+    if (find_class(receiver) != nullptr ||
+        find_generic_struct(receiver) != nullptr)
       return check_static_call(call, receiver);
     const Symbol* symbol = symbols_.lookup(receiver);
     // `instance.method(...)` reaches here as a dotted name, because a name before
@@ -11708,7 +11874,15 @@ Type TypeChecker::check_call(CallExpr& call) {
     }
     if (const StructInfo* info = find_struct(element.struct_name())) {
       for (const Parameter& field : info->fields) {
-        const Type field_type = resolve_aggregate_type(field.type);
+        Type field_type = field.type;
+        if (!info->module_name.empty()) {
+          const std::string saved_module = current_module_;
+          current_module_ = info->module_name;
+          field_type = resolve_aggregate_type(field_type);
+          current_module_ = saved_module;
+        } else {
+          field_type = resolve_aggregate_type(field_type);
+        }
         if (field.borrowed || field.shared ||
             contains_shared_pointer(field_type) ||
             contains_borrowed_field(field_type)) {

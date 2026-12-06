@@ -215,10 +215,11 @@ class TypeChecker {
   void register_consts(Program& program, bool register_bare);
   // Registers a class's fields as its instances' shape and links its methods to
   // the ordinary functions they were flattened into.
-  void register_classes(Program& program);
+  void register_classes(Program& program, bool register_bare);
   // A generic class's fields are one template struct, and its methods are
   // cloned per instantiation; nothing is emitted for the template itself.
-  void register_generic_class(const ClassDecl& decl, Program& program);
+  void register_generic_class(const ClassDecl& decl, Program& program,
+                              bool register_bare);
   void register_async_links(Program& program, bool register_bare);
   // Catalogs every interface (and trait) signature set, then validates each
   // `impl` against it: every method present, matching, and nothing extra.
@@ -230,6 +231,7 @@ class TypeChecker {
   const GenericEnumInfo* find_generic_enum(const std::string& name) const;
   const ConstInfo* find_const(const std::string& name) const;
   const ClassInfo* find_class(const std::string& name) const;
+  std::string canonical_struct_name(const StructInfo& info) const;
   const AsyncInfo* find_async_function(const std::string& name) const;
   // An `interface` (or `trait`) declaration: a set of method signatures a type
   // may promise to provide. The order is the vtable's order.
@@ -617,6 +619,7 @@ class TypeChecker {
   // generic struct/ADT type arguments from a variable annotation or return type).
   Type expected_value_type_;
   std::unordered_map<std::string, StructInfo> structs_;
+  std::string entry_module_;
   std::unordered_map<std::string, GenericStructInfo> generic_structs_;
   // Generic impl templates, keyed by `<interface> for <target>`, and the concrete
   // struct instances the program asked for, in the order they appeared. The
