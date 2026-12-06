@@ -1,0 +1,42 @@
+import fs;
+import list;
+import result;
+
+int function main() {
+    var list.List<uint8> payload = list.list_new<uint8>(4);
+    list.list_push<uint8>(&payload, 0 as uint8);
+    list.list_push<uint8>(&payload, 65 as uint8);
+    list.list_push<uint8>(&payload, 255 as uint8);
+    list.list_push<uint8>(&payload, 42 as uint8);
+
+    let string path = "nrq_fs_test_asset.bin";
+    let result.Result<int, int> wrote = fs.write_bytes(path, &payload);
+    match wrote {
+        result.Result.Ok(n) => { print(n); }
+        result.Result.Err(code) => { print("write_err"); return 1; }
+    }
+
+    print(fs.exists(path));
+
+    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(path);
+    match loaded {
+        result.Result.Ok(bytes) => {
+            print(list.list_len<uint8>(&bytes));
+            print(list.list_get<uint8>(&bytes, 0) as int);
+            print(list.list_get<uint8>(&bytes, 1) as int);
+            print(list.list_get<uint8>(&bytes, 2) as int);
+            print(list.list_get<uint8>(&bytes, 3) as int);
+        }
+        result.Result.Err(code) => {
+            print("read_err");
+            return 2;
+        }
+    }
+
+    let result.Result<list.List<uint8>, int> missing = fs.read_bytes("__nonexistent_nrq_asset__.bin");
+    match missing {
+        result.Result.Ok(bytes) => { print("unexpected_ok"); return 3; }
+        result.Result.Err(code) => { print("missing_err_ok"); }
+    }
+    return 0;
+}
