@@ -1,0 +1,95 @@
+module types;
+
+// Core Win32 x64 ABI primitive aliases, message constants, and `@repr(C)`
+// structures matching the Windows x64 SDK (`windef.h`, `winuser.h`).
+
+public type HWND = ptr void;
+public type HINSTANCE = ptr void;
+public type HICON = ptr void;
+public type HCURSOR = ptr void;
+public type HBRUSH = ptr void;
+public type HMENU = ptr void;
+public type LPVOID = ptr void;
+public type LPCSTR = ptr byte;
+public type UINT = uint32;
+public type DWORD = uint32;
+public type BOOL = int32;
+public type LONG = int32;
+public type ATOM = uint16;
+public type WPARAM = uint64;
+public type LPARAM = int64;
+public type LRESULT = int64;
+public type WNDPROC = ptr fn(ptr void, uint32, uint64, int64) -> int64;
+
+// Window class style flags.
+public const uint32 CS_VREDRAW = 0x0001;
+public const uint32 CS_HREDRAW = 0x0002;
+
+// Window style flags and default positioning sentinel.
+public const uint32 WS_OVERLAPPEDWINDOW = 0x00CF0000;
+public const int32 CW_USEDEFAULT = -2147483648;
+
+// ShowWindow commands.
+public const int32 SW_HIDE = 0;
+public const int32 SW_SHOWNORMAL = 1;
+public const int32 SW_SHOW = 5;
+
+// PeekMessage removal flags.
+public const uint32 PM_NOREMOVE = 0x0000;
+public const uint32 PM_REMOVE = 0x0001;
+
+// Standard Win32 window messages.
+public const uint32 WM_CREATE = 0x0001;
+public const uint32 WM_DESTROY = 0x0002;
+public const uint32 WM_CLOSE = 0x0010;
+public const uint32 WM_QUIT = 0x0012;
+
+// Exact 8-byte Win32 `POINT` layout (align 4).
+public @repr(C) struct POINT {
+    public LONG x;
+    public LONG y;
+}
+
+// Exact 48-byte Win32 x64 `MSG` layout (align 8):
+//   offset 0:  HWND hwnd      (8)
+//   offset 8:  UINT message   (4) + 4 bytes alignment padding
+//   offset 16: WPARAM wParam  (8)
+//   offset 24: LPARAM lParam  (8)
+//   offset 32: DWORD time     (4)
+//   offset 36: POINT pt       (8) + 4 bytes tail padding -> total 48 bytes
+public @repr(C) struct MSG {
+    public HWND hwnd;
+    public UINT message;
+    public WPARAM wParam;
+    public LPARAM lParam;
+    public DWORD time;
+    public POINT pt;
+}
+
+// Exact 80-byte Win32 x64 `WNDCLASSEXA` layout (align 8):
+//   offset 0:  UINT cbSize          (4)
+//   offset 4:  UINT style           (4)
+//   offset 8:  WNDPROC lpfnWndProc  (8)
+//   offset 16: int32 cbClsExtra     (4)
+//   offset 20: int32 cbWndExtra     (4)
+//   offset 24: HINSTANCE hInstance  (8)
+//   offset 32: HICON hIcon          (8)
+//   offset 40: HCURSOR hCursor      (8)
+//   offset 48: HBRUSH hbrBackground (8)
+//   offset 56: LPCSTR lpszMenuName  (8)
+//   offset 64: LPCSTR lpszClassName (8)
+//   offset 72: HICON hIconSm        (8) -> total 80 bytes
+public @repr(C) struct WNDCLASSEXA {
+    public UINT cbSize;
+    public UINT style;
+    public WNDPROC lpfnWndProc;
+    public int32 cbClsExtra;
+    public int32 cbWndExtra;
+    public HINSTANCE hInstance;
+    public HICON hIcon;
+    public HCURSOR hCursor;
+    public HBRUSH hbrBackground;
+    public LPCSTR lpszMenuName;
+    public LPCSTR lpszClassName;
+    public HICON hIconSm;
+}

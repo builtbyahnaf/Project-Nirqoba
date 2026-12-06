@@ -1,0 +1,77 @@
+module user32;
+
+import types;
+
+// Native Win32 kernel32.dll and user32.dll FFI bindings for window creation,
+// message dispatch, and event loop management.
+
+public extern "C" __stdcall types.HINSTANCE function GetModuleHandleA(
+    types.LPCSTR lpModuleName
+);
+
+public extern "C" __stdcall types.ATOM function RegisterClassExA(
+    ptr types.WNDCLASSEXA lpwcx
+);
+
+public extern "C" __stdcall types.BOOL function UnregisterClassA(
+    types.LPCSTR lpClassName,
+    types.HINSTANCE hInstance
+);
+
+public extern "C" __stdcall types.HWND function CreateWindowExA(
+    types.DWORD dwExStyle,
+    types.LPCSTR lpClassName,
+    types.LPCSTR lpWindowName,
+    types.DWORD dwStyle,
+    int32 x,
+    int32 y,
+    int32 nWidth,
+    int32 nHeight,
+    types.HWND hWndParent,
+    types.HMENU hMenu,
+    types.HINSTANCE hInstance,
+    types.LPVOID lpParam
+);
+
+public extern "C" __stdcall types.BOOL function DestroyWindow(
+    types.HWND hWnd
+);
+
+public extern "C" __stdcall types.BOOL function ShowWindow(
+    types.HWND hWnd,
+    int32 nCmdShow
+);
+
+public extern "C" __stdcall types.BOOL function PeekMessageA(
+    ptr types.MSG lpMsg,
+    types.HWND hWnd,
+    types.UINT wMsgFilterMin,
+    types.UINT wMsgFilterMax,
+    types.UINT wRemoveMsg
+);
+
+public extern "C" __stdcall types.BOOL function TranslateMessage(
+    ptr types.MSG lpMsg
+);
+
+public extern "C" __stdcall types.LRESULT function DispatchMessageA(
+    ptr types.MSG lpMsg
+);
+
+public extern "C" __stdcall types.LRESULT function DefWindowProcA(
+    types.HWND hWnd,
+    types.UINT msg,
+    types.WPARAM wParam,
+    types.LPARAM lParam
+);
+
+public extern "C" __stdcall types.BOOL function PostMessageA(
+    types.HWND hWnd,
+    types.UINT msg,
+    types.WPARAM wParam,
+    types.LPARAM lParam
+);
+
+public extern "C" __stdcall void function PostQuitMessage(
+    int32 nExitCode
+);

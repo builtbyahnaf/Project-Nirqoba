@@ -1,0 +1,11 @@
+[package]
+name = "win32"
+version = "0.993.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[lib]
+name = "win32"
+path = "window.nrqba"
+
+[build]
+link_libs = ["user32", "kernel32"]
