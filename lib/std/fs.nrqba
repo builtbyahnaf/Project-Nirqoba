@@ -63,3 +63,17 @@ public result.Result<int, int> function write_bytes(
     }
     return result.ok(count);
 }
+// Returns true when path exists and can be opened for binary reading.
+public bool function exists(string path) {
+    return nrq_fs_exists(path) != (0 as int32);
+}
+
+// Queries the exact byte size of path in binary mode.
+public result.Result<int64, int> function file_size(string path) {
+    var int64 size = 0 as int64;
+    let int32 status = nrq_fs_byte_size(path, &size);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(size);
+}
