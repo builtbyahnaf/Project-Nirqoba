@@ -59,6 +59,14 @@ public types.LRESULT function window_proc(
     uint64 wparam,
     int64 lparam
 ) {
+    if (msg == types.WM_MOUSEMOVE) {
+        let int32 mx = extract_loword_signed(lparam);
+        let int32 my = extract_hiword_signed(lparam);
+        let int64 prev = user32.GetWindowLongPtrA(hwnd, types.GWLP_USERDATA);
+        let bool down = unpack_mouse_down(prev);
+        user32.SetWindowLongPtrA(hwnd, types.GWLP_USERDATA, pack_mouse_state(mx, my, down));
+        return 0 as types.LRESULT;
+    }
     if (msg == types.WM_DESTROY) {
         user32.PostQuitMessage(0 as int32);
         return 0 as types.LRESULT;
