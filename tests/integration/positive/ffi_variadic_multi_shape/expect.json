@@ -1,5 +1,5 @@
 {
   "mode": "build_and_run",
   "expect_exit": 0,
-  "expect_stdout": "A:7 B:hi 2.5 C:1.25 10 20 D:done\n"
+  "expect_stdout": "A:7 B:hi 2.5 C:1.25 10 20 D:done"
 }

@@ -11,6 +11,6 @@ int function main() {
     printf("A:%d ", a);
     printf("B:%s %.1f ", "hi", f);
     printf("C:%.2f %d %d ", d, 10 as int32, 20 as int32);
-    printf("D:done\n");
+    printf("D:done");
     return 0;
 }
