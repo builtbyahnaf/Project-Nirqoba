@@ -88,29 +88,32 @@ Nirqoba compiles directly to native machine code through MLIR and LLVM 23.1.4:
 ```nirqoba
 import list;
 
-struct Pair {
+class Pair {
     public int left;
     public int right;
-}
 
-impl Pair {
-    public int function weighted(borrow Pair self) {
+    public static Pair function new(int left, int right) {
+        return Pair { left: left, right: right };
+    }
+
+    public int function weighted() {
         return self.left * 10 + self.right;
     }
 }
 
 int function main() {
-    var List<Pair> items = list.new<Pair>();
-    var register int i = 1;
+    var list.List<Pair> items = list.list_new<Pair>(8);
+    register var i = 1;
     while (i <= 5) {
-        items.push(Pair { left: i, right: i + 1 });
+        list.list_push<Pair>(&items, Pair.new(i, i + 1));
         i += 1;
     }
 
     var int total = 0;
     var int idx = 0;
-    while (idx < items.len()) {
-        total += items.get(idx).weighted();
+    while (idx < list.list_len<Pair>(&items)) {
+        let Pair p = list.list_get<Pair>(&items, idx);
+        total += p.weighted();
         idx += 1;
     }
     print(total);
