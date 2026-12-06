@@ -2517,7 +2517,8 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
   }
   auto body = parse_block();
   if (!body) return nullptr;
-  if (!return_borrow_parameter.empty()) {
+  if (!return_borrow_parameter.empty() &&
+      !(member && return_borrow_parameter == "self")) {
     const auto source = std::find_if(
         parameters.begin(), parameters.end(), [&](const Parameter& parameter) {
           return parameter.name == return_borrow_parameter;
