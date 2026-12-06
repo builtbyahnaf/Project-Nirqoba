@@ -219,6 +219,12 @@ public class NativeWindow {
             user32.TranslateMessage(&msg);
             user32.DispatchMessageA(&msg);
         }
+        if (self.hwnd != nullptr) {
+            let int64 state = user32.GetWindowLongPtrA(self.hwnd, types.GWLP_USERDATA);
+            self.mx = unpack_mouse_x(state);
+            self.my = unpack_mouse_y(state);
+            self.mouse_down = unpack_mouse_down(state);
+        }
         return !self.closed;
     }
 }
