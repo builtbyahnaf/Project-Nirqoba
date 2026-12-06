@@ -55,3 +55,16 @@ public double function deg_to_rad(double degrees) {
 public double function rad_to_deg(double radians) {
     return radians * RAD_TO_DEG;
 }
+
+// Scalar clamping helpers.
+public double function clamp(double value, double low, double high) {
+    if (value < low) { return low; }
+    if (value > high) { return high; }
+    return value;
+}
+
+public float function clamp_f32(float value, float low, float high) {
+    if (value < low) { return low; }
+    if (value > high) { return high; }
+    return value;
+}
