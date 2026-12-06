@@ -43,3 +43,6 @@ public float function absf(float x) {
     }
     return x;
 }
+
+public extern "C" __cdecl float function floorf(float x);
+public extern "C" __cdecl float function ceilf(float x);
