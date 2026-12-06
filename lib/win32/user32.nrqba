@@ -72,6 +72,24 @@ public extern "C" __stdcall types.BOOL function PostMessageA(
     types.LPARAM lParam
 );
 
+public extern "C" __stdcall types.LRESULT function SendMessageA(
+    types.HWND hWnd,
+    types.UINT msg,
+    types.WPARAM wParam,
+    types.LPARAM lParam
+);
+
+public extern "C" __stdcall int64 function GetWindowLongPtrA(
+    types.HWND hWnd,
+    int32 nIndex
+);
+
+public extern "C" __stdcall int64 function SetWindowLongPtrA(
+    types.HWND hWnd,
+    int32 nIndex,
+    int64 dwNewLong
+);
+
 public extern "C" __stdcall void function PostQuitMessage(
     int32 nExitCode
 );
