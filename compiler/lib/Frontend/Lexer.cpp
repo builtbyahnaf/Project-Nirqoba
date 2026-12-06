@@ -25,6 +25,12 @@ bool is_hex_digit(char c) {
   return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 
+unsigned hex_value(char c) {
+  if (c >= '0' && c <= '9') return static_cast<unsigned>(c - '0');
+  if (c >= 'a' && c <= 'f') return static_cast<unsigned>(10 + (c - 'a'));
+  return static_cast<unsigned>(10 + (c - 'A'));
+}
+
 bool is_binary_digit(char c) { return c == '0' || c == '1'; }
 
 }  // namespace
@@ -352,9 +358,24 @@ void Lexer::scan_char(Token& token, size_t start_offset) {
       case 'n': val = '\n'; break;
       case 't': val = '\t'; break;
       case 'r': val = '\r'; break;
+      case 'e': val = 0x1B; break;
       case '\\': val = '\\'; break;
       case '\'': val = '\''; break;
       case '0': val = '\0'; break;
+      case 'x': {
+        if (offset_ + 1 < source_text_.size() &&
+            is_hex_digit(peek()) && is_hex_digit(peek(1))) {
+          const unsigned hi = hex_value(peek());
+          const unsigned lo = hex_value(peek(1));
+          offset_ += 2;
+          val = (hi << 4) | lo;
+        } else {
+          diagnostics_.error(diag::kUnknownEscape, source_.location(start_offset, 2),
+                             "invalid hex escape sequence in character literal; expected two hex digits after \\x");
+          val = 0;
+        }
+        break;
+      }
       default:
         diagnostics_.error(diag::kUnknownEscape, source_.location(start_offset, 2),
                            string("unknown escape sequence in character literal '\\") + escaped + "'");
@@ -416,13 +437,28 @@ void Lexer::scan_string(Token& token, size_t start_offset) {
       case 'n': value.push_back('\n'); break;
       case 't': value.push_back('\t'); break;
       case 'r': value.push_back('\r'); break;
+      case 'e': value.push_back('\x1b'); break;
       case '\\': value.push_back('\\'); break;
       case '"': value.push_back('"'); break;
       case '0': value.push_back('\0'); break;
+      case 'x': {
+        if (offset_ + 1 < source_text_.size() &&
+            is_hex_digit(peek()) && is_hex_digit(peek(1))) {
+          const unsigned hi = hex_value(peek());
+          const unsigned lo = hex_value(peek(1));
+          offset_ += 2;
+          value.push_back(static_cast<char>((hi << 4) | lo));
+        } else {
+          diagnostics_.error(diag::kUnknownEscape, source_.location(escape_offset, 2),
+                             "invalid hex escape sequence '\\x'; expected two hex digits (\\xNN)");
+          value.push_back('x');
+        }
+        break;
+      }
       default:
         diagnostics_.error(diag::kUnknownEscape, source_.location(escape_offset, 2),
                            string("unknown escape sequence '\\") + escaped +
-                               "'; supported escapes are \\n, \\t, \\r, \\\\, \\\" and \\0");
+                               "'; supported escapes are \\n, \\t, \\r, \\e, \\xNN, \\\\, \\\" and \\0");
         value.push_back(escaped);
         break;
     }
