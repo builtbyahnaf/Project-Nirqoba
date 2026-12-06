@@ -27,7 +27,7 @@ extern "C" __cdecl int32 function nrq_fs_byte_size(
 // List<uint8> wrapped in Result. The temporary C read buffer is always
 // released before returning.
 public result.Result<list.List<uint8>, int> function read_bytes(string path) {
-    var ptr void raw = nullptr;
+    @Nullable var ptr void raw = nullptr;
     var int64 byte_len = 0 as int64;
     let int32 status = nrq_fs_read_bytes(path, &raw, &byte_len);
     if (status != (0 as int32)) {
