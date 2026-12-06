@@ -46,3 +46,12 @@ public float function absf(float x) {
 
 public extern "C" __cdecl float function floorf(float x);
 public extern "C" __cdecl float function ceilf(float x);
+
+// Angle conversion helpers.
+public double function deg_to_rad(double degrees) {
+    return degrees * DEG_TO_RAD;
+}
+
+public double function rad_to_deg(double radians) {
+    return radians * RAD_TO_DEG;
+}
