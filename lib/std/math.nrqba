@@ -14,3 +14,4 @@ public const double RAD_TO_DEG = 57.29577951308232087680;
 public extern "C" __cdecl double function sin(double x);
 public extern "C" __cdecl double function cos(double x);
 public extern "C" __cdecl double function tan(double x);
+public extern "C" __cdecl double function sqrt(double x);
