@@ -129,7 +129,7 @@ public class PixelBuffer {
 
     // Presents the 32-bit ARGB pixel buffer to the target window via GDI
     // `SetDIBitsToDevice`, acquiring and releasing the Device Context cleanly.
-    public function present(borrow types.HWND hwnd) -> int32 {
+    public function present(types.HWND hwnd) -> int32 {
         if (hwnd == nullptr) {
             return 0 as int32;
         }

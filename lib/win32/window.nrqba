@@ -9,7 +9,7 @@ import user32;
 // and `DispatchMessageA`. Handles `WM_DESTROY` by posting `WM_QUIT` and routes
 // all other messages to `DefWindowProcA`.
 public types.LRESULT function window_proc(
-    borrow types.HWND hwnd,
+    types.HWND hwnd,
     types.UINT msg,
     uint64 wparam,
     int64 lparam
@@ -88,7 +88,7 @@ public class NativeWindow {
         return self.hwnd != nullptr;
     }
 
-    public borrow self types.HWND function handle() {
+    public function handle() -> types.HWND {
         return self.hwnd;
     }
 
