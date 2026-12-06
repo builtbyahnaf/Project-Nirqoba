@@ -1,0 +1,38 @@
+import math;
+
+int function main() {
+    // Trigonometry, roots, powers, rounding, and 2D physics vectors.
+    let double s = math.sin(math.HALF_PI);
+    let double c = math.cos(0.0);
+    let double t = math.tan(0.0);
+    let double r = math.sqrt(144.0);
+    let double a = math.atan2(1.0, 1.0);
+    let double p = math.pow(2.0, 8.0);
+    let double ab = math.abs(-42.5);
+    let double fl = math.floor(3.9);
+    let double cl = math.ceil(3.1);
+
+    print((math.round(s * 100.0)) as int);
+    print((math.round(c * 100.0)) as int);
+    print((math.round(t * 100.0)) as int);
+    print(r as int);
+    print((math.round(math.rad_to_deg(a))) as int);
+    print(p as int);
+    print((ab * 2.0) as int);
+    print(fl as int);
+    print(cl as int);
+
+    // Float32 variants
+    let float sf = math.sqrtf(81.0 as float);
+    let float af = math.absf(-7.0 as float);
+    print(sf as int);
+    print(af as int);
+
+    // Vec2 physics operations
+    let math.Vec2 vel = math.vec2_new(3.0, 4.0);
+    print(math.vec2_length(vel) as int);
+    let math.Vec2 dir = math.vec2_normalize(vel);
+    print((math.round(dir.x * 100.0)) as int);
+    print((math.round(dir.y * 100.0)) as int);
+    return 0;
+}
