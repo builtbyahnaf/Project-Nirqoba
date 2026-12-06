@@ -17,3 +17,9 @@ public extern "C" __cdecl double function tan(double x);
 public extern "C" __cdecl double function sqrt(double x);
 public extern "C" __cdecl double function atan2(double y, double x);
 public extern "C" __cdecl double function pow(double base, double exp);
+
+extern "C" __cdecl double function fabs(double x);
+
+public double function abs(double x) {
+    return fabs(x);
+}
