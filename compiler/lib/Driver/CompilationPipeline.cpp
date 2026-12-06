@@ -213,6 +213,9 @@ int run_pipeline(const PipelineOptions& options,
       if (fs::is_directory(std_directory)) {
         search_paths.push_back(std_directory);
         search_paths.push_back(std_directory / "collections");
+        const fs::path win32_directory = directory / "lib" / "win32";
+        if (fs::is_directory(win32_directory))
+          search_paths.push_back(win32_directory);
         search_paths.push_back(directory / "lib");
         break;
       }
@@ -236,6 +239,9 @@ int run_pipeline(const PipelineOptions& options,
       if (fs::is_directory(std_dir, ec)) {
         search_paths.push_back(std_dir);
         search_paths.push_back(std_dir / "collections");
+        const fs::path win32_dir = lib_dir / "win32";
+        if (fs::is_directory(win32_dir, ec))
+          search_paths.push_back(win32_dir);
         search_paths.push_back(lib_dir);
         break;
       }

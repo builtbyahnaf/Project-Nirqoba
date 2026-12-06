@@ -135,13 +135,13 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
         return fail(line_number, "expected ']' to close the section header");
       section = trim(line.substr(1, line.size() - 2));
       if (section == "package" || section == "bin" || section == "lib" ||
-          section == "dependencies") {
+          section == "dependencies" || section == "build") {
         ignored_section = false;
         if (section == "bin") out.has_bin = true;
         if (section == "lib") out.has_lib = true;
       } else {
-        // A section this release does not use (`[build]` and a future registry
-        // table) is skipped, so adding one is not an error here.
+        // A section this release does not use (such as a future registry table)
+        // is skipped, so adding one is not an error here.
         ignored_section = true;
       }
       continue;
@@ -211,6 +211,23 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
           return fail(line_number, "dependency '" + key +
                                        "' is listed more than once");
       out.dependencies.push_back(ManifestDependency{key, path_value});
+      continue;
+    }
+
+    if (section == "build") {
+      if (key == "link_libs" || key == "link_args") {
+        if (!is_array_value(value))
+          return fail(line_number,
+                      "expected an array of strings for '" + key + "'");
+        vector<string>& target =
+            (key == "link_libs") ? out.link_libs : out.link_args;
+        for (const string& item : split_list(value.substr(1, value.size() - 2))) {
+          if (!is_string_value(item))
+            return fail(line_number,
+                        "expected a quoted string inside '" + key + "'");
+          target.push_back(unquote(item));
+        }
+      }
       continue;
     }
   }

@@ -1000,6 +1000,18 @@ int run_driver(int argc, const char* const* argv) {
     for (const ProjectModule& module : project.modules)
       options.module_mappings.push_back(
           ModuleMapping{module.name, module.file.string()});
+    for (const string& lib : project.link_libs) {
+      if (std::find(options.link_libs.begin(), options.link_libs.end(), lib) ==
+          options.link_libs.end()) {
+        options.link_libs.push_back(lib);
+      }
+    }
+    for (const string& arg : project.link_args) {
+      if (std::find(options.link_args.begin(), options.link_args.end(), arg) ==
+          options.link_args.end()) {
+        options.link_args.push_back(arg);
+      }
+    }
     if (options.command == CommandKind::Test)
       return run_project_tests(project, options);
     options.source_paths.push_back(

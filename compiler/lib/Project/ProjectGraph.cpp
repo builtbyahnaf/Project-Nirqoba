@@ -56,6 +56,8 @@ class GraphLoader {
     // dependency never supplies a binary entry point to its consumer.
     graph_.root = manifest.root;
     graph_.manifest = manifest;
+    append_unique(graph_.link_libs, manifest.link_libs);
+    append_unique(graph_.link_args, manifest.link_args);
 
     const fs::path bin_entry = bin_entry_point(manifest);
     if (manifest.has_bin) {
@@ -176,11 +178,16 @@ class GraphLoader {
         return false;
       }
       graph_.modules.push_back(ProjectModule{published, library});
+      append_unique(graph_.link_libs, dependency_manifest.link_libs);
+      append_unique(graph_.link_args, dependency_manifest.link_args);
 
       const fs::path source_root = dependency_manifest.root / "src";
       if (fs::is_directory(source_root))
         collect_module_directories(source_root, 0,
                                    graph_.module_search_paths);
+      const fs::path lib_dir = library.parent_path();
+      if (fs::is_directory(lib_dir) && lib_dir != source_root)
+        collect_module_directories(lib_dir, 0, graph_.module_search_paths);
 
       chain.push_back(dependency_root);
       names.push_back(dependency.name);
@@ -189,6 +196,13 @@ class GraphLoader {
       names.pop_back();
     }
     return true;
+  }
+
+  static void append_unique(vector<string>& dst, const vector<string>& src) {
+    for (const string& item : src) {
+      if (find(dst.begin(), dst.end(), item) == dst.end())
+        dst.push_back(item);
+    }
   }
 
   DiagnosticEngine& diagnostics_;

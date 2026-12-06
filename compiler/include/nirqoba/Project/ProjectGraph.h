@@ -39,6 +39,10 @@ struct ProjectGraph {
   // Every directory under the project's and its dependencies' `src/` trees. A
   // module in a subdirectory is reached by its own file name.
   std::vector<std::string> module_search_paths;
+  // Linker libraries and extra linker flags aggregated from the project's and
+  // its dependencies' `[build]` sections.
+  std::vector<std::string> link_libs;
+  std::vector<std::string> link_args;
 };
 
 // Reads `<project_dir>/Nirqoba.toml`, every path dependency it names, and the

@@ -42,6 +42,8 @@ struct Manifest {
   // as the key in its `[dependencies]` table.
   std::string lib_name;
   std::vector<ManifestDependency> dependencies;
+  std::vector<std::string> link_libs;
+  std::vector<std::string> link_args;
 
   std::filesystem::path manifest_path() const {
     return root / "Nirqoba.toml";
