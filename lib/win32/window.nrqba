@@ -5,6 +5,51 @@ import user32;
 
 // Native Win32 window procedure and non-blocking game event loop wrapper.
 
+// Extracts signed 16-bit X coordinate (LOWORD) from a Win32 mouse lparam.
+int32 function extract_loword_signed(int64 lparam) {
+    let int64 raw = lparam & (65535 as int64);
+    if (raw >= (32768 as int64)) {
+        return (raw - (65536 as int64)) as int32;
+    }
+    return raw as int32;
+}
+
+// Extracts signed 16-bit Y coordinate (HIWORD) from a Win32 mouse lparam.
+int32 function extract_hiword_signed(int64 lparam) {
+    let int64 raw = (lparam >> (16 as int64)) & (65535 as int64);
+    if (raw >= (32768 as int64)) {
+        return (raw - (65536 as int64)) as int32;
+    }
+    return raw as int32;
+}
+
+// Packs (x, y, lbutton_down) into the 64-bit per-HWND GWLP_USERDATA slot
+// so mouse tracking is multi-window safe and never stores a dangling self ptr.
+int64 function pack_mouse_state(int32 x, int32 y, bool down) {
+    let int64 x_bits = (x as int64) & (65535 as int64);
+    let int64 y_bits = ((y as int64) & (65535 as int64)) << (16 as int64);
+    let int64 btn_bit = down ? ((1 as int64) << (32 as int64)) : (0 as int64);
+    return x_bits | y_bits | btn_bit;
+}
+
+int32 function unpack_mouse_x(int64 packed) {
+    return extract_loword_signed(packed);
+}
+
+int32 function unpack_mouse_y(int64 packed) {
+    return extract_hiword_signed(packed);
+}
+
+bool function unpack_mouse_down(int64 packed) {
+    return ((packed >> (32 as int64)) & (1 as int64)) != (0 as int64);
+}
+
+types.LPARAM function make_mouse_lparam(int32 x, int32 y) {
+    let int64 lo = (x as int64) & (65535 as int64);
+    let int64 hi = ((y as int64) & (65535 as int64)) << (16 as int64);
+    return (lo | hi) as types.LPARAM;
+}
+
 // Standard Win32 `WNDPROC` callback invoked synchronously by `CreateWindowExA`
 // and `DispatchMessageA`. Handles `WM_DESTROY` by posting `WM_QUIT` and routes
 // all other messages to `DefWindowProcA`.
