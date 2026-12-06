@@ -1,20 +1,31 @@
 # Language Readiness Audit and Benchmark
 
-> **Historical audit.** This document records the Phase 6 readiness corpus and
-> measurements at `0.266-beta`; it is not the current language status. At
-> `0.571-beta` (MMM Phase 5), the supported ownership surface follows the
-> storage-boundary policy in [memory management](memory/management.md) and
-> [the Phase 9 hardening notes](migration/phase-9.md).
+> **Prerelease Status (`0.991-prerelease`, 2026-12-06):** Nirqoba has advanced
+> past the historical Phase 6 readiness audit recorded below and is now a
+> feature-complete prerelease entering Factory QA ahead of `v1.0-stable`.
+>
+> - **Verification Gates:** **607 / 607** C++ unit tests passing; **1,011 / 1,011**
+>   end-to-end integration and memory-model tests passing (0 failed, 0 skipped).
+> - **All Historical Gap Probes Resolved:**
+>   - **Error handling:** `Result<T, E>`, `Option<T>`, and `attempt` blocks are implemented (`lib/std/result.nrqba`, `lib/std/option.nrqba`).
+>   - **Text & strings:** Owned mutable strings (`string_owned`), slicing, concatenation, search, and conversion live in `lib/std/string.nrqba`.
+>   - **Dynamic collections:** Generic `List<T>`, `HashMap<K, V>`, `Set<T>`, and `TextMap` with dynamic growth and owning-element `Drop` destructors live in `lib/std/collections/`.
+>   - **Reference/borrow parameters & methods:** `borrow T`, `borrow mut T`, `impl` methods, traits, generics, and OOP encapsulation (`public`/`private`) are implemented.
+>   - **Multi-file projects, environment & debug info:** `Nirqoba.toml` projects (`nirqoba new`, `nirqoba test`), `lib/std/env.nrqba` (`args`, `var`, `exit`), custom bit-width numerics + quantization + `register`, C FFI (`extern "C"`, `@repr(C)`), structured `async`/`await` concurrency, and `--debug` LLVM `DIBuilder` metadata (`DICompileUnit`, `DISubprogram`, `!dbg`) are implemented.
+> - **Runtime Hardening:** `KD-001` (headerless mark-loss race) and `KD-002` (H0 TLAB performance inversion) are resolved and gate-verified in `0.957-beta` (see [KNOWN_DEFECTS.md](KNOWN_DEFECTS.md)).
+> - **Authoritative Syntax Reference:** See [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md) and [AGENTS.md](AGENTS.md).
+>
+> **Historical Baseline Below:** Sections 1–9 preserve the original Phase 6
+> (`0.266-beta` / `0.571-beta`) readiness corpus and microbenchmarks as a
+> historical record of early bring-up.
 
-**Audit date:** 2026-11-01
-**Compiler:** Nirqoba 0.571-beta (MMM Phase 5), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
+**Prerelease date:** 2026-12-06
+**Current Compiler:** Nirqoba `0.991-prerelease` (Phase 19), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
+**Historical Audit Compiler:** Nirqoba `0.266-beta` -> `0.571-beta` (MMM Phase 5)
 **Build:** RelWithDebInfo (`build/msvc-dev`)
 **Host:** Windows x64, Intel Family 6 Model 154, 8+ logical cores
-**Corpus:** `tests/readiness/` — 13 programs, 5 gap probes, 4 benchmarks
+**Historical Corpus:** `tests/readiness/` — 13 programs, 5 gap probes, 4 benchmarks
 **Runner:** `python tests/readiness/run_readiness.py --runs 7`
-**Collector update:** 2026-11-04 — generational, incremental marking, sliced sweep
-**Optimization update:** 2026-11-05 — SIMD loop vectorization, 16-byte stack alignment floor, fast-math reduction, optimization remarks
-**Function & Target update:** 2026-11-05 — Function call & linkage optimization (tail calls, slot promotion, internalization), target-aware code generation (portable/native/explicit profiles, CPU validation, assembly inspection)
 
 ---
 

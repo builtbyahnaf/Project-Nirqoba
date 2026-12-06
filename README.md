@@ -11,93 +11,109 @@
   <em>One language. Multiple domains. No unnecessary compromises.</em>
 </p>
 
+<p align="center">
+  <strong>Current Release:</strong> <code>0.991-prerelease</code> &nbsp;|&nbsp;
+  <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
+  <strong>Verification:</strong> 607/607 Unit Tests &middot; 1,011/1,011 Integration &amp; Memory-Model Tests
+</p>
+
 ---
 
 ## Overview
 
-**Nirqoba** is an ambitious, statically typed, high-performance systems and scientific programming language built by Muhammad Tahmid Ahnaf (@builtbyahnaf). It is designed to unify general-purpose software development, numerical computing, artificial intelligence, graphics, and systems programming within a single coherent compiler and runtime ecosystem.
+**Nirqoba** is an ambitious, statically typed, high-performance systems and scientific programming language built by Muhammad Tahmid Ahnaf ([@builtbyahnaf](https://github.com/builtbyahnaf)). It is designed to unify general-purpose software development, numerical computing, artificial intelligence, graphics, and systems programming within a single coherent compiler and runtime ecosystem.
 
-Rather than forcing developers to compromise between productive high-level syntax and low-level mechanical sympathy, Nirqoba pairs a clear, structured syntax with native machine code generation via MLIR and LLVM. It provides a unique hybrid memory model: **deterministic ownership and borrowing by default**, coupled with an **opt-in, generational, incremental garbage collector** for complex cyclic graphs and **explicit, configurable allocators** for systems-critical paths.
+Rather than forcing developers to compromise between productive high-level syntax and low-level mechanical sympathy, Nirqoba pairs a clear, structured syntax with native machine code generation via MLIR and LLVM. It provides a hybrid memory model powered by **Compiler-Driven Memory Management (CDMM)**: **deterministic ownership and borrowing by default**, coupled with an **opt-in, generational, incremental garbage collector** for cyclic graphs and **explicit, configurable allocators** (`arena`, `pool`, `slab`, `stack`, `region`, `buddy`, `tlsf`) for systems-critical paths.
+
+> **Writing Nirqoba code (Humans & AI Agents):**
+> - Complete Language & Syntax Reference: [docs/SYNTAX_GUIDELINES.md](docs/SYNTAX_GUIDELINES.md)
+> - Drop-in AI Coding Agent Rules: [docs/AGENTS.md](docs/AGENTS.md)
 
 The long-term goal is simple:
 
 **Build a language that is comfortable for everyday programming without sacrificing the capabilities required for demanding computational workloads.**
 
+---
+
 ## Vision
 
 Nirqoba is developed around five fundamental principles:
 
-- **Readability:** Expressive, predictable syntax featuring explicit types, statement semicolons, lexical scopes, and local type inference without indentation-sensitive pitfalls.
-- **Performance:** Native compilation via MLIR dialects and LLVM PassBuilder optimization pipelines (`-O0` through `-O3`, `-Os`, `-Oz`), hardware-targeted SIMD vectorization, fast-math reduction synthesis, and escape analysis with stack promotion.
-- **Control:** Deterministic ownership by default, compile-time borrow checking with mutable view exclusivity, selectable custom allocators (arena, pool, slab, stack, region), memory pinning/mapping, and an opt-in tracing GC.
-- **Extensibility:** Architectural foundations designed to support advanced numerical abstractions, computational graphs, tensors, asynchronous concurrency, and explicit GPU execution.
-- **Consistency:** A unified language architecture where high-level operations lower into transparent, zero-cost abstractions rather than disconnected feature silos.
+- **Readability:** Expressive, predictable brace-delimited syntax with explicit types, statement semicolons, lexical scopes, and local type inference (`let` / `var` / `const` / `register`) without indentation-sensitive pitfalls.
+- **Performance:** Native compilation via MLIR dialects and LLVM PassBuilder optimization pipelines (`-O0` through `-O3`, `-Os`, `-Oz`), whole-program IPO, PGO, hardware-targeted SIMD vectorization, `--fast-math` reductions, pure-SSA `register` bindings, and interprocedural escape analysis with stack promotion.
+- **Control:** Deterministic ownership and borrow checking by default, CDMM automatic strategy selection (stack, arena, unique ownership, shared ref-counting, tracing GC), custom allocators, custom bit-width numerics (`int4`..`int64`, `float4`..`double`, ternary/quantized types), and direct C FFI (`extern "C"`, `@repr(C)`).
+- **Safety & Ergonomics:** Structured error handling with `Result<T, E>`, `Option<T>`, and `attempt` blocks, exhaustive `switch` over algebraic data types, generic structs/enums/traits/`impl` blocks, OOP encapsulation (`public`/`private` fields & methods), and structured `async`/`await` concurrency with typed channels.
+- **Consistency:** A unified compiler pipeline where high-level abstractions lower cleanly through Typed IR (TIR) and MLIR into verified LLVM IR with zero hidden runtime overhead on release paths.
 
-## Current Architectural Reality & Key Design Goals
+---
 
-| Area | Current Status / Architectural Direction |
+## Current Architectural Reality (`0.991-prerelease`)
+
+| Area | Current Status (`0.991-prerelease`) |
 |---|---|
-| **Language Design** | Statically typed, structured syntax, local type inference (`let` / `var`), records/structs, fixed arrays |
-| **Compiler Infrastructure** | Multi-stage pipeline: Lexer -> Parser -> AST -> TypeChecker (Sema) -> TIR -> MLIR -> LLVM IR |
-| **Optimization Backend** | LLVM PassBuilder pipeline (`-O0` to `-O3`, `-Os`, `-Oz`, `--ipo=standard\|aggressive\|minimal`), MLIR canonicalization, CSE, SCCP, DCE/DSE |
-| **Memory Model** | Hybrid: **Ownership & borrowing by default**; opt-in generational & incremental GC; explicit custom allocators |
-| **Escape Analysis** | Interprocedural pointer & array escape analysis; automatic stack promotion (`alloca_at_entry`) with 16-byte SIMD alignment floors |
-| **Vectorization & SIMD** | Loop vectorization, aligned SIMD codegen (`movaps`), opt-in `--fast-math` reductions (`llvm.vector.reduce.fadd`), and `--remarks` diagnostics |
-| **Target Architecture** | Windows x64 MSVC primary; portable/native/explicit target profiles (`--target-profile`, `--target`, `--target-cpu`, `--target-features`, `--native`) |
-| **Runtime ABI** | Lightweight native runtime with direct Win32 I/O, TLABs, cooperative safepoints, thread-local shadow-stack root registration with fast-barrier coordination, per-mutator lifetime fast paths, thread-local remembered buffers, and compiler-instrumented write barriers and root frames |
-| **Concurrency** | Cooperative GC safepoints and thread-local mutator lifecycle; GC-aware root and write-barrier instrumentation in managed code; ordinary managed paths avoid repeated global synchronization |
-| **Numerical & AI (Planned)** | First-class tensors, computational graphs, automatic differentiation, reduced precision formats (FP16, BF16, FP8) |
-| **GPU Execution (Planned)** | Explicit CPU-first execution model: developer-managed device selection, memory transfers, and kernel dispatch |
+| **Language Surface** | Feature-complete prerelease: generics, traits, `impl` blocks, OOP encapsulation (`public`/`private`), algebraic data types (`enum` with payloads + exhaustive `switch`), closures, `attempt` error handling, `Result<T, E>`, `Option<T>`, `Drop` destructors, modules & multi-file projects (`Nirqoba.toml`). |
+| **Numerics & HPC** | Full signed/unsigned integers (`int4`..`int64`, `uint4`..`uint64`), floating-point widths (`float4`, `float8`, `float12`, `float16`, `float24`, `float`, `double`), native 1.58-bit ternary and 4/8/16-bit quantization, and pure-SSA `register` bindings. |
+| **Standard Library (`lib/std/`)** | `List<T>`, `HashMap<K, V>`, `Set<T>`, `TextMap` (with dynamic growth and owning-element `Drop`), `string_owned` (`lib/std/string.nrqba`), `file` I/O (`lib/std/file.nrqba`), `env` (`args`, `var`, `exit` in `lib/std/env.nrqba`), `Option<T>`, `Result<T, E>`. |
+| **Compiler Pipeline** | Multi-stage native compiler: Lexer -> Parser -> AST -> Sema (TypeChecker + Generic Instantiation + Ownership/Borrow Checker) -> TIR -> MLIR (`nrq` dialect) -> LLVM IR (`LLVMEmitter`) -> COFF Object -> Native Executable. |
+| **Debug & Tooling** | Opt-in `--debug` flag emitting verified LLVM `DIBuilder` metadata (`DICompileUnit`, `DISubprogram`, `!dbg` `DILocation`) with relocatable paths and Rust-style debug diagnostics (`= help:` fix hints), with zero overhead on release builds. |
+| **Optimization Backend** | LLVM 23.1.4 PassBuilder (`-O0`–`-O3`, `-Os`, `-Oz`), whole-program IPO (`--ipo=standard\|aggressive\|minimal`), instrumentation & sample PGO (`--pgo-generate`, `--pgo-use`, `--pgo-sample`), SIMD vectorization, `--fast-math`, `--remarks`. |
+| **Memory Model (CDMM)** | Hybrid: deterministic ownership & borrowing by default, interprocedural escape analysis & stack promotion, scoped arenas/pools, sharded atomic `shared` ref-counting, explicit `manual` allocators, and opt-in generational incremental GC (`H0`/`H8`/`H16` layouts, hardened TLABs). |
+| **Concurrency** | Stackless coroutine state machines (`async`/`await`), `Task<T>`, `launch`, structured scopes, cooperative cancellation, typed channels, `await for` streams, coroutine-safe mutex/semaphore, `with_timeout`. |
+| **FFI & Native ABI** | Direct C interoperability via `extern "C"` declarations and `@repr(C)` struct layouts; direct Win32 I/O and process environment integration. |
+| **Target Architecture** | Windows x64 MSVC primary (`x86_64-pc-windows-msvc`); `portable`, `native` (`--native`), and `explicit` target profiles (`--target`, `--target-cpu`, `--target-features`). |
+| **Post-v1.0 Horizon** | Native CodeView/PDB debug emission, first-class tensors & autodiff graphs, explicit GPU runtime & compute kernels, cross-platform Linux/macOS targets. |
+
+---
 
 ## What Makes Nirqoba Different?
 
-### 1. Hybrid Memory Architecture: Ownership by Default, Tracing GC by Choice
+### 1. Compiler-Driven Hybrid Memory Management (CDMM)
 
-In contrast to pure garbage-collected languages or strictly borrow-checked systems, Nirqoba provides a tiered, developer-controlled memory model:
+Instead of forcing one memory model across an entire application, Nirqoba lets the compiler and developer select the exact lifetime strategy each allocation needs:
 
-1. **Deterministic Ownership & Borrowing:** Uniquely owned arrays and allocations (`memory.owned_array<T>(len)`) transfer explicitly on move and deallocate immediately upon leaving lexical scope. Borrowed views (`borrow array_view<T>` and `borrow mut source array_view<T>`) enforce borrow semantics with zero runtime overhead.
-2. **Opt-in Generational & Incremental GC:** Automatic garbage collection starts disabled by default and can be engaged explicitly for dynamic object graphs. The runtime collector features young and old generations, thread-local allocation buffers (TLABs), remembered sets, write barriers, and sliced incremental marking/sweeping overlapping mutator execution. Managed objects select their header per layout instead of paying a fixed one: trace-free payloads run headerless (H0), single-element non-SoA arrays whose span fits a page use the compact 8-byte header (H8), and SoA blocks and oversized allocations keep the extended 16-byte header (H16). Allocation accounting is batched per mutator, and a bounded page-recycle pool keeps steady-state churn off the process heap. Pages come out of 2 MiB regions, a declared region budget and trigger percentage (`nrq_gc_set_region_limit`, `nrq_gc_set_trigger_percent`) let the collector pace cycles against that budget instead of a bare byte count, and region accounting is derived from the page set by an audit that runs at the end of every cycle in both build configurations. Region evacuation was deliberately not built: deferred region-backed allocation had already cut sweep time below a millisecond, and a copying collector cannot represent a forwarding pointer in the headerless (H0) or SoA layouts without risking live data. Ordinary managed execution uses atomic safepoints, nested mutator enter/leave with thread-local depth, thread-local shadow-stack roots with fast-barrier coordination, and thread-local remembered buffers so idle paths do not repeatedly synchronize on the collector. The compiler only instruments mutator/frame/safepoint paths when a function actually touches managed values.
-3. **Liveness-Aware Shadow Roots:** The compiler performs backward liveness analysis over managed references so GC root frames and write barriers are emitted exclusively across safepoints where values are live.
-4. **Pluggable Explicit Allocators:** Applications can construct and bind custom allocators per-thread or per-operation (`general`, `arena`, `pool`, `slab`, `stack`, `region`, `buddy`, `tlsf`) with fine-grained alignment and profiling options.
-
-A storage boundary that cannot run a field's release path now rejects that field instead of falling back to the collector. Lexical structs support owned, shared, borrowed and managed fields; owned arrays, SoA columns, collector arrays, explicit allocations and shared allocations accept only trivial or managed-reference payloads. See the [Phase 8 migration notes](docs/migration/phase-8.md) for the supported and rejected combinations.
+1. **Deterministic Ownership & Borrowing (Default):** Owned values, owned arrays (`memory.owned_array<T>(len)`), and standard collections (`List<T>`, `HashMap<K, V>`, `Set<T>`) transfer on move, support dynamic field reallocation, and run `Drop` destructors deterministically on scope exit. Borrowed views (`borrow array_view<T>`, `borrow mut ...`) are checked at compile time with zero runtime cost.
+2. **Escape Analysis & Automatic Stack / Arena Promotion:** Non-escaping allocations are promoted to function-entry stack slots (`alloca_at_entry` with 16-byte SIMD alignment floors) or scoped arenas automatically. Use `--inspect-cdmm` to audit every compiler memory decision.
+3. **Opt-in Generational & Incremental GC:** Disabled by default for ownership-only code (zero GC runtime calls or root frames emitted). When engaged for cyclic or dynamic graphs, the runtime provides young/old generations, hardened thread-local allocation buffers (TLABs), adaptive object headers (`H0` headerless, `H8` compact, `H16` extended/SoA), atomic safepoints, liveness-aware shadow-stack root frames, and sliced incremental marking/sweeping.
+4. **Pluggable Explicit Allocators:** Per-operation or scoped `arena`, `pool`, `slab`, `stack`, `region`, `buddy`, and `tlsf` allocators with tracked lifetimes and provenance checking.
 
 ### 2. Predictable, High-Performance Code Generation
 
-Nirqoba compiles directly to machine code through LLVM and MLIR:
-- **Escape Analysis & Stack Promotion:** Local owned arrays and heap allocations that do not escape their scope are automatically promoted to stack slots in the function entry block, completely eliminating dynamic allocation traffic.
-- **SIMD Vectorization & Optimization Remarks:** Loops over contiguous memory are vectorized with aligned 16-byte stack floors. Developers can observe compiler optimization decisions in real time via `--remarks` or `--remarks=missed`.
-- **Accurate Function Attributes:** The compiler infers whole-module memory effects (`llvm.memory_effects`) and derives `nocapture` and `readonly` attributes from escape fixpoints, enabling LLVM to aggressively hoist loads, eliminate dead stores, and optimize calls.
+Nirqoba compiles directly to native machine code through MLIR and LLVM 23.1.4:
+- **Zero-Overhead Release Path:** Debug metadata (`DIBuilder`, `!dbg`), TIR/MLIR source locations, and Rust-style diagnostic fix synthesis are gated strictly behind `--debug` / `--debug-enabled`, leaving production builds completely pristine.
+- **`register` SSA Bindings & Custom Bit-Width Numerics:** `register` bindings forbid address-of (`&`) and escaping captures, guaranteeing pure SSA lowering. Arbitrary bit-width integers (`int4`..`int64`), floats (`float4`..`double`), and native quantized formats lower directly to LLVM IR.
+- **Whole-Program Optimization:** All imported modules lower into a single merged LLVM module, enabling cross-module inlining, IPSCCP, Attributor memory-effect inference, SIMD loop vectorization, and PGO without a separate LTO link step.
 
 ### 3. Readable Syntax Without Hidden Costs
 
-Nirqoba uses explicit, brace-delimited declarations with clear control flow and typing:
-
 ```nirqoba
-// Contiguous owned array processed via borrowed views and loop vectorization
-int function sum_positive(borrow array_view<int> slice) {
-    var total = 0;
-    var i = 0;
-    while (i < slice.length) {
-        if (slice[i] > 0) {
-            total += slice[i];
-        }
-        i += 1;
+import list;
+
+struct Pair {
+    public int left;
+    public int right;
+}
+
+impl Pair {
+    public int function weighted(borrow Pair self) {
+        return self.left * 10 + self.right;
     }
-    return total;
 }
 
 int function main() {
-    var numbers = memory.owned_array<int>(64);
-    var i = 0;
-    while (i < 64) {
-        numbers[i] = i - 10;
+    var List<Pair> items = list.new<Pair>();
+    var register int i = 1;
+    while (i <= 5) {
+        items.push(Pair { left: i, right: i + 1 });
         i += 1;
     }
 
-    let view = memory.array_view<int>(numbers, 0, 64);
-    let result = sum_positive(view);
-    print(result);
+    var int total = 0;
+    var int idx = 0;
+    while (idx < items.len()) {
+        total += items.get(idx).weighted();
+        idx += 1;
+    }
+    print(total);
     return 0;
 }
 ```
@@ -105,87 +121,70 @@ int function main() {
 ### 4. Explicit Systems & Heterogeneous Computing Philosophy
 
 Nirqoba follows a predictable, CPU-first model:
-- No hidden background runtime threads unless explicitly created.
-- GPU availability does not automatically trigger GPU execution—device selection, buffer transfers, and kernel launches are developer-directed.
-- Direct native interoperability with C/C++ ABIs, DirectX/DXGI device estimation, and memory-mapped file handles without heavy foreign function interfaces.
+- No hidden background GC or scheduler threads unless explicitly invoked.
+- Direct native interoperability with C ABIs (`extern "C"`, `@repr(C)`), Win32 I/O, and process environment primitives without heavy FFI marshaling layers.
 
 ---
 
 ## Compiler Architecture
 
-Nirqoba uses a multi-tier compilation pipeline designed to preserve semantic and ownership information through lowering:
-
 ```text
-       Nirqoba Source (.nrqba)
-                  │
-                  ▼
-          Lexer & Parser
-                  │
-                  ▼
-             AST & CST
-                  │
-                  ▼
-       Semantic Analysis & Types (Sema)
-  (Ownership validation, borrow checking, types)
-                  │
-                  ▼
-      Typed Intermediate Representation (TIR)
-  (Liveness analysis, escape analysis, root summaries)
-                  │
-                  ▼
-             MLIR Dialects
-  (Canonicalization, CSE, SCCP, bounds guards, cleanup)
-                  │
-                  ▼
-                LLVM IR
-  (Function attributes, memory effects, PassBuilder O0-O3)
-                  │
-                  ▼
-         Native Machine Code (.obj / .exe)
-                  │
-                  ▼
-          Nirqoba Native Runtime
-  (TLABs, generational GC, custom allocators, Win32 I/O)
+          Nirqoba Source (.nrqba) + lib/std/*.nrqba
+                             │
+                             ▼
+                Lexer & Recursive-Descent Parser
+                             │
+                             ▼
+                            AST
+                             │
+                             ▼
+            Semantic Analysis & TypeChecker (Sema)
+   (Generics, traits, OOP visibility, ownership, borrow checker)
+                             │
+                             ▼
+           Typed Intermediate Representation (TIR)
+    (CDMM strategy, escape/lifetime analysis, drop synthesis,
+              root liveness, debug-only locations)
+                             │
+                             ▼
+                   MLIR Dialects (`nrq`)
+     (Canonicalization, CSE, SCCP, bounds guards, cleanup,
+             optional DIScope pass under --debug)
+                             │
+                             ▼
+                  LLVM IR (`LLVMEmitter`)
+     (Direct release path OR verified DIBuilder !dbg path;
+        PassBuilder -O0..-O3 / -Os / -Oz, IPO, PGO, SIMD)
+                             │
+                             ▼
+            ObjectEmitter -> Native COFF (.obj)
+                             │
+                             ▼
+      Linker (lld-link / link.exe) + nirqoba_runtime.lib
+                             │
+                             ▼
+                 Native Executable (.exe)
 ```
 
 ---
 
 ## Development Status & Roadmap
 
-The language is actively progressing through its architectural milestones. Current active version: **`0.991-prerelease`**
+Current active release: **`0.991-prerelease`** (Feature-complete prerelease in Factory QA ahead of `v1.0-stable`).
 
-| Phase | Description | Status |
+| Milestone | Scope | Status |
 |---|---|---|
-| **Phase 1** | Compiler architecture and executable vertical slice | Completed |
-| **Phase 2** | Primitive types, expressions, and operators | Completed |
-| **Phase 3** | Functions, lexical scoping, and control flow | Completed |
-| **Phase 4** | Collections, records/structs, and direct Win32 I/O | Completed |
-| **Phase 5** | Modules, multi-file builds, and error reporting | Completed |
-| **Phase 6** | Allocator-aware owned arrays, mutable views, and stabilization | Completed |
-| **PO 3.1–3.6** | PassBuilder pipeline, alias analysis, escape analysis, root liveness, SIMD vectorization | Completed |
-| **Phase 6.5–6.9** | Generational incremental GC, explicit allocators, memory profiling | Completed |
-| **Pre-MMM Phase 7** | Container internals and aggregate ownership migration | Completed |
-| **Pre-MMM Phase 8** | Ownership-by-default policy across the supported storage surface | Completed |
-| **Pre-MMM Phase 9** | Collector-free owned release, secure managed rejection, TIR ownership verification | Completed |
-| **MMM Phase 1** | Explicit ownership categories, transfer, borrow, lifetime and destruction representations in TIR | Completed |
-| **MMM Phase 2** | Executable moves, drop-generated destruction, exactly-once cleanup and partial-initialization safety | Completed |
-| **MMM Phase 3** | Immutable/mutable borrow enforcement, CFG borrow flow, source-bound returns, escapes and lifetime validation | Completed |
-| **MMM Phase 4** | Ordinary owned allocation separated from GC, checked allocation strategy and owned-only IR isolation | Completed |
-| **MMM Phase 5** | Tracked arena/pool lifetimes, bulk reset and destruction, escape rejection, pool release and GC-free arena/pool IR | Completed |
-| **MMM Phase 6** | Sharded atomic shared counts, final-release safety, borrow/release diagnostics, arena reset reuse and a documented weak-reference/cycle boundary | Completed |
-| **MMM Phase 7** | Explicit GC allocation, typed roots/frames, transitive effects, safepoints, barriers, mutator coordination, mixed-strategy interoperability and declaration-aware GC-free IR/dependency checks | Completed |
-| **MMM Phase 8** | Distinct manual ownership, explicit manual allocation/release, allocator provenance, release pairing, GC/manual rooting, and documented unsupported FFI boundary | Completed |
-| **MMM Phase 9** | Natural-aligned allocation without a prefix, cached-release wakeup removal, dead return-cleanup elimination, O0/O2/debug equivalence and before/after benchmarks | Completed |
-| **Phase 7–9** | Generics, algebraic data types, advanced pattern matching | Planned |
-| **Phase 10** | Coroutine state machines, `async`/`await`, manual resume | Completed |
-| **Phase 11** | Typed `Task<T>` handles, `launch`, and non-blocking `await` continuation lowering | Completed |
-| **Phase 12** | Structured concurrency scopes, cooperative cancellation, and the lazy task scheduler | Completed |
-| **Phase 13** | Typed channels, streams with `await for`, coroutine-safe mutex/semaphore, and `with_timeout` regions | Completed |
-| **Phase 14–15** | C/C++ FFI interoperability and graphics ecosystem | Planned |
-| **Phase 16–18** | Advanced numeric representations (FP16, BF16, FP8), matrix primitives | Planned |
-| **Phase 19–22** | First-class tensors, computational graphs, autodiff | Planned |
-| **Phase 23–24** | GPU runtime and compute kernels | Planned |
-| **Phase 25** | Production distribution tooling and ecosystem | Planned |
+| **Phases 1–6** | Core pipeline, types, control flow, structs, modules, owned arrays, views | Completed |
+| **PO 3.1–3.6 & GC 1.1–1.5** | PassBuilder, alias/escape analysis, root liveness, SIMD, generational incremental GC | Completed |
+| **MMM Phases 1–9** | Ownership categories, moves, `Drop`, borrow CFG, arenas/pools, sharded `shared`, explicit GC, `manual`, zero-prefix allocation | Completed |
+| **Phases 10–13** | Coroutines (`async`/`await`), `Task<T>`, `launch`, structured scopes, channels, streams, mutex/semaphore, `with_timeout` | Completed |
+| **0.947–0.957-beta** | Generics, traits, `impl` blocks, dynamic field reallocation, owning collection `Drop` (`List`, `HashMap`, `Set`), CDMM runtime hardening (`KD-001` & `KD-002` resolved) | Completed |
+| **0.961–0.963-beta** | Performance optimization pass, custom bit-width numerics (`int4`..`int64`, `float4`..`double`), quantization, `register` bindings | Completed |
+| **0.965–0.987-beta** | ADTs & exhaustive `switch`, `attempt` error handling, `Result`/`Option`, closures, C FFI (`extern "C"`, `@repr(C)`), OOP encapsulation, stdlib (`string`, `file`, collections) | Completed |
+| **0.989-beta** | `lib/std/env.nrqba` (`args`, `var`, `exit`), CLI arg forwarding, debug-only TIR/MLIR source locations, Rust-style debug diagnostics | Completed |
+| **0.991-prerelease** | `--debug` LLVM `DIBuilder` translation (`DICompileUnit`, `DISubprogram`, `!dbg`), release-path isolation, Factory QA (607 unit + 1,011 integration tests) | **Completed** |
+| **v1.0-stable** | Factory QA sign-off, distribution packaging, final polish | In Progress |
+| **Post-v1.0** | Native CodeView/PDB emission, tensors & autodiff graphs, GPU compute runtime, Linux/macOS targets | Planned |
 
 ---
 
@@ -193,21 +192,29 @@ The language is actively progressing through its architectural milestones. Curre
 
 ```text
 Project-Nirqoba/
-├── CMakeLists.txt        # Root build configuration
-├── compiler/             # Frontend, AST, Sema, TIR, MLIR lowering, LLVM codegen, Driver
-│   ├── include/nirqoba/  # Public compiler headers
-│   └── lib/              # AST, Lexer, Parser, Sema, TIR, Lowering, Backend, CLI
-├── runtime/              # Native runtime library
-│   ├── include/          # Public runtime interfaces (gc.h, allocator.h, version.h)
-│   └── src/              # Windows I/O, allocators, generational GC, thread buffers
-├── tests/                # Test suites
-│   ├── unit/             # C++ GoogleTest unit test suite
-│   ├── integration/      # End-to-end positive, negative, and MLIR expectation tests
-│   └── readiness/        # Language readiness audit programs and benchmarks
-├── benchmarks/           # Standardized performance and stress test suites
-├── docs/                 # Architecture, language specifications, and VERSION_LOG.md
-├── reports/              # Phase verification and performance engineering reports
-└── scripts/              # Bootstrap, build (build.ps1), and test (test.ps1) automation
+├── CMakeLists.txt           # Root build configuration (version 0.991-prerelease)
+├── compiler/                # Frontend, AST, Sema, TIR, MLIR lowering, LLVM codegen, CLI Driver
+│   ├── include/nirqoba/     # Public compiler headers
+│   └── lib/                 # Frontend, Sema, TIR, Lowering, Backend (LLVMEmitter, ObjectEmitter), Driver, CLI
+├── runtime/                 # Native C++20 runtime library (nirqoba_runtime / nirqoba_runtime_debug)
+│   ├── include/             # Public runtime headers (gc.h, allocator.h, env.h, scheduler.h, version.h)
+│   └── src/                 # Windows I/O, allocators, generational GC, TLABs, coroutine scheduler
+├── lib/std/                 # Nirqoba standard library (.nrqba modules)
+│   ├── collections/         # list.nrqba, hashmap.nrqba, set.nrqba, text_map.nrqba
+│   └── *.nrqba              # env.nrqba, file.nrqba, option.nrqba, result.nrqba, string.nrqba
+├── tests/                   # Test suites (607 C++ unit tests + 1,011 integration & memory-model cases)
+│   ├── unit/                # GoogleTest unit test suite
+│   ├── integration/         # End-to-end positive, negative, MLIR, CLI, PGO, and project tests
+│   ├── memory_model/        # Ownership, borrow, arena, pool, shared, manual, and GC contract tests
+│   └── readiness/           # Historical Phase 6 readiness corpus and microbenchmarks
+├── benchmarks/              # Comparative stress test suites (vs C, C++, Rust, Java, Python, JS)
+├── docs/                    # Language reference, AI agent guide, architecture, memory model, VERSION_LOG
+│   ├── SYNTAX_GUIDELINES.md # Comprehensive human & AI language/syntax reference (12,000+ lines)
+│   ├── AGENTS.md            # Drop-in coding guide for AI agents writing Nirqoba
+│   ├── readiness.md         # Prerelease readiness status & historical Phase 6 audit
+│   └── VERSION_LOG.md       # Complete chronological changelog
+├── reports/                 # Phase verification and performance engineering reports
+└── scripts/                 # Bootstrap, build (build.ps1), and test (test.ps1) automation
 ```
 
 ---
@@ -223,8 +230,6 @@ Project-Nirqoba/
 
 ### Building and Testing
 
-Run the automated PowerShell build and test scripts from the repository root:
-
 ```powershell
 # Bootstrap toolchain configuration (first time)
 .\scripts\bootstrap.ps1
@@ -232,7 +237,7 @@ Run the automated PowerShell build and test scripts from the repository root:
 # Build compiler and runtime in RelWithDebInfo
 .\scripts\build.ps1 -Configuration RelWithDebInfo
 
-# Run unit tests and integration test suite
+# Run all 607 C++ unit tests and 1,011 integration & memory-model tests
 .\scripts\test.ps1 -Configuration RelWithDebInfo
 ```
 
@@ -242,106 +247,67 @@ Run the automated PowerShell build and test scripts from the repository root:
 # Show version and target configuration
 nirqoba --version
 
-# Compile and run a source file directly
-nirqoba run main.nrqba
+# Create a new multi-module project (Nirqoba.toml + src/main.nrqba)
+nirqoba new my_app
 
-# Compile to a native executable with O3 optimizations and vector remarks
+# Check syntax and semantics (with optional Rust-style debug diagnostics)
+nirqoba check main.nrqba --debug
+
+# Compile and run a source file directly, forwarding runtime arguments
+nirqoba run main.nrqba arg1 arg2
+nirqoba run main.nrqba -O2 -- --flag value
+
+# Run all tests in a Nirqoba.toml project
+nirqoba test -- --verbose
+
+# Build with LLVM debug metadata (!dbg, DICompileUnit, DISubprogram)
+nirqoba build main.nrqba --debug -O0 -o program_dbg.exe
+nirqoba build main.nrqba --debug --emit=llvm
+
+# Build a release executable with O3 optimizations and vectorization remarks
 nirqoba build main.nrqba -O3 --remarks=loop-vectorize -o program.exe
 
-# Tune for this machine (do not ship the result as a universal binary)
+# Tune for this machine or target an explicit CPU / triple
 nirqoba build main.nrqba -O2 --native -o program.exe
-
-# Target a known deployment CPU or triple instead
 nirqoba build main.nrqba -O2 --target-profile=explicit --target-cpu=x86-64-v3 -o program.exe
-nirqoba build main.nrqba -O2 --target-profile=explicit --target x86_64-unknown-linux-gnu --emit=obj
 
-# Enable fast-math for floating-point loop reductions
-nirqoba build main.nrqba -O2 --fast-math -o program.exe
+# Inspect CDMM automated memory decisions, struct layouts, TIR, MLIR, or LLVM IR
+nirqoba build main.nrqba --inspect-cdmm
+nirqoba build main.nrqba --emit=layout
+nirqoba build main.nrqba --emit=tir
+nirqoba build main.nrqba --emit=mlir
+nirqoba build main.nrqba --emit=llvm
 
-# Build the development configuration: link the debug runtime, which records GC
-# events, allocation-site tags and root snapshots for development tooling
+# Link the debug runtime for GC event/root instrumentation
 nirqoba build main.nrqba -O2 --debug-enabled -o program.exe
 
-# Tune whole-program interprocedural optimization
+# Interprocedural optimization (whole-program merged LLVM module)
 nirqoba build main.nrqba -O2 --ipo=standard -o program.exe    # default
-nirqoba build main.nrqba -O2 --ipo=aggressive -o program.exe  # deeper analysis
-nirqoba build main.nrqba -O2 --ipo=minimal -o program.exe     # bounded compile
+nirqoba build main.nrqba -O2 --ipo=aggressive -o program.exe  # deeper Attributor analysis
+nirqoba build main.nrqba -O2 --ipo=minimal -o program.exe     # bounded compile time
 
-# Profile-guided optimization: instrument, run, merge, then rebuild
+# Profile-guided optimization (instrumentation or sample-based)
 nirqoba build main.nrqba -O2 --pgo-generate -o app_instrumented.exe
-.\app_instrumented.exe            # writes default.profraw in the current directory
+.\app_instrumented.exe
 llvm-profdata merge -o app.profdata default.profraw
 nirqoba build main.nrqba -O2 --pgo-use=app.profdata -o program.exe
-
-# Consume a sample profile captured by an external profiler
 nirqoba build main.nrqba -O2 --pgo-sample=app.sample -o program.exe
-
-# Inspect lowered LLVM IR or MLIR representations
-nirqoba build main.nrqba --emit=llvm
-nirqoba build main.nrqba --emit=mlir
 ```
 
-Target profiles are resolved once before optimization and recorded as
-`nrqoba.target.*` module flags in `--emit=llvm` output:
+Target profiles are resolved once before optimization and recorded as `nrqoba.target.*` module flags in `--emit=llvm` output (`portable`, `native`, `explicit`). IPO (`nrqoba.ipo.mode`, `nrqoba.ipo.strategy`) and PGO (`nrqoba.pgo.mode`, `nrqoba.pgo.cold`) policies are likewise recorded in LLVM module flags.
 
-- `portable` (default): the published x86-64 baseline (`generic` CPU), safe to
-  distribute to any compatible machine.
-- `native` (`--native` or `--target-cpu=native`): the host triple, CPU model,
-  and detected feature set; tuned for this machine only.
-- `explicit`: the CPU, features, and triple you name, for a known deployment
-  target. Unknown CPUs or features are rejected instead of silently ignored.
+---
 
-### Interprocedural Optimization
+## Documentation Index
 
-Nirqoba resolves every `import` before lowering and produces one LLVM module,
-so the backend always optimizes the complete program. That merged module is the
-compiler's equivalent of a scalable whole-program LTO unit: cross-module
-inlining, interprocedural constant propagation, function specialization, and
-global dead-code elimination all see every source module without a separate
-link-time step.
-
-`--ipo` controls how much work the backend spends on that unit:
-
-- `standard` (default): LLVM's normal level-dependent inlining and analysis.
-- `aggressive`: raises the inliner budget, enables speculative
-  devirtualization, and runs LLVM's Attributor after inlining for deeper
-  capture, alias, and memory-effect facts. Trades compile time and code size
-  for analysis depth.
-- `minimal`: disables inlining to bound compile time and code growth on very
-  large programs. IPSCCP, global optimization, and global DCE still run.
-
-Every optimized module records its policy and strategy as `nrqoba.ipo.mode` and
-`nrqoba.ipo.strategy` module flags, visible in `--emit=llvm` output. `--verbose`
-prints the active policy before optimization.
-
-### Profile-Guided Optimization
-
-Static heuristics estimate which functions, branches, and loops matter. A
-profile replaces those estimates with measurements from a representative run.
-Nirqoba supports both LLVM approaches:
-
-- **Instrumentation-based:** build with `--pgo-generate`, run the program, merge
-  the raw counters with `llvm-profdata merge`, then rebuild with
-  `--pgo-use=<profile.profdata>`. Instrumented executables link the LLVM profile
-  runtime from the packaged clang toolchain and write `default.profraw` when
-  they exit.
-- **Sample-based:** capture samples with an external profiler (for example ETW,
-  `perf`, or Instruments) in LLVM sample-profile format, then rebuild with
-  `--pgo-sample=<profile>`.
-
-The loaded profile informs function entry counts and hot/cold identification,
-branch probabilities, inlining, loop trip counts, code layout, function
-specialization, and hot/cold path separation. Ordinary transformations remain
-LLVM's; Nirqoba supplies the policy, validates the input, and records the mode.
-
-`--pgo-cold=<mode>` controls how functions the profile marks cold are optimized:
-`default` (LLVM's normal handling), `optsize`, `minsize`, or `optnone`. Every
-profile-guided module records `nrqoba.pgo.mode` and `nrqoba.pgo.cold` module
-flags in `--emit=llvm` output; the profile path itself is not embedded. A
-missing, empty, or directory profile is rejected with `NRQ5009` instead of
-silently producing an unprofiled build. Instrumented builds are slower and
-larger by design, and the profile is only as representative as the workload used
-to produce it.
+- **[docs/SYNTAX_GUIDELINES.md](docs/SYNTAX_GUIDELINES.md)** — Complete Nirqoba syntax, type system, memory model, stdlib, concurrency, FFI, and idioms reference for humans and AI agents.
+- **[docs/AGENTS.md](docs/AGENTS.md)** — Concise drop-in instruction guide for AI coding agents generating Nirqoba code.
+- **[docs/readiness.md](docs/readiness.md)** — Prerelease readiness status and historical Phase 6 audit.
+- **[docs/compiler/cli.md](docs/compiler/cli.md)** — Full CLI reference, artifact ownership, and diagnostic codes.
+- **[docs/architecture/00-overview.md](docs/architecture/00-overview.md)** — Compiler pipeline and stage boundaries.
+- **[docs/memory-model/overview.md](docs/memory-model/overview.md)** — CDMM and hybrid memory model specification.
+- **[docs/KNOWN_DEFECTS.md](docs/KNOWN_DEFECTS.md)** — Defect tracker (including resolved `KD-001` and `KD-002`).
+- **[docs/VERSION_LOG.md](docs/VERSION_LOG.md)** — Chronological release log from `0.102-beta` to `0.991-prerelease`.
 
 ---
 
