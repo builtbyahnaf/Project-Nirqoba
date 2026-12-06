@@ -80,6 +80,15 @@ public extern "C" __stdcall int16 function GetAsyncKeyState(
     int32 vKey
 );
 
+public extern "C" __stdcall types.HDC function GetDC(
+    types.HWND hWnd
+);
+
+public extern "C" __stdcall int32 function ReleaseDC(
+    types.HWND hWnd,
+    types.HDC hDC
+);
+
 // Common Win32 Virtual Key codes (`winuser.h`).
 public const int32 VK_RETURN = 0x0D;
 public const int32 VK_SHIFT = 0x10;
