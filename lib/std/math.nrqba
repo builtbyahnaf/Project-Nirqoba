@@ -77,3 +77,29 @@ public double function lerp(double a, double b, double t) {
 public float function lerp_f32(float a, float b, float t) {
     return a + (b - a) * t;
 }
+
+// Min, max, and integer absolute value helpers.
+public double function min(double a, double b) {
+    if (a < b) { return a; }
+    return b;
+}
+
+public double function max(double a, double b) {
+    if (a > b) { return a; }
+    return b;
+}
+
+public int function min_int(int a, int b) {
+    if (a < b) { return a; }
+    return b;
+}
+
+public int function max_int(int a, int b) {
+    if (a > b) { return a; }
+    return b;
+}
+
+public int function abs_int(int x) {
+    if (x < 0) { return 0 - x; }
+    return x;
+}
