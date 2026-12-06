@@ -109,3 +109,39 @@ public struct Vec2 {
     public double x;
     public double y;
 }
+
+public Vec2 function vec2_new(double x, double y) {
+    return Vec2 { x: x, y: y };
+}
+
+public Vec2 function vec2_add(Vec2 a, Vec2 b) {
+    return Vec2 { x: a.x + b.x, y: a.y + b.y };
+}
+
+public Vec2 function vec2_sub(Vec2 a, Vec2 b) {
+    return Vec2 { x: a.x - b.x, y: a.y - b.y };
+}
+
+public Vec2 function vec2_scale(Vec2 v, double s) {
+    return Vec2 { x: v.x * s, y: v.y * s };
+}
+
+public double function vec2_dot(Vec2 a, Vec2 b) {
+    return a.x * b.x + a.y * b.y;
+}
+
+public double function vec2_length_sq(Vec2 v) {
+    return v.x * v.x + v.y * v.y;
+}
+
+public double function vec2_length(Vec2 v) {
+    return sqrt(v.x * v.x + v.y * v.y);
+}
+
+public Vec2 function vec2_normalize(Vec2 v) {
+    let double len = vec2_length(v);
+    if (len <= 0.0) {
+        return Vec2 { x: 0.0, y: 0.0 };
+    }
+    return Vec2 { x: v.x / len, y: v.y / len };
+}
