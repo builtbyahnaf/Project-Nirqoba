@@ -65,6 +65,7 @@ struct FunctionSignature {
   // The declaration ends in `...`: the parameters above are the fixed prefix and
   // the call site supplies the rest, each with the type it was written with.
   bool is_variadic = false;
+  CallingConvention calling_convention = CallingConvention::Default;
 };
 
 // Lightweight catalog entry for a registered struct type.

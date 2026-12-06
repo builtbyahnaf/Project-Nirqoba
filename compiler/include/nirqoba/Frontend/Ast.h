@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "nirqoba/Common/CallingConvention.h"
 #include "nirqoba/Common/Type.h"
 #include "nirqoba/Diagnostics/SourceLocation.h"
 
@@ -392,6 +393,12 @@ class CallExpr : public Expr {
   void set_variadic(bool variadic = true) { external_variadic_ = variadic; }
   bool is_external_variadic() const { return external_variadic_; }
   bool is_variadic() const { return external_variadic_; }
+  void set_external_calling_convention(CallingConvention cc) {
+    external_calling_convention_ = cc;
+  }
+  CallingConvention external_calling_convention() const {
+    return external_calling_convention_;
+  }
   // Set when the call names a class method: the receiver is the instance and
   // becomes the first argument of the flattened function.
   void set_method_call(bool method = true) { method_call_ = method; }
@@ -446,6 +453,7 @@ class CallExpr : public Expr {
   bool c_fn_ptr_call_ = false;
   bool external_call_ = false;
   bool external_variadic_ = false;
+  CallingConvention external_calling_convention_ = CallingConvention::Default;
   size_t external_fixed_parameter_count_ = 0;
   std::vector<Type> external_parameter_types_;
   std::vector<bool> external_out_parameters_;
@@ -1238,7 +1246,8 @@ class FunctionDecl {
                bool is_external = false,
                std::vector<std::string> type_parameters = {},
                std::vector<TypeBound> bounds = {},
-               bool variadic = false)
+               bool variadic = false,
+               CallingConvention calling_convention = CallingConvention::Default)
       : return_type_(return_type), name_(std::move(name)),
         parameters_(std::move(parameters)), body_(std::move(body)),
         location_(std::move(location)), visibility_(visibility),
@@ -1247,9 +1256,10 @@ class FunctionDecl {
         return_borrow_parameter_(std::move(return_borrow_parameter)),
         returns_mutable_borrow_(returns_mutable_borrow),
         is_external_(is_external),
+        variadic_(variadic),
+        calling_convention_(calling_convention),
         type_parameters_(std::move(type_parameters)),
-        bounds_(std::move(bounds)),
-        variadic_(variadic) {}
+        bounds_(std::move(bounds)) {}
 
   Type return_type() const { return return_type_; }
   void set_return_type(Type type) { return_type_ = type; }
@@ -1283,6 +1293,8 @@ class FunctionDecl {
   // `extern int function printf(ptr byte format, ...);`: the declaration fixes a
   // prefix of the arguments and leaves the rest to C's variadic tail.
   bool is_variadic() const { return variadic_; }
+  CallingConvention calling_convention() const { return calling_convention_; }
+  void set_calling_convention(CallingConvention cc) { calling_convention_ = cc; }
   // `static function new() -> Box`: a method of the type itself. There is no
   // instance to receive, so the declaration has no implicit `self` parameter and
   // a call names the class rather than a value.
@@ -1338,6 +1350,7 @@ class FunctionDecl {
   bool returns_mutable_borrow_ = false;
   bool is_external_ = false;
   bool variadic_ = false;
+  CallingConvention calling_convention_ = CallingConvention::Default;
   bool is_async_ = false;
   bool is_destructor_ = false;
   std::vector<std::string> type_parameters_;

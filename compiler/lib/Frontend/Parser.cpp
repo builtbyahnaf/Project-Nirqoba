@@ -2259,18 +2259,65 @@ StmtPtr Parser::parse_label() {
 unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool external,
                                                bool prototype, bool member) {
   if (external) advance();  // 'extern'
-  // `extern "C"`: the ABI is written out. C is the only ABI the backend emits,
-  // and a bare `extern` already means it, so the spelling is documentation rather
-  // than a different declaration - but a different name is rejected instead of
-  // silently lowering as C.
+  CallingConvention calling_convention = CallingConvention::Default;
+  bool has_explicit_cc = false;
+  auto consume_cc_modifier = [&]() -> bool {
+    if (!external || !check(TokenKind::Identifier)) return false;
+    CallingConvention parsed = CallingConvention::Default;
+    const std::string& text = peek().text;
+    if (text == "__cdecl") parsed = CallingConvention::Cdecl;
+    else if (text == "__stdcall") parsed = CallingConvention::StdCall;
+    else if (text == "__fastcall") parsed = CallingConvention::FastCall;
+    else if (text == "__win64") parsed = CallingConvention::Win64;
+    else if (text == "__sysv64") parsed = CallingConvention::SysV64;
+    else if (text == "__vectorcall") parsed = CallingConvention::VectorCall;
+    else return false;
+    const Token mod = advance();
+    if (has_explicit_cc) {
+      error_at(mod, diag::kTypeMismatch,
+               "duplicate calling convention annotation '" + mod.text +
+                   "' on an extern declaration");
+    } else {
+      calling_convention = parsed;
+      has_explicit_cc = true;
+    }
+    return true;
+  };
+  // `extern "C"` (or `extern "stdcall"`, `extern "cdecl"`, `extern "system"`,
+  // `extern "fastcall"`, `extern "win64"`, `extern "sysv64"`, `extern "vectorcall"`),
+  // optionally refined by a C-style calling convention modifier (`__stdcall`,
+  // `__cdecl`, `__fastcall`, `__win64`, `__sysv64`, `__vectorcall`).
   if (external && check(TokenKind::StringLiteral)) {
     const Token abi = advance();
-    if (abi.string_value != "C") {
+    if (abi.string_value == "C") {
+      // Base C ABI; may be further refined by a trailing `__stdcall` / `__cdecl`.
+    } else if (abi.string_value == "cdecl") {
+      calling_convention = CallingConvention::Cdecl;
+      has_explicit_cc = true;
+    } else if (abi.string_value == "stdcall" || abi.string_value == "system") {
+      calling_convention = CallingConvention::StdCall;
+      has_explicit_cc = true;
+    } else if (abi.string_value == "fastcall") {
+      calling_convention = CallingConvention::FastCall;
+      has_explicit_cc = true;
+    } else if (abi.string_value == "win64") {
+      calling_convention = CallingConvention::Win64;
+      has_explicit_cc = true;
+    } else if (abi.string_value == "sysv64") {
+      calling_convention = CallingConvention::SysV64;
+      has_explicit_cc = true;
+    } else if (abi.string_value == "vectorcall") {
+      calling_convention = CallingConvention::VectorCall;
+      has_explicit_cc = true;
+    } else {
       error_at(abi, diag::kTypeMismatch,
                "unsupported ABI '" + abi.string_value +
-                   "' on an extern declaration; only \"C\" is available");
+                   "' on an extern declaration; supported ABIs are \"C\", "
+                   "\"cdecl\", \"stdcall\", \"system\", \"fastcall\", "
+                   "\"win64\", \"sysv64\", and \"vectorcall\"");
     }
   }
+  while (consume_cc_modifier()) {}
   // `async int function name(...)`: the keyword qualifies the declaration, while
   // the return type stays the value the body produces.
   const bool is_async = match(TokenKind::KwAsync);
@@ -2323,7 +2370,9 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
     name_token = advance();
   } else {
     return_type = parse_type_annotation();
+    while (consume_cc_modifier()) {}
     expect(TokenKind::KwFunction, "after the return type");
+    while (consume_cc_modifier()) {}
     if (!check(TokenKind::Identifier) && !check(TokenKind::KwVar)) {
       error_at(peek(), diag::kExpectedToken,
                "expected a function name after 'function', found " +
@@ -2416,6 +2465,15 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
     error_at(name_token, diag::kTypeMismatch,
              "a variadic parameter list is only allowed on an 'extern' declaration");
   }
+  if (variadic && external &&
+      (calling_convention == CallingConvention::StdCall ||
+       calling_convention == CallingConvention::FastCall ||
+       calling_convention == CallingConvention::VectorCall)) {
+    error_at(name_token, diag::kTypeMismatch,
+             std::string("calling convention '") +
+                 calling_convention_name(calling_convention) +
+                 "' cannot be used with a variadic extern declaration; use '__cdecl' or default \"C\"");
+  }
 
   // The bounds a generic declaration puts on its type parameters. They are part
   // of the signature: a call site is only monomorphized for a type that satisfies
@@ -2447,7 +2505,7 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
         type_token.location.is_valid() ? type_token.location : name_token.location,
         visibility, returns_shared, return_resource_domain,
         return_borrow_parameter, returns_mutable_borrow, /*is_external=*/external,
-        move(type_parameters), move(bounds), variadic);
+        move(type_parameters), move(bounds), variadic, calling_convention);
   }
 
   if (!check(TokenKind::LBrace)) {

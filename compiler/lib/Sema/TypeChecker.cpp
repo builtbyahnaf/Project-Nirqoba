@@ -2125,6 +2125,7 @@ bool TypeChecker::check(Program& program) {
     sig.returns_mutable_borrow = function->returns_mutable_borrow();
     sig.is_external = function->is_external();
     sig.is_variadic = function->is_external() && function->is_variadic();
+    sig.calling_convention = function->calling_convention();
     for (const Parameter& param : function->parameters()) {
       sig.parameter_borrowed.push_back(param.borrowed);
       sig.parameter_mutable_borrow.push_back(param.mutable_borrow);
@@ -2461,6 +2462,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
               sig.returns_mutable_borrow = function->returns_mutable_borrow();
         sig.is_external = function->is_external();
         sig.is_variadic = function->is_external() && function->is_variadic();
+        sig.calling_convention = function->calling_convention();
         for (const Parameter& param : function->parameters()) {
         sig.parameter_borrowed.push_back(param.borrowed);
         sig.parameter_mutable_borrow.push_back(param.mutable_borrow);
@@ -8797,6 +8799,7 @@ FunctionSignature TypeChecker::make_signature(const FunctionDecl& function,
   signature.returns_mutable_borrow = function.returns_mutable_borrow();
   signature.is_external = function.is_external();
   signature.is_variadic = function.is_external() && function.is_variadic();
+  signature.calling_convention = function.calling_convention();
   for (const Parameter& parameter : function.parameters()) {
     signature.parameter_borrowed.push_back(parameter.borrowed);
     signature.parameter_mutable_borrow.push_back(parameter.mutable_borrow);
@@ -10031,6 +10034,7 @@ Type TypeChecker::check_external_call(CallExpr& call,
   call.set_external_abi(std::move(abi_parameter_types), std::move(out_parameters));
   call.set_external_fixed_parameter_count(fixed_parameters);
   if (signature.is_variadic) call.set_external_variadic();
+  call.set_external_calling_convention(signature.calling_convention);
   const size_t count = min(call.arguments().size(), signature.parameter_types.size());
   for (size_t i = 0; i < count; ++i) {
     Expr& argument = const_cast<Expr&>(*call.arguments()[i]);

@@ -1774,6 +1774,25 @@ static llvm::StringRef ownership_spelling(ValueOwnership ownership) {
   return "trivial";
 }
 
+static mlir::LLVM::CConv to_mlir_cconv(CallingConvention cc) {
+  switch (cc) {
+    case CallingConvention::Default:
+    case CallingConvention::Cdecl:
+      return mlir::LLVM::CConv::C;
+    case CallingConvention::StdCall:
+      return mlir::LLVM::CConv::X86_StdCall;
+    case CallingConvention::FastCall:
+      return mlir::LLVM::CConv::X86_FastCall;
+    case CallingConvention::Win64:
+      return mlir::LLVM::CConv::Win64;
+    case CallingConvention::SysV64:
+      return mlir::LLVM::CConv::X86_64_SysV;
+    case CallingConvention::VectorCall:
+      return mlir::LLVM::CConv::X86_VectorCall;
+  }
+  return mlir::LLVM::CConv::C;
+}
+
 static mlir::LLVM::LLVMFuncOp ensure_runtime_fn(
     mlir::ModuleOp module, mlir::OpBuilder& builder,
     llvm::StringRef symbol, mlir::Type retTy, llvm::ArrayRef<mlir::Type> argTys) {
@@ -6780,23 +6799,29 @@ class FunctionTranslator {
           // its fixed parameter prefix and construct `var_callee_type` per call
           // site so earlier invocations never leak their variadic argument types
           // into subsequent calls of different shapes.
+          const mlir::LLVM::CConv cconv =
+              to_mlir_cconv(op.external_calling_convention);
           mlir::LLVM::CallOp foreign_call;
           if (op.external_variadic) {
             llvm::ArrayRef<mlir::Type> fixed_abi_types(
                 abi_parameter_types.data(), abi_fixed_param_count);
-            ensure_variadic_fn(module_, builder_, op.callee, result_type,
-                               fixed_abi_types);
+            auto foreign_fn = ensure_variadic_fn(module_, builder_, op.callee,
+                                                 result_type, fixed_abi_types);
+            if (cconv != mlir::LLVM::CConv::C) foreign_fn.setCConv(cconv);
             auto call_site_var_type = mlir::LLVM::LLVMFunctionType::get(
                 result_type, fixed_abi_types, /*isVarArg=*/true);
             foreign_call = builder_.create<mlir::LLVM::CallOp>(
                 loc, call_site_var_type, op.callee, abi_args);
             foreign_call->setAttr(
                 "var_callee_type", mlir::TypeAttr::get(call_site_var_type));
+            if (cconv != mlir::LLVM::CConv::C) foreign_call.setCConv(cconv);
           } else {
             auto foreign_fn = ensure_runtime_fn(
                 module_, builder_, op.callee, result_type, abi_parameter_types);
+            if (cconv != mlir::LLVM::CConv::C) foreign_fn.setCConv(cconv);
             foreign_call = builder_.create<mlir::LLVM::CallOp>(
                 loc, foreign_fn, abi_args);
+            if (cconv != mlir::LLVM::CConv::C) foreign_call.setCConv(cconv);
           }
           if (op.result.is_valid() && foreign_call->getNumResults() != 0) {
             set(op.result, adapt_runtime_result(foreign_call.getResult(),

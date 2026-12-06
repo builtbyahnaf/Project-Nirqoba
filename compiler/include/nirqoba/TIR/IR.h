@@ -9,6 +9,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "nirqoba/Common/CallingConvention.h"
 #include "nirqoba/Common/Type.h"
 #include "nirqoba/Diagnostics/SourceLocation.h"
 
@@ -265,6 +266,7 @@ struct Op {
   // carry a variadic function type, and every argument past the fixed prefix is
   // one of its own operands.
   bool external_variadic = false;
+  CallingConvention external_calling_convention = CallingConvention::Default;
   size_t external_fixed_parameter_count = 0;
   std::vector<Type> external_parameter_types;
 
