@@ -31,24 +31,32 @@ graphics.PixelBuffer function decode_sprite(borrow ptr list.List<uint8> raw) {
     return spr;
 }
 
+graphics.PixelBuffer function load_sprite_asset(string path, borrow mut ptr int out_len) {
+    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(path);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> bytes): {
+            var list.List<uint8> buf = bytes;
+            *out_len = list.list_len<uint8>(&buf);
+            return decode_sprite(&buf);
+        }
+        case Result.Err(int err_code): {
+            *out_len = 0 - 1;
+            return graphics.PixelBuffer.create(2 as int32, 2 as int32);
+        }
+    }
+}
+
 int function main() {
     // 1. Load binary sprite asset via runtime `nrq_fs_read_bytes`.
-    var graphics.PixelBuffer sprite = graphics.PixelBuffer.create(2 as int32, 2 as int32);
     var int asset_len = 0;
-    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes("assets/sprite.bin");
-    match loaded {
-        result.Result.Ok(bytes) => {
-            asset_len = list.list_len<uint8>(&bytes);
-            sprite = decode_sprite(&bytes);
-        }
-        result.Result.Err(err_code) => {
-            print("asset_load_failed");
-            return 1;
-        }
+    var graphics.PixelBuffer sprite = load_sprite_asset("assets/sprite.bin", &asset_len);
+    if (asset_len < 0) {
+        print("asset_load_failed");
+        return 1;
     }
     print(asset_len);
 
-    // 2. Game math & physics calculation via lib/std/math.nrqba.
+    // 2. Game math & physics calculation via `lib/std/math.nrqba`.
     let double wave = math.sin(math.HALF_PI);
     print((math.round(wave * 100.0)) as int);
 
