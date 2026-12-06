@@ -15,3 +15,9 @@ public extern "C" __stdcall types.BOOL function PlaySoundA(
     types.HINSTANCE hmod,
     types.DWORD fdwSound
 );
+// Plays a .wav sound effect asynchronously without blocking the game loop.
+// SND_NODEFAULT suppresses the Windows default system beep when a file is absent.
+public bool function play_sound(string path) {
+    let types.DWORD flags = (SND_FILENAME | SND_ASYNC | SND_NODEFAULT) as types.DWORD;
+    return PlaySoundA(path, nullptr, flags) != (0 as types.BOOL);
+}
