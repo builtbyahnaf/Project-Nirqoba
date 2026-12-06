@@ -1965,6 +1965,13 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
       continue;
     }
 
+    // In C ABI, any raw pointer (`ptr T`) converts implicitly to `void*` (`ptr void`).
+    if (parameter_type.is_pointer() && parameter_type.element_type().is_void() &&
+        argument_type.is_pointer() && !argument_type.is_owned_pointer() &&
+        !argument_type.is_shared_pointer()) {
+      continue;
+    }
+
     if (argument_type != parameter_type) {
       diagnostics_.error(diag::kTypeMismatch, argument.location(),
                          "argument " + std::to_string(index + 1) + " of method '" +
@@ -1981,6 +1988,11 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
       emitted != nullptr && !emitted->symbol.empty() ? emitted->symbol
                                                     : method.name());
   call.set_method_call();
+  if (!method.return_borrow_parameter().empty()) {
+    call.set_ownership(method.returns_mutable_borrow()
+                           ? ValueOwnership::MutableBorrowed
+                           : ValueOwnership::Borrowed);
+  }
   if (declaring != nullptr && !declaring->module_name.empty()) {
     const std::string saved_module = current_module_;
     current_module_ = declaring->module_name;
@@ -6962,11 +6974,16 @@ void TypeChecker::check_return(ReturnStmt& statement) {
       diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                          "returned borrow must come from the declared source parameter '" +
                              current_return_borrow_parameter_ + "'");
-    } else if (!current_return_mutable_borrow_ && source->mutable_borrow) {
+    } else if (!current_return_mutable_borrow_ && source->mutable_borrow &&
+               !(current_return_borrow_parameter_ == "self" &&
+                 statement.value()->kind() == Expr::Kind::MemberAccess &&
+                 statement.value()->ownership() == ValueOwnership::Trivial)) {
       diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                          "an immutable returned borrow cannot alias a mutable borrowed source");
     } else if (current_return_mutable_borrow_ &&
-               (statement.value()->ownership() != ValueOwnership::MutableBorrowed ||
+               ((statement.value()->ownership() != ValueOwnership::MutableBorrowed &&
+                 !(statement.value()->kind() == Expr::Kind::MemberAccess &&
+                   statement.value()->ownership() == ValueOwnership::Trivial)) ||
                 !source->mutable_borrow)) {
       diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                          "mutable borrow return requires the declared mutable source");
@@ -10322,6 +10339,13 @@ Type TypeChecker::check_external_call(CallExpr& call,
 
     if (is_null_pointer_literal(argument) && parameter_type.is_pointer()) {
       argument.set_type(parameter_type);
+      continue;
+    }
+
+    // In C ABI, any raw pointer (`ptr T`) converts implicitly to `void*` (`ptr void`).
+    if (parameter_type.is_pointer() && parameter_type.element_type().is_void() &&
+        argument_type.is_pointer() && !argument_type.is_owned_pointer() &&
+        !argument_type.is_shared_pointer()) {
       continue;
     }
 
