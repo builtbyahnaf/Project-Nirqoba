@@ -162,6 +162,63 @@ public class PixelBuffer {
         }
     }
 
+    // Software-blits source onto self at (dest_x, dest_y) with full
+    // off-screen bounds clipping and per-pixel ARGB alpha blending.
+    public function blit_alpha(
+        borrow ptr PixelBuffer source,
+        int dest_x,
+        int dest_y
+    ) -> void {
+        let int src_w = (*source).w as int;
+        let int src_h = (*source).h as int;
+        let int dst_w = self.w as int;
+        let int dst_h = self.h as int;
+        if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
+            return;
+        }
+
+        var int src_x0 = 0;
+        var int src_y0 = 0;
+        var int dst_x0 = dest_x;
+        var int dst_y0 = dest_y;
+        var int copy_w = src_w;
+        var int copy_h = src_h;
+
+        if (dst_x0 < 0) {
+            src_x0 = 0 - dst_x0;
+            copy_w = copy_w + dst_x0;
+            dst_x0 = 0;
+        }
+        if (dst_y0 < 0) {
+            src_y0 = 0 - dst_y0;
+            copy_h = copy_h + dst_y0;
+            dst_y0 = 0;
+        }
+        if (dst_x0 + copy_w > dst_w) {
+            copy_w = dst_w - dst_x0;
+        }
+        if (dst_y0 + copy_h > dst_h) {
+            copy_h = dst_h - dst_y0;
+        }
+        if (copy_w <= 0 || copy_h <= 0) {
+            return;
+        }
+
+        var int row = 0;
+        while (row < copy_h) {
+            let int src_row = (src_y0 + row) * src_w + src_x0;
+            let int dst_row = (dst_y0 + row) * dst_w + dst_x0;
+            var int col = 0;
+            while (col < copy_w) {
+                let uint32 src_px = (*source).pixels[src_row + col];
+                let uint32 dst_px = self.pixels[dst_row + col];
+                self.pixels[dst_row + col] = blend_argb_pixel(src_px, dst_px);
+                col = col + 1;
+            }
+            row = row + 1;
+        }
+    }
+
     // Reallocates the backing buffer cleanly; reassigning `self.pixels` triggers
     // deterministic CDMM release of the previous pixel allocation.
     public function resize(int32 new_width, int32 new_height) -> void {
