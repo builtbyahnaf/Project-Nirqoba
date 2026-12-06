@@ -1,0 +1,16 @@
+extern "C" __stdcall ptr byte function GetStdHandle(int32 std_handle);
+extern "C" __stdcall int32 function FlushFileBuffers(ptr byte handle);
+extern "C" __cdecl int32 function printf(ptr byte fmt, ...);
+extern "fastcall" int32 function fast_ext(int32 x);
+extern "win64" int64 function win64_ext(int64 x);
+
+int function main() {
+    let ptr byte h = GetStdHandle((0 - 11) as int32);
+    let int32 f = FlushFileBuffers(h);
+    let int32 a = fast_ext(7 as int32);
+    let int64 b = win64_ext(9 as int64);
+    if (f == (0 as int32) && a == (0 as int32) && b == (0 as int64)) {
+        printf("%d\n", 1 as int32);
+    }
+    return 0;
+}

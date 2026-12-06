@@ -21,14 +21,14 @@ struct WinInputRecord {
     public uint32 control_key_state;
 }
 
-extern "C" ptr byte function GetStdHandle(int32 std_handle);
-extern "C" int32 function GetConsoleMode(ptr byte handle, ptr uint32 mode);
-extern "C" int32 function SetConsoleMode(ptr byte handle, uint32 mode);
-extern "C" int32 function GetNumberOfConsoleInputEvents(ptr byte handle, ptr uint32 count);
-extern "C" int32 function ReadConsoleInputA(ptr byte handle, ptr WinInputRecord buffer, uint32 length, ptr uint32 events_read);
-extern "C" int32 function FlushFileBuffers(ptr byte handle);
-extern "C" int32 function printf(ptr byte format, ...);
-extern "C" int32 function fflush(int64 stream);
+extern "C" __stdcall ptr byte function GetStdHandle(int32 std_handle);
+extern "C" __stdcall int32 function GetConsoleMode(ptr byte handle, ptr uint32 mode);
+extern "C" __stdcall int32 function SetConsoleMode(ptr byte handle, uint32 mode);
+extern "C" __stdcall int32 function GetNumberOfConsoleInputEvents(ptr byte handle, ptr uint32 count);
+extern "C" __stdcall int32 function ReadConsoleInputA(ptr byte handle, ptr WinInputRecord buffer, uint32 length, ptr uint32 events_read);
+extern "C" __stdcall int32 function FlushFileBuffers(ptr byte handle);
+extern "C" __cdecl int32 function printf(ptr byte format, ...);
+extern "C" __cdecl int32 function fflush(int64 stream);
 
 // High-level keyboard event returned by `Terminal.poll_key()`.
 class KeyEvent {

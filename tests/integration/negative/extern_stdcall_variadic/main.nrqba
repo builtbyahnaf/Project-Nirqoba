@@ -1,0 +1,5 @@
+extern "C" __stdcall int32 function bad_varargs(ptr byte fmt, ...);
+
+int function main() {
+    return 0;
+}

@@ -1,0 +1,19 @@
+{
+  "mode": "build",
+  "args": ["--emit=llvm"],
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "declare x86_stdcallcc ptr @GetStdHandle(i32)",
+    "call x86_stdcallcc ptr @GetStdHandle(",
+    "declare x86_stdcallcc i32 @FlushFileBuffers(ptr)",
+    "call x86_stdcallcc i32 @FlushFileBuffers(",
+    "declare x86_fastcallcc i32 @fast_ext(i32)",
+    "call x86_fastcallcc i32 @fast_ext(",
+    "declare win64cc i64 @win64_ext(i64)",
+    "call win64cc i64 @win64_ext(",
+    "@printf("
+  ],
+  "expect_stdout_not_contains": [
+    "x86_stdcallcc i32 @printf"
+  ]
+}

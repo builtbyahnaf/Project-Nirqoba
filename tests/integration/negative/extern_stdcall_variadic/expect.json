@@ -1,0 +1,8 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3015",
+  "expect_stderr_contains": [
+    "calling convention '__stdcall' cannot be used with a variadic extern declaration"
+  ]
+}

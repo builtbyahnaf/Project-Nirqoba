@@ -1,0 +1,16 @@
+extern "C" __stdcall void function Sleep(uint32 ms);
+extern "stdcall" uint32 function GetCurrentProcessId();
+extern "C" __cdecl int32 function printf(ptr byte fmt, ...);
+extern "C" __cdecl int32 function fflush(int64 stream);
+
+int function main() {
+    Sleep(0 as uint32);
+    let uint32 pid = GetCurrentProcessId();
+    let string text = "Nirqoba";
+    let int32 first = text[0] as int32;
+    let int32 last = text[6] as int32;
+    let int32 has_pid = (pid > (0 as uint32)) ? (1 as int32) : (0 as int32);
+    printf("ok:%d:%d:%d", has_pid, first, last);
+    fflush(0 as int64);
+    return 0;
+}

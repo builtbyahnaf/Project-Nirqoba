@@ -15,7 +15,7 @@ module time;
 //     blocks to suspend only the current coroutine without blocking worker
 //     threads from executing other concurrent tasks.
 
-extern "C" void function Sleep(uint32 ms);
+extern "C" __stdcall void function Sleep(uint32 ms);
 
 // Blocks the calling OS thread for at least `ms` milliseconds.
 // Non-positive durations return immediately without calling into the OS.

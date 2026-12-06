@@ -202,3 +202,60 @@ TEST(ParserTest, GenericStructsAndPayloadEnumsParseCleanly) {
   ASSERT_FALSE(sw.cases()[1].is_adt_pattern);
   ASSERT_TRUE(sw.cases()[1].label != nullptr);
 }
+
+TEST(ParserTest, ExternCallingConventionsParse) {
+  DiagnosticEngine diag;
+  SourceFile src(
+      "extern_cc.nrqba",
+      "extern \"C\" __stdcall ptr byte function GetStdHandle(int32 h);\n"
+      "extern \"C\" __cdecl int32 function printf(ptr byte fmt, ...);\n"
+      "extern \"C\" int32 __stdcall function CloseHandle(ptr byte h);\n"
+      "extern \"C\" void function __fastcall FastHook(int32 x);\n"
+      "extern \"stdcall\" void function Sleep(uint32 ms);\n"
+      "extern \"cdecl\" int32 function puts(ptr byte s);\n"
+      "extern \"system\" uint32 function GetLastError();\n"
+      "extern \"win64\" int64 function Win64Op(int64 a);\n"
+      "int function main() { return 0; }");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+  Parser parser(std::move(tokens), diag);
+  auto program = parser.parse_program();
+
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(program != nullptr);
+  ASSERT_EQ(program->functions().size(), 9u);
+  ASSERT_EQ(program->functions()[0]->calling_convention(), CallingConvention::StdCall);
+  ASSERT_EQ(program->functions()[1]->calling_convention(), CallingConvention::Cdecl);
+  ASSERT_TRUE(program->functions()[1]->is_variadic());
+  ASSERT_EQ(program->functions()[2]->calling_convention(), CallingConvention::StdCall);
+  ASSERT_EQ(program->functions()[3]->calling_convention(), CallingConvention::FastCall);
+  ASSERT_EQ(program->functions()[4]->calling_convention(), CallingConvention::StdCall);
+  ASSERT_EQ(program->functions()[5]->calling_convention(), CallingConvention::Cdecl);
+  ASSERT_EQ(program->functions()[6]->calling_convention(), CallingConvention::StdCall);
+  ASSERT_EQ(program->functions()[7]->calling_convention(), CallingConvention::Win64);
+}
+
+TEST(ParserTest, ExternRejectsConflictingAndVariadicStdcall) {
+  {
+    DiagnosticEngine diag;
+    SourceFile src("bad_var_stdcall.nrqba",
+                   "extern \"C\" __stdcall int32 function bad(ptr byte fmt, ...);\n"
+                   "int function main() { return 0; }");
+    Lexer lexer(src, diag);
+    auto tokens = lexer.tokenize();
+    Parser parser(std::move(tokens), diag);
+    parser.parse_program();
+    ASSERT_TRUE(diag.has_errors());
+  }
+  {
+    DiagnosticEngine diag;
+    SourceFile src("dup_cc.nrqba",
+                   "extern \"stdcall\" __cdecl void function dup();\n"
+                   "int function main() { return 0; }");
+    Lexer lexer(src, diag);
+    auto tokens = lexer.tokenize();
+    Parser parser(std::move(tokens), diag);
+    parser.parse_program();
+    ASSERT_TRUE(diag.has_errors());
+  }
+}
