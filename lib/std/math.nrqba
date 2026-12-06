@@ -68,3 +68,12 @@ public float function clamp_f32(float value, float low, float high) {
     if (value > high) { return high; }
     return value;
 }
+
+// Linear interpolation helpers.
+public double function lerp(double a, double b, double t) {
+    return a + (b - a) * t;
+}
+
+public float function lerp_f32(float a, float b, float t) {
+    return a + (b - a) * t;
+}
