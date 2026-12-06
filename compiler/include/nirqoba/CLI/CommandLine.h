@@ -75,6 +75,10 @@ struct CommandLineOptions {
   // `run` normally removes the executable and object it generated; this keeps
   // them at their final paths for inspection. `build` already keeps them.
   bool keep_artifacts = false;
+  // Extra libraries (`--link-lib <name>`) and raw linker flags (`--link-arg <arg>`)
+  // appended to the final system linker invocation.
+  std::vector<std::string> link_libs;
+  std::vector<std::string> link_args;
   std::vector<std::string> trailing_args;  // For `nirqoba run ... -- args`
 };
 

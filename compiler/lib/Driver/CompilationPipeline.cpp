@@ -500,6 +500,17 @@ int run_pipeline(const PipelineOptions& options,
     link_args.push_back("/LIBPATH:" + lib_dir);
   }
 
+  for (const auto& lib : options.link_libs) {
+    if (fs::path(lib).has_extension()) {
+      link_args.push_back(lib);
+    } else {
+      link_args.push_back(lib + ".lib");
+    }
+  }
+  for (const auto& extra_arg : options.link_args) {
+    link_args.push_back(extra_arg);
+  }
+
   ProcessResult link_res = run_process(linker_env.linker_path, link_args);
   if (!link_res.launched || link_res.exit_code != 0) {
     diagnostics.error(diag::kLinkFailed, SourceLocation{},

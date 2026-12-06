@@ -80,6 +80,9 @@ static void print_command_help(string_view cmd) {
               << "  --debug-enabled      Development configuration: link the debug\n"
               << "                       runtime and emit GC instrumentation (tags,\n"
               << "                       events) for dev tooling\n"
+              << "  --link-lib <name>    Link an additional system or static library\n"
+              << "                       (e.g. user32, gdi32; adds .lib if omitted)\n"
+              << "  --link-arg <arg>     Pass a raw flag directly to the system linker\n"
               << "  --verbose            Enable verbose output\n";
   } else if (cmd == "run") {
     cout << "Usage: nirqoba run <file.nrqba>... [options] [-- <args>...]\n\n"
@@ -111,6 +114,8 @@ static void print_command_help(string_view cmd) {
               << "                       and preserve TIR/MLIR source locations\n"
               << "  --debug-enabled      Development configuration: link the debug\n"
               << "                       runtime and emit GC instrumentation\n"
+              << "  --link-lib <name>    Link an additional system or static library\n"
+              << "  --link-arg <arg>     Pass a raw flag directly to the system linker\n"
               << "  --verbose            Enable verbose output\n";
   } else if (cmd == "check") {
     cout << "Usage: nirqoba check <file.nrqba>... [options]\n\n"
@@ -321,6 +326,8 @@ static PipelineOptions base_pipeline_options(const CommandLineOptions& options) 
   pipe_opts.fast_math = options.fast_math;
   pipe_opts.inspect_cdmm = options.inspect_cdmm;
   pipe_opts.emit_debug_info = options.emit_debug_info;
+  pipe_opts.link_libs = options.link_libs;
+  pipe_opts.link_args = options.link_args;
   // The flag is the only place the two configurations differ at the command
   // line; everything downstream is derived from this one value.
   pipe_opts.runtime_configuration = runtime_configuration(options.debug_enabled);
@@ -806,6 +813,50 @@ bool parse_command_line(int argc, const char* const* argv,
     }
     if (arg.rfind("--module-path=", 0) == 0) {
       options.module_paths.push_back(arg.substr(14));
+      continue;
+    }
+    if (arg == "--link-lib") {
+      if (idx >= argc) {
+        error_message = "missing library name after '--link-lib'";
+        return false;
+      }
+      string lib_name = argv[idx++];
+      if (lib_name.empty()) {
+        error_message = "empty library name for '--link-lib'";
+        return false;
+      }
+      options.link_libs.push_back(move(lib_name));
+      continue;
+    }
+    if (arg.rfind("--link-lib=", 0) == 0) {
+      string lib_name = arg.substr(11);
+      if (lib_name.empty()) {
+        error_message = "empty library name for '--link-lib'";
+        return false;
+      }
+      options.link_libs.push_back(move(lib_name));
+      continue;
+    }
+    if (arg == "--link-arg") {
+      if (idx >= argc) {
+        error_message = "missing argument after '--link-arg'";
+        return false;
+      }
+      string extra = argv[idx++];
+      if (extra.empty()) {
+        error_message = "empty argument for '--link-arg'";
+        return false;
+      }
+      options.link_args.push_back(move(extra));
+      continue;
+    }
+    if (arg.rfind("--link-arg=", 0) == 0) {
+      string extra = arg.substr(11);
+      if (extra.empty()) {
+        error_message = "empty argument for '--link-arg'";
+        return false;
+      }
+      options.link_args.push_back(move(extra));
       continue;
     }
     if (arg.rfind("--emit=", 0) == 0) {
