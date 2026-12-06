@@ -131,7 +131,7 @@ bool emit_llvm_debug_metadata(llvm::Module& llvm_module,
   };
 
   llvm::DIFile* cu_file = get_or_create_file(primary_path);
-  const string producer = string("nirqoba ") + NIRQOBA_VERSION_LABEL;
+  const string producer = string("Nirqoba ") + NIRQOBA_VERSION_LABEL;
   di_builder.createCompileUnit(
       llvm::DISourceLanguageName(llvm::dwarf::DW_LANG_C), cu_file, producer,
       options.is_optimized, /*Flags=*/"", /*RV=*/0, /*SplitName=*/"",
