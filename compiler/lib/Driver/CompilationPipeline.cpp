@@ -222,6 +222,26 @@ int run_pipeline(const PipelineOptions& options,
     }
   }
 
+  // Fallback to the standard library bundled beside the compiler binary
+  // (e.g. `<install_root>/bin/nirqoba.exe` -> `<install_root>/lib/std`).
+  {
+    const fs::path exe_dir = get_executable_dir();
+    const fs::path bundled_roots[] = {
+        exe_dir / ".." / "lib",
+        exe_dir / ".." / ".." / "lib",
+    };
+    for (const fs::path& lib_dir : bundled_roots) {
+      std::error_code ec;
+      const fs::path std_dir = lib_dir / "std";
+      if (fs::is_directory(std_dir, ec)) {
+        search_paths.push_back(std_dir);
+        search_paths.push_back(std_dir / "collections");
+        search_paths.push_back(lib_dir);
+        break;
+      }
+    }
+  }
+
   ModuleResolver resolver(diagnostics, move(search_paths));
   // A project's named modules are resolved before any directory is searched,
   // so a path dependency's library is found by the name its manifest gave it.
