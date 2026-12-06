@@ -121,4 +121,28 @@ void nrq_fs_free_bytes(void* data) {
   if (data != nullptr) std::free(data);
 }
 
+
+int32_t nrq_fs_write_bytes(const char* path, const void* data, int64_t len) {
+  if (path == nullptr || len < 0 || (len > 0 && data == nullptr)) {
+    return EINVAL;
+  }
+  FILE* fp = nullptr;
+  const int open_err = open_binary(&fp, path, "wb");
+  if (open_err != 0) return static_cast<int32_t>(open_err);
+
+  if (len > 0) {
+    const size_t written =
+        std::fwrite(data, 1, static_cast<size_t>(len), fp);
+    if (written != static_cast<size_t>(len)) {
+      const int err = errno != 0 ? errno : EIO;
+      std::fclose(fp);
+      return static_cast<int32_t>(err);
+    }
+  }
+  if (std::fclose(fp) != 0) {
+    return errno != 0 ? static_cast<int32_t>(errno) : EIO;
+  }
+  return 0;
+}
+
 }  // extern "C"
