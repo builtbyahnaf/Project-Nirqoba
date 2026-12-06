@@ -367,11 +367,22 @@ void TirBuilder::collect_destructors(const string& symbol_prefix,
                    : symbol_prefix + "." + link.declaration->name());
     destructor_symbols_[link.target_name] = symbol;
     module.register_destructor(link.target_name, symbol);
+    if (!symbol_prefix.empty() && link.target_name.find('.') == string::npos) {
+      const std::string qualified_target = symbol_prefix + "." + link.target_name;
+      destructor_symbols_[qualified_target] = symbol;
+      module.register_destructor(qualified_target, symbol);
+    }
   }
 }
 
 void TirBuilder::lower_module(const string& symbol_prefix, const Program& program,
                               tir::Module& module) {
+  if (current_module_ != &module) {
+    interface_methods_.clear();
+    impl_vtables_.clear();
+    functions_by_name_.clear();
+    destructor_symbols_.clear();
+  }
   symbol_prefix_ = symbol_prefix;
   current_module_ = &module;
   collect_destructors(symbol_prefix, program, module);
@@ -6536,16 +6547,20 @@ std::string TirBuilder::interface_name_of(const Type& type) {
 }
 
 void TirBuilder::register_interface_catalog(const Program& program) {
-  interface_methods_.clear();
-  impl_vtables_.clear();
-  functions_by_name_.clear();
   for (const auto& function : program.functions()) {
     if (!function) continue;
-    functions_by_name_.emplace(function->name(), function.get());
+    const std::string qname = qualified_symbol(function->name());
+    functions_by_name_[qname] = function.get();
+    if (symbol_prefix_.empty()) {
+      functions_by_name_[function->name()] = function.get();
+    } else {
+      functions_by_name_.emplace(function->name(), function.get());
+    }
   }
   auto add = [&](const std::string& name,
                  const std::vector<std::unique_ptr<FunctionDecl>>& methods) {
     std::vector<std::string>& order = interface_methods_[name];
+    if (!order.empty()) return;
     for (const auto& method : methods)
       if (method) order.push_back(method->name());
   };
@@ -6571,11 +6586,17 @@ void TirBuilder::register_interface_catalog(const Program& program) {
         if (link.interface_name == impl->interface_name() &&
             link.target_name == impl->target_name() &&
             link.method_name == method && link.declaration != nullptr) {
-          symbol = link.declaration->name();
+          symbol = link.declaration->has_link_symbol()
+                       ? link.declaration->link_symbol()
+                       : qualified_symbol(link.declaration->name());
           break;
         }
       }
       symbols.push_back(std::move(symbol));
+    }
+    if (!symbol_prefix_.empty() && impl->target_name().find('.') == std::string::npos) {
+      impl_vtables_[impl->interface_name() + " for " + symbol_prefix_ + "." +
+                    impl->target_name()] = symbols;
     }
     impl_vtables_[impl->interface_name() + " for " + impl->target_name()] =
         std::move(symbols);
@@ -6598,6 +6619,12 @@ void TirBuilder::register_interface_catalog(const Program& program) {
     destructor_symbols_[link.target_name] = symbol;
     if (current_module_ != nullptr)
       current_module_->register_destructor(link.target_name, symbol);
+    if (!symbol_prefix_.empty() && link.target_name.find('.') == std::string::npos) {
+      const std::string qualified_target = symbol_prefix_ + "." + link.target_name;
+      destructor_symbols_[qualified_target] = symbol;
+      if (current_module_ != nullptr)
+        current_module_->register_destructor(qualified_target, symbol);
+    }
   }
 }
 
