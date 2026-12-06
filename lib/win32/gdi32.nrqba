@@ -1,0 +1,20 @@
+module gdi32;
+
+import types;
+
+// Native GDI pixel blitting bindings from `gdi32.dll`.
+
+public extern "C" __stdcall int32 function SetDIBitsToDevice(
+    types.HDC hdc,
+    int32 xDest,
+    int32 yDest,
+    types.DWORD w,
+    types.DWORD h,
+    int32 xSrc,
+    int32 ySrc,
+    types.UINT startScan,
+    types.UINT cLines,
+    types.LPVOID lpvBits,
+    ptr types.BITMAPINFO lpbmi,
+    types.UINT colorUse
+);
