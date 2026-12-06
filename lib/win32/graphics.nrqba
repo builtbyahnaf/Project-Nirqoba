@@ -211,8 +211,13 @@ public class PixelBuffer {
             var int col = 0;
             while (col < copy_w) {
                 let uint32 src_px = (*source).pixels[src_row + col];
-                let uint32 dst_px = self.pixels[dst_row + col];
-                self.pixels[dst_row + col] = blend_argb_pixel(src_px, dst_px);
+                let uint32 alpha = (src_px >> (24 as uint32)) & (255 as uint32);
+                if (alpha == (255 as uint32)) {
+                    self.pixels[dst_row + col] = src_px;
+                } else if (alpha > (0 as uint32)) {
+                    let uint32 dst_px = self.pixels[dst_row + col];
+                    self.pixels[dst_row + col] = blend_argb_pixel(src_px, dst_px);
+                }
                 col = col + 1;
             }
             row = row + 1;
