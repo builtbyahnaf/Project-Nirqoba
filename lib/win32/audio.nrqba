@@ -1,0 +1,12 @@
+module audio;
+
+import types;
+
+// Native Win32 hardware audio playback via winmm.dll (PlaySoundA).
+
+public const uint32 SND_SYNC = 0x0000;
+public const uint32 SND_ASYNC = 0x0001;
+public const uint32 SND_NODEFAULT = 0x0002;
+public const uint32 SND_LOOP = 0x0008;
+public const uint32 SND_NOSTOP = 0x0010;
+public const uint32 SND_FILENAME = 0x00020000;
