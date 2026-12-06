@@ -5600,6 +5600,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         op.external_call = true;
         op.external_parameter_types = call.external_parameter_types();
         op.external_variadic = call.is_external_variadic();
+        op.external_fixed_parameter_count = call.external_fixed_parameter_count();
       }
       function.add_operation(std::move(op));
       for (const tir::Value& temporary : released_arguments)

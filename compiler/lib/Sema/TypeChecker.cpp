@@ -9875,6 +9875,7 @@ Type TypeChecker::check_external_call(CallExpr& call,
     }
   }
   call.set_external_abi(std::move(abi_parameter_types), std::move(out_parameters));
+  call.set_external_fixed_parameter_count(fixed_parameters);
   if (signature.is_variadic) call.set_external_variadic();
   const size_t count = min(call.arguments().size(), signature.parameter_types.size());
   for (size_t i = 0; i < count; ++i) {

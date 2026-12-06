@@ -6671,8 +6671,11 @@ class FunctionTranslator {
           abi_parameter_types.reserve(op.external_parameter_types.size());
           llvm::SmallVector<mlir::Value> abi_args;
           abi_args.reserve(args.size());
+          size_t abi_fixed_param_count = 0;
           for (size_t index = 0; index < args.size(); ++index) {
             const bool described = index < op.external_parameter_types.size();
+            const bool is_fixed_param =
+                !op.external_variadic || index < op.external_fixed_parameter_count;
             if (described && op.external_parameter_types[index].is_dynamic_array()) {
               // The declaration asked for the container itself, so the whole
               // header crosses the boundary: the buffer, then the length and the
@@ -6693,6 +6696,7 @@ class FunctionTranslator {
                 abi_args.push_back(part);
                 abi_parameter_types.push_back(part.getType());
               }
+              if (is_fixed_param) abi_fixed_param_count = abi_parameter_types.size();
               continue;
             }
             // Windows x64 passes a struct by value as an integer when it is 1,
@@ -6730,6 +6734,7 @@ class FunctionTranslator {
                 abi_args.push_back(slot);
                 abi_parameter_types.push_back(llvm_ptr_type(ctx_));
               }
+              if (is_fixed_param) abi_fixed_param_count = abi_parameter_types.size();
               continue;
             }
             mlir::Type target = described
@@ -6737,6 +6742,7 @@ class FunctionTranslator {
                 : mlir::Type{};
             if (!target) target = args[index].getType();
             abi_parameter_types.push_back(target);
+            if (is_fixed_param) abi_fixed_param_count = abi_parameter_types.size();
             mlir::Value value = args[index];
             if (value.getType() != target) {
               if (described && op.external_parameter_types[index].is_pointer() &&
@@ -6770,20 +6776,27 @@ class FunctionTranslator {
           mlir::Type result_type = op.result.is_valid()
               ? tir_type_to_mlir(op.result.type, ctx_, builder_)
               : mlir::Type(mlir::LLVM::LLVMVoidType::get(ctx_));
-          // A variadic declaration ends in `...`: the emitted C declaration and
-          // the call share a variadic function type, and every argument past the
-          // fixed prefix is its own operand.
-          auto foreign_fn = op.external_variadic
-              ? ensure_variadic_fn(module_, builder_, op.callee, result_type,
-                                    abi_parameter_types)
-              : ensure_runtime_fn(module_, builder_, op.callee, result_type,
-                                  abi_parameter_types);
-          auto foreign_call = builder_.create<mlir::LLVM::CallOp>(
-              loc, foreign_fn, abi_args);
+          // For variadic C declarations, declare the external symbol using only
+          // its fixed parameter prefix and construct `var_callee_type` per call
+          // site so earlier invocations never leak their variadic argument types
+          // into subsequent calls of different shapes.
+          mlir::LLVM::CallOp foreign_call;
           if (op.external_variadic) {
+            llvm::ArrayRef<mlir::Type> fixed_abi_types(
+                abi_parameter_types.data(), abi_fixed_param_count);
+            ensure_variadic_fn(module_, builder_, op.callee, result_type,
+                               fixed_abi_types);
+            auto call_site_var_type = mlir::LLVM::LLVMFunctionType::get(
+                result_type, fixed_abi_types, /*isVarArg=*/true);
+            foreign_call = builder_.create<mlir::LLVM::CallOp>(
+                loc, call_site_var_type, op.callee, abi_args);
             foreign_call->setAttr(
-                "var_callee_type",
-                mlir::TypeAttr::get(foreign_fn.getFunctionType()));
+                "var_callee_type", mlir::TypeAttr::get(call_site_var_type));
+          } else {
+            auto foreign_fn = ensure_runtime_fn(
+                module_, builder_, op.callee, result_type, abi_parameter_types);
+            foreign_call = builder_.create<mlir::LLVM::CallOp>(
+                loc, foreign_fn, abi_args);
           }
           if (op.result.is_valid() && foreign_call->getNumResults() != 0) {
             set(op.result, adapt_runtime_result(foreign_call.getResult(),

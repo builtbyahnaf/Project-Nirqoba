@@ -381,6 +381,12 @@ class CallExpr : public Expr {
   // The call names a variadic C symbol, so the declaration's type ends in `...`
   // and every argument past the fixed prefix travels as its own promoted type.
   void set_external_variadic(bool variadic = true) { external_variadic_ = variadic; }
+  void set_external_fixed_parameter_count(size_t count) {
+    external_fixed_parameter_count_ = count;
+  }
+  size_t external_fixed_parameter_count() const {
+    return external_fixed_parameter_count_;
+  }
   // The declaration the call resolved to names C with `...`, so the emitted
   // declaration and the call site both carry a variadic function type.
   void set_variadic(bool variadic = true) { external_variadic_ = variadic; }
@@ -440,6 +446,7 @@ class CallExpr : public Expr {
   bool c_fn_ptr_call_ = false;
   bool external_call_ = false;
   bool external_variadic_ = false;
+  size_t external_fixed_parameter_count_ = 0;
   std::vector<Type> external_parameter_types_;
   std::vector<bool> external_out_parameters_;
 };

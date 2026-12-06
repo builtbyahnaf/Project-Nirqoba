@@ -265,6 +265,7 @@ struct Op {
   // carry a variadic function type, and every argument past the fixed prefix is
   // one of its own operands.
   bool external_variadic = false;
+  size_t external_fixed_parameter_count = 0;
   std::vector<Type> external_parameter_types;
 
   // Store: the value is an existing shared reference, so the destination takes a
