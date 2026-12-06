@@ -16,6 +16,14 @@ public class PixelBuffer {
     private int32 w;
     private int32 h;
 
+    public static function pack_argb(uint32 a, uint32 r, uint32 g, uint32 b) -> uint32 {
+        let uint32 alpha = (a & (255 as uint32)) << (24 as uint32);
+        let uint32 red = (r & (255 as uint32)) << (16 as uint32);
+        let uint32 green = (g & (255 as uint32)) << (8 as uint32);
+        let uint32 blue = b & (255 as uint32);
+        return alpha | red | green | blue;
+    }
+
     public static function pack_rgb(uint32 r, uint32 g, uint32 b) -> uint32 {
         let uint32 alpha = (255 as uint32) << (24 as uint32);
         let uint32 red = (r & (255 as uint32)) << (16 as uint32);
