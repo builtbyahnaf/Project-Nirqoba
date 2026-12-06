@@ -472,7 +472,7 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
                                     : ValueOwnership::Borrowed)
         : parameter.type.is_array_view()
         ? ValueOwnership::Borrowed
-        : (((parameter.type.is_pointer() && !parameter.type.is_c_function_pointer()) ||
+        : (((parameter.type.is_pointer() && !parameter.type.is_unowned_ffi_pointer()) ||
             parameter.type.is_owned_array() ||
             contains_owned_array(parameter.type) ||
             parameter.type.is_owned_string() ||
@@ -588,7 +588,7 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
     if (!parameter.borrowed) {
       const bool needs_resource_release =
           (parameter.type.is_pointer() &&
-           !parameter.type.is_c_function_pointer()) ||
+           !parameter.type.is_unowned_ffi_pointer()) ||
           parameter.type.is_owned_array() ||
           contains_owned_array(parameter.type) ||
           parameter.type.is_owned_string() ||

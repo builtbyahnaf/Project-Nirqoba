@@ -405,7 +405,7 @@ static void validate_struct_field_contracts(const std::vector<Parameter>& fields
                             "' must be a shared pointer type");
     }
     if (!repr_c && !field.borrowed && !field.shared && field.type.is_pointer() &&
-        !field.type.is_c_function_pointer() &&
+        !field.type.is_unowned_ffi_pointer() &&
         !field.type.is_owned_pointer() && !field.type.is_shared_pointer()) {
       // An unqualified raw pointer field has no tracked ownership, so it still cannot
       // be stored in an aggregate; the contract must be stated explicitly.
@@ -2922,7 +2922,7 @@ void TypeChecker::check_function(FunctionDecl& function) {
                       ? BindingKind::Let : BindingKind::Var,
                   parameter.location};
     symbol.param_node = &parameter;
-    if ((parameter.type.is_pointer() && !parameter.type.is_c_function_pointer()) ||
+    if ((parameter.type.is_pointer() && !parameter.type.is_unowned_ffi_pointer()) ||
         parameter.type.is_owned_array() ||
         contains_owned_array(parameter.type) || parameter.type.is_array_view() ||
         parameter.type.is_dynamic_array() ||
@@ -3381,7 +3381,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
   // buffer exactly like one, so it has to reach the cleanup bookkeeping below.
   // A dynamic array reaches it the same way: the binding releases the buffer it
   // owns once, at this scope's exit.
-  if ((binding_type.is_pointer() && !binding_type.is_c_function_pointer()) ||
+  if ((binding_type.is_pointer() && !binding_type.is_unowned_ffi_pointer()) ||
       binding_type.is_owned_array() ||
       contains_owned_array(binding_type) || binding_type.is_owned_string() ||
       binding_type.is_dynamic_array() ||
@@ -5083,7 +5083,7 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
     }
   }
   if (assignment.is_simple_name() && symbol && symbol->is_mutable() &&
-      ((target_type.is_pointer() && !target_type.is_c_function_pointer()) ||
+      ((target_type.is_pointer() && !target_type.is_unowned_ffi_pointer()) ||
        target_type.is_owned_array() ||
        contains_owned_array(target_type) || target_type.is_dynamic_array())) {
     uint64_t allocation_id = 0;
@@ -7039,7 +7039,7 @@ void TypeChecker::check_return(ReturnStmt& statement) {
     diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                        "shared references require a shared return type");
   } else if (((current_return_type_.is_pointer() &&
-               !current_return_type_.is_c_function_pointer()) ||
+               !current_return_type_.is_unowned_ffi_pointer()) ||
               current_return_type_.is_owned_array() ||
               contains_owned_array(current_return_type_)) &&
              !current_return_shared_ &&

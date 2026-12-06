@@ -461,6 +461,16 @@ class Type {
   bool is_c_function_pointer() const {
     return kind_ == TypeKind::Pointer && element_type().is_function();
   }
+  // An unqualified `ptr void` is an opaque FFI handle (such as Win32 `HWND`,
+  // `HDC`, `HINSTANCE`, or `LPVOID`): `void` cannot be allocated by CDMM, so
+  // it travels as a trivial unowned pointer value without automatic deallocation.
+  bool is_opaque_void_pointer() const {
+    return kind_ == TypeKind::Pointer && !is_owned_pointer() &&
+           !is_shared_pointer() && element_type().is_void();
+  }
+  bool is_unowned_ffi_pointer() const {
+    return is_c_function_pointer() || is_opaque_void_pointer();
+  }
   // The type of one message in a channel or stream, or an invalid type for
   // anything else.
   Type message_type() const {
