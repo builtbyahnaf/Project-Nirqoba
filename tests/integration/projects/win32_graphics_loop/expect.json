@@ -1,0 +1,5 @@
+{
+  "mode": "project_run",
+  "expect_exit": 0,
+  "expect_stdout": "40\n44\ntimer_ok\n480000\n76800\ngraphics_loop_ok\n"
+}

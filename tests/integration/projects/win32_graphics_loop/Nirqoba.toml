@@ -1,0 +1,11 @@
+[package]
+name = "win32_graphics_loop"
+version = "0.994.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "win32_graphics_loop"
+path = "src/main.nrqba"
+
+[dependencies]
+win32 = { path = "../../../../lib/win32" }
