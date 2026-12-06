@@ -7,7 +7,10 @@
 #include <thread>
 #include <vector>
 
+#include <cstdio>
+#include <filesystem>
 #include "nirqoba/runtime/file.h"
+#include "nirqoba/runtime/fs_ops.h"
 
 TEST(FileTest, ClosedResourceTokensAreNeverReused) {
   void* stale = nrq_file_open_handle("NUL", 1);
@@ -52,4 +55,32 @@ TEST(FileTest, ConcurrentOperationsAndCloseKeepResourceLifetimeSafe) {
   ASSERT_EQ(unexpected_results.load(), 0);
   ASSERT_EQ(nrq_file_write_handle(handle, "stale"),
             static_cast<int32_t>(ERROR_INVALID_HANDLE));
+}
+
+TEST(FileTest, BinaryFsReadWriteRoundTripsExactBytes) {
+  const auto temp_file =
+      std::filesystem::temp_directory_path() / "nrq_fs_binary_unit.bin";
+  const std::string path = temp_file.string();
+  const uint8_t payload[6] = {0x00, 0x4E, 0x52, 0x51, 0xFF, 0x7A};
+
+  ASSERT_EQ(nrq_fs_write_bytes(path.c_str(), payload, 6), int32_t{0});
+  ASSERT_EQ(nrq_fs_exists(path.c_str()), int32_t{1});
+
+  int64_t size = 0;
+  ASSERT_EQ(nrq_fs_byte_size(path.c_str(), &size), int32_t{0});
+  ASSERT_EQ(size, int64_t{6});
+
+  void* data = nullptr;
+  int64_t len = 0;
+  ASSERT_EQ(nrq_fs_read_bytes(path.c_str(), &data, &len), int32_t{0});
+  ASSERT_NE(data, nullptr);
+  ASSERT_EQ(len, int64_t{6});
+  for (int64_t i = 0; i < 6; ++i) {
+    ASSERT_EQ(nrq_fs_byte_at(data, i), payload[i]);
+  }
+  nrq_fs_free_bytes(data);
+
+  std::remove(path.c_str());
+  ASSERT_EQ(nrq_fs_exists(path.c_str()), int32_t{0});
+  ASSERT_NE(nrq_fs_read_bytes(path.c_str(), &data, &len), int32_t{0});
 }
