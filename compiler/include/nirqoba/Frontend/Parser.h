@@ -50,7 +50,7 @@ class Parser {
                                            bool repr_c = false);
   // `type Name = Target;` names a type the module already has. The alias is
   // resolved here, so every annotation that follows sees the target itself.
-  void parse_type_alias(Visibility visibility);
+  void parse_type_alias(Visibility visibility, Program& program);
   std::unique_ptr<ConstDecl> parse_const(Visibility visibility = Visibility::Public);
   // `external`: the declaration names a C symbol, so it ends at `;` instead of
   // opening a body.

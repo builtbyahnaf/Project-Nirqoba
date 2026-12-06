@@ -1571,6 +1571,15 @@ class Program {
   std::vector<std::unique_ptr<ImportDecl>>& imports() { return imports_; }
   const std::vector<std::unique_ptr<ImportDecl>>& imports() const { return imports_; }
 
+  struct TypeAliasDecl {
+    std::string name;
+    Type target;
+    SourceLocation location;
+    Visibility visibility = Visibility::Public;
+  };
+  std::vector<TypeAliasDecl>& type_aliases() { return type_aliases_; }
+  const std::vector<TypeAliasDecl>& type_aliases() const { return type_aliases_; }
+
   std::vector<std::unique_ptr<StructDecl>>& structs() { return structs_; }
   const std::vector<std::unique_ptr<StructDecl>>& structs() const { return structs_; }
 
@@ -1632,6 +1641,7 @@ class Program {
  private:
   std::unique_ptr<ModuleDecl> module_;
   std::vector<std::unique_ptr<ImportDecl>> imports_;
+  std::vector<TypeAliasDecl> type_aliases_;
   std::vector<std::unique_ptr<StructDecl>> structs_;
   std::vector<std::unique_ptr<FunctionDecl>> functions_;
   std::vector<std::unique_ptr<EnumDecl>> enums_;

@@ -68,6 +68,14 @@ struct FunctionSignature {
   CallingConvention calling_convention = CallingConvention::Default;
 };
 
+struct TypeAliasInfo {
+  std::string name;
+  Type target;
+  SourceLocation location;
+  std::string module_name;
+  Visibility visibility = Visibility::Public;
+};
+
 // Lightweight catalog entry for a registered struct type.
 struct StructInfo {
   std::string name;
@@ -488,6 +496,7 @@ class TypeChecker {
   // first resolves against the module currently being checked, then against the
   // root module's catalog.
   const StructInfo* find_struct(const std::string& name) const;
+  const TypeAliasInfo* find_type_alias(const std::string& name) const;
   Type instantiate_generic_struct(const GenericStructInfo& info,
                                   const std::vector<Type>& type_args,
                                   const SourceLocation& location,
@@ -620,6 +629,7 @@ class TypeChecker {
   // generic struct/ADT type arguments from a variable annotation or return type).
   Type expected_value_type_;
   std::unordered_map<std::string, StructInfo> structs_;
+  std::unordered_map<std::string, TypeAliasInfo> type_aliases_;
   std::string entry_module_;
   std::unordered_map<std::string, GenericStructInfo> generic_structs_;
   // Generic impl templates, keyed by `<interface> for <target>`, and the concrete

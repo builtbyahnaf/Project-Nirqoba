@@ -1469,7 +1469,7 @@ unique_ptr<Program> Parser::parse_program() {
     }
     if (check(TokenKind::KwType)) {
       seen_declaration = true;
-      parse_type_alias(vis);
+      parse_type_alias(vis, *program);
       continue;
     }
     if (check(TokenKind::KwEnum)) {
@@ -2009,8 +2009,7 @@ vector<unique_ptr<FunctionDecl>> Parser::parse_prototype_members(const char* own
   return members;
 }
 
-void Parser::parse_type_alias(Visibility visibility) {
-  (void)visibility;
+void Parser::parse_type_alias(Visibility visibility, Program& program) {
   advance();  // 'type'
   if (!check(TokenKind::Identifier)) {
     error_at(peek(), diag::kExpectedToken, "expected an alias name after 'type'");
@@ -2033,6 +2032,8 @@ void Parser::parse_type_alias(Visibility visibility) {
     return;
   }
   type_aliases_.emplace(name.text, target);
+  program.type_aliases().push_back(
+      Program::TypeAliasDecl{name.text, target, name.location, visibility});
 }
 
 unique_ptr<TraitDecl> Parser::parse_trait(Visibility visibility) {

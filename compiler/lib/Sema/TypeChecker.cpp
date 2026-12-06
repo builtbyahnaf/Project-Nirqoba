@@ -1958,6 +1958,11 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
       parameter_type = resolve_aggregate_type(parameter_type);
     }
     if (!argument_type.is_valid() || !parameter_type.is_valid()) continue;
+    if (is_null_pointer_literal(argument) && parameter_type.is_pointer()) {
+      argument.set_type(parameter_type);
+      continue;
+    }
+
     if (argument_type != parameter_type) {
       diagnostics_.error(diag::kTypeMismatch, argument.location(),
                          "argument " + std::to_string(index + 1) + " of method '" +
@@ -1987,6 +1992,7 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
 bool TypeChecker::check(Program& program) {
   functions_.clear();
   structs_.clear();
+  type_aliases_.clear();
   generic_structs_.clear();
   current_module_ = program.module_name();
   checked_module_ = current_module_;
@@ -2021,6 +2027,13 @@ bool TypeChecker::check(Program& program) {
   register_classes(program, /*register_bare=*/true);
   register_interfaces(program);
   register_async_links(program, /*register_bare=*/true);
+
+  // Register single-file type aliases so resolve_aggregate_type can see them.
+  for (const Program::TypeAliasDecl& alias : program.type_aliases()) {
+    type_aliases_.emplace(alias.name,
+                          TypeAliasInfo{alias.name, alias.target, alias.location,
+                                        current_module_, alias.visibility});
+  }
 
   // Pass 0: Register struct declarations (non-generic in `structs_`, generic
   // templates in `generic_structs_`).
@@ -2285,6 +2298,7 @@ void TypeChecker::analyze_struct_types() {
 bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   functions_.clear();
   structs_.clear();
+  type_aliases_.clear();
   generic_structs_.clear();
   enums_.clear();
   generic_enums_.clear();
@@ -2335,6 +2349,20 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     if (!unit || !unit->ast) continue;
     current_module_ = unit->name;
     register_interfaces(*unit->ast);
+  }
+
+  // Pass 0a: register type aliases so cross-module references like `types.HWND`
+  // resolve transparently in structs, functions, and extern declarations.
+  for (const auto& unit : modules) {
+    if (!unit || !unit->ast) continue;
+    for (const Program::TypeAliasDecl& alias : unit->ast->type_aliases()) {
+      TypeAliasInfo info{alias.name, alias.target, alias.location, unit->name,
+                         alias.visibility};
+      type_aliases_.emplace(unit->name + "." + alias.name, info);
+      if (unit.get() == entry_unit) {
+        type_aliases_.emplace(alias.name, info);
+      }
+    }
   }
 
   // Pass 0: register every struct under its module-qualified name. The entry
@@ -2549,6 +2577,16 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
           }
           continue;
         }
+        auto ta = type_aliases_.find(qualified);
+        if (ta != type_aliases_.end()) {
+          if (ta->second.visibility == Visibility::Private) {
+            diagnostics_.error(diag::kPrivateAccessViolation, imp->location(),
+                               "cannot import private type alias '" + qualified + "'");
+            continue;
+          }
+          type_aliases_.emplace(imp->item_name(), ta->second);
+          continue;
+        }
         auto gs = generic_structs_.find(qualified);
         if (gs != generic_structs_.end()) {
           if (gs->second.visibility == Visibility::Private) {
@@ -2630,6 +2668,16 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
         }
         for (const StructInfo& info : module_structs) {
           structs_.emplace(imp->alias() + "." + info.name, info);
+        }
+
+        vector<TypeAliasInfo> module_type_aliases;
+        for (const auto& kv : type_aliases_) {
+          if (kv.second.module_name == module && kv.second.visibility == Visibility::Public) {
+            module_type_aliases.push_back(kv.second);
+          }
+        }
+        for (const TypeAliasInfo& info : module_type_aliases) {
+          type_aliases_.emplace(imp->alias() + "." + info.name, info);
         }
 
         vector<ClassInfo> module_classes;
@@ -8061,6 +8109,19 @@ const StructInfo* TypeChecker::find_struct(const string& name) const {
   return it != structs_.end() ? &it->second : nullptr;
 }
 
+const TypeAliasInfo* TypeChecker::find_type_alias(const string& name) const {
+  if (name.find('.') != string::npos) {
+    auto it = type_aliases_.find(name);
+    return it != type_aliases_.end() ? &it->second : nullptr;
+  }
+  if (!current_module_.empty()) {
+    auto local = type_aliases_.find(current_module_ + "." + name);
+    if (local != type_aliases_.end()) return &local->second;
+  }
+  auto it = type_aliases_.find(name);
+  return it != type_aliases_.end() ? &it->second : nullptr;
+}
+
 // A member is reachable from another module only when the declaration made it
 // public: everything else defaults to private.
 static bool member_visible_to(const std::string& module_name,
@@ -8568,6 +8629,21 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
   if (!type.is_struct() || !type.struct_fields().empty()) return type;
 
   const string& name = type.struct_name();
+  if (const TypeAliasInfo* alias = find_type_alias(name)) {
+    const string alias_key = "__alias__:" +
+        (alias->module_name.empty() ? alias->name
+                                    : alias->module_name + "." + alias->name);
+    if (active.insert(alias_key).second) {
+      const std::string saved_module = current_module_;
+      current_module_ = alias->module_name;
+      const Type resolved =
+          resolve_aggregate_type(alias->target, active, behind_pointer);
+      current_module_ = saved_module;
+      active.erase(alias_key);
+      return resolved;
+    }
+    return Type::error();
+  }
   // An enum or ADT is spelled as a type name the way a struct is, so the catalog decides.
   if (find_enum(name) != nullptr) return Type::enum_type(name);
   if (const AdtInfo* adt = find_adt(name)) {
@@ -9815,10 +9891,22 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
       expected_value_type_ = outer_expected;
       consume_field_move(const_cast<Expr&>(*expr.positional_inits()[i]), field_type);
       if (is_null_pointer_literal(*expr.positional_inits()[i]) &&
-          is_owning_aggregate_type(field_type)) {
+          (field_type.is_pointer() || field_type.is_managed_pointer() ||
+           field_type.is_task() || is_owning_aggregate_type(field_type))) {
         // The machine's hoisted binding starts empty, so the null takes the
         // field's type and the slot holds a word no destructor will follow.
         const_cast<Expr&>(*expr.positional_inits()[i]).set_type(field_type);
+      } else if (field_type.is_c_function_pointer() &&
+                 (init_type.is_function() || init_type.is_c_function_pointer())) {
+        try_degrade_to_c_fn_ptr(const_cast<Expr&>(*expr.positional_inits()[i]),
+                                field_type, expr.positional_inits()[i]->location());
+      } else if (field_type.is_pointer() &&
+                 ((field_type.element_type().is_integer() &&
+                   field_type.element_type().bit_width() == 8) ||
+                  field_type.element_type().is_char()) &&
+                 init_type.is_string() && !init_type.is_owned_string()) {
+        // Static `string` literals live for the process lifetime and lower to
+        // raw `ptr`, matching C `const char*` / `LPCSTR` fields directly.
       } else if (init_type.is_valid() && init_type != field_type &&
           !(field_type.is_owned_pointer() && init_type.is_pointer() &&
             !init_type.is_owned_pointer() &&
@@ -9893,6 +9981,17 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
         diagnostics_.error(diag::kUnknownField, kv.second->location(),
                            "struct '" + expr.struct_name() + "' has no field '" +
                                field_name + "'");
+      } else if (expected_field_type.is_c_function_pointer() &&
+                 (init_type.is_function() || init_type.is_c_function_pointer())) {
+        try_degrade_to_c_fn_ptr(const_cast<Expr&>(*kv.second),
+                                expected_field_type, kv.second->location());
+      } else if (expected_field_type.is_pointer() &&
+                 ((expected_field_type.element_type().is_integer() &&
+                   expected_field_type.element_type().bit_width() == 8) ||
+                  expected_field_type.element_type().is_char()) &&
+                 init_type.is_string() && !init_type.is_owned_string()) {
+        // Static `string` literals live for the process lifetime and lower to
+        // raw `ptr`, matching C `const char*` / `LPCSTR` fields directly.
       } else if (init_type.is_valid() &&
                  init_type != expected_field_type &&
                  // A null pointer literal fills a pointer field of any ownership:
@@ -10214,6 +10313,11 @@ Type TypeChecker::check_external_call(CallExpr& call,
         byte_element && argument_type.is_string();
     if (text_to_byte_pointer) {
       const_cast<Expr&>(argument).set_ownership(ValueOwnership::Borrowed);
+      continue;
+    }
+
+    if (is_null_pointer_literal(argument) && parameter_type.is_pointer()) {
+      argument.set_type(parameter_type);
       continue;
     }
 
