@@ -1,0 +1,41 @@
+import types;
+import win32;
+
+int function main() {
+    // Verify exact Windows x64 C ABI struct sizes.
+    print(sizeof(types.POINT));
+    print(sizeof(types.MSG));
+    print(sizeof(types.WNDCLASSEXA));
+
+    var win32.NativeWindow window = win32.NativeWindow.create(
+        "NirqobaWin32FixtureClass",
+        "Nirqoba Native Window",
+        320 as int32,
+        240 as int32,
+        false
+    );
+
+    if (!window.is_valid()) {
+        print("create_failed");
+        return 1;
+    }
+    print("window_created");
+
+    // Pump initial messages, then post WM_CLOSE so headless CI exercises
+    // DefWindowProcA -> DestroyWindow -> window_proc(WM_DESTROY) ->
+    // PostQuitMessage(0) -> WM_QUIT and terminates the game loop cleanly.
+    var int ticks = 0;
+    while (window.poll_events()) {
+        if (ticks == 0) {
+            window.request_close();
+        }
+        ticks = ticks + 1;
+        if (ticks > 1000) {
+            print("timeout");
+            return 2;
+        }
+    }
+
+    print("loop_exited");
+    return 0;
+}

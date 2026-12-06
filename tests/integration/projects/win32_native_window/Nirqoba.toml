@@ -1,0 +1,11 @@
+[package]
+name = "win32_native_window"
+version = "0.993.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "win32_native_window"
+path = "src/main.nrqba"
+
+[dependencies]
+win32 = { path = "../../../../lib/win32" }
