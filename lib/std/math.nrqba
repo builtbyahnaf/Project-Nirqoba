@@ -23,3 +23,5 @@ extern "C" __cdecl double function fabs(double x);
 public double function abs(double x) {
     return fabs(x);
 }
+
+public extern "C" __cdecl double function floor(double x);
