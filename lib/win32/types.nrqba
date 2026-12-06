@@ -99,3 +99,35 @@ public @repr(C) struct WNDCLASSEXA {
     public LPCSTR lpszClassName;
     public HICON hIconSm;
 }
+
+// Exact 40-byte Win32 `BITMAPINFOHEADER` layout (align 4):
+//   offset 0:  DWORD biSize          (4)
+//   offset 4:  LONG  biWidth         (4)
+//   offset 8:  LONG  biHeight        (4) (negative = top-down DIB)
+//   offset 12: WORD  biPlanes        (2)
+//   offset 14: WORD  biBitCount      (2)
+//   offset 16: DWORD biCompression   (4)
+//   offset 20: DWORD biSizeImage     (4)
+//   offset 24: LONG  biXPelsPerMeter (4)
+//   offset 28: LONG  biYPelsPerMeter (4)
+//   offset 32: DWORD biClrUsed       (4)
+//   offset 36: DWORD biClrImportant  (4) -> total 40 bytes
+public @repr(C) struct BITMAPINFOHEADER {
+    public DWORD biSize;
+    public LONG biWidth;
+    public LONG biHeight;
+    public WORD biPlanes;
+    public WORD biBitCount;
+    public DWORD biCompression;
+    public DWORD biSizeImage;
+    public LONG biXPelsPerMeter;
+    public LONG biYPelsPerMeter;
+    public DWORD biClrUsed;
+    public DWORD biClrImportant;
+}
+
+// Exact 44-byte Win32 `BITMAPINFO` layout for 32-bit `BI_RGB` DIB blits.
+public @repr(C) struct BITMAPINFO {
+    public BITMAPINFOHEADER bmiHeader;
+    public DWORD bmiColors;
+}
