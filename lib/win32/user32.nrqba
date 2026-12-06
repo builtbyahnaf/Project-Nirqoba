@@ -75,3 +75,28 @@ public extern "C" __stdcall types.BOOL function PostMessageA(
 public extern "C" __stdcall void function PostQuitMessage(
     int32 nExitCode
 );
+
+public extern "C" __stdcall int16 function GetAsyncKeyState(
+    int32 vKey
+);
+
+// Common Win32 Virtual Key codes (`winuser.h`).
+public const int32 VK_RETURN = 0x0D;
+public const int32 VK_SHIFT = 0x10;
+public const int32 VK_CONTROL = 0x11;
+public const int32 VK_ESCAPE = 0x1B;
+public const int32 VK_SPACE = 0x20;
+public const int32 VK_LEFT = 0x25;
+public const int32 VK_UP = 0x26;
+public const int32 VK_RIGHT = 0x27;
+public const int32 VK_DOWN = 0x28;
+public const int32 VK_A = 0x41;
+public const int32 VK_D = 0x44;
+public const int32 VK_S = 0x53;
+public const int32 VK_W = 0x57;
+
+// Returns true while the specified virtual key is currently held down.
+public bool function is_key_down(int32 vk) {
+    let int16 state = GetAsyncKeyState(vk);
+    return state < (0 as int16);
+}
