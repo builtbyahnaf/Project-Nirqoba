@@ -1,0 +1,16 @@
+// Regression test for CDMM FFI pointer ownership: raw pointers returned from
+// `extern "C"` functions (such as Win32 `GetStdHandle`) are unowned by default
+// and must NOT trigger `memory.deallocate` on scope exit or reassignment.
+extern "C" ptr byte function GetStdHandle(int32 std_handle);
+
+int function main() {
+    {
+        var ptr byte out_handle = GetStdHandle((0 - 11) as int32);
+        var ptr byte in_handle = GetStdHandle((0 - 10) as int32);
+        out_handle = GetStdHandle((0 - 11) as int32);
+        print(out_handle != nullptr);
+        print(in_handle != nullptr || in_handle == nullptr);
+    }
+    print(1);
+    return 0;
+}

@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "args": ["--link-lib", "user32", "--link-arg", "/NOLOGO"],
+  "expect_exit": 0,
+  "expect_stdout": "true\n"
+}

@@ -1,0 +1,33 @@
+import random;
+
+int function main() {
+    var a = random.Rng.new(42 as uint64);
+    var b = random.Rng.new(42 as uint64);
+    var c = random.Rng.with_stream(42 as uint64, 99 as uint64);
+
+    // Deterministic repeatability across independent instances.
+    let uint32 a1 = a.next_u32();
+    let uint32 b1 = b.next_u32();
+    let uint32 c1 = c.next_u32();
+    print(a1 == b1);
+    print(a1 != c1);
+
+    // Verify range bounds and [0.0, 1.0) double interval across 64 draws.
+    var bool range_ok = true;
+    var bool dbl_ok = true;
+    var int i = 0;
+    while (i < 64) {
+        let int r = a.range(10, 20);
+        if (r < 10 || r >= 20) {
+            range_ok = false;
+        }
+        let double d = a.next_double();
+        if (d < 0.0 || d >= 1.0) {
+            dbl_ok = false;
+        }
+        i = i + 1;
+    }
+    print(range_ok);
+    print(dbl_ok);
+    return 0;
+}

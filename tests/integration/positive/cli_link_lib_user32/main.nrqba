@@ -1,0 +1,10 @@
+// Verifies `--link-lib user32` and `--link-arg` forwarding by linking and
+// calling Win32 `GetSystemMetrics` from `user32.lib`.
+extern "C" int32 function GetSystemMetrics(int32 index);
+
+int function main() {
+    // SM_CXSCREEN == 0: always positive on Windows displays.
+    let int32 width = GetSystemMetrics(0 as int32);
+    print(width > (0 as int32));
+    return 0;
+}

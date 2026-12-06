@@ -1,0 +1,16 @@
+// Regression test for multi-shape variadic FFI calls: calling the same
+// variadic `extern "C"` symbol with distinct argument counts and types must
+// construct each call site's `var_callee_type` independently with zero state
+// leakage from earlier invocations.
+extern "C" int32 function printf(ptr byte format, ...);
+
+int function main() {
+    let int32 a = 7 as int32;
+    let float f = 2.5 as float;
+    let double d = 1.25;
+    printf("A:%d ", a);
+    printf("B:%s %.1f ", "hi", f);
+    printf("C:%.2f %d %d ", d, 10 as int32, 20 as int32);
+    printf("D:done\n");
+    return 0;
+}

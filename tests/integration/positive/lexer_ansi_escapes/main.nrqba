@@ -1,0 +1,11 @@
+// Exercises `\e` and `\xNN` escape sequences in string and char literals.
+int function main() {
+    let string hex_letters = "\x41\x42\x7a";
+    let char esc_e = '\e';
+    let char esc_hex = '\x1b';
+    print(hex_letters);
+    print(esc_e as int);
+    print(esc_hex as int);
+    print(esc_e == esc_hex);
+    return 0;
+}
