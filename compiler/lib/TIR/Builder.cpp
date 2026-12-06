@@ -350,6 +350,13 @@ unique_ptr<tir::Module> TirBuilder::lower(const Program& program) {
 void TirBuilder::collect_destructors(const string& symbol_prefix,
                                      const Program& program,
                                      tir::Module& module) {
+  if (current_module_ != &module) {
+    interface_methods_.clear();
+    impl_vtables_.clear();
+    functions_by_name_.clear();
+    destructor_symbols_.clear();
+    current_module_ = &module;
+  }
   for (const Program::ImplMethodLink& link : program.impl_methods()) {
     if (link.declaration == nullptr || !link.declaration->is_destructor())
       continue;
