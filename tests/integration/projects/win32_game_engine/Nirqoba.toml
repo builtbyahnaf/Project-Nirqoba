@@ -1,0 +1,11 @@
+[package]
+name = "win32_game_engine"
+version = "0.995.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "win32_game_engine"
+path = "src/main.nrqba"
+
+[dependencies]
+win32 = { path = "../../../../lib/win32" }

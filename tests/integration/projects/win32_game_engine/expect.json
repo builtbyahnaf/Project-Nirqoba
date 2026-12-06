@@ -1,0 +1,5 @@
+{
+  "mode": "project_run",
+  "expect_exit": 0,
+  "expect_stdout": "asset_bytes:22\nwave_ok:100\nmouse:120:80:true\nblend_r:100\ngame_engine_ok\n"
+}
