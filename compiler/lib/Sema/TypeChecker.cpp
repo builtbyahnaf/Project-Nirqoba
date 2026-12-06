@@ -389,7 +389,8 @@ static bool statement_can_fall_through(const Stmt& stmt);
 // with a diagnostic that names the actual missing capability instead of the old
 // nested-allocation message.
 static void validate_struct_field_contracts(const std::vector<Parameter>& fields,
-                                            DiagnosticEngine& diagnostics) {
+                                            DiagnosticEngine& diagnostics,
+                                            bool repr_c = false) {
   for (const Parameter& field : fields) {
     if (field.borrowed && (!field.type.is_pointer() ||
                            field.type.is_owned_pointer() ||
@@ -403,7 +404,8 @@ static void validate_struct_field_contracts(const std::vector<Parameter>& fields
                         "shared field '" + field.name +
                             "' must be a shared pointer type");
     }
-    if (!field.borrowed && !field.shared && field.type.is_pointer() &&
+    if (!repr_c && !field.borrowed && !field.shared && field.type.is_pointer() &&
+        !field.type.is_c_function_pointer() &&
         !field.type.is_owned_pointer() && !field.type.is_shared_pointer()) {
       // An unqualified raw pointer field has no tracked ownership, so it still cannot
       // be stored in an aggregate; the contract must be stated explicitly.
@@ -2086,7 +2088,7 @@ bool TypeChecker::check(Program& program) {
 
   for (const auto& decl : program.structs()) {
     if (!decl->type_parameters().empty()) continue;
-    validate_struct_field_contracts(decl->fields(), diagnostics_);
+    validate_struct_field_contracts(decl->fields(), diagnostics_, decl->is_repr_c());
     for (const Parameter& field : decl->fields()) {
       const Type field_type = resolve_aggregate_type(field.type);
       if (contains_array_view(field_type))
@@ -2427,7 +2429,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     resolve_non_generic_adts(*unit->ast, unit->name, unit.get() == entry_unit);
     for (const auto& decl : unit->ast->structs()) {
       if (!decl->type_parameters().empty()) continue;
-      validate_struct_field_contracts(decl->fields(), diagnostics_);
+      validate_struct_field_contracts(decl->fields(), diagnostics_, decl->is_repr_c());
       for (const Parameter& field : decl->fields()) {
         const Type field_type = resolve_aggregate_type(field.type);
         if (contains_array_view(field_type))
@@ -7428,21 +7430,23 @@ Type TypeChecker::check_expression(Expr& expr) {
     case Expr::Kind::Cast: {
       auto& cast = static_cast<CastExpr&>(expr);
       const Type op_type = check_expression(const_cast<Expr&>(cast.operand()));
-      if (op_type.is_valid() && cast.target_type().is_valid()) {
+      const Type target = resolve_aggregate_type(cast.target_type());
+      cast.set_target_type(target);
+      if (op_type.is_valid() && target.is_valid()) {
         bool valid_cast = false;
-        if (op_type.is_numeric() && cast.target_type().is_numeric()) valid_cast = true;
-        else if (op_type.is_bool() && cast.target_type().is_integer()) valid_cast = true;
-        else if (op_type.is_integer() && cast.target_type().is_bool()) valid_cast = true;
-        else if (op_type.is_char() && cast.target_type().is_integer()) valid_cast = true;
-        else if (op_type.is_integer() && cast.target_type().is_char()) valid_cast = true;
+        if (op_type.is_numeric() && target.is_numeric()) valid_cast = true;
+        else if (op_type.is_bool() && target.is_integer()) valid_cast = true;
+        else if (op_type.is_integer() && target.is_bool()) valid_cast = true;
+        else if (op_type.is_char() && target.is_integer()) valid_cast = true;
+        else if (op_type.is_integer() && target.is_char()) valid_cast = true;
 
         if (!valid_cast) {
           diagnostics_.error(diag::kTypeMismatch, cast.location(),
                              "cannot cast value of type '" + op_type.to_string() +
-                             "' to '" + cast.target_type().to_string() + "'");
+                             "' to '" + target.to_string() + "'");
           type = Type::error();
         } else {
-          type = cast.target_type();
+          type = target;
         }
       }
       break;
@@ -8333,7 +8337,7 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
     }
     current_module_ = saved_module;
   }
-  validate_struct_field_contracts(inst.fields, diagnostics_);
+  validate_struct_field_contracts(inst.fields, diagnostics_, inst.repr_c);
   active.erase(canonical);
   instantiating_structs_.erase(canonical);
 

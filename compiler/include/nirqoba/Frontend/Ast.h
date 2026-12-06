@@ -616,6 +616,7 @@ class CastExpr : public Expr {
   const Expr& operand() const { return *operand_; }
   ExprPtr& operand_ref() { return operand_; }
   Type target_type() const { return target_type_; }
+  void set_target_type(Type type) { target_type_ = std::move(type); }
 
  private:
   ExprPtr operand_;
