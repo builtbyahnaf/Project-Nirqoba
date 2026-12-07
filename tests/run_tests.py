@@ -341,6 +341,19 @@ def run_case(case_dir, compiler_exe, temp_dir):
     if mode == "pgo_sample":
         return run_pgo_sample(case_dir, source_file, compiler_exe, temp_dir, spec)
 
+    for pre_cmd in spec.get("pre_run", []):
+        resolved_cmd = [sys.executable if tok == "{python}" else tok for tok in pre_cmd]
+        pre_code, pre_out, pre_err = run_command(
+            resolved_cmd,
+            cwd=project_cwd if project_cwd else str(case_dir),
+            env_overrides=spec.get("env"),
+        )
+        if pre_code != 0:
+            return False, (
+                f"pre_run command {resolved_cmd} failed with exit {pre_code}.\n"
+                f"Stderr: {pre_err}\nStdout: {pre_out}"
+            )
+
     cmd = [str(compiler_exe)]
 
     if mode == "build_and_run":
