@@ -1427,9 +1427,11 @@ unique_ptr<Program> Parser::parse_program() {
     }
 
     Visibility vis = Visibility::Public;
+    bool has_explicit_vis = false;
     if (check(TokenKind::KwPublic) || check(TokenKind::KwPrivate)) {
       vis = match(TokenKind::KwPrivate) ? Visibility::Private : Visibility::Public;
       if (vis == Visibility::Public) advance();
+      has_explicit_vis = true;
     }
 
     // `extern <type> function <name>(...);` declares a symbol that lives in the C
@@ -1447,7 +1449,8 @@ unique_ptr<Program> Parser::parse_program() {
       continue;
     }
 
-    // `@repr(C) struct Name { ... }` pins the declaration's byte layout to the C
+    // `@repr(C) struct Name { ... }` (with optional `public`/`private` either
+    // before or after `@repr(C)`) pins the declaration's byte layout to the C
     // ABI's. It is the only annotation the language reads, and it only means
     // something on a struct, because it describes how fields are laid out.
     bool repr_c = false;
@@ -1471,6 +1474,12 @@ unique_ptr<Program> Parser::parse_program() {
         error_at(peek(), diag::kExpectedToken,
                  "expected 'repr(C)' after '@'");
         if (position_ == annotation_start) advance();
+      }
+      if (!has_explicit_vis &&
+          (check(TokenKind::KwPublic) || check(TokenKind::KwPrivate))) {
+        vis = match(TokenKind::KwPrivate) ? Visibility::Private : Visibility::Public;
+        if (vis == Visibility::Public) advance();
+        has_explicit_vis = true;
       }
       if (!check(TokenKind::KwStruct)) {
         error_at(peek(), diag::kExpectedToken,

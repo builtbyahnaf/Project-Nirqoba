@@ -1,0 +1,77 @@
+@repr(C)
+public struct RectA {
+    public int32 left;
+    public int32 top;
+    public int32 right;
+    public int32 bottom;
+}
+
+public @repr(C) struct RectB {
+    public int32 left;
+    public int32 top;
+    public int32 right;
+    public int32 bottom;
+}
+
+@repr(C)
+private struct InternalC {
+    public int32 a;
+    public int32 b;
+    public int32 c;
+    public int32 d;
+}
+
+private @repr(C) struct InternalD {
+    public int32 a;
+    public int32 b;
+    public int32 c;
+    public int32 d;
+}
+
+@repr(C)
+struct PlainE {
+    public int32 x;
+    public int32 y;
+    public int32 w;
+    public int32 h;
+}
+
+int function main() {
+    let RectA a = RectA {
+        left: 0 as int32,
+        top: 0 as int32,
+        right: 320 as int32,
+        bottom: 240 as int32
+    };
+    let RectB b = RectB {
+        left: 1 as int32,
+        top: 2 as int32,
+        right: 3 as int32,
+        bottom: 4 as int32
+    };
+    let InternalC c = InternalC {
+        a: 10 as int32,
+        b: 20 as int32,
+        c: 30 as int32,
+        d: 40 as int32
+    };
+    let InternalD d = InternalD {
+        a: 1 as int32,
+        b: 1 as int32,
+        c: 1 as int32,
+        d: 1 as int32
+    };
+    let PlainE e = PlainE {
+        x: 5 as int32,
+        y: 6 as int32,
+        w: 7 as int32,
+        h: 8 as int32
+    };
+    print(sizeof(RectA));
+    print(sizeof(RectB));
+    print(sizeof(InternalC));
+    print(sizeof(InternalD));
+    print(sizeof(PlainE));
+    print(((a.right - a.left) + b.bottom + c.a + d.d + e.h) as int);
+    return 0;
+}
