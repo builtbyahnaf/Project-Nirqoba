@@ -1,0 +1,6 @@
+import "sub/file1" as gfxlib;
+
+int function main() {
+    print(file1.helper());
+    return 0;
+}

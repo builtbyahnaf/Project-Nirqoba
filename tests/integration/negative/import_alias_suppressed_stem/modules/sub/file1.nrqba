@@ -1,0 +1,3 @@
+public int function helper() {
+    return 7;
+}
