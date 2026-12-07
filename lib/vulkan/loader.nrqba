@@ -127,3 +127,83 @@ public type PFN_vkQueuePresentKHR = ptr fn(
     vulkan_types.VkQueue,
     ptr vulkan_types.VkPresentInfoKHR
 ) -> vulkan_types.VkResult;
+// Image view, shader, render pass, pipeline, and framebuffer PFN typedefs.
+public type PFN_vkCreateImageView = ptr fn(
+    vulkan_types.VkDevice,
+    ptr vulkan_types.VkImageViewCreateInfo,
+    ptr void,
+    ptr vulkan_types.VkImageView
+) -> vulkan_types.VkResult;
+
+public type PFN_vkDestroyImageView = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkImageView,
+    ptr void
+) -> void;
+
+public type PFN_vkCreateShaderModule = ptr fn(
+    vulkan_types.VkDevice,
+    ptr vulkan_types.VkShaderModuleCreateInfo,
+    ptr void,
+    ptr vulkan_types.VkShaderModule
+) -> vulkan_types.VkResult;
+
+public type PFN_vkDestroyShaderModule = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkShaderModule,
+    ptr void
+) -> void;
+
+public type PFN_vkCreatePipelineLayout = ptr fn(
+    vulkan_types.VkDevice,
+    ptr vulkan_types.VkPipelineLayoutCreateInfo,
+    ptr void,
+    ptr vulkan_types.VkPipelineLayout
+) -> vulkan_types.VkResult;
+
+public type PFN_vkDestroyPipelineLayout = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkPipelineLayout,
+    ptr void
+) -> void;
+
+public type PFN_vkCreateRenderPass = ptr fn(
+    vulkan_types.VkDevice,
+    ptr vulkan_types.VkRenderPassCreateInfo,
+    ptr void,
+    ptr vulkan_types.VkRenderPass
+) -> vulkan_types.VkResult;
+
+public type PFN_vkDestroyRenderPass = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkRenderPass,
+    ptr void
+) -> void;
+
+public type PFN_vkCreateGraphicsPipelines = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkPipelineCache,
+    uint32,
+    ptr vulkan_types.VkGraphicsPipelineCreateInfo,
+    ptr void,
+    ptr vulkan_types.VkPipeline
+) -> vulkan_types.VkResult;
+
+public type PFN_vkDestroyPipeline = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkPipeline,
+    ptr void
+) -> void;
+
+public type PFN_vkCreateFramebuffer = ptr fn(
+    vulkan_types.VkDevice,
+    ptr vulkan_types.VkFramebufferCreateInfo,
+    ptr void,
+    ptr vulkan_types.VkFramebuffer
+) -> vulkan_types.VkResult;
+
+public type PFN_vkDestroyFramebuffer = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkFramebuffer,
+    ptr void
+) -> void;
