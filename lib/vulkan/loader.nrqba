@@ -357,3 +357,117 @@ public class VulkanGlobal {
         return fn_create(info, nullptr, out_instance);
     }
 }
+// Instance-level Vulkan dispatch table dynamically loaded via `vkGetInstanceProcAddr`.
+public class VulkanInstance {
+    public vulkan_types.VkInstance handle;
+    public PFN_vkDestroyInstance pfn_destroy_instance;
+    public PFN_vkEnumeratePhysicalDevices pfn_enumerate_physical_devices;
+    public PFN_vkGetPhysicalDeviceQueueFamilyProperties pfn_get_queue_family_props;
+    public PFN_vkCreateDevice pfn_create_device;
+    public PFN_vkDestroySurfaceKHR pfn_destroy_surface;
+    public PFN_vkGetPhysicalDeviceSurfaceSupportKHR pfn_get_surface_support;
+    public PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR pfn_get_surface_caps;
+    public PFN_vkGetPhysicalDeviceSurfaceFormatsKHR pfn_get_surface_formats;
+    public PFN_vkGetPhysicalDeviceSurfacePresentModesKHR pfn_get_surface_present_modes;
+
+    public static function load(vulkan_types.VkInstance inst) -> VulkanInstance {
+        return VulkanInstance {
+            handle: inst,
+            pfn_destroy_instance: vkGetInstanceProcAddr(inst, "vkDestroyInstance") as PFN_vkDestroyInstance,
+            pfn_enumerate_physical_devices: vkGetInstanceProcAddr(inst, "vkEnumeratePhysicalDevices") as PFN_vkEnumeratePhysicalDevices,
+            pfn_get_queue_family_props: vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceQueueFamilyProperties") as PFN_vkGetPhysicalDeviceQueueFamilyProperties,
+            pfn_create_device: vkGetInstanceProcAddr(inst, "vkCreateDevice") as PFN_vkCreateDevice,
+            pfn_destroy_surface: vkGetInstanceProcAddr(inst, "vkDestroySurfaceKHR") as PFN_vkDestroySurfaceKHR,
+            pfn_get_surface_support: vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceSurfaceSupportKHR") as PFN_vkGetPhysicalDeviceSurfaceSupportKHR,
+            pfn_get_surface_caps: vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") as PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR,
+            pfn_get_surface_formats: vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceSurfaceFormatsKHR") as PFN_vkGetPhysicalDeviceSurfaceFormatsKHR,
+            pfn_get_surface_present_modes: vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceSurfacePresentModesKHR") as PFN_vkGetPhysicalDeviceSurfacePresentModesKHR
+        };
+    }
+
+    public function is_complete() -> bool {
+        return self.handle != nullptr &&
+               self.pfn_destroy_instance != nullptr &&
+               self.pfn_enumerate_physical_devices != nullptr &&
+               self.pfn_get_queue_family_props != nullptr &&
+               self.pfn_create_device != nullptr &&
+               self.pfn_destroy_surface != nullptr &&
+               self.pfn_get_surface_support != nullptr &&
+               self.pfn_get_surface_caps != nullptr &&
+               self.pfn_get_surface_formats != nullptr &&
+               self.pfn_get_surface_present_modes != nullptr;
+    }
+
+    public function pick_physical_device() -> vulkan_types.VkPhysicalDevice {
+        var uint32 count = 0 as uint32;
+        let PFN_vkEnumeratePhysicalDevices fn_enum = self.pfn_enumerate_physical_devices;
+        let vulkan_types.VkResult res1 = fn_enum(self.handle, &count, nullptr);
+        if (res1 != vulkan_types.VK_SUCCESS || count == (0 as uint32)) {
+            return nullptr;
+        }
+        var ptr vulkan_types.VkPhysicalDevice devs =
+            memory.allocate<vulkan_types.VkPhysicalDevice>(
+                sizeof(vulkan_types.VkPhysicalDevice) * (count as int)
+            );
+        let vulkan_types.VkResult res2 = fn_enum(self.handle, &count, devs);
+        @Nullable var vulkan_types.VkPhysicalDevice chosen = nullptr;
+        if (res2 == vulkan_types.VK_SUCCESS && count > (0 as uint32)) {
+            chosen = devs[0];
+        }
+        return chosen;
+    }
+
+    public function find_graphics_present_queue_family(
+        vulkan_types.VkPhysicalDevice phys,
+        vulkan_types.VkSurfaceKHR surface
+    ) -> int32 {
+        var uint32 count = 0 as uint32;
+        let PFN_vkGetPhysicalDeviceQueueFamilyProperties fn_props = self.pfn_get_queue_family_props;
+        fn_props(phys, &count, nullptr);
+        if (count == (0 as uint32)) {
+            return (0 - 1) as int32;
+        }
+        var ptr vulkan_types.VkQueueFamilyProperties props =
+            memory.allocate<vulkan_types.VkQueueFamilyProperties>(
+                sizeof(vulkan_types.VkQueueFamilyProperties) * (count as int)
+            );
+        fn_props(phys, &count, props);
+        let PFN_vkGetPhysicalDeviceSurfaceSupportKHR fn_sup = self.pfn_get_surface_support;
+        var uint32 i = 0 as uint32;
+        while (i < count) {
+            let vulkan_types.VkQueueFamilyProperties p = props[i as int];
+            let bool has_gfx = (p.queueFlags & vulkan_types.VK_QUEUE_GRAPHICS_BIT) != (0 as uint32);
+            var vulkan_types.VkBool32 present_ok = 0 as uint32;
+            let vulkan_types.VkResult sres = fn_sup(phys, i, surface, &present_ok);
+            if (has_gfx && sres == vulkan_types.VK_SUCCESS && present_ok != (0 as uint32)) {
+                return i as int32;
+            }
+            i = i + (1 as uint32);
+        }
+        return (0 - 1) as int32;
+    }
+
+    public function create_device(
+        vulkan_types.VkPhysicalDevice phys,
+        ptr vulkan_types.VkDeviceCreateInfo info,
+        ptr vulkan_types.VkDevice out_device
+    ) -> vulkan_types.VkResult {
+        let PFN_vkCreateDevice fn_dev = self.pfn_create_device;
+        return fn_dev(phys, info, nullptr, out_device);
+    }
+
+    public function destroy_surface(vulkan_types.VkSurfaceKHR surface) -> void {
+        if (surface != nullptr && self.pfn_destroy_surface != nullptr) {
+            let PFN_vkDestroySurfaceKHR fn_ds = self.pfn_destroy_surface;
+            fn_ds(self.handle, surface, nullptr);
+        }
+    }
+
+    public function destroy() -> void {
+        if (self.handle != nullptr && self.pfn_destroy_instance != nullptr) {
+            let PFN_vkDestroyInstance fn_di = self.pfn_destroy_instance;
+            fn_di(self.handle, nullptr);
+            self.handle = nullptr;
+        }
+    }
+}
