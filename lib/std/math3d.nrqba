@@ -264,3 +264,38 @@ public Mat4 function mat4_rotate_axis(Vec3 axis, float radians) {
     m.data[10] = t * a.z * a.z + c;
     return m;
 }
+// Right-handed perspective projection tailored for Vulkan clip space:
+// Y axis is inverted (Y-down NDC) and depth maps [near_z, far_z] -> [0.0, 1.0].
+public Mat4 function perspective_vk(float fov_rad, float aspect, float near_z, float far_z) {
+    let float half_fov = fov_rad * (0.5 as float);
+    let float f = (1.0 as float) / math.tanf(half_fov);
+    let float inv_range = (1.0 as float) / (near_z - far_z);
+    var Mat4 m = mat4_zero();
+    m.data[0] = f / aspect;
+    m.data[5] = (0.0 as float) - f;
+    m.data[10] = far_z * inv_range;
+    m.data[11] = (0.0 as float) - (1.0 as float);
+    m.data[14] = (far_z * near_z) * inv_range;
+    return m;
+}
+
+// Right-handed look-at view matrix compatible with `perspective_vk`.
+public Mat4 function look_at_vk(Vec3 eye, Vec3 center, Vec3 up) {
+    let Vec3 f = vec3_normalize(vec3_sub(center, eye));
+    let Vec3 s = vec3_normalize(vec3_cross(f, up));
+    let Vec3 u = vec3_cross(s, f);
+    var Mat4 m = mat4_identity();
+    m.data[0] = s.x;
+    m.data[1] = u.x;
+    m.data[2] = (0.0 as float) - f.x;
+    m.data[4] = s.y;
+    m.data[5] = u.y;
+    m.data[6] = (0.0 as float) - f.y;
+    m.data[8] = s.z;
+    m.data[9] = u.z;
+    m.data[10] = (0.0 as float) - f.z;
+    m.data[12] = (0.0 as float) - vec3_dot(s, eye);
+    m.data[13] = (0.0 as float) - vec3_dot(u, eye);
+    m.data[14] = vec3_dot(f, eye);
+    return m;
+}
