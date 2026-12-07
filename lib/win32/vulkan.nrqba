@@ -35,3 +35,24 @@ public PFN_vkCreateWin32SurfaceKHR function load_create_win32_surface(
     let ptr void raw = vulkan.vkGetInstanceProcAddr(instance, "vkCreateWin32SurfaceKHR");
     return raw as PFN_vkCreateWin32SurfaceKHR;
 }
+// Creates a `VkSurfaceKHR` for an existing Win32 `HWND`, retrieving the
+// process `HINSTANCE` via `user32.GetModuleHandleA(nullptr)`.
+public vulkan_types.VkResult function create_win32_surface_hwnd(
+    vulkan_types.VkInstance instance,
+    types.HWND hwnd,
+    ptr vulkan_types.VkSurfaceKHR out_surface
+) {
+    let PFN_vkCreateWin32SurfaceKHR fn_create = load_create_win32_surface(instance);
+    if (fn_create == nullptr) {
+        return (0 - 7) as vulkan_types.VkResult;
+    }
+    let types.HINSTANCE hinst = user32.GetModuleHandleA(nullptr);
+    var VkWin32SurfaceCreateInfoKHR info = VkWin32SurfaceCreateInfoKHR {
+        sType: vulkan_types.VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
+        pNext: nullptr,
+        flags: 0 as uint32,
+        hinstance: hinst,
+        hwnd: hwnd
+    };
+    return fn_create(instance, &info, nullptr, out_surface);
+}
