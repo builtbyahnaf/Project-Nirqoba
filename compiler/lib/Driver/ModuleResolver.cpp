@@ -208,6 +208,22 @@ filesystem::path ModuleResolver::find_module_file(
     }
   }
 
+  // Namespaced library module fallback: `<dir>_<stem>` resolves to
+  // `<search_path>/<dir>/<stem>.nrqba` (e.g. `vulkan_types` -> `vulkan/types.nrqba`,
+  // `win32_vulkan` -> `win32/vulkan.nrqba`), avoiding filename collisions across
+  // companion libraries (`lib/win32/types.nrqba` vs `lib/vulkan/types.nrqba`).
+  if (const size_t sep = module_name.find('_');
+      sep != string::npos && sep > 0 && sep + 1 < module_name.size()) {
+    const string sub_dir = module_name.substr(0, sep);
+    const string stem = module_name.substr(sep + 1);
+    for (const auto& sp : search_paths_) {
+      filesystem::path candidate = sp / sub_dir / (stem + ".nrqba");
+      if (filesystem::exists(candidate)) {
+        return candidate;
+      }
+    }
+  }
+
   return {};
 }
 
