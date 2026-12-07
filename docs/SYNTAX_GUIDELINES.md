@@ -1,10 +1,11 @@
 <a id="nirqoba-syntax-guidelines--complete-language-reference"></a>
 # Nirqoba Syntax Guidelines: Complete Language Reference
 
-> **Release:** `0.995-prerelease` (Phase 19, LLVM/MLIR 23.1.4)  
+> **Release:** `0.996-prerelease` (Phase 19, LLVM/MLIR 23.1.4)  
 > **Audience:** Human Developers & AI Coding Agents  
 > **Companion Drop-In File:** [docs/AGENTS.md](AGENTS.md)  
-> **Verification Status:** Every grammar rule, standard library signature, Win32 binding, diagnostic code, and reference program in this document is verified against the `0.995-prerelease` compiler (`613/613` unit tests, `1,030/1,030` integration & memory-model tests).
+> **Graphics References:** [docs/win32-api-reference.md](win32-api-reference.md) | [docs/vulkan-reference.md](vulkan-reference.md)  
+> **Verification Status:** Every grammar rule, standard library signature, Win32 & Vulkan binding, diagnostic code, and reference program in this document is verified against the `0.996-prerelease` compiler (`613/613` unit tests, `1,041/1,041` integration & memory-model tests).
 
 ---
 
@@ -125,6 +126,8 @@
   - [19.13 `lib/std/math.nrqba` (`import math;`)](#s19-13)
   - [19.14 `lib/std/fs.nrqba` (`import fs;`)](#s19-14)
   - [19.15 `lib/win32/` Native Windows App & 2D Game Engine Foundation](#s19-15)
+  - [19.16 `lib/std/math3d.nrqba` (`import math3d;`)](#s19-16)
+  - [19.17 `lib/vulkan/` Hardware-Accelerated 3D Foundation](#s19-17)
 - **[Part 20: Compiler CLI, Optimization Pipelines, and `--debug` LLVM Translation](#part-20)**
   - [20.1 Subcommands & Common Workflows](#s20-1)
   - [20.2 `--debug` vs `--debug-enabled`](#s20-2)
@@ -1864,9 +1867,13 @@ int function main() {
 }
 ```
 
-- **Search order:** Importer's directory -> `--module-path <dir>` / project dependency directories -> `lib/std/`, `lib/std/collections/`, and `lib/win32/` (with automatic fallback to `<exe_dir>/../lib/` for installed toolchains).
-- **Cross-module structs, classes, and `type` aliases:** Imported modules canonicalize their structs and classes under `module.TypeName` so two modules can define the same bare name (`alpha.Token` vs `beta.Token`) without collision. Qualified struct literals (`geom.Point { x: 1, y: 2 }`), `::` static method calls (`alpha.Token::new(1)`), and cross-module `public type` aliases (`types.HWND`, usable in signatures, structs, and `as` casts) are supported first-class.
-- **Diagnostics:** Missing module -> `NRQ3028`; Cyclic import -> `NRQ3029`; Private access -> `NRQ3030`; Duplicate module -> `NRQ3031`; Import conflict -> `NRQ3032`.
+- **Path Import Aliasing (`import "path/to/module" as alias;`):** Bind an imported file or subdirectory path to a concise, collision-free local identifier (`import "sub/file1" as gfxlib; gfxlib.CustomGfxAPI.getHardwareData();`).
+  - Aliasing is **scoped per importing module** and **replaces** the default filename stem in that file (referring to `file1.*` after aliasing to `gfxlib` emits `NRQ3011`).
+  - Multiple files with the same filename stem (`import "dir_a/util" as util_a; import "dir_b/util" as util_b;`) load as distinct canonical modules without conflict.
+  - Duplicate or conflicting import bindings in the same module emit `NRQ3032`, while `private` members accessed through an alias still enforce `NRQ3030` against the target module's canonical identity.
+- **Search order & `<dir>_<stem>` libraries:** Importer's directory -> `--module-path <dir>` / project dependency directories -> `lib/std/`, `lib/std/collections/`, `lib/win32/`, and `lib/vulkan/` (with automatic fallback to `<exe_dir>/../lib/` for installed toolchains). Companion library stem collisions resolve via `<dir>_<stem>` (`import vulkan_types;` -> `vulkan/types.nrqba`, `import win32_vulkan;` -> `win32/vulkan.nrqba`).
+- **Cross-module structs, classes, and `type` aliases:** Imported modules canonicalize their structs and classes under their canonical module identity so two modules can define the same bare name (`alpha.Token` vs `beta.Token`) without collision. Qualified struct literals (`geom.Point { x: 1, y: 2 }`), `.` and `::` static method calls (`alpha.Token::new(1)`, `gfxlib.CustomGfxAPI.getHardwareData()`), and cross-module `public type` aliases (`types.HWND`, usable in signatures, structs, and `as` casts) are supported first-class.
+- **Diagnostics:** Missing module -> `NRQ3028`; Cyclic import -> `NRQ3029`; Private access -> `NRQ3030`; Duplicate module -> `NRQ3031`; Import conflict / duplicate alias -> `NRQ3032`.
 
 <a id="s17-2"></a>
 ### 17.2 Project Manifest (`Nirqoba.toml`)
@@ -1935,12 +1942,12 @@ int function main() {
 <a id="s18-2"></a>
 ### 18.2 `@repr(C)` Structs, Opaque Handles & ABI Rules
 
-- Only `@repr(C)` structs may cross a C FFI boundary by value; non-`@repr(C)` structs are rejected at compile time because Nirqoba reorders their fields.
+- Only `@repr(C)` structs may cross a C FFI boundary by value; non-`@repr(C)` structs are rejected at compile time because Nirqoba reorders their fields. Visibility modifiers (`public`/`private`) may appear either before or after `@repr(C)` (`public @repr(C) struct ...` or `@repr(C) public struct ...`).
 - `@repr(C)` structs may contain raw C pointer fields (`ptr void`, `ptr byte`, `ptr fn(...) -> R`) without CDMM `owned`/`borrow` qualifiers.
-- Unqualified `ptr void` is an opaque unowned FFI handle (`HWND`, `HDC`, `HINSTANCE`, `LPVOID`): CDMM never emits `memory.deallocate` on scope exit, and raw `ptr T` pointers returned from `extern "C"` default to unowned raw pointers rather than owned allocations.
+- Unqualified `ptr void` is an opaque unowned FFI handle (`HWND`, `HDC`, `HINSTANCE`, `LPVOID`, `VkInstance`, `VkDevice`): CDMM never emits `memory.deallocate` on scope exit, and raw `ptr T` pointers returned from `extern "C"` default to unowned raw pointers rather than owned allocations.
 - At `extern "C"` call sites: `nullptr` is accepted for any `ptr T` parameter, raw `ptr T` converts implicitly to `ptr void`, and static `string` literals convert directly to `ptr byte` (both in `extern "C"` calls and in `@repr(C)` struct initializers).
 - C variadic calls automatically apply C default argument promotions (`float` -> `double`).
-- Passing a capturing closure as a C function pointer is rejected; capture-free closures and named functions degrade cleanly to raw C function pointers in `extern "C"` calls and `@repr(C)` struct initializers (e.g., Win32 `WNDCLASSEXA.lpfnWndProc`).
+- Passing a capturing closure as a C function pointer is rejected; capture-free closures and named functions degrade cleanly to raw C function pointers in `extern "C"` calls and `@repr(C)` struct initializers (e.g., Win32 `WNDCLASSEXA.lpfnWndProc`). When invoking a cached `ptr fn(...) -> R` field stored inside a struct or class, copy it into a local `let` binding before calling.
 
 ---
 
@@ -2906,8 +2913,28 @@ Add `win32 = { path = "<path>/lib/win32" }` to `[dependencies]` in `Nirqoba.toml
 - `lib/win32/gdi32.nrqba` (`import gdi32;`) & `lib/win32/graphics.nrqba` (`import graphics;`): `SetDIBitsToDevice`, `SetStretchBltMode`, `StretchDIBits`, and CDMM-owned `graphics.PixelBuffer` (`create`, `pack_rgb`, `pack_argb`, `clear`, `set_pixel`, `get_pixel`, `fill_rect`, `draw_circle`, `fill_gradient`, `blit_alpha`, `data`, `data_mut`, `resize`, `present`, `present_scaled`, `present_rect`, `width`, `height`, `pixel_count`).
 - `lib/win32/audio.nrqba` (`import audio;`): `winmm.dll` `PlaySoundA`, `SND_FILENAME`, `SND_ASYNC`, `SND_NODEFAULT`, `SND_LOOP`, `play_sound(string)`, `play_sound_loop(string)`, and `stop_sound()`.
 - `lib/win32/window.nrqba` (`import win32;`): `win32.window_proc` (handles `WM_DESTROY`, `WM_MOUSEMOVE`, `WM_LBUTTONDOWN`, `WM_LBUTTONUP`) and `win32.NativeWindow` (`create`, `is_valid`, `handle`, `show`, `destroy`, `request_close`, `poll_events`, `mouse_x`, `mouse_y`, `is_mouse_down`, `post_mouse_move`, `post_mouse_button`).
+- `lib/win32/vulkan.nrqba` (`import win32_vulkan;`): `VK_KHR_SURFACE_EXTENSION_NAME`, `VK_KHR_WIN32_SURFACE_EXTENSION_NAME`, `VK_KHR_SWAPCHAIN_EXTENSION_NAME`, `@repr(C)` `VkWin32SurfaceCreateInfoKHR` (40B), `PFN_vkCreateWin32SurfaceKHR`, `load_create_win32_surface`, `create_win32_surface_hwnd`, and `create_win32_surface`.
 
-See [docs/win32-game-engine.md](win32-game-engine.md) for full end-to-end Win32 application and 2D game loop examples.
+See [docs/win32-game-engine.md](win32-game-engine.md) for 2D game loop walkthroughs and [docs/win32-api-reference.md](win32-api-reference.md) for full FFI & struct signatures.
+
+<a id="s19-16"></a>
+### 19.16 `lib/std/math3d.nrqba` (`import math3d;`)
+
+Column-major 32-bit float linear algebra matching GLSL/SPIR-V memory layouts:
+- `@repr(C)` structs: `Vec3` (`float x, y, z`, 12B), `Vec4` (`float x, y, z, w`, 16B), `Mat4` (`float[16] data`, 64B column-major `data[col * 4 + row]`).
+- Vector ops: `vec3_new`, `vec3_zero`, `vec3_add`, `vec3_sub`, `vec3_neg`, `vec3_scale`, `vec3_dot`, `vec3_cross`, `vec3_length_sq`, `vec3_length`, `vec3_normalize`, `vec3_lerp`, `vec3_distance`; `vec4_new`, `vec4_from_vec3`, `vec4_dot`, `vec4_add`, `vec4_scale`, `vec4_length`, `vec4_normalize`.
+- Matrix & Vulkan camera ops: `mat4_zero`, `mat4_identity`, `mat4_get`, `mat4_set`, `mat4_transpose`, `mat4_mul`, `mat4_mul_vec4`, `mat4_translate`, `mat4_scale`, `mat4_rotate_x`, `mat4_rotate_y`, `mat4_rotate_z`, `mat4_rotate_axis`, `perspective_vk(fov_rad, aspect, near_z, far_z)` (Y-inverted clip space, `[0.0, 1.0]` depth), and `look_at_vk(eye, center, up)`.
+
+<a id="s19-17"></a>
+### 19.17 `lib/vulkan/` Hardware-Accelerated 3D Foundation
+
+Add `win32 = { path = "<path>/lib/win32" }` and `vulkan = { path = "<path>/lib/vulkan" }` to `[dependencies]` in `Nirqoba.toml` (auto-links `vulkan-1` via `%VULKAN_SDK%\Lib` or the bundled `lib/vulkan/vulkan-1.lib`):
+- `lib/vulkan/types.nrqba` (`import vulkan_types;`): core scalar aliases (`VkResult`, `VkBool32`, `VkFlags`, `VkDeviceSize`, `VkStructureType`, `CStr`), 20 opaque `ptr void` handles (`VkInstance`, `VkPhysicalDevice`, `VkDevice`, `VkQueue`, `VkCommandBuffer`, `VkSurfaceKHR`, `VkSwapchainKHR`, `VkImage`, `VkImageView`, `VkShaderModule`, `VkPipelineLayout`, `VkRenderPass`, `VkPipeline`, `VkFramebuffer`, `VkCommandPool`, `VkSemaphore`, `VkFence`, etc.), `vk_make_api_version`, `VK_WAIT_INFINITE`, `VK_*` constants, and 46 exact x64 `@repr(C)` structs (`VkApplicationInfo` 48B, `VkInstanceCreateInfo` 64B, `VkSwapchainCreateInfoKHR` 104B, `VkGraphicsPipelineCreateInfo` 144B, etc.).
+- `lib/vulkan/loader.nrqba` (`import vulkan;`): `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr` bindings, `PFN_*` C function pointer typedefs, `VulkanGlobal`, `VulkanInstance`, and `VulkanDevice`.
+- `lib/vulkan/swapchain.nrqba` (`import swapchain;`): `clamp_u32`, `choose_surface_format`, and `Swapchain` (`create`, `is_valid`, `handle`, `format`, `width`, `height`, `image_count`, `image_view`, `destroy`).
+- `lib/vulkan/pipeline.nrqba` (`import pipeline;`): `load_shader_module` (loads binary `.spv` files via `fs.read_bytes`), `create_color_render_pass`, `GraphicsPipeline` (64-byte vertex `Mat4` push constants + dynamic viewport/scissor), `create_framebuffers`, and `destroy_framebuffers`.
+
+See [docs/vulkan-reference.md](vulkan-reference.md) for the complete Vulkan 3D API reference, shader setup, and teardown order.
 
 ---
 
@@ -2920,7 +2947,7 @@ See [docs/win32-game-engine.md](win32-game-engine.md) for full end-to-end Win32 
 ### 20.1 Subcommands & Common Workflows
 
 ```powershell
-# Version & target info (outputs: Nirqoba compiler version 0.995-prerelease ...)
+# Version & target info (outputs: Nirqoba compiler version 0.996-prerelease ...)
 nirqoba --version
 
 # Scaffold a new multi-module project
@@ -2931,7 +2958,7 @@ nirqoba check main.nrqba --debug
 
 # Build and run with runtime argument forwarding and native Windows system libraries
 nirqoba run main.nrqba alpha beta
-nirqoba run main.nrqba --link-lib user32 --link-lib gdi32 --link-arg /NOLOGO
+nirqoba run main.nrqba --link-lib user32 --link-lib gdi32 --link-lib vulkan-1 --link-arg /NOLOGO
 nirqoba run main.nrqba -O2 -- --flag value
 
 # Run all project tests under tests/
@@ -2944,6 +2971,8 @@ nirqoba build main.nrqba -O3 --native -o app.exe
 nirqoba build main.nrqba --debug -O0 -o app_debug.exe
 nirqoba build main.nrqba --debug --emit=llvm
 ```
+
+For native Vulkan linking (`vulkan-1`), Nirqoba automatically appends `/LIBPATH:%VULKAN_SDK%\Lib` (when set) and falls back to the bundled `lib/vulkan` directory (`vulkan-1.lib`) relative to the compiler executable.
 
 <a id="s20-2"></a>
 ### 20.2 `--debug` vs `--debug-enabled`
@@ -2985,7 +3014,7 @@ nirqoba build main.nrqba --debug --emit=llvm
 | `NRQ2001` | Parser | Unexpected token in declaration/statement/expression. | Check Nirqoba syntax: return type before `function`, type before variable name, `register` before `let`/`var`. |
 | `NRQ2002` | Parser | Expected specific token (e.g., `;`, `}`, `)`). | Add missing delimiter or condition parentheses. |
 | `NRQ2003` | Parser | Unknown type name. | Import the defining module or use canonical type spelling (`int32`, `float`, `double`). |
-| `NRQ2100` | Parser | Reserved future construct. | Replace with supported `0.991-prerelease` construct. |
+| `NRQ2100` | Parser | Reserved future construct. | Replace with supported `0.996-prerelease` construct. |
 | `NRQ3001` | Sema | Missing entry point `main`. | Define `int function main()` or `void function main()`. |
 | `NRQ3002` | Sema | Duplicate definition of `main`. | Keep only one `main` function across entry modules. |
 | `NRQ3003` | Sema | Invalid return type for `main`. | Return `int` or `void` from `main`. |
@@ -3013,7 +3042,7 @@ nirqoba build main.nrqba --debug --emit=llvm
 | `NRQ3029` | Sema | Cyclic module dependency. | Break the cycle by extracting shared types into a third module. |
 | `NRQ3030` | Sema | Private member or declaration accessed from another module. | Mark the API `public` or use a public constructor/method. |
 | `NRQ3031` | Sema | Duplicate module declaration. | Ensure each module name is declared once. |
-| `NRQ3032` | Sema | Imported name conflicts with existing declaration. | Qualify access or rename conflicting local declaration. |
+| `NRQ3032` | Sema | Duplicate or conflicting import binding / alias in module. | Rename the conflicting `as` alias or local declaration. |
 | `NRQ3033` | Sema | Use-after-free / use-after-move / lifetime violation. | Pass by `borrow ptr` if caller needs to keep using the value. |
 | `NRQ3034` | Sema | Construct parsed but not yet lowered. | Use an implemented equivalent. |
 | `NRQ3035` | Sema | Invalid `goto` target or skipped initialization. | Ensure label is in the same function and does not skip init. |
@@ -14804,7 +14833,7 @@ AI agents trained heavily on Rust, C++, TypeScript, Python, or Go frequently sli
 Program         ::= ModuleDecl? ImportDecl* TopLevelDecl*
 
 ModuleDecl      ::= 'module' Identifier ';'
-ImportDecl      ::= 'import' Identifier ';'
+ImportDecl      ::= 'import' (Identifier | StringLiteral) ('as' Identifier)? ';'
 
 TopLevelDecl    ::= FuncDecl
                   | ExternDecl
@@ -14823,14 +14852,14 @@ GenericBound    ::= Identifier ':' Type
 
 FuncDecl        ::= Visibility? 'async'? Type 'function' Identifier GenericParams?
                     '(' ParamList? ')' WhereClause? Block
-ExternDecl      ::= 'extern' '"C"' Type 'function' Identifier
+ExternDecl      ::= 'extern' AbiString? CallConv? ReturnType CallConv? 'function' CallConv? Identifier
                     '(' ParamList? (',' '...')? ')' ';'
 ParamList       ::= Param (',' Param)*
 Param           ::= ParamQual* Type Identifier
 ParamQual       ::= 'borrow' | 'mut' | 'owned' | 'shared' | 'managed' | 'manual' | Identifier
 
-StructDecl      ::= ('@repr' '(' 'C' ')')? Visibility? 'struct' Identifier GenericParams?
-                    '{' FieldDecl* '}'
+StructDecl      ::= (('@repr' '(' 'C' ')') Visibility? | Visibility? ('@repr' '(' 'C' ')')?)
+                    'struct' Identifier GenericParams? '{' FieldDecl* '}'
 FieldDecl       ::= Visibility? OwnershipQual* Type Identifier ';'
 OwnershipQual   ::= 'owned' | 'shared' | 'managed' | 'manual' | 'file'
 
@@ -14910,7 +14939,7 @@ ClosureParams   ::= Identifier ':' Type (',' Identifier ':' Type)*
 
 > **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 24](#part-24)
 
-Before returning or saving any `.nrqba` file, verify all 15 checkpoints:
+Before returning or saving any `.nrqba` file, verify all 18 checkpoints:
 
 1. **Extension:** Filename ends in `.nrqba`.
 2. **Function headers:** Every function uses `ReturnType function name(ParamType param)`: never `fn name(...) -> T` or `function name(...)`.

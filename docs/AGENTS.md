@@ -1,6 +1,6 @@
-# AGENTS.md: Writing Correct Nirqoba Code (`0.995-prerelease`)
+# AGENTS.md: Writing Correct Nirqoba Code (`0.996-prerelease`)
 
-> **Drop-In Companion:** Pair this file with [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md) (complete 15,000+ line reference with EBNF grammar, stdlib & Win32 APIs, diagnostics, and compiler-verified examples). Together, these two files are self-contained: drop both into any AI coding agent or project workspace to generate 100% valid Nirqoba `0.995-prerelease` code.
+> **Drop-In Companion:** Pair this file with [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md) (complete 15,000+ line reference with EBNF grammar, stdlib, Win32 & Vulkan APIs, diagnostics, and compiler-verified examples). For graphics APIs, see [win32-api-reference.md](win32-api-reference.md) and [vulkan-reference.md](vulkan-reference.md). Together with `SYNTAX_GUIDELINES.md`, these docs are self-contained for generating 100% valid Nirqoba `0.996-prerelease` code.
 
 ---
 
@@ -23,7 +23,9 @@ Follow these 21 hard rules on **every** `.nrqba` file you generate. Violating an
     - Statement block: `switch (r) { case Result.Ok(int x): { print(x); } case Result.Err(int e): { return 1; } }` (use bare `Result.Ok` / `Result.Err` in `case` patterns, not `result.Result.Ok`).
 12. **Semicolons terminate all statements and expression initializers**, including `let x = match v { ... };` and `let x = attempt f() fetch_error { ... };`.
 13. **Implicit `self` in `class` and `impl` methods.** Do **not** declare `self` in the parameter list. Write `public int function current() { return self.value; }` and `void function drop() { ... }`.
-14. **Cross-module structs, classes, and type aliases are module-qualified.** Write `var geom.Point p = geom.Point { x: 1, y: 2 };`, `let alpha.Token t = alpha.Token::new(1);` (or `alpha.Token.new(1)`), and `public type HWND = ptr void;` -> `types.HWND`.
+14. **Cross-module access, import aliasing & namespaced libraries:** Structs, classes, and type aliases are module-qualified: write `geom.Point { x: 1, y: 2 }`, `alpha.Token::new(1)` (or `alpha.Token.new(1)`), and `types.HWND`.
+    - Alias any path/module import per file via `import "sub/file1" as gfxlib;` (`gfxlib.CustomGfxAPI.getHardwareData()`). Aliasing replaces the default stem in that file (`file1.*` triggers `NRQ3011`) and disambiguates same-stem files (`import "dir_a/util" as util_a; import "dir_b/util" as util_b;`). Duplicate aliases emit `NRQ3032`; `private` access still emits `NRQ3030`.
+    - Companion library stem collisions resolve as `<dir>_<stem>` (e.g., `import vulkan_types;` -> `lib/vulkan/types.nrqba`, `import win32_vulkan;` -> `lib/win32/vulkan.nrqba`).
 15. **Standard collections use module functions, not dot methods:**
     - `import list;` -> `list.List<T>`, `list.list_new<T>(cap)`, `list.list_push<T>(&xs, v)`, `list.list_get<T>(&xs, i)`, `list.list_set<T>(&xs, i, v)`, `list.list_len<T>(&xs)`, `list.list_clear<T>(&xs)`, `list.list_get_checked<T>(&xs, i)`.
     - `import hashmap;` -> `hashmap.HashMap<K, V>`, `hashmap.map_new<K, V>(cap)`, `hashmap.map_put<K, V>(&m, k, hash, v)`, `hashmap.map_get<K, V>(&m, k, hash)`, `hashmap.map_contains<K, V>(&m, k, hash)`, `hashmap.map_remove<K, V>(&m, k, hash)`, `hashmap.hash_int(k)`, `hashmap.hash_text(s)`, `hashmap.hash_owned_text(&s)`.
@@ -206,6 +208,22 @@ int function main() {
 }
 ```
 
+### 2.9 Module Import Aliasing (`import "path/to/mod" as alias;`)
+```nirqoba
+import "sub/file1" as gfxlib;
+import "dir_a/util" as util_a;
+import "dir_b/util" as util_b;
+
+int function main() {
+    print(gfxlib.CustomGfxAPI.getHardwareData());
+    let gfxlib.GfxCaps caps = gfxlib.GfxCaps { width: 10, height: 20 };
+    print(gfxlib.compute_pixels(caps));
+    print(util_a.compute(5));
+    print(util_b.compute(5));
+    return 0;
+}
+```
+
 ---
 
 ## 3. Standard Library Quick Map (`lib/std/`)
@@ -220,6 +238,7 @@ int function main() {
 | `import file;` | `file.File` (`Drop`), `file.Metadata`, `open`, `remove`, `rename`, `mkdir`, `list_dir`, `list_dir_count`, `list_dir_entry`, `metadata`, `size_of`, `modified_time_of` |
 | `import fs;` | `fs.read_bytes(string) -> result.Result<list.List<uint8>, int>`, `fs.write_bytes(string, borrow ptr list.List<uint8>)`, `fs.exists(string)`, `fs.file_size(string)` |
 | `import math;` | `PI`, `TAU`, `HALF_PI`, `E`, `sin`, `cos`, `tan`, `sqrt`, `atan2`, `pow`, `abs`, `floor`, `ceil`, `round`, `fmod`, float32 `sinf`/`cosf`/`tanf`/`sqrtf`/`atan2f`/`powf`/`absf`/`floorf`/`ceilf`, `deg_to_rad`, `rad_to_deg`, `clamp`, `lerp`, `Vec2` (`vec2_new`, `vec2_add`, `vec2_sub`, `vec2_scale`, `vec2_dot`, `vec2_length`, `vec2_normalize`) |
+| `import math3d;` | `@repr(C)` `Vec3` (12B), `Vec4` (16B), column-major `Mat4` (64B `float[16]`): `vec3_new`/`zero`/`add`/`sub`/`neg`/`scale`/`dot`/`cross`/`length`/`normalize`/`lerp`/`distance`, `vec4_new`/`from_vec3`/`dot`/`add`/`scale`/`length`/`normalize`, `mat4_zero`/`identity`/`get`/`set`/`transpose`/`mul`/`mul_vec4`/`translate`/`scale`/`rotate_x`/`rotate_y`/`rotate_z`/`rotate_axis`, `perspective_vk`, `look_at_vk` |
 | `import env;` | `env.args() -> list.List<string_owned>`, `env.var(string) -> result.Result<string_owned, int>`, `env.exit(int)` |
 | `import time;` | `time.sleep_ms(int32)` (synchronous blocking OS sleep; in projects depending on `lib/win32`, `import time;` resolves to `lib/win32/time.nrqba` `Timer`) |
 | `import random;` | `random.Rng` (`new(uint64)`, `with_stream(uint64, uint64)`, `next_u32()`, `next_u64()`, `next_int()`, `range(int, int)`, `next_double()`, `next_bool()`) |
@@ -245,10 +264,30 @@ Add `win32 = { path = "<path>/lib/win32" }` under `[dependencies]` in `Nirqoba.t
 | `import time;` | `time.Timer` (`create`, `tick_seconds`, `tick_ms`, `elapsed_seconds`, `frequency`, `reset`) |
 | `import graphics;` | `graphics.PixelBuffer` (`create`, `pack_rgb`, `pack_argb`, `clear`, `set_pixel`, `get_pixel`, `fill_rect`, `draw_circle`, `fill_gradient`, `blit_alpha`, `data`, `data_mut`, `resize`, `present`, `present_scaled`, `present_rect`, `width`, `height`, `pixel_count`), `blend_argb_pixel` |
 | `import win32;` | `win32.window_proc`, `win32.NativeWindow` (`create`, `is_valid`, `handle`, `show`, `destroy`, `request_close`, `poll_events`, `mouse_x`, `mouse_y`, `is_mouse_down`, `post_mouse_move`, `post_mouse_button`) |
+| `import win32_vulkan;` | `VK_KHR_SURFACE_EXTENSION_NAME`, `VK_KHR_WIN32_SURFACE_EXTENSION_NAME`, `VK_KHR_SWAPCHAIN_EXTENSION_NAME`, `VkWin32SurfaceCreateInfoKHR` (40B), `PFN_vkCreateWin32SurfaceKHR`, `load_create_win32_surface`, `create_win32_surface_hwnd`, `create_win32_surface` |
+
+See [win32-api-reference.md](win32-api-reference.md) for full `@repr(C)` layouts and signatures.
 
 ---
 
-## 5. Agent Verification Workflow
+## 5. Vulkan 3D Foundation Quick Map (`lib/vulkan/`)
+
+Add both `win32 = { path = "<path>/lib/win32" }` and `vulkan = { path = "<path>/lib/vulkan" }` under `[dependencies]` in `Nirqoba.toml` (auto-links `vulkan-1` using `%VULKAN_SDK%\Lib` or the bundled `lib/vulkan/vulkan-1.lib`):
+
+| Import | Key Types & Functions |
+|---|---|
+| `import vulkan_types;` | Scalar aliases (`VkResult`, `VkBool32`, `VkFlags`, `VkDeviceSize`, `VkStructureType`, `CStr`), 20 `ptr void` handles (`VkInstance`, `VkPhysicalDevice`, `VkDevice`, `VkQueue`, `VkCommandBuffer`, `VkSurfaceKHR`, `VkSwapchainKHR`, `VkImage`, `VkImageView`, `VkShaderModule`, `VkPipelineLayout`, `VkRenderPass`, `VkPipeline`, `VkFramebuffer`, `VkCommandPool`, `VkSemaphore`, `VkFence`, etc.), `vk_make_api_version`, `VK_WAIT_INFINITE`, `VK_*` constants, 46 `@repr(C)` structs (`VkApplicationInfo` 48B, `VkInstanceCreateInfo` 64B, `VkSwapchainCreateInfoKHR` 104B, `VkGraphicsPipelineCreateInfo` 144B, etc.) |
+| `import vulkan;` | `vkGetInstanceProcAddr`, `vkGetDeviceProcAddr`, `PFN_*` typedefs, `VulkanGlobal` (`load`, `is_valid`, `create_instance`), `VulkanInstance` (`load`, `is_complete`, `pick_physical_device`, `find_graphics_present_queue_family`, `create_device`, `destroy_surface`, `destroy`), `VulkanDevice` (`load`, `is_complete`, `wait_idle`, `get_queue`, `acquire_next_image`, `queue_submit`, `queue_present`, command pool/buffer & sync helpers, `destroy`) |
+| `import swapchain;` | `clamp_u32`, `choose_surface_format`, `Swapchain` (`create`, `is_valid`, `handle`, `format`, `width`, `height`, `image_count`, `image_view`, `destroy`) |
+| `import pipeline;` | `load_shader_module`, `create_color_render_pass`, `GraphicsPipeline` (`create`, `is_valid`, `handle`, `layout`, `destroy`), `create_framebuffers`, `destroy_framebuffers` |
+
+Key Vulkan rules:
+- Copy cached `vk_dev.pfn_*` function-pointer fields to a local `let` variable before calling (`let vulkan.PFN_vkCmdDraw fn_draw = vk_dev.pfn_cmd_draw; fn_draw(...);`).
+- Use `shader_module:` (not `module:`) in `VkPipelineShaderStageCreateInfo`, annotate null handles with `@Nullable`, and destroy handles in reverse creation order after `vk_dev.wait_idle()`. See [vulkan-reference.md](vulkan-reference.md).
+
+---
+
+## 6. Agent Verification Workflow
 
 When a shell and `nirqoba` compiler are available:
 
@@ -275,4 +314,4 @@ When a shell and `nirqoba` compiler are available:
    nirqoba build path/to/file.nrqba --debug -O0 -o app_debug.exe
    ```
 
-If any error occurs, look up the exact `NRQxxxx` code in [SYNTAX_GUIDELINES.md (Part 21)](SYNTAX_GUIDELINES.md#part-21), cross-check working examples in [Part 22](SYNTAX_GUIDELINES.md#part-22), or see [win32-game-engine.md](win32-game-engine.md) for Win32 and 2D engine workflows.
+If any error occurs, look up the exact `NRQxxxx` code in [SYNTAX_GUIDELINES.md (Part 21)](SYNTAX_GUIDELINES.md#part-21), cross-check working examples in [Part 22](SYNTAX_GUIDELINES.md#part-22), or see [win32-game-engine.md](win32-game-engine.md), [win32-api-reference.md](win32-api-reference.md), and [vulkan-reference.md](vulkan-reference.md) for graphics and native API workflows.

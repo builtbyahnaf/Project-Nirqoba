@@ -1,6 +1,10 @@
-# Win32 Native Application & 2D Game Engine Guide (`0.995-prerelease`)
+# Win32 Native Application & 2D Game Engine Guide (`0.996-prerelease`)
 
-This guide documents Nirqoba's native Windows application and 2D game engine foundation introduced across `0.992-prerelease` through `0.995-prerelease`. Every API in this guide compiles directly to native x64 machine code with zero garbage-collector overhead on release paths and deterministic CDMM cleanup for all buffers and assets.
+> **Full API & 3D References:**
+> - Complete Win32 FFI bindings, `@repr(C)` structs & `PixelBuffer` reference: [win32-api-reference.md](win32-api-reference.md)
+> - Hardware-accelerated Vulkan 1.x 3D & `win32_vulkan` surface bridge: [vulkan-reference.md](vulkan-reference.md)
+
+This guide documents Nirqoba's native Windows application and 2D game engine foundation introduced across `0.992-prerelease` through `0.996-prerelease`. Every API in this guide compiles directly to native x64 machine code with zero garbage-collector overhead on release paths and deterministic CDMM cleanup for all buffers and assets.
 
 ---
 
@@ -15,6 +19,7 @@ This guide documents Nirqoba's native Windows application and 2D game engine fou
 | **Hardware Audio** | [lib/win32/audio.nrqba](../lib/win32/audio.nrqba) | `winmm.dll` (`PlaySoundA`, `play_sound`, `play_sound_loop`, `stop_sound`) |
 | **Game Math & Physics** | [lib/std/math.nrqba](../lib/std/math.nrqba) | `ucrt` / `libm` (`sin`, `cos`, `tan`, `sqrt`, `atan2`, `pow`, `abs`, `floor`, `ceil`, float32 variants, `Vec2`) |
 | **Binary Asset Loading** | [lib/std/fs.nrqba](../lib/std/fs.nrqba), [runtime/src/fs.cpp](../runtime/src/fs.cpp) | `nirqoba_runtime.lib` (`nrq_fs_read_bytes`, `fs.read_bytes` -> `Result<List<uint8>, int>`, `fs.write_bytes`, `fs.exists`, `fs.file_size`) |
+| **Vulkan Surface Bridge** | [lib/win32/vulkan.nrqba](../lib/win32/vulkan.nrqba) | `VK_KHR_win32_surface` (`VkWin32SurfaceCreateInfoKHR`, `create_win32_surface`) bridging `NativeWindow` to Vulkan |
 | **Console / TUI Utilities** | [lib/std/terminal.nrqba](../lib/std/terminal.nrqba), [lib/std/time.nrqba](../lib/std/time.nrqba), [lib/std/random.nrqba](../lib/std/random.nrqba) | Win32 Console API raw mode + ANSI/TrueColor, synchronous `time.sleep_ms`, deterministic `Rng` |
 
 ---

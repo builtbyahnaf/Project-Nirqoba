@@ -1,26 +1,26 @@
 # Language Readiness Audit and Benchmark
 
-> **Prerelease Status (`0.991-prerelease`, 2026-12-06):** Nirqoba has advanced
+> **Prerelease Status (`0.996-prerelease`, 2026-12-07):** Nirqoba has advanced
 > past the historical Phase 6 readiness audit recorded below and is now a
 > feature-complete prerelease entering Factory QA ahead of `v1.0-stable`.
 >
-> - **Verification Gates:** **607 / 607** C++ unit tests passing; **1,011 / 1,011**
+> - **Verification Gates:** **613 / 613** C++ unit tests passing; **1,041 / 1,041**
 >   end-to-end integration and memory-model tests passing (0 failed, 0 skipped).
 > - **All Historical Gap Probes Resolved:**
 >   - **Error handling:** `Result<T, E>`, `Option<T>`, and `attempt` blocks are implemented (`lib/std/result.nrqba`, `lib/std/option.nrqba`).
 >   - **Text & strings:** Owned mutable strings (`string_owned`), slicing, concatenation, search, and conversion live in `lib/std/string.nrqba`.
 >   - **Dynamic collections:** Generic `List<T>`, `HashMap<K, V>`, `Set<T>`, and `TextMap` with dynamic growth and owning-element `Drop` destructors live in `lib/std/collections/`.
 >   - **Reference/borrow parameters & methods:** `borrow T`, `borrow mut T`, `impl` methods, traits, generics, and OOP encapsulation (`public`/`private`) are implemented.
->   - **Multi-file projects, environment & debug info:** `Nirqoba.toml` projects (`nirqoba new`, `nirqoba test`), `lib/std/env.nrqba` (`args`, `var`, `exit`), custom bit-width numerics + quantization + `register`, C FFI (`extern "C"`, `@repr(C)`), structured `async`/`await` concurrency, and `--debug` LLVM `DIBuilder` metadata (`DICompileUnit`, `DISubprogram`, `!dbg`) are implemented.
+>   - **Multi-file projects, module aliasing, graphics & native FFI:** `Nirqoba.toml` projects (`nirqoba new`, `nirqoba test`, `[build] link_libs`), path import aliasing (`import "path/to/mod" as alias;`), `lib/std/env.nrqba`, `math` / `math3d`, `fs`, `random`, `terminal`, C FFI (`extern "C" __stdcall`/`__cdecl`, `@repr(C)`, opaque `ptr void` handles), `lib/win32/` 2D game engine, `lib/vulkan/` Vulkan 1.x 3D foundation, structured `async`/`await` concurrency, and `--debug` LLVM `DIBuilder` metadata (`DICompileUnit`, `DISubprogram`, `!dbg`) are implemented.
 > - **Runtime Hardening:** `KD-001` (headerless mark-loss race) and `KD-002` (H0 TLAB performance inversion) are resolved and gate-verified in `0.957-beta` (see [KNOWN_DEFECTS.md](KNOWN_DEFECTS.md)).
-> - **Authoritative Syntax Reference:** See [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md) and [AGENTS.md](AGENTS.md).
+> - **Authoritative Syntax & API References:** See [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md), [AGENTS.md](AGENTS.md), [win32-api-reference.md](win32-api-reference.md), and [vulkan-reference.md](vulkan-reference.md).
 >
 > **Historical Baseline Below:** Sections 1–9 preserve the original Phase 6
 > (`0.266-beta` / `0.571-beta`) readiness corpus and microbenchmarks as a
 > historical record of early bring-up.
 
-**Prerelease date:** 2026-12-06
-**Current Compiler:** Nirqoba `0.991-prerelease` (Phase 19), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
+**Prerelease date:** 2026-12-07
+**Current Compiler:** Nirqoba `0.996-prerelease` (Phase 19), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
 **Historical Audit Compiler:** Nirqoba `0.266-beta` -> `0.571-beta` (MMM Phase 5)
 **Build:** RelWithDebInfo (`build/msvc-dev`)
 **Host:** Windows x64, Intel Family 6 Model 154, 8+ logical cores

@@ -12,9 +12,9 @@
 </p>
 
 <p align="center">
-  <strong>Current Release:</strong> <code>0.995-prerelease</code> &nbsp;|&nbsp;
+  <strong>Current Release:</strong> <code>0.996-prerelease</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
-  <strong>Verification:</strong> 613/613 Unit Tests &middot; 1,030/1,030 Integration &amp; Memory-Model Tests
+  <strong>Verification:</strong> 613/613 Unit Tests &middot; 1,041/1,041 Integration &amp; Memory-Model Tests
 </p>
 
 ---
@@ -29,6 +29,8 @@ Rather than forcing developers to compromise between productive high-level synta
 > - Complete Language & Syntax Reference: [docs/SYNTAX_GUIDELINES.md](docs/SYNTAX_GUIDELINES.md)
 > - Drop-in AI Coding Agent Rules: [docs/AGENTS.md](docs/AGENTS.md)
 > - Native Win32 & 2D Game Engine Guide: [docs/win32-game-engine.md](docs/win32-game-engine.md)
+> - Win32 API Reference: [docs/win32-api-reference.md](docs/win32-api-reference.md)
+> - Vulkan 1.x 3D API Reference: [docs/vulkan-reference.md](docs/vulkan-reference.md)
 
 The long-term goal is simple:
 
@@ -48,14 +50,15 @@ Nirqoba is developed around five fundamental principles:
 
 ---
 
-## Current Architectural Reality (`0.995-prerelease`)
+## Current Architectural Reality (`0.996-prerelease`)
 
-| Area | Current Status (`0.995-prerelease`) |
+| Area | Current Status (`0.996-prerelease`) |
 |---|---|
-| **Language Surface** | Feature-complete prerelease: generics, interfaces, `impl` blocks, OOP encapsulation (`public`/`private`), cross-module structs/classes/type aliases, algebraic data types (`enum` with payloads + exhaustive `switch`/`match`), closures, `attempt` error handling, `Result<T, E>`, `Option<T>`, `Drop` destructors, modules & multi-file projects (`Nirqoba.toml` with `[build] link_libs`). |
+| **Language Surface** | Feature-complete prerelease: generics, interfaces, `impl` blocks, OOP encapsulation (`public`/`private`), cross-module structs/classes/type aliases, path import aliasing (`import "path/to/module" as alias;`) with same-stem disambiguation, algebraic data types (`enum` with payloads + exhaustive `switch`/`match`), closures, `attempt` error handling, `Result<T, E>`, `Option<T>`, `Drop` destructors, modules & multi-file projects (`Nirqoba.toml` with `[build] link_libs`). |
 | **Numerics & HPC** | Full signed/unsigned integers (`int4`..`int64`, `uint4`..`uint64`), floating-point widths (`float4`, `float8`, `float12`, `float16`, `float24`, `float`, `double`), native 1.58-bit ternary and 4/8/16-bit quantization, and pure-SSA `register` bindings. |
-| **Standard Library (`lib/std/`)** | `List<T>`, `HashMap<K, V>`, `Set<T>`, `TextMap` (with dynamic growth and owning-element `Drop`), `string_owned` (`string.nrqba`), `file` I/O (`file.nrqba`), binary asset I/O (`fs.nrqba` / `nrq_fs_read_bytes`), game math & `Vec2` (`math.nrqba`), `env` (`args`, `var`, `exit`), synchronous `time.sleep_ms`, deterministic `random.Rng`, ANSI/TrueColor `terminal.Terminal`, `Option<T>`, `Result<T, E>`. |
-| **Win32 & 2D Game Engine (`lib/win32/`)** | Native Windows x64 application & game engine foundation: `NativeWindow` & `window_proc` (`user32`), keyboard & mouse input (`WM_MOUSEMOVE`/`WM_LBUTTONDOWN`/`WM_LBUTTONUP`, `GetAsyncKeyState`), high-resolution QPC/QPF `Timer` (`kernel32`), CDMM-safe `PixelBuffer` with clipped ARGB `blit_alpha` & GDI `SetDIBitsToDevice` (`gdi32`), and async WAV playback (`audio` / `winmm`). |
+| **Standard Library (`lib/std/`)** | `List<T>`, `HashMap<K, V>`, `Set<T>`, `TextMap` (with dynamic growth and owning-element `Drop`), `string_owned` (`string.nrqba`), `file` I/O (`file.nrqba`), binary asset I/O (`fs.nrqba` / `nrq_fs_read_bytes`), 2D game math & `Vec2` (`math.nrqba`), 3D Vulkan linear algebra & camera math (`Vec3`, `Vec4`, `Mat4`, `perspective_vk`, `look_at_vk` in `math3d.nrqba`), `env` (`args`, `var`, `exit`), synchronous `time.sleep_ms`, deterministic `random.Rng`, ANSI/TrueColor `terminal.Terminal`, `Option<T>`, `Result<T, E>`. |
+| **Win32 & 2D Game Engine (`lib/win32/`)** | Native Windows x64 application & game engine foundation: `NativeWindow` & `window_proc` (`user32`), keyboard & mouse input (`WM_MOUSEMOVE`/`WM_LBUTTONDOWN`/`WM_LBUTTONUP`, `GetAsyncKeyState`), high-resolution QPC/QPF `Timer` (`kernel32`), CDMM-safe `PixelBuffer` with clipped ARGB `blit_alpha`, GDI `present`/`present_scaled`/`present_rect` (`SetDIBitsToDevice` / `StretchDIBits`), raw `data`/`data_mut` accessors (`gdi32`), async WAV playback (`audio` / `winmm`), and `VK_KHR_win32_surface` bridging (`win32/vulkan.nrqba`). |
+| **Vulkan 3D Foundation (`lib/vulkan/`)** | Hardware-accelerated Vulkan 1.x bindings (`x86_64-pc-windows-msvc`): 46 exact x64 `@repr(C)` core structs, dynamic entry/instance/device dispatch tables (`VulkanGlobal`, `VulkanInstance`, `VulkanDevice` via `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`), `Swapchain` + image views, SPIR-V `.spv` loader (`fs.read_bytes`), color render pass, `GraphicsPipeline` (64-byte `Mat4` push constants), framebuffers, and bundled `vulkan-1.lib` import library with automatic `VULKAN_SDK`/`lib/vulkan` discovery. |
 | **Compiler Pipeline** | Multi-stage native compiler: Lexer (with `\e` & `\xNN` escapes) -> Parser -> AST -> Sema (TypeChecker + Generic Instantiation + Ownership/Borrow Checker) -> TIR -> MLIR (`nrq` dialect) -> LLVM IR (`LLVMEmitter`) -> COFF Object -> Native Executable. |
 | **Debug & Tooling** | Opt-in `--debug` flag emitting verified LLVM `DIBuilder` metadata (`DICompileUnit`, `DISubprogram`, `!dbg` `DILocation`) with relocatable paths and Rust-style debug diagnostics (`= help:` fix hints), with zero overhead on release builds. |
 | **Optimization Backend** | LLVM 23.1.4 PassBuilder (`-O0`–`-O3`, `-Os`, `-Oz`), whole-program IPO (`--ipo=standard\|aggressive\|minimal`), instrumentation & sample PGO (`--pgo-generate`, `--pgo-use`, `--pgo-sample`), SIMD vectorization, `--fast-math`, `--remarks`. |
@@ -175,7 +178,7 @@ Nirqoba follows a predictable, CPU-first model:
 
 ## Development Status & Roadmap
 
-Current active release: **`0.991-prerelease`** (Feature-complete prerelease in Factory QA ahead of `v1.0-stable`).
+Current active release: **`0.996-prerelease`** (Feature-complete prerelease in Factory QA ahead of `v1.0-stable`).
 
 | Milestone | Scope | Status |
 |---|---|---|
@@ -187,7 +190,9 @@ Current active release: **`0.991-prerelease`** (Feature-complete prerelease in F
 | **0.961–0.963-beta** | Performance optimization pass, custom bit-width numerics (`int4`..`int64`, `float4`..`double`), quantization, `register` bindings | Completed |
 | **0.965–0.987-beta** | ADTs & exhaustive `switch`, `attempt` error handling, `Result`/`Option`, closures, C FFI (`extern "C"`, `@repr(C)`), OOP encapsulation, stdlib (`string`, `file`, collections) | Completed |
 | **0.989-beta** | `lib/std/env.nrqba` (`args`, `var`, `exit`), CLI arg forwarding, debug-only TIR/MLIR source locations, Rust-style debug diagnostics | Completed |
-| **0.991-prerelease** | `--debug` LLVM `DIBuilder` translation (`DICompileUnit`, `DISubprogram`, `!dbg`), release-path isolation, Factory QA (607 unit + 1,011 integration tests) | **Completed** |
+| **0.991-prerelease** | `--debug` LLVM `DIBuilder` translation (`DICompileUnit`, `DISubprogram`, `!dbg`), release-path isolation, Factory QA | Completed |
+| **0.992–0.995-prerelease** | `lib/win32/` native windowing, `PixelBuffer` 2D software graphics & GDI blitting, `Timer`, `math`, `fs` binary I/O, `audio`, FFI calling conventions | Completed |
+| **0.996-prerelease** | `lib/vulkan/` Vulkan 1.x 3D foundation, `math3d`, `win32_vulkan` surface bridge, `PixelBuffer.present_scaled`/`data_mut`, module import aliasing (`as alias`), 613 unit + 1,041 integration tests | **Completed** |
 | **v1.0-stable** | Factory QA sign-off, distribution packaging, final polish | In Progress |
 | **Post-v1.0** | Native CodeView/PDB emission, tensors & autodiff graphs, GPU compute runtime, Linux/macOS targets | Planned |
 
@@ -197,25 +202,29 @@ Current active release: **`0.991-prerelease`** (Feature-complete prerelease in F
 
 ```text
 Project-Nirqoba/
-├── CMakeLists.txt           # Root build configuration (version 0.991-prerelease)
+├── CMakeLists.txt           # Root build configuration (version 0.996-prerelease)
 ├── compiler/                # Frontend, AST, Sema, TIR, MLIR lowering, LLVM codegen, CLI Driver
 │   ├── include/nirqoba/     # Public compiler headers
 │   └── lib/                 # Frontend, Sema, TIR, Lowering, Backend (LLVMEmitter, ObjectEmitter), Driver, CLI
 ├── runtime/                 # Native C++20 runtime library (nirqoba_runtime / nirqoba_runtime_debug)
-│   ├── include/             # Public runtime headers (gc.h, allocator.h, env.h, scheduler.h, version.h)
+│   ├── include/             # Public runtime headers (gc.h, allocator.h, env.h, fs_ops.h, scheduler.h, version.h)
 │   └── src/                 # Windows I/O, allocators, generational GC, TLABs, coroutine scheduler
-├── lib/std/                 # Nirqoba standard library (.nrqba modules)
-│   ├── collections/         # list.nrqba, hashmap.nrqba, set.nrqba, text_map.nrqba
-│   └── *.nrqba              # env.nrqba, file.nrqba, option.nrqba, result.nrqba, string.nrqba
-├── tests/                   # Test suites (607 C++ unit tests + 1,011 integration & memory-model cases)
+├── lib/                     # Nirqoba libraries (.nrqba modules)
+│   ├── std/                 # env, file, fs, math, math3d, option, random, result, string, terminal, time, collections/
+│   ├── win32/               # Native Win32 windowing, GDI PixelBuffer, QPC Timer, audio, win32_vulkan bridge
+│   └── vulkan/              # Vulkan 1.x types, dynamic loader, swapchain, SPIR-V pipeline, vulkan-1.lib
+├── tests/                   # Test suites (613 C++ unit tests + 1,041 integration & memory-model cases)
 │   ├── unit/                # GoogleTest unit test suite
 │   ├── integration/         # End-to-end positive, negative, MLIR, CLI, PGO, and project tests
 │   ├── memory_model/        # Ownership, borrow, arena, pool, shared, manual, and GC contract tests
 │   └── readiness/           # Historical Phase 6 readiness corpus and microbenchmarks
 ├── benchmarks/              # Comparative stress test suites (vs C, C++, Rust, Java, Python, JS)
-├── docs/                    # Language reference, AI agent guide, architecture, memory model, VERSION_LOG
-│   ├── SYNTAX_GUIDELINES.md # Comprehensive human & AI language/syntax reference (12,000+ lines)
+├── docs/                    # Language reference, AI agent guide, Win32/Vulkan API refs, VERSION_LOG
+│   ├── SYNTAX_GUIDELINES.md # Comprehensive human & AI language/syntax reference (15,000+ lines)
 │   ├── AGENTS.md            # Drop-in coding guide for AI agents writing Nirqoba
+│   ├── win32-game-engine.md # Native Win32 & 2D game engine walkthrough
+│   ├── win32-api-reference.md # Complete lib/win32 FFI, types & PixelBuffer API reference
+│   ├── vulkan-reference.md  # Complete lib/vulkan & math3d hardware 3D API reference
 │   ├── readiness.md         # Prerelease readiness status & historical Phase 6 audit
 │   └── VERSION_LOG.md       # Complete chronological changelog
 ├── reports/                 # Phase verification and performance engineering reports
@@ -242,7 +251,7 @@ Project-Nirqoba/
 # Build compiler and runtime in RelWithDebInfo
 .\scripts\build.ps1 -Configuration RelWithDebInfo
 
-# Run all 607 C++ unit tests and 1,011 integration & memory-model tests
+# Run all 613 C++ unit tests and 1,041 integration & memory-model tests
 .\scripts\test.ps1 -Configuration RelWithDebInfo
 ```
 
@@ -307,12 +316,15 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 
 - **[docs/SYNTAX_GUIDELINES.md](docs/SYNTAX_GUIDELINES.md)**: Complete Nirqoba syntax, type system, memory model, stdlib, concurrency, FFI, and idioms reference for humans and AI agents.
 - **[docs/AGENTS.md](docs/AGENTS.md)**: Concise drop-in instruction guide for AI coding agents generating Nirqoba code.
+- **[docs/win32-game-engine.md](docs/win32-game-engine.md)**: Native Win32 application & 2D game engine walkthrough.
+- **[docs/win32-api-reference.md](docs/win32-api-reference.md)**: Complete Win32 FFI bindings, `@repr(C)` structs, `NativeWindow`, `Timer`, and `PixelBuffer` API reference.
+- **[docs/vulkan-reference.md](docs/vulkan-reference.md)**: Hardware-accelerated Vulkan 1.x 3D foundation, dynamic loader, swapchain, SPIR-V pipeline, and `math3d` API reference.
 - **[docs/readiness.md](docs/readiness.md)**: Prerelease readiness status and historical Phase 6 audit.
 - **[docs/compiler/cli.md](docs/compiler/cli.md)**: Full CLI reference, artifact ownership, and diagnostic codes.
 - **[docs/architecture/00-overview.md](docs/architecture/00-overview.md)**: Compiler pipeline and stage boundaries.
 - **[docs/memory-model/overview.md](docs/memory-model/overview.md)**: CDMM and hybrid memory model specification.
 - **[docs/KNOWN_DEFECTS.md](docs/KNOWN_DEFECTS.md)**: Defect tracker (including resolved `KD-001` and `KD-002`).
-- **[docs/VERSION_LOG.md](docs/VERSION_LOG.md)**: Chronological release log from `0.102-beta` to `0.991-prerelease`.
+- **[docs/VERSION_LOG.md](docs/VERSION_LOG.md)**: Chronological release log from `0.102-beta` to `0.996-prerelease`.
 
 ---
 

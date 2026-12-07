@@ -1,6 +1,6 @@
 # Nirqoba Compiler CLI Reference
 
-**Current Release:** `0.991-prerelease`
+**Current Release:** `0.996-prerelease`
 
 ## Commands
 
@@ -39,6 +39,8 @@ nirqoba help [command] | -h | --help
 | `--debug` | Emit verified LLVM debug metadata (`!dbg`, `DICompileUnit`, `DISubprogram`), preserve relocatable TIR/MLIR locations, and enable Rust-style diagnostics with `= help:` hints. Zero overhead when omitted. |
 | `--debug-enabled` | Development configuration: link `nirqoba_runtime_debug.lib` and enable GC instrumentation/tags and Rust-style diagnostics. |
 | `--keep-artifacts` | Keep generated `.obj` and `.exe` after `nirqoba run`. |
+| `--link-lib <name>` | Link an additional native library (e.g., `user32`, `gdi32`, `vulkan-1`); repeatable. |
+| `--link-arg <arg>` | Forward a custom argument or path flag to the native linker; repeatable. |
 | `--verbose` | Print compilation stages and active optimization policies. |
 
 ### Argument Forwarding (`run` and `test`)
@@ -51,7 +53,9 @@ nirqoba help [command] | -h | --help
 
 Running `nirqoba new <dir>` scaffolds a project containing `Nirqoba.toml`, `src/main.nrqba`, `src/greeting.nrqba`, and `README.md`. Inside a project directory, `nirqoba build`, `nirqoba run`, `nirqoba check`, and `nirqoba test` resolve the project graph automatically.
 
-For ad-hoc multi-file invocations, modules reached through `import` are searched in the importer's directory first, then `--module-path` directories, and then the compiler's `lib/std/` directory.
+For ad-hoc multi-file invocations, modules reached through `import` are searched in the importer's directory first, then `--module-path` directories, and then the compiler's `lib/std/`, `lib/win32/`, and `lib/vulkan/` directories (`<exe_dir>/../lib/` in installed packages). For Vulkan builds linking `vulkan-1`, the driver automatically checks `%VULKAN_SDK%\Lib` and falls back to the bundled `lib/vulkan/vulkan-1.lib`.
+
+Path imports support local aliases (`import "path/to/module" as alias;`) to disambiguate colliding filename stems, and companion libraries sharing a filename support `<dir>_<stem>` resolution (`import vulkan_types;`, `import win32_vulkan;`).
 
 ### Compiler Artifact Ownership
 
@@ -63,9 +67,9 @@ For ad-hoc multi-file invocations, modules reached through `import` are searched
 
 `--emit=layout` prints the byte size, alignment, interior padding, cache-line density, and field offsets chosen for every struct without generating code. Non-`@repr(C)` structs may reorder fields widest-alignment-first; `@repr(C)` structs preserve declaration order and C ABI layout.
 
-### Standard Library Modules & Built-ins
+### Standard Library Modules, Native Libraries & Built-ins
 
-Standard library modules live under `lib/std/` and are imported directly (`import list;`, `import hashmap;`, `import set;`, `import env;`, `import file;`, `import string;`, `import option;`, `import result;`). Core intrinsics such as `print(...)`, `input()`, `math.*`, `time.now()`, `system.exit(int)`, and `memory.*` are compiler-known and require no import. See [SYNTAX_GUIDELINES.md](../SYNTAX_GUIDELINES.md) for the complete API reference.
+Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and are imported directly (`list`, `hashmap`, `set`, `text_map`, `env`, `file`, `fs`, `math`, `math3d`, `random`, `terminal`, `time`, `string`, `option`, `result`, plus Win32/Vulkan modules `types`, `user32`, `gdi32`, `graphics`, `audio`, `win32`, `win32_vulkan`, `vulkan_types`, `vulkan`, `swapchain`, `pipeline`). Core intrinsics such as `print(...)`, `input()`, `math.*`, `time.now()`, `system.exit(int)`, and `memory.*` are compiler-known and require no import. See [SYNTAX_GUIDELINES.md](../SYNTAX_GUIDELINES.md), [win32-api-reference.md](../win32-api-reference.md), and [vulkan-reference.md](../vulkan-reference.md) for the complete API references.
 
 ### Exit Codes
 
