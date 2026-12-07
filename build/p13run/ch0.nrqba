@@ -1,0 +1,17 @@
+int function main() {
+    var ch = channel.create<int>(2);
+    int sent = channel.try_send(ch, 41);
+    print(sent);
+    int sent2 = channel.try_send(ch, 42);
+    print(sent2);
+    print(channel.length(ch));
+    var value = 0;
+    int got = channel.try_receive(ch, &value);
+    print(got);
+    print(value);
+    got = channel.try_receive(ch, &value);
+    print(value);
+    channel.close(ch);
+    print(channel.is_closed(ch));
+    return 0;
+}

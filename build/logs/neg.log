@@ -1,0 +1,3 @@
+tests/integration/negative/owned_string_to_borrowed_binding/main.nrqba:6:25: error[NRQ3015]: cannot initialize 'plain' of type 'string' with a value of type 'string_owned'
+    let plain: string = owned;
+                        ^~~~~

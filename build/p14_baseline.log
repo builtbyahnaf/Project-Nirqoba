@@ -1,0 +1,49 @@
+Stress Test 5 - the CDMM gauntlet
+  languages: nirqoba, c
+  repeats:   15
+  expected checksums: [19999900000, 5997000, 12, 799980000]
+
+Compiling:
+  nirqoba  OK
+  c        OK
+
+Running:
+  nirqoba  run 1:     73.0 ms     10.8 MiB
+  nirqoba  run 2:     28.8 ms     10.8 MiB
+  nirqoba  run 3:     28.6 ms     10.6 MiB
+  nirqoba  run 4:     23.8 ms     10.6 MiB
+  nirqoba  run 5:     23.1 ms     10.6 MiB
+  nirqoba  run 6:     25.5 ms     10.6 MiB
+  nirqoba  run 7:     23.2 ms     10.7 MiB
+  nirqoba  run 8:     23.3 ms     10.6 MiB
+  nirqoba  run 9:     28.1 ms     10.6 MiB
+  nirqoba  run 10:     23.9 ms     10.8 MiB
+  nirqoba  run 11:     25.2 ms     10.6 MiB
+  nirqoba  run 12:     23.7 ms     10.6 MiB
+  nirqoba  run 13:     24.4 ms     10.6 MiB
+  nirqoba  run 14:     23.2 ms     10.6 MiB
+  nirqoba  run 15:     25.7 ms     10.8 MiB
+  c        run 1:     23.1 ms     10.3 MiB
+  c        run 2:     23.2 ms     10.3 MiB
+  c        run 3:     23.1 ms     10.3 MiB
+  c        run 4:     22.8 ms     10.3 MiB
+  c        run 5:     23.2 ms     10.3 MiB
+  c        run 6:     25.0 ms     10.3 MiB
+  c        run 7:     23.6 ms     10.3 MiB
+  c        run 8:     24.0 ms     10.3 MiB
+  c        run 9:     23.2 ms     10.3 MiB
+  c        run 10:     23.4 ms     10.3 MiB
+  c        run 11:     24.0 ms     10.3 MiB
+  c        run 12:     23.4 ms     10.3 MiB
+  c        run 13:     23.5 ms     10.3 MiB
+  c        run 14:     23.0 ms     10.3 MiB
+  c        run 15:     24.4 ms     10.3 MiB
+
+| Language | Wall clock (ms) | Peak RSS (MiB) | vs C |
+|---|---|---|---|
+| nirqoba | 24.4 | 10.6 | 1.04x |
+| c | 23.4 | 10.3 | 1.00x |
+
+Results saved to: D:\Actual Project Files\Project Nirqoba\benchmarks\stress_test_5\benchmark_results.json
+
+All validation checks passed.

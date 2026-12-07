@@ -1,0 +1,11 @@
+tir.module
+  func @total(%0 : DA_i64) -> i64 {
+    %1 = tir.alloca "values" : DA_i64
+    tir.store %1, %0
+    %2 = tir.const_int 0 : i64
+    tir.return %2
+  }
+  func @main() -> i64 {
+    %0 = tir.const_int 0 : i64
+    tir.return %0
+  }

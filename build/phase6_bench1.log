@@ -1,0 +1,11 @@
+Traceback (most recent call last):
+  File "D:\Actual Project Files\Project Nirqoba\benchmarks\memory-model\phase-6\run_benchmark.py", line 137, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "D:\Actual Project Files\Project Nirqoba\benchmarks\memory-model\phase-6\run_benchmark.py", line 98, in main
+    compile_workload(args.compiler, ROOT / f"{name}.nrqba", executable)
+  File "D:\Actual Project Files\Project Nirqoba\benchmarks\memory-model\phase-6\run_benchmark.py", line 23, in compile_workload
+    subprocess.run(
+  File "C:\Users\USER\AppData\Local\Programs\Python\Python312\Lib\subprocess.py", line 571, in run
+    raise CalledProcessError(retcode, process.args,
+subprocess.CalledProcessError: Command '['D:\\Actual Project Files\\Project Nirqoba\\build\\msvc-dev\\bin\\nirqoba.exe', 'build', 'D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\memory-model\\phase-6\\shared_alloc.nrqba', '-O2', '-o', 'D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\memory-model\\phase-6\\build\\shared_alloc.exe']' returned non-zero exit status 1.

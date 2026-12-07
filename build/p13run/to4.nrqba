@@ -1,0 +1,46 @@
+async int function slow() {
+    await task.sleep(300);
+    return 7;
+}
+
+async int function quick() {
+    await task.sleep(5);
+    return 9;
+}
+
+async int function bounded() {
+    var int seen = 0;
+    Task<int> t = 0;
+    with_timeout(20) {
+        t = launch slow();
+        seen = await t;
+        print(seen);
+    }
+    print(777);
+    return seen;
+}
+
+async int function within() {
+    var int seen = 0;
+    Task<int> t = 0;
+    with_timeout(5000) {
+        t = launch quick();
+        seen = await t;
+    }
+    print(seen);
+    return seen;
+}
+
+int function main() {
+    task_scope {
+        Task<int> b = launch bounded();
+        int code = await b;
+        print(code);
+    }
+    print(task.scope_error());
+    task_scope {
+        Task<int> w = launch within();
+        print(await w);
+    }
+    return 0;
+}

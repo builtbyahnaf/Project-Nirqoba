@@ -1,0 +1,76 @@
+'vswhere.exe' is not recognized as an internal or external command,
+operable program or batch file.
+[1/163] Generating CXX dyndep file runtime\CMakeFiles\@cmake_cxx_std@synth_0.dir\CXX.dd
+[2/163] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\alloc_hint.cpp" for CXX dependencies
+[3/163] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\alloc_hint.cpp" for CXX dependencies
+[4/163] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[5/163] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[6/163] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[7/162] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[8/158] Scanning "D:\Actual Project Files\Project Nirqoba\benchmarks\aor\phase7\gc_collection_benchmark.cpp" for CXX dependencies
+[9/158] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[10/128] Scanning "D:\Actual Project Files\Project Nirqoba\benchmarks\aor\phase8\gc_workload_matrix.cpp" for CXX dependencies
+[11/128] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\system_windows.cpp" for CXX dependencies
+[12/128] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\system_windows.cpp" for CXX dependencies
+[13/128] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp" for CXX dependencies
+[14/128] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_representation_reuse_test.cpp" for CXX dependencies
+[15/128] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp" for CXX dependencies
+[16/128] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_representation_test.cpp" for CXX dependencies
+[17/128] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_lazy_publication_test.cpp" for CXX dependencies
+[18/128] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_test.cpp" for CXX dependencies
+[19/128] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_pacemaker_test.cpp" for CXX dependencies
+[20/128] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_representation_entrypoints_test.cpp" for CXX dependencies
+[21/128] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_representation_concurrency_test.cpp" for CXX dependencies
+[22/128] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_phase7_test.cpp" for CXX dependencies
+[23/128] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\strategy_boundary_test.cpp" for CXX dependencies
+[24/128] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_root_contract_test.cpp" for CXX dependencies
+[25/128] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[26/128] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_thread_stress_test.cpp" for CXX dependencies
+[27/128] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[28/128] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_page_reuse_test.cpp" for CXX dependencies
+[29/128] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_debug_test.cpp" for CXX dependencies
+[30/128] Generating CXX dyndep file compiler\CMakeFiles\nirqoba.dir\CXX.dd
+[31/127] Generating CXX dyndep file benchmarks\aor\phase7\CMakeFiles\nirqoba_phase7_benchmark.dir\CXX.dd
+[32/127] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_isolation_test.cpp" for CXX dependencies
+[33/127] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[34/116] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_slot_index_test.cpp" for CXX dependencies
+[35/116] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime.dir\CXX.dd
+[36/105] Generating CXX dyndep file benchmarks\aor\phase8\CMakeFiles\nirqoba_phase8_matrix.dir\CXX.dd
+[37/105] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_coexistence_test.cpp" for CXX dependencies
+[38/105] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\alloc_hint_test.cpp" for CXX dependencies
+[39/105] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_planned_allocation_test.cpp" for CXX dependencies
+[40/105] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\alloc_hint.cpp.obj
+[41/105] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_layout_test.cpp" for CXX dependencies
+[42/105] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_inline_tlab_test.cpp" for CXX dependencies
+[43/105] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\alloc_plan_property_test.cpp" for CXX dependencies
+[44/105] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\alloc_hint.cpp.obj
+[45/105] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[46/80] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\system_windows.cpp.obj
+[47/80] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\system_windows.cpp.obj
+[48/80] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_pacemaker_test.cpp.obj
+FAILED: [code=2] tests/CMakeFiles/nirqoba_unit_tests.dir/unit/gc_pacemaker_test.cpp.obj 
+"C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64\cl.exe"  /nologo /TP -DNOMINMAX -DNRQ_RUNTIME_DEBUG_ENABLED=1 -DUNICODE -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -I"D:\Actual Project Files\Project Nirqoba\build\msvc-release\include" -I"D:\Actual Project Files\Project Nirqoba\tests\support" -I"D:\Actual Project Files\Project Nirqoba\runtime\src" -I"D:\Actual Project Files\Project Nirqoba\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\build\msvc-release\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\runtime\include" -external:I"D:\Actual Project Files\Project Nirqoba\toolchain\llvm-23.1.4\include" -external:W0 /DWIN32 /D_WINDOWS   /Zc:inline /Zc:preprocessor /Zc:__cplusplus /Oi /bigobj /permissive- -wd4146 -wd4244 -wd4267 -wd4456 -wd4457 -wd4458 -wd4459 -wd4624 -wd4100 -wd4127 -wd4505 -wd4702 -wd4245 -wd4310 -wd4701 -wd4703 -wd4389 -wd4805 -wd4577 -wd4319 -wd4324 -wd4251 -wd4275 -w14062 -we4238 /Gw /O2 /Ob2 /DNDEBUG -std:c++20 -MD   -DNOMINMAX -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -DUNICODE -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS /W4 /permissive- /EHsc /wd4100 /wd4127 /wd4244 /wd4267 /wd4996 /WX /showIncludes @tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_pacemaker_test.cpp.obj.modmap /Fotests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_pacemaker_test.cpp.obj /Fdtests\CMakeFiles\nirqoba_unit_tests.dir\ /FS -c "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_pacemaker_test.cpp"
+D:\Actual Project Files\Project Nirqoba\tests\unit\gc_pacemaker_test.cpp(30): error C3861: 'nrq_gc_set_region_limit': identifier not found
+D:\Actual Project Files\Project Nirqoba\tests\unit\gc_pacemaker_test.cpp(31): error C3861: 'nrq_gc_set_trigger_percent': identifier not found
+D:\Actual Project Files\Project Nirqoba\tests\unit\gc_pacemaker_test.cpp(38): error C3861: 'nrq_gc_set_trigger_percent': identifier not found
+D:\Actual Project Files\Project Nirqoba\tests\unit\gc_pacemaker_test.cpp(43): error C3861: 'nrq_gc_set_region_limit': identifier not found
+D:\Actual Project Files\Project Nirqoba\tests\unit\gc_pacemaker_test.cpp(45): error C3861: 'nrq_gc_set_trigger_percent': identifier not found
+D:\Actual Project Files\Project Nirqoba\tests\unit\gc_pacemaker_test.cpp(52): error C3861: 'nrq_gc_set_region_limit': identifier not found
+D:\Actual Project Files\Project Nirqoba\tests\unit\gc_pacemaker_test.cpp(53): error C3861: 'nrq_gc_set_trigger_percent': identifier not found
+D:\Actual Project Files\Project Nirqoba\tests\unit\gc_pacemaker_test.cpp(73): error C3861: 'nrq_gc_set_region_limit': identifier not found
+D:\Actual Project Files\Project Nirqoba\tests\unit\gc_pacemaker_test.cpp(74): error C3861: 'nrq_gc_set_trigger_percent': identifier not found
+D:\Actual Project Files\Project Nirqoba\tests\unit\gc_pacemaker_test.cpp(82): error C3861: 'nrq_gc_set_region_limit': identifier not found
+[49/80] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_lazy_publication_test.cpp.obj
+[50/80] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_representation_reuse_test.cpp.obj
+[51/80] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_representation_test.cpp.obj
+[52/80] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_representation_entrypoints_test.cpp.obj
+[53/80] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_representation_concurrency_test.cpp.obj
+[54/80] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_phase7_test.cpp.obj
+[55/80] Building CXX object benchmarks\aor\phase8\CMakeFiles\nirqoba_phase8_matrix.dir\gc_workload_matrix.cpp.obj
+[56/80] Building CXX object benchmarks\aor\phase7\CMakeFiles\nirqoba_phase7_benchmark.dir\gc_collection_benchmark.cpp.obj
+[57/80] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\allocator_windows.cpp.obj
+[58/80] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\allocator_windows.cpp.obj
+[59/80] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\gc.cpp.obj
+[60/80] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_test.cpp.obj
+[61/80] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\gc.cpp.obj
+ninja: build stopped: subcommand failed.

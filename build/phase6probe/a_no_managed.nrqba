@@ -1,0 +1,4 @@
+struct Child { int value; }
+struct Node { int value; }
+struct Holder { shared ptr Node node; int tag; }
+int function main() { var holder = Holder { node: memory.shared_allocate<Node>(16), tag: 9 }; (*holder.node).value = 73; return 0; }

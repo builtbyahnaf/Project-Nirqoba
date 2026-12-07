@@ -1,0 +1,14 @@
+{
+    "version": 1,
+    "revision": 0,
+    "rules": [
+        {
+            "primary-output": "runtime\\CMakeFiles\\nirqoba_runtime_debug.dir\\src\\math.cpp.obj",
+            "outputs": [
+                "D:\\Actual Project Files\\Project Nirqoba\\build\\msvc-dev\\vc140.pdb",
+                "runtime\\CMakeFiles\\nirqoba_runtime_debug.dir\\src\\math.cpp.obj.ddi"
+            ],
+            "requires": []
+        }
+    ]
+}

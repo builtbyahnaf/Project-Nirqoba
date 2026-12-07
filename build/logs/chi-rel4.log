@@ -1,0 +1,23 @@
+'vswhere.exe' is not recognized as an internal or external command,
+operable program or batch file.
+[1/135] Generating CXX dyndep file runtime\CMakeFiles\@cmake_cxx_std@synth_0.dir\CXX.dd
+[2/135] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime.dir\CXX.dd
+[3/119] Generating CXX dyndep file benchmarks\aor\phase7\CMakeFiles\nirqoba_phase7_benchmark.dir\CXX.dd
+[4/118] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[5/101] Generating CXX dyndep file benchmarks\aor\phase8\CMakeFiles\nirqoba_phase8_matrix.dir\CXX.dd
+[6/99] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[7/99] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[8/98] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[9/98] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[10/95] Generating CXX dyndep file compiler\CMakeFiles\nirqoba.dir\CXX.dd
+[11/94] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\file_owned_text_test.cpp" for CXX dependencies
+[12/94] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp" for CXX dependencies
+[13/94] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[14/48] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Lowering\TirToMlir.cpp" for CXX dependencies
+[15/48] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[16/21] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\file_owned_text_test.cpp.obj
+[17/21] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\TypeChecker.cpp.obj
+[18/21] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Lowering\TirToMlir.cpp.obj
+[19/21] Linking CXX static library compiler\nirqoba_compiler_lib.lib
+[20/21] Linking CXX executable bin\nirqoba.exe
+[21/21] Linking CXX executable tests\nirqoba_unit_tests.exe

@@ -1,0 +1,70 @@
+'vswhere.exe' is not recognized as an internal or external command,
+operable program or batch file.
+[1/130] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[2/130] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[3/129] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[4/129] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[5/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Diagnostics\DiagnosticEngine.cpp" for CXX dependencies
+[6/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Diagnostics\DiagnosticRenderer.cpp" for CXX dependencies
+[7/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Frontend\Lexer.cpp" for CXX dependencies
+[8/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Verifier.cpp" for CXX dependencies
+[9/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Builder.cpp" for CXX dependencies
+[10/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\BorrowFlow.cpp" for CXX dependencies
+[11/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Frontend\Parser.cpp" for CXX dependencies
+[12/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp" for CXX dependencies
+[13/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Backend\TargetInfo.cpp" for CXX dependencies
+[14/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\tools\nirqoba\main.cpp" for CXX dependencies
+[15/126] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\lexer_test.cpp" for CXX dependencies
+[16/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\CLI\Driver.cpp" for CXX dependencies
+[17/126] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\parser_test.cpp" for CXX dependencies
+[18/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Backend\ObjectEmitter.cpp" for CXX dependencies
+[19/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Driver\ModuleResolver.cpp" for CXX dependencies
+[20/126] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\sema_test.cpp" for CXX dependencies
+[21/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Lowering\TirToMlir.cpp" for CXX dependencies
+[22/126] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\diagnostics_test.cpp" for CXX dependencies
+[23/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Driver\LinkerEnvironment.cpp" for CXX dependencies
+[24/126] Generating CXX dyndep file compiler\CMakeFiles\nirqoba.dir\CXX.dd
+[25/126] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\tir_test.cpp" for CXX dependencies
+[26/126] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\lifetime_analysis_test.cpp" for CXX dependencies
+[27/126] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\ownership_test.cpp" for CXX dependencies
+[28/126] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\target_test.cpp" for CXX dependencies
+[29/126] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cli_test.cpp" for CXX dependencies
+[30/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Backend\Optimization.cpp" for CXX dependencies
+[31/126] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Driver\CompilationPipeline.cpp" for CXX dependencies
+[32/126] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\mlir_pipeline_test.cpp" for CXX dependencies
+[33/126] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[34/112] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[35/64] Building CXX object compiler\CMakeFiles\nirqoba.dir\tools\nirqoba\main.cpp.obj
+[36/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Diagnostics\DiagnosticRenderer.cpp.obj
+[37/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Diagnostics\DiagnosticEngine.cpp.obj
+[38/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Frontend\Lexer.cpp.obj
+[39/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Backend\TargetInfo.cpp.obj
+[40/64] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\lexer_test.cpp.obj
+[41/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\BorrowFlow.cpp.obj
+[42/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Driver\LinkerEnvironment.cpp.obj
+[43/64] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\parser_test.cpp.obj
+[44/64] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\diagnostics_test.cpp.obj
+[45/64] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\sema_test.cpp.obj
+[46/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\Verifier.cpp.obj
+D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Verifier.cpp(972): warning C4062: enumerator 'nirq::tir::OpKind::AggregateFieldDestroy' in switch of enum 'nirq::tir::OpKind' is not handled
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/TIR/IR.h(77): note: see declaration of 'nirq::tir::OpKind'
+[47/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\CLI\Driver.cpp.obj
+[48/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Driver\ModuleResolver.cpp.obj
+[49/64] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cli_test.cpp.obj
+[50/64] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\target_test.cpp.obj
+[51/64] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\tir_test.cpp.obj
+[52/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Backend\ObjectEmitter.cpp.obj
+[53/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Frontend\Parser.cpp.obj
+[54/64] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\lifetime_analysis_test.cpp.obj
+[55/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\Builder.cpp.obj
+D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Builder.cpp(2049): warning C4062: enumerator 'nirq::Stmt::Kind::StreamFor' in switch of enum 'nirq::Stmt::Kind' is not handled
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Frontend/Ast.h(501): note: see declaration of 'nirq::Stmt::Kind'
+[56/64] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\ownership_test.cpp.obj
+[57/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Driver\CompilationPipeline.cpp.obj
+[58/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Backend\Optimization.cpp.obj
+[59/64] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\mlir_pipeline_test.cpp.obj
+[60/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\TypeChecker.cpp.obj
+[61/64] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Lowering\TirToMlir.cpp.obj
+[62/64] Linking CXX static library compiler\nirqoba_compiler_lib.lib
+[63/64] Linking CXX executable bin\nirqoba.exe
+[64/64] Linking CXX executable tests\nirqoba_unit_tests.exe

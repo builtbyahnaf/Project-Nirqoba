@@ -1,0 +1,50 @@
+skipped borrowed_socket_parameter: production build: compilation failed: error[NRQ5005]: linking failed with exit code 1:
+lld-link: error: undefined symbol: nrq_socket_connect
+
+>>> referenced by .\.main.obj.nrq-tmp-21496-2-0:(main)
+
+
+
+lld-link: error: undefined symbol: nrq_socket_send_text
+
+>>> referenced by .\.main.obj.nrq-tmp-21496-2-0:(main)
+
+
+
+lld-link: error: undefined symbol: nrq_socket_close_handle
+
+>>> referenced by .\.main.obj.nrq-tmp-21496-2-0:(main)
+skipped pointer_print_null: output is not reproducible
+skipped resource_fields_all: production build: compilation failed: error[NRQ5005]: linking failed with exit code 1:
+lld-link: error: undefined symbol: nrq_socket_connect
+
+>>> referenced by .\.main.obj.nrq-tmp-19884-2-0:(main)
+
+
+
+lld-link: error: undefined symbol: nrq_socket_close_handle
+
+>>> referenced by .\.main.obj.nrq-tmp-19884-2-0:(main)
+skipped socket_resource: production build: compilation failed: error[NRQ5005]: linking failed with exit code 1:
+lld-link: error: undefined symbol: nrq_socket_connect
+
+>>> referenced by .\.main.obj.nrq-tmp-19252-2-0:(main)
+
+
+
+lld-link: error: undefined symbol: nrq_socket_send_text
+
+>>> referenced by .\.main.obj.nrq-tmp-19252-2-0:(main)
+
+
+
+lld-link: error: undefined symbol: nrq_socket_receive
+
+>>> referenced by .\.main.obj.nrq-tmp-19252-2-0:(main)
+
+
+
+lld-link: error: undefined symbol: nrq_socket_close_handle
+
+>>> referenced by .\.main.obj.nrq-tmp-19252-2-0:(main)
+configuration equivalence: 266 agreed, 4 skipped, 0 failed

@@ -1,0 +1,13 @@
+{
+    "version": 1,
+    "revision": 0,
+    "rules": [
+        {
+            "primary-output": "compiler\\CMakeFiles\\nirqoba_compiler_lib.dir\\lib\\Diagnostics\\DiagnosticEngine.cpp.obj",
+            "outputs": [
+                "compiler\\CMakeFiles\\nirqoba_compiler_lib.dir\\lib\\Diagnostics\\DiagnosticEngine.cpp.obj.ddi"
+            ],
+            "requires": []
+        }
+    ]
+}

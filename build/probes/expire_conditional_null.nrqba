@@ -1,0 +1,21 @@
+struct P { int x; int y; }
+
+borrow mut source int* function writable(borrow mut int* source) {
+    return source;
+}
+
+int function main() {
+    var p = P { x: 1, y: 2 };
+    { let seed = &p.x; }
+    var view = writable(&p.x);
+    if (p.x == 1) {
+        view = nullptr;
+        var other = writable(&p.x);
+        *other = 9;
+    }
+    var tail = writable(&p.y);
+    *tail = 5;
+    print(p.x);
+    print(p.y);
+    return 0;
+}

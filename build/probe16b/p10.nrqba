@@ -1,0 +1,17 @@
+enum Color { Red, Green = 5, Blue }
+class ShapePoint {
+  int x;
+  int y;
+  int function sum() { return x + y; }
+}
+trait Shape {
+  int function area();
+}
+interface Drawable {
+  void function draw(int scale);
+}
+int function main() {
+  do { print(1); } while (false);
+  goto finished;
+  return 0;
+}

@@ -1,0 +1,24 @@
+'vswhere.exe' is not recognized as an internal or external command,
+operable program or batch file.
+[1/132] Generating CXX dyndep file runtime\CMakeFiles\@cmake_cxx_std@synth_0.dir\CXX.dd
+[2/132] Generating CXX dyndep file benchmarks\aor\phase7\CMakeFiles\nirqoba_phase7_benchmark.dir\CXX.dd
+[3/131] Generating CXX dyndep file benchmarks\aor\phase8\CMakeFiles\nirqoba_phase8_matrix.dir\CXX.dd
+[4/130] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[5/130] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[6/129] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[7/129] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[8/125] Generating CXX dyndep file compiler\CMakeFiles\nirqoba.dir\CXX.dd
+[9/124] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[10/94] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[11/50] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[12/50] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[13/50] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime.dir\CXX.dd
+[14/36] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[15/22] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\gc.cpp.obj
+[16/22] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\gc.cpp.obj
+[17/22] Linking CXX static library lib\nirqoba_runtime.lib
+[18/22] Linking CXX static library lib\nirqoba_runtime_debug.lib
+[19/22] Linking CXX executable benchmarks\aor\phase7\nirqoba_phase7_benchmark.exe
+[20/22] Linking CXX executable benchmarks\aor\phase8\nirqoba_phase8_matrix.exe
+[21/22] Linking CXX executable bin\nirqoba.exe
+[22/22] Linking CXX executable tests\nirqoba_unit_tests.exe

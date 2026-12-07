@@ -1,0 +1,26 @@
+'vswhere.exe' is not recognized as an internal or external command,
+operable program or batch file.
+[1/139] Generating CXX dyndep file runtime\CMakeFiles\@cmake_cxx_std@synth_0.dir\CXX.dd
+[2/139] Generating CXX dyndep file benchmarks\aor\phase7\CMakeFiles\nirqoba_phase7_benchmark.dir\CXX.dd
+[3/138] Generating CXX dyndep file benchmarks\aor\phase8\CMakeFiles\nirqoba_phase8_matrix.dir\CXX.dd
+[4/137] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[5/137] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[6/136] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[7/136] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[8/132] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\array.cpp" for CXX dependencies
+[9/132] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\array.cpp" for CXX dependencies
+[10/132] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[11/102] Generating CXX dyndep file compiler\CMakeFiles\nirqoba.dir\CXX.dd
+[12/101] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[13/86] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime.dir\CXX.dd
+[14/71] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\array_allocator_test.cpp" for CXX dependencies
+[15/71] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[16/24] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\array.cpp.obj
+[17/24] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\array.cpp.obj
+[18/24] Linking CXX static library lib\nirqoba_runtime_debug.lib
+[19/24] Linking CXX static library lib\nirqoba_runtime.lib
+[20/24] Linking CXX executable benchmarks\aor\phase8\nirqoba_phase8_matrix.exe
+[21/24] Linking CXX executable benchmarks\aor\phase7\nirqoba_phase7_benchmark.exe
+[22/24] Linking CXX executable bin\nirqoba.exe
+[23/24] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\array_allocator_test.cpp.obj
+[24/24] Linking CXX executable tests\nirqoba_unit_tests.exe

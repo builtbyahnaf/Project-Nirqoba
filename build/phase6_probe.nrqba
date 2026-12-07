@@ -1,0 +1,8 @@
+int function main() {
+    let p = memory.shared_allocate<int>(4);
+    let b = &*p;
+    *b = 7;
+    print(*p);
+    memory.shared_release(p);
+    return 0;
+}

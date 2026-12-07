@@ -1,0 +1,14 @@
+class Box {
+    int v;
+}
+
+Box function make(int a) {
+    var Box b = Box { v: a };
+    return b;
+}
+
+int function main() {
+    var Box m = make(3);
+    print(m.v);
+    return 0;
+}

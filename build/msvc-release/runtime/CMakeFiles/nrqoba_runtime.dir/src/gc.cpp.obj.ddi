@@ -1,0 +1,13 @@
+{
+    "version": 1,
+    "revision": 0,
+    "rules": [
+        {
+            "primary-output": "runtime\\CMakeFiles\\nrqoba_runtime.dir\\src\\gc.cpp.obj",
+            "outputs": [
+                "runtime\\CMakeFiles\\nrqoba_runtime.dir\\src\\gc.cpp.obj.ddi"
+            ],
+            "requires": []
+        }
+    ]
+}

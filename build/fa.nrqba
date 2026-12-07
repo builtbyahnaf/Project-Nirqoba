@@ -1,0 +1,5 @@
+int function main() {
+  let allocation = memory.allocate<byte>(8);
+  let owner = allocation;
+  return 0;
+}

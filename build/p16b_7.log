@@ -1,0 +1,25 @@
+'vswhere.exe' is not recognized as an internal or external command,
+operable program or batch file.
+[1/108] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[2/108] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[3/107] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[4/107] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[5/103] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Builder.cpp" for CXX dependencies
+[6/103] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\tir_test.cpp" for CXX dependencies
+[7/103] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\lifetime_analysis_test.cpp" for CXX dependencies
+[8/103] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\ownership_test.cpp" for CXX dependencies
+[9/103] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\mlir_pipeline_test.cpp" for CXX dependencies
+[10/103] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[11/49] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Driver\CompilationPipeline.cpp" for CXX dependencies
+[12/49] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[13/21] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\tir_test.cpp.obj
+[14/21] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\lifetime_analysis_test.cpp.obj
+[15/21] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\ownership_test.cpp.obj
+[16/21] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\Builder.cpp.obj
+D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Builder.cpp(2485): warning C4062: enumerator 'nirq::Stmt::Kind::StreamFor' in switch of enum 'nirq::Stmt::Kind' is not handled
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Frontend/Ast.h(586): note: see declaration of 'nirq::Stmt::Kind'
+[17/21] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Driver\CompilationPipeline.cpp.obj
+[18/21] Linking CXX static library compiler\nirqoba_compiler_lib.lib
+[19/21] Linking CXX executable bin\nirqoba.exe
+[20/21] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\mlir_pipeline_test.cpp.obj
+[21/21] Linking CXX executable tests\nirqoba_unit_tests.exe

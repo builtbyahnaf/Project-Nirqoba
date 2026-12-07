@@ -1,0 +1,34 @@
+'vswhere.exe' is not recognized as an internal or external command,
+operable program or batch file.
+[0/1] Re-running CMake...
+-- LLVM 23.1.4 found at D:\Actual Project Files\Project Nirqoba\toolchain\llvm-23.1.4\lib\cmake\llvm
+-- MLIR found at D:\Actual Project Files\Project Nirqoba\toolchain\llvm-23.1.4\lib\cmake\mlir
+-- Precompiled headers enabled.
+-- Configuring done (0.1s)
+-- Generating done (0.1s)
+-- Build files have been written to: D:/Actual Project Files/Project Nirqoba/build/msvc-dev
+[1/108] Generating CXX dyndep file runtime\CMakeFiles\@cmake_cxx_std@synth_0.dir\CXX.dd
+[2/108] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\runtime_version.cpp" for CXX dependencies
+[3/108] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[4/108] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[5/107] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\runtime_version.cpp" for CXX dependencies
+[6/107] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[7/107] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[8/103] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime.dir\CXX.dd
+[9/90] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[10/77] Generating CXX dyndep file compiler\CMakeFiles\nirqoba.dir\CXX.dd
+[11/76] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[12/52] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\runtime_version.cpp.obj
+[13/52] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\runtime_version.cpp.obj
+[14/52] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp" for CXX dependencies
+[15/52] Linking CXX static library lib\nirqoba_runtime.lib
+[16/52] Linking CXX static library lib\nirqoba_runtime_debug.lib
+[17/52] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\CLI\Driver.cpp" for CXX dependencies
+[18/52] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Backend\TargetInfo.cpp" for CXX dependencies
+[19/52] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[20/26] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Backend\TargetInfo.cpp.obj
+[21/26] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\CLI\Driver.cpp.obj
+[22/26] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\TypeChecker.cpp.obj
+[23/26] Linking CXX static library compiler\nirqoba_compiler_lib.lib
+[24/26] Linking CXX executable bin\nirqoba.exe
+[25/26] Linking CXX executable tests\nirqoba_unit_tests.exe

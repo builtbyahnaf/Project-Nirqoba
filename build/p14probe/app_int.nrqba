@@ -1,0 +1,16 @@
+int function go() {
+    var total = 0;
+    var keeper = memory.dynamic_array<int>();
+    var i = 0;
+    while (i < 40000) {
+        memory.array_append(keeper, i);
+        total = total + i;
+        i = i + 1;
+    }
+    keeper = memory.dynamic_array<int>();
+    return total;
+}
+int function main() {
+    print(go());
+    return 0;
+}

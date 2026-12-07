@@ -1,0 +1,16 @@
+int function main() {
+    let arena = memory.arena(256);
+    {
+        let first = memory.allocate<int>(4, arena);
+        *first = 11;
+        print(*first);
+    }
+    let reset = memory.arena_reset(arena);
+    {
+        let second = memory.allocate<int>(4, arena);
+        *second = 22;
+        print(*second);
+    }
+    let destroyed = memory.arena_destroy(arena);
+    return 42;
+}

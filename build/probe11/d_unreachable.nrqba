@@ -1,0 +1,10 @@
+int function pick(bool flag) {
+    if (flag) {
+        return 1;
+    }
+    unreachable();
+}
+int function main() {
+    print(pick(true));
+    return 0;
+}

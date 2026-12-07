@@ -1,0 +1,14 @@
+'vswhere.exe' is not recognized as an internal or external command,
+operable program or batch file.
+[1/69] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[2/68] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[3/68] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[4/40] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[5/39] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Verifier.cpp" for CXX dependencies
+[6/39] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp" for CXX dependencies
+[7/39] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[8/12] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\Verifier.cpp.obj
+[9/12] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\TypeChecker.cpp.obj
+[10/12] Linking CXX static library compiler\nirqoba_compiler_lib.lib
+[11/12] Linking CXX executable bin\nirqoba.exe
+[12/12] Linking CXX executable tests\nirqoba_unit_tests.exe

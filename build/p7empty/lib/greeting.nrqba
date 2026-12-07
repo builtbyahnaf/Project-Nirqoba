@@ -1,0 +1,10 @@
+module greeting;
+
+// Called from main with the number of command-line arguments.
+public void function greet(int argument_count) {
+    if (argument_count == 0) {
+        print("Hello from Nirqoba!");
+        return;
+    }
+    print("Hello from Nirqoba, with arguments!");
+}

@@ -1,0 +1,5 @@
+error: Your local changes to the following files would be overwritten by merge:
+	tests/unit/array_allocator_test.cpp
+Please commit your changes or stash them before you merge.
+Aborting
+fatal: revert failed

@@ -1,0 +1,57 @@
+tir.module
+  func @main() -> i64 {
+    %0 = tir.const_int 4096 : i64
+    %1 = tir.call @memory.arena(%0) arena=1
+    %2 = tir.alloca "arena" : i64
+    tir.store %2, %1
+    %3 = tir.const_int 4 : i64
+    %4 = tir.load %2 : i64 arena=1
+    %5 = tir.call @memory.allocate(%3, %4) arena=1 own=owned
+    %6 = tir.alloca "p" : P_i64
+    tir.store %6, %5
+    %7 = tir.const_int 7 : i64
+    %8 = tir.load %6 : P_i64 arena=1 own=owned
+    %9 = tir.const_int 0 : i64
+    %10 = tir.gep %8[%9] field=-1
+    tir.store %10, %7
+    %11 = tir.load %6 : P_i64 arena=1 own=owned
+    %12 = tir.const_int 0 : i64
+    %13 = tir.gep %11[%12] field=-1
+    %14 = tir.load %13 : i64
+    tir.print %14 : i64
+    %15 = tir.load %6 : P_i64 own=owned
+    tir.drop %15 obligation=0 release=memory.deallocate
+    %16 = tir.const_null : P_i64
+    tir.store %6, %16
+    %17 = tir.load %2 : i64 arena=1
+    %18 = tir.call @memory.arena_reset(%17)
+    %19 = tir.alloca "reset" : i32
+    tir.store %19, %18
+    %20 = tir.const_int 4 : i64
+    %21 = tir.load %2 : i64 arena=1
+    %22 = tir.call @memory.allocate(%20, %21) arena=1 own=owned
+    %23 = tir.alloca "q" : P_i64
+    tir.store %23, %22
+    %24 = tir.const_int 9 : i64
+    %25 = tir.load %23 : P_i64 arena=1 own=owned
+    %26 = tir.const_int 0 : i64
+    %27 = tir.gep %25[%26] field=-1
+    tir.store %27, %24
+    %28 = tir.load %23 : P_i64 arena=1 own=owned
+    %29 = tir.const_int 0 : i64
+    %30 = tir.gep %28[%29] field=-1
+    %31 = tir.load %30 : i64
+    tir.print %31 : i64
+    %32 = tir.load %2 : i64 arena=1
+    %33 = tir.call @memory.arena_destroy(%32)
+    %34 = tir.alloca "destroyed" : i32
+    tir.store %34, %33
+    %35 = tir.const_int 42 : i64
+    %36 = tir.load %23 : P_i64 own=owned
+    tir.drop %36 obligation=1 release=memory.deallocate
+    %37 = tir.const_null : P_i64
+    tir.store %23, %37
+    tir.return %35
+    // obligation 0 owner=%6 release=memory.deallocate state=discharged
+    // obligation 1 owner=%23 release=memory.deallocate state=discharged
+  }

@@ -1,0 +1,8 @@
+int function main() {
+    var int[3] fixed = [1, 2, 3];
+    print(fixed.length);
+    print(fixed[1]);
+    let copy = fixed[2];
+    print(copy);
+    return 0;
+}

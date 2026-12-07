@@ -1,0 +1,13 @@
+{
+    "version": 1,
+    "revision": 0,
+    "rules": [
+        {
+            "primary-output": "benchmarks\\aor\\phase5\\CMakeFiles\\nirqoba_phase5_benchmark.dir\\phase5_benchmark.cpp.obj",
+            "outputs": [
+                "benchmarks\\aor\\phase5\\CMakeFiles\\nirqoba_phase5_benchmark.dir\\phase5_benchmark.cpp.obj.ddi"
+            ],
+            "requires": []
+        }
+    ]
+}

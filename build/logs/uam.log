@@ -1,0 +1,3 @@
+tests/integration/negative/owned_string_use_after_move/main.nrqba:10:11: error[NRQ3033]: use of 'owned' after its allocation was deallocated
+    print(owned.length);
+          ^~~~~

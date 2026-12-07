@@ -1,0 +1,28 @@
+'vswhere.exe' is not recognized as an internal or external command,
+operable program or batch file.
+[1/137] Generating CXX dyndep file runtime\CMakeFiles\@cmake_cxx_std@synth_0.dir\CXX.dd
+[2/137] Generating CXX dyndep file benchmarks\aor\phase7\CMakeFiles\nirqoba_phase7_benchmark.dir\CXX.dd
+[3/136] Generating CXX dyndep file benchmarks\aor\phase8\CMakeFiles\nirqoba_phase8_matrix.dir\CXX.dd
+[4/135] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[5/135] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[6/134] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[7/134] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[8/130] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[9/100] Generating CXX dyndep file compiler\CMakeFiles\nirqoba.dir\CXX.dd
+[10/99] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_forwarding_table_test.cpp" for CXX dependencies
+[11/99] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_evacuation_test.cpp" for CXX dependencies
+[12/99] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[13/54] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[14/54] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[15/54] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[16/40] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime.dir\CXX.dd
+[17/26] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_evacuation_test.cpp.obj
+[18/26] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_forwarding_table_test.cpp.obj
+[19/26] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\gc.cpp.obj
+[20/26] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\gc.cpp.obj
+[21/26] Linking CXX static library lib\nirqoba_runtime_debug.lib
+[22/26] Linking CXX static library lib\nirqoba_runtime.lib
+[23/26] Linking CXX executable benchmarks\aor\phase7\nirqoba_phase7_benchmark.exe
+[24/26] Linking CXX executable benchmarks\aor\phase8\nirqoba_phase8_matrix.exe
+[25/26] Linking CXX executable bin\nirqoba.exe
+[26/26] Linking CXX executable tests\nirqoba_unit_tests.exe

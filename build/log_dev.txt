@@ -1,0 +1,2 @@
+loc("tests/integration/positive/gc_region_mutual/main.nrqba":4:16): error: redefinition of symbol named '__nrq_strlit_0'
+error[NRQ5004]: MLIR lowering failed

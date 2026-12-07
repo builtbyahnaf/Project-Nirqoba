@@ -1,0 +1,20 @@
+struct CycleNode {
+    int value;
+    shared ptr CycleNode next;
+}
+int function go() {
+    var total = 0;
+    var keeper = memory.dynamic_array<CycleNode*>();
+    var i = 0;
+    while (i < 40000) {
+        memory.array_append(keeper, nullptr);
+        total = total + i;
+        i = i + 1;
+    }
+    keeper = memory.dynamic_array<CycleNode*>();
+    return total;
+}
+int function main() {
+    print(go());
+    return 0;
+}

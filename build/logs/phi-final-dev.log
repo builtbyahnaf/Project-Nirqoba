@@ -1,0 +1,91 @@
+'vswhere.exe' is not recognized as an internal or external command,
+operable program or batch file.
+[1/167] Generating CXX dyndep file runtime\CMakeFiles\@cmake_cxx_std@synth_0.dir\CXX.dd
+[2/167] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\runtime_version.cpp" for CXX dependencies
+[3/167] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\alloc_hint.cpp" for CXX dependencies
+[4/167] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[5/167] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\runtime_version.cpp" for CXX dependencies
+[6/167] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[7/166] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[8/166] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\alloc_hint.cpp" for CXX dependencies
+[9/166] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[10/162] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_representation_test.cpp" for CXX dependencies
+[11/162] Scanning "D:\Actual Project Files\Project Nirqoba\benchmarks\aor\phase7\gc_collection_benchmark.cpp" for CXX dependencies
+[12/162] Scanning "D:\Actual Project Files\Project Nirqoba\benchmarks\aor\phase8\gc_workload_matrix.cpp" for CXX dependencies
+[13/162] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_representation_reuse_test.cpp" for CXX dependencies
+[14/162] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\system_windows.cpp" for CXX dependencies
+[15/162] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_test.cpp" for CXX dependencies
+[16/162] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\system_windows.cpp" for CXX dependencies
+[17/162] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\CLI\Driver.cpp" for CXX dependencies
+[18/162] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Backend\TargetInfo.cpp" for CXX dependencies
+[19/162] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp" for CXX dependencies
+[20/162] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp" for CXX dependencies
+[21/162] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_lazy_publication_test.cpp" for CXX dependencies
+[22/162] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_pacemaker_test.cpp" for CXX dependencies
+[23/162] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_representation_concurrency_test.cpp" for CXX dependencies
+[24/162] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_representation_entrypoints_test.cpp" for CXX dependencies
+[25/162] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[26/135] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\strategy_boundary_test.cpp" for CXX dependencies
+[27/135] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_phase7_test.cpp" for CXX dependencies
+[28/135] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_root_contract_test.cpp" for CXX dependencies
+[29/135] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[30/135] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[31/135] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_page_reuse_test.cpp" for CXX dependencies
+[32/135] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_thread_stress_test.cpp" for CXX dependencies
+[33/135] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_debug_test.cpp" for CXX dependencies
+[34/135] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[35/125] Generating CXX dyndep file compiler\CMakeFiles\nirqoba.dir\CXX.dd
+[36/124] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_isolation_test.cpp" for CXX dependencies
+[37/124] Generating CXX dyndep file benchmarks\aor\phase7\CMakeFiles\nirqoba_phase7_benchmark.dir\CXX.dd
+[38/124] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime.dir\CXX.dd
+[39/114] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_coexistence_test.cpp" for CXX dependencies
+[40/114] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\alloc_hint_test.cpp" for CXX dependencies
+[41/114] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_planned_allocation_test.cpp" for CXX dependencies
+[42/114] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_inline_tlab_test.cpp" for CXX dependencies
+[43/114] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\alloc_plan_property_test.cpp" for CXX dependencies
+[44/114] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\runtime_version.cpp.obj
+[45/114] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_layout_test.cpp" for CXX dependencies
+[46/114] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\runtime_version.cpp.obj
+[47/114] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_slot_index_test.cpp" for CXX dependencies
+[48/114] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\alloc_hint.cpp.obj
+[49/114] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\alloc_hint.cpp.obj
+[50/114] Generating CXX dyndep file benchmarks\aor\phase8\CMakeFiles\nirqoba_phase8_matrix.dir\CXX.dd
+[51/114] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\system_windows.cpp.obj
+[52/114] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[53/89] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\system_windows.cpp.obj
+[54/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_lazy_publication_test.cpp.obj
+[55/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_representation_reuse_test.cpp.obj
+[56/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_pacemaker_test.cpp.obj
+[57/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_representation_test.cpp.obj
+[58/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_representation_entrypoints_test.cpp.obj
+[59/89] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Backend\TargetInfo.cpp.obj
+[60/89] Building CXX object benchmarks\aor\phase7\CMakeFiles\nirqoba_phase7_benchmark.dir\gc_collection_benchmark.cpp.obj
+[61/89] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\allocator_windows.cpp.obj
+[62/89] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\CLI\Driver.cpp.obj
+[63/89] Building CXX object benchmarks\aor\phase8\CMakeFiles\nirqoba_phase8_matrix.dir\gc_workload_matrix.cpp.obj
+[64/89] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\allocator_windows.cpp.obj
+[65/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\strategy_boundary_test.cpp.obj
+[66/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_root_contract_test.cpp.obj
+[67/89] Linking CXX static library compiler\nirqoba_compiler_lib.lib
+[68/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_representation_concurrency_test.cpp.obj
+[69/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_phase7_test.cpp.obj
+[70/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_debug_test.cpp.obj
+[71/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_page_reuse_test.cpp.obj
+[72/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_thread_stress_test.cpp.obj
+[73/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_isolation_test.cpp.obj
+[74/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_coexistence_test.cpp.obj
+[75/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_test.cpp.obj
+[76/89] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\gc.cpp.obj
+[77/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_planned_allocation_test.cpp.obj
+[78/89] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\gc.cpp.obj
+[79/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\alloc_hint_test.cpp.obj
+[80/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_layout_test.cpp.obj
+[81/89] Linking CXX static library lib\nirqoba_runtime_debug.lib
+[82/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\alloc_plan_property_test.cpp.obj
+[83/89] Linking CXX static library lib\nirqoba_runtime.lib
+[84/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_inline_tlab_test.cpp.obj
+[85/89] Linking CXX executable benchmarks\aor\phase7\nirqoba_phase7_benchmark.exe
+[86/89] Linking CXX executable benchmarks\aor\phase8\nirqoba_phase8_matrix.exe
+[87/89] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_slot_index_test.cpp.obj
+[88/89] Linking CXX executable bin\nirqoba.exe
+[89/89] Linking CXX executable tests\nirqoba_unit_tests.exe

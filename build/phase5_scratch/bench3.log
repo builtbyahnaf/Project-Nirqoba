@@ -1,0 +1,88 @@
+{
+  "compiler": "D:\\Actual Project Files\\Project Nirqoba\\build\\msvc-dev\\bin\\nirqoba.exe",
+  "optimization": "-O2",
+  "timer": "time.cycles() around the workload only",
+  "runs": 7,
+  "workloads": {
+    "small_ordinary": {
+      "checksum": 249996480,
+      "median_cycles": 144110383,
+      "min_cycles": 142763978,
+      "max_cycles": 146379813,
+      "samples": [
+        144106957,
+        144168415,
+        144110383,
+        144284747,
+        142763978,
+        146379813,
+        143136987
+      ],
+      "ratio_vs_ordinary": 1.0
+    },
+    "small_pool": {
+      "checksum": 249996480,
+      "median_cycles": 355335581,
+      "min_cycles": 343233176,
+      "max_cycles": 386326659,
+      "samples": [
+        386326659,
+        350095611,
+        352182387,
+        367266278,
+        357565289,
+        355335581,
+        343233176
+      ],
+      "ratio_vs_ordinary": 2.4657
+    },
+    "small_arena": {
+      "checksum": 245969520,
+      "median_cycles": 196583796,
+      "min_cycles": 125537673,
+      "max_cycles": 204285146,
+      "samples": [
+        200981843,
+        204285146,
+        128424412,
+        130801937,
+        199973076,
+        125537673,
+        196583796
+      ],
+      "ratio_vs_ordinary": 1.3641
+    },
+    "mixed_ordinary": {
+      "checksum": 124998224,
+      "median_cycles": 74785570,
+      "min_cycles": 73154953,
+      "max_cycles": 77158297,
+      "samples": [
+        74785570,
+        77158297,
+        74191261,
+        74182569,
+        75380722,
+        73154953,
+        75925772
+      ],
+      "ratio_vs_ordinary": 1.0
+    },
+    "mixed_arena": {
+      "checksum": 122965220,
+      "median_cycles": 65128901,
+      "min_cycles": 62682562,
+      "max_cycles": 139960368,
+      "samples": [
+        65128901,
+        62682562,
+        138490126,
+        65070545,
+        139960368,
+        64891126,
+        67179277
+      ],
+      "ratio_vs_ordinary": 0.8709
+    }
+  }
+}

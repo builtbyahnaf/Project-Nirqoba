@@ -1,0 +1,20 @@
+'vswhere.exe' is not recognized as an internal or external command,
+operable program or batch file.
+[1/150] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[2/149] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[3/149] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[4/149] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[5/87] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[6/87] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Lowering\TirToMlir.cpp" for CXX dependencies
+[7/87] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[8/87] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[9/67] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[10/38] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime.dir\CXX.dd
+[11/18] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\gc.cpp.obj
+[12/18] Linking CXX static library lib\nirqoba_runtime_debug.lib
+[13/18] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\gc.cpp.obj
+[14/18] Linking CXX static library lib\nirqoba_runtime.lib
+[15/18] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Lowering\TirToMlir.cpp.obj
+[16/18] Linking CXX static library compiler\nirqoba_compiler_lib.lib
+[17/18] Linking CXX executable bin\nirqoba.exe
+[18/18] Linking CXX executable tests\nirqoba_unit_tests.exe

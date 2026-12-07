@@ -1,0 +1,9 @@
+enum Priority { Low = 5, High, Critical = 20, Last }
+
+int function main() {
+  print(Priority.Low);
+  print(Priority.High);
+  print(Priority.Critical);
+  print(Priority.Last);
+  return 0;
+}

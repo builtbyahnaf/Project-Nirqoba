@@ -1,0 +1,9 @@
+int* function leak() {
+    let arena = memory.arena(4096);
+    let p = memory.allocate<int>(4, arena);
+    return p;
+}
+
+int function main() {
+    return 42;
+}

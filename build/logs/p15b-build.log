@@ -1,0 +1,45 @@
+[1/159] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[2/159] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[3/158] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[4/158] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[5/155] Scanning "D:\Actual Project Files\Project Nirqoba\benchmarks\aor\phase5\phase5_benchmark.cpp" for CXX dependencies
+[6/155] Scanning "D:\Actual Project Files\Project Nirqoba\benchmarks\aor\phase8\gc_workload_matrix.cpp" for CXX dependencies
+[7/155] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\strategy_boundary_test.cpp" for CXX dependencies
+[8/155] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_arena_test.cpp" for CXX dependencies
+[9/155] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_thread_stress_test.cpp" for CXX dependencies
+[10/155] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_pool_test.cpp" for CXX dependencies
+[11/155] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_coexistence_test.cpp" for CXX dependencies
+[12/155] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_pool_release_test.cpp" for CXX dependencies
+[13/155] Generating CXX dyndep file benchmarks\aor\phase5\CMakeFiles\nirqoba_phase5_benchmark.dir\CXX.dd
+[14/155] Generating CXX dyndep file benchmarks\aor\phase8\CMakeFiles\nirqoba_phase8_matrix.dir\CXX.dd
+[15/155] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_stress_test.cpp" for CXX dependencies
+[16/155] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_layout_test.cpp" for CXX dependencies
+[17/155] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp" for CXX dependencies
+[18/155] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp" for CXX dependencies
+[19/155] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime.dir\CXX.dd
+[20/138] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[21/121] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[22/74] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Lowering\TirToMlir.cpp" for CXX dependencies
+[23/74] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[24/45] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_thread_stress_test.cpp.obj
+[25/45] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_pool_release_test.cpp.obj
+[26/45] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_stress_test.cpp.obj
+[27/45] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\strategy_boundary_test.cpp.obj
+[28/45] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_layout_test.cpp.obj
+[29/45] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_coexistence_test.cpp.obj
+[30/45] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_arena_test.cpp.obj
+[31/45] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_pool_test.cpp.obj
+[32/45] Building CXX object benchmarks\aor\phase8\CMakeFiles\nirqoba_phase8_matrix.dir\gc_workload_matrix.cpp.obj
+[33/45] Building CXX object benchmarks\aor\phase5\CMakeFiles\nirqoba_phase5_benchmark.dir\phase5_benchmark.cpp.obj
+[34/45] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\allocator_windows.cpp.obj
+[35/45] Linking CXX static library lib\nirqoba_runtime.lib
+[36/45] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\allocator_windows.cpp.obj
+[37/45] Linking CXX static library lib\nirqoba_runtime_debug.lib
+[38/45] Linking CXX executable benchmarks\aor\phase4\nirqoba_phase4_benchmark.exe
+[39/45] Linking CXX executable benchmarks\aor\phase5\nirqoba_phase5_benchmark.exe
+[40/45] Linking CXX executable benchmarks\aor\phase7\nirqoba_phase7_benchmark.exe
+[41/45] Linking CXX executable benchmarks\aor\phase8\nirqoba_phase8_matrix.exe
+[42/45] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Lowering\TirToMlir.cpp.obj
+[43/45] Linking CXX static library compiler\nirqoba_compiler_lib.lib
+[44/45] Linking CXX executable tests\nirqoba_unit_tests.exe
+[45/45] Linking CXX executable bin\nirqoba.exe

@@ -1,0 +1,20 @@
+[1/115] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[2/114] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[3/114] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[4/55] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[5/20] Scanning "D:\Actual Project Files\Project Nirqoba\benchmarks\aor\phase7\gc_collection_benchmark.cpp" for CXX dependencies
+[6/20] Scanning "D:\Actual Project Files\Project Nirqoba\benchmarks\aor\phase4\phase4_benchmark.cpp" for CXX dependencies
+[7/20] Scanning "D:\Actual Project Files\Project Nirqoba\benchmarks\aor\phase8\gc_workload_matrix.cpp" for CXX dependencies
+[8/20] Scanning "D:\Actual Project Files\Project Nirqoba\benchmarks\aor\phase5\phase5_benchmark.cpp" for CXX dependencies
+[9/20] Generating CXX dyndep file benchmarks\aor\phase7\CMakeFiles\nirqoba_phase7_benchmark.dir\CXX.dd
+[10/20] Generating CXX dyndep file benchmarks\aor\phase4\CMakeFiles\nirqoba_phase4_benchmark.dir\CXX.dd
+[11/20] Generating CXX dyndep file benchmarks\aor\phase8\CMakeFiles\nirqoba_phase8_matrix.dir\CXX.dd
+[12/20] Generating CXX dyndep file benchmarks\aor\phase5\CMakeFiles\nirqoba_phase5_benchmark.dir\CXX.dd
+[13/20] Building CXX object benchmarks\aor\phase4\CMakeFiles\nirqoba_phase4_benchmark.dir\phase4_benchmark.cpp.obj
+[14/20] Building CXX object benchmarks\aor\phase7\CMakeFiles\nirqoba_phase7_benchmark.dir\gc_collection_benchmark.cpp.obj
+[15/20] Building CXX object benchmarks\aor\phase8\CMakeFiles\nirqoba_phase8_matrix.dir\gc_workload_matrix.cpp.obj
+[16/20] Linking CXX executable benchmarks\aor\phase4\nirqoba_phase4_benchmark.exe
+[17/20] Linking CXX executable benchmarks\aor\phase7\nirqoba_phase7_benchmark.exe
+[18/20] Building CXX object benchmarks\aor\phase5\CMakeFiles\nirqoba_phase5_benchmark.dir\phase5_benchmark.cpp.obj
+[19/20] Linking CXX executable benchmarks\aor\phase8\nirqoba_phase8_matrix.exe
+[20/20] Linking CXX executable benchmarks\aor\phase5\nirqoba_phase5_benchmark.exe

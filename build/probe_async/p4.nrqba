@@ -1,0 +1,17 @@
+class Box {
+    int a;
+    int b;
+}
+
+Box function make(int a) {
+    var Box x = uninit;
+    x.a = a;
+    return x;
+}
+
+int function main() {
+    var Box m = make(7);
+    print(m.a);
+    print(m.b);
+    return 0;
+}

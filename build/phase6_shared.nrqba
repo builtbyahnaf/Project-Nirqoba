@@ -1,0 +1,1 @@
+int function main() { let p = memory.shared_allocate<byte>(8); let q = memory.shared_retain(p); print(memory.shared_count(q)); memory.shared_release(q); return 0; }

@@ -1,0 +1,31 @@
+﻿{
+    "date":  "2026-11-01T18:21:08.8225810+06:00",
+    "compiler":  "D:\\Actual Project Files\\Project Nirqoba\\build\\msvc-dev\\bin\\nirqoba.exe",
+    "warmups":  1,
+    "runs":  3,
+    "iterations":  100000,
+    "results":  [
+                    {
+                        "mode":  "off",
+                        "samples_ms":  [
+                                           28.991300000000003,
+                                           27.5744,
+                                           26.9737
+                                       ],
+                        "p50_ms":  27.5744,
+                        "p95_ms":  28.991300000000003,
+                        "p99_ms":  28.991300000000003
+                    },
+                    {
+                        "mode":  "on",
+                        "samples_ms":  [
+                                           27.5381,
+                                           26.669,
+                                           26.748700000000003
+                                       ],
+                        "p50_ms":  26.748700000000003,
+                        "p95_ms":  27.5381,
+                        "p99_ms":  27.5381
+                    }
+                ]
+}

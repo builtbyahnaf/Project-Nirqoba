@@ -1,0 +1,57 @@
+'vswhere.exe' is not recognized as an internal or external command,
+operable program or batch file.
+[1/156] Generating CXX dyndep file runtime\CMakeFiles\@cmake_cxx_std@synth_0.dir\CXX.dd
+[2/156] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime.dir\CXX.dd
+[3/139] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[4/122] Generating CXX dyndep file benchmarks\aor\phase7\CMakeFiles\nirqoba_phase7_benchmark.dir\CXX.dd
+[5/120] Generating CXX dyndep file benchmarks\aor\phase8\CMakeFiles\nirqoba_phase8_matrix.dir\CXX.dd
+[6/118] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[7/118] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[8/117] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[9/117] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[10/114] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\IR.cpp" for CXX dependencies
+[11/114] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Common\Type.cpp" for CXX dependencies
+[12/114] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\SymbolTable.cpp" for CXX dependencies
+[13/114] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Builder.cpp" for CXX dependencies
+[14/114] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Printing.cpp" for CXX dependencies
+[15/114] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Frontend\AstPrinter.cpp" for CXX dependencies
+[16/114] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Frontend\Parser.cpp" for CXX dependencies
+[17/114] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Verifier.cpp" for CXX dependencies
+[18/114] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\BorrowFlow.cpp" for CXX dependencies
+[19/114] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Lowering\DataLayout.cpp" for CXX dependencies
+[20/114] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp" for CXX dependencies
+[21/114] Generating CXX dyndep file compiler\CMakeFiles\nirqoba.dir\CXX.dd
+[22/113] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Driver\ModuleResolver.cpp" for CXX dependencies
+[23/113] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\parser_test.cpp" for CXX dependencies
+[24/113] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\type_metrics_test.cpp" for CXX dependencies
+[25/113] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\sema_test.cpp" for CXX dependencies
+[26/113] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\tir_test.cpp" for CXX dependencies
+[27/113] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\ownership_test.cpp" for CXX dependencies
+[28/113] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Lowering\TirToMlir.cpp" for CXX dependencies
+[29/113] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Driver\CompilationPipeline.cpp" for CXX dependencies
+[30/113] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\mlir_pipeline_test.cpp" for CXX dependencies
+[31/113] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[32/70] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[33/55] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\IR.cpp.obj
+[34/55] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Common\Type.cpp.obj
+[35/55] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\type_metrics_test.cpp.obj
+[36/55] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\SymbolTable.cpp.obj
+[37/55] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Frontend\AstPrinter.cpp.obj
+[38/55] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\parser_test.cpp.obj
+[39/55] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\Printing.cpp.obj
+[40/55] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\sema_test.cpp.obj
+[41/55] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Lowering\DataLayout.cpp.obj
+[42/55] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\tir_test.cpp.obj
+[43/55] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\BorrowFlow.cpp.obj
+[44/55] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\ownership_test.cpp.obj
+[45/55] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Driver\ModuleResolver.cpp.obj
+[46/55] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Frontend\Parser.cpp.obj
+[47/55] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\Builder.cpp.obj
+[48/55] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\Verifier.cpp.obj
+[49/55] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Driver\CompilationPipeline.cpp.obj
+[50/55] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\mlir_pipeline_test.cpp.obj
+[51/55] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\TypeChecker.cpp.obj
+[52/55] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Lowering\TirToMlir.cpp.obj
+[53/55] Linking CXX static library compiler\nirqoba_compiler_lib.lib
+[54/55] Linking CXX executable bin\nirqoba.exe
+[55/55] Linking CXX executable tests\nirqoba_unit_tests.exe

@@ -1,0 +1,138 @@
+Start testing: Nov 01 16:04 Bangladesh Standard Time
+----------------------------------------------------------
+1/1 Testing: nirqoba_unit_tests
+1/1 Test: nirqoba_unit_tests
+Command: "D:/Actual Project Files/Project Nirqoba/build/msvc-release/tests/nirqoba_unit_tests.exe"
+Directory: D:/Actual Project Files/Project Nirqoba/build/msvc-release
+"nirqoba_unit_tests" start time: Nov 01 16:04 Bangladesh Standard Time
+Output:
+----------------------------------------------------------
+example.nrqba:2:9: error[NRQ3011]: use of undeclared variable 'z'
+let y = z + 2;
+        ^
+[==========] Running 55 unit tests.
+[ RUN      ] LexerTest.TokenMatrix
+[       OK ] LexerTest.TokenMatrix
+[ RUN      ] LexerTest.LineColumnTracking
+[       OK ] LexerTest.LineColumnTracking
+[ RUN      ] LexerTest.EscapeHandling
+[       OK ] LexerTest.EscapeHandling
+[ RUN      ] LexerTest.UnterminatedString
+[       OK ] LexerTest.UnterminatedString
+[ RUN      ] LexerTest.UnexpectedCharacter
+[       OK ] LexerTest.UnexpectedCharacter
+[ RUN      ] LexerTest.Comments
+[       OK ] LexerTest.Comments
+[ RUN      ] LexerTest.Phase2KeywordsAndOperatorsRecognized
+[       OK ] LexerTest.Phase2KeywordsAndOperatorsRecognized
+[ RUN      ] ParserTest.FirstProgramAccepts
+[       OK ] ParserTest.FirstProgramAccepts
+[ RUN      ] ParserTest.RejectMissingReturnType
+[       OK ] ParserTest.RejectMissingReturnType
+[ RUN      ] ParserTest.RejectPhase2Constructs
+[       OK ] ParserTest.RejectPhase2Constructs
+[ RUN      ] ParserTest.RejectUnclosedBlock
+[       OK ] ParserTest.RejectUnclosedBlock
+[ RUN      ] SemaTest.AcceptsIntAndVoidMain
+[       OK ] SemaTest.AcceptsIntAndVoidMain
+[ RUN      ] SemaTest.RejectsMissingMain
+[       OK ] SemaTest.RejectsMissingMain
+[ RUN      ] SemaTest.RejectsDuplicateMain
+[       OK ] SemaTest.RejectsDuplicateMain
+[ RUN      ] SemaTest.RejectsInvalidPrintType
+[       OK ] SemaTest.RejectsInvalidPrintType
+[ RUN      ] SemaTest.RejectsUndefinedVariable
+[       OK ] SemaTest.RejectsUndefinedVariable
+[ RUN      ] SemaTest.RejectsDuplicateDeclarationInSameScope
+[       OK ] SemaTest.RejectsDuplicateDeclarationInSameScope
+[ RUN      ] SemaTest.RejectsMainParameters
+[       OK ] SemaTest.RejectsMainParameters
+[ RUN      ] SemaTest.AcceptsGcInitShutdown
+[       OK ] SemaTest.AcceptsGcInitShutdown
+[ RUN      ] SemaTest.AcceptsGcCollect
+[       OK ] SemaTest.AcceptsGcCollect
+[ RUN      ] SemaTest.AcceptsMemoryAllocateDeallocate
+[       OK ] SemaTest.AcceptsMemoryAllocateDeallocate
+[ RUN      ] DiagnosticsTest.CollectsErrorsAndNotes
+[       OK ] DiagnosticsTest.CollectsErrorsAndNotes
+[ RUN      ] DiagnosticsTest.RenderingWithSourceFile
+[       OK ] DiagnosticsTest.RenderingWithSourceFile
+[ RUN      ] GcTest.PreservesReachableCyclesAndSweepsAfterRootRemoval
+[       OK ] GcTest.PreservesReachableCyclesAndSweepsAfterRootRemoval
+[ RUN      ] GcTest.MemoryProfilerIncludesCurrentGcStatistics
+[       OK ] GcTest.MemoryProfilerIncludesCurrentGcStatistics
+[ RUN      ] GcTest.ExplicitCollectionStillRunsWhenAutomaticCollectionIsDisabled
+[       OK ] GcTest.ExplicitCollectionStillRunsWhenAutomaticCollectionIsDisabled
+[ RUN      ] GcTest.AllocationThresholdTriggersAutomaticCollection
+[       OK ] GcTest.AllocationThresholdTriggersAutomaticCollection
+[ RUN      ] GcTest.PinnedObjectSurvivesUntilItIsUnpinned
+[       OK ] GcTest.PinnedObjectSurvivesUntilItIsUnpinned
+[ RUN      ] GcTest.ReferenceDiagnosticsCountHeapAndRootReferencesWhenEnabled
+[       OK ] GcTest.ReferenceDiagnosticsCountHeapAndRootReferencesWhenEnabled
+[ RUN      ] GcTest.ConcurrentAllocationIsSerializedAndReclaimed
+[       OK ] GcTest.ConcurrentAllocationIsSerializedAndReclaimed
+[ RUN      ] GcTest.PinDiagnosticsReportCountAndRejectExcessivePins
+[       OK ] GcTest.PinDiagnosticsReportCountAndRejectExcessivePins
+[ RUN      ] GcTest.AutomaticCollectionStateIsObservable
+[       OK ] GcTest.AutomaticCollectionStateIsObservable
+[ RUN      ] GcTest.BenchmarksAllocationAndCollectionOverhead
+[benchmark] gc: 20000 allocations in 3810 us (190 ns/object), collection in 1856 us
+[       OK ] GcTest.BenchmarksAllocationAndCollectionOverhead
+[ RUN      ] AllocatorTest.StrategiesHonorAlignmentAndLifecycle
+[       OK ] AllocatorTest.StrategiesHonorAlignmentAndLifecycle
+[ RUN      ] AllocatorTest.CustomCallbacksReceiveOriginalSizeAndAlignment
+[       OK ] AllocatorTest.CustomCallbacksReceiveOriginalSizeAndAlignment
+[ RUN      ] AllocatorTest.PoolRejectsRequestsLargerThanItsCapacity
+[       OK ] AllocatorTest.PoolRejectsRequestsLargerThanItsCapacity
+[ RUN      ] AllocatorTest.PerAllocationAllocatorDoesNotChangeThreadSelection
+[       OK ] AllocatorTest.PerAllocationAllocatorDoesNotChangeThreadSelection
+[ RUN      ] AllocatorTest.TlsfReusesAndCoalescesMixedSizeBlocks
+[       OK ] AllocatorTest.TlsfReusesAndCoalescesMixedSizeBlocks
+[ RUN      ] AllocatorTest.ConcurrentUsersKeepAllocatorAliveUntilThreadExit
+[       OK ] AllocatorTest.ConcurrentUsersKeepAllocatorAliveUntilThreadExit
+[ RUN      ] AllocatorTest.SecureBuffersAreZeroedAndProfilerTracksLifetime
+[       OK ] AllocatorTest.SecureBuffersAreZeroedAndProfilerTracksLifetime
+[ RUN      ] AllocatorTest.FileMappingsReportSizeAndUnmapDeterministically
+[       OK ] AllocatorTest.FileMappingsReportSizeAndUnmapDeterministically
+[ RUN      ] AllocatorTest.ReallocatePreservesContentsAndAllocatorIdentity
+[       OK ] AllocatorTest.ReallocatePreservesContentsAndAllocatorIdentity
+[ RUN      ] AllocatorTest.ReallocateRespectsStackAndRegionLifetimeRules
+[       OK ] AllocatorTest.ReallocateRespectsStackAndRegionLifetimeRules
+[ RUN      ] AllocatorTest.DefaultAllocatorPolicyGovernsExplicitAllocations
+[       OK ] AllocatorTest.DefaultAllocatorPolicyGovernsExplicitAllocations
+[ RUN      ] AllocatorTest.ReportsFreeSpaceAndFragmentation
+[       OK ] AllocatorTest.ReportsFreeSpaceAndFragmentation
+[ RUN      ] AllocatorTest.ProfilerReportsSizeHistogramAndAllocatorAttribution
+[       OK ] AllocatorTest.ProfilerReportsSizeHistogramAndAllocatorAttribution
+[ RUN      ] AllocatorTest.BenchmarksSmallLargeAndMixedWorkloads
+[benchmark] allocator kind 0: 20000 small allocations in 2294 us, 4000 mixed allocations in 3637 us
+[benchmark] allocator kind 1: 20000 small allocations in 2024 us, 4000 mixed allocations in 727 us
+[benchmark] allocator kind 7: 20000 small allocations in 9976 us, 4000 mixed allocations in 1875 us
+[       OK ] AllocatorTest.BenchmarksSmallLargeAndMixedWorkloads
+[ RUN      ] TirTest.BuildAndVerifySimpleProgram
+[       OK ] TirTest.BuildAndVerifySimpleProgram
+[ RUN      ] TirTest.VerifierRejectsMissingReturn
+[       OK ] TirTest.VerifierRejectsMissingReturn
+[ RUN      ] NrqDialectTest.RegisterAndCreateOp
+[       OK ] NrqDialectTest.RegisterAndCreateOp
+[ RUN      ] CliTest.ParseVersionAndHelp
+[       OK ] CliTest.ParseVersionAndHelp
+[ RUN      ] CliTest.ParseBuildCommand
+[       OK ] CliTest.ParseBuildCommand
+[ RUN      ] CliTest.ParseRunCommandWithTrailingArgs
+[       OK ] CliTest.ParseRunCommandWithTrailingArgs
+[ RUN      ] CliTest.CheckRejectsInvalidEmitKind
+[       OK ] CliTest.CheckRejectsInvalidEmitKind
+[ RUN      ] CliTest.RejectsUnknownOption
+[       OK ] CliTest.RejectsUnknownOption
+[==========] 55 tests ran.
+[  PASSED  ] 55 tests.
+<end of output>
+Test time =   0.11 sec
+----------------------------------------------------------
+Test Passed.
+"nirqoba_unit_tests" end time: Nov 01 16:04 Bangladesh Standard Time
+"nirqoba_unit_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Nov 01 16:04 Bangladesh Standard Time

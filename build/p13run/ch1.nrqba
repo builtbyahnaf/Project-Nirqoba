@@ -1,0 +1,24 @@
+async int function producer(Channel<int> ch) {
+    bool first = await channel.send(ch, 41);
+    bool second = await channel.send(ch, 42);
+    channel.close(ch);
+    return 1;
+}
+
+int function main() {
+    var ch = channel.create<int>(2);
+    defer channel.release(ch);
+    task_scope {
+        Task<int> p = launch producer(ch);
+        var value = 0;
+        bool got = await channel.receive(ch, &value);
+        print(value);
+        got = await channel.receive(ch, &value);
+        print(value);
+        got = await channel.receive(ch, &value);
+        print(got);
+        int code = await p;
+        print(code);
+    }
+    return 0;
+}

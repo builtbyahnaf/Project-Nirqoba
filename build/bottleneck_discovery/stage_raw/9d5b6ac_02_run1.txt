@@ -1,0 +1,9 @@
+PROBE collections 41
+PROBE begin_ms 19.287
+PROBE mark_ms 2257.019
+PROBE sweep_ms 862.691
+PROBE finish_ms 0.076
+PROBE mark_calls 191762
+PROBE sweep_calls 38401
+PROBE zero_bits 0
+PROBE set_bits 83886040

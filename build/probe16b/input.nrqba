@@ -1,0 +1,8 @@
+int function main() {
+  var line = input();
+  print(line);
+  print(line.length);
+  var second = input("prompt> ");
+  print(second);
+  return 0;
+}

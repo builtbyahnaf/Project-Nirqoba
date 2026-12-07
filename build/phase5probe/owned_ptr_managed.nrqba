@@ -1,0 +1,15 @@
+struct Node {
+    int value;
+    managed<Node> child;
+}
+
+int function main() {
+    var holder = memory.allocate<Node>(64);
+    var child = array.allocate<Node>(1);
+    child[0].value = 73;
+    (*holder).child = child;
+    child = array.allocate<Node>(1);
+    gc.collect();
+    gc.collect();
+    return (*holder).child[0].value;
+}

@@ -1,0 +1,400 @@
+'vswhere.exe' is not recognized as an internal or external command,
+operable program or batch file.
+[1/115] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[2/115] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[3/114] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[4/114] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[5/110] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\SymbolTable.cpp" for CXX dependencies
+[6/110] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Frontend\AstPrinter.cpp" for CXX dependencies
+[7/110] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\tir_test.cpp" for CXX dependencies
+[8/110] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Frontend\Parser.cpp" for CXX dependencies
+[9/110] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Driver\ModuleResolver.cpp" for CXX dependencies
+[10/110] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Builder.cpp" for CXX dependencies
+[11/110] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\parser_test.cpp" for CXX dependencies
+[12/110] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\sema_test.cpp" for CXX dependencies
+[13/110] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\ownership_test.cpp" for CXX dependencies
+[14/110] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp" for CXX dependencies
+[15/110] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\lifetime_analysis_test.cpp" for CXX dependencies
+[16/110] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\mlir_pipeline_test.cpp" for CXX dependencies
+[17/110] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Driver\CompilationPipeline.cpp" for CXX dependencies
+[18/110] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[19/58] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[20/35] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\sema_test.cpp.obj
+FAILED: [code=2] tests/CMakeFiles/nirqoba_unit_tests.dir/unit/sema_test.cpp.obj 
+"C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64\cl.exe"  /nologo /TP -DNOMINMAX -DNRQ_RUNTIME_DEBUG_ENABLED=1 -DUNICODE -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\include" -I"D:\Actual Project Files\Project Nirqoba\tests\support" -I"D:\Actual Project Files\Project Nirqoba\runtime\src" -I"D:\Actual Project Files\Project Nirqoba\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\runtime\include" -external:I"D:\Actual Project Files\Project Nirqoba\toolchain\llvm-23.1.4\include" -external:W0 /DWIN32 /D_WINDOWS   /Zc:inline /Zc:preprocessor /Zc:__cplusplus /Oi /bigobj /permissive- -wd4146 -wd4244 -wd4267 -wd4456 -wd4457 -wd4458 -wd4459 -wd4624 -wd4100 -wd4127 -wd4505 -wd4702 -wd4245 -wd4310 -wd4701 -wd4703 -wd4389 -wd4805 -wd4577 -wd4319 -wd4324 -wd4251 -wd4275 -w14062 -we4238 /Gw /O2 /Ob1 /DNDEBUG -std:c++20 -MD -Zi   -DNOMINMAX -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -DUNICODE -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS /W4 /permissive- /EHsc /wd4100 /wd4127 /wd4244 /wd4267 /wd4996 /showIncludes @tests\CMakeFiles\nirqoba_unit_tests.dir\unit\sema_test.cpp.obj.modmap /Fotests\CMakeFiles\nirqoba_unit_tests.dir\unit\sema_test.cpp.obj /Fdtests\CMakeFiles\nirqoba_unit_tests.dir\ /FS -c "D:\Actual Project Files\Project Nirqoba\tests\unit\sema_test.cpp"
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(180): error C2535: 'void nirq::TypeChecker::register_interfaces(nirq::Program &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(176): note: see declaration of 'nirq::TypeChecker::register_interfaces'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(181): error C2535: 'void nirq::TypeChecker::check_impls(nirq::Program &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(177): note: see declaration of 'nirq::TypeChecker::check_impls'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(212): error C2011: 'nirq::TypeChecker::InterfaceInfo': 'struct' type redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(219): error C2011: 'nirq::TypeChecker::ImplInfo': 'struct' type redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(198): note: see declaration of 'nirq::TypeChecker::ImplInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(224): error C2535: 'const nirq::TypeChecker::InterfaceInfo *nirq::TypeChecker::find_interface(const std::string &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(203): note: see declaration of 'nirq::TypeChecker::find_interface'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(226): error C2535: 'nirq::Type nirq::TypeChecker::interface_object_type(const std::string &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(205): note: see declaration of 'nirq::TypeChecker::interface_object_type'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(227): error C2535: 'const nirq::TypeChecker::InterfaceInfo *nirq::TypeChecker::interface_of(const nirq::Type &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(206): note: see declaration of 'nirq::TypeChecker::interface_of'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(230): error C2535: 'bool nirq::TypeChecker::interface_accepts(const nirq::Type &,const nirq::Type &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(209): note: see declaration of 'nirq::TypeChecker::interface_accepts'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(518): error C2086: 'std::unordered_map<std::string,nirq::TypeChecker::InterfaceInfo,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,nirq::TypeChecker::InterfaceInfo>>> nirq::TypeChecker::interfaces_': redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(519): error C2086: 'std::unordered_map<std::string,nirq::TypeChecker::ImplInfo,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,nirq::TypeChecker::ImplInfo>>> nirq::TypeChecker::impls_': redefinition
+[21/35] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\lifetime_analysis_test.cpp.obj
+FAILED: [code=2] tests/CMakeFiles/nirqoba_unit_tests.dir/unit/lifetime_analysis_test.cpp.obj 
+"C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64\cl.exe"  /nologo /TP -DNOMINMAX -DNRQ_RUNTIME_DEBUG_ENABLED=1 -DUNICODE -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\include" -I"D:\Actual Project Files\Project Nirqoba\tests\support" -I"D:\Actual Project Files\Project Nirqoba\runtime\src" -I"D:\Actual Project Files\Project Nirqoba\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\runtime\include" -external:I"D:\Actual Project Files\Project Nirqoba\toolchain\llvm-23.1.4\include" -external:W0 /DWIN32 /D_WINDOWS   /Zc:inline /Zc:preprocessor /Zc:__cplusplus /Oi /bigobj /permissive- -wd4146 -wd4244 -wd4267 -wd4456 -wd4457 -wd4458 -wd4459 -wd4624 -wd4100 -wd4127 -wd4505 -wd4702 -wd4245 -wd4310 -wd4701 -wd4703 -wd4389 -wd4805 -wd4577 -wd4319 -wd4324 -wd4251 -wd4275 -w14062 -we4238 /Gw /O2 /Ob1 /DNDEBUG -std:c++20 -MD -Zi   -DNOMINMAX -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -DUNICODE -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS /W4 /permissive- /EHsc /wd4100 /wd4127 /wd4244 /wd4267 /wd4996 /showIncludes @tests\CMakeFiles\nirqoba_unit_tests.dir\unit\lifetime_analysis_test.cpp.obj.modmap /Fotests\CMakeFiles\nirqoba_unit_tests.dir\unit\lifetime_analysis_test.cpp.obj /Fdtests\CMakeFiles\nirqoba_unit_tests.dir\ /FS -c "D:\Actual Project Files\Project Nirqoba\tests\unit\lifetime_analysis_test.cpp"
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(180): error C2535: 'void nirq::TypeChecker::register_interfaces(nirq::Program &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(176): note: see declaration of 'nirq::TypeChecker::register_interfaces'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(181): error C2535: 'void nirq::TypeChecker::check_impls(nirq::Program &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(177): note: see declaration of 'nirq::TypeChecker::check_impls'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(212): error C2011: 'nirq::TypeChecker::InterfaceInfo': 'struct' type redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(219): error C2011: 'nirq::TypeChecker::ImplInfo': 'struct' type redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(198): note: see declaration of 'nirq::TypeChecker::ImplInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(224): error C2535: 'const nirq::TypeChecker::InterfaceInfo *nirq::TypeChecker::find_interface(const std::string &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(203): note: see declaration of 'nirq::TypeChecker::find_interface'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(226): error C2535: 'nirq::Type nirq::TypeChecker::interface_object_type(const std::string &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(205): note: see declaration of 'nirq::TypeChecker::interface_object_type'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(227): error C2535: 'const nirq::TypeChecker::InterfaceInfo *nirq::TypeChecker::interface_of(const nirq::Type &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(206): note: see declaration of 'nirq::TypeChecker::interface_of'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(230): error C2535: 'bool nirq::TypeChecker::interface_accepts(const nirq::Type &,const nirq::Type &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(209): note: see declaration of 'nirq::TypeChecker::interface_accepts'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(518): error C2086: 'std::unordered_map<std::string,nirq::TypeChecker::InterfaceInfo,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,nirq::TypeChecker::InterfaceInfo>>> nirq::TypeChecker::interfaces_': redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(519): error C2086: 'std::unordered_map<std::string,nirq::TypeChecker::ImplInfo,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,nirq::TypeChecker::ImplInfo>>> nirq::TypeChecker::impls_': redefinition
+[22/35] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\tir_test.cpp.obj
+FAILED: [code=2] tests/CMakeFiles/nirqoba_unit_tests.dir/unit/tir_test.cpp.obj 
+"C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64\cl.exe"  /nologo /TP -DNOMINMAX -DNRQ_RUNTIME_DEBUG_ENABLED=1 -DUNICODE -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\include" -I"D:\Actual Project Files\Project Nirqoba\tests\support" -I"D:\Actual Project Files\Project Nirqoba\runtime\src" -I"D:\Actual Project Files\Project Nirqoba\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\runtime\include" -external:I"D:\Actual Project Files\Project Nirqoba\toolchain\llvm-23.1.4\include" -external:W0 /DWIN32 /D_WINDOWS   /Zc:inline /Zc:preprocessor /Zc:__cplusplus /Oi /bigobj /permissive- -wd4146 -wd4244 -wd4267 -wd4456 -wd4457 -wd4458 -wd4459 -wd4624 -wd4100 -wd4127 -wd4505 -wd4702 -wd4245 -wd4310 -wd4701 -wd4703 -wd4389 -wd4805 -wd4577 -wd4319 -wd4324 -wd4251 -wd4275 -w14062 -we4238 /Gw /O2 /Ob1 /DNDEBUG -std:c++20 -MD -Zi   -DNOMINMAX -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -DUNICODE -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS /W4 /permissive- /EHsc /wd4100 /wd4127 /wd4244 /wd4267 /wd4996 /showIncludes @tests\CMakeFiles\nirqoba_unit_tests.dir\unit\tir_test.cpp.obj.modmap /Fotests\CMakeFiles\nirqoba_unit_tests.dir\unit\tir_test.cpp.obj /Fdtests\CMakeFiles\nirqoba_unit_tests.dir\ /FS -c "D:\Actual Project Files\Project Nirqoba\tests\unit\tir_test.cpp"
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(180): error C2535: 'void nirq::TypeChecker::register_interfaces(nirq::Program &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(176): note: see declaration of 'nirq::TypeChecker::register_interfaces'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(181): error C2535: 'void nirq::TypeChecker::check_impls(nirq::Program &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(177): note: see declaration of 'nirq::TypeChecker::check_impls'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(212): error C2011: 'nirq::TypeChecker::InterfaceInfo': 'struct' type redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(219): error C2011: 'nirq::TypeChecker::ImplInfo': 'struct' type redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(198): note: see declaration of 'nirq::TypeChecker::ImplInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(224): error C2535: 'const nirq::TypeChecker::InterfaceInfo *nirq::TypeChecker::find_interface(const std::string &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(203): note: see declaration of 'nirq::TypeChecker::find_interface'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(226): error C2535: 'nirq::Type nirq::TypeChecker::interface_object_type(const std::string &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(205): note: see declaration of 'nirq::TypeChecker::interface_object_type'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(227): error C2535: 'const nirq::TypeChecker::InterfaceInfo *nirq::TypeChecker::interface_of(const nirq::Type &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(206): note: see declaration of 'nirq::TypeChecker::interface_of'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(230): error C2535: 'bool nirq::TypeChecker::interface_accepts(const nirq::Type &,const nirq::Type &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(209): note: see declaration of 'nirq::TypeChecker::interface_accepts'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(518): error C2086: 'std::unordered_map<std::string,nirq::TypeChecker::InterfaceInfo,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,nirq::TypeChecker::InterfaceInfo>>> nirq::TypeChecker::interfaces_': redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(519): error C2086: 'std::unordered_map<std::string,nirq::TypeChecker::ImplInfo,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,nirq::TypeChecker::ImplInfo>>> nirq::TypeChecker::impls_': redefinition
+[23/35] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\SymbolTable.cpp.obj
+[24/35] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\ownership_test.cpp.obj
+FAILED: [code=2] tests/CMakeFiles/nirqoba_unit_tests.dir/unit/ownership_test.cpp.obj 
+"C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64\cl.exe"  /nologo /TP -DNOMINMAX -DNRQ_RUNTIME_DEBUG_ENABLED=1 -DUNICODE -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\include" -I"D:\Actual Project Files\Project Nirqoba\tests\support" -I"D:\Actual Project Files\Project Nirqoba\runtime\src" -I"D:\Actual Project Files\Project Nirqoba\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\runtime\include" -external:I"D:\Actual Project Files\Project Nirqoba\toolchain\llvm-23.1.4\include" -external:W0 /DWIN32 /D_WINDOWS   /Zc:inline /Zc:preprocessor /Zc:__cplusplus /Oi /bigobj /permissive- -wd4146 -wd4244 -wd4267 -wd4456 -wd4457 -wd4458 -wd4459 -wd4624 -wd4100 -wd4127 -wd4505 -wd4702 -wd4245 -wd4310 -wd4701 -wd4703 -wd4389 -wd4805 -wd4577 -wd4319 -wd4324 -wd4251 -wd4275 -w14062 -we4238 /Gw /O2 /Ob1 /DNDEBUG -std:c++20 -MD -Zi   -DNOMINMAX -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -DUNICODE -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS /W4 /permissive- /EHsc /wd4100 /wd4127 /wd4244 /wd4267 /wd4996 /showIncludes @tests\CMakeFiles\nirqoba_unit_tests.dir\unit\ownership_test.cpp.obj.modmap /Fotests\CMakeFiles\nirqoba_unit_tests.dir\unit\ownership_test.cpp.obj /Fdtests\CMakeFiles\nirqoba_unit_tests.dir\ /FS -c "D:\Actual Project Files\Project Nirqoba\tests\unit\ownership_test.cpp"
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(180): error C2535: 'void nirq::TypeChecker::register_interfaces(nirq::Program &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(176): note: see declaration of 'nirq::TypeChecker::register_interfaces'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(181): error C2535: 'void nirq::TypeChecker::check_impls(nirq::Program &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(177): note: see declaration of 'nirq::TypeChecker::check_impls'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(212): error C2011: 'nirq::TypeChecker::InterfaceInfo': 'struct' type redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(219): error C2011: 'nirq::TypeChecker::ImplInfo': 'struct' type redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(198): note: see declaration of 'nirq::TypeChecker::ImplInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(224): error C2535: 'const nirq::TypeChecker::InterfaceInfo *nirq::TypeChecker::find_interface(const std::string &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(203): note: see declaration of 'nirq::TypeChecker::find_interface'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(226): error C2535: 'nirq::Type nirq::TypeChecker::interface_object_type(const std::string &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(205): note: see declaration of 'nirq::TypeChecker::interface_object_type'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(227): error C2535: 'const nirq::TypeChecker::InterfaceInfo *nirq::TypeChecker::interface_of(const nirq::Type &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(206): note: see declaration of 'nirq::TypeChecker::interface_of'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(230): error C2535: 'bool nirq::TypeChecker::interface_accepts(const nirq::Type &,const nirq::Type &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(209): note: see declaration of 'nirq::TypeChecker::interface_accepts'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(518): error C2086: 'std::unordered_map<std::string,nirq::TypeChecker::InterfaceInfo,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,nirq::TypeChecker::InterfaceInfo>>> nirq::TypeChecker::interfaces_': redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(519): error C2086: 'std::unordered_map<std::string,nirq::TypeChecker::ImplInfo,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,nirq::TypeChecker::ImplInfo>>> nirq::TypeChecker::impls_': redefinition
+[25/35] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\parser_test.cpp.obj
+[26/35] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Frontend\AstPrinter.cpp.obj
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Frontend\AstPrinter.cpp(350): warning C4062: enumerator 'nirq::Stmt::Kind::Fallback' in switch of enum 'nirq::Stmt::Kind' is not handled
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Frontend/Ast.h(586): note: see declaration of 'nirq::Stmt::Kind'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Frontend\AstPrinter.cpp(350): warning C4062: enumerator 'nirq::Stmt::Kind::Resolve' in switch of enum 'nirq::Stmt::Kind' is not handled
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Frontend/Ast.h(586): note: see declaration of 'nirq::Stmt::Kind'
+[27/35] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\TypeChecker.cpp.obj
+FAILED: [code=2] compiler/CMakeFiles/nirqoba_compiler_lib.dir/lib/Sema/TypeChecker.cpp.obj 
+"C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64\cl.exe"  /nologo /TP -DNOMINMAX -DUNICODE -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\include" -I"D:\Actual Project Files\Project Nirqoba\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\compiler\..\runtime\include" -external:I"D:\Actual Project Files\Project Nirqoba\toolchain\llvm-23.1.4\include" -external:W0 /DWIN32 /D_WINDOWS   /Zc:inline /Zc:preprocessor /Zc:__cplusplus /Oi /bigobj /permissive- -wd4146 -wd4244 -wd4267 -wd4456 -wd4457 -wd4458 -wd4459 -wd4624 -wd4100 -wd4127 -wd4505 -wd4702 -wd4245 -wd4310 -wd4701 -wd4703 -wd4389 -wd4805 -wd4577 -wd4319 -wd4324 -wd4251 -wd4275 -w14062 -we4238 /Gw /O2 /Ob1 /DNDEBUG -std:c++20 -MD -Zi   -DNOMINMAX -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -DUNICODE -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS /W4 /permissive- /EHsc /wd4100 /wd4127 /wd4244 /wd4267 /wd4996 /showIncludes @compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\TypeChecker.cpp.obj.modmap /Focompiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\TypeChecker.cpp.obj /Fdcompiler\CMakeFiles\nirqoba_compiler_lib.dir\nirqoba_compiler_lib.pdb /FS -c "D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp"
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(180): error C2535: 'void nirq::TypeChecker::register_interfaces(nirq::Program &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(176): note: see declaration of 'nirq::TypeChecker::register_interfaces'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(181): error C2535: 'void nirq::TypeChecker::check_impls(nirq::Program &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(177): note: see declaration of 'nirq::TypeChecker::check_impls'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(212): error C2011: 'nirq::TypeChecker::InterfaceInfo': 'struct' type redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(219): error C2011: 'nirq::TypeChecker::ImplInfo': 'struct' type redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(198): note: see declaration of 'nirq::TypeChecker::ImplInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(224): error C2535: 'const nirq::TypeChecker::InterfaceInfo *nirq::TypeChecker::find_interface(const std::string &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(203): note: see declaration of 'nirq::TypeChecker::find_interface'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(226): error C2535: 'nirq::Type nirq::TypeChecker::interface_object_type(const std::string &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(205): note: see declaration of 'nirq::TypeChecker::interface_object_type'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(227): error C2535: 'const nirq::TypeChecker::InterfaceInfo *nirq::TypeChecker::interface_of(const nirq::Type &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(206): note: see declaration of 'nirq::TypeChecker::interface_of'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(230): error C2535: 'bool nirq::TypeChecker::interface_accepts(const nirq::Type &,const nirq::Type &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(209): note: see declaration of 'nirq::TypeChecker::interface_accepts'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(518): error C2086: 'std::unordered_map<std::string,nirq::TypeChecker::InterfaceInfo,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,nirq::TypeChecker::InterfaceInfo>>> nirq::TypeChecker::interfaces_': redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(519): error C2086: 'std::unordered_map<std::string,nirq::TypeChecker::ImplInfo,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,nirq::TypeChecker::ImplInfo>>> nirq::TypeChecker::impls_': redefinition
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\utility(530): error C2079: 'std::pair<const std::string,nirq::TypeChecker::InterfaceInfo>::second' uses undefined struct 'nirq::TypeChecker::InterfaceInfo'
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\utility(530): note: the template instantiation context (the oldest one first) is
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(796): note: see reference to class template instantiation 'std::pair<const std::string,nirq::TypeChecker::InterfaceInfo>' being compiled
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(796): error C2440: 'return': cannot convert from 'const <error type> *' to 'const nirq::TypeChecker::InterfaceInfo *'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(796): note: Types pointed to are unrelated; conversion requires reinterpret_cast, C-style cast or parenthesized function-style cast
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(800): error C2440: 'return': cannot convert from 'const <error type> *' to 'const nirq::TypeChecker::InterfaceInfo *'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(800): note: Types pointed to are unrelated; conversion requires reinterpret_cast, C-style cast or parenthesized function-style cast
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(803): error C2440: 'return': cannot convert from 'const <error type> *' to 'const nirq::TypeChecker::InterfaceInfo *'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(803): note: Types pointed to are unrelated; conversion requires reinterpret_cast, C-style cast or parenthesized function-style cast
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(800): warning C4390: ';': empty controlled statement found; is this the intent?
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(819): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(819): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(823): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(819): warning C4390: ';': empty controlled statement found; is this the intent?
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(830): error C2079: 'info' uses undefined struct 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(872): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(870): error C2660: 'nirq::DiagnosticEngine::error': function does not take 2 arguments
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Diagnostics/DiagnosticEngine.h(22): note: see declaration of 'nirq::DiagnosticEngine::error'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(870): note: while trying to match the argument list '(const char *const , const nirq::SourceLocation)'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(876): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(880): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(878): error C2660: 'nirq::DiagnosticEngine::error': function does not take 2 arguments
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Diagnostics/DiagnosticEngine.h(22): note: see declaration of 'nirq::DiagnosticEngine::error'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(878): note: while trying to match the argument list '(const char *const , const nirq::SourceLocation)'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(884): error C2079: 'info' uses undefined struct 'nirq::TypeChecker::ImplInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(885): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(898): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(898): error C2143: syntax error: missing ';' before ':'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(898): error C2143: syntax error: missing ';' before ')'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(899): error C2737: 'implemented': const object must be initialized
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(900): error C3536: 'implemented': cannot be used before it is initialized
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(902): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(902): error C2143: syntax error: missing ';' before ':'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(902): error C2143: syntax error: missing ';' before ')'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(907): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(906): error C2660: 'nirq::DiagnosticEngine::error': function does not take 2 arguments
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Diagnostics/DiagnosticEngine.h(22): note: see declaration of 'nirq::DiagnosticEngine::error'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(906): note: while trying to match the argument list '(const char *const , const nirq::SourceLocation)'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(913): error C2530: 'body': references must be initialized
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(947): error C2530: 'entry': references must be initialized
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(947): error C3531: 'entry': a symbol whose type contains 'auto' must have an initializer
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(947): error C2143: syntax error: missing ';' before ':'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(947): error C2143: syntax error: missing ';' before ')'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(948): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(951): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(949): error C2660: 'nirq::DiagnosticEngine::error': function does not take 1 arguments
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Diagnostics/DiagnosticEngine.h(22): note: see declaration of 'nirq::DiagnosticEngine::error'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(949): note: while trying to match the argument list '(const char *const )'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(960): error C2027: use of undefined type 'nirq::TypeChecker::ImplInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(198): note: see declaration of 'nirq::TypeChecker::ImplInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(960): error C2530: 'entry': references must be initialized
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(960): error C3531: 'entry': a symbol whose type contains 'auto' must have an initializer
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(960): error C2143: syntax error: missing ';' before ':'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(960): error C2027: use of undefined type 'nirq::TypeChecker::ImplInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(198): note: see declaration of 'nirq::TypeChecker::ImplInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(960): error C2143: syntax error: missing ';' before ')'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): error C7732: expected an expression before ']'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): error C2679: binary '[': no operator found which takes a right-hand operand of type 'int' (or there is no acceptable conversion)
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\unordered_map(429): note: could be 'const nirq::FunctionDecl *&std::unordered_map<std::string,const nirq::FunctionDecl *,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,const nirq::FunctionDecl *>>>::operator [](const std::basic_string<char,std::char_traits<char>,std::allocator<char>> &)'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: 'const nirq::FunctionDecl *&std::unordered_map<std::string,const nirq::FunctionDecl *,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,const nirq::FunctionDecl *>>>::operator [](const std::basic_string<char,std::char_traits<char>,std::allocator<char>> &)': cannot convert argument 2 from 'int' to 'const std::basic_string<char,std::char_traits<char>,std::allocator<char>> &'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: Reason: cannot convert from 'int' to 'const std::basic_string<char,std::char_traits<char>,std::allocator<char>>'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string': no overloaded function could convert all the argument types
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\xstring(818): note: could be 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const )'
+        with
+        [
+            _Elem=char
+        ]
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const )': cannot convert argument 1 from 'int' to 'const _Elem *const '
+        with
+        [
+            _Elem=char
+        ]
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: Conversion from integral type to pointer type requires reinterpret_cast, C-style cast or parenthesized function-style cast
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\xstring(1390): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::initializer_list<_Elem>,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::initializer_list<_Elem>,const _Alloc &)': cannot convert argument 1 from 'int' to 'std::initializer_list<_Elem>'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+        and
+        [
+            _Elem=char
+        ]
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: Conversion requires a second user-defined-conversion operator or constructor
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\xstring(1207): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Ty &,const unsigned __int64,const unsigned __int64,const _Alloc &)'
+        with
+        [
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\xstring(848): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(_Iter,_Iter,const _Alloc &)'
+        with
+        [
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\xstring(842): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const unsigned __int64,const _Elem,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\xstring(825): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const ,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\xstring(812): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const ,const unsigned __int64,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: while trying to match the argument list '(int)'
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\unordered_map(256): note: or       'const nirq::FunctionDecl *&std::unordered_map<std::string,const nirq::FunctionDecl *,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,const nirq::FunctionDecl *>>>::operator [](std::basic_string<char,std::char_traits<char>,std::allocator<char>> &&)'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: 'const nirq::FunctionDecl *&std::unordered_map<std::string,const nirq::FunctionDecl *,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,const nirq::FunctionDecl *>>>::operator [](std::basic_string<char,std::char_traits<char>,std::allocator<char>> &&)': cannot convert argument 2 from 'int' to 'std::basic_string<char,std::char_traits<char>,std::allocator<char>> &&'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: Reason: cannot convert from 'int' to 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string': no overloaded function could convert all the argument types
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\xstring(818): note: could be 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const )'
+        with
+        [
+            _Elem=char
+        ]
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const )': cannot convert argument 1 from 'int' to 'const _Elem *const '
+        with
+        [
+            _Elem=char
+        ]
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: Conversion from integral type to pointer type requires reinterpret_cast, C-style cast or parenthesized function-style cast
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\xstring(1390): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::initializer_list<_Elem>,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::initializer_list<_Elem>,const _Alloc &)': cannot convert argument 1 from 'int' to 'std::initializer_list<_Elem>'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+        and
+        [
+            _Elem=char
+        ]
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: Conversion requires a second user-defined-conversion operator or constructor
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\xstring(1207): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Ty &,const unsigned __int64,const unsigned __int64,const _Alloc &)'
+        with
+        [
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\xstring(848): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(_Iter,_Iter,const _Alloc &)'
+        with
+        [
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\xstring(842): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const unsigned __int64,const _Elem,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\xstring(825): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const ,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\include\xstring(812): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const ,const unsigned __int64,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: while trying to match the argument list '(int)'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(961): note: while trying to match the argument list '(std::unordered_map<std::string,const nirq::FunctionDecl *,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,const nirq::FunctionDecl *>>>, int)'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(6908): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(6907): warning C4390: ';': empty controlled statement found; is this the intent?
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(8440): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(8440): error C2737: 'method': const object must be initialized
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(8441): error C3536: 'method': cannot be used before it is initialized
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(8441): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(8443): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(8442): error C2660: 'nirq::DiagnosticEngine::error': function does not take 2 arguments
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Diagnostics/DiagnosticEngine.h(22): note: see declaration of 'nirq::DiagnosticEngine::error'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(8442): note: while trying to match the argument list '(const char *const , const nirq::SourceLocation)'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(8447): error C2027: use of undefined type 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(8447): error C7732: expected an expression before ']'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp(8447): error C2530: 'signature': references must be initialized
+[28/35] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Driver\ModuleResolver.cpp.obj
+[29/35] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Driver\CompilationPipeline.cpp.obj
+FAILED: [code=2] compiler/CMakeFiles/nirqoba_compiler_lib.dir/lib/Driver/CompilationPipeline.cpp.obj 
+"C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64\cl.exe"  /nologo /TP -DNOMINMAX -DUNICODE -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\include" -I"D:\Actual Project Files\Project Nirqoba\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\compiler\..\runtime\include" -external:I"D:\Actual Project Files\Project Nirqoba\toolchain\llvm-23.1.4\include" -external:W0 /DWIN32 /D_WINDOWS   /Zc:inline /Zc:preprocessor /Zc:__cplusplus /Oi /bigobj /permissive- -wd4146 -wd4244 -wd4267 -wd4456 -wd4457 -wd4458 -wd4459 -wd4624 -wd4100 -wd4127 -wd4505 -wd4702 -wd4245 -wd4310 -wd4701 -wd4703 -wd4389 -wd4805 -wd4577 -wd4319 -wd4324 -wd4251 -wd4275 -w14062 -we4238 /Gw /O2 /Ob1 /DNDEBUG -std:c++20 -MD -Zi   -DNOMINMAX -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -DUNICODE -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS /W4 /permissive- /EHsc /wd4100 /wd4127 /wd4244 /wd4267 /wd4996 /showIncludes @compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Driver\CompilationPipeline.cpp.obj.modmap /Focompiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Driver\CompilationPipeline.cpp.obj /Fdcompiler\CMakeFiles\nirqoba_compiler_lib.dir\nirqoba_compiler_lib.pdb /FS -c "D:\Actual Project Files\Project Nirqoba\compiler\lib\Driver\CompilationPipeline.cpp"
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(180): error C2535: 'void nirq::TypeChecker::register_interfaces(nirq::Program &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(176): note: see declaration of 'nirq::TypeChecker::register_interfaces'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(181): error C2535: 'void nirq::TypeChecker::check_impls(nirq::Program &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(177): note: see declaration of 'nirq::TypeChecker::check_impls'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(212): error C2011: 'nirq::TypeChecker::InterfaceInfo': 'struct' type redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(219): error C2011: 'nirq::TypeChecker::ImplInfo': 'struct' type redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(198): note: see declaration of 'nirq::TypeChecker::ImplInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(224): error C2535: 'const nirq::TypeChecker::InterfaceInfo *nirq::TypeChecker::find_interface(const std::string &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(203): note: see declaration of 'nirq::TypeChecker::find_interface'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(226): error C2535: 'nirq::Type nirq::TypeChecker::interface_object_type(const std::string &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(205): note: see declaration of 'nirq::TypeChecker::interface_object_type'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(227): error C2535: 'const nirq::TypeChecker::InterfaceInfo *nirq::TypeChecker::interface_of(const nirq::Type &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(206): note: see declaration of 'nirq::TypeChecker::interface_of'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(230): error C2535: 'bool nirq::TypeChecker::interface_accepts(const nirq::Type &,const nirq::Type &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(209): note: see declaration of 'nirq::TypeChecker::interface_accepts'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(518): error C2086: 'std::unordered_map<std::string,nirq::TypeChecker::InterfaceInfo,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,nirq::TypeChecker::InterfaceInfo>>> nirq::TypeChecker::interfaces_': redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(519): error C2086: 'std::unordered_map<std::string,nirq::TypeChecker::ImplInfo,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,nirq::TypeChecker::ImplInfo>>> nirq::TypeChecker::impls_': redefinition
+[30/35] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Frontend\Parser.cpp.obj
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Frontend\Parser.cpp(361): warning C4062: enumerator 'nirq::Stmt::Kind::Fallback' in switch of enum 'nirq::Stmt::Kind' is not handled
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Frontend/Ast.h(586): note: see declaration of 'nirq::Stmt::Kind'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Frontend\Parser.cpp(361): warning C4062: enumerator 'nirq::Stmt::Kind::Resolve' in switch of enum 'nirq::Stmt::Kind' is not handled
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Frontend/Ast.h(586): note: see declaration of 'nirq::Stmt::Kind'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Frontend\Parser.cpp(443): warning C4062: enumerator 'nirq::Expr::Kind::Is' in switch of enum 'nirq::Expr::Kind' is not handled
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Frontend/Ast.h(19): note: see declaration of 'nirq::Expr::Kind'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Frontend\Parser.cpp(443): warning C4062: enumerator 'nirq::Expr::Kind::Attempt' in switch of enum 'nirq::Expr::Kind' is not handled
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Frontend/Ast.h(19): note: see declaration of 'nirq::Expr::Kind'
+[31/35] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\Builder.cpp.obj
+D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Builder.cpp(2507): warning C4062: enumerator 'nirq::Stmt::Kind::StreamFor' in switch of enum 'nirq::Stmt::Kind' is not handled
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Frontend/Ast.h(586): note: see declaration of 'nirq::Stmt::Kind'
+[32/35] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\mlir_pipeline_test.cpp.obj
+FAILED: [code=2] tests/CMakeFiles/nirqoba_unit_tests.dir/unit/mlir_pipeline_test.cpp.obj 
+"C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64\cl.exe"  /nologo /TP -DNOMINMAX -DNRQ_RUNTIME_DEBUG_ENABLED=1 -DUNICODE -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\include" -I"D:\Actual Project Files\Project Nirqoba\tests\support" -I"D:\Actual Project Files\Project Nirqoba\runtime\src" -I"D:\Actual Project Files\Project Nirqoba\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\runtime\include" -external:I"D:\Actual Project Files\Project Nirqoba\toolchain\llvm-23.1.4\include" -external:W0 /DWIN32 /D_WINDOWS   /Zc:inline /Zc:preprocessor /Zc:__cplusplus /Oi /bigobj /permissive- -wd4146 -wd4244 -wd4267 -wd4456 -wd4457 -wd4458 -wd4459 -wd4624 -wd4100 -wd4127 -wd4505 -wd4702 -wd4245 -wd4310 -wd4701 -wd4703 -wd4389 -wd4805 -wd4577 -wd4319 -wd4324 -wd4251 -wd4275 -w14062 -we4238 /Gw /O2 /Ob1 /DNDEBUG -std:c++20 -MD -Zi   -DNOMINMAX -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -DUNICODE -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS /W4 /permissive- /EHsc /wd4100 /wd4127 /wd4244 /wd4267 /wd4996 /showIncludes @tests\CMakeFiles\nirqoba_unit_tests.dir\unit\mlir_pipeline_test.cpp.obj.modmap /Fotests\CMakeFiles\nirqoba_unit_tests.dir\unit\mlir_pipeline_test.cpp.obj /Fdtests\CMakeFiles\nirqoba_unit_tests.dir\ /FS -c "D:\Actual Project Files\Project Nirqoba\tests\unit\mlir_pipeline_test.cpp"
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(180): error C2535: 'void nirq::TypeChecker::register_interfaces(nirq::Program &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(176): note: see declaration of 'nirq::TypeChecker::register_interfaces'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(181): error C2535: 'void nirq::TypeChecker::check_impls(nirq::Program &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(177): note: see declaration of 'nirq::TypeChecker::check_impls'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(212): error C2011: 'nirq::TypeChecker::InterfaceInfo': 'struct' type redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(191): note: see declaration of 'nirq::TypeChecker::InterfaceInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(219): error C2011: 'nirq::TypeChecker::ImplInfo': 'struct' type redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(198): note: see declaration of 'nirq::TypeChecker::ImplInfo'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(224): error C2535: 'const nirq::TypeChecker::InterfaceInfo *nirq::TypeChecker::find_interface(const std::string &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(203): note: see declaration of 'nirq::TypeChecker::find_interface'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(226): error C2535: 'nirq::Type nirq::TypeChecker::interface_object_type(const std::string &)': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(205): note: see declaration of 'nirq::TypeChecker::interface_object_type'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(227): error C2535: 'const nirq::TypeChecker::InterfaceInfo *nirq::TypeChecker::interface_of(const nirq::Type &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(206): note: see declaration of 'nirq::TypeChecker::interface_of'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(230): error C2535: 'bool nirq::TypeChecker::interface_accepts(const nirq::Type &,const nirq::Type &) const': member function already defined or declared
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(209): note: see declaration of 'nirq::TypeChecker::interface_accepts'
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(518): error C2086: 'std::unordered_map<std::string,nirq::TypeChecker::InterfaceInfo,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,nirq::TypeChecker::InterfaceInfo>>> nirq::TypeChecker::interfaces_': redefinition
+D:\Actual Project Files\Project Nirqoba\compiler\include\nirqoba/Sema/TypeChecker.h(519): error C2086: 'std::unordered_map<std::string,nirq::TypeChecker::ImplInfo,std::hash<std::string>,std::equal_to<std::string>,std::allocator<std::pair<const std::string,nirq::TypeChecker::ImplInfo>>> nirq::TypeChecker::impls_': redefinition
+ninja: build stopped: subcommand failed.

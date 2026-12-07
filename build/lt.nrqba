@@ -1,0 +1,8 @@
+borrow source int* function alias(borrow int* value) {
+  return value;
+}
+int function main() {
+  var number = 3;
+  let pointer = alias(&number);
+  return *pointer;
+}

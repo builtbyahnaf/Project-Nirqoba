@@ -1,0 +1,11 @@
+int function main() {
+    let arena = memory.arena(4096);
+    {
+        let p = memory.allocate<int>(4, arena);
+        *p = 1;
+    }
+    memory.arena_destroy(arena);
+    let q = memory.allocate<int>(4, arena);
+    *q = 2;
+    return 42;
+}

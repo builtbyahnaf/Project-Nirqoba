@@ -1,0 +1,4 @@
+int function main() {
+  var y: int = 3;
+  return 0;
+}

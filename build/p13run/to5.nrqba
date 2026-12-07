@@ -1,0 +1,30 @@
+async int function bounded() {
+    with_timeout(10) {
+        await task.sleep(200);
+        print(111);
+    }
+    print(777);
+    return 1;
+}
+
+async int function within() {
+    with_timeout(5000) {
+        await task.sleep(5);
+        print(222);
+    }
+    print(333);
+    return 5;
+}
+
+int function main() {
+    task_scope {
+        Task<int> b = launch bounded();
+        print(await b);
+    }
+    print(task.scope_error());
+    task_scope {
+        Task<int> w = launch within();
+        print(await w);
+    }
+    return 0;
+}

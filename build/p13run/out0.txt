@@ -1,0 +1,6 @@
+build/p13run/ch0.nrqba:9:15: error[NRQ3015]: cannot initialize 'got' of type 'int' with a value of type 'bool'
+    int got = channel.try_receive(ch, &value);
+              ^~~~~~~
+build/p13run/ch0.nrqba:12:11: error[NRQ3015]: cannot assign a value of type 'bool' to target of type 'int'
+    got = channel.try_receive(ch, &value);
+          ^~~~~~~
