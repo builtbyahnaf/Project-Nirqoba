@@ -477,3 +477,62 @@ public struct VkGraphicsPipelineCreateInfo {
     public VkPipeline basePipelineHandle;
     public int32 basePipelineIndex;
 }
+// Exact 36-byte `VkAttachmentDescription`, 8-byte `VkAttachmentReference`,
+// 72-byte `VkSubpassDescription`, 28-byte `VkSubpassDependency`, and
+// 64-byte `VkRenderPassCreateInfo`.
+@repr(C)
+public struct VkAttachmentDescription {
+    public VkFlags flags;
+    public int32 format;
+    public VkFlags samples;
+    public int32 loadOp;
+    public int32 storeOp;
+    public int32 stencilLoadOp;
+    public int32 stencilStoreOp;
+    public int32 initialLayout;
+    public int32 finalLayout;
+}
+
+@repr(C)
+public struct VkAttachmentReference {
+    public uint32 attachment;
+    public int32 layout;
+}
+
+@repr(C)
+public struct VkSubpassDescription {
+    public VkFlags flags;
+    public int32 pipelineBindPoint;
+    public uint32 inputAttachmentCount;
+    public ptr VkAttachmentReference pInputAttachments;
+    public uint32 colorAttachmentCount;
+    public ptr VkAttachmentReference pColorAttachments;
+    public ptr VkAttachmentReference pResolveAttachments;
+    public ptr VkAttachmentReference pDepthStencilAttachment;
+    public uint32 preserveAttachmentCount;
+    public ptr uint32 pPreserveAttachments;
+}
+
+@repr(C)
+public struct VkSubpassDependency {
+    public uint32 srcSubpass;
+    public uint32 dstSubpass;
+    public VkFlags srcStageMask;
+    public VkFlags dstStageMask;
+    public VkFlags srcAccessMask;
+    public VkFlags dstAccessMask;
+    public VkFlags dependencyFlags;
+}
+
+@repr(C)
+public struct VkRenderPassCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public uint32 attachmentCount;
+    public ptr VkAttachmentDescription pAttachments;
+    public uint32 subpassCount;
+    public ptr VkSubpassDescription pSubpasses;
+    public uint32 dependencyCount;
+    public ptr VkSubpassDependency pDependencies;
+}
