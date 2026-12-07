@@ -1,0 +1,8 @@
+[package]
+name = "import_alias_basic"
+version = "0.1.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "import_alias_basic"
+path = "src/main.nrqba"

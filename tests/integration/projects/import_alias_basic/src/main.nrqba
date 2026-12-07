@@ -1,0 +1,20 @@
+import "sub/file1" as gfxlib;
+
+int function main() {
+    print(gfxlib.CustomGfxAPI.getHardwareData());
+    print(gfxlib.CustomGfxAPI::getHardwareData());
+
+    var gfxlib.CustomGfxAPI api = gfxlib.CustomGfxAPI.create(77);
+    print(api.device_id());
+
+    let gfxlib.HardwareId hwid = 42;
+    print(hwid);
+
+    let gfxlib.GfxCaps caps = gfxlib.GfxCaps { width: 10, height: 20 };
+    print(gfxlib.compute_pixels(caps));
+
+    let gfxlib.Backend b = gfxlib.Backend.Vulkan;
+    print(b == gfxlib.Backend.Vulkan);
+    print(gfxlib.MAX_FRAMES);
+    return 0;
+}

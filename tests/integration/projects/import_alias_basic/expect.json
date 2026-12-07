@@ -1,0 +1,5 @@
+{
+  "mode": "project_run",
+  "expect_exit": 0,
+  "expect_stdout": "4096\n4096\n77\n42\n200\ntrue\n3\n"
+}

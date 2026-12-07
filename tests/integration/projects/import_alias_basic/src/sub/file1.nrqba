@@ -1,0 +1,37 @@
+public type HardwareId = int;
+
+public const int MAX_FRAMES = 3;
+
+public enum Backend {
+    Vulkan = 1,
+    Software = 2
+}
+
+public struct GfxCaps {
+    public int width;
+    public int height;
+}
+
+public class CustomGfxAPI {
+    private int id;
+
+    public static function getHardwareData() -> int {
+        return 4096;
+    }
+
+    private static function secretHardwareData() -> int {
+        return 9999;
+    }
+
+    public static function create(int dev_id) -> CustomGfxAPI {
+        return CustomGfxAPI { id: dev_id };
+    }
+
+    public int function device_id() {
+        return self.id;
+    }
+}
+
+public int function compute_pixels(GfxCaps c) {
+    return c.width * c.height;
+}
