@@ -109,3 +109,30 @@ public const int32 VK_ATTACHMENT_STORE_OP_DONT_CARE = 1;
 public const int32 VK_IMAGE_LAYOUT_UNDEFINED = 0;
 public const int32 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL = 2;
 public const int32 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR = 1000001002;
+// Pipeline stages, shader stages, rasterizer, blend, command, and sync flags.
+public const int32 VK_PIPELINE_BIND_POINT_GRAPHICS = 0;
+public const uint32 VK_SUBPASS_EXTERNAL = 0xFFFFFFFF;
+public const uint32 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT = 0x00000400;
+public const uint32 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT = 0x00000100;
+
+public const uint32 VK_SHADER_STAGE_VERTEX_BIT = 0x00000001;
+public const uint32 VK_SHADER_STAGE_FRAGMENT_BIT = 0x00000010;
+public const int32 VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST = 3;
+public const int32 VK_POLYGON_MODE_FILL = 0;
+public const uint32 VK_CULL_MODE_NONE = 0x00000000;
+public const uint32 VK_CULL_MODE_BACK_BIT = 0x00000002;
+public const int32 VK_FRONT_FACE_COUNTER_CLOCKWISE = 0;
+public const int32 VK_FRONT_FACE_CLOCKWISE = 1;
+public const int32 VK_LOGIC_OP_COPY = 3;
+public const int32 VK_BLEND_FACTOR_ZERO = 0;
+public const int32 VK_BLEND_FACTOR_ONE = 1;
+public const int32 VK_BLEND_OP_ADD = 0;
+public const uint32 VK_COLOR_COMPONENT_ALL = 0x0000000F;
+public const int32 VK_DYNAMIC_STATE_VIEWPORT = 0;
+public const int32 VK_DYNAMIC_STATE_SCISSOR = 1;
+
+public const uint32 VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT = 0x00000002;
+public const int32 VK_COMMAND_BUFFER_LEVEL_PRIMARY = 0;
+public const uint32 VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT = 0x00000001;
+public const int32 VK_SUBPASS_CONTENTS_INLINE = 0;
+public const uint32 VK_FENCE_CREATE_SIGNALED_BIT = 0x00000001;
