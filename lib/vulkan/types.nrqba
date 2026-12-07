@@ -435,3 +435,45 @@ public struct VkPipelineDynamicStateCreateInfo {
     public uint32 dynamicStateCount;
     public ptr int32 pDynamicStates;
 }
+// Exact 12-byte `VkPushConstantRange`, 48-byte `VkPipelineLayoutCreateInfo`,
+// and 144-byte `VkGraphicsPipelineCreateInfo`.
+@repr(C)
+public struct VkPushConstantRange {
+    public VkFlags stageFlags;
+    public uint32 offset;
+    public uint32 size;
+}
+
+@repr(C)
+public struct VkPipelineLayoutCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public uint32 setLayoutCount;
+    public ptr void pSetLayouts;
+    public uint32 pushConstantRangeCount;
+    public ptr VkPushConstantRange pPushConstantRanges;
+}
+
+@repr(C)
+public struct VkGraphicsPipelineCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public uint32 stageCount;
+    public ptr VkPipelineShaderStageCreateInfo pStages;
+    public ptr VkPipelineVertexInputStateCreateInfo pVertexInputState;
+    public ptr VkPipelineInputAssemblyStateCreateInfo pInputAssemblyState;
+    public ptr void pTessellationState;
+    public ptr VkPipelineViewportStateCreateInfo pViewportState;
+    public ptr VkPipelineRasterizationStateCreateInfo pRasterizationState;
+    public ptr VkPipelineMultisampleStateCreateInfo pMultisampleState;
+    public ptr void pDepthStencilState;
+    public ptr VkPipelineColorBlendStateCreateInfo pColorBlendState;
+    public ptr VkPipelineDynamicStateCreateInfo pDynamicState;
+    public VkPipelineLayout layout;
+    public VkRenderPass renderPass;
+    public uint32 subpass;
+    public VkPipeline basePipelineHandle;
+    public int32 basePipelineIndex;
+}
