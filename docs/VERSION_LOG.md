@@ -12,6 +12,337 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.995-prerelease
+
+### Summary of Changes (since `0.994-prerelease`)
+
+Release label `0.994-prerelease` -> `0.995-prerelease`. The standard library gains
+`math` (trigonometry, scalar helpers, `Vec2`) and binary `fs` I/O, and the Win32
+layer becomes a small 2D engine foundation: mouse input, WAV playback, rectangle
+and circle rasterizers, alpha blending, and a game-engine fixture that loads a
+binary sprite.
+
+#### Standard Library: Math
+
+- **Constants and C bindings** (`lib/std/math.nrqba`) - `PI`, `TAU`, `HALF_PI`,
+  `E`, `DEG_TO_RAD` and `RAD_TO_DEG`, with `extern "C" __cdecl` double bindings
+  for `sin`, `cos`, `tan`, `sqrt`, `atan2`, `pow`, `floor`, `ceil`, `round` and
+  `fmod`, and `abs` backed by `fabs`.
+- **Float32 variants** - `sinf`, `cosf`, `tanf`, `sqrtf`, `atan2f`, `powf`,
+  `floorf`, `ceilf`, and an inline `absf`.
+- **Scalar helpers** - `deg_to_rad`/`rad_to_deg`, `clamp`/`clamp_f32`,
+  `lerp`/`lerp_f32`, `min`/`max`, `min_int`/`max_int` and `abs_int`.
+- **`Vec2`** - a public `{ double x; double y; }` struct with `vec2_new`,
+  `vec2_add`, `vec2_sub`, `vec2_scale`, `vec2_dot`, `vec2_length_sq`,
+  `vec2_length` and `vec2_normalize` (a zero-length vector normalizes to zero).
+
+#### Standard Library: Binary Filesystem
+
+- **Runtime C ABI** (`runtime/include/nirqoba/runtime/fs_ops.h`,
+  `runtime/src/fs.cpp`, `runtime/CMakeLists.txt`) - `nrq_fs_read_bytes`,
+  `nrq_fs_byte_at`, `nrq_fs_free_bytes`, `nrq_fs_write_bytes`, `nrq_fs_exists`
+  and `nrq_fs_byte_size`, implemented over `fopen_s` and the 64-bit
+  `_fseeki64`/`_ftelli64` family and returning `errno`-style codes.
+- **`lib/std/fs.nrqba`** - `read_bytes(string) -> Result<List<uint8>, int>`
+  copies the C buffer into a CDMM-owned `List<uint8>` and always frees the
+  temporary (the buffer binding is `@Nullable`); `write_bytes(string,
+  borrow ptr List<uint8>) -> Result<int, int>` (an empty list writes zero
+  bytes); `exists(string) -> bool`; and `file_size(string) -> Result<int64, int>`.
+
+#### Win32: Mouse Input
+
+- **Constants and bindings** (`lib/win32/types.nrqba`, `lib/win32/user32.nrqba`)
+  - `WM_MOUSEMOVE`, `WM_LBUTTONDOWN`, `WM_LBUTTONUP`, `GWLP_USERDATA`, and the
+  `GetWindowLongPtrA`/`SetWindowLongPtrA`/`SendMessageA` bindings.
+- **Per-window state** (`lib/win32/window.nrqba`) - `LOWORD`/`HIWORD` extract
+  signed coordinates from `lParam`; `pack_mouse_state`/`unpack_mouse_*` store
+  x, y and the button flag in one `int64` kept in `GWLP_USERDATA`, so tracking
+  is multi-window safe and never stores a `self` pointer in user data.
+- **Event handling** - `window_proc` handles `WM_MOUSEMOVE`,
+  `WM_LBUTTONDOWN` and `WM_LBUTTONUP`; `poll_events` copies the packed state
+  into the window's `mx`/`my`/`mouse_down` fields each pass.
+- **Accessors** - `mouse_x()`, `mouse_y()`, `is_mouse_down()`, plus
+  `post_mouse_move(x, y)` and `post_mouse_button(down, x, y)` for synthetic,
+  headless input.
+
+#### Win32: Opaque Handles
+
+- **Unowned FFI pointers** (`compiler/include/nirqoba/Common/Type.h`,
+  `compiler/lib/Sema/TypeChecker.cpp`, `compiler/lib/TIR/Builder.cpp`) - an
+  unqualified `ptr void` is recognized as an opaque FFI handle
+  (`is_opaque_void_pointer`, `is_unowned_ffi_pointer`), so `HWND`, `HDC`,
+  `HINSTANCE` and `LPVOID` travel as trivial unowned values with no
+  deallocation, ownership transfer or destructor bookkeeping.
+- **Signatures** (`lib/win32/*.nrqba`) - the Win32 wrappers drop the borrow
+  annotations that the old model required: `NativeWindow.handle()` returns
+  `types.HWND` by value and `PixelBuffer.present` takes `types.HWND` directly.
+
+#### Win32: Audio
+
+- **`lib/win32/audio.nrqba`** - the `SND_*` flags and `PlaySoundA` from
+  `winmm.dll`; `play_sound(path)` plays a WAV asynchronously with
+  `SND_FILENAME | SND_ASYNC | SND_NODEFAULT` (no default beep when the file is
+  missing), `play_sound_loop(path)` adds `SND_LOOP`, and `stop_sound()` cancels
+  playback with a null sound.
+- **Link line** (`lib/win32/Nirqoba.toml`) - `winmm` joins the library's link
+  inputs.
+
+#### Win32: Graphics
+
+- **Packing and blending** (`lib/win32/graphics.nrqba`) - `PixelBuffer.pack_argb`
+  and a module-level `blend_argb_pixel(src, dst)` that computes each channel as
+  `(src * a + dst * (255 - a)) / 255` and writes an opaque result.
+- **`fill_rect(rx, ry, rw, rh, color)`** - clipped on all four edges and a no-op
+  for a non-positive width or height.
+- **`blit_alpha(borrow ptr PixelBuffer source, dest_x, dest_y)`** - clips the
+  source rectangle against the destination, blends with `blend_argb_pixel`, and
+  takes an opaque fast path at `a = 255` (direct copy) while skipping the write
+  entirely at `a = 0`.
+- **`draw_circle(cx, cy, radius, color)`** - an `r²`-tested rasterizer clipped
+  to the buffer rows and columns.
+
+#### Fixtures
+
+- `positive/std_math_physics` - trigonometry, roots, powers, rounding, the
+  float32 variants, and `Vec2` length/normalization.
+- `positive/std_fs_binary_io` - writes four bytes, checks `exists`, reads them
+  back through `List<uint8>`, and confirms a missing path answers `Err`.
+- `projects/win32_alpha_blend` - transparent, half-alpha and opaque pixels over
+  a solid background, plus off-screen blits on all four edges.
+- `projects/win32_game_engine` - a manifest with a `win32` path dependency and a
+  binary `assets/sprite.bin`; the program decodes the sprite through
+  `fs.read_bytes`, applies `math` and `audio`, runs a `Timer` loop with posted
+  mouse input, alpha-blits the sprite and presents the frame
+  (`22 / 100 / 120 / 80 / true / 100 / game_engine_ok`).
+- Follow-up fixes in the same body of work: the fixtures use `switch` pattern
+  matching and clean up their temporary assets, and `fs.read_bytes` marks its
+  raw buffer pointer `@Nullable`.
+
+#### Verification
+
+- `FileTest.BinaryFsReadWriteRoundTripsExactBytes` covers the runtime read/write
+  round trip.
+- The math, binary-I/O, alpha-blend and game-engine fixtures pass in the
+  integration suite; the project fixtures run headless through the project
+  harness (`project_run`).
+
+---
+
+## Version 0.994-prerelease
+
+### Summary of Changes (since `0.993-prerelease`)
+
+Release label `0.993-prerelease` -> `0.994-prerelease`. The Win32 layer gains a
+GDI presentation path: a CDMM-owned `PixelBuffer`, a high-resolution frame
+`Timer`, keyboard polling, and a headless graphics-loop fixture. Borrowed
+returns and C pointer conversions make handle accessors and `void*` FFI calls
+work.
+
+#### Language and Sema
+
+- **Borrowed `self` returns** (`compiler/lib/Frontend/Parser.cpp`,
+  `compiler/lib/Sema/TypeChecker.cpp`) - a class method may be annotated
+  `borrow self` without declaring `self` in its parameter list; the call records
+  `Borrowed`/`MutableBorrowed` ownership from the declaration, and returning
+  `self.field` from such a method is accepted instead of tripping the aliasing
+  checks.
+- **Implicit `ptr T` to `void*`** (`compiler/lib/Sema/TypeChecker.cpp`) - any raw
+  pointer converts implicitly to `ptr void` at method and `extern` call sites
+  (owned and shared pointers excluded), matching the C ABI.
+- **Raw pointers in `@repr(C)`** (`compiler/lib/Sema/TypeChecker.cpp`) -
+  `validate_struct_field_contracts` accepts unqualified raw pointer fields in a
+  `@repr(C)` struct, since C owns their lifetime, while other aggregates keep
+  the explicit ownership requirement.
+- **Aliases in casts** (`compiler/lib/Frontend/Ast.h`,
+  `compiler/lib/Sema/TypeChecker.cpp`) - a cast target is resolved through the
+  type-alias catalog (`resolve_aggregate_type`, `CastExpr::set_target_type`)
+  before the cast is validated.
+
+#### Win32 Types
+
+- **GDI definitions** (`lib/win32/types.nrqba`) - `HDC`, `WORD`, `BI_RGB`,
+  `DIB_RGB_COLORS`, plus the exact `@repr(C)` layouts `BITMAPINFOHEADER`
+  (40 bytes) and `BITMAPINFO` (44 bytes) for 32-bit `BI_RGB` blits.
+
+#### Win32 Bindings
+
+- **GDI** (`lib/win32/gdi32.nrqba`) - `SetDIBitsToDevice` from `gdi32.dll`.
+- **Device contexts** (`lib/win32/user32.nrqba`) - `GetDC`/`ReleaseDC`.
+- **Keyboard** (`lib/win32/user32.nrqba`) - `GetAsyncKeyState`, the `VK_*`
+  constants (`RETURN`, `SHIFT`, `CONTROL`, `ESCAPE`, `SPACE`, the arrows, `A`,
+  `D`, `S`, `W`), and `is_key_down(vk)` reading the high bit of the returned
+  `int16`.
+- **Performance counter** (`lib/win32/kernel32.nrqba`) -
+  `QueryPerformanceCounter`/`QueryPerformanceFrequency`.
+- **Link line** (`lib/win32/Nirqoba.toml`) - `gdi32` joins `user32` and
+  `kernel32`; the package reports `0.994.0`.
+
+#### Win32 Library
+
+- **`time.Timer`** (`lib/win32/time.nrqba`) - `create()`, `frequency()`,
+  `reset()`, `tick_seconds()`/`tick_ms()` (delta since the previous tick) and
+  `elapsed_seconds()` since creation or reset, all backed by QPC/QPF.
+- **`graphics.PixelBuffer`** (`lib/win32/graphics.nrqba`) - a CDMM-owned
+  `owned ptr uint32` ARGB buffer: `create` (dimensions clamped to at least 1),
+  `width`/`height`/`pixel_count`, `clear`, bounds-checked
+  `set_pixel`/`get_pixel`, `fill_gradient`, `resize` (reassigning the owned
+  field releases the old block deterministically), and `pack_rgb`.
+- **`present(borrow HWND)`** (`lib/win32/graphics.nrqba`) - builds a top-down
+  `BITMAPINFO` (negative `biHeight`), acquires the DC with `GetDC`, blits with
+  `SetDIBitsToDevice`, and releases the DC with `ReleaseDC`.
+- **`NativeWindow`** (`lib/win32/window.nrqba`) - `destroy()` releases the
+  window and clears the handle; `borrow self types.HWND function handle()`
+  exposes the raw handle as a borrow for `present`.
+
+#### Fixtures
+
+- `projects/win32_graphics_loop` - checks `sizeof(BITMAPINFOHEADER)` and
+  `sizeof(BITMAPINFO)`, creates a hidden window, runs a `Timer`-driven loop with
+  `VK_ESCAPE` polling, fills and presents a `PixelBuffer`, resizes it once, and
+  exits cleanly (`graphics_loop_ok`).
+
+#### Verification
+
+- `win32_graphics_loop` runs headless through the project test harness
+  (`--out-dir`), covering the GDI layout, the timer, keyboard polling, `present`
+  and CDMM-safe resize.
+
+---
+
+## Version 0.993-prerelease
+
+### Summary of Changes (since `0.992-prerelease`)
+
+Release label `0.992-prerelease` -> `0.993-prerelease`. Types become
+module-aware across a project, `extern` declarations gain real calling
+conventions, project manifests can add link inputs, and the first Win32 library
+ships: window creation, a message-pump event loop, and `@repr(C)` SDK structs.
+
+#### Cross-Module Types
+
+- **Canonical names** (`compiler/lib/Sema/TypeChecker.cpp`,
+  `compiler/include/nirqoba/Sema/TypeChecker.h`) - structs and classes register
+  under their module-qualified name (`bank.Account`), with the entry module also
+  owning the bare name; `canonical_struct_name` supplies the identity used for
+  impl keys, destructors and generic instantiation, so same-named types in
+  different modules no longer collide. `register_classes` and
+  `register_generic_class` take the `register_bare` decision explicitly, and
+  `entry_module_` is recorded once per check.
+- **Qualified literals and static calls** (`compiler/lib/Frontend/Parser.cpp`) -
+  `module.Struct { ... }` parses as a qualified struct or class literal, and
+  `Class::method(...)` / `module.Class::method(...)` parse as static calls; the
+  generic-call lookahead accepts `::` after type arguments as well as `.`.
+- **Type aliases across modules** (`compiler/include/nirqoba/Frontend/Ast.h`,
+  `compiler/lib/Frontend/Parser.cpp`,
+  `compiler/include/nirqoba/Sema/TypeChecker.h`,
+  `compiler/lib/Sema/TypeChecker.cpp`) - `type Name = Target;` is recorded on the
+  `Program` as a `TypeAliasDecl` and cataloged per module as `TypeAliasInfo`, so
+  `types.HWND` resolves in struct fields, function signatures and `extern`
+  declarations. Aliases are imported under `import module;` and its alias,
+  private aliases are rejected, and resolution is cycle-guarded through
+  `find_type_alias`.
+- **C function-pointer fields** (`compiler/lib/Sema/TypeChecker.cpp`) - a struct
+  literal accepts a named function or C function pointer for a
+  `ptr fn(...) -> R` field and degrades it with `try_degrade_to_c_fn_ptr` (the
+  `WNDPROC` slot of `WNDCLASSEXA`). `nullptr` is accepted wherever a pointer
+  parameter is expected, in method and `extern` calls alike.
+- **Field resolution** (`compiler/lib/Sema/TypeChecker.cpp`) - `check_modules`
+  restores field resolution when `current_module_` is already set, so member
+  access and struct literals in a non-entry module see the declaring module's
+  fields.
+- **TIR catalogs** (`compiler/lib/TIR/Builder.cpp`) - `TirBuilder` keeps the
+  pre-collected destructors, vtables and function catalogs across
+  `lower_module` calls, so a class or destructor declared in one module lowers
+  correctly in another.
+
+#### Calling Conventions
+
+- **Annotations** (`compiler/include/nirqoba/Common/CallingConvention.h`,
+  `compiler/include/nirqoba/Frontend/Ast.h`,
+  `compiler/lib/Frontend/Parser.cpp`) - an `extern` declaration may spell its ABI
+  as `extern "C"`, `"cdecl"`, `"stdcall"`, `"system"`, `"fastcall"`, `"win64"`,
+  `"sysv64"` or `"vectorcall"`, optionally refined by `__cdecl`, `__stdcall`,
+  `__fastcall`, `__win64`, `__sysv64` or `__vectorcall` before or after the
+  return type. A duplicate annotation is an error, and `__stdcall`, `__fastcall`
+  and `__vectorcall` are rejected on a variadic declaration.
+- **Lowering** (`compiler/lib/Lowering/TirToMlir.cpp`) - `to_mlir_cconv` maps the
+  annotation to `mlir::LLVM::CConv` and sets it on both the external declaration
+  and every call, including the per-call `var_callee_type` of a variadic call.
+- **Win32 stdlib externs** (`lib/std/terminal.nrqba`, `lib/std/time.nrqba`) -
+  the console and sleep bindings are annotated `__stdcall`.
+
+#### Project System
+
+- **`[build]` manifest section** (`compiler/lib/Project/Manifest.cpp`,
+  `compiler/include/nirqoba/Project/Manifest.h`) - `link_libs = [...]` and
+  `link_args = [...]` are parsed as arrays of quoted strings.
+- **Graph propagation** (`compiler/lib/Project/ProjectGraph.cpp`,
+  `compiler/lib/CLI/Driver.cpp`) - link inputs from the root and every path
+  dependency are merged and deduplicated into the driver's link options.
+- **Dependency library paths** (`compiler/lib/Project/ProjectGraph.cpp`) - the
+  directory holding a dependency's `[lib]` entry point joins the module search
+  paths, so its modules resolve beside the library file.
+- **Bundled standard library** (`compiler/lib/Driver/CompilationPipeline.cpp`) -
+  the driver falls back to `lib/std`, `lib/std/collections` and `lib` beside the
+  compiler binary (`bin/../lib` or `bin/../../lib`) when no checkout-local copy
+  is found.
+
+#### Win32 Library
+
+- **Types** (`lib/win32/types.nrqba`) - x64 aliases (`HWND`, `HINSTANCE`,
+  `HICON`, `HCURSOR`, `HBRUSH`, `HMENU`, `LPVOID`, `LPCSTR`, `UINT`, `DWORD`,
+  `BOOL`, `LONG`, `ATOM`, `WPARAM`, `LPARAM`, `LRESULT`, `WNDPROC`), class and
+  window style flags (`CS_VREDRAW`, `CS_HREDRAW`, `WS_OVERLAPPEDWINDOW`,
+  `CW_USEDEFAULT`), `SW_*` and `PM_*` constants, `WM_CREATE`/`WM_DESTROY`/
+  `WM_CLOSE`/`WM_QUIT`, and the exact `@repr(C)` layouts `POINT` (8 bytes),
+  `MSG` (48 bytes) and `WNDCLASSEXA` (80 bytes).
+- **Bindings** (`lib/win32/user32.nrqba`) - `GetModuleHandleA`,
+  `RegisterClassExA`, `UnregisterClassA`, `CreateWindowExA`, `DestroyWindow`,
+  `ShowWindow`, `PeekMessageA`, `TranslateMessage`, `DispatchMessageA`,
+  `DefWindowProcA`, `PostMessageA` and `PostQuitMessage`, all
+  `extern "C" __stdcall`.
+- **Event loop** (`lib/win32/window.nrqba`) - `window_proc` answers `WM_DESTROY`
+  with `PostQuitMessage` and routes everything else to `DefWindowProcA`;
+  `NativeWindow.create` registers the class and creates the window (headless
+  with `visible = false`), and `is_valid`, `handle`, `show`, `request_close` and
+  `poll_events` drain `PeekMessageA(..., PM_REMOVE)` and return `false` on
+  `WM_QUIT`.
+- **Manifest** (`lib/win32/Nirqoba.toml`) - publishes `win32` from
+  `window.nrqba` at `0.993.0` and links `user32` and `kernel32`.
+
+#### Standard Library
+
+- **Static constructors** (`lib/std/random.nrqba`, `lib/std/terminal.nrqba`) -
+  `Rng.new`/`with_stream` and `Terminal.new` are written
+  `public static function new(...) -> T`.
+- **`terminal.KeyEvent`** (`lib/std/terminal.nrqba`) - the public-field struct
+  becomes a class with private state and `empty()`, `is_present()`,
+  `is_key_down()`, `key_code()`, `character()` and `modifiers()` accessors;
+  `poll_key` returns `KeyEvent.empty()` when nothing is queued, and `fflush`
+  takes an `int64` stream.
+
+#### Fixtures
+
+- `positive/cross_module_struct_types` and `positive/cross_module_class_types` -
+  structs and classes declared in one module, constructed and called from
+  another, including static constructors and `::` calls.
+- `negative/cross_module_class_type_mismatch` - a class from one module is not
+  accepted where another module's same-named class is expected.
+- `positive/extern_calling_conventions`, `cli/extern_calling_convention_llvm`
+  and `negative/extern_stdcall_variadic` - annotation parsing, the emitted LLVM
+  `cconv`, and the variadic rejection.
+- `projects/win32_native_window` - prints `sizeof(POINT)`, `sizeof(MSG)` and
+  `sizeof(WNDCLASSEXA)` and runs a headless create/poll/`WM_CLOSE` cycle.
+
+#### Verification
+
+- Parser unit tests cover every calling-convention spelling, the duplicate
+  annotation, and the variadic rejection.
+- The cross-module, calling-convention and Win32 window fixtures pass in the
+  integration suite.
+
+---
+
 ## Version 0.992-prerelease
 
 ### Summary of Changes (since `0.991-prerelease`)
@@ -20,37 +351,43 @@ Release label `0.991-prerelease` -> `0.992-prerelease`. Lays the compiler,
 CLI, and standard-library groundwork for TUI frameworks and color-supported
 console games.
 
-**Variadic FFI State-Leak Fix (`Frontend/Ast.h`, `TIR/IR.h`,
-`Sema/TypeChecker.cpp`, `TIR/Builder.cpp`, `Lowering/TirToMlir.cpp`).**
-Tracked `external_fixed_parameter_count` per variadic `extern "C"` call site
-and updated `TirToMlir` to declare variadic symbols using only their fixed
-prefix while constructing `var_callee_type` dynamically per call site. Prevents
-argument types from the first variadic call from leaking into subsequent calls
-of different shapes.
+#### FFI
 
-**FFI Raw Pointer Ownership Fix (`Sema/TypeChecker.cpp`).** Updated Sema and
-CDMM ownership tracking so raw pointers (`ptr T`, such as Win32 `GetStdHandle`
-handles) returned from `extern "C"` functions default to unowned/raw pointers
-rather than emitting a fatal `memory.deallocate` at scope exit, while
-preserving explicit `string_owned` (`nrq_ffi_free`) and owning-struct
-(`aggregate.owned_drop`) FFI return rules.
+- **Variadic state-leak fix** (`Frontend/Ast.h`, `TIR/IR.h`,
+  `Sema/TypeChecker.cpp`, `TIR/Builder.cpp`, `Lowering/TirToMlir.cpp`) -
+  tracked `external_fixed_parameter_count` per variadic `extern "C"` call site;
+  `TirToMlir` now declares variadic symbols using only their fixed prefix and
+  builds `var_callee_type` dynamically per call site, so argument types from
+  the first variadic call no longer leak into later calls of different shapes.
+- **Raw pointer ownership** (`Sema/TypeChecker.cpp`) - raw pointers (`ptr T`,
+  such as Win32 `GetStdHandle` handles) returned from `extern "C"` now default
+  to unowned/raw rather than emitting a fatal `memory.deallocate` at scope
+  exit, while explicit `string_owned` (`nrq_ffi_free`) and owning-struct
+  (`aggregate.owned_drop`) FFI return rules are preserved.
 
-**Lexer Escape Sequences (`Frontend/Lexer.cpp`).** Added `\e` (`0x1B`) and
-`\xNN` two-digit hex escape parsing to string and character literals for
-natural ANSI/VT terminal sequence authoring, emitting `NRQ1006` on malformed
-`\x` escapes.
+#### Lexer
 
-**CLI Linker Forwarding (`CLI/CommandLine.h`, `Driver/CompilationPipeline.h`,
-`CLI/Driver.cpp`, `Driver/CompilationPipeline.cpp`).** Added `--link-lib <name>`
-(auto-appending `.lib` when no extension is provided) and `--link-arg <arg>` to
-unlock additional Win32/system libraries such as `user32` and `gdi32`.
+- **Escape sequences** (`Frontend/Lexer.cpp`) - `\e` (`0x1B`) and `\xNN`
+  two-digit hex escapes parse in string and character literals for natural
+  ANSI/VT terminal sequence authoring, with `NRQ1006` emitted on malformed
+  `\x` escapes.
 
-**Standard Library Additions (`lib/std/time.nrqba`, `lib/std/random.nrqba`,
-`lib/std/terminal.nrqba`).** Added synchronous blocking `time.sleep_ms(int32)`
-(documented against asynchronous `task.sleep`), a local-state PCG32 `random.Rng`
-class avoiding global state and FFI `rand()` overhead, and the Win32 Console
-API + ANSI/TrueColor `terminal.Terminal` module with raw-mode toggling, ANSI
-flushing, and non-blocking `poll_key()` input polling.
+#### CLI
+
+- **Linker forwarding** (`CLI/CommandLine.h`, `Driver/CompilationPipeline.h`,
+  `CLI/Driver.cpp`, `Driver/CompilationPipeline.cpp`) - `--link-lib <name>`
+  (auto-appending `.lib` when no extension is provided) and `--link-arg <arg>`
+  unlock additional Win32/system libraries such as `user32` and `gdi32`.
+
+#### Standard Library
+
+- **Timing** (`lib/std/time.nrqba`) - synchronous blocking
+  `time.sleep_ms(int32)`, documented against asynchronous `task.sleep`.
+- **Random** (`lib/std/random.nrqba`) - local-state PCG32 `random.Rng` class,
+  avoiding global state and FFI `rand()` overhead.
+- **Terminal** (`lib/std/terminal.nrqba`) - Win32 Console API + ANSI/TrueColor
+  `terminal.Terminal` module with raw-mode toggling, ANSI flushing, and
+  non-blocking `poll_key()` input polling.
 
 ---
 
@@ -62,38 +399,47 @@ Release label `0.989-beta` -> `0.991-prerelease`. Transitions the compiler from
 feature development into pre-release factory QA and establishes the foundational
 LLVM debug metadata (`!dbg`) translation pipeline with zero release-path overhead.
 
-**CLI `--debug` Flag (`compiler/include/nirqoba/CLI/CommandLine.h`,
-`compiler/include/nirqoba/Driver/CompilationPipeline.h`,
-`compiler/lib/CLI/Driver.cpp`).** Added `--debug` to control LLVM debug info
-emission independently of `--debug-enabled` (which selects the debug runtime
-library and development diagnostics).
+#### CLI
 
-**MLIR Debug Location Preservation (`compiler/lib/Lowering/TirToMlir.cpp`,
-`compiler/lib/Lowering/PassPipeline.cpp`, `compiler/CMakeLists.txt`).**
-Propagated `emit_debug_info` into `translate_tir_to_mlir` and
-`build_lowering_pipeline`. When `--debug` is active, relocatable
-`FileLineColLoc`/`NameLoc` locations are emitted into MLIR and
-`mlir::LLVM::createDIScopeForLLVMFuncOpPass(LineTablesOnly)` attaches function
-scopes so `mlir::translateModuleToLLVMIR` preserves per-instruction line/column
-metadata; release builds omit the pass and keep `UnknownLoc`.
+- **`--debug` flag** (`compiler/include/nirqoba/CLI/CommandLine.h`,
+  `compiler/include/nirqoba/Driver/CompilationPipeline.h`,
+  `compiler/lib/CLI/Driver.cpp`) - controls LLVM debug info emission
+  independently of `--debug-enabled`, which selects the debug runtime library
+  and development diagnostics.
 
-**LLVM `DIBuilder` Backend Emitter (`compiler/include/nirqoba/Backend/LLVMEmitter.h`,
-`compiler/lib/Backend/LLVMEmitter.cpp`,
-`compiler/lib/Driver/CompilationPipeline.cpp`).** Added `LLVMEmitter` wrapping
-`mlir::translateModuleToLLVMIR`. On `--debug` builds, instantiates
-`llvm::DIBuilder`, emits a single canonical relocatable `DICompileUnit` mapped
-to the primary `.nrqba` source file (`producer = "nirqoba 0.991-prerelease"`),
-generates and attaches `DISubprogram` nodes to all defined LLVM functions,
-re-anchors per-instruction `!dbg` `DILocation` scopes (including synthetic
-instructions for LLVM verifier compliance), and verifies the resulting module
-with `llvm::verifyModule`. When `--debug` is omitted, bypasses `DIBuilder`
-completely for zero production-path overhead.
+#### Debug Information
 
-**Factory QA Verification (`tests/unit/`, `tests/integration/`).** Added unit
-tests covering `--debug` CLI parsing, verified LLVM `!dbg`/`DICompileUnit`/
-`DISubprogram` emission, and release-mode metadata absence, plus `.nrqba`
-integration fixtures exercising `--debug --emit=llvm`, release `--emit=llvm`
-isolation, and `--debug` build-and-run execution at both `-O2` and `-O0`.
+- **MLIR debug location preservation**
+  (`compiler/lib/Lowering/TirToMlir.cpp`,
+  `compiler/lib/Lowering/PassPipeline.cpp`, `compiler/CMakeLists.txt`) -
+  `emit_debug_info` propagates into `translate_tir_to_mlir` and
+  `build_lowering_pipeline`. With `--debug`, relocatable
+  `FileLineColLoc`/`NameLoc` locations are emitted into MLIR and
+  `mlir::LLVM::createDIScopeForLLVMFuncOpPass(LineTablesOnly)` attaches
+  function scopes, so `mlir::translateModuleToLLVMIR` preserves
+  per-instruction line/column metadata; release builds omit the pass and keep
+  `UnknownLoc`.
+- **LLVM `DIBuilder` backend emitter**
+  (`compiler/include/nirqoba/Backend/LLVMEmitter.h`,
+  `compiler/lib/Backend/LLVMEmitter.cpp`,
+  `compiler/lib/Driver/CompilationPipeline.cpp`) - `LLVMEmitter` wraps
+  `mlir::translateModuleToLLVMIR`. On `--debug` builds it instantiates
+  `llvm::DIBuilder`, emits a single canonical relocatable `DICompileUnit`
+  mapped to the primary `.nrqba` source file
+  (`producer = "nirqoba 0.991-prerelease"`), generates and attaches
+  `DISubprogram` nodes to all defined LLVM functions, re-anchors
+  per-instruction `!dbg` `DILocation` scopes (including synthetic instructions
+  for LLVM verifier compliance), and verifies the module with
+  `llvm::verifyModule`. Without `--debug`, `DIBuilder` is bypassed completely
+  for zero production-path overhead.
+
+#### Factory QA
+
+- **Verification** (`tests/unit/`, `tests/integration/`) - unit tests cover
+  `--debug` CLI parsing, LLVM `!dbg`/`DICompileUnit`/`DISubprogram` emission,
+  and release-mode metadata absence; `.nrqba` integration fixtures exercise
+  `--debug --emit=llvm`, release `--emit=llvm` isolation, and `--debug`
+  build-and-run execution at both `-O2` and `-O0`.
 
 ---
 
@@ -105,36 +451,44 @@ Release label `0.987-beta` -> `0.989-beta`. Environment integration, CLI
 argument forwarding, debug-only TIR/MLIR source locations, and relocatable
 Rust-style debug diagnostics with fix suggestions.
 
-**Environment Standard Library & Runtime (`lib/std/env.nrqba`,
-`runtime/include/nirqoba/runtime/env.h`, `runtime/src/env_windows.cpp`).**
-Added `lib/std/env.nrqba` exposing `args() -> List<string_owned>`,
-`var(string) -> Result<string_owned, int>` (returning `Err(203)` for unset
-variables and `Ok(value)` for defined variables, including empty strings via
-Win32 `nrq_env_has`), and `exit(int)` backed by `nrq_env_exit` (`fflush` +
-`ExitProcess`, marked `noreturn` in `RuntimeAttributes.h`). Preserved
-backward-compatible built-in `env.args()` / `env.get()` resolution when
-`import env;` is absent while routing to `lib/std/env.nrqba` when imported.
+#### Environment
 
-**CLI Argument Forwarding (`compiler/lib/CLI/Driver.cpp`).** Updated
-`nirqoba run` to forward positional arguments after the `.nrqba` script name
-(as well as arguments after `--`) and updated `nirqoba test` to forward `--`
-arguments to executed project test binaries.
+- **Environment standard library & runtime** (`lib/std/env.nrqba`,
+  `runtime/include/nirqoba/runtime/env.h`, `runtime/src/env_windows.cpp`) -
+  `lib/std/env.nrqba` exposes `args() -> List<string_owned>`,
+  `var(string) -> Result<string_owned, int>` (`Err(203)` for unset variables,
+  `Ok(value)` for defined ones, including empty strings via Win32
+  `nrq_env_has`), and `exit(int)` backed by `nrq_env_exit` (`fflush` +
+  `ExitProcess`, marked `noreturn` in `RuntimeAttributes.h`). The built-in
+  `env.args()` / `env.get()` resolution still works when `import env;` is
+  absent, routing to `lib/std/env.nrqba` when imported.
 
-**TIR Source Locations & Debug-Only Relocatable Lowering (`TIR/IR.h`,
-`TIR/Builder.cpp`, `TIR/Printing.cpp`, `Lowering/TirToMlir.cpp`).** Added
-function locations, `Op::compiler_generated`, and RAII `LocationScope`
-inheritance in `TirBuilder` so every AST-lowered TIR op carries its exact
-`(file, line, column)` while compiler-synthesized teardown and `AsyncState`
-ops inherit enclosing context and are tagged `@generated`. Emits relocatable
-`loc(...)` in `--debug-enabled --emit=tir` and relocatable MLIR
-`FileLineColLoc`/`NameLoc` strictly on the development (`--debug-enabled`)
-path, leaving the production release path location-free and full-speed.
+#### CLI
 
-**Debug-Only Relocatable Rust-Style Diagnostics (`Diagnostics/`).** Extended
-`DiagnosticRenderer` with a development-only Rust-style layout (`-->` with
-relocatable forward-slash paths, line-number gutters, caret spans, and
-contextual `= help:` / fix suggestions) while keeping the release diagnostic
-path compact with zero fix-synthesis overhead.
+- **Argument forwarding** (`compiler/lib/CLI/Driver.cpp`) - `nirqoba run`
+  forwards positional arguments after the `.nrqba` script name (as well as
+  arguments after `--`), and `nirqoba test` forwards `--` arguments to executed
+  project test binaries.
+
+#### Source Locations
+
+- **TIR locations & debug-only relocatable lowering** (`TIR/IR.h`,
+  `TIR/Builder.cpp`, `TIR/Printing.cpp`, `Lowering/TirToMlir.cpp`) - function
+  locations, `Op::compiler_generated`, and RAII `LocationScope` inheritance in
+  `TirBuilder` give every AST-lowered TIR op its exact `(file, line, column)`,
+  while compiler-synthesized teardown and `AsyncState` ops inherit enclosing
+  context and are tagged `@generated`. Relocatable `loc(...)` is emitted in
+  `--debug-enabled --emit=tir`, and relocatable MLIR
+  `FileLineColLoc`/`NameLoc` strictly on the development (`--debug-enabled`)
+  path; the production release path stays location-free and full-speed.
+
+#### Diagnostics
+
+- **Debug-only relocatable Rust-style output** (`Diagnostics/`) -
+  `DiagnosticRenderer` gains a development-only Rust-style layout (`-->` with
+  relocatable forward-slash paths, line-number gutters, caret spans, and
+  contextual `= help:` / fix suggestions), while the release path stays compact
+  with zero fix-synthesis overhead.
 
 ---
 
@@ -147,53 +501,62 @@ Release label `0.985-beta` -> `0.987-beta`, phase `18` -> `19`. The audit of
 encapsulation, no constructor other than the transparent struct literal, and no
 way to write a generic class. All three close here.
 
-**Members have a visibility, and it defaults to private.** `Parser::parse_class`
-and `Parser::parse_struct` read `public` or `private` before each member, and the
-member carries it on `Parameter::visibility` and `FunctionDecl::visibility`.
-Omitting it leaves the member private, so a declaration only shares state or an
-operation when it says so. Sema enforces it where access is resolved:
+#### Encapsulation
 
-- a field read and a field write are rejected from another module
-  (`field 'balance' is private`, `NRQ3030`);
-- a method call is rejected from another module
-  (`method 'close' of 'Vault' is private`);
-- a struct literal on a type with any private field is rejected from another
-  module, so the constructor is the only way in. That is what keeps the
-  invariant the constructor and the public operations share.
+- **Member visibility defaults to private.** `Parser::parse_class` and
+  `Parser::parse_struct` read `public` or `private` before each member, and the
+  member carries it on `Parameter::visibility` and
+  `FunctionDecl::visibility`. Omitting it leaves the member private, so a
+  declaration only shares state or an operation when it says so. Sema enforces
+  it where access is resolved:
+  - a field read and a field write are rejected from another module
+    (`field 'balance' is private`, `NRQ3030`);
+  - a method call is rejected from another module
+    (`method 'close' of 'Vault' is private`);
+  - a struct literal on a type with any private field is rejected from another
+    module, so the constructor is the only way in - which is what keeps the
+    invariant the constructor and the public operations share.
+- **Checked-module scope.** `TypeChecker::checked_module_` is the unit the code
+  being checked was written in, not the unit that monomorphized it: a generic
+  function or a generic class method cloned at a call site in another module
+  still reaches its own module's private members. `capture_function_state`
+  saves and restores it.
 
-`TypeChecker::checked_module_` is the unit the code being checked was written
-in, not the unit that monomorphized it: a generic function or a generic class
-method cloned at a call site in another module still reaches its own module's
-private members. `capture_function_state` saves and restores it.
+#### Static Methods
 
-**Static methods.** A class method may be `static` (`KwStatic`, a new keyword):
-`public static function new(int opening) -> Account`. A static method has no
-implicit `self`, so it is not flattened with the receiver the instance methods
-get, and `ClassInfo` still lists it. A call names the class rather than a
-value, with the dot or the namespace operator: `Account.new(...)`,
-`mod.Account.new(...)` and `Account::new(...)`. The class may also be written
-with its module (`bank.Account.new`), and the resolved symbol is the one the
-declaration was emitted under (`bank.Account_new` in a non-entry module).
+- **`static` class methods.** A class method may be `static` (`KwStatic`, a new
+  keyword): `public static function new(int opening) -> Account`. A static
+  method has no implicit `self`, so it is not flattened with the receiver the
+  instance methods get, and `ClassInfo` still lists it.
+- **Call spelling.** A call names the class rather than a value, with the dot
+  or the namespace operator: `Account.new(...)`, `mod.Account.new(...)` and
+  `Account::new(...)`. The class may also be written with its module
+  (`bank.Account.new`), and the resolved symbol is the one the declaration was
+  emitted under (`bank.Account_new` in a non-entry module).
 
-**Class methods are parsed.** A member is written either `function name(...) ->
-Type` (the constructor and operation form this phase adds) or `Type function
-name(...)` (the language-wide order the class fixtures already used); both read
-as one method. The loop that classifies members still decides with the
-`function` keyword, and structurally-invalid `static` spells an error instead
-of being read as a field type.
+#### Parsing
 
-**Generic classes.** `class Box<T>` parses its type parameters exactly as a
-struct does (`ClassDecl::type_parameters`, `is_generic`). A generic class is a
-template: `desugar_class_methods` leaves its methods in the declaration and
-`register_generic_class` registers its fields as one `GenericStructInfo` with
-`is_class`, so no layout or function exists until an instance is asked for.
-`instantiate_generic_struct` then registers the concrete `StructInfo` and
-clones each method for the instance: the clone is monomorphized with the
-standard `instantiate_generic_function` path (substituting the class's type
-variables in the signature and the body), the receiver becomes
-`ptr Box<S>`, and the body is checked from the pending queue once the catalog
-is complete. `Box<int>` and `Box<string>` therefore share the declaration and
-have separate layouts and separate methods.
+- **Method forms.** A member is written either `function name(...) -> Type` (the
+  constructor and operation form this phase adds) or `Type function name(...)`
+  (the language-wide order the class fixtures already used); both read as one
+  method. The loop that classifies members still decides with the `function`
+  keyword, and structurally-invalid `static` spells an error instead of being
+  read as a field type.
+
+#### Generic Classes
+
+- **Templates.** `class Box<T>` parses its type parameters exactly as a struct
+  does (`ClassDecl::type_parameters`, `is_generic`). A generic class is a
+  template: `desugar_class_methods` leaves its methods in the declaration and
+  `register_generic_class` registers its fields as one `GenericStructInfo` with
+  `is_class`, so no layout or function exists until an instance is asked for.
+- **Instantiation.** `instantiate_generic_struct` registers the concrete
+  `StructInfo` and clones each method for the instance: the clone is
+  monomorphized with the standard `instantiate_generic_function` path
+  (substituting the class's type variables in the signature and the body), the
+  receiver becomes `ptr Box<S>`, and the body is checked from the pending queue
+  once the catalog is complete. `Box<int>` and `Box<string>` therefore share the
+  declaration and have separate layouts and separate methods.
 
 ### Fixtures
 
@@ -218,10 +581,12 @@ have separate layouts and separate methods.
 - Integration suite: 1001 total, 1001 passed, 0 failed, 0 skipped.
 - `nirqoba --version` reports `0.987-beta (Phase 19)`.
 
-Not covered yet: a generic *class* whose method itself takes type arguments
-(the clone monomorphizes the class's type variables, not a second parameter
-list), and a private field reached through a pointer returned by a public
-method once that method is the only escape hatch.
+### Not Covered Yet
+
+- A generic *class* whose method itself takes type arguments (the clone
+  monomorphizes the class's type variables, not a second parameter list).
+- A private field reached through a pointer returned by a public method once
+  that method is the only escape hatch.
 
 ---
 
@@ -234,50 +599,60 @@ variadic tails cross the C boundary: a `@repr(C)` struct is passed by value in
 the C ABI's layout, `extern "C" function printf(format: ptr byte, ...);`
 declares a variadic symbol, and ownership transfers with the value.
 
-**Struct layout.** `@repr(C)` on a struct declaration
-(`Parser::parse_struct` reads the annotation, `StructDecl::is_repr_c`) is carried
-on the type (`Type::is_repr_c`) and on the catalog entries. A repr(C) struct
-keeps declaration order with the C ABI's padding, so
-`aggregate_physical_order` returns the identity for it and the bytes a C
-function reads are the bytes this program wrote. A struct without the
-annotation keeps the language's widest-field-first order, and passing one by
-value to C is rejected (`NRQ3015`) instead of being silently mis-laid-out.
+#### Struct Layout
 
-**By-value structs.** A struct parameter of an `extern` declaration takes the
-struct by value. On x86-64 Windows the caller coerces it to the C shape: a 1,
-2, 4 or 8-byte struct is copied through a slot and read back as an integer,
-and a larger one is passed as a pointer to the caller's copy. The declaration
-emitted beside the call carries that same shape, so the backend's own aggregate
-lowering cannot disagree with the C compiler's.
+- **`@repr(C)`.** The annotation on a struct declaration
+  (`Parser::parse_struct` reads it, `StructDecl::is_repr_c`) is carried on the
+  type (`Type::is_repr_c`) and on the catalog entries. A repr(C) struct keeps
+  declaration order with the C ABI's padding, so `aggregate_physical_order`
+  returns the identity for it and the bytes a C function reads are the bytes
+  this program wrote.
+- **Unannotated structs.** A struct without the annotation keeps the language's
+  widest-field-first order, and passing one by value to C is rejected
+  (`NRQ3015`) instead of being silently mis-laid-out.
 
-**Ownership across the boundary.** A struct of plain data crosses as a value.
-A struct that releases something - owned text, an owned or dynamic array, a
-counted or managed reference - is an owner, and the direction decides which
-side releases it:
+#### By-Value Structs
 
-- *Passing it to C* transfers the fields. Sema requires the argument to name a
-  live tracked binding (`NRQ3015` otherwise), marks it as an ownership
-transfer, and the binding's drop walk stands down, so the buffer C now owns is
-  not also released here.
-- *Returning it from C* gives the language the fields. The binding owns what it
-  was handed, and its own walk releases each field when the value leaves scope,
-  exactly as for a struct built here.
+- **C coercion.** A struct parameter of an `extern` declaration takes the struct
+  by value. On x86-64 Windows the caller coerces it to the C shape: a 1, 2, 4
+  or 8-byte struct is copied through a slot and read back as an integer, and a
+  larger one is passed as a pointer to the caller's copy. The declaration
+  emitted beside the call carries that same shape, so the backend's own
+  aggregate lowering cannot disagree with the C compiler's.
 
-**Variadics.** `...` is a token (`DotDotDot`) and ends an `extern` parameter
-list: `Parser::parse_function` records `FunctionDecl::is_variadic`, and the
-signature carries it to `CallExpr` and to the TIR call. A call site may pass
-any number of arguments past the prefix; each keeps its own type, promoted the
-way a C call promotes it (`float` widens to `double`, `bool`/`char` and the
-narrow integers widen to `int`). The declaration and the call are emitted with
-a variadic function type and the `var_callee_type` attribute, so the call links
-against `printf` with the promoted operands. A variadic parameter list on a
-non-`extern` function is rejected, because only C defines what comes after the
-prefix.
+#### Ownership
 
-**`extern "C"`.** The ABI may be spelled out; `C` is the only one the backend
-emits, so a bare `extern` still means it and another name is rejected. The UCRT
-keeps `printf` and its siblings in `legacy_stdio_definitions.lib`, which the
-link line now names.
+- **Passing to C transfers the fields.** A struct of plain data crosses as a
+  value; a struct that releases something (owned text, an owned or dynamic
+  array, a counted or managed reference) is an owner, and the direction decides
+  which side releases it. Sema requires the argument to name a live tracked
+  binding (`NRQ3015` otherwise), marks it as an ownership transfer, and the
+  binding's drop walk stands down, so the buffer C now owns is not also released
+  here.
+- **Returning from C gives the fields.** The binding owns what it was handed,
+  and its own walk releases each field when the value leaves scope, exactly as
+  for a struct built here.
+
+#### Variadics
+
+- **Declaration.** `...` is a token (`DotDotDot`) and ends an `extern` parameter
+  list: `Parser::parse_function` records `FunctionDecl::is_variadic`, and the
+  signature carries it to `CallExpr` and to the TIR call.
+- **Call sites.** A call may pass any number of arguments past the prefix; each
+  keeps its own type, promoted the way a C call promotes it (`float` widens to
+  `double`, `bool`/`char` and the narrow integers widen to `int`). The
+  declaration and the call are emitted with a variadic function type and the
+  `var_callee_type` attribute, so the call links against `printf` with the
+  promoted operands.
+- **Rejection.** A variadic parameter list on a non-`extern` function is
+  rejected, because only C defines what comes after the prefix.
+
+#### `extern "C"`
+
+- **ABI spelling.** The ABI may be spelled out; `C` is the only one the backend
+  emits, so a bare `extern` still means it and another name is rejected. The
+  UCRT keeps `printf` and its siblings in `legacy_stdio_definitions.lib`, which
+  the link line now names.
 
 ### Fixtures
 
@@ -310,44 +685,57 @@ Release label `0.981-beta` -> `0.983-beta`. Compilation becomes project-aware: a
 dependencies, and the driver builds the module graph the manifest implies instead
 of a list of files.
 
-**Manifest.** `compiler/lib/Project/Manifest.cpp` reads the subset of TOML a
-project needs: `[package]` (`name`, `version`, `authors`), `[bin]` and `[lib]`
-with a `path` and, for a library, a published `name`, and `[dependencies]` with
-`utils = { path = "../utils" }`. Unknown sections and keys are ignored, so a
-manifest written for a later feature still loads, and an unreadable or malformed
-manifest is reported as `NRQ5011` with the manifest path and the line it was
-found on.
+#### Manifest
 
-**Project graph.** `ProjectGraph` resolves the root project's `src/` tree, loads
-every path dependency recursively, and rejects a dependency that reaches a
-project already being loaded (`NRQ5013`) with the chain spelled out
-(`alpha -> beta -> alpha`) instead of recursing until the stack runs out. A
-dependency is a project directory with a library entry point; the key in
-`[dependencies]` is the module name, so a dependency that publishes a different
-name is rejected rather than importable under two names. A project's own library
-is importable under the name it publishes, which is how a `tests/` program
-reaches it.
+- **Parsing** (`compiler/lib/Project/Manifest.cpp`) - reads the subset of TOML a
+  project needs: `[package]` (`name`, `version`, `authors`), `[bin]` and `[lib]`
+  with a `path` and, for a library, a published `name`, and `[dependencies]` with
+  `utils = { path = "../utils" }`. Unknown sections and keys are ignored, so a
+  manifest written for a later feature still loads; an unreadable or malformed
+  manifest is reported as `NRQ5011` with the manifest path and line.
 
-**Module resolution.** `import "name";` now accepts a string literal as the
-module name (`Parser::parse_import`), matching how a manifest names a dependency;
-the identifier form keeps working. `ModuleResolver::add_module_mapping` resolves
-a named module to its file before any directory is searched, and loaded modules
-are keyed by canonical path, so one file reached by two names is loaded once -
-that is what keeps a dependency's declarations from being emitted twice into the
-one executable.
+#### Project Graph
 
-**Driver.** `nirqoba build`, `run` and `check` work from the project directory:
-with no source file, the driver reads `Nirqoba.toml`, names the artifact after
-the package, adds every `src/` tree of the graph to the search path, and maps
-each dependency module. A project with no entry point of its own still `check`s
-its library, and `build`/`run` report `NRQ5012` instead of failing deeper in the
-pipeline. `nirqoba new` now writes a `Nirqoba.toml` and a `src/greeting.nrqba`
-module, so a scaffolded project builds with no flags.
+- **Resolution** (`ProjectGraph`) - resolves the root project's `src/` tree and
+  loads every path dependency recursively.
+- **Cycle rejection** - a dependency that reaches a project already being
+  loaded is rejected (`NRQ5013`) with the chain spelled out
+  (`alpha -> beta -> alpha`) instead of recursing until the stack runs out.
+- **Naming** - a dependency is a project directory with a library entry point;
+  the key in `[dependencies]` is the module name, so a dependency that publishes
+  a different name is rejected rather than importable under two names. A
+  project's own library is importable under the name it publishes, which is how
+  a `tests/` program reaches it.
 
-**Tests.** `nirqoba test` builds and runs every `tests/**/*.nrqba` program
-against the project graph, prints `test <path> ... ok` or `FAILED`, and exits 1
-if any program fails. Each test is an ordinary program with `main`; the language
-has no test framework of its own.
+#### Module Resolution
+
+- **String-literal imports.** `import "name";` accepts a string literal as the
+  module name (`Parser::parse_import`), matching how a manifest names a
+  dependency; the identifier form keeps working.
+- **Mapping and identity.** `ModuleResolver::add_module_mapping` resolves a
+  named module to its file before any directory is searched, and loaded modules
+  are keyed by canonical path, so one file reached by two names is loaded once -
+  that is what keeps a dependency's declarations from being emitted twice into
+  the one executable.
+
+#### Driver
+
+- **Project mode.** `nirqoba build`, `run` and `check` work from the project
+  directory: with no source file, the driver reads `Nirqoba.toml`, names the
+  artifact after the package, adds every `src/` tree of the graph to the search
+  path, and maps each dependency module.
+- **Missing entry point.** A project with no entry point of its own still
+  `check`s its library, and `build`/`run` report `NRQ5012` instead of failing
+  deeper in the pipeline.
+- **Scaffolding.** `nirqoba new` writes a `Nirqoba.toml` and a
+  `src/greeting.nrqba` module, so a scaffolded project builds with no flags.
+
+#### Tests
+
+- **`nirqoba test`** builds and runs every `tests/**/*.nrqba` program against
+  the project graph, prints `test <path> ... ok` or `FAILED`, and exits 1 if any
+  program fails. Each test is an ordinary program with `main`; the language has
+  no test framework of its own.
 
 ### Fixtures
 
@@ -378,79 +766,89 @@ Release label `0.975-beta` -> `0.981-beta`. Async state machines keep tuples and
 owning elements, task results carry aggregates, and `task.join` / `task.select`
 gather or race several tasks without a polling loop.
 
-**Async class methods.** A method may be `async`, mutate `self` across
-suspensions and be started with `launch instance.method(...)`. A dotted callee is
-split into a receiver and a member name before the machine rewrite, so the
-receiver becomes `self.self` exactly once. The receiver stays a borrow on the
-machine's field and is not released when the machine dies.
+#### Async
 
-**Tuples.** Tuples are a native aggregate (`TypeKind::Tuple`): they are built,
-indexed, passed and returned as one value, and they own their managed elements.
-The aggregate pack records which positions need a release, the teardown walk has
-a field table for them, and a tuple binding that owns elements is the owner of
-what it carries - including an `owned ptr` node and a `string_owned` text. A
-tuple that crosses a suspension is a machine field: `async_zero_value` builds its
-zero element by element.
+- **Class methods.** A method may be `async`, mutate `self` across suspensions
+  and be started with `launch instance.method(...)`. A dotted callee is split
+  into a receiver and a member name before the machine rewrite, so the receiver
+  becomes `self.self` exactly once. The receiver stays a borrow on the machine's
+  field and is not released when the machine dies.
+- **State teardown.** The parser generates a drop walk for each
+  `AsyncState_<name>`: every hoisted parameter and local that owns something
+  (`string_owned`, tuple, `List`, `owned ptr`) is released with
+  `aggregate.owned_drop` or `file.free_text`, in reverse declaration order. The
+  walk is registered with the spawn (`nrq_task_spawn_owning`, called through a
+  generated trampoline) and the runtime runs it when the task's refcount reaches
+  zero - after natural completion, and also when a parked task is cancelled by
+  `task_scope` or `with_timeout`. The result is not walked: it was handed to the
+  awaiting side or boxed for the runtime, so the frame no longer owns it. A
+  field that was never filled is null, and the runtime release is null-safe, so
+  an early cancellation frees nothing.
 
-**Task results are no longer one word.** A `Task<(A, B)>` boxes its result: the
-step adapter stores the aggregate in a box the task owns, and both the suspending
-and the blocking await copy it into the awaiting frame. A failed or cancelled
-task leaves a zeroed slot instead of a null load, and the box is freed with the
-task. `positive/accumulate` returns a tuple from an async function and awaits
-it.
+#### Tuples
 
-**Owning elements in the machine.** `async_zero_value` starts a `string_owned` as
-a null owner, so an owning binding (and a tuple that contains one) can be hoisted
-into `AsyncState_<name>`. The runtime text release is null-safe, so a machine
-cancelled before it filled the field frees nothing. A suspension return no longer
-runs the step's lexical cleanups, which used to destroy hoisted state before the
-next step read it.
+- **Native aggregate.** Tuples are a native aggregate (`TypeKind::Tuple`): they
+  are built, indexed, passed and returned as one value, and they own their
+  managed elements. The aggregate pack records which positions need a release,
+  the teardown walk has a field table for them, and a tuple binding that owns
+  elements is the owner of what it carries - including an `owned ptr` node and a
+  `string_owned` text. A tuple that crosses a suspension is a machine field:
+  `async_zero_value` builds its zero element by element.
+- **Owning elements in the machine.** `async_zero_value` starts a `string_owned`
+  as a null owner, so an owning binding (and a tuple that contains one) can be
+  hoisted into `AsyncState_<name>`. The runtime text release is null-safe, so a
+  machine cancelled before it filled the field frees nothing. A suspension
+  return no longer runs the step's lexical cleanups, which used to destroy
+  hoisted state before the next step read it.
 
-**`task.join(t1, ..., t4)`.** One to four named handles of any `Task<T>`. The
-parser expands the call at its suspension point, the runtime parks the coroutine
-on `nrq_task_suspend_many_all`, and resumption extracts one result per handle in
-the order written, producing a tuple of the yield types.
+#### Task Results
 
-**`task.select(h1, ..., h4)`.** The handles must produce the same `T`. The call
-parks on `nrq_task_suspend_many_any`, `nrq_task_wait_index` names the winner -
-including a handle that had already finished when the wait began - and
-`(index, value)` is built from that handle only. The losing task is untouched and
-can still be awaited.
+- **Boxed aggregates.** A `Task<(A, B)>` boxes its result: the step adapter
+  stores the aggregate in a box the task owns, and both the suspending and the
+  blocking await copy it into the awaiting frame. A failed or cancelled task
+  leaves a zeroed slot instead of a null load, and the box is freed with the
+  task. `positive/accumulate` returns a tuple from an async function and awaits
+  it.
 
-**Diagnostics.** `NRQ3015` rejects heterogeneous `select` handles; `NRQ3038`
-reports a combinator written where nothing can suspend.
+#### Combinators
 
-**Verification.** Unit 600 and integration 986: six new positive fixtures
-(`accumulate`, `async_join_combinator`, `async_select_combinator`,
-`async_owned_tuple_local`, `async_cancel_drops_owned`,
-`generic_interface_multiple_impls`) and two new negative ones, plus a unit test
-that the frame drop walk runs when the task is destroyed.
+- **`task.join(t1, ..., t4)`** - one to four named handles of any `Task<T>`. The
+  parser expands the call at its suspension point, the runtime parks the
+  coroutine on `nrq_task_suspend_many_all`, and resumption extracts one result
+  per handle in the order written, producing a tuple of the yield types.
+- **`task.select(h1, ..., h4)`** - the handles must produce the same `T`. The
+  call parks on `nrq_task_suspend_many_any`, `nrq_task_wait_index` names the
+  winner (including a handle that had already finished when the wait began), and
+  `(index, value)` is built from that handle only. The losing task is untouched
+  and can still be awaited.
 
-**Async-state teardown.** The parser now generates a drop walk for each
-`AsyncState_<name>`: every hoisted parameter and local that owns something
-(`string_owned`, tuple, `List`, `owned ptr`) is released with
-`aggregate.owned_drop` or `file.free_text`, in reverse declaration order. The
-walk is registered with the spawn (`nrq_task_spawn_owning`, called through a
-generated trampoline) and the runtime runs it when the task's refcount reaches
-zero - after natural completion, and also when a parked task is cancelled by
-`task_scope` or `with_timeout`. The result is not walked: it was handed to the
-awaiting side or boxed for the runtime, so the frame no longer owns it. A field
-that was never filled is null, and the runtime release is null-safe, so an early
-cancellation frees nothing.
+#### Diagnostics
 
-**Generic interface instances.** `Into<int>` is materialized from the `Into`
-template the first time an annotation or an impl names it: Sema substitutes the
-arguments into the method signatures, registers the instance as its own
-interface, and builds its object type. `impl Into<int>` and `impl Into<double>`
-for one type are then two interfaces, not one overwritten table; the vtable the
-object carries is the one its impl built, and a call whose destination type
-selects the impl dispatches to that monomorphized method.
+- `NRQ3015` rejects heterogeneous `select` handles.
+- `NRQ3038` reports a combinator written where nothing can suspend.
 
-**Fixtures.** `positive/async_cancel_drops_owned` hoists a `string_owned` and a
-`List<int>` across an `await` and cancels the parked task with
-`with_timeout`; the live text count reaches `0`. `positive/generic_interface_
-multiple_impls` binds the same `Meters` value as `Into<int>` and as
-`Into<double>` and prints `2500` and `3`.
+#### Interfaces
+
+- **Generic instances.** `Into<int>` is materialized from the `Into` template the
+  first time an annotation or an impl names it: Sema substitutes the arguments
+  into the method signatures, registers the instance as its own interface, and
+  builds its object type. `impl Into<int>` and `impl Into<double>` for one type
+  are then two interfaces, not one overwritten table; the vtable the object
+  carries is the one its impl built, and a call whose destination type selects
+  the impl dispatches to that monomorphized method.
+
+#### Verification
+
+- Unit 600 and integration 986: six new positive fixtures (`accumulate`,
+  `async_join_combinator`, `async_select_combinator`, `async_owned_tuple_local`,
+  `async_cancel_drops_owned`, `generic_interface_multiple_impls`) and two new
+  negative ones, plus a unit test that the frame drop walk runs when the task is
+  destroyed.
+- `positive/async_cancel_drops_owned` hoists a `string_owned` and a `List<int>`
+  across an `await` and cancels the parked task with `with_timeout`; the live
+  text count reaches `0`.
+- `positive/generic_interface_multiple_impls` binds the same `Meters` value as
+  `Into<int>` and as `Into<double>` and prints `2500` and `3`.
 
 ---
 
@@ -461,22 +859,30 @@ multiple_impls` binds the same `Meters` value as `Into<int>` and as
 Release label `0.972-beta` -> `0.975-beta`. Interfaces take type parameters,
 `!=` routes through `Eq`, and generic interface dispatch works.
 
-**Generic interfaces.** `interface Into<T>` is a template. The parser keeps the
-parameter list, and Sema registers the declaration in `interface_templates_`
-instead of `interfaces_`. An `impl Into<int> for Meters` block instantiates the
-template: each parameter is substituted in the method signatures, and the
-monomorphized methods are checked against the block. Each distinct set of arguments
-names a distinct interface, so `Into<Grams>` and `Into<Kilos>` are separate
-declarations. Calls through `value.into()` resolve statically to the instantiated
-method for the concrete receiver type.
+#### Generic Interfaces
 
-**`!=`.** `a != b` on a type that implements `Eq` is rewritten to `!a.eq(b)`.
-The trait decides what equality means and the operator only negates that answer, so
-the operand rules are the same ones `==` follows.
+- **Templates.** `interface Into<T>` is a template. The parser keeps the
+  parameter list, and Sema registers the declaration in `interface_templates_`
+  instead of `interfaces_`.
+- **Instantiation.** An `impl Into<int> for Meters` block instantiates the
+  template: each parameter is substituted in the method signatures, and the
+  monomorphized methods are checked against the block. Each distinct set of
+  arguments names a distinct interface, so `Into<Grams>` and `Into<Kilos>` are
+  separate declarations.
+- **Dispatch.** Calls through `value.into()` resolve statically to the
+  instantiated method for the concrete receiver type.
 
-**Still open.** `async` class methods are still rejected: the machine would have to
-keep the receiver in its aggregate state, and aggregate fields cannot hold a
-pointer yet. The diagnostic now names that reason.
+#### Operators
+
+- **`!=`.** `a != b` on a type that implements `Eq` is rewritten to `!a.eq(b)`.
+  The trait decides what equality means and the operator only negates that
+  answer, so the operand rules are the same ones `==` follows.
+
+#### Still Open
+
+- **`async` class methods** are still rejected: the machine would have to keep
+  the receiver in its aggregate state, and aggregate fields cannot hold a
+  pointer yet. The diagnostic now names that reason.
 
 ---
 
@@ -487,28 +893,36 @@ pointer yet. The diagnostic now names that reason.
 Release label `0.969-beta` -> `0.972-beta`. A `Result` can now carry an owning
 collection, types can be renamed, and a struct can spell its operators.
 
-**CDMM `Result<Aggregate>` teardown.** `unwrap` and `unwrap_err` consume the box:
-lowering empties the binding's slot and stands its cleanup down, so the payload
-belongs to the caller and is released once. A box that is never unwrapped emits a
-real `aggregate.owned_drop` call - not just a marker - and the ADT destructor
-walks the live variant's payload as a nested value, which runs the payload's own
-`Drop` before the field walk releases its storage. The double free and the leaked
-elements are both gone.
+#### CDMM
 
-**`list_dir`.** `lib/std/file.nrqba` answers
-`result.Result<list.List<string_owned>, int>` again: the whole directory is one
-owning value, and `list_dir_count`/`list_dir_entry` stay for callers that want one
-entry at a time.
+- **`Result<Aggregate>` teardown.** `unwrap` and `unwrap_err` consume the box:
+  lowering empties the binding's slot and stands its cleanup down, so the
+  payload belongs to the caller and is released once. A box that is never
+  unwrapped emits a real `aggregate.owned_drop` call - not just a marker - and
+  the ADT destructor walks the live variant's payload as a nested value, which
+  runs the payload's own `Drop` before the field walk releases its storage. The
+  double free and the leaked elements are both gone.
 
-**Type aliases.** `type Name = Target;` names a type the module already has. The
-alias is substituted at the annotation, so type checking, generic arguments,
-`sizeof` and monomorphization see the target itself.
+#### Standard Library
 
-**Operator traits.** `Add`, `Sub` and `Eq` are the language's own interfaces. A
-type opts in with `impl Add for Meters { Meters function add(Meters rhs) { ... } }`,
-after which `a + b`, `a - b` and `a == b` are rewritten into `a.add(b)`,
-`a.sub(b)` and `a.eq(b)` while the tree is checked. Ownership and borrows follow
-the written method call because that is what the operator became.
+- **`list_dir`.** `lib/std/file.nrqba` answers
+  `result.Result<list.List<string_owned>, int>` again: the whole directory is one
+  owning value, and `list_dir_count`/`list_dir_entry` stay for callers that want
+  one entry at a time.
+
+#### Type Aliases
+
+- **`type Name = Target;`** names a type the module already has. The alias is
+  substituted at the annotation, so type checking, generic arguments, `sizeof`
+  and monomorphization see the target itself.
+
+#### Operator Traits
+
+- **`Add`, `Sub` and `Eq`** are the language's own interfaces. A type opts in with
+  `impl Add for Meters { Meters function add(Meters rhs) { ... } }`, after which
+  `a + b`, `a - b` and `a == b` are rewritten into `a.add(b)`, `a.sub(b)` and
+  `a.eq(b)` while the tree is checked. Ownership and borrows follow the written
+  method call because that is what the operator became.
 
 ---
 
@@ -519,32 +933,39 @@ the written method call because that is what the operator became.
 Release label `0.967-beta` -> `0.969-beta`. The two standard modules that a
 program reaches for first exist now: text manipulation and directories.
 
-**`lib/std/string.nrqba`.** `split(text, delimiter) -> List<string_owned>`,
-`join(parts, separator) -> string_owned`, `at(parts, index) -> string` (a
-borrowed view, never a moved element), `to_lower`/`to_upper` (ASCII: other bytes
-pass through unchanged), `starts_with`/`ends_with` (the empty affix matches),
-`replace(text, old, new)` (the empty needle replaces nothing), and
-`code_points`/`code_points_owned` (UTF-8, with one U+FFFD per byte that does not
-begin a well-formed sequence).
+#### Standard Library
 
-**`lib/std/file.nrqba`.** `remove`, `rename`, `mkdir` answer `Result<bool, int>`;
-`metadata` answers `Result<Metadata, int>` with the size and the last-write time;
-`list_dir_count`/`list_dir_entry` answer `Result<int, int>` and
-`Result<string_owned, int>`; `open` answers a `File` whose owned handle field is
-what `Drop` closes. Every failure is an `Err` carrying the Win32 code from
-`fs.last_error`; nothing panics.
+- **`lib/std/string.nrqba`** - `split(text, delimiter) -> List<string_owned>`,
+  `join(parts, separator) -> string_owned`, `at(parts, index) -> string` (a
+  borrowed view, never a moved element), `to_lower`/`to_upper` (ASCII: other
+  bytes pass through unchanged), `starts_with`/`ends_with` (the empty affix
+  matches), `replace(text, old, new)` (the empty needle replaces nothing), and
+  `code_points`/`code_points_owned` (UTF-8, with one U+FFFD per byte that does
+  not begin a well-formed sequence).
+- **`lib/std/file.nrqba`** - `remove`, `rename`, `mkdir` answer
+  `Result<bool, int>`; `metadata` answers `Result<Metadata, int>` with the size
+  and the last-write time; `list_dir_count`/`list_dir_entry` answer
+  `Result<int, int>` and `Result<string_owned, int>`; `open` answers a `File`
+  whose owned handle field is what `Drop` closes. Every failure is an `Err`
+  carrying the Win32 code from `fs.last_error`; nothing panics.
 
-**Builtins and runtime.** `text.*` and `fs.*` are the new intrinsic names, kept
-apart from the module surface so `string.replace` and `file.remove` mean the
-module functions. The runtime gains the byte-folding, affix, replacement,
-splitting and UTF-8 decoders, the directory listing and metadata calls, and the
-`nrq_file_last_error` thread-local.
+#### Builtins and Runtime
 
-**Compiler.** A module named `string` or `file` is importable (a type keyword and
-a former builtin-only namespace), `result.ok`/`result.err` move a struct payload
-out of its binding, `unwrap`/`unwrap_err` move the Result out of its binding,
-and a fixed array's `sizeof` and the packed/minifloat surface from 0.967 stay
-unchanged.
+- **Intrinsic names.** `text.*` and `fs.*` are the new intrinsic names, kept
+  apart from the module surface so `string.replace` and `file.remove` mean the
+  module functions.
+- **Runtime.** The runtime gains the byte-folding, affix, replacement, splitting
+  and UTF-8 decoders, the directory listing and metadata calls, and the
+  `nrq_file_last_error` thread-local.
+
+#### Compiler
+
+- **Modules.** A module named `string` or `file` is importable (a type keyword and
+  a former builtin-only namespace).
+- **Moves.** `result.ok`/`result.err` move a struct payload out of its binding,
+  and `unwrap`/`unwrap_err` move the Result out of its binding.
+- **Unchanged.** A fixed array's `sizeof` and the packed/minifloat surface from
+  0.967 stay unchanged.
 
 ---
 
@@ -557,24 +978,31 @@ recorded are closed: sub-byte arrays pack densely, and a quantized float
 converts to and from the standard floats. `isize` and `usize` name the machine
 word beside `int`.
 
-**Packed arrays.** `int4`, `uint4` and `t1` pack: two `int4`/`uint4` per byte
-and four `t1` per byte. `sizeof(int4[4])` is 2, `sizeof(int4[1024])` is 512, and
-`sizeof(t1[100])` is 25. A read loads the byte, shifts the field down, masks it
-and sign-extends a signed field from its own width; a write clears the field's
-bits and inserts the new value at the same shift. The element is a bit field, so
-`&array[i]` is refused: there is no byte of its own to address.
+#### Packed Arrays
 
-**Minifloat conversion.** `float4` (E2M1), `float8` (E4M3), `float12` (E5M6) and
-`float24` (E8M15) and the `ufloat` widths convert to and from `float`/`double`
-through `nrq_minifloat_encode_bits`/`nrq_minifloat_decode_bits`: a sign bit (when
-the format has one), a biased exponent and a mantissa, with rounding to nearest.
-The loss is the format's: `0.1 as float8 as float` is `0.1015625`, and
-`0.1 as float24 as double` is `0.100000381469727`. Arithmetic on a quantized
-float is still unavailable; convert to `float` first.
+- **Density.** `int4`, `uint4` and `t1` pack: two `int4`/`uint4` per byte and
+  four `t1` per byte. `sizeof(int4[4])` is 2, `sizeof(int4[1024])` is 512, and
+  `sizeof(t1[100])` is 25.
+- **Access.** A read loads the byte, shifts the field down, masks it and
+  sign-extends a signed field from its own width; a write clears the field's bits
+  and inserts the new value at the same shift. The element is a bit field, so
+  `&array[i]` is refused: there is no byte of its own to address.
 
-**Machine-word spellings.** `isize` is the same type as `int` (the pointer-sized
-signed word) and `usize` is its unsigned sibling, so a value crosses between the
-spellings without a cast.
+#### Minifloat Conversion
+
+- **Formats.** `float4` (E2M1), `float8` (E4M3), `float12` (E5M6) and `float24`
+  (E8M15) and the `ufloat` widths convert to and from `float`/`double` through
+  `nrq_minifloat_encode_bits`/`nrq_minifloat_decode_bits`: a sign bit (when the
+  format has one), a biased exponent and a mantissa, with rounding to nearest.
+- **Precision.** The loss is the format's: `0.1 as float8 as float` is
+  `0.1015625`, and `0.1 as float24 as double` is `0.100000381469727`.
+  Arithmetic on a quantized float is still unavailable; convert to `float` first.
+
+#### Machine Words
+
+- **`isize` / `usize`.** `isize` is the same type as `int` (the pointer-sized
+  signed word) and `usize` is its unsigned sibling, so a value crosses between
+  the spellings without a cast.
 
 ---
 
@@ -589,24 +1017,34 @@ its widths out: `int8`..`int64`, `uint8`..`uint64`, `float`, `double` and
 `float8`, `float12`, `float24` with their `ufloat` counterparts. `register`
 introduces a binding that cannot be addressed or captured.
 
-**Spellings.** `i8`..`i64`, `u8`..`u64`, `f32` and `f64` remain accepted as
-deprecated aliases; every diagnostic prints the canonical name, and the standard
-library and the fixtures were migrated. `int` stays the machine word it has been
-since Phase 1 (64-bit on this target), because the ABI, pointer arithmetic and
-the runtime all use it as one; `int32` names the 32-bit integer explicitly.
+#### Spellings
 
-**Layout.** A lone quantized value occupies the whole bytes its width needs:
-`int4` one, `int12` two, `int24` three. LLVM carries every integer width
-natively, so an `int12` lowers to `i12` and an array of one keeps LLVM's own
-stride. Dense bit packing of sub-byte arrays is not enabled in this phase.
+- **Canonical names.** `i8`..`i64`, `u8`..`u64`, `f32` and `f64` remain accepted
+  as deprecated aliases; every diagnostic prints the canonical name, and the
+  standard library and the fixtures were migrated.
+- **`int`.** `int` stays the machine word it has been since Phase 1 (64-bit on
+  this target), because the ABI, pointer arithmetic and the runtime all use it as
+  one; `int32` names the 32-bit integer explicitly.
 
-**Quantized floats.** `float4`, `float8`, `float12`, `float24` and the `ufloat`
-widths are bit patterns: they lower as integers of their width and are not IEEE
-values, so arithmetic on one is not available.
+#### Layout
 
-**`register`.** `register let x = ...` and `register var x = ...` declare a
-binding with no address: `&x` is rejected, a closure cannot capture it, and it
-must be scalar. Lowering keeps it a plain SSA value.
+- **Storage width.** A lone quantized value occupies the whole bytes its width
+  needs: `int4` one, `int12` two, `int24` three.
+- **Lowering.** LLVM carries every integer width natively, so an `int12` lowers
+  to `i12` and an array of one keeps LLVM's own stride. Dense bit packing of
+  sub-byte arrays is not enabled in this phase.
+
+#### Quantized Floats
+
+- **Bit patterns.** `float4`, `float8`, `float12`, `float24` and the `ufloat`
+  widths are bit patterns: they lower as integers of their width and are not
+  IEEE values, so arithmetic on one is not available.
+
+#### `register`
+
+- **Bindings with no address.** `register let x = ...` and `register var x = ...`
+  declare a binding with no address: `&x` is rejected, a closure cannot capture
+  it, and it must be scalar. Lowering keeps it a plain SSA value.
 
 ---
 
@@ -619,40 +1057,51 @@ monotonic clock optimization phase closing the remaining Stress Test 6 gaps and
 surpassing C, C++, and Rust across every timed phase on the 400k `CycleNode`
 workload.
 
-**H0 Whole-Page `all_dead` `shared_table` Fast Sweep (`runtime/src/gc.cpp`).**
-Factored `page_has_per_object_shared_entries`, added `h0_shared_table_fits_slot`
-(preserving exact fallback semantics for undersized manual allocations), and
-implemented `release_h0_page_shared_fields_locked` to linearly scan populated
-slots (`object_starts` set bits and disjoint deferred `pending_starts` runs) and
-release non-null `shared ptr` fields before retiring the page via the O(1)
-whole-page `all_dead` path. Eliminates 400k atomic `clear_object_start` RMWs and
-per-object span coalescing on dead cyclic H0 pages, cutting Stress Test 6
-collection time from `12.000 ms` to `0.779 ms` (**15.4× faster**).
+#### Garbage Collector
 
-**Inline STW Safepoint Poll (`runtime/include/nirqoba/runtime/gc_inline.h`,
-`runtime/src/gc.cpp`, `compiler/include/nirqoba/Lowering/RuntimeAttributes.h`,
-`compiler/lib/Lowering/TirToMlir.cpp`).** Exposed `stw_requested` at offset 20
-of `NrqGcInlineConfig` and unified stop-the-world handshakes onto it as the
-single atomic source of truth. Marked `nrq_gc_safepoint` `cold`, inlined an
-atomic `acquire` check of `nrq_gc_inline_config.stw_requested` in loop
-safepoint poll blocks, detached poll and park blocks to function end, and tuned
-`kSafepointInterval` from `64` to `1024` with branch weights — eliminating
-6,250 out-of-line runtime calls during the 400k traversal loop while preserving
-sub-microsecond STW park latency.
+- **H0 whole-page `all_dead` `shared_table` fast sweep** (`runtime/src/gc.cpp`)
+  - factored `page_has_per_object_shared_entries`, added
+  `h0_shared_table_fits_slot` (preserving exact fallback semantics for
+  undersized manual allocations), and implemented
+  `release_h0_page_shared_fields_locked` to linearly scan populated slots
+  (`object_starts` set bits and disjoint deferred `pending_starts` runs) and
+  release non-null `shared ptr` fields before retiring the page via the O(1)
+  whole-page `all_dead` path. Eliminates 400k atomic `clear_object_start` RMWs
+  and per-object span coalescing on dead cyclic H0 pages, cutting Stress Test 6
+  collection time from `12.000 ms` to `0.779 ms` (**15.4× faster**).
 
-**Monotonic Sub-Millisecond Timers (`runtime/include/nirqoba/runtime/system.h`,
-`runtime/src/system_windows.cpp`, `compiler/lib/Sema/TypeChecker.cpp`,
-`compiler/lib/Lowering/TirToMlir.cpp`).** Added `time.now_us()` and
-`time.now_ns()` backed by overflow-safe `QueryPerformanceCounter` scaling,
-removing 1 ms wall-clock quantization from sub-millisecond measurements.
+#### Safepoints
 
-**Benchmark & Verification Coverage.** Added 7 C++ unit/pipeline/concurrency
-tests (`RuntimeTimeTest`, `GcInlineTlabTest`, `GcThreadStressTest`,
-`MlirPipelineTest`), 3 positive integration fixtures (`time_monotonic_subms`,
-`gc_h0_all_dead_shared_holes`, `concurrency_inline_stw_safepoint`), and updated
-`benchmarks/stress_test_6` (Nirqoba `0.961-beta` medians: Alloc `3.893 ms`,
-Traverse `0.500 ms`, Collect `0.779 ms`, Total `5.172 ms`, Wall `23.708 ms`,
-Peak RSS `19.23 MiB`).
+- **Inline STW safepoint poll** (`runtime/include/nirqoba/runtime/gc_inline.h`,
+  `runtime/src/gc.cpp`,
+  `compiler/include/nirqoba/Lowering/RuntimeAttributes.h`,
+  `compiler/lib/Lowering/TirToMlir.cpp`) - exposed `stw_requested` at offset 20
+  of `NrqGcInlineConfig` and unified stop-the-world handshakes onto it as the
+  single atomic source of truth. Marked `nrq_gc_safepoint` `cold`, inlined an
+  atomic `acquire` check of `nrq_gc_inline_config.stw_requested` in loop
+  safepoint poll blocks, detached poll and park blocks to function end, and tuned
+  `kSafepointInterval` from `64` to `1024` with branch weights - eliminating
+  6,250 out-of-line runtime calls during the 400k traversal loop while
+  preserving sub-microsecond STW park latency.
+
+#### Timing
+
+- **Monotonic sub-millisecond timers**
+  (`runtime/include/nirqoba/runtime/system.h`,
+  `runtime/src/system_windows.cpp`, `compiler/lib/Sema/TypeChecker.cpp`,
+  `compiler/lib/Lowering/TirToMlir.cpp`) - added `time.now_us()` and
+  `time.now_ns()` backed by overflow-safe `QueryPerformanceCounter` scaling,
+  removing 1 ms wall-clock quantization from sub-millisecond measurements.
+
+#### Benchmarks & Verification
+
+- **Tests** - added 7 C++ unit/pipeline/concurrency tests (`RuntimeTimeTest`,
+  `GcInlineTlabTest`, `GcThreadStressTest`, `MlirPipelineTest`), 3 positive
+  integration fixtures (`time_monotonic_subms`, `gc_h0_all_dead_shared_holes`,
+  `concurrency_inline_stw_safepoint`).
+- **Stress Test 6** - updated `benchmarks/stress_test_6` (Nirqoba `0.961-beta`
+  medians: Alloc `3.893 ms`, Traverse `0.500 ms`, Collect `0.779 ms`, Total
+  `5.172 ms`, Wall `23.708 ms`, Peak RSS `19.23 MiB`).
 
 ---
 
@@ -665,42 +1114,48 @@ resolving both P0 runtime defects (`KD-001` and `KD-002`) and expanding
 concurrent collection stress coverage across `Task<T>`, `launch`, `Channel<T>`,
 `List<List<int>>`, and `HashMap<string_owned, string_owned>`.
 
-**KD-001 — Headerless Full-GC Mark-Loss Race Resolved (`runtime/src/gc.cpp`).**
-Eliminated `Preparing`-phase mark poisoning in `mark_value_locked`,
-`store_root_value_locked`, and `nrq_gc_root_copy` (barriers now mark strictly
-during `Marking` and `Sweeping`, never setting mark bits before
-`prepare_cycle_locked` resets `active_mark`), upgraded Dekker store-load fences
-in `begin_fast_barrier()` and `begin_cycle()` to `std::memory_order_seq_cst`,
-routed `nrq_gc_root_store` through the fast-barrier handshake while guarding
-`*slot == value` against active-cycle address reuse, stopped stamping
-pre-snapshot TLAB flushes in `Preparing` with `cycle - 1` birth bits,
-materialized deferred `page->starts_pending` runs before bitmap sweeping,
-preserved overwritten slots and newborn children across `Sweeping`, synchronized
-`nrq_gc_mutator_leave` against stop-the-world handshakes, cleared stale H0 TLAB
-cursors on page-generation rollover, and converted `mark_bits`, `born_bits`,
-`object_starts`, and `h0_states` operations to `std::atomic_ref`.
+#### Garbage Collector
 
-**KD-002 — H0 TLAB Performance Inversion & Inline Bump Lowering Resolved
-(`runtime/src/gc.cpp`, `runtime/include/nirqoba/runtime/gc_inline.h`,
-`compiler/lib/Lowering/TirToMlir.cpp`).** Fixed `nrq_gc_register_shared_fields`
-to resolve unpublished H0 TLAB pages directly via the active TLS H0 page and
-`page_directory`, eliminating the per-object `std::unordered_map` RSS and lock
-overhead (plus lock-free `field_entry_count` checks during sweep). Added
-`clamp_h0_window` and `MutatorState::h0_slab_end` to remove double-counting in
-`nrq_gc_inline_try_allocate_h0`, bounded reclaimed free-run batching to one page
-(`kGcTlabBytes`) while preserving the full-page refill profile, blocked
-whole-page `all_dead` reclamation on pages with active-cycle TLAB reservations
-(`GcPage::tlab_reserved_cycle`), extended `summarize_mutator_regions` for
-GC-classified `memory.allocate` sites, and emitted an inline H0 TLAB
-bump-pointer fast path (`emit_inline_h0_planned_allocation`) directly at
-`nrq_gc_allocate_planned` sites.
+- **KD-001 - headerless full-GC mark-loss race resolved**
+  (`runtime/src/gc.cpp`) - eliminated `Preparing`-phase mark poisoning in
+  `mark_value_locked`, `store_root_value_locked`, and `nrq_gc_root_copy`
+  (barriers now mark strictly during `Marking` and `Sweeping`, never setting
+  mark bits before `prepare_cycle_locked` resets `active_mark`), upgraded Dekker
+  store-load fences in `begin_fast_barrier()` and `begin_cycle()` to
+  `std::memory_order_seq_cst`, routed `nrq_gc_root_store` through the
+  fast-barrier handshake while guarding `*slot == value` against active-cycle
+  address reuse, stopped stamping pre-snapshot TLAB flushes in `Preparing` with
+  `cycle - 1` birth bits, materialized deferred `page->starts_pending` runs
+  before bitmap sweeping, preserved overwritten slots and newborn children
+  across `Sweeping`, synchronized `nrq_gc_mutator_leave` against stop-the-world
+  handshakes, cleared stale H0 TLAB cursors on page-generation rollover, and
+  converted `mark_bits`, `born_bits`, `object_starts`, and `h0_states`
+  operations to `std::atomic_ref`.
+- **KD-002 - H0 TLAB performance inversion & inline bump lowering resolved**
+  (`runtime/src/gc.cpp`, `runtime/include/nirqoba/runtime/gc_inline.h`,
+  `compiler/lib/Lowering/TirToMlir.cpp`) - fixed
+  `nrq_gc_register_shared_fields` to resolve unpublished H0 TLAB pages directly
+  via the active TLS H0 page and `page_directory`, eliminating the per-object
+  `std::unordered_map` RSS and lock overhead (plus lock-free
+  `field_entry_count` checks during sweep). Added `clamp_h0_window` and
+  `MutatorState::h0_slab_end` to remove double-counting in
+  `nrq_gc_inline_try_allocate_h0`, bounded reclaimed free-run batching to one
+  page (`kGcTlabBytes`) while preserving the full-page refill profile, blocked
+  whole-page `all_dead` reclamation on pages with active-cycle TLAB
+  reservations (`GcPage::tlab_reserved_cycle`), extended
+  `summarize_mutator_regions` for GC-classified `memory.allocate` sites, and
+  emitted an inline H0 TLAB bump-pointer fast path
+  (`emit_inline_h0_planned_allocation`) directly at `nrq_gc_allocate_planned`
+  sites.
 
-**Concurrency Stress & Regression Coverage.** Added 5 C++ unit regression tests
-(`GcThreadStressTest` and `GcInlineTlabTest`), 4 positive integration stress
-fixtures (`concurrency_list_matrix_gc_stress`, `concurrency_hashmap_owned_stress`,
-`concurrency_collections_cyclic_gc_stress`, `gc_h0_tlab_cyclic_churn`), and 3
-memory-model fixtures (`concurrency_list_channel_gc_stress`,
-`concurrency_hashmap_owned_gc_stress`, `gc_h0_tlab_shared_fields`).
+#### Concurrency Coverage
+
+- **Tests** - added 5 C++ unit regression tests (`GcThreadStressTest` and
+  `GcInlineTlabTest`), 4 positive integration stress fixtures
+  (`concurrency_list_matrix_gc_stress`, `concurrency_hashmap_owned_stress`,
+  `concurrency_collections_cyclic_gc_stress`, `gc_h0_tlab_cyclic_churn`), and 3
+  memory-model fixtures (`concurrency_list_channel_gc_stress`,
+  `concurrency_hashmap_owned_gc_stress`, `gc_h0_tlab_shared_fields`).
 
 ---
 
@@ -714,37 +1169,47 @@ elements such as `string_owned`, user structs implementing `Drop`, and nested
 collections (`List<List<int>>`, `List<List<string_owned>>`,
 `HashMap<string_owned, List<string_owned>>`).
 
-**`owned_array<T>` & explicit owning buffers.** Sema lifts the restriction
-preventing `owned_array<T>` and non-manual `memory.allocate<T>` backing buffers
-from holding owning/resource-bearing element types (while preserving lifetime
-and reference-counting guards against borrowed array views, borrowed fields,
-shared fields in `owned_array`, and manual allocations). `sizeof(T)` now accepts
-fixed-layout `string` and `string_owned` handles so generic containers can size
-backing blocks uniformly. Releasing an `owned_array<T>` frees only the buffer
-block and leaves element teardown to the owning container's `Drop`
-implementation.
+#### Owned Buffers
 
-**Full `drop.in_place<T>`, cross-module `Drop`, and conditional move safety.**
-`TirBuilder` pre-collects `Drop` symbols across all modules (honoring
-monomorphized link symbols) and records them on `tir::Module` so MLIR lowering
-has a complete destructor map for value, call-returned, and heap-allocated
-containers alike. `drop.in_place<T>(&slot)` now executes `T`'s user `Drop::drop`
-(if defined), followed by full CDMM resource and nested-`Drop` teardown via
-`aggregate.owned_drop`, and zeroes the slot (remaining a no-op for trivial
-types). Storing an owning or `Drop` value into an indexed container slot
-transfers ownership out of the source binding, guarded by per-slot liveness
-flags so conditional moves (such as `map_put` and `set_add`) never run spurious
-destructors on moved values.
+- **`owned_array<T>` restriction lifted** - Sema now allows `owned_array<T>` and
+  non-manual `memory.allocate<T>` backing buffers to hold owning/resource-bearing
+  element types, while preserving lifetime and reference-counting guards against
+  borrowed array views, borrowed fields, shared fields in `owned_array`, and
+  manual allocations.
+- **Sizing** - `sizeof(T)` now accepts fixed-layout `string` and `string_owned`
+  handles so generic containers can size backing blocks uniformly.
+- **Release** - releasing an `owned_array<T>` frees only the buffer block and
+  leaves element teardown to the owning container's `Drop` implementation.
 
-**Standard library collection destructors.** `List<T>`, `HashMap<K, V>`, and
-`Set<T>` implement generic `Drop` destructors that iterate over live slots
-(`0 .. self.len - 1` or occupied `used` buckets) and call `drop.in_place` before
-the CDMM field walk releases the backing buffer block only. `list_set`,
-`list_clear`, `map_put` (overwrite), `map_remove`, and `set_remove` tear down
-overwritten/removed elements via `drop.in_place`, `map_contains` probes buckets
-directly without copying `V`, `hashmap.hash_owned_text` hashes `borrow ptr string_owned`
-without moving the key, and `list_grow` transfers owning elements into the new
-buffer without invoking element destructors.
+#### `Drop` Integration
+
+- **Destructor catalog** - `TirBuilder` pre-collects `Drop` symbols across all
+  modules (honoring monomorphized link symbols) and records them on
+  `tir::Module`, so MLIR lowering has a complete destructor map for value,
+  call-returned, and heap-allocated containers alike.
+- **`drop.in_place<T>`** - `drop.in_place<T>(&slot)` now executes `T`'s user
+  `Drop::drop` (if defined), followed by full CDMM resource and nested-`Drop`
+  teardown via `aggregate.owned_drop`, and zeroes the slot (remaining a no-op for
+  trivial types).
+- **Conditional moves** - storing an owning or `Drop` value into an indexed
+  container slot transfers ownership out of the source binding, guarded by
+  per-slot liveness flags so conditional moves (such as `map_put` and `set_add`)
+  never run spurious destructors on moved values.
+
+#### Standard Collections
+
+- **Destructors** - `List<T>`, `HashMap<K, V>`, and `Set<T>` implement generic
+  `Drop` destructors that iterate over live slots (`0 .. self.len - 1` or
+  occupied `used` buckets) and call `drop.in_place` before the CDMM field walk
+  releases the backing buffer block only.
+- **Element teardown on mutation** - `list_set`, `list_clear`, `map_put`
+  (overwrite), `map_remove`, and `set_remove` tear down overwritten/removed
+  elements via `drop.in_place`.
+- **Key handling** - `map_contains` probes buckets directly without copying `V`,
+  and `hashmap.hash_owned_text` hashes `borrow ptr string_owned` without moving
+  the key.
+- **Growth** - `list_grow` transfers owning elements into the new buffer without
+  invoking element destructors.
 
 ---
 
@@ -758,33 +1223,39 @@ can be pointed at a fresh block from inside a `borrow mut ptr` method: the store
 releases the block the field held, and nothing runs a destructor on the elements
 that were carried over. `List<T>` grows because of it.
 
-**Field offsets through a pointer.** Fields are stored widest-alignment first, so
-a field's position in the aggregate is not its position in the declaration. The
-value path already mapped the declaration index to the physical one; the pointer
-path did not, and it scaled the index by the *field's* size instead of stepping
-through the aggregate. `self.count` in a struct declared `{ bool flag, int count }`
-read the `bool`. Both paths now index the aggregate type with the field's
-physical index, so `value.count` and `self.count` name the same bytes.
+#### Field Offsets
 
-**Owned field reallocation.** The checker refused `(*buffer).items = block` with
-"owned field reinitialization requires a live mutable aggregate owner", because
-the receiver of a `borrow mut ptr` method owns no allocation of its own. The
-receiver now counts as a live aggregate owner when it is a mutable borrow of a
-pointer: the caller handed over an initialized aggregate, its field holds a live
-block, and replacing that block is the method's purpose. The value that joins the
-field is marked as moved, and the flag Sema sets tells lowering the destination
-already held a live value.
+- **Pointer receiver.** Fields are stored widest-alignment first, so a field's
+  position in the aggregate is not its position in the declaration. The value
+  path already mapped the declaration index to the physical one; the pointer path
+  did not, and it scaled the index by the *field's* size instead of stepping
+  through the aggregate. `self.count` in a struct declared
+  `{ bool flag, int count }` read the `bool`. Both paths now index the aggregate
+  type with the field's physical index, so `value.count` and `self.count` name
+  the same bytes.
 
-**The handoff.** A store that re-points an owned field lowers to: load the block
-the field holds, `nrq_memory_deallocate_checked` it, then store the new pointer.
-Only the block is released - the elements were copied into the new block before
-the store ran, so no destructor is called on them.
+#### Owned Fields
 
-**Growth.** `list_grow<T>` allocates twice the capacity, copies the live elements
-into the new block, and re-points the field. `list_push<T>` grows when the list is
-full instead of reporting failure. The elements are copied, not moved, so growth
-is restricted to element types that own nothing: a list of owning elements is the
-next phase's work.
+- **Reallocation through `borrow mut ptr`.** The checker refused
+  `(*buffer).items = block` with "owned field reinitialization requires a live
+  mutable aggregate owner", because the receiver of a `borrow mut ptr` method
+  owns no allocation of its own. The receiver now counts as a live aggregate
+  owner when it is a mutable borrow of a pointer: the caller handed over an
+  initialized aggregate, its field holds a live block, and replacing that block
+  is the method's purpose. The value that joins the field is marked as moved, and
+  the flag Sema sets tells lowering the destination already held a live value.
+- **The handoff.** A store that re-points an owned field lowers to: load the block
+  the field holds, `nrq_memory_deallocate_checked` it, then store the new
+  pointer. Only the block is released - the elements were copied into the new
+  block before the store ran, so no destructor is called on them.
+
+#### Growth
+
+- **`list_grow<T>`** allocates twice the capacity, copies the live elements into
+  the new block, and re-points the field. `list_push<T>` grows when the list is
+  full instead of reporting failure. The elements are copied, not moved, so
+  growth is restricted to element types that own nothing: a list of owning
+  elements is the next phase's work.
 
 ---
 
@@ -800,36 +1271,45 @@ complete, which is what keeps instantiation from re-entering itself. The
 `drop.in_place<T>(&value)` primitive lands with them, so a generic teardown can
 run its element's destructor without knowing the element type.
 
-**Generic impl blocks.** `impl<T, U> Interface for Container<T, U>` introduces its
-own type parameters; the target's arguments have to be those parameters. The
-block is kept in the AST as a declaration rather than being flattened into
-functions, because `ptr Container<T>` is a receiver no program can lay out. The
-parser's declaration lookahead accepts `impl<` as well as `impl Name`, and Sema
-catalogs each block as a `GenericImplInfo` after checking its arity, its target
-and, for `Drop`, the destructor's shape.
+#### Generic `impl` Blocks
 
-**One clone per target.** `instantiate_generic_struct` records the concrete
-targets a program names. Each target clones every method of every block that
-matches it, resolves the clone's declaration against the concrete type,
-registers its signature, adds it to the interface catalog and the class catalog
-(so `value.method()` resolves) and, for `Drop`, to `destructors_`. Only the body
-waits: it is checked after the whole catalog is complete, so `self.field` on
-`ptr Container<S>` resolves while the clone is checked instead of re-entering
-struct instantiation. The previous attempt checked inside instantiation and
-crashed the compiler; this phase's fixtures run the clone instead.
+- **Declarations.** `impl<T, U> Interface for Container<T, U>` introduces its own
+  type parameters; the target's arguments have to be those parameters. The block
+  is kept in the AST as a declaration rather than being flattened into functions,
+  because `ptr Container<T>` is a receiver no program can lay out.
+- **Parsing and cataloging.** The parser's declaration lookahead accepts `impl<`
+  as well as `impl Name`, and Sema catalogs each block as a `GenericImplInfo`
+  after checking its arity, its target and, for `Drop`, the destructor's shape.
 
-**Element teardown.** `drop.in_place<T>(&value)` takes the address of a value in
-storage the caller owns and will release itself. The checker requires the type
-argument, one argument, and an address whose element type is that argument. TIR
-lowers it to the element's destructor when the element type has one and to
-nothing when it does not, which is what lets a generic teardown be written once.
+#### Instantiation
 
-**Not in this phase.** The standard library collections are unchanged: `List<T>`
-and `HashMap<K, V>` still have their fixed capacity, and dynamic field
-reallocation, capacity growth and the lifted owned-array restriction are the
-next phases. A `bool` field that precedes an `int` is still read at the wrong
-offset inside an impl method; that lowering bug predates generic impls (a
-non-generic `impl` shows it too) and is recorded in the phase report.
+- **One clone per target.** `instantiate_generic_struct` records the concrete
+  targets a program names. Each target clones every method of every block that
+  matches it, resolves the clone's declaration against the concrete type,
+  registers its signature, adds it to the interface catalog and the class
+  catalog (so `value.method()` resolves) and, for `Drop`, to `destructors_`.
+- **Deferred checking.** Only the body waits: it is checked after the whole
+  catalog is complete, so `self.field` on `ptr Container<S>` resolves while the
+  clone is checked instead of re-entering struct instantiation. The previous
+  attempt checked inside instantiation and crashed the compiler; this phase's
+  fixtures run the clone instead.
+
+#### Element Teardown
+
+- **`drop.in_place<T>(&value)`** takes the address of a value in storage the
+  caller owns and will release itself. The checker requires the type argument,
+  one argument, and an address whose element type is that argument. TIR lowers it
+  to the element's destructor when the element type has one and to nothing when
+  it does not, which is what lets a generic teardown be written once.
+
+#### Not in This Phase
+
+- **Standard library collections** are unchanged: `List<T>` and `HashMap<K, V>`
+  still have their fixed capacity, and dynamic field reallocation, capacity
+  growth and the lifted owned-array restriction are the next phases.
+- **Field offset bug** - a `bool` field that precedes an `int` is still read at
+  the wrong offset inside an impl method; that lowering bug predates generic
+  impls (a non-generic `impl` shows it too) and is recorded in the phase report.
 
 ---
 
@@ -842,39 +1322,49 @@ Release label `0.939-beta` -> `0.943-beta`. The standard library gains
 `Result` representations become one: the `enum Result<T, E>` that
 `lib/std/result.nrqba` declares.
 
-**One Result.** `Type::result_type` and the `__nrq_result_` box it built are
-gone. An annotated `Result<T, E>` resolves to the standard library's enum or is
-rejected with `'Result' is the standard library's enum: add 'import result;'`.
-`result.ok` and `result.err` lower to the enum's `Ok` and `Err` constructors,
-and `?`, `is_ok`, `is_err`, `unwrap` and `unwrap_err` read the enum's tag and
-project its payload, so one value has one representation on every path.
+#### `Result`
 
-**Collections.** `List<T>` owns one block of `T` and releases it through the
-CDMM field walk when the list dies. `HashMap<K, V>` and `Set<T>` are
-open-addressed tables; keys are compared with the language's own `==` and the
-caller supplies the hash, because hashing cannot be derived from a type
-parameter. `map_get` answers with `Option`, and `map_contains` and `map_get_or`
-read that answer with `match`.
+- **One representation.** `Type::result_type` and the `__nrq_result_` box it
+  built are gone. An annotated `Result<T, E>` resolves to the standard library's
+  enum or is rejected with `'Result' is the standard library's enum: add
+  'import result;'`.
+- **Uniform reads.** `result.ok` and `result.err` lower to the enum's `Ok` and
+  `Err` constructors, and `?`, `is_ok`, `is_err`, `unwrap` and `unwrap_err` read
+  the enum's tag and project its payload, so one value has one representation on
+  every path.
 
-**Modules.** `lib` and `lib/std` are searched for modules from each root source
-file, so `import result;`, `import option;`, `import list;`, `import hashmap;`
-and `import set;` find the standard library. A module-qualified generic type
-(`list.List<int>`) and a module-qualified variant pattern
-(`option.Option.Some(found)`) resolve against the declaration they name.
+#### Collections
 
-**Recorded limits.** A generic `impl` is not a language feature yet, so
-`impl Drop for List<T>` is rejected and the block is released by the field walk
-instead; an owned array may not hold owning elements yet, so element-wise
-teardown has no collection to apply to today; and a table's capacity is fixed at
-construction because an owned field cannot be reallocated from inside the
-program.
+- **`List<T>`** owns one block of `T` and releases it through the CDMM field walk
+  when the list dies.
+- **`HashMap<K, V>` and `Set<T>`** are open-addressed tables; keys are compared
+  with the language's own `==` and the caller supplies the hash, because hashing
+  cannot be derived from a type parameter.
+- **Lookups** - `map_get` answers with `Option`, and `map_contains` and
+  `map_get_or` read that answer with `match`.
 
-### Changes since 0.939-beta:
-- **`feat(std)`** — canonical `Result` and `Option` enums, `List`, `HashMap`, `Set`
-- **`feat(types)`** — the built-in `Result` box factory is removed; `Result<T, E>` is the standard enum
-- **`feat(sema, tir)`** — `result.ok`, `result.err`, `?`, `is_ok`, `is_err`, `unwrap` and `unwrap_err` read that one enum
-- **`feat(driver)`** — `lib` and `lib/std` are module search paths
-- **`test`** — 8 result fixtures migrated and 4 new fixtures covering one Result and the collections
+#### Modules
+
+- **Search paths.** `lib` and `lib/std` are searched for modules from each root
+  source file, so `import result;`, `import option;`, `import list;`,
+  `import hashmap;` and `import set;` find the standard library.
+- **Qualified names.** A module-qualified generic type (`list.List<int>`) and a
+  module-qualified variant pattern (`option.Option.Some(found)`) resolve against
+  the declaration they name.
+
+#### Recorded Limits
+
+- A generic `impl` is not a language feature yet, so `impl Drop for List<T>` is
+  rejected and the block is released by the field walk instead.
+- An owned array may not hold owning elements yet, so element-wise teardown has
+  no collection to apply to today.
+- A table's capacity is fixed at construction because an owned field cannot be
+  reallocated from inside the program.
+
+#### Fixtures
+
+- 8 result fixtures migrated and 4 new fixtures covering one `Result` and the
+  collections.
 
 ---
 
@@ -887,50 +1377,68 @@ expression now, so one arm runs and its value is the value of the whole
 construct. Patterns bind an ADT payload, guards read what they bound, and the
 selected arm owns what it binds.
 
-**Syntax.** `match subject { Pattern [if condition] => value, … }`. A pattern is a
-variant (`Shape.Circle(r)`, `Option.Some(value)`), a unit variant (`Shape.Point`,
-`Option.None`), an enumerator (`Color.Red`, or the bare `Red` resolved against the
-subject), a constant (`1`, `-1`, `'x'`, `true`, `"text"`) or `_`. Arms are
-comma-separated and a trailing comma is allowed. The subject is parsed with struct
-construction off, so `match Point { … } {` reads the first braces as the subject
-literal and the second as the arms.
+#### Syntax
 
-**Sema.** Arms are checked in source order from the state the match was entered
-with, and each arm opens its own scope: a payload binding exists exactly in that
-arm's guard and body, may shadow an outer name, and never escapes. Every arm's
-value must be the same type, and that type is the type of the match, so a match
-initializes a `let`, returns from a function, or nests inside another expression.
-A guard must be `bool`. Exhaustiveness is enforced rather than assumed: an enum
-and an ADT must name every variant, `bool` must name both values, and an open set
-(integers, chars, text) must have `_`. A guarded arm does not count as covering
-its pattern, so the arm after it is still reachable and still has to complete the
-set.
+- **Form.** `match subject { Pattern [if condition] => value, … }`.
+- **Patterns.** A pattern is a variant (`Shape.Circle(r)`, `Option.Some(value)`),
+  a unit variant (`Shape.Point`, `Option.None`), an enumerator (`Color.Red`, or
+  the bare `Red` resolved against the subject), a constant (`1`, `-1`, `'x'`,
+  `true`, `"text"`) or `_`.
+- **Arms.** Arms are comma-separated and a trailing comma is allowed.
+- **Subject parsing.** The subject is parsed with struct construction off, so
+  `match Point { … } {` reads the first braces as the subject literal and the
+  second as the arms.
 
-**TIR and CDMM.** The subject is evaluated once and one result slot is the merge
-point; each arm's block stores its value there and branches to the merge, which
-loads it. That is the same shape the conditional expression already lowers to, so
-there is exactly one value and no path that reaches the merge without producing
-one. Tests compare the subject's tag (ADT) or value (enum, constant, text) and
-then branch; a guard runs inside the arm after the payload was projected, and a
-failed guard unwinds the arm's cleanups before continuing at the next arm.
+#### Sema
 
-Ownership follows the arm that runs. A payload bound by value is projected into
-that arm and owned there: the binding's type decides its release, which runs when
-the arm ends, so a match inside a loop costs one buffer per iteration. The subject
-is moved into the match when an arm binds its payload (or when no binding reads
-through it), which suppresses the source binding's cleanup; an arm that binds
-nothing releases the subject it selected. A payload handed back as the arm's value
-leaves with the match's value - the arm suppresses its own release and the
-receiver installs one - so neither a double free nor a leak follows from moving a
-payload out.
+- **Arm scoping.** Arms are checked in source order from the state the match was
+  entered with, and each arm opens its own scope: a payload binding exists
+  exactly in that arm's guard and body, may shadow an outer name, and never
+  escapes.
+- **Result type.** Every arm's value must be the same type, and that type is the
+  type of the match, so a match initializes a `let`, returns from a function, or
+  nests inside another expression. A guard must be `bool`.
+- **Exhaustiveness.** Enforced rather than assumed: an enum and an ADT must name
+  every variant, `bool` must name both values, and an open set (integers, chars,
+  text) must have `_`. A guarded arm does not count as covering its pattern, so
+  the arm after it is still reachable and still has to complete the set.
 
-**Deliberate limits.** Arm bodies are expressions, so a multi-statement arm is
-written as a helper call; patterns are variants, constants and `_` (no nested
-destructuring and no range patterns); generic ADT patterns may name their type
-arguments but a bare constructor still needs the subject's type to be known.
+#### TIR and CDMM
 
-Verified: unit 581/581, integration 912/912 (`0.939-beta` adds thirteen positive
-and eleven negative fixtures to the 888 of `0.935-beta`).
+- **One value.** The subject is evaluated once and one result slot is the merge
+  point; each arm's block stores its value there and branches to the merge, which
+  loads it. That is the same shape the conditional expression already lowers to,
+  so there is exactly one value and no path that reaches the merge without
+  producing one.
+- **Tests and guards.** Tests compare the subject's tag (ADT) or value (enum,
+  constant, text) and then branch; a guard runs inside the arm after the payload
+  was projected, and a failed guard unwinds the arm's cleanups before continuing
+  at the next arm.
+- **Ownership follows the arm that runs.** A payload bound by value is projected
+  into that arm and owned there: the binding's type decides its release, which
+  runs when the arm ends, so a match inside a loop costs one buffer per
+  iteration. The subject is moved into the match when an arm binds its payload
+  (or when no binding reads through it), which suppresses the source binding's
+  cleanup; an arm that binds nothing releases the subject it selected. A payload
+  handed back as the arm's value leaves with the match's value - the arm
+  suppresses its own release and the receiver installs one - so neither a double
+  free nor a leak follows from moving a payload out.
+
+#### Deliberate Limits
+
+- Arm bodies are expressions, so a multi-statement arm is written as a helper
+  call.
+- Patterns are variants, constants and `_` (no nested destructuring and no range
+  patterns).
+- Generic ADT patterns may name their type arguments but a bare constructor still
+  needs the subject's type to be known.
+
+#### Verification
+
+- Unit 581/581, integration 912/912 (`0.939-beta` adds thirteen positive and
+  eleven negative fixtures to the 888 of `0.935-beta`).
+
+---
 
 ## Version 0.935-beta
 
@@ -940,37 +1448,51 @@ Release label `0.931-beta` -> `0.935-beta`. A struct may now name its own
 teardown through the built-in `Drop` interface, and every CDMM destruction site
 runs that body before the compiler's own teardown.
 
-**Syntax.** `impl Drop for Tracker { void function drop() { … } }` opts a type
-into a user destructor. `Drop` is built in: the compiler declares it with one
-method, and a program only implements it. The receiver is the implicit
-`borrow mut self` every impl method receives, so `function drop()` is the whole
-signature; `function drop(borrow mut self)` also parses.
+#### Syntax
 
-**Sema.** The signature is enforced (nothing returned, no extra parameters), a
-hand-written `interface Drop` is rejected, and the destructor is kept out of the
-type's method table: `value.drop()` reports that the destructor runs with the
-value's lifetime and cannot be called directly, which is what would otherwise
-turn a manual call into a double destruction.
+- **Opting in.** `impl Drop for Tracker { void function drop() { … } }` opts a
+  type into a user destructor. `Drop` is built in: the compiler declares the
+  method, and a program only implements it.
+- **Receiver.** The receiver is the implicit `borrow mut self` every impl method
+  receives, so `function drop()` is the whole signature;
+  `function drop(borrow mut self)` also parses.
 
-**CDMM integration.** A type with a destructor has one more step at the top of
-the drop walk it already had, so scope exit, early return, loop bodies, a failed
-`attempt`, owned parameters and return transfer all run it before the field walk.
-The interface table's drop entry calls it before releasing an interface-owned
-object. Arena, pool and shared payloads register it with the registry that owns
-their storage, where it runs before the field teardowns that same registry holds - 
-for a shared payload that is the final release, the release that also runs the
-field teardowns and unregisters the collector root.
+#### Sema
 
-**Return transfer.** A returned local of a destructor type is moved to the
-caller: the producing frame skips that binding's cleanup instead of destroying
-the value the caller now owns.
+- **Signature checking.** The signature is enforced (nothing returned, no extra
+  parameters), a hand-written `interface Drop` is rejected, and the destructor is
+  kept out of the type's method table: `value.drop()` reports that the destructor
+  runs with the value's lifetime and cannot be called directly, which is what
+  would otherwise turn a manual call into a double destruction.
 
-**Deliberate limits.** A field whose type implements `Drop` is not destroyed by
-the outer aggregate's walk unless it also owns managed storage; copies are still
-copies, and each copy runs the destructor once.
+#### CDMM Integration
 
-Verified: unit 581/581, integration 888/888 (`0.935-beta` adds eleven positive
-and five negative fixtures to the 872 of `0.931-beta`).
+- **Drop walk.** A type with a destructor has one more step at the top of the drop
+  walk it already had, so scope exit, early return, loop bodies, a failed
+  `attempt`, owned parameters and return transfer all run it before the field
+  walk.
+- **Interface objects.** The interface table's drop entry calls it before
+  releasing an interface-owned object.
+- **Arena, pool and shared payloads.** These register it with the registry that
+  owns their storage, where it runs before the field teardowns that same registry
+  holds - for a shared payload that is the final release, the release that also
+  runs the field teardowns and unregisters the collector root.
+- **Return transfer.** A returned local of a destructor type is moved to the
+  caller: the producing frame skips that binding's cleanup instead of destroying
+  the value the caller now owns.
+
+#### Deliberate Limits
+
+- A field whose type implements `Drop` is not destroyed by the outer aggregate's
+  walk unless it also owns managed storage; copies are still copies, and each
+  copy runs the destructor once.
+
+#### Verification
+
+- Unit 581/581, integration 888/888 (`0.935-beta` adds eleven positive and five
+  negative fixtures to the 872 of `0.931-beta`).
+
+---
 
 ## Version 0.931-beta
 
@@ -981,68 +1503,103 @@ Release label `0.927-psi` -> `0.931-beta`. Generic **functions** arrive, with
 can now be written once over a type parameter and is monomorphized for the concrete
 types its call sites name.
 
-**Syntax.** `T function identity<T>(T value) { … }` declares a template;
-`function describe<T>(T value) where T: Describable { … }` constrains it. A call
-names the types it is written for: `identity<int>(21)`,
-`describe<Celsius>(warm)`. A call that leaves them out is rejected with the exact
-spelling to use rather than guessed at.
+#### Syntax
 
-**Monomorphization.** The template is never checked or lowered on its own: Sema
-catalogs it, skips its signature and body, and builds one ordinary function per
-distinct set of type arguments. The body is copied with every type variable
-replaced - parameters, return type, local annotations, casts, constructed
-aggregates, closure signatures, switch pattern bindings and nested generic
-arguments - so the instance holds no type variables at all. Instances are
-deduplicated, and a template's signature is registered before its body is checked,
-so a recursive generic call resolves to the instance it is part of.
+- **Declaration.** `T function identity<T>(T value) { … }` declares a template;
+  `function describe<T>(T value) where T: Describable { … }` constrains it.
+- **Call sites.** A call names the types it is written for: `identity<int>(21)`,
+  `describe<Celsius>(warm)`. A call that leaves them out is rejected with the exact
+  spelling to use rather than guessed at.
 
-**Bounds are checked before monomorphization.** Each `where T: Trait` is answered
-from the `impl` catalog, so an unsatisfied bound names the missing `impl` instead
-of failing somewhere inside the copied body.
+#### Monomorphization
 
-**CDMM integration.** Because the instance is concrete, drop walks, ownership
-handoff, managed-reference rooting and frame layout are decided by machinery that
-already existed - the aggregate it builds is the concrete struct, its `owned ptr T`
-parameter is the same pointer a hand-written function takes, and `managed<T>`
-becomes `managed<Node>` rooted by the caller's frame.
+- **Never checked on its own.** The template is never checked or lowered on its own:
+  Sema catalogs it, skips its signature and body, and builds one ordinary function
+  per distinct set of type arguments.
+- **Substitution.** The body is copied with every type variable replaced -
+  parameters, return type, local annotations, casts, constructed aggregates,
+  closure signatures, switch pattern bindings and nested generic arguments - so the
+  instance holds no type variables at all. Instances are deduplicated, and a
+  template's signature is registered before its body is checked, so a recursive
+  generic call resolves to the instance it is part of.
 
-**Cross-module instances.** An instance keeps the symbol of the module that
-declared the template (`alpha.identity__int`) even when it is emitted beside its
-caller, so `import alpha; alpha.identity<int>(…)` links.
+#### Bounds
 
-**Deliberate limits.** Call sites spell their type arguments; `where` reads one
-trait per bound; bounds are satisfied by declared types that carry an `impl`;
-`async` generic functions and a generic `main` are rejected with a diagnostic.
+- **Checked before monomorphization.** Each `where T: Trait` is answered from the
+  `impl` catalog, so an unsatisfied bound names the missing `impl` instead of
+  failing somewhere inside the copied body.
 
-Verified: unit 581/581, integration 872/872 (`0.931-beta` adds eleven positive and
-seven negative fixtures to the 854 of `0.927-psi`).
+#### CDMM Integration
+
+- **Concrete instances.** Because the instance is concrete, drop walks, ownership
+  handoff, managed-reference rooting and frame layout are decided by machinery that
+  already existed - the aggregate it builds is the concrete struct, its
+  `owned ptr T` parameter is the same pointer a hand-written function takes, and
+  `managed<T>` becomes `managed<Node>` rooted by the caller's frame.
+
+#### Cross-Module Instances
+
+- **Stable symbols.** An instance keeps the symbol of the module that declared the
+  template (`alpha.identity__int`) even when it is emitted beside its caller, so
+  `import alpha; alpha.identity<int>(…)` links.
+
+#### Deliberate Limits
+
+- Call sites spell their type arguments.
+- `where` reads one trait per bound, and bounds are satisfied by declared types that
+  carry an `impl`.
+- `async` generic functions and a generic `main` are rejected with a diagnostic.
+
+#### Verification
+
+- Unit 581/581, integration 872/872 (`0.931-beta` adds eleven positive and seven
+  negative fixtures to the 854 of `0.927-psi`).
+
+---
 
 ## Version 0.927-psi
 
 ### Summary of Changes (since `0.918-beta`)
 
-Release label `0.918-beta` -> `0.927-psi`. The `psi` stabilization pass closes the two
-architectural leaks the interface implementation carried into the release candidate.
+Release label `0.918-beta` -> `0.927-psi`. The `psi` stabilization pass closes
+the two architectural leaks the interface implementation carried into the release
+candidate.
 
-**Static interface tables.** A method table is no longer built while the program runs. The
-lowering emits one immutable module-level array of function addresses per implementation,
-slot 0 being the concrete type's drop entry and the remaining slots its methods in
-declaration order. A coercion now takes the table's address, so a loop that coerces a
-value every pass pays one pointer load rather than an array construction. Tables are shared
-by every coercion of the same pair, and the entry trampolines are emitted once per module.
+#### Static Interface Tables
 
-**Interface ownership.** An interface made from an allocated temporary owns that object: no
-binding names it, so the interface is the only owner. The synthetic `__drop` entry in slot 0
-releases the object's storage, and the interface's scope exit invokes it indirectly through
-the table with the data half as its argument. A coercion of a named binding leaves ownership
-with that binding, so the same object is never released twice; a coercion of a stack value
-copies it into the interface's own frame slot, which no drop walks.
+- **Build once, not per coercion.** A method table is no longer built while the
+  program runs. The lowering emits one immutable module-level array of function
+  addresses per implementation, slot 0 being the concrete type's drop entry and
+  the remaining slots its methods in declaration order. A coercion now takes the
+  table's address, so a loop that coerces a value every pass pays one pointer
+  load rather than an array construction.
+- **Sharing.** Tables are shared by every coercion of the same pair, and the
+  entry trampolines are emitted once per module.
 
-**Diagnostics.** `memory.profiler.live_bytes()` exposes the allocator snapshot the profiler
-already computed, so a program can measure live bytes around a scope.
+#### Interface Ownership
 
-Verified: unit 581/581, integration 854/854 (`psi` adds `interface_drop_heap_lifetime` and
-`interface_dispatch_loop` to the 852 of `0.918-beta`).
+- **Allocated temporaries.** An interface made from an allocated temporary owns
+  that object: no binding names it, so the interface is the only owner. The
+  synthetic `__drop` entry in slot 0 releases the object's storage, and the
+  interface's scope exit invokes it indirectly through the table with the data
+  half as its argument.
+- **Named bindings.** A coercion of a named binding leaves ownership with that
+  binding, so the same object is never released twice.
+- **Stack values.** A coercion of a stack value copies it into the interface's
+  own frame slot, which no drop walks.
+
+#### Diagnostics
+
+- **`memory.profiler.live_bytes()`** exposes the allocator snapshot the profiler
+  already computed, so a program can measure live bytes around a scope.
+
+#### Verification
+
+- Unit 581/581, integration 854/854 (`psi` adds
+  `interface_drop_heap_lifetime` and `interface_dispatch_loop` to the 852 of
+  `0.918-beta`).
+
+---
 
 ## Version 0.918-beta
 
