@@ -12,6 +12,50 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.996-prerelease
+
+### Summary of Changes (since `0.995-prerelease`)
+
+Release label `0.995-prerelease` -> `0.996-prerelease`. Adds Nirqoba's hardware-accelerated Vulkan 1.x 3D foundation (`lib/vulkan/`), 3D linear algebra and Vulkan camera math (`lib/std/math3d.nrqba`), Win32 Vulkan surface bridging (`lib/win32/vulkan.nrqba`), resizable scaled GDI presentation (`PixelBuffer.present_scaled`, `present_rect`, `data`, `data_mut`), FFI and sema hardening across `@repr(C)` structs and indirect function calls, and per-module path import aliasing (`import "path/to/module" as alias;`) with same-stem disambiguation.
+
+#### Standard Library: 3D Math
+
+- **`lib/std/math3d.nrqba` (`import math3d;`)** - `@repr(C)` `Vec3` (12B), `Vec4` (16B), and column-major `Mat4` (64B contiguous `float[16]` matching GLSL/SPIR-V layout).
+- **Vector & matrix operations** - `vec3_new`, `vec3_zero`, `vec3_add`, `vec3_sub`, `vec3_neg`, `vec3_scale`, `vec3_dot`, `vec3_cross`, `vec3_length_sq`, `vec3_length`, `vec3_normalize`, `vec3_lerp`, `vec3_distance`; `vec4_new`, `vec4_from_vec3`, `vec4_dot`, `vec4_add`, `vec4_scale`, `vec4_length`, `vec4_normalize`; `mat4_zero`, `mat4_identity`, `mat4_get`, `mat4_set`, `mat4_transpose`, `mat4_mul`, `mat4_mul_vec4`, `mat4_translate`, `mat4_scale`, `mat4_rotate_x`, `mat4_rotate_y`, `mat4_rotate_z`, `mat4_rotate_axis`.
+- **Vulkan clip-space camera matrices** - right-handed `perspective_vk(fov_rad, aspect, near_z, far_z)` (Y-inverted NDC and `[0.0, 1.0]` depth) and `look_at_vk(eye, center, up)`.
+
+#### Vulkan: Core Types, Dynamic Loader & Linking
+
+- **Manifest & import library** (`lib/vulkan/Nirqoba.toml`, `lib/vulkan/vulkan-1.def`, `lib/vulkan/vulkan-1.lib`) - configures `link_libs = ["vulkan-1"]` and ships a built-in Windows x64 import library so Vulkan projects link even without a local LunarG Vulkan SDK installation.
+- **Compiler & linker discovery** (`compiler/lib/Driver/CompilationPipeline.cpp`, `compiler/lib/Driver/ModuleResolver.cpp`) - adds `lib/vulkan/` to module search paths, adds `%VULKAN_SDK%\Lib` followed by bundled `<exe_dir>/../lib/vulkan` to linker `/LIBPATH`, and resolves `<dir>_<stem>` library names (`vulkan_types` -> `vulkan/types.nrqba`, `win32_vulkan` -> `win32/vulkan.nrqba`).
+- **`lib/vulkan/types.nrqba` (`import vulkan_types;`)** - core scalar aliases (`VkResult`, `VkBool32`, `VkFlags`, `VkDeviceSize`, `VkStructureType`, `CStr`), 20 opaque `ptr void` handles (`VkInstance`..`VkDeviceMemory`), `vk_make_api_version`, `VK_WAIT_INFINITE`, result/structure/pipeline/sync constants, and 46 exact x64 `@repr(C)` Vulkan structs (`VkApplicationInfo` 48B, `VkInstanceCreateInfo` 64B, `VkSwapchainCreateInfoKHR` 104B, `VkGraphicsPipelineCreateInfo` 144B, etc.).
+- **`lib/vulkan/loader.nrqba` (`import vulkan;`)** - `extern "C" __stdcall` `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`, `PFN_*` C function-pointer typedefs, and three-tier dynamic dispatch classes `VulkanGlobal`, `VulkanInstance` (`pick_physical_device`, `find_graphics_present_queue_family`, `create_device`, `destroy_surface`, `destroy`), and `VulkanDevice` (`get_queue`, `acquire_next_image`, `queue_submit`, `queue_present`, command pool/buffer helpers, semaphore/fence helpers, `wait_idle`, `destroy`).
+
+#### Vulkan: Swapchain, SPIR-V Loader & Graphics Pipeline
+
+- **`lib/vulkan/swapchain.nrqba` (`import swapchain;`)** - `clamp_u32`, `choose_surface_format` (prefers `VK_FORMAT_B8G8R8A8_SRGB` + `VK_COLOR_SPACE_SRGB_NONLINEAR_KHR`), and `Swapchain` (`create`, `is_valid`, `handle`, `format`, `width`, `height`, `image_count`, `image_view`, `destroy`) managing `VkSwapchainKHR` and swapchain `VkImageView` lifecycles.
+- **`lib/vulkan/pipeline.nrqba` (`import pipeline;`)** - `load_shader_module` (loads binary `.spv` files via `fs.read_bytes` and packs 4-byte little-endian SPIR-V words), `create_color_render_pass`, `GraphicsPipeline` (`create`, `is_valid`, `handle`, `layout`, `destroy` with 64-byte vertex `Mat4` push constant range and dynamic viewport/scissor), `create_framebuffers`, and `destroy_framebuffers`.
+
+#### Win32: Vulkan Surface Bridge & Scaled Blit Presentation
+
+- **`lib/win32/vulkan.nrqba` (`import win32_vulkan;`)** - `VK_KHR_*` extension constants, exact 40-byte `@repr(C)` `VkWin32SurfaceCreateInfoKHR`, `PFN_vkCreateWin32SurfaceKHR`, `load_create_win32_surface`, `create_win32_surface_hwnd`, and `create_win32_surface` bridging `win32.NativeWindow` directly to `VkSurfaceKHR`.
+- **Scaled GDI presentation & raw buffer accessors** (`lib/win32/types.nrqba`, `lib/win32/gdi32.nrqba`, `lib/win32/graphics.nrqba`) - adds `@repr(C)` `RECT` (16B), `COLORONCOLOR`/`HALFTONE` constants, `SetStretchBltMode` and `StretchDIBits`, `PixelBuffer.present_scaled(hwnd)` (`GetClientRect` + `StretchDIBits`), `PixelBuffer.present_rect`, `PixelBuffer.data()`, and `PixelBuffer.data_mut()`.
+
+#### Compiler, Sema & TIR: FFI Hardening & Module Import Aliasing
+
+- **Parser & Sema FFI hardening** (`Parser.cpp`, `TypeChecker.cpp`, `Builder.cpp`, `LLVMEmitter.cpp`, `ModuleResolver.cpp`) - accepts visibility modifiers both before and after `@repr(C)` (`@repr(C) public struct RECT`), supports `nullptr` returns and `@repr(C)` raw pointer fields, marks unowned FFI handle params cleanly, fixes `TypeAliasInfo` unwrap and `const` value-type checks, fixes 8-bit integer element check for C string coercions, and ends temporary argument borrows after `CallIndirect`.
+- **Module import aliasing (`import "path/to/module" as alias;`)** (`Ast.h`, `Parser.cpp`, `ModuleResolver.h/.cpp`, `TypeChecker.h/.cpp`) - records `is_path_import_` and canonical `resolved_module_` per `ImportDecl`; disambiguates distinct files sharing a filename stem (`dir_a/util.nrqba` vs `dir_b/util.nrqba`); binds aliases per importing module and suppresses the replaced default stem; routes qualified lookups (classes, `.`/`::` static methods, free functions, generics, constants, structs, enums/ADTs, interfaces, type aliases) through alias resolution; preserves canonical `NRQ3030` privacy checks and emits `NRQ3032` on duplicate import bindings in the same module.
+
+#### Fixtures
+
+- `positive/std_math3d` - exercises `Vec3`, `Vec4`, `Mat4`, transforms, `perspective_vk`, and `look_at_vk`.
+- `projects/win32_scaled_present` - verifies `RECT` sizing, `data()`/`data_mut()`, `present_rect`, and `present_scaled`.
+- `projects/win32_vulkan_3d` - compiles GLSL/SPIR-V shaders (`build_shaders.py`), verifies x64 `@repr(C)` sizes, creates `NativeWindow`, `VkInstance`, `VkSurfaceKHR`, `VkDevice`, `Swapchain`, `GraphicsPipeline`, renders 3 frames with rotating `Mat4` push constants, and performs clean reverse teardown (`vulkan_3d_ok`).
+- `projects/import_alias_basic` & `projects/import_alias_same_stem` - verify `import "sub/file1" as gfxlib;` and same-stem disambiguation across `.` / `::` static methods, functions, type aliases, structs, enums, and constants.
+- `negative/import_alias_private_member`, `negative/import_alias_duplicate`, & `negative/import_alias_suppressed_stem` - verify `NRQ3030`, `NRQ3032`, and `NRQ3011` diagnostics on aliased imports.
+
+---
+
 ## Version 0.995-prerelease
 
 ### Summary of Changes (since `0.994-prerelease`)
