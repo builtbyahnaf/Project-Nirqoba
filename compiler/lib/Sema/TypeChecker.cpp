@@ -15250,7 +15250,20 @@ Type TypeChecker::check_indirect_call(CallExpr& call) {
     const Type arg_type = check_expression(const_cast<Expr&>(*call.arguments()[i]));
     expected_value_type_ = outer_expected;
     if (arg_type.is_valid() && arg_type != expected_params[i]) {
-      if (expected_params[i].is_c_function_pointer() &&
+      if (is_null_pointer_literal(*call.arguments()[i]) &&
+          expected_params[i].is_pointer()) {
+        call.arguments()[i]->set_type(expected_params[i]);
+      } else if (is_c_ptr && expected_params[i].is_pointer() &&
+                 expected_params[i].element_type().is_void() &&
+                 arg_type.is_pointer() && !arg_type.is_owned_pointer() &&
+                 !arg_type.is_shared_pointer()) {
+        // C ABI: any raw pointer implicitly widens to `void*` (`ptr void`).
+      } else if (is_c_ptr && expected_params[i].is_pointer() &&
+                 (expected_params[i].element_type().is_u8() ||
+                  expected_params[i].element_type().is_void()) &&
+                 arg_type.is_string()) {
+        // C ABI: null-terminated Nirqoba string passes to `const char*` / `void*`.
+      } else if (expected_params[i].is_c_function_pointer() &&
           (arg_type.is_function() || arg_type.is_c_function_pointer())) {
         try_degrade_to_c_fn_ptr(const_cast<Expr&>(*call.arguments()[i]),
                                 expected_params[i],
