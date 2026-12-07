@@ -400,3 +400,38 @@ public struct VkPipelineMultisampleStateCreateInfo {
     public VkBool32 alphaToCoverageEnable;
     public VkBool32 alphaToOneEnable;
 }
+// Exact 32-byte `VkPipelineColorBlendAttachmentState`, 56-byte
+// `VkPipelineColorBlendStateCreateInfo`, and 32-byte
+// `VkPipelineDynamicStateCreateInfo`.
+@repr(C)
+public struct VkPipelineColorBlendAttachmentState {
+    public VkBool32 blendEnable;
+    public int32 srcColorBlendFactor;
+    public int32 dstColorBlendFactor;
+    public int32 colorBlendOp;
+    public int32 srcAlphaBlendFactor;
+    public int32 dstAlphaBlendFactor;
+    public int32 alphaBlendOp;
+    public VkFlags colorWriteMask;
+}
+
+@repr(C)
+public struct VkPipelineColorBlendStateCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public VkBool32 logicOpEnable;
+    public int32 logicOp;
+    public uint32 attachmentCount;
+    public ptr VkPipelineColorBlendAttachmentState pAttachments;
+    public float[4] blendConstants;
+}
+
+@repr(C)
+public struct VkPipelineDynamicStateCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public uint32 dynamicStateCount;
+    public ptr int32 pDynamicStates;
+}
