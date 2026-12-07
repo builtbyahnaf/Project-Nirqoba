@@ -4950,6 +4950,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
     case Expr::Kind::Call: {
       const auto& call = static_cast<const CallExpr&>(expr);
       if (call.is_indirect_call() && call.callee_expr() != nullptr) {
+        borrow_scopes_.emplace_back();
         const tir::Value callee_val = lower_expression(*call.callee_expr(), function);
         std::vector<tir::Value> arg_vals;
         arg_vals.reserve(call.arguments().size());
@@ -4968,6 +4969,8 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         op.arguments = std::move(arg_vals);
         op.result = result;
         function.add_operation(std::move(op));
+        emit_end_borrows(function);
+        borrow_scopes_.pop_back();
         return result;
       }
       // `sizeof(T)` is a constant by construction: the checker resolved the type
