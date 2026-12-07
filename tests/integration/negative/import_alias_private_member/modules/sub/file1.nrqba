@@ -1,0 +1,7 @@
+public class CustomGfxAPI {
+    private int secret;
+
+    private static function getSecretData() -> int {
+        return 9999;
+    }
+}
