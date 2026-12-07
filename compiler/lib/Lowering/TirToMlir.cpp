@@ -10980,6 +10980,7 @@ static bool emit_entry_wrapper(mlir::ModuleOp module, mlir::OpBuilder& builder,
     }
   }
 
+  mlir::OpBuilder::InsertionGuard insertion_guard(builder);
   builder.setInsertionPointToEnd(module.getBody());
   auto wrapper = builder.create<mlir::func::FuncOp>(
       loc, "main", mlir::FunctionType::get(ctx, {i32, ptr}, {i32}));
@@ -11613,6 +11614,7 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
         tir_fn->location(), builder.getContext(),
         emit_debug_info || is_development(configuration),
         tir_fn->is_compiler_generated());
+    builder.setInsertionPointToEnd(module->getBody());
     auto func_op = builder.create<mlir::func::FuncOp>(
         fn_loc, symbol, fn_type);
     func_op->setAttr("passthrough",

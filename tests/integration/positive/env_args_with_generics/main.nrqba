@@ -1,0 +1,23 @@
+import env;
+import list;
+import string;
+
+int function main() {
+    var list.List<string_owned> argv = env.args();
+    let int argc = list.list_len<string_owned>(&argv);
+    print(argc);
+    var int i = 0;
+    while (i < argc) {
+        print(string.at(&argv, i));
+        i = i + 1;
+    }
+
+    var list.List<uint8> bytes = list.list_new<uint8>(4);
+    list.list_push<uint8>(&bytes, 65 as uint8);
+    list.list_push<uint8>(&bytes, 66 as uint8);
+    list.list_push<uint8>(&bytes, 67 as uint8);
+    print(list.list_len<uint8>(&bytes));
+    print(list.list_get<uint8>(&bytes, 0) as int);
+    print(list.list_get<uint8>(&bytes, 2) as int);
+    return 0;
+}

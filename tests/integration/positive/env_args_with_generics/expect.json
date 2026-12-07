@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "args": ["--", "hello", "world"],
+  "expect_exit": 0,
+  "expect_stdout": "2\nhello\nworld\n3\n65\n67\n"
+}
