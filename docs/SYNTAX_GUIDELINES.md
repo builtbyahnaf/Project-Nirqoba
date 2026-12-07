@@ -1,10 +1,10 @@
 <a id="nirqoba-syntax-guidelines--complete-language-reference"></a>
 # Nirqoba Syntax Guidelines: Complete Language Reference
 
-> **Release:** `0.991-prerelease` (Phase 19, LLVM/MLIR 23.1.4)  
+> **Release:** `0.995-prerelease` (Phase 19, LLVM/MLIR 23.1.4)  
 > **Audience:** Human Developers & AI Coding Agents  
 > **Companion Drop-In File:** [docs/AGENTS.md](AGENTS.md)  
-> **Verification Status:** Every grammar rule, standard library signature, diagnostic code, and reference program in this document is verified against the `0.991-prerelease` compiler (`607/607` unit tests, `1,011/1,011` integration & memory-model tests).
+> **Verification Status:** Every grammar rule, standard library signature, Win32 binding, diagnostic code, and reference program in this document is verified against the `0.995-prerelease` compiler (`613/613` unit tests, `1,030/1,030` integration & memory-model tests).
 
 ---
 
@@ -119,6 +119,12 @@
   - [19.7 `lib/std/env.nrqba` (`import env;`)](#s19-7)
   - [19.8 `lib/std/option.nrqba` (`import option;`)](#s19-8)
   - [19.9 `lib/std/result.nrqba` (`import result;`)](#s19-9)
+  - [19.10 `lib/std/time.nrqba` (`import time;`)](#s19-10)
+  - [19.11 `lib/std/random.nrqba` (`import random;`)](#s19-11)
+  - [19.12 `lib/std/terminal.nrqba` (`import terminal;`)](#s19-12)
+  - [19.13 `lib/std/math.nrqba` (`import math;`)](#s19-13)
+  - [19.14 `lib/std/fs.nrqba` (`import fs;`)](#s19-14)
+  - [19.15 `lib/win32/` Native Windows App & 2D Game Engine Foundation](#s19-15)
 - **[Part 20: Compiler CLI, Optimization Pipelines, and `--debug` LLVM Translation](#part-20)**
   - [20.1 Subcommands & Common Workflows](#s20-1)
   - [20.2 `--debug` vs `--debug-enabled`](#s20-2)
@@ -515,10 +521,13 @@ String literals are enclosed in double quotes (`"..."`) and have type `string` (
 | `\"` | Literal double quote | `0x22` |
 | `\'` | Literal single quote | `0x27` |
 | `\0` | NUL byte | `0x00` |
+| `\e` | ASCII ESC (ANSI/VT control sequences) | `0x1B` |
+| `\xNN` | Exact 2-digit hexadecimal byte (e.g. `\x1b`, `\xFF`) | `0x00`..`0xFF` |
 
+- `\e` and `\xNN` work in both string literals and character literals (`let string red = "\e[31mHello\x1b[0m";`).
 - Unterminated string literals emit `NRQ1007`.
-- Unknown escapes emit `NRQ1006`.
-- String concatenation with `+` produces a `string_owned` buffer managed by CDMM:
+- Unknown or malformed escapes (such as `\x1` or `\xZZ`) emit `NRQ1006`.
+- String concatenation with `+` requires **both** operands to be strings (`string` or `string_owned`) and produces a `string_owned` buffer managed by CDMM. Mixing a string and a number (e.g. `"" + int_val`) is rejected with `NRQ3015` (there is no implicit numeric-to-string conversion; serialize numbers to ASCII bytes via `list.List<uint8>` + `fs.write_bytes` or `extern "C" __cdecl` `snprintf`):
 
 ```nirqoba
 int function main() {
@@ -1855,7 +1864,8 @@ int function main() {
 }
 ```
 
-- **Search order:** Importer's directory -> `--module-path <dir>` directories -> `lib/std/` and `lib/std/collections/`.
+- **Search order:** Importer's directory -> `--module-path <dir>` / project dependency directories -> `lib/std/`, `lib/std/collections/`, and `lib/win32/` (with automatic fallback to `<exe_dir>/../lib/` for installed toolchains).
+- **Cross-module structs, classes, and `type` aliases:** Imported modules canonicalize their structs and classes under `module.TypeName` so two modules can define the same bare name (`alpha.Token` vs `beta.Token`) without collision. Qualified struct literals (`geom.Point { x: 1, y: 2 }`), `::` static method calls (`alpha.Token::new(1)`), and cross-module `public type` aliases (`types.HWND`, usable in signatures, structs, and `as` casts) are supported first-class.
 - **Diagnostics:** Missing module -> `NRQ3028`; Cyclic import -> `NRQ3029`; Private access -> `NRQ3030`; Duplicate module -> `NRQ3031`; Import conflict -> `NRQ3032`.
 
 <a id="s17-2"></a>
@@ -1874,8 +1884,14 @@ path = "src/main.nrqba"
 
 [dependencies]
 utils = { path = "../utils" }
+win32 = { path = "../lib/win32" }
+
+[build]
+link_libs = ["user32", "gdi32"]
+link_args = ["/NOLOGO"]
 ```
 
+- `[build]` `link_libs` and `link_args` are automatically aggregated and deduplicated across the root manifest and all transitive path dependencies.
 - `nirqoba build` / `nirqoba run` / `nirqoba check` automatically discover `Nirqoba.toml` in the current directory.
 - `nirqoba test [-- <args>...]` builds and executes every `.nrqba` test program under `tests/`.
 - Manifest errors emit `NRQ5011` (invalid manifest), `NRQ5012` (missing entry point), `NRQ5013` (dependency cycle), and `NRQ5014` (test failed).
@@ -1888,17 +1904,22 @@ utils = { path = "../utils" }
 > **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 17](#part-17) | [Next: Part 19: Standard Library & Intrinsics](#part-19)
 
 <a id="s18-1"></a>
-### 18.1 `extern "C"` Declarations & Variadics (`...`)
+### 18.1 `extern "C"` Declarations, Calling Conventions & Variadics (`...`)
 
 ```ebnf
-ExternDecl ::= 'extern' '"C"' ReturnType 'function' Identifier '(' ParamList? (',' '...')? ')' ';'
+ExternDecl  ::= 'extern' AbiString? CallConv? ReturnType CallConv? 'function' CallConv? Identifier '(' ParamList? (',' '...')? ')' ';'
+AbiString   ::= '"C"' | '"cdecl"' | '"stdcall"' | '"system"' | '"fastcall"' | '"win64"' | '"sysv64"' | '"vectorcall"'
+CallConv    ::= '__cdecl' | '__stdcall' | '__fastcall' | '__win64' | '__sysv64' | '__vectorcall'
 ```
 
 ```nirqoba
-extern "C" int32 function printf(ptr byte format, ...);
-extern "C" void function nrq_env_exit(int code);
+extern "C" __stdcall void function Sleep(uint32 ms);
+extern "C" __stdcall ptr byte function GetStdHandle(int32 std_handle);
+extern "C" __cdecl int32 function printf(ptr byte format, ...);
+extern "stdcall" uint32 function GetCurrentProcessId();
 
 int function main() {
+    Sleep(0 as uint32);
     let int32 n = 42 as int32;
     let float f = 2.5 as float;  // promotes to double in C variadic tail
     printf("n=%d f=%.1f\n", n, f);
@@ -1906,13 +1927,20 @@ int function main() {
 }
 ```
 
+- Calling conventions lower directly to MLIR/LLVM calling conventions (`x86_stdcallcc`, `x86_fastcallcc`, `win64cc`, `x86_64_sysvcc`, `x86_vectorcallcc`, or default `ccc` for `__cdecl`/`"C"`) on both the external declaration and every call site.
+- Combining callee-cleanup calling conventions (`__stdcall`, `__fastcall`, `__vectorcall`) with variadic `...` is rejected at parse time (`NRQ3015`).
+- Duplicate or conflicting calling-convention annotations on the same declaration are rejected (`NRQ3015`).
+- Variadic `extern "C"` calls build `var_callee_type` per call site so distinct call shapes to the same variadic symbol (e.g., `printf` with different argument lists) never leak state between calls.
+
 <a id="s18-2"></a>
-### 18.2 `@repr(C)` Structs & ABI Rules
+### 18.2 `@repr(C)` Structs, Opaque Handles & ABI Rules
 
 - Only `@repr(C)` structs may cross a C FFI boundary by value; non-`@repr(C)` structs are rejected at compile time because Nirqoba reorders their fields.
+- `@repr(C)` structs may contain raw C pointer fields (`ptr void`, `ptr byte`, `ptr fn(...) -> R`) without CDMM `owned`/`borrow` qualifiers.
+- Unqualified `ptr void` is an opaque unowned FFI handle (`HWND`, `HDC`, `HINSTANCE`, `LPVOID`): CDMM never emits `memory.deallocate` on scope exit, and raw `ptr T` pointers returned from `extern "C"` default to unowned raw pointers rather than owned allocations.
+- At `extern "C"` call sites: `nullptr` is accepted for any `ptr T` parameter, raw `ptr T` converts implicitly to `ptr void`, and static `string` literals convert directly to `ptr byte` (both in `extern "C"` calls and in `@repr(C)` struct initializers).
 - C variadic calls automatically apply C default argument promotions (`float` -> `double`).
-- `ptr byte` maps directly to `const char*` / `uint8_t*` in C; string literals decay cleanly to `ptr byte` in `extern "C"` calls.
-- Passing a capturing closure as a C function pointer is rejected; non-capturing closures lower to plain C function pointers (e.g., `qsort` comparators).
+- Passing a capturing closure as a C function pointer is rejected; capture-free closures and named functions degrade cleanly to raw C function pointers in `extern "C"` calls and `@repr(C)` struct initializers (e.g., Win32 `WNDCLASSEXA.lpfnWndProc`).
 
 ---
 
@@ -1932,7 +1960,8 @@ int function main() {
 | `math.sqrt(x)` / `math.abs(x)` / `math.floor(x)` / `math.ceil(x)` / `math.sin(x)` / `math.cos(x)` | `double` | Hardware-lowered math intrinsics |
 | `time.now()` | `int64` | Unix epoch milliseconds |
 | `system.exit(code)` | `void` (`noreturn`) | Immediate OS process exit |
-| `file.read_text(path)` | `string` | Reads entire text file |
+| `file.read_text(path)` | `string` | Reads entire text file into a borrowed process-lifetime `string` (NOT `string_owned`) |
+| `file.read_text_owned(path)` | `string_owned` | Reads entire text file into a CDMM-owned `string_owned` |
 | `file.write_text(path, content)` | `int` | Writes/truncates file (`0` on success) |
 | `file.append_text(path, content)` | `int` | Appends to file (`0` on success) |
 | `file.exists(path)` | `bool` | Checks if path exists as a non-directory file |
@@ -2832,6 +2861,54 @@ T function result_unwrap_or<T, E>(Result<T, E> value, T fallback) {
 }
 ```
 
+<a id="s19-10"></a>
+### 19.10 `lib/std/time.nrqba` (`import time;`)
+
+Synchronous OS thread sleep (`time.sleep_ms(int32 ms)` backed by Win32 `Sleep`), distinct from asynchronous coroutine suspension (`await task.sleep(ms)`).
+
+<a id="s19-11"></a>
+### 19.11 `lib/std/random.nrqba` (`import random;`)
+
+Deterministic PCG32 (XSH-RR) PRNG class `random.Rng`:
+- Constructors: `Rng.new(uint64 seed) -> Rng`, `Rng.with_stream(uint64 seed, uint64 stream) -> Rng`.
+- Methods: `next_u32() -> uint32`, `next_u64() -> uint64`, `next_int() -> int`, `range(int min_val, int max_val) -> int`, `next_double() -> double`, `next_bool() -> bool`.
+
+<a id="s19-12"></a>
+### 19.12 `lib/std/terminal.nrqba` (`import terminal;`)
+
+Win32 Console API raw-mode controller (`terminal.Terminal`) and keyboard event wrapper (`terminal.KeyEvent`) for TUI apps and TrueColor console games (`Terminal.new()`, `is_tty()`, `is_raw_mode()`, `enable_raw_mode()`, `disable_raw_mode()`, `poll_key() -> KeyEvent`, `write_ansi(string)`, `clear_screen()`, `move_cursor(int32, int32)`, `set_fg_rgb(int32, int32, int32)`, `set_bg_rgb(int32, int32, int32)`, `reset_style()`, `hide_cursor()`, `show_cursor()`, `flush()`).
+
+<a id="s19-13"></a>
+### 19.13 `lib/std/math.nrqba` (`import math;`)
+
+C math library (`ucrt`/`libm`) bindings and 2D physics primitives:
+- Constants: `PI`, `TAU`, `HALF_PI`, `E`, `DEG_TO_RAD`, `RAD_TO_DEG`.
+- Double functions: `sin`, `cos`, `tan`, `sqrt`, `atan2`, `pow`, `abs` (via `fabs`), `floor`, `ceil`, `round`, `fmod`.
+- Float32 functions: `sinf`, `cosf`, `tanf`, `sqrtf`, `atan2f`, `powf`, `absf`, `floorf`, `ceilf`.
+- Helpers: `deg_to_rad`, `rad_to_deg`, `clamp`, `clamp_f32`, `lerp`, `lerp_f32`, `min`, `max`, `min_int`, `max_int`, `abs_int`.
+- 2D vectors: `struct Vec2 { public double x; public double y; }` with `vec2_new`, `vec2_add`, `vec2_sub`, `vec2_scale`, `vec2_dot`, `vec2_length_sq`, `vec2_length`, `vec2_normalize`.
+
+<a id="s19-14"></a>
+### 19.14 `lib/std/fs.nrqba` (`import fs;`)
+
+Binary asset I/O backed by `runtime/src/fs.cpp` (`nrq_fs_read_bytes`, `nrq_fs_write_bytes`, `nrq_fs_exists`, `nrq_fs_byte_size`):
+- `fs.read_bytes(string path) -> result.Result<list.List<uint8>, int>`: opens in `"rb"` mode, copies into a CDMM-owned `List<uint8>`, and releases the temporary C buffer cleanly.
+- `fs.write_bytes(string path, borrow ptr list.List<uint8> data) -> result.Result<int, int>`: writes raw bytes in `"wb"` mode.
+- `fs.exists(string path) -> bool` and `fs.file_size(string path) -> result.Result<int64, int>`.
+
+<a id="s19-15"></a>
+### 19.15 `lib/win32/` Native Windows App & 2D Game Engine Foundation
+
+Add `win32 = { path = "<path>/lib/win32" }` to `[dependencies]` in `Nirqoba.toml` (auto-links `user32`, `kernel32`, `gdi32`, and `winmm`):
+- `lib/win32/types.nrqba` (`import types;`): Win32 x64 type aliases (`HWND`, `HDC`, `HINSTANCE`, `UINT`, `DWORD`, `WORD`, `BOOL`, `LONG`, `WPARAM`, `LPARAM`, `LRESULT`, `LPCSTR`, `LPVOID`, `WNDPROC`), message/GDI constants (`WM_DESTROY`, `WM_CLOSE`, `WM_QUIT`, `WM_MOUSEMOVE`, `WM_LBUTTONDOWN`, `WM_LBUTTONUP`, `PM_REMOVE`, `GWLP_USERDATA`, `BI_RGB`, `DIB_RGB_COLORS`, `SRCCOPY`, `COLORONCOLOR`, `HALFTONE`), and exact `@repr(C)` structs (`POINT` = 8B, `RECT` = 16B, `BITMAPINFOHEADER` = 40B, `BITMAPINFO` = 44B, `MSG` = 48B, `WNDCLASSEXA` = 80B). Visibility (`public`/`private`) may be placed either before or after `@repr(C)`.
+- `lib/win32/user32.nrqba` (`import user32;`): Windowing, DC, and input bindings (`GetModuleHandleA`, `RegisterClassExA`, `UnregisterClassA`, `CreateWindowExA`, `DestroyWindow`, `ShowWindow`, `PeekMessageA`, `TranslateMessage`, `DispatchMessageA`, `DefWindowProcA`, `PostMessageA`, `SendMessageA`, `PostQuitMessage`, `GetWindowLongPtrA`, `SetWindowLongPtrA`, `GetAsyncKeyState`, `GetDC`, `ReleaseDC`, `GetClientRect`), `VK_*` constants, and `is_key_down(int32 vk) -> bool`.
+- `lib/win32/kernel32.nrqba` (`import kernel32;`) & `lib/win32/time.nrqba` (`import time;`): `QueryPerformanceCounter`/`QueryPerformanceFrequency` wrapped by `time.Timer` (`create`, `tick_seconds`, `tick_ms`, `elapsed_seconds`, `frequency`, `reset`).
+- `lib/win32/gdi32.nrqba` (`import gdi32;`) & `lib/win32/graphics.nrqba` (`import graphics;`): `SetDIBitsToDevice`, `SetStretchBltMode`, `StretchDIBits`, and CDMM-owned `graphics.PixelBuffer` (`create`, `pack_rgb`, `pack_argb`, `clear`, `set_pixel`, `get_pixel`, `fill_rect`, `draw_circle`, `fill_gradient`, `blit_alpha`, `data`, `data_mut`, `resize`, `present`, `present_scaled`, `present_rect`, `width`, `height`, `pixel_count`).
+- `lib/win32/audio.nrqba` (`import audio;`): `winmm.dll` `PlaySoundA`, `SND_FILENAME`, `SND_ASYNC`, `SND_NODEFAULT`, `SND_LOOP`, `play_sound(string)`, `play_sound_loop(string)`, and `stop_sound()`.
+- `lib/win32/window.nrqba` (`import win32;`): `win32.window_proc` (handles `WM_DESTROY`, `WM_MOUSEMOVE`, `WM_LBUTTONDOWN`, `WM_LBUTTONUP`) and `win32.NativeWindow` (`create`, `is_valid`, `handle`, `show`, `destroy`, `request_close`, `poll_events`, `mouse_x`, `mouse_y`, `is_mouse_down`, `post_mouse_move`, `post_mouse_button`).
+
+See [docs/win32-game-engine.md](win32-game-engine.md) for full end-to-end Win32 application and 2D game loop examples.
+
 ---
 
 <a id="part-20"></a>
@@ -2843,7 +2920,7 @@ T function result_unwrap_or<T, E>(Result<T, E> value, T fallback) {
 ### 20.1 Subcommands & Common Workflows
 
 ```powershell
-# Version & target info (outputs: Nirqoba compiler version 0.991-prerelease ...)
+# Version & target info (outputs: Nirqoba compiler version 0.995-prerelease ...)
 nirqoba --version
 
 # Scaffold a new multi-module project
@@ -2852,8 +2929,9 @@ nirqoba new my_project
 # Syntax + semantic check with Rust-style debug diagnostics and `= help:` hints
 nirqoba check main.nrqba --debug
 
-# Build and run with runtime argument forwarding
+# Build and run with runtime argument forwarding and native Windows system libraries
 nirqoba run main.nrqba alpha beta
+nirqoba run main.nrqba --link-lib user32 --link-lib gdi32 --link-arg /NOLOGO
 nirqoba run main.nrqba -O2 -- --flag value
 
 # Run all project tests under tests/
@@ -14848,4 +14926,7 @@ Before returning or saving any `.nrqba` file, verify all 15 checkpoints:
 12. **Error handling:** Never write `try`/`catch`. Use `Result<T, E>`, `Option<T>`, `?`, or `attempt ... fetch_error`.
 13. **Closures:** Parameter syntax in closures IS `name: Type` (`fn (x: int) -> int { ... }` or `|x: int| -> int { ... }`).
 14. **Entry point `main`:** Returns `int` or `void`, takes zero parameters; CLI args come from `import env; env.args()`.
-15. **Compiler check:** When tools are available, verify with `nirqoba check <file.nrqba> --debug`.
+15. **Null pointers & opaque handles:** Annotate `nullptr`-initialized local pointers with `@Nullable` (`@Nullable var ptr void raw = nullptr;`); use `nullptr` (never `null`). Opaque `ptr void` handles (`HWND`, `HDC`) are unowned FFI pointers.
+16. **Statement `switch` vs expression `match`:** Use `switch (val) { case Result.Ok(T x): { ... } case Result.Err(E e): { ... } }` for multi-statement ADT branching; use `match val { ... }` for expression values.
+17. **Extern calling conventions & linking:** Use `extern "C" __stdcall` for Win32 APIs and `extern "C" __cdecl` for C variadics; declare native libraries in `Nirqoba.toml` under `[build] link_libs = [...]` or via `--link-lib`.
+18. **Compiler check:** When tools are available, verify with `nirqoba check <file.nrqba> --debug`.

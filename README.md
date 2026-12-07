@@ -12,9 +12,9 @@
 </p>
 
 <p align="center">
-  <strong>Current Release:</strong> <code>0.991-prerelease</code> &nbsp;|&nbsp;
+  <strong>Current Release:</strong> <code>0.995-prerelease</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
-  <strong>Verification:</strong> 607/607 Unit Tests &middot; 1,011/1,011 Integration &amp; Memory-Model Tests
+  <strong>Verification:</strong> 613/613 Unit Tests &middot; 1,030/1,030 Integration &amp; Memory-Model Tests
 </p>
 
 ---
@@ -28,6 +28,7 @@ Rather than forcing developers to compromise between productive high-level synta
 > **Writing Nirqoba code (Humans & AI Agents):**
 > - Complete Language & Syntax Reference: [docs/SYNTAX_GUIDELINES.md](docs/SYNTAX_GUIDELINES.md)
 > - Drop-in AI Coding Agent Rules: [docs/AGENTS.md](docs/AGENTS.md)
+> - Native Win32 & 2D Game Engine Guide: [docs/win32-game-engine.md](docs/win32-game-engine.md)
 
 The long-term goal is simple:
 
@@ -47,19 +48,20 @@ Nirqoba is developed around five fundamental principles:
 
 ---
 
-## Current Architectural Reality (`0.991-prerelease`)
+## Current Architectural Reality (`0.995-prerelease`)
 
-| Area | Current Status (`0.991-prerelease`) |
+| Area | Current Status (`0.995-prerelease`) |
 |---|---|
-| **Language Surface** | Feature-complete prerelease: generics, traits, `impl` blocks, OOP encapsulation (`public`/`private`), algebraic data types (`enum` with payloads + exhaustive `switch`), closures, `attempt` error handling, `Result<T, E>`, `Option<T>`, `Drop` destructors, modules & multi-file projects (`Nirqoba.toml`). |
+| **Language Surface** | Feature-complete prerelease: generics, interfaces, `impl` blocks, OOP encapsulation (`public`/`private`), cross-module structs/classes/type aliases, algebraic data types (`enum` with payloads + exhaustive `switch`/`match`), closures, `attempt` error handling, `Result<T, E>`, `Option<T>`, `Drop` destructors, modules & multi-file projects (`Nirqoba.toml` with `[build] link_libs`). |
 | **Numerics & HPC** | Full signed/unsigned integers (`int4`..`int64`, `uint4`..`uint64`), floating-point widths (`float4`, `float8`, `float12`, `float16`, `float24`, `float`, `double`), native 1.58-bit ternary and 4/8/16-bit quantization, and pure-SSA `register` bindings. |
-| **Standard Library (`lib/std/`)** | `List<T>`, `HashMap<K, V>`, `Set<T>`, `TextMap` (with dynamic growth and owning-element `Drop`), `string_owned` (`lib/std/string.nrqba`), `file` I/O (`lib/std/file.nrqba`), `env` (`args`, `var`, `exit` in `lib/std/env.nrqba`), `Option<T>`, `Result<T, E>`. |
-| **Compiler Pipeline** | Multi-stage native compiler: Lexer -> Parser -> AST -> Sema (TypeChecker + Generic Instantiation + Ownership/Borrow Checker) -> TIR -> MLIR (`nrq` dialect) -> LLVM IR (`LLVMEmitter`) -> COFF Object -> Native Executable. |
+| **Standard Library (`lib/std/`)** | `List<T>`, `HashMap<K, V>`, `Set<T>`, `TextMap` (with dynamic growth and owning-element `Drop`), `string_owned` (`string.nrqba`), `file` I/O (`file.nrqba`), binary asset I/O (`fs.nrqba` / `nrq_fs_read_bytes`), game math & `Vec2` (`math.nrqba`), `env` (`args`, `var`, `exit`), synchronous `time.sleep_ms`, deterministic `random.Rng`, ANSI/TrueColor `terminal.Terminal`, `Option<T>`, `Result<T, E>`. |
+| **Win32 & 2D Game Engine (`lib/win32/`)** | Native Windows x64 application & game engine foundation: `NativeWindow` & `window_proc` (`user32`), keyboard & mouse input (`WM_MOUSEMOVE`/`WM_LBUTTONDOWN`/`WM_LBUTTONUP`, `GetAsyncKeyState`), high-resolution QPC/QPF `Timer` (`kernel32`), CDMM-safe `PixelBuffer` with clipped ARGB `blit_alpha` & GDI `SetDIBitsToDevice` (`gdi32`), and async WAV playback (`audio` / `winmm`). |
+| **Compiler Pipeline** | Multi-stage native compiler: Lexer (with `\e` & `\xNN` escapes) -> Parser -> AST -> Sema (TypeChecker + Generic Instantiation + Ownership/Borrow Checker) -> TIR -> MLIR (`nrq` dialect) -> LLVM IR (`LLVMEmitter`) -> COFF Object -> Native Executable. |
 | **Debug & Tooling** | Opt-in `--debug` flag emitting verified LLVM `DIBuilder` metadata (`DICompileUnit`, `DISubprogram`, `!dbg` `DILocation`) with relocatable paths and Rust-style debug diagnostics (`= help:` fix hints), with zero overhead on release builds. |
 | **Optimization Backend** | LLVM 23.1.4 PassBuilder (`-O0`–`-O3`, `-Os`, `-Oz`), whole-program IPO (`--ipo=standard\|aggressive\|minimal`), instrumentation & sample PGO (`--pgo-generate`, `--pgo-use`, `--pgo-sample`), SIMD vectorization, `--fast-math`, `--remarks`. |
 | **Memory Model (CDMM)** | Hybrid: deterministic ownership & borrowing by default, interprocedural escape analysis & stack promotion, scoped arenas/pools, sharded atomic `shared` ref-counting, explicit `manual` allocators, and opt-in generational incremental GC (`H0`/`H8`/`H16` layouts, hardened TLABs). |
 | **Concurrency** | Stackless coroutine state machines (`async`/`await`), `Task<T>`, `launch`, structured scopes, cooperative cancellation, typed channels, `await for` streams, coroutine-safe mutex/semaphore, `with_timeout`. |
-| **FFI & Native ABI** | Direct C interoperability via `extern "C"` declarations and `@repr(C)` struct layouts; direct Win32 I/O and process environment integration. |
+| **FFI & Native ABI** | Direct C interoperability via `extern "C"` with calling-convention annotations (`__stdcall`, `__cdecl`, `__fastcall`, `__win64`, `__sysv64`, `__vectorcall`), per-call-site variadics, opaque unowned `ptr void` handles, `@repr(C)` structs, C function pointer callbacks, and `--link-lib`/`--link-arg` forwarding. |
 | **Target Architecture** | Windows x64 MSVC primary (`x86_64-pc-windows-msvc`); `portable`, `native` (`--native`), and `explicit` target profiles (`--target`, `--target-cpu`, `--target-features`). |
 | **Post-v1.0 Horizon** | Native CodeView/PDB debug emission, first-class tensors & autodiff graphs, explicit GPU runtime & compute kernels, cross-platform Linux/macOS targets. |
 
