@@ -31,3 +31,25 @@ public type VkSemaphore = ptr void;
 public type VkFence = ptr void;
 public type VkBuffer = ptr void;
 public type VkDeviceMemory = ptr void;
+// VkResult status codes and version encoding.
+public const int32 VK_SUCCESS = 0;
+public const int32 VK_NOT_READY = 1;
+public const int32 VK_TIMEOUT = 2;
+public const int32 VK_SUBOPTIMAL_KHR = 1000001003;
+public const int32 VK_ERROR_OUT_OF_DATE_KHR = -1000001004;
+
+public const uint32 VK_FALSE = 0;
+public const uint32 VK_TRUE = 1;
+public const uint64 VK_WAIT_INFINITE = 18446744073709551615 as uint64;
+
+public uint32 function vk_make_api_version(
+    uint32 variant,
+    uint32 major,
+    uint32 minor,
+    uint32 patch
+) {
+    return (variant << (29 as uint32)) |
+           (major << (22 as uint32)) |
+           (minor << (12 as uint32)) |
+           patch;
+}
