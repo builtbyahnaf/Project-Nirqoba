@@ -6510,6 +6510,13 @@ class FunctionTranslator {
         if (!val) return true;
         mlir::Type target_ty = tir_type_to_mlir(op.result.type, ctx_, builder_);
         mlir::Value result;
+        // Identical MLIR storage types (e.g. opaque pointer casts between
+        // ptr void, ptr T, and C function pointers, or equal-width integer
+        // aliases) lower as a zero-cost identity value.
+        if (val.getType() == target_ty) {
+          set(op.result, val);
+          return true;
+        }
         // A cast between two integers of the same width is a no-op: LLVM has no
         // trunc/ext of equal width, and `as isize` names the very same type.
         if (mlir::isa<mlir::IntegerType>(val.getType()) &&
