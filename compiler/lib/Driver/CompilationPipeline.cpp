@@ -1,6 +1,7 @@
 #include "nirqoba/Driver/CompilationPipeline.h"
 #include "nirqoba/Lowering/TirToMlir.h"
 
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -530,6 +531,29 @@ int run_pipeline(const PipelineOptions& options,
 
   for (const auto& lib_dir : linker_env.lib_dirs) {
     link_args.push_back("/LIBPATH:" + lib_dir);
+  }
+  if (const char* vulkan_sdk = std::getenv("VULKAN_SDK");
+      vulkan_sdk != nullptr && vulkan_sdk[0] != '\0') {
+    std::error_code ec;
+    const fs::path sdk_lib = fs::path(vulkan_sdk) / "Lib";
+    if (fs::is_directory(sdk_lib, ec)) {
+      link_args.push_back("/LIBPATH:" + sdk_lib.string());
+    }
+  }
+  {
+    const fs::path exe_dir = get_executable_dir();
+    const fs::path vk_candidates[] = {
+        exe_dir / ".." / "lib" / "vulkan",
+        exe_dir / ".." / ".." / "lib" / "vulkan",
+        exe_dir / ".." / ".." / ".." / "lib" / "vulkan",
+    };
+    for (const fs::path& vk_lib_dir : vk_candidates) {
+      std::error_code ec;
+      if (fs::is_directory(vk_lib_dir, ec)) {
+        link_args.push_back("/LIBPATH:" + fs::weakly_canonical(vk_lib_dir, ec).string());
+        break;
+      }
+    }
   }
 
   for (const auto& lib : options.link_libs) {
