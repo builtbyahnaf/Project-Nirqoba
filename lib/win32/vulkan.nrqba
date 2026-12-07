@@ -40,7 +40,7 @@ public PFN_vkCreateWin32SurfaceKHR function load_create_win32_surface(
 public vulkan_types.VkResult function create_win32_surface_hwnd(
     vulkan_types.VkInstance instance,
     types.HWND hwnd,
-    ptr vulkan_types.VkSurfaceKHR out_surface
+    borrow mut ptr vulkan_types.VkSurfaceKHR out_surface
 ) {
     let PFN_vkCreateWin32SurfaceKHR fn_create = load_create_win32_surface(instance);
     if (fn_create == nullptr) {
@@ -60,7 +60,7 @@ public vulkan_types.VkResult function create_win32_surface_hwnd(
 public vulkan_types.VkResult function create_win32_surface(
     vulkan_types.VkInstance instance,
     borrow ptr win32.NativeWindow window,
-    ptr vulkan_types.VkSurfaceKHR out_surface
+    borrow mut ptr vulkan_types.VkSurfaceKHR out_surface
 ) {
     let types.HWND hwnd = (*window).handle();
     return create_win32_surface_hwnd(instance, hwnd, out_surface);
