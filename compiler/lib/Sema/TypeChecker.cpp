@@ -6940,7 +6940,11 @@ void TypeChecker::check_return(ReturnStmt& statement) {
                            "with this function");
   } else if (value_type.is_valid() && current_return_type_ != value_type &&
       !interface_accepts(current_return_type_, value_type)) {
-    if (current_return_type_.is_c_function_pointer() &&
+    if (is_null_pointer_literal(*statement.value()) &&
+        current_return_type_.is_pointer()) {
+      const_cast<Expr&>(*statement.value()).set_type(current_return_type_);
+      value_type = current_return_type_;
+    } else if (current_return_type_.is_c_function_pointer() &&
         (value_type.is_function() || value_type.is_c_function_pointer())) {
       try_degrade_to_c_fn_ptr(const_cast<Expr&>(*statement.value()),
                               current_return_type_,
@@ -9967,6 +9971,7 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
                            "borrowed field '" + fields[i].name +
                                "' must be initialized with a borrow");
       } else if (!fields[i].borrowed &&
+                 !info->repr_c &&
                  has_untracked_pointer_ownership(fields[i].type,
                                                  positional_ownership) &&
                  !is_null_pointer_literal(*expr.positional_inits()[i]) &&
@@ -10068,6 +10073,7 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
                                "' must be initialized with a borrow");
       } else if (field_def &&
                  !field_def->borrowed &&
+                 !info->repr_c &&
                  !(is_null_pointer_literal(*kv.second) &&
                    expected_field_type.is_pointer()) &&
                  has_untracked_pointer_ownership(field_def->type,
@@ -12357,6 +12363,9 @@ Type TypeChecker::check_call(CallExpr& call) {
       return Type::managed_pointer_type(type.element_type());
     if (!type.is_struct() || !type.struct_fields().empty() ||
         active_structs.contains(type.struct_name())) return type;
+    if (const Type* alias = find_type_alias(type.struct_name())) {
+      return resolve_generic_type(*alias);
+    }
     const StructInfo* info = find_struct(type.struct_name());
     if (!info) {
       diagnostics_.error(diag::kUndefinedName, call.location(),
@@ -12366,10 +12375,13 @@ Type TypeChecker::check_call(CallExpr& call) {
     active_structs.insert(type.struct_name());
     vector<pair<string, Type>> fields;
     fields.reserve(info->fields.size());
+    const string saved_module = current_module_;
+    if (!info->module_name.empty()) current_module_ = info->module_name;
     for (const Parameter& field : info->fields)
       fields.emplace_back(field.name, resolve_generic_type(field.type));
+    current_module_ = saved_module;
     active_structs.erase(type.struct_name());
-    return Type::struct_type(type.struct_name(), move(fields));
+    return Type::struct_type(canonical_struct_name(*info), move(fields), {}, {}, info->repr_c);
   };
 
   // Builtin 'print'
@@ -14332,7 +14344,7 @@ Type TypeChecker::check_call(CallExpr& call) {
     }
 
     if (!sig.parameter_types[i].is_pointer() ||
-        sig.parameter_types[i].is_c_function_pointer())
+        sig.parameter_types[i].is_unowned_ffi_pointer())
       continue;
     const bool direct_address_of =
         call.arguments()[i]->kind() == Expr::Kind::Unary &&
