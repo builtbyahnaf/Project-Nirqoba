@@ -133,3 +133,55 @@ public class Swapchain {
                 views: empty_views
             };
         }
+        var uint32 actual_count = 0 as uint32;
+        let vulkan.PFN_vkGetSwapchainImagesKHR fn_imgs = (*dev).pfn_get_swapchain_images;
+        let vulkan_types.VkResult ic1 = fn_imgs((*dev).handle, sc_out, &actual_count, nullptr);
+        if (ic1 == vulkan_types.VK_SUCCESS && actual_count > (0 as uint32)) {
+            var ptr vulkan_types.VkImage imgs =
+                memory.allocate<vulkan_types.VkImage>(
+                    sizeof(vulkan_types.VkImage) * (actual_count as int)
+                );
+            let vulkan_types.VkResult ic2 = fn_imgs((*dev).handle, sc_out, &actual_count, imgs);
+            if (ic2 == vulkan_types.VK_SUCCESS) {
+                let vulkan.PFN_vkCreateImageView fn_view = (*dev).pfn_create_image_view;
+                var uint32 idx = 0 as uint32;
+                while (idx < actual_count) {
+                    var vulkan_types.VkImageViewCreateInfo view_info = vulkan_types.VkImageViewCreateInfo {
+                        sType: vulkan_types.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                        pNext: nullptr,
+                        flags: 0 as uint32,
+                        image: imgs[idx as int],
+                        viewType: vulkan_types.VK_IMAGE_VIEW_TYPE_2D,
+                        format: fmt.format,
+                        components: vulkan_types.VkComponentMapping {
+                            r: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY,
+                            g: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY,
+                            b: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY,
+                            a: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY
+                        },
+                        subresourceRange: vulkan_types.VkImageSubresourceRange {
+                            aspectMask: vulkan_types.VK_IMAGE_ASPECT_COLOR_BIT,
+                            baseMipLevel: 0 as uint32,
+                            levelCount: 1 as uint32,
+                            baseArrayLayer: 0 as uint32,
+                            layerCount: 1 as uint32
+                        }
+                    };
+                    @Nullable var vulkan_types.VkImageView iv = nullptr;
+                    let vulkan_types.VkResult vres = fn_view((*dev).handle, &view_info, nullptr, &iv);
+                    if (vres == vulkan_types.VK_SUCCESS && iv != nullptr) {
+                        list.list_push<vulkan_types.VkImageView>(&empty_views, iv);
+                    }
+                    idx = idx + (1 as uint32);
+                }
+            }
+        }
+
+        return Swapchain {
+            sc_handle: sc_out,
+            sc_format: fmt.format,
+            sc_width: extent_w,
+            sc_height: extent_h,
+            views: empty_views
+        };
+    }
