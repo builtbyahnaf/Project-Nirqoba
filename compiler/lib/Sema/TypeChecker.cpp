@@ -7466,6 +7466,11 @@ Type TypeChecker::check_expression(Expr& expr) {
           // Raw FFI pointer reinterpret cast (e.g. ptr void -> ptr fn(...),
           // ptr uint8 -> ptr uint32 for SPIR-V bytecode).
           valid_cast = true;
+        } else if (op_type.is_string() && target.is_pointer() &&
+                   !target.is_owned_pointer() && !target.is_shared_pointer() &&
+                   (target.element_type().is_u8() || target.element_type().is_void())) {
+          // Null-terminated Nirqoba string literal/slice to C string pointer.
+          valid_cast = true;
         }
 
         if (!valid_cast) {
