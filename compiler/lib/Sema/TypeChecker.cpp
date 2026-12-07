@@ -782,15 +782,16 @@ Type TypeChecker::interface_object_type(const std::string& name) {
 
 const TypeChecker::InterfaceInfo* TypeChecker::find_interface(
     const std::string& name) const {
-  if (name.find('.') != std::string::npos) {
-    auto it = interfaces_.find(name);
+  const std::string resolved = resolve_module_alias(name);
+  if (resolved.find('.') != std::string::npos) {
+    auto it = interfaces_.find(resolved);
     return it != interfaces_.end() ? &it->second : nullptr;
   }
   if (!current_module_.empty()) {
-    auto local = interfaces_.find(current_module_ + "." + name);
+    auto local = interfaces_.find(current_module_ + "." + resolved);
     if (local != interfaces_.end()) return &local->second;
   }
-  auto it = interfaces_.find(name);
+  auto it = interfaces_.find(resolved);
   return it != interfaces_.end() ? &it->second : nullptr;
 }
 
@@ -1532,30 +1533,32 @@ void TypeChecker::register_generic_class(const ClassDecl& decl,
 }
 
 const EnumInfo* TypeChecker::find_enum(const std::string& name) const {
-  auto it = enums_.find(name);
+  const std::string resolved = resolve_module_alias(name);
+  auto it = enums_.find(resolved);
   if (it != enums_.end()) return &it->second;
-  if (name.find('.') == std::string::npos && !current_module_.empty()) {
-    auto local = enums_.find(current_module_ + "." + name);
+  if (resolved.find('.') == std::string::npos && !current_module_.empty()) {
+    auto local = enums_.find(current_module_ + "." + resolved);
     if (local != enums_.end()) return &local->second;
   }
   return nullptr;
 }
 
 const AdtInfo* TypeChecker::find_adt(const std::string& name) const {
-  if (name.find('.') != std::string::npos) {
-    auto it = adts_.find(name);
+  const std::string resolved = resolve_module_alias(name);
+  if (resolved.find('.') != std::string::npos) {
+    auto it = adts_.find(resolved);
     return it != adts_.end() ? &it->second : nullptr;
   }
   if (!current_module_.empty()) {
-    auto local = adts_.find(current_module_ + "." + name);
+    auto local = adts_.find(current_module_ + "." + resolved);
     if (local != adts_.end()) return &local->second;
   }
-  auto it = adts_.find(name);
+  auto it = adts_.find(resolved);
   if (it != adts_.end()) return &it->second;
   // A type written without its module (`List<T>`) still names a declaration an
   // imported module registered under `module.List`: the suffix is what the
   // spelled name matches.
-  const std::string suffix = "." + name;
+  const std::string suffix = "." + resolved;
   for (const auto& entry : adts_) {
     const std::string& key = entry.first;
     if (key.size() > suffix.size() &&
@@ -1567,17 +1570,18 @@ const AdtInfo* TypeChecker::find_adt(const std::string& name) const {
 
 const GenericStructInfo* TypeChecker::find_generic_struct(
     const std::string& name) const {
-  if (name.find('.') != std::string::npos) {
-    auto it = generic_structs_.find(name);
+  const std::string resolved = resolve_module_alias(name);
+  if (resolved.find('.') != std::string::npos) {
+    auto it = generic_structs_.find(resolved);
     return it != generic_structs_.end() ? &it->second : nullptr;
   }
   if (!current_module_.empty()) {
-    auto local = generic_structs_.find(current_module_ + "." + name);
+    auto local = generic_structs_.find(current_module_ + "." + resolved);
     if (local != generic_structs_.end()) return &local->second;
   }
-  auto it = generic_structs_.find(name);
+  auto it = generic_structs_.find(resolved);
   if (it != generic_structs_.end()) return &it->second;
-  const std::string suffix = "." + name;
+  const std::string suffix = "." + resolved;
   for (const auto& entry : generic_structs_) {
     const std::string& key = entry.first;
     if (key.size() > suffix.size() &&
@@ -1589,17 +1593,18 @@ const GenericStructInfo* TypeChecker::find_generic_struct(
 
 const GenericEnumInfo* TypeChecker::find_generic_enum(
     const std::string& name) const {
-  if (name.find('.') != std::string::npos) {
-    auto it = generic_enums_.find(name);
+  const std::string resolved = resolve_module_alias(name);
+  if (resolved.find('.') != std::string::npos) {
+    auto it = generic_enums_.find(resolved);
     return it != generic_enums_.end() ? &it->second : nullptr;
   }
   if (!current_module_.empty()) {
-    auto local = generic_enums_.find(current_module_ + "." + name);
+    auto local = generic_enums_.find(current_module_ + "." + resolved);
     if (local != generic_enums_.end()) return &local->second;
   }
-  auto it = generic_enums_.find(name);
+  auto it = generic_enums_.find(resolved);
   if (it != generic_enums_.end()) return &it->second;
-  const std::string suffix = "." + name;
+  const std::string suffix = "." + resolved;
   for (const auto& entry : generic_enums_) {
     const std::string& key = entry.first;
     if (key.size() > suffix.size() &&
@@ -1610,15 +1615,16 @@ const GenericEnumInfo* TypeChecker::find_generic_enum(
 }
 
 const ConstInfo* TypeChecker::find_const(const std::string& name) const {
-  if (name.find('.') != std::string::npos) {
-    auto it = consts_.find(name);
+  const std::string resolved = resolve_module_alias(name);
+  if (resolved.find('.') != std::string::npos) {
+    auto it = consts_.find(resolved);
     return it != consts_.end() ? &it->second : nullptr;
   }
   if (!current_module_.empty()) {
-    auto local = consts_.find(current_module_ + "." + name);
+    auto local = consts_.find(current_module_ + "." + resolved);
     if (local != consts_.end()) return &local->second;
   }
-  auto it = consts_.find(name);
+  auto it = consts_.find(resolved);
   return it != consts_.end() ? &it->second : nullptr;
 }
 
@@ -1847,15 +1853,16 @@ std::string TypeChecker::canonical_struct_name(const StructInfo& info) const {
 }
 
 const ClassInfo* TypeChecker::find_class(const std::string& name) const {
-  if (name.find('.') != std::string::npos) {
-    auto it = classes_.find(name);
+  const std::string resolved = resolve_module_alias(name);
+  if (resolved.find('.') != std::string::npos) {
+    auto it = classes_.find(resolved);
     return it == classes_.end() ? nullptr : &it->second;
   }
   if (!current_module_.empty()) {
-    auto local = classes_.find(current_module_ + "." + name);
+    auto local = classes_.find(current_module_ + "." + resolved);
     if (local != classes_.end()) return &local->second;
   }
-  auto it = classes_.find(name);
+  auto it = classes_.find(resolved);
   return it == classes_.end() ? nullptr : &it->second;
 }
 
@@ -1883,11 +1890,12 @@ void TypeChecker::register_async_links(Program& program, bool register_bare) {
 }
 
 const AsyncInfo* TypeChecker::find_async_function(const std::string& name) const {
-  if (!current_module_.empty()) {
-    auto qualified = async_functions_.find(current_module_ + "." + name);
+  const std::string resolved = resolve_module_alias(name);
+  if (resolved.find('.') == std::string::npos && !current_module_.empty()) {
+    auto qualified = async_functions_.find(current_module_ + "." + resolved);
     if (qualified != async_functions_.end()) return &qualified->second;
   }
-  auto it = async_functions_.find(name);
+  auto it = async_functions_.find(resolved);
   return it == async_functions_.end() ? nullptr : &it->second;
 }
 
@@ -8104,32 +8112,34 @@ Type TypeChecker::check_expression(Expr& expr) {
 }
 
 const StructInfo* TypeChecker::find_struct(const string& name) const {
+  const string resolved = resolve_module_alias(name);
   // Qualified names are looked up verbatim.
-  if (name.find('.') != string::npos) {
-    auto it = structs_.find(name);
+  if (resolved.find('.') != string::npos) {
+    auto it = structs_.find(resolved);
     return it != structs_.end() ? &it->second : nullptr;
   }
   // A bare name first means "the struct in the module I am checking", which is
   // what a file uses for its own declarations. Falling back to the root module
   // keeps single-file programs and the root module's own names working.
   if (!current_module_.empty()) {
-    auto local = structs_.find(current_module_ + "." + name);
+    auto local = structs_.find(current_module_ + "." + resolved);
     if (local != structs_.end()) return &local->second;
   }
-  auto it = structs_.find(name);
+  auto it = structs_.find(resolved);
   return it != structs_.end() ? &it->second : nullptr;
 }
 
 const TypeAliasInfo* TypeChecker::find_type_alias(const string& name) const {
-  if (name.find('.') != string::npos) {
-    auto it = type_aliases_.find(name);
+  const string resolved = resolve_module_alias(name);
+  if (resolved.find('.') != string::npos) {
+    auto it = type_aliases_.find(resolved);
     return it != type_aliases_.end() ? &it->second : nullptr;
   }
   if (!current_module_.empty()) {
-    auto local = type_aliases_.find(current_module_ + "." + name);
+    auto local = type_aliases_.find(current_module_ + "." + resolved);
     if (local != type_aliases_.end()) return &local->second;
   }
-  auto it = type_aliases_.find(name);
+  auto it = type_aliases_.find(resolved);
   return it != type_aliases_.end() ? &it->second : nullptr;
 }
 
@@ -8738,10 +8748,11 @@ bool TypeChecker::is_suppressed_module_qualifier(const std::string& name) const 
 }
 
 const FunctionSignature* TypeChecker::find_function(const string& name) const {
-  auto it = functions_.find(name);
+  const string resolved = resolve_module_alias(name);
+  auto it = functions_.find(resolved);
   if (it != functions_.end()) return &it->second;
-  if (name.find('.') == string::npos && !current_module_.empty()) {
-    auto local = functions_.find(current_module_ + "." + name);
+  if (resolved.find('.') == string::npos && !current_module_.empty()) {
+    auto local = functions_.find(current_module_ + "." + resolved);
     if (local != functions_.end()) return &local->second;
   }
   return nullptr;
@@ -8749,10 +8760,11 @@ const FunctionSignature* TypeChecker::find_function(const string& name) const {
 
 const TypeChecker::GenericFunctionInfo* TypeChecker::find_generic_function(
     const string& name) const {
-  auto it = generic_functions_.find(name);
+  const string resolved = resolve_module_alias(name);
+  auto it = generic_functions_.find(resolved);
   if (it != generic_functions_.end()) return &it->second;
-  if (name.find('.') == string::npos && !current_module_.empty()) {
-    auto local = generic_functions_.find(current_module_ + "." + name);
+  if (resolved.find('.') == string::npos && !current_module_.empty()) {
+    auto local = generic_functions_.find(current_module_ + "." + resolved);
     if (local != generic_functions_.end()) return &local->second;
   }
   return nullptr;
