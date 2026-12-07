@@ -149,3 +149,26 @@ public Mat4 function mat4_identity() {
         ]
     };
 }
+public float function mat4_get(Mat4 m, int col, int row) {
+    return m.data[col * 4 + row];
+}
+
+public Mat4 function mat4_set(Mat4 m, int col, int row, float value) {
+    var Mat4 out = m;
+    out.data[col * 4 + row] = value;
+    return out;
+}
+
+public Mat4 function mat4_transpose(Mat4 m) {
+    var Mat4 out = mat4_zero();
+    var int c = 0;
+    while (c < 4) {
+        var int r = 0;
+        while (r < 4) {
+            out.data[r * 4 + c] = m.data[c * 4 + r];
+            r = r + 1;
+        }
+        c = c + 1;
+    }
+    return out;
+}
