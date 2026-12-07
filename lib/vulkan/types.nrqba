@@ -1,0 +1,11 @@
+module vulkan_types;
+
+// Vulkan 1.x x64 C ABI core primitive aliases, constants, and `@repr(C)`
+// structures matching `vulkan/vulkan_core.h` on 64-bit Windows.
+
+public type VkResult = int32;
+public type VkBool32 = uint32;
+public type VkFlags = uint32;
+public type VkDeviceSize = uint64;
+public type VkStructureType = int32;
+public type CStr = ptr byte;
