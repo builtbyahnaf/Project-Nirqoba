@@ -119,3 +119,33 @@ public Vec4 function vec4_normalize(Vec4 v) {
     }
     return vec4_scale(v, (1.0 as float) / len);
 }
+// Column-major 4x4 float32 matrix (`data[col * 4 + row]`), 64 bytes contiguous.
+@repr(C)
+public struct Mat4 {
+    public float[16] data;
+}
+
+public Mat4 function mat4_zero() {
+    let float z = 0.0 as float;
+    return Mat4 {
+        data: [
+            z, z, z, z,
+            z, z, z, z,
+            z, z, z, z,
+            z, z, z, z
+        ]
+    };
+}
+
+public Mat4 function mat4_identity() {
+    let float z = 0.0 as float;
+    let float o = 1.0 as float;
+    return Mat4 {
+        data: [
+            o, z, z, z,
+            z, o, z, z,
+            z, z, o, z,
+            z, z, z, o
+        ]
+    };
+}
