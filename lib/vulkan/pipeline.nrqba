@@ -1,0 +1,63 @@
+module pipeline;
+
+import fs;
+import list;
+import result;
+import vulkan_types;
+import vulkan;
+import swapchain;
+
+// Vulkan SPIR-V shader loading (via `fs.read_bytes`), color render pass setup,
+// graphics pipeline creation (with 64-byte `Mat4` vertex push constants), and
+// swapchain framebuffer management.
+
+// Reads a pre-compiled SPIR-V binary (`.spv`) via `fs.read_bytes`, packs bytes
+// into a 4-byte-aligned `uint32` word array, and creates a `VkShaderModule`.
+public vulkan_types.VkShaderModule function load_shader_module(
+    borrow ptr vulkan.VulkanDevice dev,
+    string spv_path
+) {
+    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(spv_path);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> raw_bytes): {
+            var list.List<uint8> buf = raw_bytes;
+            let int byte_len = list.list_len<uint8>(&buf);
+            if (byte_len <= 0 || (byte_len % 4) != 0) {
+                return nullptr;
+            }
+            let int word_count = byte_len / 4;
+            var ptr uint32 words = memory.allocate<uint32>(sizeof(uint32) * word_count);
+            var int w = 0;
+            while (w < word_count) {
+                let int base = w * 4;
+                let uint32 b0 = list.list_get<uint8>(&buf, base) as uint32;
+                let uint32 b1 = list.list_get<uint8>(&buf, base + 1) as uint32;
+                let uint32 b2 = list.list_get<uint8>(&buf, base + 2) as uint32;
+                let uint32 b3 = list.list_get<uint8>(&buf, base + 3) as uint32;
+                words[w] = b0 |
+                           (b1 << (8 as uint32)) |
+                           (b2 << (16 as uint32)) |
+                           (b3 << (24 as uint32));
+                w = w + 1;
+            }
+            var vulkan_types.VkShaderModuleCreateInfo info = vulkan_types.VkShaderModuleCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                codeSize: byte_len as uint64,
+                pCode: words
+            };
+            @Nullable var vulkan_types.VkShaderModule shader = nullptr;
+            let vulkan.PFN_vkCreateShaderModule fn_sm = (*dev).pfn_create_shader_module;
+            let vulkan_types.VkResult res = fn_sm((*dev).handle, &info, nullptr, &shader);
+            if (res != vulkan_types.VK_SUCCESS) {
+                return nullptr;
+            }
+            return shader;
+        }
+        case Result.Err(int code): {
+            return nullptr;
+        }
+    }
+    return nullptr;
+}
