@@ -315,3 +315,28 @@ public class GraphicsPipeline {
         }
         return GraphicsPipeline { pl_layout: layout, pl_handle: pipe };
     }
+    public function is_valid() -> bool {
+        return self.pl_layout != nullptr && self.pl_handle != nullptr;
+    }
+
+    public function handle() -> vulkan_types.VkPipeline {
+        return self.pl_handle;
+    }
+
+    public function layout() -> vulkan_types.VkPipelineLayout {
+        return self.pl_layout;
+    }
+
+    public function destroy(borrow ptr vulkan.VulkanDevice dev) -> void {
+        if (self.pl_handle != nullptr) {
+            let vulkan.PFN_vkDestroyPipeline fn_dp = (*dev).pfn_destroy_pipeline;
+            fn_dp((*dev).handle, self.pl_handle, nullptr);
+            self.pl_handle = nullptr;
+        }
+        if (self.pl_layout != nullptr) {
+            let vulkan.PFN_vkDestroyPipelineLayout fn_dpl = (*dev).pfn_destroy_pipeline_layout;
+            fn_dpl((*dev).handle, self.pl_layout, nullptr);
+            self.pl_layout = nullptr;
+        }
+    }
+}
