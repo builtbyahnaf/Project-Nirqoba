@@ -334,3 +334,26 @@ public type PFN_vkQueueSubmit = ptr fn(
     ptr vulkan_types.VkSubmitInfo,
     vulkan_types.VkFence
 ) -> vulkan_types.VkResult;
+// Global-level Vulkan loader (pre-instance entry points).
+public class VulkanGlobal {
+    public PFN_vkCreateInstance pfn_create_instance;
+
+    public static function load() -> VulkanGlobal {
+        let ptr void raw = vkGetInstanceProcAddr(nullptr, "vkCreateInstance");
+        return VulkanGlobal {
+            pfn_create_instance: raw as PFN_vkCreateInstance
+        };
+    }
+
+    public function is_valid() -> bool {
+        return self.pfn_create_instance != nullptr;
+    }
+
+    public function create_instance(
+        ptr vulkan_types.VkInstanceCreateInfo info,
+        ptr vulkan_types.VkInstance out_instance
+    ) -> vulkan_types.VkResult {
+        let PFN_vkCreateInstance fn_create = self.pfn_create_instance;
+        return fn_create(info, nullptr, out_instance);
+    }
+}
