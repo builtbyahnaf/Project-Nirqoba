@@ -47,3 +47,89 @@ public vulkan_types.VkSurfaceFormatKHR function choose_surface_format(
     }
     return formats[0];
 }
+public class Swapchain {
+    private vulkan_types.VkSwapchainKHR sc_handle;
+    private int32 sc_format;
+    private uint32 sc_width;
+    private uint32 sc_height;
+    private list.List<vulkan_types.VkImageView> views;
+
+    public static function create(
+        borrow ptr vulkan.VulkanInstance inst,
+        borrow ptr vulkan.VulkanDevice dev,
+        vulkan_types.VkPhysicalDevice phys,
+        vulkan_types.VkSurfaceKHR surface,
+        uint32 desired_width,
+        uint32 desired_height
+    ) -> Swapchain {
+        var list.List<vulkan_types.VkImageView> empty_views =
+            list.list_new<vulkan_types.VkImageView>(4);
+        var vulkan_types.VkSurfaceCapabilitiesKHR caps = vulkan_types.VkSurfaceCapabilitiesKHR {
+            minImageCount: 2 as uint32,
+            maxImageCount: 0 as uint32,
+            currentExtent: vulkan_types.VkExtent2D { width: desired_width, height: desired_height },
+            minImageExtent: vulkan_types.VkExtent2D { width: 1 as uint32, height: 1 as uint32 },
+            maxImageExtent: vulkan_types.VkExtent2D { width: desired_width, height: desired_height },
+            maxImageArrayLayers: 1 as uint32,
+            supportedTransforms: 1 as uint32,
+            currentTransform: 1 as uint32,
+            supportedCompositeAlpha: 1 as uint32,
+            supportedUsageFlags: vulkan_types.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+        };
+        let vulkan.PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR fn_caps = (*inst).pfn_get_surface_caps;
+        let vulkan_types.VkResult cap_res = fn_caps(phys, surface, &caps);
+        if (cap_res != vulkan_types.VK_SUCCESS) {
+            return Swapchain {
+                sc_handle: nullptr,
+                sc_format: vulkan_types.VK_FORMAT_B8G8R8A8_UNORM,
+                sc_width: 0 as uint32,
+                sc_height: 0 as uint32,
+                views: empty_views
+            };
+        }
+
+        let vulkan_types.VkSurfaceFormatKHR fmt = choose_surface_format(inst, phys, surface);
+        var uint32 img_count = caps.minImageCount + (1 as uint32);
+        if (caps.maxImageCount > (0 as uint32) && img_count > caps.maxImageCount) {
+            img_count = caps.maxImageCount;
+        }
+        var uint32 extent_w = caps.currentExtent.width;
+        var uint32 extent_h = caps.currentExtent.height;
+        if (extent_w == (0xFFFFFFFF as uint32) || extent_w == (0 as uint32)) {
+            extent_w = clamp_u32(desired_width, caps.minImageExtent.width, caps.maxImageExtent.width);
+            extent_h = clamp_u32(desired_height, caps.minImageExtent.height, caps.maxImageExtent.height);
+        }
+
+        var vulkan_types.VkSwapchainCreateInfoKHR create_info = vulkan_types.VkSwapchainCreateInfoKHR {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+            pNext: nullptr,
+            flags: 0 as uint32,
+            surface: surface,
+            minImageCount: img_count,
+            imageFormat: fmt.format,
+            imageColorSpace: fmt.colorSpace,
+            imageExtent: vulkan_types.VkExtent2D { width: extent_w, height: extent_h },
+            imageArrayLayers: 1 as uint32,
+            imageUsage: vulkan_types.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            imageSharingMode: vulkan_types.VK_SHARING_MODE_EXCLUSIVE,
+            queueFamilyIndexCount: 0 as uint32,
+            pQueueFamilyIndices: nullptr,
+            preTransform: caps.currentTransform,
+            compositeAlpha: vulkan_types.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+            presentMode: vulkan_types.VK_PRESENT_MODE_FIFO_KHR,
+            clipped: vulkan_types.VK_TRUE,
+            oldSwapchain: nullptr
+        };
+
+        @Nullable var vulkan_types.VkSwapchainKHR sc_out = nullptr;
+        let vulkan.PFN_vkCreateSwapchainKHR fn_sc = (*dev).pfn_create_swapchain;
+        let vulkan_types.VkResult sc_res = fn_sc((*dev).handle, &create_info, nullptr, &sc_out);
+        if (sc_res != vulkan_types.VK_SUCCESS || sc_out == nullptr) {
+            return Swapchain {
+                sc_handle: nullptr,
+                sc_format: fmt.format,
+                sc_width: 0 as uint32,
+                sc_height: 0 as uint32,
+                views: empty_views
+            };
+        }
