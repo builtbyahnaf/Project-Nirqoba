@@ -121,3 +121,47 @@ public vulkan_types.VkRenderPass function create_color_render_pass(
     }
     return rp;
 }
+// Graphics pipeline encapsulating `VkPipelineLayout` (with 64-byte vertex `Mat4`
+// push-constant range) and compiled `VkPipeline`.
+public class GraphicsPipeline {
+    private vulkan_types.VkPipelineLayout pl_layout;
+    private vulkan_types.VkPipeline pl_handle;
+
+    public static function create(
+        borrow ptr vulkan.VulkanDevice dev,
+        vulkan_types.VkRenderPass render_pass,
+        string vert_spv_path,
+        string frag_spv_path
+    ) -> GraphicsPipeline {
+        let vulkan_types.VkShaderModule vert_mod = load_shader_module(dev, vert_spv_path);
+        let vulkan_types.VkShaderModule frag_mod = load_shader_module(dev, frag_spv_path);
+        if (vert_mod == nullptr || frag_mod == nullptr) {
+            let vulkan.PFN_vkDestroyShaderModule fn_dsm = (*dev).pfn_destroy_shader_module;
+            if (vert_mod != nullptr) { fn_dsm((*dev).handle, vert_mod, nullptr); }
+            if (frag_mod != nullptr) { fn_dsm((*dev).handle, frag_mod, nullptr); }
+            return GraphicsPipeline { pl_layout: nullptr, pl_handle: nullptr };
+        }
+
+        var vulkan_types.VkPushConstantRange push_range = vulkan_types.VkPushConstantRange {
+            stageFlags: vulkan_types.VK_SHADER_STAGE_VERTEX_BIT,
+            offset: 0 as uint32,
+            size: 64 as uint32
+        };
+        var vulkan_types.VkPipelineLayoutCreateInfo layout_info = vulkan_types.VkPipelineLayoutCreateInfo {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+            pNext: nullptr,
+            flags: 0 as uint32,
+            setLayoutCount: 0 as uint32,
+            pSetLayouts: nullptr,
+            pushConstantRangeCount: 1 as uint32,
+            pPushConstantRanges: &push_range
+        };
+        @Nullable var vulkan_types.VkPipelineLayout layout = nullptr;
+        let vulkan.PFN_vkCreatePipelineLayout fn_pl = (*dev).pfn_create_pipeline_layout;
+        let vulkan_types.VkResult lres = fn_pl((*dev).handle, &layout_info, nullptr, &layout);
+        if (lres != vulkan_types.VK_SUCCESS || layout == nullptr) {
+            let vulkan.PFN_vkDestroyShaderModule fn_dsm = (*dev).pfn_destroy_shader_module;
+            fn_dsm((*dev).handle, vert_mod, nullptr);
+            fn_dsm((*dev).handle, frag_mod, nullptr);
+            return GraphicsPipeline { pl_layout: nullptr, pl_handle: nullptr };
+        }
