@@ -6943,7 +6943,6 @@ void TypeChecker::check_return(ReturnStmt& statement) {
     if (is_null_pointer_literal(*statement.value()) &&
         current_return_type_.is_pointer()) {
       const_cast<Expr&>(*statement.value()).set_type(current_return_type_);
-      value_type = current_return_type_;
     } else if (current_return_type_.is_c_function_pointer() &&
         (value_type.is_function() || value_type.is_c_function_pointer())) {
       try_degrade_to_c_fn_ptr(const_cast<Expr&>(*statement.value()),
@@ -12363,8 +12362,12 @@ Type TypeChecker::check_call(CallExpr& call) {
       return Type::managed_pointer_type(type.element_type());
     if (!type.is_struct() || !type.struct_fields().empty() ||
         active_structs.contains(type.struct_name())) return type;
-    if (const Type* alias = find_type_alias(type.struct_name())) {
-      return resolve_generic_type(*alias);
+    if (const TypeAliasInfo* alias = find_type_alias(type.struct_name())) {
+      const string saved_module = current_module_;
+      if (!alias->module_name.empty()) current_module_ = alias->module_name;
+      Type resolved_alias = resolve_generic_type(alias->target);
+      current_module_ = saved_module;
+      return resolved_alias;
     }
     const StructInfo* info = find_struct(type.struct_name());
     if (!info) {
