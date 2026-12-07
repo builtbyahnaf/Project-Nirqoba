@@ -7460,6 +7460,13 @@ Type TypeChecker::check_expression(Expr& expr) {
         else if (op_type.is_integer() && target.is_bool()) valid_cast = true;
         else if (op_type.is_char() && target.is_integer()) valid_cast = true;
         else if (op_type.is_integer() && target.is_char()) valid_cast = true;
+        else if (op_type.is_pointer() && target.is_pointer() &&
+                 !op_type.is_owned_pointer() && !op_type.is_shared_pointer() &&
+                 !target.is_owned_pointer() && !target.is_shared_pointer()) {
+          // Raw FFI pointer reinterpret cast (e.g. ptr void -> ptr fn(...),
+          // ptr uint8 -> ptr uint32 for SPIR-V bytecode).
+          valid_cast = true;
+        }
 
         if (!valid_cast) {
           diagnostics_.error(diag::kTypeMismatch, cast.location(),
