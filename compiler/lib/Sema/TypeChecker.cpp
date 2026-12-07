@@ -10849,6 +10849,16 @@ Type TypeChecker::check_call(CallExpr& call) {
     if (interface_of(receiver_type) != nullptr)
       return check_interface_call(call, receiver_type);
     if (method_owner.is_struct()) {
+      if (call.callee() == "drop" &&
+          find_destructor(method_owner.struct_name()) != nullptr) {
+        diagnostics_.error(diag::kUndefinedName, call.location(),
+                           "'" + method_owner.struct_name() +
+                               "' implements Drop: the destructor runs when the "
+                               "value's lifetime ends and cannot be called directly");
+        for (const ExprPtr& argument : call.arguments())
+          check_expression(const_cast<Expr&>(*argument));
+        return Type::void_type();
+      }
       // Two impls may provide the same method name for one type, as `Into<int>`
       // and `Into<double>` do. The destination's type is what names the one the
       // call means, so it decides before the type's plain method table does.
