@@ -247,3 +247,20 @@ public Mat4 function mat4_rotate_z(float radians) {
     m.data[5] = c;
     return m;
 }
+public Mat4 function mat4_rotate_axis(Vec3 axis, float radians) {
+    let Vec3 a = vec3_normalize(axis);
+    let float c = math.cosf(radians);
+    let float s = math.sinf(radians);
+    let float t = (1.0 as float) - c;
+    var Mat4 m = mat4_identity();
+    m.data[0] = t * a.x * a.x + c;
+    m.data[1] = t * a.x * a.y + s * a.z;
+    m.data[2] = t * a.x * a.z - s * a.y;
+    m.data[4] = t * a.x * a.y - s * a.z;
+    m.data[5] = t * a.y * a.y + c;
+    m.data[6] = t * a.y * a.z + s * a.x;
+    m.data[8] = t * a.x * a.z + s * a.y;
+    m.data[9] = t * a.y * a.z - s * a.x;
+    m.data[10] = t * a.z * a.z + c;
+    return m;
+}
