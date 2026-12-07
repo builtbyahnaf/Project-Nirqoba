@@ -77,3 +77,53 @@ public type PFN_vkGetPhysicalDeviceSurfacePresentModesKHR = ptr fn(
     ptr uint32,
     ptr int32
 ) -> vulkan_types.VkResult;
+// Device and swapchain-level Vulkan C function pointer types.
+public type PFN_vkDestroyDevice = ptr fn(
+    vulkan_types.VkDevice,
+    ptr void
+) -> void;
+
+public type PFN_vkDeviceWaitIdle = ptr fn(
+    vulkan_types.VkDevice
+) -> vulkan_types.VkResult;
+
+public type PFN_vkGetDeviceQueue = ptr fn(
+    vulkan_types.VkDevice,
+    uint32,
+    uint32,
+    ptr vulkan_types.VkQueue
+) -> void;
+
+public type PFN_vkCreateSwapchainKHR = ptr fn(
+    vulkan_types.VkDevice,
+    ptr vulkan_types.VkSwapchainCreateInfoKHR,
+    ptr void,
+    ptr vulkan_types.VkSwapchainKHR
+) -> vulkan_types.VkResult;
+
+public type PFN_vkDestroySwapchainKHR = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkSwapchainKHR,
+    ptr void
+) -> void;
+
+public type PFN_vkGetSwapchainImagesKHR = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkSwapchainKHR,
+    ptr uint32,
+    ptr vulkan_types.VkImage
+) -> vulkan_types.VkResult;
+
+public type PFN_vkAcquireNextImageKHR = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkSwapchainKHR,
+    uint64,
+    vulkan_types.VkSemaphore,
+    vulkan_types.VkFence,
+    ptr uint32
+) -> vulkan_types.VkResult;
+
+public type PFN_vkQueuePresentKHR = ptr fn(
+    vulkan_types.VkQueue,
+    ptr vulkan_types.VkPresentInfoKHR
+) -> vulkan_types.VkResult;
