@@ -76,3 +76,15 @@ public Vec3 function vec3_normalize(Vec3 v) {
     let float inv = (1.0 as float) / len;
     return vec3_scale(v, inv);
 }
+public Vec3 function vec3_lerp(Vec3 a, Vec3 b, float t) {
+    let float inv = (1.0 as float) - t;
+    return Vec3 {
+        x: a.x * inv + b.x * t,
+        y: a.y * inv + b.y * t,
+        z: a.z * inv + b.z * t
+    };
+}
+
+public float function vec3_distance(Vec3 a, Vec3 b) {
+    return vec3_length(vec3_sub(b, a));
+}
