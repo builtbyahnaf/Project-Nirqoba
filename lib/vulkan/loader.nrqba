@@ -1,0 +1,16 @@
+module vulkan;
+
+import vulkan_types;
+
+// Dynamic Vulkan 1.x loader backed by `vkGetInstanceProcAddr` and
+// `vkGetDeviceProcAddr` from `vulkan-1.dll`.
+
+public extern "C" __stdcall ptr void function vkGetInstanceProcAddr(
+    vulkan_types.VkInstance instance,
+    ptr byte name
+);
+
+public extern "C" __stdcall ptr void function vkGetDeviceProcAddr(
+    vulkan_types.VkDevice device,
+    ptr byte name
+);
