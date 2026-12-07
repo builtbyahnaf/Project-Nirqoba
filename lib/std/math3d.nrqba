@@ -172,3 +172,31 @@ public Mat4 function mat4_transpose(Mat4 m) {
     }
     return out;
 }
+public Mat4 function mat4_mul(Mat4 a, Mat4 b) {
+    var Mat4 out = mat4_zero();
+    var int col = 0;
+    while (col < 4) {
+        var int row = 0;
+        while (row < 4) {
+            var float sum = 0.0 as float;
+            var int k = 0;
+            while (k < 4) {
+                sum = sum + a.data[k * 4 + row] * b.data[col * 4 + k];
+                k = k + 1;
+            }
+            out.data[col * 4 + row] = sum;
+            row = row + 1;
+        }
+        col = col + 1;
+    }
+    return out;
+}
+
+public Vec4 function mat4_mul_vec4(Mat4 m, Vec4 v) {
+    return Vec4 {
+        x: m.data[0] * v.x + m.data[4] * v.y + m.data[8] * v.z + m.data[12] * v.w,
+        y: m.data[1] * v.x + m.data[5] * v.y + m.data[9] * v.z + m.data[13] * v.w,
+        z: m.data[2] * v.x + m.data[6] * v.y + m.data[10] * v.z + m.data[14] * v.w,
+        w: m.data[3] * v.x + m.data[7] * v.y + m.data[11] * v.z + m.data[15] * v.w
+    };
+}
