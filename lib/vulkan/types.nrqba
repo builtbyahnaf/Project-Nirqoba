@@ -227,3 +227,46 @@ public struct VkDeviceCreateInfo {
     public ptr CStr ppEnabledExtensionNames;
     public ptr void pEnabledFeatures;
 }
+// Exact 52-byte `VkSurfaceCapabilitiesKHR`, 8-byte `VkSurfaceFormatKHR`,
+// and 104-byte `VkSwapchainCreateInfoKHR`.
+@repr(C)
+public struct VkSurfaceCapabilitiesKHR {
+    public uint32 minImageCount;
+    public uint32 maxImageCount;
+    public VkExtent2D currentExtent;
+    public VkExtent2D minImageExtent;
+    public VkExtent2D maxImageExtent;
+    public uint32 maxImageArrayLayers;
+    public VkFlags supportedTransforms;
+    public VkFlags currentTransform;
+    public VkFlags supportedCompositeAlpha;
+    public VkFlags supportedUsageFlags;
+}
+
+@repr(C)
+public struct VkSurfaceFormatKHR {
+    public int32 format;
+    public int32 colorSpace;
+}
+
+@repr(C)
+public struct VkSwapchainCreateInfoKHR {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public VkSurfaceKHR surface;
+    public uint32 minImageCount;
+    public int32 imageFormat;
+    public int32 imageColorSpace;
+    public VkExtent2D imageExtent;
+    public uint32 imageArrayLayers;
+    public VkFlags imageUsage;
+    public int32 imageSharingMode;
+    public uint32 queueFamilyIndexCount;
+    public ptr uint32 pQueueFamilyIndices;
+    public VkFlags preTransform;
+    public VkFlags compositeAlpha;
+    public int32 presentMode;
+    public VkBool32 clipped;
+    public VkSwapchainKHR oldSwapchain;
+}
