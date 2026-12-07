@@ -1,0 +1,57 @@
+import math;
+import math3d;
+
+bool function approx(float a, float b, float eps) {
+    let float d = a - b;
+    let float abs_d = d < (0.0 as float) ? ((0.0 as float) - d) : d;
+    return abs_d <= eps;
+}
+
+int function main() {
+    print(sizeof(math3d.Vec3));
+    print(sizeof(math3d.Vec4));
+    print(sizeof(math3d.Mat4));
+
+    let math3d.Vec3 x_axis = math3d.vec3_new(1.0 as float, 0.0 as float, 0.0 as float);
+    let math3d.Vec3 y_axis = math3d.vec3_new(0.0 as float, 1.0 as float, 0.0 as float);
+    let math3d.Vec3 z_axis = math3d.vec3_cross(x_axis, y_axis);
+    print(approx(z_axis.x, 0.0 as float, 0.001 as float) &&
+          approx(z_axis.y, 0.0 as float, 0.001 as float) &&
+          approx(z_axis.z, 1.0 as float, 0.001 as float));
+
+    let math3d.Vec3 n = math3d.vec3_normalize(math3d.vec3_new(3.0 as float, 4.0 as float, 0.0 as float));
+    print(approx(math3d.vec3_length(n), 1.0 as float, 0.001 as float) &&
+          approx(math3d.vec3_dot(n, x_axis), 0.6 as float, 0.001 as float));
+
+    let math3d.Mat4 t = math3d.mat4_translate(math3d.vec3_new(2.0 as float, 3.0 as float, 4.0 as float));
+    let math3d.Mat4 s = math3d.mat4_scale(math3d.vec3_new(2.0 as float, 2.0 as float, 2.0 as float));
+    let math3d.Mat4 ts = math3d.mat4_mul(t, s);
+    let math3d.Vec4 p = math3d.mat4_mul_vec4(ts, math3d.vec4_new(1.0 as float, 1.0 as float, 1.0 as float, 1.0 as float));
+    print(approx(p.x, 4.0 as float, 0.001 as float) &&
+          approx(p.y, 5.0 as float, 0.001 as float) &&
+          approx(p.z, 6.0 as float, 0.001 as float));
+
+    // Verify Vulkan projection: Y is inverted (< 0) and depth maps -near -> 0.0, -far -> 1.0.
+    let float fov = (math.HALF_PI) as float;
+    let math3d.Mat4 proj = math3d.perspective_vk(fov, 1.0 as float, 0.1 as float, 100.0 as float);
+    let math3d.Vec4 near_pt = math3d.mat4_mul_vec4(proj, math3d.vec4_new(0.0 as float, 0.0 as float, (0.0 as float) - (0.1 as float), 1.0 as float));
+    let math3d.Vec4 far_pt = math3d.mat4_mul_vec4(proj, math3d.vec4_new(0.0 as float, 0.0 as float, (0.0 as float) - (100.0 as float), 1.0 as float));
+    let float z_near_ndc = near_pt.z / near_pt.w;
+    let float z_far_ndc = far_pt.z / far_pt.w;
+    print(proj.data[5] < (0.0 as float) &&
+          approx(z_near_ndc, 0.0 as float, 0.001 as float) &&
+          approx(z_far_ndc, 1.0 as float, 0.001 as float));
+
+    // Verify look_at_vk transforms eye to origin and target along -Z.
+    let math3d.Mat4 view = math3d.look_at_vk(
+        math3d.vec3_new(0.0 as float, 0.0 as float, 3.0 as float),
+        math3d.vec3_zero(),
+        y_axis
+    );
+    let math3d.Vec4 origin_view = math3d.mat4_mul_vec4(view, math3d.vec4_new(0.0 as float, 0.0 as float, 0.0 as float, 1.0 as float));
+    print(approx(origin_view.x, 0.0 as float, 0.001 as float) &&
+          approx(origin_view.y, 0.0 as float, 0.001 as float) &&
+          approx(origin_view.z, (0.0 as float) - (3.0 as float), 0.001 as float));
+
+    return 0;
+}
