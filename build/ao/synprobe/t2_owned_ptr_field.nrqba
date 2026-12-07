@@ -1,0 +1,6 @@
+struct P { owned_ptr<int> slot; }
+int function main() {
+    var p = P { slot: memory.allocate<int>(8) };
+    print(1);
+    return 0;
+}

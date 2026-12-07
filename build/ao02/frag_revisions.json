@@ -1,0 +1,92 @@
+[
+    {
+        "Round":  1,
+        "Revision":  "gc_base",
+        "ALLOC_MS":  8.475,
+        "Raw":  "ALLOC_MS 8.475 pages=635 commit=47.5"
+    },
+    {
+        "Round":  1,
+        "Revision":  "gc_s1",
+        "ALLOC_MS":  7.002,
+        "Raw":  "ALLOC_MS 7.002 pages=635 commit=47.5"
+    },
+    {
+        "Round":  1,
+        "Revision":  "gc_s2",
+        "ALLOC_MS":  9.101,
+        "Raw":  "ALLOC_MS 9.101 pages=635 commit=47.5"
+    },
+    {
+        "Round":  2,
+        "Revision":  "gc_base",
+        "ALLOC_MS":  8.087,
+        "Raw":  "ALLOC_MS 8.087 pages=635 commit=47.5"
+    },
+    {
+        "Round":  2,
+        "Revision":  "gc_s1",
+        "ALLOC_MS":  7.079,
+        "Raw":  "ALLOC_MS 7.079 pages=635 commit=47.5"
+    },
+    {
+        "Round":  2,
+        "Revision":  "gc_s2",
+        "ALLOC_MS":  8.387,
+        "Raw":  "ALLOC_MS 8.387 pages=635 commit=47.5"
+    },
+    {
+        "Round":  3,
+        "Revision":  "gc_base",
+        "ALLOC_MS":  7.286,
+        "Raw":  "ALLOC_MS 7.286 pages=635 commit=47.5"
+    },
+    {
+        "Round":  3,
+        "Revision":  "gc_s1",
+        "ALLOC_MS":  6.97,
+        "Raw":  "ALLOC_MS 6.970 pages=635 commit=47.5"
+    },
+    {
+        "Round":  3,
+        "Revision":  "gc_s2",
+        "ALLOC_MS":  11.525,
+        "Raw":  "ALLOC_MS 11.525 pages=635 commit=47.4"
+    },
+    {
+        "Round":  4,
+        "Revision":  "gc_base",
+        "ALLOC_MS":  7.713,
+        "Raw":  "ALLOC_MS 7.713 pages=635 commit=47.5"
+    },
+    {
+        "Round":  4,
+        "Revision":  "gc_s1",
+        "ALLOC_MS":  7.068,
+        "Raw":  "ALLOC_MS 7.068 pages=635 commit=47.4"
+    },
+    {
+        "Round":  4,
+        "Revision":  "gc_s2",
+        "ALLOC_MS":  9.471,
+        "Raw":  "ALLOC_MS 9.471 pages=635 commit=47.4"
+    },
+    {
+        "Round":  5,
+        "Revision":  "gc_base",
+        "ALLOC_MS":  7.382,
+        "Raw":  "ALLOC_MS 7.382 pages=635 commit=47.5"
+    },
+    {
+        "Round":  5,
+        "Revision":  "gc_s1",
+        "ALLOC_MS":  8.901,
+        "Raw":  "ALLOC_MS 8.901 pages=635 commit=47.5"
+    },
+    {
+        "Round":  5,
+        "Revision":  "gc_s2",
+        "ALLOC_MS":  8.283,
+        "Raw":  "ALLOC_MS 8.283 pages=635 commit=47.5"
+    }
+]

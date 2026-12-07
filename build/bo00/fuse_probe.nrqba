@@ -1,0 +1,15 @@
+struct Node {
+    int value;
+    managed<Node> next;
+}
+
+int function main() {
+    var first = array.allocate<Node>(1);
+    var second = array.allocate<Node>(1);
+    first[0].value = 1;
+    memory.unpin(first);
+    second[0].next = first;
+    gc.collect();
+    print(second[0].next[0].value);
+    return 0;
+}

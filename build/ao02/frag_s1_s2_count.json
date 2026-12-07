@@ -1,0 +1,110 @@
+[
+    {
+        "Round":  1,
+        "Variant":  "gc_s1",
+        "ALLOC_MS":  7.75,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  1,
+        "Variant":  "gc_s2",
+        "ALLOC_MS":  7.877,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  2,
+        "Variant":  "gc_s1",
+        "ALLOC_MS":  8.328,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  2,
+        "Variant":  "gc_s2",
+        "ALLOC_MS":  7.904,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  3,
+        "Variant":  "gc_s1",
+        "ALLOC_MS":  7.029,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  3,
+        "Variant":  "gc_s2",
+        "ALLOC_MS":  7.31,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  4,
+        "Variant":  "gc_s1",
+        "ALLOC_MS":  7.214,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  4,
+        "Variant":  "gc_s2",
+        "ALLOC_MS":  7.635,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  5,
+        "Variant":  "gc_s1",
+        "ALLOC_MS":  8.296,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  5,
+        "Variant":  "gc_s2",
+        "ALLOC_MS":  7.937,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  6,
+        "Variant":  "gc_s1",
+        "ALLOC_MS":  7.229,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  6,
+        "Variant":  "gc_s2",
+        "ALLOC_MS":  7.163,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  7,
+        "Variant":  "gc_s1",
+        "ALLOC_MS":  7.385,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  7,
+        "Variant":  "gc_s2",
+        "ALLOC_MS":  7.223,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  8,
+        "Variant":  "gc_s1",
+        "ALLOC_MS":  7.813,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  8,
+        "Variant":  "gc_s2",
+        "ALLOC_MS":  8.155,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  9,
+        "Variant":  "gc_s1",
+        "ALLOC_MS":  7.748,
+        "NewRefills":  47090
+    },
+    {
+        "Round":  9,
+        "Variant":  "gc_s2",
+        "ALLOC_MS":  7.726,
+        "NewRefills":  47090
+    }
+]

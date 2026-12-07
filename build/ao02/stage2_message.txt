@@ -1,0 +1,20 @@
+perf(gc): gate the TLAB slab search with an O(1) run index
+
+The slab preference in reserve_tlab_locked needs to know whether any page can
+host a slab. Proving it by walking span_pages made a fragmented heap pay a full
+index scan on every refill (849-893 ms vs 8.6-9.3 ms for the 200k-allocation
+probe, with the same refill count).
+
+Track the largest recorded run per page, update it incrementally when a sweep
+releases or merges a run, and recompute only the page whose largest run was
+consumed. A single counter then answers the slab question, so a heap with only
+short runs skips the search and reuses them after the committed page tails. The
+per-page maximum also replaces the weaker free-byte check in both take paths.
+
+Count the runs that share the maximum so consuming one of several equal runs
+stays O(1); only the last one is rescanned. Without the count, a fragmented page
+rescanned its run list on almost every refill, which measured 0.8-1.2 ms slower
+on the fragmentation probe (8.2-8.9 ms against 7.2-7.8 ms).
+
+The development runtime re-derives the maximum and its count after every update,
+so the unit suite fails if the index drifts.

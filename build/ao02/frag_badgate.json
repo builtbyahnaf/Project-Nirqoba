@@ -1,0 +1,47 @@
+[
+    {
+        "Round":  1,
+        "Variant":  "badgate",
+        "Raw":  "ALLOC_MS 27.978 refills=978 new_refills=489 pages=978 commit=70.6"
+    },
+    {
+        "Round":  1,
+        "Variant":  "gc_s1",
+        "Raw":  "ALLOC_MS 10.050 refills=47579 new_refills=47090 pages=635 commit=47.5"
+    },
+    {
+        "Round":  1,
+        "Variant":  "gc_s2",
+        "Raw":  "ALLOC_MS 7.236 refills=47579 new_refills=47090 pages=635 commit=47.5"
+    },
+    {
+        "Round":  2,
+        "Variant":  "badgate",
+        "Raw":  "ALLOC_MS 25.619 refills=978 new_refills=489 pages=978 commit=70.6"
+    },
+    {
+        "Round":  2,
+        "Variant":  "gc_s1",
+        "Raw":  "ALLOC_MS 6.879 refills=47579 new_refills=47090 pages=635 commit=47.5"
+    },
+    {
+        "Round":  2,
+        "Variant":  "gc_s2",
+        "Raw":  "ALLOC_MS 7.008 refills=47579 new_refills=47090 pages=635 commit=47.4"
+    },
+    {
+        "Round":  3,
+        "Variant":  "badgate",
+        "Raw":  "ALLOC_MS 25.805 refills=978 new_refills=489 pages=978 commit=70.5"
+    },
+    {
+        "Round":  3,
+        "Variant":  "gc_s1",
+        "Raw":  "ALLOC_MS 7.048 refills=47579 new_refills=47090 pages=635 commit=47.5"
+    },
+    {
+        "Round":  3,
+        "Variant":  "gc_s2",
+        "Raw":  "ALLOC_MS 7.492 refills=47579 new_refills=47090 pages=635 commit=47.4"
+    }
+]
