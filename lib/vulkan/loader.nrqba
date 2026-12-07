@@ -560,3 +560,55 @@ public class VulkanDevice {
             pfn_queue_submit: vkGetDeviceProcAddr(dev, "vkQueueSubmit") as PFN_vkQueueSubmit
         };
     }
+    public function is_complete() -> bool {
+        return self.handle != nullptr &&
+               self.pfn_destroy_device != nullptr &&
+               self.pfn_device_wait_idle != nullptr &&
+               self.pfn_get_device_queue != nullptr &&
+               self.pfn_create_swapchain != nullptr &&
+               self.pfn_acquire_next_image != nullptr &&
+               self.pfn_queue_present != nullptr &&
+               self.pfn_create_graphics_pipelines != nullptr &&
+               self.pfn_queue_submit != nullptr;
+    }
+
+    public function wait_idle() -> vulkan_types.VkResult {
+        let PFN_vkDeviceWaitIdle fn_wait = self.pfn_device_wait_idle;
+        return fn_wait(self.handle);
+    }
+
+    public function get_queue(uint32 family_index, uint32 queue_index) -> vulkan_types.VkQueue {
+        @Nullable var vulkan_types.VkQueue q = nullptr;
+        let PFN_vkGetDeviceQueue fn_q = self.pfn_get_device_queue;
+        fn_q(self.handle, family_index, queue_index, &q);
+        return q;
+    }
+
+    public function acquire_next_image(
+        vulkan_types.VkSwapchainKHR swapchain,
+        uint64 timeout,
+        vulkan_types.VkSemaphore semaphore,
+        vulkan_types.VkFence fence,
+        ptr uint32 out_image_index
+    ) -> vulkan_types.VkResult {
+        let PFN_vkAcquireNextImageKHR fn_acq = self.pfn_acquire_next_image;
+        return fn_acq(self.handle, swapchain, timeout, semaphore, fence, out_image_index);
+    }
+
+    public function queue_submit(
+        vulkan_types.VkQueue queue,
+        uint32 submit_count,
+        ptr vulkan_types.VkSubmitInfo submits,
+        vulkan_types.VkFence fence
+    ) -> vulkan_types.VkResult {
+        let PFN_vkQueueSubmit fn_sub = self.pfn_queue_submit;
+        return fn_sub(queue, submit_count, submits, fence);
+    }
+
+    public function queue_present(
+        vulkan_types.VkQueue queue,
+        ptr vulkan_types.VkPresentInfoKHR info
+    ) -> vulkan_types.VkResult {
+        let PFN_vkQueuePresentKHR fn_pres = self.pfn_queue_present;
+        return fn_pres(queue, info);
+    }
