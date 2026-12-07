@@ -165,3 +165,153 @@ public class GraphicsPipeline {
             fn_dsm((*dev).handle, frag_mod, nullptr);
             return GraphicsPipeline { pl_layout: nullptr, pl_handle: nullptr };
         }
+        var vulkan_types.VkPipelineShaderStageCreateInfo[2] stages = [
+            vulkan_types.VkPipelineShaderStageCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                stage: vulkan_types.VK_SHADER_STAGE_VERTEX_BIT,
+                shader_module: vert_mod,
+                pName: "main" as vulkan_types.CStr,
+                pSpecializationInfo: nullptr
+            },
+            vulkan_types.VkPipelineShaderStageCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                stage: vulkan_types.VK_SHADER_STAGE_FRAGMENT_BIT,
+                shader_module: frag_mod,
+                pName: "main" as vulkan_types.CStr,
+                pSpecializationInfo: nullptr
+            }
+        ];
+
+        var vulkan_types.VkPipelineVertexInputStateCreateInfo vertex_input =
+            vulkan_types.VkPipelineVertexInputStateCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                vertexBindingDescriptionCount: 0 as uint32,
+                pVertexBindingDescriptions: nullptr,
+                vertexAttributeDescriptionCount: 0 as uint32,
+                pVertexAttributeDescriptions: nullptr
+            };
+        var vulkan_types.VkPipelineInputAssemblyStateCreateInfo input_asm =
+            vulkan_types.VkPipelineInputAssemblyStateCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                topology: vulkan_types.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                primitiveRestartEnable: vulkan_types.VK_FALSE
+            };
+        var vulkan_types.VkPipelineViewportStateCreateInfo viewport_state =
+            vulkan_types.VkPipelineViewportStateCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                viewportCount: 1 as uint32,
+                pViewports: nullptr,
+                scissorCount: 1 as uint32,
+                pScissors: nullptr
+            };
+        var vulkan_types.VkPipelineRasterizationStateCreateInfo raster =
+            vulkan_types.VkPipelineRasterizationStateCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                depthClampEnable: vulkan_types.VK_FALSE,
+                rasterizerDiscardEnable: vulkan_types.VK_FALSE,
+                polygonMode: vulkan_types.VK_POLYGON_MODE_FILL,
+                cullMode: vulkan_types.VK_CULL_MODE_NONE,
+                frontFace: vulkan_types.VK_FRONT_FACE_CLOCKWISE,
+                depthBiasEnable: vulkan_types.VK_FALSE,
+                depthBiasConstantFactor: 0.0 as float,
+                depthBiasClamp: 0.0 as float,
+                depthBiasSlopeFactor: 0.0 as float,
+                lineWidth: 1.0 as float
+            };
+        var vulkan_types.VkPipelineMultisampleStateCreateInfo multisample =
+            vulkan_types.VkPipelineMultisampleStateCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                rasterizationSamples: vulkan_types.VK_SAMPLE_COUNT_1_BIT,
+                sampleShadingEnable: vulkan_types.VK_FALSE,
+                minSampleShading: 1.0 as float,
+                pSampleMask: nullptr,
+                alphaToCoverageEnable: vulkan_types.VK_FALSE,
+                alphaToOneEnable: vulkan_types.VK_FALSE
+            };
+        var vulkan_types.VkPipelineColorBlendAttachmentState blend_att =
+            vulkan_types.VkPipelineColorBlendAttachmentState {
+                blendEnable: vulkan_types.VK_FALSE,
+                srcColorBlendFactor: vulkan_types.VK_BLEND_FACTOR_ONE,
+                dstColorBlendFactor: vulkan_types.VK_BLEND_FACTOR_ZERO,
+                colorBlendOp: vulkan_types.VK_BLEND_OP_ADD,
+                srcAlphaBlendFactor: vulkan_types.VK_BLEND_FACTOR_ONE,
+                dstAlphaBlendFactor: vulkan_types.VK_BLEND_FACTOR_ZERO,
+                alphaBlendOp: vulkan_types.VK_BLEND_OP_ADD,
+                colorWriteMask: vulkan_types.VK_COLOR_COMPONENT_ALL
+            };
+        let float z = 0.0 as float;
+        var vulkan_types.VkPipelineColorBlendStateCreateInfo color_blend =
+            vulkan_types.VkPipelineColorBlendStateCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                logicOpEnable: vulkan_types.VK_FALSE,
+                logicOp: vulkan_types.VK_LOGIC_OP_COPY,
+                attachmentCount: 1 as uint32,
+                pAttachments: &blend_att,
+                blendConstants: [z, z, z, z]
+            };
+        var int32[2] dyn_states = [
+            vulkan_types.VK_DYNAMIC_STATE_VIEWPORT,
+            vulkan_types.VK_DYNAMIC_STATE_SCISSOR
+        ];
+        var vulkan_types.VkPipelineDynamicStateCreateInfo dyn_state =
+            vulkan_types.VkPipelineDynamicStateCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                dynamicStateCount: 2 as uint32,
+                pDynamicStates: &dyn_states[0]
+            };
+        var vulkan_types.VkGraphicsPipelineCreateInfo gp_info =
+            vulkan_types.VkGraphicsPipelineCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                stageCount: 2 as uint32,
+                pStages: &stages[0],
+                pVertexInputState: &vertex_input,
+                pInputAssemblyState: &input_asm,
+                pTessellationState: nullptr,
+                pViewportState: &viewport_state,
+                pRasterizationState: &raster,
+                pMultisampleState: &multisample,
+                pDepthStencilState: nullptr,
+                pColorBlendState: &color_blend,
+                pDynamicState: &dyn_state,
+                layout: layout,
+                renderPass: render_pass,
+                subpass: 0 as uint32,
+                basePipelineHandle: nullptr,
+                basePipelineIndex: (0 - 1) as int32
+            };
+
+        @Nullable var vulkan_types.VkPipeline pipe = nullptr;
+        let vulkan.PFN_vkCreateGraphicsPipelines fn_gp = (*dev).pfn_create_graphics_pipelines;
+        let vulkan_types.VkResult pres = fn_gp((*dev).handle, nullptr, 1 as uint32, &gp_info, nullptr, &pipe);
+
+        let vulkan.PFN_vkDestroyShaderModule fn_dsm = (*dev).pfn_destroy_shader_module;
+        fn_dsm((*dev).handle, vert_mod, nullptr);
+        fn_dsm((*dev).handle, frag_mod, nullptr);
+
+        if (pres != vulkan_types.VK_SUCCESS || pipe == nullptr) {
+            let vulkan.PFN_vkDestroyPipelineLayout fn_dpl = (*dev).pfn_destroy_pipeline_layout;
+            fn_dpl((*dev).handle, layout, nullptr);
+            return GraphicsPipeline { pl_layout: nullptr, pl_handle: nullptr };
+        }
+        return GraphicsPipeline { pl_layout: layout, pl_handle: pipe };
+    }
