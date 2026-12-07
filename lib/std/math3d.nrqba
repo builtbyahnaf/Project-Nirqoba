@@ -48,3 +48,31 @@ public Vec3 function vec3_neg(Vec3 v) {
 public Vec3 function vec3_scale(Vec3 v, float s) {
     return Vec3 { x: v.x * s, y: v.y * s, z: v.z * s };
 }
+public float function vec3_dot(Vec3 a, Vec3 b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+public Vec3 function vec3_cross(Vec3 a, Vec3 b) {
+    return Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x
+    };
+}
+
+public float function vec3_length_sq(Vec3 v) {
+    return vec3_dot(v, v);
+}
+
+public float function vec3_length(Vec3 v) {
+    return math.sqrtf(vec3_length_sq(v));
+}
+
+public Vec3 function vec3_normalize(Vec3 v) {
+    let float len = vec3_length(v);
+    if (len <= (0.0000001 as float)) {
+        return vec3_zero();
+    }
+    let float inv = (1.0 as float) / len;
+    return vec3_scale(v, inv);
+}
