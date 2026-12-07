@@ -1,0 +1,7 @@
+import "dir_a/util" as dup;
+import "dir_b/util" as dup;
+
+int function main() {
+    print(dup.value());
+    return 0;
+}
