@@ -1,0 +1,12 @@
+[package]
+name = "win32_vulkan_3d"
+version = "0.996.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "win32_vulkan_3d"
+path = "src/main.nrqba"
+
+[dependencies]
+win32 = { path = "../../../../lib/win32" }
+vulkan = { path = "../../../../lib/vulkan" }
