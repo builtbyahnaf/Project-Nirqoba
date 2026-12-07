@@ -227,3 +227,181 @@ int function main() {
         print("sync_failed");
         return 13;
     }
+    // 7. Run Vulkan 3D game loop: acquire image, compute rotating Mat4 via math3d,
+    //    record render pass + push constants + draw, submit, and present.
+    let float aspect = (sc.width() as float) / (sc.height() as float);
+    let math3d.Mat4 proj = math3d.perspective_vk(
+        (math.deg_to_rad(60.0)) as float,
+        aspect,
+        0.1 as float,
+        100.0 as float
+    );
+    let math3d.Mat4 view = math3d.look_at_vk(
+        math3d.vec3_new(0.0 as float, 0.0 as float, 2.5 as float),
+        math3d.vec3_zero(),
+        math3d.vec3_new(0.0 as float, 1.0 as float, 0.0 as float)
+    );
+    let math3d.Mat4 vp = math3d.mat4_mul(proj, view);
+
+    var time.Timer timer = time.Timer.create();
+    var float angle = 0.0 as float;
+    var int rendered_frames = 0;
+
+    let vulkan.PFN_vkResetCommandBuffer fn_reset_cmd = vk_dev.pfn_reset_command_buffer;
+    let vulkan.PFN_vkBeginCommandBuffer fn_begin_cmd = vk_dev.pfn_begin_command_buffer;
+    let vulkan.PFN_vkEndCommandBuffer fn_end_cmd = vk_dev.pfn_end_command_buffer;
+    let vulkan.PFN_vkCmdBeginRenderPass fn_begin_rp = vk_dev.pfn_cmd_begin_render_pass;
+    let vulkan.PFN_vkCmdEndRenderPass fn_end_rp = vk_dev.pfn_cmd_end_render_pass;
+    let vulkan.PFN_vkCmdBindPipeline fn_bind_pipe = vk_dev.pfn_cmd_bind_pipeline;
+    let vulkan.PFN_vkCmdSetViewport fn_set_vp = vk_dev.pfn_cmd_set_viewport;
+    let vulkan.PFN_vkCmdSetScissor fn_set_sc = vk_dev.pfn_cmd_set_scissor;
+    let vulkan.PFN_vkCmdPushConstants fn_push_const = vk_dev.pfn_cmd_push_constants;
+    let vulkan.PFN_vkCmdDraw fn_draw = vk_dev.pfn_cmd_draw;
+
+    while (window.poll_events()) {
+        let double dt = timer.tick_seconds();
+        angle = angle + (dt as float) + (0.25 as float);
+
+        vk_dev.wait_for_fence(in_flight_fence);
+        vk_dev.reset_fence(in_flight_fence);
+
+        var uint32 image_index = 0 as uint32;
+        let vulkan_types.VkResult acq_res = vk_dev.acquire_next_image(
+            sc.handle(),
+            vulkan_types.VK_WAIT_INFINITE,
+            img_avail_sem,
+            nullptr,
+            &image_index
+        );
+        if (acq_res != vulkan_types.VK_SUCCESS && acq_res != vulkan_types.VK_SUBOPTIMAL_KHR) {
+            print("acquire_failed");
+            break;
+        }
+
+        let math3d.Mat4 model = math3d.mat4_rotate_y(angle);
+        var math3d.Mat4 mvp = math3d.mat4_mul(vp, model);
+
+        fn_reset_cmd(cmd_buf, 0 as uint32);
+        var vulkan_types.VkCommandBufferBeginInfo begin_info = vulkan_types.VkCommandBufferBeginInfo {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            pNext: nullptr,
+            flags: 0 as uint32,
+            pInheritanceInfo: nullptr
+        };
+        fn_begin_cmd(cmd_buf, &begin_info);
+
+        var vulkan_types.VkClearValue clear_col = vulkan_types.VkClearValue {
+            r: 0.05 as float,
+            g: 0.07 as float,
+            b: 0.14 as float,
+            a: 1.0 as float
+        };
+        var vulkan_types.VkRenderPassBeginInfo rp_begin = vulkan_types.VkRenderPassBeginInfo {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            pNext: nullptr,
+            renderPass: render_pass,
+            framebuffer: list.list_get<vulkan_types.VkFramebuffer>(&framebuffers, image_index as int),
+            renderArea: vulkan_types.VkRect2D {
+                offset: vulkan_types.VkOffset2D { x: 0 as int32, y: 0 as int32 },
+                extent: vulkan_types.VkExtent2D { width: sc.width(), height: sc.height() }
+            },
+            clearValueCount: 1 as uint32,
+            pClearValues: &clear_col
+        };
+        fn_begin_rp(cmd_buf, &rp_begin, vulkan_types.VK_SUBPASS_CONTENTS_INLINE);
+        fn_bind_pipe(cmd_buf, vulkan_types.VK_PIPELINE_BIND_POINT_GRAPHICS, gfx_pipe.handle());
+
+        var vulkan_types.VkViewport viewport = vulkan_types.VkViewport {
+            x: 0.0 as float,
+            y: 0.0 as float,
+            width: sc.width() as float,
+            height: sc.height() as float,
+            minDepth: 0.0 as float,
+            maxDepth: 1.0 as float
+        };
+        var vulkan_types.VkRect2D scissor = vulkan_types.VkRect2D {
+            offset: vulkan_types.VkOffset2D { x: 0 as int32, y: 0 as int32 },
+            extent: vulkan_types.VkExtent2D { width: sc.width(), height: sc.height() }
+        };
+        fn_set_vp(cmd_buf, 0 as uint32, 1 as uint32, &viewport);
+        fn_set_sc(cmd_buf, 0 as uint32, 1 as uint32, &scissor);
+        fn_push_const(
+            cmd_buf,
+            gfx_pipe.layout(),
+            vulkan_types.VK_SHADER_STAGE_VERTEX_BIT,
+            0 as uint32,
+            64 as uint32,
+            &mvp
+        );
+        fn_draw(cmd_buf, 3 as uint32, 1 as uint32, 0 as uint32, 0 as uint32);
+        fn_end_rp(cmd_buf);
+        fn_end_cmd(cmd_buf);
+
+        var vulkan_types.VkSemaphore wait_sems = img_avail_sem;
+        var vulkan_types.VkFlags wait_stage = vulkan_types.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        var vulkan_types.VkCommandBuffer submit_cmd = cmd_buf;
+        var vulkan_types.VkSemaphore sig_sems = render_done_sem;
+        var vulkan_types.VkSubmitInfo submit_info = vulkan_types.VkSubmitInfo {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            pNext: nullptr,
+            waitSemaphoreCount: 1 as uint32,
+            pWaitSemaphores: &wait_sems,
+            pWaitDstStageMask: &wait_stage,
+            commandBufferCount: 1 as uint32,
+            pCommandBuffers: &submit_cmd,
+            signalSemaphoreCount: 1 as uint32,
+            pSignalSemaphores: &sig_sems
+        };
+        let vulkan_types.VkResult sub_res = vk_dev.queue_submit(
+            graphics_queue,
+            1 as uint32,
+            &submit_info,
+            in_flight_fence
+        );
+        if (sub_res != vulkan_types.VK_SUCCESS) {
+            print("submit_failed");
+            break;
+        }
+
+        var vulkan_types.VkSwapchainKHR sc_handle = sc.handle();
+        var vulkan_types.VkPresentInfoKHR present_info = vulkan_types.VkPresentInfoKHR {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+            pNext: nullptr,
+            waitSemaphoreCount: 1 as uint32,
+            pWaitSemaphores: &sig_sems,
+            swapchainCount: 1 as uint32,
+            pSwapchains: &sc_handle,
+            pImageIndices: &image_index,
+            pResults: nullptr
+        };
+        let vulkan_types.VkResult pres_res = vk_dev.queue_present(graphics_queue, &present_info);
+        if (pres_res != vulkan_types.VK_SUCCESS && pres_res != vulkan_types.VK_SUBOPTIMAL_KHR) {
+            print("present_failed");
+            break;
+        }
+
+        rendered_frames = rendered_frames + 1;
+        if (rendered_frames >= 3) {
+            window.request_close();
+        }
+    }
+
+    // 8. Clean reverse-order Vulkan teardown (zero GPU/CPU/CDMM leaks).
+    vk_dev.wait_idle();
+    vk_dev.destroy_fence(in_flight_fence);
+    vk_dev.destroy_semaphore(render_done_sem);
+    vk_dev.destroy_semaphore(img_avail_sem);
+    vk_dev.destroy_command_pool(cmd_pool);
+    pipeline.destroy_framebuffers(&vk_dev, &framebuffers);
+    gfx_pipe.destroy(&vk_dev);
+    let vulkan.PFN_vkDestroyRenderPass fn_drp = vk_dev.pfn_destroy_render_pass;
+    fn_drp(vk_dev.handle, render_pass, nullptr);
+    sc.destroy(&vk_dev);
+    vk_dev.destroy();
+    vk_inst.destroy_surface(surface);
+    vk_inst.destroy();
+
+    print(rendered_frames);
+    print("vulkan_3d_ok");
+    return 0;
+}
