@@ -207,3 +207,130 @@ public type PFN_vkDestroyFramebuffer = ptr fn(
     vulkan_types.VkFramebuffer,
     ptr void
 ) -> void;
+// Command buffer recording, submission, and synchronization PFN typedefs.
+public type PFN_vkCreateCommandPool = ptr fn(
+    vulkan_types.VkDevice,
+    ptr vulkan_types.VkCommandPoolCreateInfo,
+    ptr void,
+    ptr vulkan_types.VkCommandPool
+) -> vulkan_types.VkResult;
+
+public type PFN_vkDestroyCommandPool = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkCommandPool,
+    ptr void
+) -> void;
+
+public type PFN_vkAllocateCommandBuffers = ptr fn(
+    vulkan_types.VkDevice,
+    ptr vulkan_types.VkCommandBufferAllocateInfo,
+    ptr vulkan_types.VkCommandBuffer
+) -> vulkan_types.VkResult;
+
+public type PFN_vkResetCommandBuffer = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    vulkan_types.VkFlags
+) -> vulkan_types.VkResult;
+
+public type PFN_vkBeginCommandBuffer = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    ptr vulkan_types.VkCommandBufferBeginInfo
+) -> vulkan_types.VkResult;
+
+public type PFN_vkEndCommandBuffer = ptr fn(
+    vulkan_types.VkCommandBuffer
+) -> vulkan_types.VkResult;
+
+public type PFN_vkCmdBeginRenderPass = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    ptr vulkan_types.VkRenderPassBeginInfo,
+    int32
+) -> void;
+
+public type PFN_vkCmdEndRenderPass = ptr fn(
+    vulkan_types.VkCommandBuffer
+) -> void;
+
+public type PFN_vkCmdBindPipeline = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    int32,
+    vulkan_types.VkPipeline
+) -> void;
+
+public type PFN_vkCmdSetViewport = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    uint32,
+    uint32,
+    ptr vulkan_types.VkViewport
+) -> void;
+
+public type PFN_vkCmdSetScissor = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    uint32,
+    uint32,
+    ptr vulkan_types.VkRect2D
+) -> void;
+
+public type PFN_vkCmdPushConstants = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    vulkan_types.VkPipelineLayout,
+    vulkan_types.VkFlags,
+    uint32,
+    uint32,
+    ptr void
+) -> void;
+
+public type PFN_vkCmdDraw = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    uint32,
+    uint32,
+    uint32,
+    uint32
+) -> void;
+
+public type PFN_vkCreateSemaphore = ptr fn(
+    vulkan_types.VkDevice,
+    ptr vulkan_types.VkSemaphoreCreateInfo,
+    ptr void,
+    ptr vulkan_types.VkSemaphore
+) -> vulkan_types.VkResult;
+
+public type PFN_vkDestroySemaphore = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkSemaphore,
+    ptr void
+) -> void;
+
+public type PFN_vkCreateFence = ptr fn(
+    vulkan_types.VkDevice,
+    ptr vulkan_types.VkFenceCreateInfo,
+    ptr void,
+    ptr vulkan_types.VkFence
+) -> vulkan_types.VkResult;
+
+public type PFN_vkDestroyFence = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkFence,
+    ptr void
+) -> void;
+
+public type PFN_vkWaitForFences = ptr fn(
+    vulkan_types.VkDevice,
+    uint32,
+    ptr vulkan_types.VkFence,
+    vulkan_types.VkBool32,
+    uint64
+) -> vulkan_types.VkResult;
+
+public type PFN_vkResetFences = ptr fn(
+    vulkan_types.VkDevice,
+    uint32,
+    ptr vulkan_types.VkFence
+) -> vulkan_types.VkResult;
+
+public type PFN_vkQueueSubmit = ptr fn(
+    vulkan_types.VkQueue,
+    uint32,
+    ptr vulkan_types.VkSubmitInfo,
+    vulkan_types.VkFence
+) -> vulkan_types.VkResult;
