@@ -536,3 +536,42 @@ public struct VkRenderPassCreateInfo {
     public uint32 dependencyCount;
     public ptr VkSubpassDependency pDependencies;
 }
+// Exact 64-byte `VkFramebufferCreateInfo`, 24-byte `VkCommandPoolCreateInfo`,
+// 32-byte `VkCommandBufferAllocateInfo`, and 32-byte `VkCommandBufferBeginInfo`.
+@repr(C)
+public struct VkFramebufferCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public VkRenderPass renderPass;
+    public uint32 attachmentCount;
+    public ptr VkImageView pAttachments;
+    public uint32 width;
+    public uint32 height;
+    public uint32 layers;
+}
+
+@repr(C)
+public struct VkCommandPoolCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public uint32 queueFamilyIndex;
+}
+
+@repr(C)
+public struct VkCommandBufferAllocateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkCommandPool commandPool;
+    public int32 level;
+    public uint32 commandBufferCount;
+}
+
+@repr(C)
+public struct VkCommandBufferBeginInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public ptr void pInheritanceInfo;
+}
