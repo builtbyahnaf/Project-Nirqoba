@@ -22,3 +22,16 @@ public struct VkWin32SurfaceCreateInfoKHR {
     public types.HINSTANCE hinstance;
     public types.HWND hwnd;
 }
+public type PFN_vkCreateWin32SurfaceKHR = ptr fn(
+    vulkan_types.VkInstance,
+    ptr VkWin32SurfaceCreateInfoKHR,
+    ptr void,
+    ptr vulkan_types.VkSurfaceKHR
+) -> vulkan_types.VkResult;
+
+public PFN_vkCreateWin32SurfaceKHR function load_create_win32_surface(
+    vulkan_types.VkInstance instance
+) {
+    let ptr void raw = vulkan.vkGetInstanceProcAddr(instance, "vkCreateWin32SurfaceKHR");
+    return raw as PFN_vkCreateWin32SurfaceKHR;
+}
