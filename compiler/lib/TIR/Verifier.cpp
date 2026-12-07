@@ -333,7 +333,15 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
                                 "' names a borrow source without borrowed return ownership");
           ok = false;
         }
-        if (source->type != function->return_type()) {
+        const bool source_is_aggregate =
+            source->type.is_struct() ||
+            (source->type.is_pointer() &&
+             source->type.element_type().is_struct());
+        const bool projected_field_borrow =
+            source_is_aggregate &&
+            (function->return_type().is_pointer() ||
+             function->return_type().is_array_view());
+        if (source->type != function->return_type() && !projected_field_borrow) {
           diagnostics.error(kType, SourceLocation{},
                             "internal: function '" + function->name() +
                                 "' borrow source and return types differ");

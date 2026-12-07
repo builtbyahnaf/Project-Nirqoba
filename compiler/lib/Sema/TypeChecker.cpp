@@ -6960,6 +6960,13 @@ void TypeChecker::check_return(ReturnStmt& statement) {
   }
   if (returns_borrowed) {
     const Symbol* source = find_borrow_origin(*statement.value());
+    const bool self_field_reborrow =
+        current_return_borrow_parameter_ == "self" &&
+        ((statement.value()->kind() == Expr::Kind::MemberAccess &&
+          statement.value()->ownership() == ValueOwnership::Trivial) ||
+         (statement.value()->kind() == Expr::Kind::Unary &&
+          static_cast<const UnaryExpr&>(*statement.value()).op() ==
+              UnaryOp::AddressOf));
     if (source && !source->borrow_targets.empty()) {
       diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                          "borrow of '" + source->name +
@@ -6975,15 +6982,12 @@ void TypeChecker::check_return(ReturnStmt& statement) {
                          "returned borrow must come from the declared source parameter '" +
                              current_return_borrow_parameter_ + "'");
     } else if (!current_return_mutable_borrow_ && source->mutable_borrow &&
-               !(current_return_borrow_parameter_ == "self" &&
-                 statement.value()->kind() == Expr::Kind::MemberAccess &&
-                 statement.value()->ownership() == ValueOwnership::Trivial)) {
+               !self_field_reborrow) {
       diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                          "an immutable returned borrow cannot alias a mutable borrowed source");
     } else if (current_return_mutable_borrow_ &&
                ((statement.value()->ownership() != ValueOwnership::MutableBorrowed &&
-                 !(statement.value()->kind() == Expr::Kind::MemberAccess &&
-                   statement.value()->ownership() == ValueOwnership::Trivial)) ||
+                 !self_field_reborrow) ||
                 !source->mutable_borrow)) {
       diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                          "mutable borrow return requires the declared mutable source");
