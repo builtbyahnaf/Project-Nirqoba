@@ -537,6 +537,8 @@ class TypeChecker {
   // Looks a function up by the spelling used at the call site, falling back to
   // the current module's namespace for unqualified names.
   const FunctionSignature* find_function(const std::string& name) const;
+  std::string resolve_module_alias(const std::string& name) const;
+  bool is_suppressed_module_qualifier(const std::string& name) const;
 
   DiagnosticEngine& diagnostics_;
   SymbolTable symbols_;
@@ -582,6 +584,13 @@ class TypeChecker {
   // The unit whose members the code being checked may reach: a function is
   // written in one unit even when a call site in another monomorphizes it.
   std::string checked_module_;
+  // Per-importing-module namespace bindings (`importing_mod -> (local_name -> canonical_target)`).
+  std::unordered_map<std::string, std::unordered_map<std::string, std::string>>
+      module_import_bindings_;
+  // Default stems/canonical module names replaced by an explicit `as alias` in a
+  // given importing module, so the unaliased stem is not reachable there.
+  std::unordered_map<std::string, std::unordered_set<std::string>>
+      module_suppressed_names_;
   uint64_t next_allocation_id_ = 1;
   // Monotonic identity for each tracked arena/pool. It is deliberately a
   // separate namespace from allocation ids so every reset/destroy check can

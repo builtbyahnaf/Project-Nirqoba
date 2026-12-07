@@ -2015,6 +2015,8 @@ bool TypeChecker::check(Program& program) {
   generic_enums_.clear();
   adts_.clear();
   instantiating_structs_.clear();
+  module_import_bindings_.clear();
+  module_suppressed_names_.clear();
   instantiating_adts_.clear();
   expected_result_type_ = Type{};
   expected_value_type_ = Type{};
@@ -2023,6 +2025,8 @@ bool TypeChecker::check(Program& program) {
   async_functions_.clear();
   interfaces_.clear();
   impls_.clear();
+  module_import_bindings_.clear();
+  module_suppressed_names_.clear();
   destructors_.clear();
   generic_functions_.clear();
   generic_instances_.clear();
@@ -2318,6 +2322,8 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   generic_enums_.clear();
   adts_.clear();
   instantiating_structs_.clear();
+  module_import_bindings_.clear();
+  module_suppressed_names_.clear();
   instantiating_adts_.clear();
   expected_result_type_ = Type{};
   expected_value_type_ = Type{};
@@ -2451,11 +2457,68 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     }
   }
 
+  // Register per-module import bindings before `check_impls` and declaration
+  // signature resolution so aliased module types (`import "sub/file1" as gfxlib;`)
+  // resolve uniformly in `impl` blocks, function signatures, struct fields, and
+  // function bodies while enforcing duplicate-alias diagnostics and replacing
+  // the default filename-stem binding in the importing file's local scope.
+  auto import_default_stem = [](const string& raw_path) -> string {
+    string s = raw_path;
+    const string ext = ".nrqba";
+    if (s.size() > ext.size() &&
+        s.compare(s.size() - ext.size(), ext.size(), ext) == 0) {
+      s.resize(s.size() - ext.size());
+    }
+    const size_t slash = s.find_last_of("/\\");
+    return slash == string::npos ? s : s.substr(slash + 1);
+  };
+  for (const auto& unit : modules) {
+    if (!unit || !unit->ast) continue;
+    unordered_map<string, string> local_bindings;
+    unordered_set<string> unaliased_names;
+    unordered_set<string> aliased_stems;
+    for (const auto& imp : unit->ast->imports()) {
+      if (imp->is_selective()) continue;
+      const string canonical = imp->has_resolved_module()
+                                   ? imp->resolved_module()
+                                   : imp->module_name();
+      const string stem = import_default_stem(imp->module_name());
+      const string local_name = imp->is_aliased() ? imp->alias() : stem;
+      if (local_bindings.find(local_name) != local_bindings.end()) {
+        diagnostics_.error(
+            diag::kImportConflict, imp->location(),
+            "duplicate import binding '" + local_name + "' in module '" +
+                unit->name + "'");
+        continue;
+      }
+      local_bindings.emplace(local_name, canonical);
+      if (imp->is_aliased()) {
+        aliased_stems.insert(stem);
+        aliased_stems.insert(canonical);
+      } else {
+        unaliased_names.insert(stem);
+        unaliased_names.insert(canonical);
+      }
+    }
+    unordered_set<string> suppressed;
+    for (const string& stem : aliased_stems) {
+      if (stem != unit->name && unaliased_names.count(stem) == 0 &&
+          local_bindings.count(stem) == 0) {
+        suppressed.insert(stem);
+      }
+    }
+    module_import_bindings_[unit->name] = move(local_bindings);
+    if (!suppressed.empty()) {
+      module_suppressed_names_[unit->name] = move(suppressed);
+    }
+  }
+
   // Each `impl` is validated against the interface signatures and the struct
   // catalog, now that both exist.
   for (const auto& unit : modules) {
     if (!unit || !unit->ast) continue;
     current_module_ = unit->name;
+    checked_module_ = unit->name;
     check_impls(*unit->ast);
   }
 
@@ -2465,6 +2528,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   for (const auto& unit : modules) {
     if (!unit || !unit->ast) continue;
     current_module_ = unit->name;
+    checked_module_ = unit->name;
     for (const auto& function : unit->ast->functions()) {
       const bool is_entry = (unit.get() == entry_unit);
       if (function->is_generic()) {
@@ -2547,13 +2611,14 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     }
   }
 
-  // Pass 2: apply imports. A selective import binds one item into the importing
-  // module's namespace; an aliased import binds every item of the target under
-  // the alias. Both only expose `public` declarations.
+  // Pass 2: apply selective imports. Aliased module imports are already bound
+  // per-importing-module in `module_import_bindings_`.
   for (const auto& unit : modules) {
     if (!unit || !unit->ast) continue;
     for (const auto& imp : unit->ast->imports()) {
-      const string module = imp->module_name();
+      const string module = imp->has_resolved_module()
+                                ? imp->resolved_module()
+                                : imp->module_name();
 
       if (imp->is_selective()) {
         const string qualified = module + "." + imp->item_name();
@@ -2660,102 +2725,6 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
         diagnostics_.error(diag::kUndefinedName, imp->location(),
                            "module '" + module + "' has no public item '" + imp->item_name() + "'");
         continue;
-      }
-
-      if (imp->is_aliased()) {
-        // Snapshot first: the loop below inserts into the same map.
-        vector<FunctionSignature> module_functions;
-        for (const auto& kv : functions_) {
-          if (kv.second.module_name == module && kv.second.visibility == Visibility::Public) {
-            module_functions.push_back(kv.second);
-          }
-        }
-        for (const FunctionSignature& sig : module_functions) {
-          functions_.emplace(imp->alias() + "." + sig.name, sig);
-        }
-
-        vector<StructInfo> module_structs;
-        for (const auto& kv : structs_) {
-          if (kv.second.module_name == module && kv.second.visibility == Visibility::Public) {
-            module_structs.push_back(kv.second);
-          }
-        }
-        for (const StructInfo& info : module_structs) {
-          structs_.emplace(imp->alias() + "." + info.name, info);
-        }
-
-        vector<TypeAliasInfo> module_type_aliases;
-        for (const auto& kv : type_aliases_) {
-          if (kv.second.module_name == module && kv.second.visibility == Visibility::Public) {
-            module_type_aliases.push_back(kv.second);
-          }
-        }
-        for (const TypeAliasInfo& info : module_type_aliases) {
-          type_aliases_.emplace(imp->alias() + "." + info.name, info);
-        }
-
-        vector<ClassInfo> module_classes;
-        for (const auto& kv : classes_) {
-          if (kv.second.module_name == module) {
-            const auto st = structs_.find(module + "." + kv.second.name);
-            if (st == structs_.end() || st->second.visibility == Visibility::Public) {
-              module_classes.push_back(kv.second);
-            }
-          }
-        }
-        for (const ClassInfo& info : module_classes) {
-          classes_.emplace(imp->alias() + "." + info.name, info);
-        }
-
-        vector<GenericStructInfo> module_generic_structs;
-        for (const auto& kv : generic_structs_) {
-          if (kv.second.module_name == module && kv.second.visibility == Visibility::Public) {
-            module_generic_structs.push_back(kv.second);
-          }
-        }
-        for (const GenericStructInfo& info : module_generic_structs) {
-          generic_structs_.emplace(imp->alias() + "." + info.name, info);
-        }
-
-        vector<EnumInfo> module_enums;
-        for (const auto& kv : enums_) {
-          if (kv.second.module_name == module && kv.second.visibility == Visibility::Public) {
-            module_enums.push_back(kv.second);
-          }
-        }
-        for (const EnumInfo& info : module_enums) {
-          enums_.emplace(imp->alias() + "." + info.name, info);
-        }
-
-        vector<AdtInfo> module_adts;
-        for (const auto& kv : adts_) {
-          if (kv.second.module_name == module && kv.second.visibility == Visibility::Public) {
-            module_adts.push_back(kv.second);
-          }
-        }
-        for (const AdtInfo& info : module_adts) {
-          adts_.emplace(imp->alias() + "." + info.name, info);
-        }
-
-        vector<GenericEnumInfo> module_generic_enums;
-        for (const auto& kv : generic_enums_) {
-          if (kv.second.module_name == module && kv.second.visibility == Visibility::Public) {
-            module_generic_enums.push_back(kv.second);
-          }
-        }
-        for (const GenericEnumInfo& info : module_generic_enums) {
-          generic_enums_.emplace(imp->alias() + "." + info.name, info);
-        }
-
-        vector<ConstInfo> module_consts;
-        for (const auto& kv : consts_) {
-          if (kv.second.module_name == module && kv.second.visibility == Visibility::Public) {
-            module_consts.push_back(kv.second);
-          }
-        }
-        for (const ConstInfo& info : module_consts) {
-          consts_.emplace(imp->alias() + "." + info.name, info);
-        }
       }
     }
   }
@@ -8742,6 +8711,30 @@ void TypeChecker::resolve_declaration_types(FunctionDecl& function) {
   for (Parameter& parameter : function.parameters()) {
     parameter.type = resolve_aggregate_type(parameter.type);
   }
+}
+
+std::string TypeChecker::resolve_module_alias(const std::string& name) const {
+  const std::size_t dot = name.find('.');
+  if (dot == std::string::npos) return name;
+  const std::string prefix = name.substr(0, dot);
+  const std::string rest = name.substr(dot + 1);
+  const auto mod_it = module_import_bindings_.find(current_module_);
+  if (mod_it != module_import_bindings_.end()) {
+    const auto bind_it = mod_it->second.find(prefix);
+    if (bind_it != mod_it->second.end()) {
+      return bind_it->second + "." + rest;
+    }
+  }
+  return name;
+}
+
+bool TypeChecker::is_suppressed_module_qualifier(const std::string& name) const {
+  const std::size_t dot = name.find('.');
+  if (dot == std::string::npos) return false;
+  const std::string prefix = name.substr(0, dot);
+  const auto sup_it = module_suppressed_names_.find(current_module_);
+  return sup_it != module_suppressed_names_.end() &&
+         sup_it->second.count(prefix) != 0;
 }
 
 const FunctionSignature* TypeChecker::find_function(const string& name) const {
