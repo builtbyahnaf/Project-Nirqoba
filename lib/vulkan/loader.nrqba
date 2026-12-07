@@ -471,3 +471,92 @@ public class VulkanInstance {
         }
     }
 }
+// Device-level Vulkan dispatch table dynamically loaded via `vkGetDeviceProcAddr`.
+public class VulkanDevice {
+    public vulkan_types.VkDevice handle;
+    public PFN_vkDestroyDevice pfn_destroy_device;
+    public PFN_vkDeviceWaitIdle pfn_device_wait_idle;
+    public PFN_vkGetDeviceQueue pfn_get_device_queue;
+    public PFN_vkCreateSwapchainKHR pfn_create_swapchain;
+    public PFN_vkDestroySwapchainKHR pfn_destroy_swapchain;
+    public PFN_vkGetSwapchainImagesKHR pfn_get_swapchain_images;
+    public PFN_vkAcquireNextImageKHR pfn_acquire_next_image;
+    public PFN_vkQueuePresentKHR pfn_queue_present;
+    public PFN_vkCreateImageView pfn_create_image_view;
+    public PFN_vkDestroyImageView pfn_destroy_image_view;
+    public PFN_vkCreateShaderModule pfn_create_shader_module;
+    public PFN_vkDestroyShaderModule pfn_destroy_shader_module;
+    public PFN_vkCreatePipelineLayout pfn_create_pipeline_layout;
+    public PFN_vkDestroyPipelineLayout pfn_destroy_pipeline_layout;
+    public PFN_vkCreateRenderPass pfn_create_render_pass;
+    public PFN_vkDestroyRenderPass pfn_destroy_render_pass;
+    public PFN_vkCreateGraphicsPipelines pfn_create_graphics_pipelines;
+    public PFN_vkDestroyPipeline pfn_destroy_pipeline;
+    public PFN_vkCreateFramebuffer pfn_create_framebuffer;
+    public PFN_vkDestroyFramebuffer pfn_destroy_framebuffer;
+    public PFN_vkCreateCommandPool pfn_create_command_pool;
+    public PFN_vkDestroyCommandPool pfn_destroy_command_pool;
+    public PFN_vkAllocateCommandBuffers pfn_allocate_command_buffers;
+    public PFN_vkResetCommandBuffer pfn_reset_command_buffer;
+    public PFN_vkBeginCommandBuffer pfn_begin_command_buffer;
+    public PFN_vkEndCommandBuffer pfn_end_command_buffer;
+    public PFN_vkCmdBeginRenderPass pfn_cmd_begin_render_pass;
+    public PFN_vkCmdEndRenderPass pfn_cmd_end_render_pass;
+    public PFN_vkCmdBindPipeline pfn_cmd_bind_pipeline;
+    public PFN_vkCmdSetViewport pfn_cmd_set_viewport;
+    public PFN_vkCmdSetScissor pfn_cmd_set_scissor;
+    public PFN_vkCmdPushConstants pfn_cmd_push_constants;
+    public PFN_vkCmdDraw pfn_cmd_draw;
+    public PFN_vkCreateSemaphore pfn_create_semaphore;
+    public PFN_vkDestroySemaphore pfn_destroy_semaphore;
+    public PFN_vkCreateFence pfn_create_fence;
+    public PFN_vkDestroyFence pfn_destroy_fence;
+    public PFN_vkWaitForFences pfn_wait_for_fences;
+    public PFN_vkResetFences pfn_reset_fences;
+    public PFN_vkQueueSubmit pfn_queue_submit;
+
+    public static function load(vulkan_types.VkDevice dev) -> VulkanDevice {
+        return VulkanDevice {
+            handle: dev,
+            pfn_destroy_device: vkGetDeviceProcAddr(dev, "vkDestroyDevice") as PFN_vkDestroyDevice,
+            pfn_device_wait_idle: vkGetDeviceProcAddr(dev, "vkDeviceWaitIdle") as PFN_vkDeviceWaitIdle,
+            pfn_get_device_queue: vkGetDeviceProcAddr(dev, "vkGetDeviceQueue") as PFN_vkGetDeviceQueue,
+            pfn_create_swapchain: vkGetDeviceProcAddr(dev, "vkCreateSwapchainKHR") as PFN_vkCreateSwapchainKHR,
+            pfn_destroy_swapchain: vkGetDeviceProcAddr(dev, "vkDestroySwapchainKHR") as PFN_vkDestroySwapchainKHR,
+            pfn_get_swapchain_images: vkGetDeviceProcAddr(dev, "vkGetSwapchainImagesKHR") as PFN_vkGetSwapchainImagesKHR,
+            pfn_acquire_next_image: vkGetDeviceProcAddr(dev, "vkAcquireNextImageKHR") as PFN_vkAcquireNextImageKHR,
+            pfn_queue_present: vkGetDeviceProcAddr(dev, "vkQueuePresentKHR") as PFN_vkQueuePresentKHR,
+            pfn_create_image_view: vkGetDeviceProcAddr(dev, "vkCreateImageView") as PFN_vkCreateImageView,
+            pfn_destroy_image_view: vkGetDeviceProcAddr(dev, "vkDestroyImageView") as PFN_vkDestroyImageView,
+            pfn_create_shader_module: vkGetDeviceProcAddr(dev, "vkCreateShaderModule") as PFN_vkCreateShaderModule,
+            pfn_destroy_shader_module: vkGetDeviceProcAddr(dev, "vkDestroyShaderModule") as PFN_vkDestroyShaderModule,
+            pfn_create_pipeline_layout: vkGetDeviceProcAddr(dev, "vkCreatePipelineLayout") as PFN_vkCreatePipelineLayout,
+            pfn_destroy_pipeline_layout: vkGetDeviceProcAddr(dev, "vkDestroyPipelineLayout") as PFN_vkDestroyPipelineLayout,
+            pfn_create_render_pass: vkGetDeviceProcAddr(dev, "vkCreateRenderPass") as PFN_vkCreateRenderPass,
+            pfn_destroy_render_pass: vkGetDeviceProcAddr(dev, "vkDestroyRenderPass") as PFN_vkDestroyRenderPass,
+            pfn_create_graphics_pipelines: vkGetDeviceProcAddr(dev, "vkCreateGraphicsPipelines") as PFN_vkCreateGraphicsPipelines,
+            pfn_destroy_pipeline: vkGetDeviceProcAddr(dev, "vkDestroyPipeline") as PFN_vkDestroyPipeline,
+            pfn_create_framebuffer: vkGetDeviceProcAddr(dev, "vkCreateFramebuffer") as PFN_vkCreateFramebuffer,
+            pfn_destroy_framebuffer: vkGetDeviceProcAddr(dev, "vkDestroyFramebuffer") as PFN_vkDestroyFramebuffer,
+            pfn_create_command_pool: vkGetDeviceProcAddr(dev, "vkCreateCommandPool") as PFN_vkCreateCommandPool,
+            pfn_destroy_command_pool: vkGetDeviceProcAddr(dev, "vkDestroyCommandPool") as PFN_vkDestroyCommandPool,
+            pfn_allocate_command_buffers: vkGetDeviceProcAddr(dev, "vkAllocateCommandBuffers") as PFN_vkAllocateCommandBuffers,
+            pfn_reset_command_buffer: vkGetDeviceProcAddr(dev, "vkResetCommandBuffer") as PFN_vkResetCommandBuffer,
+            pfn_begin_command_buffer: vkGetDeviceProcAddr(dev, "vkBeginCommandBuffer") as PFN_vkBeginCommandBuffer,
+            pfn_end_command_buffer: vkGetDeviceProcAddr(dev, "vkEndCommandBuffer") as PFN_vkEndCommandBuffer,
+            pfn_cmd_begin_render_pass: vkGetDeviceProcAddr(dev, "vkCmdBeginRenderPass") as PFN_vkCmdBeginRenderPass,
+            pfn_cmd_end_render_pass: vkGetDeviceProcAddr(dev, "vkCmdEndRenderPass") as PFN_vkCmdEndRenderPass,
+            pfn_cmd_bind_pipeline: vkGetDeviceProcAddr(dev, "vkCmdBindPipeline") as PFN_vkCmdBindPipeline,
+            pfn_cmd_set_viewport: vkGetDeviceProcAddr(dev, "vkCmdSetViewport") as PFN_vkCmdSetViewport,
+            pfn_cmd_set_scissor: vkGetDeviceProcAddr(dev, "vkCmdSetScissor") as PFN_vkCmdSetScissor,
+            pfn_cmd_push_constants: vkGetDeviceProcAddr(dev, "vkCmdPushConstants") as PFN_vkCmdPushConstants,
+            pfn_cmd_draw: vkGetDeviceProcAddr(dev, "vkCmdDraw") as PFN_vkCmdDraw,
+            pfn_create_semaphore: vkGetDeviceProcAddr(dev, "vkCreateSemaphore") as PFN_vkCreateSemaphore,
+            pfn_destroy_semaphore: vkGetDeviceProcAddr(dev, "vkDestroySemaphore") as PFN_vkDestroySemaphore,
+            pfn_create_fence: vkGetDeviceProcAddr(dev, "vkCreateFence") as PFN_vkCreateFence,
+            pfn_destroy_fence: vkGetDeviceProcAddr(dev, "vkDestroyFence") as PFN_vkDestroyFence,
+            pfn_wait_for_fences: vkGetDeviceProcAddr(dev, "vkWaitForFences") as PFN_vkWaitForFences,
+            pfn_reset_fences: vkGetDeviceProcAddr(dev, "vkResetFences") as PFN_vkResetFences,
+            pfn_queue_submit: vkGetDeviceProcAddr(dev, "vkQueueSubmit") as PFN_vkQueueSubmit
+        };
+    }
