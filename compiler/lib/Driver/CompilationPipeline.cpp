@@ -216,6 +216,9 @@ int run_pipeline(const PipelineOptions& options,
         const fs::path win32_directory = directory / "lib" / "win32";
         if (fs::is_directory(win32_directory))
           search_paths.push_back(win32_directory);
+        const fs::path vulkan_directory = directory / "lib" / "vulkan";
+        if (fs::is_directory(vulkan_directory))
+          search_paths.push_back(vulkan_directory);
         search_paths.push_back(directory / "lib");
         break;
       }
@@ -242,6 +245,9 @@ int run_pipeline(const PipelineOptions& options,
         const fs::path win32_dir = lib_dir / "win32";
         if (fs::is_directory(win32_dir, ec))
           search_paths.push_back(win32_dir);
+        const fs::path vulkan_dir = lib_dir / "vulkan";
+        if (fs::is_directory(vulkan_dir, ec))
+          search_paths.push_back(vulkan_dir);
         search_paths.push_back(lib_dir);
         break;
       }
