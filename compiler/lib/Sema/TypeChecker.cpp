@@ -1991,7 +1991,9 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
   const std::string written = declaring == nullptr || declaring->module_name.empty()
                                   ? method.name()
                                   : declaring->module_name + "." + method.name();
-  const FunctionSignature* emitted = find_function(written);
+  const auto emitted_it = functions_.find(written);
+  const FunctionSignature* emitted =
+      emitted_it != functions_.end() ? &emitted_it->second : find_function(written);
   call.set_resolved_symbol(
       emitted != nullptr && !emitted->symbol.empty() ? emitted->symbol
                                                     : method.name());
@@ -8192,6 +8194,20 @@ Type TypeChecker::check_static_call(CallExpr& call,
     check_arguments();
     return Type::error();
   }
+  // Check class-level visibility (in addition to static method visibility) so
+  // `private class` declarations remain inaccessible through an alias.
+  if (const StructInfo* class_struct =
+          find_struct(owner->module_name.empty()
+                          ? owner->name
+                          : owner->module_name + "." + owner->name)) {
+    if (!member_visible_to(class_struct->module_name, class_struct->visibility,
+                           checked_module_)) {
+      diagnostics_.error(diag::kPrivateAccessViolation, call.location(),
+                         "class '" + owner_type.struct_name() + "' is private");
+      check_arguments();
+      return Type::error();
+    }
+  }
   const auto method = owner->methods.find(member);
   if (method == owner->methods.end()) {
     diagnostics_.error(diag::kUnknownField, call.location(),
@@ -8257,7 +8273,9 @@ Type TypeChecker::check_static_call(CallExpr& call,
   const std::string written = owner->module_name.empty()
                                   ? declaration.name()
                                   : owner->module_name + "." + declaration.name();
-  const FunctionSignature* emitted = find_function(written);
+  const auto emitted_it = functions_.find(written);
+  const FunctionSignature* emitted =
+      emitted_it != functions_.end() ? &emitted_it->second : find_function(written);
   call.set_resolved_symbol(
       emitted != nullptr && !emitted->symbol.empty() ? emitted->symbol
                                                     : declaration.name());
@@ -8650,7 +8668,16 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
   if (!type.is_struct() || !type.struct_fields().empty()) return type;
 
   const string& name = type.struct_name();
+  if (current_module_ == checked_module_ &&
+      is_suppressed_module_qualifier(name)) {
+    return type;
+  }
   if (const TypeAliasInfo* alias = find_type_alias(name)) {
+    if (!member_visible_to(alias->module_name, alias->visibility, current_module_)) {
+      diagnostics_.error(diag::kPrivateAccessViolation, SourceLocation{},
+                         "cannot access private type alias '" + name + "'");
+      return Type::error();
+    }
     const string alias_key = "__alias__:" +
         (alias->module_name.empty() ? alias->name
                                     : alias->module_name + "." + alias->name);
@@ -8666,8 +8693,20 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
     return Type::error();
   }
   // An enum or ADT is spelled as a type name the way a struct is, so the catalog decides.
-  if (find_enum(name) != nullptr) return Type::enum_type(name);
+  if (const EnumInfo* en = find_enum(name)) {
+    if (!member_visible_to(en->module_name, en->visibility, current_module_)) {
+      diagnostics_.error(diag::kPrivateAccessViolation, SourceLocation{},
+                         "cannot access private enum '" + name + "'");
+      return Type::error();
+    }
+    return Type::enum_type(en->name);
+  }
   if (const AdtInfo* adt = find_adt(name)) {
+    if (!member_visible_to(adt->module_name, adt->visibility, current_module_)) {
+      diagnostics_.error(diag::kPrivateAccessViolation, SourceLocation{},
+                         "cannot access private enum '" + name + "'");
+      return Type::error();
+    }
     if (instantiating_adts_.count(adt->name) != 0 ||
         active.count(adt->name) != 0) {
       if (!behind_pointer) {
@@ -9449,12 +9488,30 @@ Type TypeChecker::check_index_expr(IndexExpr& expr) {
 }
 
 Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
-  // `Color.Red` names an enumerator or ADT unit variant: the base is a type
-  // name rather than a value, so the variant is resolved here instead of being
-  // reported as an undefined name by the expression check below.
-  if (!expr.is_tuple_access() && expr.base().kind() == Expr::Kind::Name) {
-    const auto& base_name = static_cast<const NameExpr&>(expr.base()).name();
-    if (!expr.type_arguments().empty() || symbols_.lookup(base_name) == nullptr) {
+  // `Color.Red` or `mod.Color.Red` (including through a module alias) names an
+  // enumerator, ADT unit variant, or module constant.
+  if (!expr.is_tuple_access()) {
+    std::string base_name;
+    std::string root_ident;
+    if (expr.base().kind() == Expr::Kind::Name) {
+      base_name = static_cast<const NameExpr&>(expr.base()).name();
+      root_ident = base_name;
+    } else if (expr.base().kind() == Expr::Kind::MemberAccess) {
+      const auto& inner = static_cast<const MemberAccessExpr&>(expr.base());
+      if (!inner.is_tuple_access() && inner.base().kind() == Expr::Kind::Name) {
+        root_ident = static_cast<const NameExpr&>(inner.base()).name();
+        base_name = root_ident + "." + inner.member();
+      }
+    }
+    if (!base_name.empty() &&
+        (!expr.type_arguments().empty() || symbols_.lookup(root_ident) == nullptr)) {
+      if (is_suppressed_module_qualifier(root_ident + "." + expr.member())) {
+        diagnostics_.error(diag::kUndefinedName, expr.location(),
+                           "module '" + root_ident +
+                               "' was imported under an alias in '" +
+                               current_module_ + "'");
+        return Type::error();
+      }
       Type adt_type;
       const AdtInfo* adt_info = nullptr;
       if (!expr.type_arguments().empty()) {
@@ -9779,6 +9836,12 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
     }
     return resolve_aggregate_type(Type::struct_type(expr.struct_name()));
   }
+  if (is_suppressed_module_qualifier(expr.struct_name())) {
+    diagnostics_.error(diag::kUndefinedName, expr.location(),
+                       "undefined struct '" + expr.struct_name() +
+                           "' (module was imported under an alias)");
+    return Type::error();
+  }
   const StructInfo* info = find_struct(expr.struct_name());
   if (info == nullptr) {
     diagnostics_.error(diag::kUndefinedName, expr.location(),
@@ -9791,6 +9854,11 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
       for (const auto& kv : expr.field_inits())
         check_expression(const_cast<Expr&>(*kv.second));
     }
+    return Type::error();
+  }
+  if (!member_visible_to(info->module_name, info->visibility, checked_module_)) {
+    diagnostics_.error(diag::kPrivateAccessViolation, expr.location(),
+                       "cannot construct private struct '" + expr.struct_name() + "'");
     return Type::error();
   }
   const std::string canonical_name =
@@ -11627,6 +11695,19 @@ Type TypeChecker::check_call(CallExpr& call) {
               current_return_type_.result_error_type().to_string() + "'");
     }
     return operand.result_value_type();
+  }
+
+  if (call.receiver() == nullptr &&
+      is_suppressed_module_qualifier(call.callee())) {
+    const std::string prefix = call.callee().substr(0, call.callee().find('.'));
+    if (lookup_symbol_or_capture(prefix) == nullptr) {
+      diagnostics_.error(diag::kUndefinedName, call.location(),
+                         "call to undeclared function '" + call.callee() +
+                             "' (module '" + prefix + "' was imported under an alias)");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::error();
+    }
   }
 
   // No methods exist in this language, so a dotted callee whose head names a
