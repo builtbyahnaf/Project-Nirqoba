@@ -502,15 +502,33 @@ class AsyncBindingRewriter {
         // not a name: splitting it here is what lets the rewrite below project
         // it onto the machine's field before method resolution runs.
         if (call.receiver() == nullptr && call.callee_expr() == nullptr) {
-          const std::size_t dot = call.callee().rfind('.');
-          if (dot != std::string::npos) {
-            const std::string head = call.callee().substr(0, dot);
-            if (hoisted_.find(head) != hoisted_.end()) {
-              // The head is a plain name here; the rewrite below turns it into
+          const std::size_t last_dot = call.callee().rfind('.');
+          if (last_dot != std::string::npos) {
+            const std::string head = call.callee().substr(0, last_dot);
+            const std::size_t first_dot = head.find('.');
+            const std::string root =
+                first_dot == std::string::npos ? head : head.substr(0, first_dot);
+            if (hoisted_.find(root) != hoisted_.end()) {
+              // The root is a plain name here; the rewrite below turns it into
               // the machine field, so it must not be projected twice.
-              call.set_receiver(
-                  std::make_unique<NameExpr>(call.location(), head));
-              call.set_callee(call.callee().substr(dot + 1));
+              ExprPtr chain =
+                  std::make_unique<NameExpr>(call.location(), root);
+              if (first_dot != std::string::npos) {
+                std::size_t pos = first_dot + 1;
+                while (pos <= head.size()) {
+                  const std::size_t next_dot = head.find('.', pos);
+                  const std::string field_name =
+                      next_dot == std::string::npos
+                          ? head.substr(pos)
+                          : head.substr(pos, next_dot - pos);
+                  chain = std::make_unique<MemberAccessExpr>(
+                      call.location(), std::move(chain), field_name);
+                  if (next_dot == std::string::npos) break;
+                  pos = next_dot + 1;
+                }
+              }
+              call.set_receiver(std::move(chain));
+              call.set_callee(call.callee().substr(last_dot + 1));
             }
           }
         }

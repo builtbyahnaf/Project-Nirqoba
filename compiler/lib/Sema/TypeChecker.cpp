@@ -1941,7 +1941,7 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
   if (actual != expected) {
     diagnostics_.error(diag::kPrintArity, call.location(),
                        "method '" + call.callee() + "' of '" +
-                           receiver_type.struct_name() + "' takes " +
+                           owner.struct_name() + "' takes " +
                            std::to_string(expected) + " argument" +
                            (expected == 1 ? "" : "s") + ", found " +
                            std::to_string(actual));
@@ -10890,6 +10890,14 @@ Type TypeChecker::check_call(CallExpr& call) {
           }
         }
       }
+      if (owner != nullptr) {
+        diagnostics_.error(diag::kUnknownField, call.location(),
+                           "class '" + method_owner.struct_name() +
+                               "' has no method '" + call.callee() + "'");
+        for (const ExprPtr& argument : call.arguments())
+          check_expression(const_cast<Expr&>(*argument));
+        return Type::error();
+      }
     }
     if (receiver_type.is_result()) {
       register_generated_struct(receiver_type);
@@ -11594,7 +11602,35 @@ Type TypeChecker::check_call(CallExpr& call) {
     if (find_class(receiver) != nullptr ||
         find_generic_struct(receiver) != nullptr)
       return check_static_call(call, receiver);
-    const Symbol* symbol = symbols_.lookup(receiver);
+    // Chained member call on a variable or `self`, such as `self.rng.next_double()`
+    // or `game.world.rng.range(0, 10)`. The parser flattens dotted callables into a
+    // single callee string; reconstruct the receiver member-access chain and route
+    // through receiver-based resolution so class methods, interfaces, ADTs, Result
+    // operations, and callable struct fields all resolve uniformly.
+    if (const std::size_t first_dot = receiver.find('.');
+        first_dot != std::string::npos) {
+      const std::string root_name = receiver.substr(0, first_dot);
+      if (lookup_symbol_or_capture(root_name) != nullptr &&
+          find_function(call.callee()) == nullptr &&
+          find_generic_function(call.callee()) == nullptr) {
+        ExprPtr chain = make_unique<NameExpr>(call.location(), root_name);
+        std::size_t pos = first_dot + 1;
+        while (pos <= receiver.size()) {
+          const std::size_t next_dot = receiver.find('.', pos);
+          const std::string field_name =
+              next_dot == std::string::npos ? receiver.substr(pos)
+                                            : receiver.substr(pos, next_dot - pos);
+          chain = make_unique<MemberAccessExpr>(call.location(), std::move(chain),
+                                                field_name);
+          if (next_dot == std::string::npos) break;
+          pos = next_dot + 1;
+        }
+        call.set_receiver(std::move(chain));
+        call.set_callee(member);
+        return check_call(call);
+      }
+    }
+    const Symbol* symbol = lookup_symbol_or_capture(receiver);
     // `instance.method(...)` reaches here as a dotted name, because a name before
     // a dot is read as part of the call. The head is the instance, so it becomes
     // the receiver the method call needs.

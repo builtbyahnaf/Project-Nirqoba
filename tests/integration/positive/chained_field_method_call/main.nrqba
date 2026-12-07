@@ -1,0 +1,91 @@
+import random;
+
+class Counter {
+    private int count;
+
+    public static function new(int start) -> Counter {
+        return Counter { count: start };
+    }
+
+    public void function inc() {
+        self.count = self.count + 1;
+    }
+
+    public int function value() {
+        return self.count;
+    }
+}
+
+class OwnedBuf {
+    private owned ptr int data;
+
+    public static function create() -> OwnedBuf {
+        var ptr int block = memory.allocate<int>(sizeof(int) * 2);
+        block[0] = 0;
+        block[1] = 0;
+        return OwnedBuf { data: block };
+    }
+
+    public void function write(int idx, int val) {
+        self.data[idx] = val;
+    }
+
+    public int function read(int idx) {
+        return self.data[idx];
+    }
+}
+
+class Nested {
+    public Counter counter;
+
+    public static function new(int start) -> Nested {
+        return Nested { counter: Counter.new(start) };
+    }
+}
+
+class Game {
+    private random.Rng rng;
+    public Nested nested;
+    private OwnedBuf buf;
+
+    public static function new(uint64 seed) -> Game {
+        return Game {
+            rng: random.Rng.new(seed),
+            nested: Nested.new(0),
+            buf: OwnedBuf.create()
+        };
+    }
+
+    public bool function step_rng() {
+        let double a = self.rng.next_double();
+        let double b = self.rng.next_double();
+        return a >= 0.0 && a < 1.0 && b >= 0.0 && b < 1.0 && a != b;
+    }
+
+    public bool function sample_range() {
+        let int v = self.rng.range(10, 20);
+        return v >= 10 && v < 20;
+    }
+
+    public void function tick_nested() {
+        self.nested.counter.inc();
+        self.nested.counter.inc();
+    }
+
+    public int function write_and_read_buf(int val) {
+        self.buf.write(0, val);
+        return self.buf.read(0);
+    }
+}
+
+int function main() {
+    var Game g = Game.new(12345 as uint64);
+    print(g.step_rng());
+    print(g.sample_range());
+    g.tick_nested();
+    g.nested.counter.inc();
+    print(g.nested.counter.value() == 3);
+    print(g.nested.counter.value());
+    print(g.write_and_read_buf(77));
+    return 0;
+}
