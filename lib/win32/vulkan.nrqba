@@ -56,3 +56,12 @@ public vulkan_types.VkResult function create_win32_surface_hwnd(
     };
     return fn_create(instance, &info, nullptr, out_surface);
 }
+// High-level helper creating a `VkSurfaceKHR` directly from a `win32.NativeWindow`.
+public vulkan_types.VkResult function create_win32_surface(
+    vulkan_types.VkInstance instance,
+    borrow ptr win32.NativeWindow window,
+    ptr vulkan_types.VkSurfaceKHR out_surface
+) {
+    let types.HWND hwnd = (*window).handle();
+    return create_win32_surface_hwnd(instance, hwnd, out_surface);
+}
