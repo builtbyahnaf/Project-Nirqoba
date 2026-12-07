@@ -575,3 +575,63 @@ public struct VkCommandBufferBeginInfo {
     public VkFlags flags;
     public ptr void pInheritanceInfo;
 }
+// Exact 16-byte `VkClearValue`, 64-byte `VkRenderPassBeginInfo`,
+// 72-byte `VkSubmitInfo`, 64-byte `VkPresentInfoKHR`,
+// 24-byte `VkSemaphoreCreateInfo`, and 24-byte `VkFenceCreateInfo`.
+@repr(C)
+public struct VkClearValue {
+    public float r;
+    public float g;
+    public float b;
+    public float a;
+}
+
+@repr(C)
+public struct VkRenderPassBeginInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkRenderPass renderPass;
+    public VkFramebuffer framebuffer;
+    public VkRect2D renderArea;
+    public uint32 clearValueCount;
+    public ptr VkClearValue pClearValues;
+}
+
+@repr(C)
+public struct VkSubmitInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public uint32 waitSemaphoreCount;
+    public ptr VkSemaphore pWaitSemaphores;
+    public ptr VkFlags pWaitDstStageMask;
+    public uint32 commandBufferCount;
+    public ptr VkCommandBuffer pCommandBuffers;
+    public uint32 signalSemaphoreCount;
+    public ptr VkSemaphore pSignalSemaphores;
+}
+
+@repr(C)
+public struct VkPresentInfoKHR {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public uint32 waitSemaphoreCount;
+    public ptr VkSemaphore pWaitSemaphores;
+    public uint32 swapchainCount;
+    public ptr VkSwapchainKHR pSwapchains;
+    public ptr uint32 pImageIndices;
+    public ptr VkResult pResults;
+}
+
+@repr(C)
+public struct VkSemaphoreCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+}
+
+@repr(C)
+public struct VkFenceCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+}
