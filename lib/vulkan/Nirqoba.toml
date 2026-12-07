@@ -1,0 +1,11 @@
+[package]
+name = "vulkan"
+version = "0.996.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[lib]
+name = "vulkan"
+path = "loader.nrqba"
+
+[build]
+link_libs = ["vulkan-1"]
