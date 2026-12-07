@@ -171,3 +171,26 @@ public struct VkViewport {
     public float minDepth;
     public float maxDepth;
 }
+// Exact 48-byte `VkApplicationInfo` and 64-byte `VkInstanceCreateInfo`.
+@repr(C)
+public struct VkApplicationInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public CStr pApplicationName;
+    public uint32 applicationVersion;
+    public CStr pEngineName;
+    public uint32 engineVersion;
+    public uint32 apiVersion;
+}
+
+@repr(C)
+public struct VkInstanceCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public ptr VkApplicationInfo pApplicationInfo;
+    public uint32 enabledLayerCount;
+    public ptr CStr ppEnabledLayerNames;
+    public uint32 enabledExtensionCount;
+    public ptr CStr ppEnabledExtensionNames;
+}
