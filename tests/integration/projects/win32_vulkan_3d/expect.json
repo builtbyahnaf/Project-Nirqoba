@@ -1,0 +1,6 @@
+{
+  "mode": "project_run",
+  "pre_run": [["{python}", "build_shaders.py"]],
+  "expect_exit": 0,
+  "expect_stdout": "48\n64\n104\n144\n40\ninstance_ok\nsurface_ok\ndevice_ok\nswapchain_ok\npipeline_ok\n3\nvulkan_3d_ok\n"
+}
