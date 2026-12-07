@@ -50,7 +50,7 @@ class ModuleResolver {
   enum class NodeState { Unvisited, Visiting, Visited };
 
   bool load_module(const std::filesystem::path& file_path, bool is_root,
-                   std::string& out_module_name);
+                   const std::string& import_hint, std::string& out_module_name);
   std::filesystem::path find_module_file(const std::string& module_name,
                                          const std::filesystem::path& referencing_file);
   bool dfs_sort(const std::string& module_name,

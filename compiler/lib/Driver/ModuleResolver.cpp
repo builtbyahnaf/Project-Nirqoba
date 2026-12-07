@@ -20,7 +20,7 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
   vector<string> root_module_names;
   for (const auto& root_file : root_files) {
     string mod_name;
-    if (!load_module(root_file, true, mod_name)) {
+    if (!load_module(root_file, true, "", mod_name)) {
       return {};
     }
     error_code path_error;
@@ -74,7 +74,7 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
           already != loaded_paths_.end()) {
         loaded_name = already->second;
       } else {
-        if (!load_module(target_file, false, loaded_name)) return {};
+        if (!load_module(target_file, false, target_mod, loaded_name)) return {};
         loaded_paths_[target_key] = loaded_name;
         // A dependency exposes the name its `[dependencies]` key gave it, so
         // the file it names has to declare that name. An import that resolved
@@ -91,6 +91,7 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
         }
         queue.push_back(loaded_name);
       }
+      imp->set_resolved_module(loaded_name);
       dependency_edges_[current_name].push_back(loaded_name);
     }
   }
@@ -134,7 +135,32 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
   return result;
 }
 
+static string sanitize_module_identity(const string& raw) {
+  string stripped = raw;
+  const string ext = ".nrqba";
+  if (stripped.size() > ext.size() &&
+      stripped.compare(stripped.size() - ext.size(), ext.size(), ext) == 0) {
+    stripped.resize(stripped.size() - ext.size());
+  }
+  string out;
+  out.reserve(stripped.size() + 4);
+  for (char ch : stripped) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+        (ch >= '0' && ch <= '9')) {
+      out.push_back(ch);
+    } else if (ch == '/' || ch == '\\') {
+      if (!out.empty() && out.back() != '_') out += "__";
+    } else if (!out.empty() && out.back() != '_') {
+      out.push_back('_');
+    }
+  }
+  while (!out.empty() && out.back() == '_') out.pop_back();
+  if (out.empty() || (out[0] >= '0' && out[0] <= '9')) out = "mod_" + out;
+  return out;
+}
+
 bool ModuleResolver::load_module(const filesystem::path& file_path, bool is_root,
+                                 const string& import_hint,
                                  string& out_module_name) {
   ifstream file(file_path);
   if (!file.is_open()) {
@@ -163,11 +189,23 @@ bool ModuleResolver::load_module(const filesystem::path& file_path, bool is_root
     mod_name = file_path.stem().string();
   }
 
+  // Two distinct source files (for example `dir_a/util.nrqba` and
+  // `dir_b/util.nrqba` imported under separate aliases) may share the same
+  // filename stem or short module name. Assign a deterministic unique
+  // canonical module identity derived from the import path so their symbols
+  // and privacy domains stay completely distinct.
   if (loaded_modules_.find(mod_name) != loaded_modules_.end()) {
-    diagnostics_.error(diag::kDuplicateModule,
-                       ast->module_decl() ? ast->module_decl()->location() : SourceLocation{},
-                       "duplicate definition of module '" + mod_name + "'");
-    return false;
+    const string seed = !import_hint.empty()
+                            ? sanitize_module_identity(import_hint)
+                            : sanitize_module_identity(
+                                  file_path.parent_path().filename().string() +
+                                  "/" + file_path.stem().string());
+    string candidate = seed;
+    int suffix = 2;
+    while (loaded_modules_.find(candidate) != loaded_modules_.end()) {
+      candidate = seed + "_" + to_string(suffix++);
+    }
+    mod_name = move(candidate);
   }
 
   auto unit = make_unique<ModuleUnit>();
@@ -191,19 +229,29 @@ filesystem::path ModuleResolver::find_module_file(
     return mapping->second;
   }
 
+  auto candidate_in = [&](const filesystem::path& base,
+                          const string& rel) -> filesystem::path {
+    const string ext = ".nrqba";
+    const bool has_ext =
+        rel.size() > ext.size() &&
+        rel.compare(rel.size() - ext.size(), ext.size(), ext) == 0;
+    filesystem::path p = base / (has_ext ? rel : (rel + ext));
+    return filesystem::exists(p) ? p : filesystem::path{};
+  };
+
   // First, check directory of referencing file.
   if (!referencing_file.empty()) {
     filesystem::path candidate =
-        referencing_file.parent_path() / (module_name + ".nrqba");
-    if (filesystem::exists(candidate)) {
+        candidate_in(referencing_file.parent_path(), module_name);
+    if (!candidate.empty()) {
       return candidate;
     }
   }
 
   // Then check each configured search path.
   for (const auto& sp : search_paths_) {
-    filesystem::path candidate = sp / (module_name + ".nrqba");
-    if (filesystem::exists(candidate)) {
+    filesystem::path candidate = candidate_in(sp, module_name);
+    if (!candidate.empty()) {
       return candidate;
     }
   }
@@ -255,7 +303,8 @@ bool ModuleResolver::dfs_sort(const string& module_name,
         auto mod_it = loaded_modules_.find(module_name);
         if (mod_it != loaded_modules_.end() && mod_it->second->ast) {
           for (const auto& imp : mod_it->second->ast->imports()) {
-            if (imp->module_name() == dep) {
+            if ((imp->has_resolved_module() && imp->resolved_module() == dep) ||
+                imp->module_name() == dep) {
               loc = imp->location();
               break;
             }
