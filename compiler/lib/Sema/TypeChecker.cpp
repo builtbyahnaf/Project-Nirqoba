@@ -7468,7 +7468,9 @@ Type TypeChecker::check_expression(Expr& expr) {
           valid_cast = true;
         } else if (op_type.is_string() && target.is_pointer() &&
                    !target.is_owned_pointer() && !target.is_shared_pointer() &&
-                   (target.element_type().is_u8() || target.element_type().is_void())) {
+                   ((target.element_type().is_integer() &&
+                     target.element_type().bit_width() == 8) ||
+                    target.element_type().is_void())) {
           // Null-terminated Nirqoba string literal/slice to C string pointer.
           valid_cast = true;
         }
@@ -15259,7 +15261,8 @@ Type TypeChecker::check_indirect_call(CallExpr& call) {
                  !arg_type.is_shared_pointer()) {
         // C ABI: any raw pointer implicitly widens to `void*` (`ptr void`).
       } else if (is_c_ptr && expected_params[i].is_pointer() &&
-                 (expected_params[i].element_type().is_u8() ||
+                 ((expected_params[i].element_type().is_integer() &&
+                   expected_params[i].element_type().bit_width() == 8) ||
                   expected_params[i].element_type().is_void()) &&
                  arg_type.is_string()) {
         // C ABI: null-terminated Nirqoba string passes to `const char*` / `void*`.
