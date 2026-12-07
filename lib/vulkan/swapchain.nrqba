@@ -1,0 +1,49 @@
+module swapchain;
+
+import list;
+import vulkan_types;
+import vulkan;
+
+// Vulkan KHR swapchain management: surface format/extent selection, swapchain
+// creation, swapchain image enumeration, and per-image `VkImageView` lifecycle.
+
+public uint32 function clamp_u32(uint32 v, uint32 lo, uint32 hi) {
+    if (v < lo) { return lo; }
+    if (v > hi) { return hi; }
+    return v;
+}
+
+public vulkan_types.VkSurfaceFormatKHR function choose_surface_format(
+    borrow ptr vulkan.VulkanInstance inst,
+    vulkan_types.VkPhysicalDevice phys,
+    vulkan_types.VkSurfaceKHR surface
+) {
+    var vulkan_types.VkSurfaceFormatKHR fallback = vulkan_types.VkSurfaceFormatKHR {
+        format: vulkan_types.VK_FORMAT_B8G8R8A8_UNORM,
+        colorSpace: vulkan_types.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+    };
+    var uint32 count = 0 as uint32;
+    let vulkan.PFN_vkGetPhysicalDeviceSurfaceFormatsKHR fn_fmt = (*inst).pfn_get_surface_formats;
+    let vulkan_types.VkResult r1 = fn_fmt(phys, surface, &count, nullptr);
+    if (r1 != vulkan_types.VK_SUCCESS || count == (0 as uint32)) {
+        return fallback;
+    }
+    var ptr vulkan_types.VkSurfaceFormatKHR formats =
+        memory.allocate<vulkan_types.VkSurfaceFormatKHR>(
+            sizeof(vulkan_types.VkSurfaceFormatKHR) * (count as int)
+        );
+    let vulkan_types.VkResult r2 = fn_fmt(phys, surface, &count, formats);
+    if (r2 != vulkan_types.VK_SUCCESS) {
+        return fallback;
+    }
+    var uint32 i = 0 as uint32;
+    while (i < count) {
+        let vulkan_types.VkSurfaceFormatKHR f = formats[i as int];
+        if (f.format == vulkan_types.VK_FORMAT_B8G8R8A8_SRGB &&
+            f.colorSpace == vulkan_types.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+            return f;
+        }
+        i = i + (1 as uint32);
+    }
+    return formats[0];
+}
