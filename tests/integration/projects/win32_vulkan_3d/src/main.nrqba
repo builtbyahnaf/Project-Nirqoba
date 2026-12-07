@@ -97,3 +97,133 @@ int function main() {
         return 5;
     }
     print("surface_ok");
+    // 5. Pick physical device, locate graphics+present queue family, create logical device.
+    let vulkan_types.VkPhysicalDevice phys = vk_inst.pick_physical_device();
+    if (phys == nullptr) {
+        print("phys_device_failed");
+        vk_inst.destroy_surface(surface);
+        vk_inst.destroy();
+        return 6;
+    }
+    let int32 queue_family = vk_inst.find_graphics_present_queue_family(phys, surface);
+    if (queue_family < (0 as int32)) {
+        print("queue_family_failed");
+        vk_inst.destroy_surface(surface);
+        vk_inst.destroy();
+        return 7;
+    }
+
+    var float queue_priority = 1.0 as float;
+    var vulkan_types.VkDeviceQueueCreateInfo queue_info = vulkan_types.VkDeviceQueueCreateInfo {
+        sType: vulkan_types.VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        pNext: nullptr,
+        flags: 0 as uint32,
+        queueFamilyIndex: queue_family as uint32,
+        queueCount: 1 as uint32,
+        pQueuePriorities: &queue_priority
+    };
+    var vulkan_types.CStr[1] dev_exts = [
+        win32_vulkan.VK_KHR_SWAPCHAIN_EXTENSION_NAME as vulkan_types.CStr
+    ];
+    var vulkan_types.VkDeviceCreateInfo dev_info = vulkan_types.VkDeviceCreateInfo {
+        sType: vulkan_types.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        pNext: nullptr,
+        flags: 0 as uint32,
+        queueCreateInfoCount: 1 as uint32,
+        pQueueCreateInfos: &queue_info,
+        enabledLayerCount: 0 as uint32,
+        ppEnabledLayerNames: nullptr,
+        enabledExtensionCount: 1 as uint32,
+        ppEnabledExtensionNames: &dev_exts[0],
+        pEnabledFeatures: nullptr
+    };
+
+    @Nullable var vulkan_types.VkDevice raw_dev = nullptr;
+    let vulkan_types.VkResult dev_res = vk_inst.create_device(phys, &dev_info, &raw_dev);
+    if (dev_res != vulkan_types.VK_SUCCESS || raw_dev == nullptr) {
+        print("device_failed");
+        vk_inst.destroy_surface(surface);
+        vk_inst.destroy();
+        return 8;
+    }
+    var vulkan.VulkanDevice vk_dev = vulkan.VulkanDevice.load(raw_dev);
+    if (!vk_dev.is_complete()) {
+        print("device_dispatch_failed");
+        vk_dev.destroy();
+        vk_inst.destroy_surface(surface);
+        vk_inst.destroy();
+        return 9;
+    }
+    let vulkan_types.VkQueue graphics_queue = vk_dev.get_queue(queue_family as uint32, 0 as uint32);
+    print("device_ok");
+
+    // 6. Create swapchain, render pass, graphics pipeline (loading vert.spv + frag.spv),
+    //    framebuffers, command pool/buffer, and synchronization primitives.
+    var swapchain.Swapchain sc = swapchain.Swapchain.create(
+        &vk_inst,
+        &vk_dev,
+        phys,
+        surface,
+        640 as uint32,
+        480 as uint32
+    );
+    if (!sc.is_valid()) {
+        print("swapchain_failed");
+        vk_dev.destroy();
+        vk_inst.destroy_surface(surface);
+        vk_inst.destroy();
+        return 10;
+    }
+    print("swapchain_ok");
+
+    let vulkan_types.VkRenderPass render_pass = pipeline.create_color_render_pass(&vk_dev, sc.format());
+    if (render_pass == nullptr) {
+        print("render_pass_failed");
+        sc.destroy(&vk_dev);
+        vk_dev.destroy();
+        vk_inst.destroy_surface(surface);
+        vk_inst.destroy();
+        return 11;
+    }
+
+    var pipeline.GraphicsPipeline gfx_pipe = pipeline.GraphicsPipeline.create(
+        &vk_dev,
+        render_pass,
+        "vert.spv",
+        "frag.spv"
+    );
+    if (!gfx_pipe.is_valid()) {
+        print("pipeline_failed");
+        let vulkan.PFN_vkDestroyRenderPass fn_drp = vk_dev.pfn_destroy_render_pass;
+        fn_drp(vk_dev.handle, render_pass, nullptr);
+        sc.destroy(&vk_dev);
+        vk_dev.destroy();
+        vk_inst.destroy_surface(surface);
+        vk_inst.destroy();
+        return 12;
+    }
+    print("pipeline_ok");
+
+    var list.List<vulkan_types.VkFramebuffer> framebuffers = pipeline.create_framebuffers(
+        &vk_dev,
+        &sc,
+        render_pass
+    );
+
+    @Nullable var vulkan_types.VkCommandPool cmd_pool = nullptr;
+    let vulkan_types.VkResult cp_res = vk_dev.create_command_pool(queue_family as uint32, &cmd_pool);
+    @Nullable var vulkan_types.VkCommandBuffer cmd_buf = nullptr;
+    let vulkan_types.VkResult cb_res = vk_dev.allocate_command_buffer(cmd_pool, &cmd_buf);
+    @Nullable var vulkan_types.VkSemaphore img_avail_sem = nullptr;
+    let vulkan_types.VkResult s1_res = vk_dev.create_semaphore(&img_avail_sem);
+    @Nullable var vulkan_types.VkSemaphore render_done_sem = nullptr;
+    let vulkan_types.VkResult s2_res = vk_dev.create_semaphore(&render_done_sem);
+    @Nullable var vulkan_types.VkFence in_flight_fence = nullptr;
+    let vulkan_types.VkResult f_res = vk_dev.create_fence(true, &in_flight_fence);
+
+    if (cp_res != vulkan_types.VK_SUCCESS || cb_res != vulkan_types.VK_SUCCESS ||
+        s1_res != vulkan_types.VK_SUCCESS || s2_res != vulkan_types.VK_SUCCESS ||
+        f_res != vulkan_types.VK_SUCCESS) {
+        print("sync_failed");
+        return 13;
+    }
