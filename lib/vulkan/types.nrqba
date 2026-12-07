@@ -369,3 +369,34 @@ public struct VkPipelineViewportStateCreateInfo {
     public uint32 scissorCount;
     public ptr VkRect2D pScissors;
 }
+// Exact 64-byte `VkPipelineRasterizationStateCreateInfo` and
+// 48-byte `VkPipelineMultisampleStateCreateInfo`.
+@repr(C)
+public struct VkPipelineRasterizationStateCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public VkBool32 depthClampEnable;
+    public VkBool32 rasterizerDiscardEnable;
+    public int32 polygonMode;
+    public VkFlags cullMode;
+    public int32 frontFace;
+    public VkBool32 depthBiasEnable;
+    public float depthBiasConstantFactor;
+    public float depthBiasClamp;
+    public float depthBiasSlopeFactor;
+    public float lineWidth;
+}
+
+@repr(C)
+public struct VkPipelineMultisampleStateCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public VkFlags rasterizationSamples;
+    public VkBool32 sampleShadingEnable;
+    public float minSampleShading;
+    public ptr uint32 pSampleMask;
+    public VkBool32 alphaToCoverageEnable;
+    public VkBool32 alphaToOneEnable;
+}
