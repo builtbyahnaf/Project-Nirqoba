@@ -320,3 +320,31 @@ public struct VkPipelineShaderStageCreateInfo {
     public CStr pName;
     public ptr void pSpecializationInfo;
 }
+// Exact 12-byte `VkVertexInputBindingDescription`, 16-byte
+// `VkVertexInputAttributeDescription`, and 48-byte
+// `VkPipelineVertexInputStateCreateInfo`.
+@repr(C)
+public struct VkVertexInputBindingDescription {
+    public uint32 binding;
+    public uint32 stride;
+    public int32 inputRate;
+}
+
+@repr(C)
+public struct VkVertexInputAttributeDescription {
+    public uint32 location;
+    public uint32 binding;
+    public int32 format;
+    public uint32 offset;
+}
+
+@repr(C)
+public struct VkPipelineVertexInputStateCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public uint32 vertexBindingDescriptionCount;
+    public ptr VkVertexInputBindingDescription pVertexBindingDescriptions;
+    public uint32 vertexAttributeDescriptionCount;
+    public ptr VkVertexInputAttributeDescription pVertexAttributeDescriptions;
+}
