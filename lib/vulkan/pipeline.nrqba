@@ -61,3 +61,63 @@ public vulkan_types.VkShaderModule function load_shader_module(
     }
     return nullptr;
 }
+// Creates a single-subpass color render pass targeting the swapchain format.
+public vulkan_types.VkRenderPass function create_color_render_pass(
+    borrow ptr vulkan.VulkanDevice dev,
+    int32 color_format
+) {
+    var vulkan_types.VkAttachmentDescription color_att = vulkan_types.VkAttachmentDescription {
+        flags: 0 as uint32,
+        format: color_format,
+        samples: vulkan_types.VK_SAMPLE_COUNT_1_BIT,
+        loadOp: vulkan_types.VK_ATTACHMENT_LOAD_OP_CLEAR,
+        storeOp: vulkan_types.VK_ATTACHMENT_STORE_OP_STORE,
+        stencilLoadOp: vulkan_types.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        stencilStoreOp: vulkan_types.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        initialLayout: vulkan_types.VK_IMAGE_LAYOUT_UNDEFINED,
+        finalLayout: vulkan_types.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+    };
+    var vulkan_types.VkAttachmentReference color_ref = vulkan_types.VkAttachmentReference {
+        attachment: 0 as uint32,
+        layout: vulkan_types.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+    };
+    var vulkan_types.VkSubpassDescription subpass = vulkan_types.VkSubpassDescription {
+        flags: 0 as uint32,
+        pipelineBindPoint: vulkan_types.VK_PIPELINE_BIND_POINT_GRAPHICS,
+        inputAttachmentCount: 0 as uint32,
+        pInputAttachments: nullptr,
+        colorAttachmentCount: 1 as uint32,
+        pColorAttachments: &color_ref,
+        pResolveAttachments: nullptr,
+        pDepthStencilAttachment: nullptr,
+        preserveAttachmentCount: 0 as uint32,
+        pPreserveAttachments: nullptr
+    };
+    var vulkan_types.VkSubpassDependency dep = vulkan_types.VkSubpassDependency {
+        srcSubpass: vulkan_types.VK_SUBPASS_EXTERNAL,
+        dstSubpass: 0 as uint32,
+        srcStageMask: vulkan_types.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        dstStageMask: vulkan_types.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        srcAccessMask: 0 as uint32,
+        dstAccessMask: vulkan_types.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        dependencyFlags: 0 as uint32
+    };
+    var vulkan_types.VkRenderPassCreateInfo rp_info = vulkan_types.VkRenderPassCreateInfo {
+        sType: vulkan_types.VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+        pNext: nullptr,
+        flags: 0 as uint32,
+        attachmentCount: 1 as uint32,
+        pAttachments: &color_att,
+        subpassCount: 1 as uint32,
+        pSubpasses: &subpass,
+        dependencyCount: 1 as uint32,
+        pDependencies: &dep
+    };
+    @Nullable var vulkan_types.VkRenderPass rp = nullptr;
+    let vulkan.PFN_vkCreateRenderPass fn_rp = (*dev).pfn_create_render_pass;
+    let vulkan_types.VkResult res = fn_rp((*dev).handle, &rp_info, nullptr, &rp);
+    if (res != vulkan_types.VK_SUCCESS) {
+        return nullptr;
+    }
+    return rp;
+}
