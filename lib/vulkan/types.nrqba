@@ -270,3 +270,33 @@ public struct VkSwapchainCreateInfoKHR {
     public VkBool32 clipped;
     public VkSwapchainKHR oldSwapchain;
 }
+// Exact 16-byte `VkComponentMapping`, 20-byte `VkImageSubresourceRange`,
+// and 80-byte `VkImageViewCreateInfo`.
+@repr(C)
+public struct VkComponentMapping {
+    public int32 r;
+    public int32 g;
+    public int32 b;
+    public int32 a;
+}
+
+@repr(C)
+public struct VkImageSubresourceRange {
+    public VkFlags aspectMask;
+    public uint32 baseMipLevel;
+    public uint32 levelCount;
+    public uint32 baseArrayLayer;
+    public uint32 layerCount;
+}
+
+@repr(C)
+public struct VkImageViewCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public VkImage image;
+    public int32 viewType;
+    public int32 format;
+    public VkComponentMapping components;
+    public VkImageSubresourceRange subresourceRange;
+}
