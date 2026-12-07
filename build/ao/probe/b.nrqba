@@ -1,0 +1,5 @@
+struct P { int x; }
+int function main() {
+    @Nullable ptr int g = {1};
+    return 0;
+}

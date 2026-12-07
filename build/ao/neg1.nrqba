@@ -1,0 +1,1 @@
+int function main() { var p: ptr int = &5; return 0; }

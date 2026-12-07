@@ -1,0 +1,21 @@
+'vswhere.exe' is not recognized as an internal or external command,
+operable program or batch file.
+**********************************************************************
+** Visual Studio 2026 Developer Command Prompt v18.0
+** Copyright (c) 2026 Microsoft Corporation
+**********************************************************************
+[vcvarsall.bat] Environment initialized for: 'x64'
+[1/92] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[2/92] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[3/91] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[4/91] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[5/38] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[6/38] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[7/38] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime.dir\CXX.dd
+[8/26] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[9/14] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\gc.cpp.obj
+[10/14] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\gc.cpp.obj
+[11/14] Linking CXX static library lib\nirqoba_runtime.lib
+[12/14] Linking CXX static library lib\nirqoba_runtime_debug.lib
+[13/14] Linking CXX executable tests\nirqoba_unit_tests.exe
+[14/14] Linking CXX executable bin\nirqoba.exe

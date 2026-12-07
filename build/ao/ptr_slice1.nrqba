@@ -1,0 +1,15 @@
+int function main() {
+    var s: int = 41;
+    var p: ptr int = &s;
+    print(*p);
+    *p = 100;
+    print(s);
+    var pp: ptr ptr int = &p;
+    print(**pp);
+    **pp = 7;
+    print(s);
+    var other: int = 3;
+    var q: ptr int = &other;
+    print(*q + *p);
+    return 0;
+}

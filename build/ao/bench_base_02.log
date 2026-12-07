@@ -1,0 +1,22 @@
+Stress Test 2 - GC benchmark suite
+  benchmarks: 02
+  languages:  nirqoba
+  repeats:    1
+
+Compiling:
+  compile 02 nirqoba  OK (0.2s)
+
+[02 nirqoba] OK in 0.18s
+
+
+=== Test 02: Mark and sweep ===
+  nirqoba .
+
+Results saved to: D:\Actual Project Files\Project Nirqoba\benchmarks\stress_test_2\benchmark_results.json
+
+mark_and_sweep
+language      COLLECT_MS      BUILD_MS   TRAVERSE_MS
+----------------------------------------------------
+nirqoba           77.000       333.000        12.000
+
+All validation checks passed.

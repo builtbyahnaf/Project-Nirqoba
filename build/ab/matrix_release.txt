@@ -1,0 +1,76 @@
+Phase 8 workload matrix: 60000 objects, 3 runs
+shape                   objects  alloc ns mark ns/o sweep ns/o      pages       live  util %     runs  run pgs   dropped B  wave pgs
+h0-record-16B @50%        60000      87.8     11.20     13.78         15      30000    48.8    30000       15           0        15
+    range              alloc 87.2..99.5  mark 11.11..11.95 ns/object
+h0-record-16B @95%        60000      94.3     13.12     13.88         15      60000    97.7        0        0           0        22
+    range              alloc 88.1..99.4  mark 10.98..18.95 ns/object
+h0-record-16B @5%         60000      94.7     10.72     21.95         15       3000     4.9     3012       15           0        15
+    range              alloc 89.2..95.1  mark 10.58..11.29 ns/object
+h0-record-32B @50%        60000      99.7     12.22     14.35         30      30000    48.8    30000       30           0        30
+    range              alloc 92.2..123.1  mark 11.70..21.99 ns/object
+h0-record-32B @95%        60000      92.2     12.12     14.21         30      60000    97.7        0        0           0        44
+    range              alloc 90.1..100.5  mark 12.04..22.91 ns/object
+h0-record-32B @5%         60000      96.4     12.35     14.01         30       3000     4.9     3024       30           0        30
+    range              alloc 95.7..116.4  mark 12.04..12.43 ns/object
+h8-record-128B @50%       60000      93.0     12.79     13.75        118      30000    49.7    30000      118           0       118
+    range              alloc 92.2..125.5  mark 12.13..19.73 ns/object
+h8-record-128B @95%       60000     128.8     15.39     13.90        118      60000    99.3        0        0           0       176
+    range              alloc 108.5..130.7  mark 13.23..22.56 ns/object
+h8-record-128B @5%        60000     124.6     25.73     15.18        118       3000     5.0     3094      118           0       118
+    range              alloc 96.1..134.5  mark 16.94..47.91 ns/object
+h8-record-512B @50%       60000     141.6     12.76     62.43        477      30000    49.1    30000      477           0       477
+    range              alloc 104.4..180.3  mark 12.71..18.62 ns/object
+h8-record-512B @95%       60000     173.1     30.20     16.18        477      60000    98.3        0        0           0       715
+    range              alloc 128.4..194.4  mark 12.68..61.69 ns/object
+h8-record-512B @5%        60000     158.3     14.74     16.53        477       3000     4.9     3429      477           0       477
+    range              alloc 127.5..174.0  mark 12.60..17.59 ns/object
+h16-array-4x16B @50%      60000      47.9     15.43     12.81         44      30000    33.3    30000       44           0        44
+    range              alloc 43.5..77.4  mark 15.28..23.27 ns/object
+h16-array-4x16B @95%      60000      41.6     16.39     14.73         44      60000    66.6        0        0           0        66
+    range              alloc 41.3..41.7  mark 15.99..16.52 ns/object
+h16-array-4x16B @5%       60000      41.5     16.61     13.57         44       3000     3.3     3033       44           0        44
+    range              alloc 41.0..54.6  mark 16.11..26.43 ns/object
+h16-nested-array @50%     60000     171.9     25.85     13.24        169     120000    32.5    30000      169           0       169
+    range              alloc 169.8..203.9  mark 25.47..34.06 ns/object
+h16-nested-array @95%     60000     180.3     25.84     17.79        169     240000    65.0        0        0           0       253
+    range              alloc 167.0..198.5  mark 25.73..27.87 ns/object
+h16-nested-array @5%      60000     204.7     44.60     25.78        169      12000     3.3     3135      169           0       169
+    range              alloc 165.1..213.2  mark 28.59..58.12 ns/object
+h16-soa-4x12B @50%        60000      48.3     16.82     13.49         59      30001    37.2    29999       59           0        59
+    range              alloc 48.2..49.5  mark 13.03..21.47 ns/object
+h16-soa-4x12B @95%        60000      50.1     13.40     14.12         59      60000    74.5        0        0           0        88
+    range              alloc 49.4..51.5  mark 12.96..24.68 ns/object
+h16-soa-4x12B @5%         60000      54.2     13.46     36.59         59       3001     3.7     3047       59           0        59
+    range              alloc 50.2..92.0  mark 13.14..30.36 ns/object
+mixed-representations @50%    60000      84.0     13.76     14.51        179      30000    47.7    30000      179           0       179
+    range              alloc 74.8..108.6  mark 13.70..13.79 ns/object
+mixed-representations @95%    60000      77.1     13.33     14.04        179      60000    95.5        0        0           0       269
+    range              alloc 75.4..84.1  mark 13.27..13.59 ns/object
+mixed-representations @5%    60000      98.4     14.95     15.40        179       3000     4.8     3163      179           0       179
+    range              alloc 86.3..103.3  mark 13.98..15.67 ns/object
+mixed-sizes @50%          60000      77.8     35.15     22.42        317      30000    19.6      254      254           0       348
+    range              alloc 73.1..83.5  mark 33.72..41.85 ns/object
+mixed-sizes @95%          60000      84.4     13.01     19.53        317      60000    98.2        0        0           0       474
+    range              alloc 76.2..97.5  mark 12.41..27.95 ns/object
+mixed-sizes @5%           60000      77.0     16.86     52.53        317       3000     0.2     3315      317           0       317
+    range              alloc 72.1..105.0  mark 12.48..17.12 ns/object
+h0-cyclic-ring @50%       60000      87.5     11.44     13.77         15      30000    48.8    30000       15           0        15
+    range              alloc 87.4..118.1  mark 11.32..11.52 ns/object
+h0-cyclic-ring @95%       60000      88.6     11.32     14.28         15      60000    97.7        0        0           0        22
+    range              alloc 87.5..89.2  mark 11.10..24.91 ns/object
+h0-cyclic-ring @5%        60000     104.5     11.36     13.73         15       3000     4.9     3012       15           0        15
+    range              alloc 95.3..118.5  mark 11.14..11.60 ns/object
+
+coexistence: collector storage beside an arena and a pool
+  collector live after arena reset: 60000
+  arena bytes used before reset:    32768
+  collector object survived reset:  yes
+  collector live after root release: 0
+  collector objects reclaimed:       60000
+
+concurrency: four mutators against a collector thread
+threads       objects    wall ms    ns/object collections    pin viol    pinned
+1               15000      17.61        587.1           4           0         0
+2                7500      15.66        521.9           2           0         0
+4                3750      15.66        522.2           2           0         0
+8                1875      16.49        549.8           2           0         0

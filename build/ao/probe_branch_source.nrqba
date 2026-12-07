@@ -1,0 +1,10 @@
+borrow source byte* function select(borrow byte* source, borrow byte* other, bool choose) {
+    if (choose) {
+        return source;
+    }
+    return other;
+}
+
+int function main() {
+    return 0;
+}

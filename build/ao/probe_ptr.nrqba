@@ -1,0 +1,17 @@
+int function main() {
+    var n = 100000;
+    var checksum = 0;
+    var start = time.cycles();
+    var i = 0;
+    while (i < n) {
+        var p = memory.allocate<int>(8);
+        p[0] = i;
+        checksum += p[0] + ((p as int) % 97);
+        memory.deallocate(p);
+        i += 1;
+    }
+    var stop = time.cycles();
+    print(checksum);
+    print(stop - start);
+    return 0;
+}

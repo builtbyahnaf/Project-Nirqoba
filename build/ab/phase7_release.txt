@@ -1,0 +1,95 @@
+Phase 7 collector benchmark: 300000 objects, 5 runs
+shape                    objects  alloc ns   mark us mark ns/obj  sweep us sweep ns/obj hdr rep live after
+h0-chain-16B#1            300000      34.5    8090.7       26.97      15.4        0.05   0   1          0
+h0-chain-16B#2            300000      31.3    7943.7       26.48       8.6        0.03   0   1          0
+h0-chain-16B#3            300000      44.8    8751.5       29.17      12.6        0.04   0   1          0
+h0-chain-16B#4            300000      33.7    7992.8       26.64      10.1        0.03   0   1          0
+h0-chain-16B#5            300000      32.1    8330.0       27.77      11.1        0.04   0   1          0
+h0-chain-16B-median       300000      34.5    8330.0       27.77      12.6        0.04   0   1          0
+h0-rooted-manual#1        300000      50.2   11892.9       39.64       9.0        0.03   0   1          0
+h0-rooted-manual#2        300000      48.3    8836.1       29.45      11.4        0.04   0   1          0
+h0-rooted-manual#3        300000      46.5    9392.8       31.31      10.2        0.03   0   1          0
+h0-rooted-manual#4        300000      50.5    9968.5       33.23      20.7        0.07   0   1          0
+h0-rooted-manual#5        300000      47.2    9305.7       31.02       9.6        0.03   0   1          0
+h0-rooted-manual-median    300000      47.2    9392.8       31.31       9.6        0.03   0   1          0
+h0-planned-16B#1          300000      35.8    8603.1       28.68       9.9        0.03   0   1          0
+h0-planned-16B#2          300000      35.3    8568.4       28.56       8.5        0.03   0   1          0
+h0-planned-16B#3          300000      32.6    8749.6       29.17      22.4        0.07   0   1          0
+h0-planned-16B#4          300000      34.5    8695.4       28.98      11.6        0.04   0   1          0
+h0-planned-16B#5          300000      34.2    9081.5       30.27      11.2        0.04   0   1          0
+h0-planned-16B-median     300000      34.2    8749.6       29.17      11.2        0.04   0   1          0
+h8-record-512B#1           12500      74.2     594.2       47.54      12.0        0.96   8   2          0
+h8-record-512B#2           12500      52.4     534.9       42.79      11.6        0.93   8   2          0
+h8-record-512B#3           12500      51.9     487.0       38.96      11.8        0.94   8   2          0
+h8-record-512B#4           12500      52.0     485.9       38.87      12.4        0.99   8   2          0
+h8-record-512B#5           12500      52.1     498.8       39.90      12.4        0.99   8   2          0
+h8-record-512B-median      12500      52.1     498.8       39.90      12.0        0.96   8   2          0
+h16-array-4x16B#1         300000      56.8   12645.7       42.15      82.6        0.28  16   3          0
+h16-array-4x16B#2         300000      55.2   13543.6       45.15      83.2        0.28  16   3          0
+h16-array-4x16B#3         300000      53.6   12938.2       43.13      96.1        0.32  16   3          0
+h16-array-4x16B#4         300000      57.9   13716.0       45.72      94.7        0.32  16   3          0
+h16-array-4x16B#5         300000      51.7   12879.8       42.93      95.4        0.32  16   3          0
+h16-array-4x16B-median    300000      53.6   12879.8       42.93      95.4        0.32  16   3          0
+h16-large-200K#1             256   10131.2      79.1      308.98      29.2      114.06  16   3          0
+h16-large-200K#2             256   11611.3      72.2      282.03      28.5      111.33  16   3          0
+h16-large-200K#3             256    9699.2      67.8      264.84      28.4      110.94  16   3          0
+h16-large-200K#4             256   11898.8      74.3      290.23      30.9      120.70  16   3          0
+h16-large-200K#5             256   10178.9      97.2      379.69      52.4      204.69  16   3          0
+h16-large-200K-median        256   10131.2      79.1      308.98      29.2      114.06  16   3          0
+h16-soa-ptr-column#1      300000      57.1   11176.2       37.25      77.8        0.26  16   3          0
+h16-soa-ptr-column#2      300000      54.3   11095.2       36.98      63.0        0.21  16   3          0
+h16-soa-ptr-column#3      300000      53.6   11177.9       37.26      70.2        0.23  16   3          0
+h16-soa-ptr-column#4      300000      53.6   10994.2       36.65     109.5        0.36  16   3          0
+h16-soa-ptr-column#5      300000      61.0   13625.7       45.42     129.3        0.43  16   3          0
+h16-soa-ptr-column-median    300000      57.1   11177.9       37.26      77.8        0.26  16   3          0
+
+workload                 objects    ns/store
+
+shape                  cycle      pause us prepare us    mark us   sweep us  finish us  mark ns/o sweep ns/o
+h0-chain-16B           live         8329.7        2.8     4164.7     4158.0        1.1      13.88      13.86
+h0-chain-16B           dead           11.0        0.7        0.0        9.5        0.4       0.00       0.00
+h0-rooted-manual       live         9305.5     3263.2     1966.4     4070.8        0.5       6.55      13.57
+h0-rooted-manual       dead            9.4        1.0        0.1        7.7        0.4       0.00       0.00
+h0-planned-16B         live         9081.1        1.4     4997.3     4076.1        0.7      16.66      13.59
+h0-planned-16B         dead           11.1        1.4        0.2        8.6        0.4       0.00       0.00
+h8-record-512B         live          498.7      132.6      134.0      226.4        0.7      10.72      18.11
+h8-record-512B         dead           12.4        0.5        0.2       11.1        0.3       0.00       0.00
+h16-array-4x16B        live        12879.3     3057.1     5530.3     4258.7       10.5      18.43      14.20
+h16-array-4x16B        dead           95.1        2.5        0.2       89.5        1.3       0.00       0.00
+h16-large-200K         live           97.0       36.1       22.0       24.3        0.7      85.94      94.92
+h16-large-200K         dead           52.3        0.7        1.8       25.9       18.4       0.00     101.17
+h16-soa-ptr-column     live        13625.2     3599.1     4567.7     5427.5       12.2      15.23      18.09
+h16-soa-ptr-column     dead          129.1        3.3        0.6      122.1        1.1       0.00       0.00
+barrier-old-to-young       75000      38.2       0.0        0.00       0.0        0.00   0   0          0
+barrier-old-to-young       75000      46.8       0.0        0.00       0.0        0.00   0   0          0
+barrier-old-to-young       75000      34.5       0.0        0.00       0.0        0.00   0   0          0
+barrier-old-to-young       75000      38.0       0.0        0.00       0.0        0.00   0   0          0
+barrier-old-to-young       75000      37.0       0.0        0.00       0.0        0.00   0   0          0
+barrier-old-to-young median     38.03 ns/store
+
+fragmentation: half of 300000 objects survive
+  live objects:      150000
+  live payload:      2400000 bytes
+  committed pages:   74 (4849664 bytes)
+  utilization:       49.5%
+  free runs:         150000 over 74 pages
+  live by header:    H0 150000  H8 0  H16 0
+  pages by header:   H0 74  H8 0  H16 0  large 0  fallback 0
+  page metadata:     H0 606208  H8 0  H16 0 bytes
+  header bytes saved: 2400000 against an H16 header per object
+
+heap facts
+  headers bytes:        H0 0  H8 8  H16 16  max 16
+  payload alignment:    H0 8  H8 8  H16 8
+  page metadata:        65536 bytes for 3072 bitmap bytes
+  layout descriptors:   6 (348 bytes), memo 1939136 hits / 6 misses
+
+allocation profile
+payload          span per page page slack per refill page bytes
+16                 16     4096          0     4096      65536
+64                 64     1024          0     1024      65536
+256               256      256          0      256      65536
+512               520      126         16      126      65536
+4096             4104       15       3976       15      65536
+65536           65544        1          0        1      65544
+204800         204808        1          0        1     204808

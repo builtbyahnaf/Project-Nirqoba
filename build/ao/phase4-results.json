@@ -1,0 +1,155 @@
+{
+  "environment": {
+    "baseline_compiler": "nirqoba compiler version 0.461-beta (Phase 6)",
+    "current_compiler": "nirqoba compiler version 0.461-beta (Phase 6)",
+    "runs": 9,
+    "timer": "time.cycles() around the workload only",
+    "os": "Windows_NT"
+  },
+  "results": [
+    {
+      "workload": "allocation_heavy",
+      "source": "workload_alloc.nrqba",
+      "iterations": 1000000,
+      "checksum": 249996480,
+      "baseline": {
+        "median": 191747906,
+        "mean": 186580376.33333334,
+        "min": 168644338,
+        "max": 197860434,
+        "samples": [
+          171958396,
+          182794641,
+          196927902,
+          177516190,
+          168644338,
+          195473393,
+          196300187,
+          197860434,
+          191747906
+        ]
+      },
+      "current": {
+        "median": 172471825,
+        "mean": 172338119.1111111,
+        "min": 166992485,
+        "max": 175949556,
+        "samples": [
+          171324349,
+          169600960,
+          175949556,
+          173237271,
+          166992485,
+          170740109,
+          175230740,
+          172471825,
+          175495777
+        ]
+      },
+      "baseline_cycles_per_iteration": 191.747906,
+      "current_cycles_per_iteration": 172.471825,
+      "baseline_memory": {
+        "peak_wset_bytes": 10338304
+      },
+      "current_memory": {
+        "peak_wset_bytes": 73306112
+      }
+    },
+    {
+      "workload": "destruction_heavy",
+      "source": "workload_destroy.nrqba",
+      "iterations": 300000,
+      "checksum": 212766730918,
+      "baseline": {
+        "median": 126891113,
+        "mean": 127964801.22222222,
+        "min": 123580453,
+        "max": 135157996,
+        "samples": [
+          126891113,
+          123580453,
+          124776183,
+          134063949,
+          127975581,
+          126533229,
+          135157996,
+          124021975,
+          128682732
+        ]
+      },
+      "current": {
+        "median": 120109692,
+        "mean": 120248809.8888889,
+        "min": 112460549,
+        "max": 125672877,
+        "samples": [
+          120109692,
+          112460549,
+          123572016,
+          118730261,
+          125672877,
+          121717881,
+          125324697,
+          118691375,
+          115959941
+        ]
+      },
+      "baseline_cycles_per_iteration": 422.97037666666665,
+      "current_cycles_per_iteration": 400.36564,
+      "baseline_memory": {
+        "peak_wset_bytes": 10338304
+      },
+      "current_memory": {
+        "peak_wset_bytes": 36962304
+      }
+    },
+    {
+      "workload": "mixed",
+      "source": "workload_mixed.nrqba",
+      "iterations": 200000,
+      "checksum": 60027437998,
+      "baseline": {
+        "median": 62701201,
+        "mean": 63211245.88888889,
+        "min": 59196331,
+        "max": 70218846,
+        "samples": [
+          70218846,
+          61850163,
+          62697592,
+          62701201,
+          59196331,
+          64945128,
+          63067670,
+          59715143,
+          64509139
+        ]
+      },
+      "current": {
+        "median": 60635543,
+        "mean": 60555267.666666664,
+        "min": 56619654,
+        "max": 63153484,
+        "samples": [
+          59840155,
+          60635543,
+          62478459,
+          56619654,
+          62790614,
+          58123788,
+          59934901,
+          63153484,
+          61420811
+        ]
+      },
+      "baseline_cycles_per_iteration": 313.506005,
+      "current_cycles_per_iteration": 303.177715,
+      "baseline_memory": {
+        "peak_wset_bytes": 10428416
+      },
+      "current_memory": {
+        "peak_wset_bytes": 20688896
+      }
+    }
+  ]
+}

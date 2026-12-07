@@ -1,0 +1,232 @@
+{
+  "metadata": {
+    "generated_at": "2026-11-19T03:02:15.591606+06:00",
+    "host": "DESKTOP-VO51V7J",
+    "os": "Windows-11-10.0.26300-SP0",
+    "architecture": "AMD64",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 4, GenuineIntel",
+    "logical_processors": 12,
+    "memory_bytes": null,
+    "python": "3.12.7",
+    "compilers": {
+      "nirqoba": "unknown",
+      "msvc": "unknown",
+      "rustc": "unknown",
+      "java": "unknown"
+    },
+    "source_root": "D:\\Actual Project Files\\Project Nirqoba",
+    "benchmark_directory": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2"
+  },
+  "valid": true,
+  "validation_failures": [],
+  "results": {
+    "mark_and_sweep": {
+      "nirqoba": {
+        "metrics": {
+          "COLLECT_MS": {
+            "samples": 5,
+            "median": 69.0,
+            "mean": 70.6,
+            "min": 68.0,
+            "max": 77.0,
+            "stdev": 3.647
+          },
+          "BUILD_MS": {
+            "samples": 1,
+            "median": 223.0,
+            "mean": 223.0,
+            "min": 223.0,
+            "max": 223.0,
+            "stdev": 0.0
+          },
+          "TRAVERSE_MS": {
+            "samples": 1,
+            "median": 5.0,
+            "mean": 5.0,
+            "min": 5.0,
+            "max": 5.0,
+            "stdev": 0.0
+          }
+        },
+        "round_samples": 5,
+        "checksums": [
+          2199022206976
+        ],
+        "live_after": [
+          2097151
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 3.134,
+            "globals": {
+              "TEST": "mark_and_sweep",
+              "IMPL": "nirqoba",
+              "OBJECTS": "2097151",
+              "WARMUP_BATCHES": "3",
+              "COLLECT_BATCH": "5",
+              "MEASURE_ROUNDS": "5",
+              "BUILD_MS": "223",
+              "TRAVERSE_MS": "5",
+              "CHECKSUM": "2199022206976",
+              "ROOT_VALUE": "1"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "COLLECT_MS": "68",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 1,
+                "COLLECT_MS": "69",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 2,
+                "COLLECT_MS": "70",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 3,
+                "COLLECT_MS": "69",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 4,
+                "COLLECT_MS": "77",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "cyclic_graph_reclamation": {
+      "nirqoba": {
+        "metrics": {
+          "BUILD_MS": {
+            "samples": 5,
+            "median": 68.0,
+            "mean": 67.4,
+            "min": 65.0,
+            "max": 70.0,
+            "stdev": 1.949
+          },
+          "COLLECT_MS": {
+            "samples": 5,
+            "median": 1.0,
+            "mean": 0.6,
+            "min": 0.0,
+            "max": 1.0,
+            "stdev": 0.548
+          }
+        },
+        "round_samples": 5,
+        "checksums": [
+          499999500000
+        ],
+        "live_after": [
+          0
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 0.587,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "nirqoba",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "66",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "743951",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "70",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "780229",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "68",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "607592",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "68",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "736974",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "65",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "627248",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "attempts": [
+    {
+      "test": "02",
+      "test_name": "mark_and_sweep",
+      "impl": "nirqoba",
+      "repeat": 1,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\02_nirqoba.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 3.134,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_nirqoba_run1.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "nirqoba",
+      "repeat": 1,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\03_nirqoba.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.587,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_nirqoba_run1.txt"
+    }
+  ]
+}

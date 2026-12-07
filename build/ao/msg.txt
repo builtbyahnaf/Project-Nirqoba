@@ -1,0 +1,19 @@
+feat(soa): stage 3, trace managed columns with their real stride
+
+A reference column is contiguous per column with its own stride, so the flat
+reference-offset table cannot describe it: its offsets are relative to one element while
+a column base scales with the element count. The descriptor gained trailing (offset,
+stride) column pairs and tracing walks each column for the header's row count, skipping
+null entries. Ordinary layouts are untouched and keep the flat table.
+
+The compiler derives the pairs from describe_soa, so a column of structs that contain
+references is described by the same intra-element offsets the aggregate path uses.
+
+Three blockers surfaced and each is recorded: a container slot was not published as a
+pointer root (collect_managed_reference_offsets lacked a soa case), soa<T> reported size
+and alignment 0 (making the root descriptor undescribable), and null has no expression
+syntax, so the null-entry skip has no source-level test.
+
+Tests cover retention across repeated collections, a layout where a row-interleaved walk
+would be provably wrong, zero elements, reclamation after the container goes out of
+scope, and the still-gated owned-array column. 210/210 unit, 281/281 integration.

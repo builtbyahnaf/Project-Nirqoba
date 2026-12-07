@@ -1,0 +1,373 @@
+{
+  "a": "build/ab/baseline.exe",
+  "b": "build/ab/candidate2.exe",
+  "objects": 300000,
+  "runs": 3,
+  "sessions": 6,
+  "results": [
+    {
+      "metric": "h0-chain-16B.alloc_ns",
+      "a": {
+        "name": "a",
+        "median": 34.5,
+        "min": 33.8,
+        "max": 39.5,
+        "count": 6
+      },
+      "b": {
+        "name": "b",
+        "median": 36.6,
+        "min": 33.7,
+        "max": 38.3,
+        "count": 6
+      },
+      "a_wins": 2,
+      "b_wins": 4,
+      "paired_delta": {
+        "median": 1.8000000000000007,
+        "min": -1.8999999999999986,
+        "max": 3.799999999999997
+      },
+      "ratio": 1.0608695652173914,
+      "paired_ratio": 1.0517890772128062
+    },
+    {
+      "metric": "h0-chain-16B.mark_ns",
+      "a": {
+        "name": "a",
+        "median": 40.935,
+        "min": 39.62,
+        "max": 41.5,
+        "count": 6
+      },
+      "b": {
+        "name": "b",
+        "median": 27.9,
+        "min": 26.85,
+        "max": 30.54,
+        "count": 6
+      },
+      "a_wins": 6,
+      "b_wins": 0,
+      "paired_delta": {
+        "median": -12.459999999999999,
+        "min": -14.649999999999999,
+        "max": -10.209999999999997
+      },
+      "ratio": 0.6815683400513007,
+      "paired_ratio": 0.6910591034942252
+    },
+    {
+      "metric": "h0-planned-16B.alloc_ns",
+      "a": {
+        "name": "a",
+        "median": 33.6,
+        "min": 32.1,
+        "max": 37.7,
+        "count": 6
+      },
+      "b": {
+        "name": "b",
+        "median": 37.6,
+        "min": 35.8,
+        "max": 40.2,
+        "count": 6
+      },
+      "a_wins": 1,
+      "b_wins": 5,
+      "paired_delta": {
+        "median": 3.8999999999999986,
+        "min": -0.6000000000000014,
+        "max": 6.600000000000001
+      },
+      "ratio": 1.119047619047619,
+      "paired_ratio": 1.118399750049706
+    },
+    {
+      "metric": "h0-planned-16B.mark_ns",
+      "a": {
+        "name": "a",
+        "median": 39.565,
+        "min": 38.99,
+        "max": 41.09,
+        "count": 6
+      },
+      "b": {
+        "name": "b",
+        "median": 27.7,
+        "min": 26.97,
+        "max": 29.28,
+        "count": 6
+      },
+      "a_wins": 6,
+      "b_wins": 0,
+      "paired_delta": {
+        "median": -11.865000000000002,
+        "min": -12.660000000000004,
+        "max": -10.059999999999999
+      },
+      "ratio": 0.7001137368886643,
+      "paired_ratio": 0.7001138119516859
+    },
+    {
+      "metric": "h0-rooted-manual.alloc_ns",
+      "a": {
+        "name": "a",
+        "median": 48.2,
+        "min": 47.4,
+        "max": 53.0,
+        "count": 6
+      },
+      "b": {
+        "name": "b",
+        "median": 51.45,
+        "min": 50.3,
+        "max": 52.4,
+        "count": 6
+      },
+      "a_wins": 1,
+      "b_wins": 5,
+      "paired_delta": {
+        "median": 3.3000000000000007,
+        "min": -2.700000000000003,
+        "max": 5.0
+      },
+      "ratio": 1.0674273858921162,
+      "paired_ratio": 1.068526170798898
+    },
+    {
+      "metric": "h0-rooted-manual.mark_ns",
+      "a": {
+        "name": "a",
+        "median": 31.765,
+        "min": 29.27,
+        "max": 35.07,
+        "count": 6
+      },
+      "b": {
+        "name": "b",
+        "median": 31.82,
+        "min": 30.88,
+        "max": 32.19,
+        "count": 6
+      },
+      "a_wins": 4,
+      "b_wins": 2,
+      "paired_delta": {
+        "median": -0.34000000000000163,
+        "min": -2.8800000000000026,
+        "max": 2.539999999999999
+      },
+      "ratio": 1.001731465449394,
+      "paired_ratio": 0.9892221082417773
+    },
+    {
+      "metric": "h16-array-4x16B.alloc_ns",
+      "a": {
+        "name": "a",
+        "median": 52.5,
+        "min": 49.1,
+        "max": 54.1,
+        "count": 6
+      },
+      "b": {
+        "name": "b",
+        "median": 51.45,
+        "min": 48.8,
+        "max": 52.5,
+        "count": 6
+      },
+      "a_wins": 4,
+      "b_wins": 2,
+      "paired_delta": {
+        "median": -0.6000000000000014,
+        "min": -4.5,
+        "max": 2.3999999999999986
+      },
+      "ratio": 0.9800000000000001,
+      "paired_ratio": 0.9887716879817546
+    },
+    {
+      "metric": "h16-array-4x16B.mark_ns",
+      "a": {
+        "name": "a",
+        "median": 44.75,
+        "min": 43.58,
+        "max": 45.31,
+        "count": 6
+      },
+      "b": {
+        "name": "b",
+        "median": 42.395,
+        "min": 38.18,
+        "max": 45.44,
+        "count": 6
+      },
+      "a_wins": 4,
+      "b_wins": 2,
+      "paired_delta": {
+        "median": -2.384999999999998,
+        "min": -6.799999999999997,
+        "max": 0.8900000000000006
+      },
+      "ratio": 0.9473743016759777,
+      "paired_ratio": 0.9455840845112792
+    },
+    {
+      "metric": "h16-large-200K.alloc_ns",
+      "a": {
+        "name": "a",
+        "median": 51121.9,
+        "min": 49795.7,
+        "max": 53579.7,
+        "count": 6
+      },
+      "b": {
+        "name": "b",
+        "median": 11098.6,
+        "min": 10402.0,
+        "max": 11457.4,
+        "count": 6
+      },
+      "a_wins": 6,
+      "b_wins": 0,
+      "paired_delta": {
+        "median": -40166.2,
+        "min": -42679.6,
+        "max": -38577.799999999996
+      },
+      "ratio": 0.21710069461424555,
+      "paired_ratio": 0.2142179672493116
+    },
+    {
+      "metric": "h16-large-200K.mark_ns",
+      "a": {
+        "name": "a",
+        "median": 320.505,
+        "min": 295.31,
+        "max": 389.06,
+        "count": 6
+      },
+      "b": {
+        "name": "b",
+        "median": 308.395,
+        "min": 283.59,
+        "max": 349.22,
+        "count": 6
+      },
+      "a_wins": 4,
+      "b_wins": 2,
+      "paired_delta": {
+        "median": -12.505000000000024,
+        "min": -39.839999999999975,
+        "max": 2.740000000000009
+      },
+      "ratio": 0.9622158780674248,
+      "paired_ratio": 0.9598365236417609
+    },
+    {
+      "metric": "h16-soa-ptr-column.alloc_ns",
+      "a": {
+        "name": "a",
+        "median": 56.4,
+        "min": 53.0,
+        "max": 57.4,
+        "count": 6
+      },
+      "b": {
+        "name": "b",
+        "median": 58.25,
+        "min": 56.2,
+        "max": 58.9,
+        "count": 6
+      },
+      "a_wins": 1,
+      "b_wins": 5,
+      "paired_delta": {
+        "median": 2.1000000000000014,
+        "min": -1.1999999999999957,
+        "max": 5.299999999999997
+      },
+      "ratio": 1.0328014184397163,
+      "paired_ratio": 1.0372736418511068
+    },
+    {
+      "metric": "h16-soa-ptr-column.mark_ns",
+      "a": {
+        "name": "a",
+        "median": 38.735,
+        "min": 36.06,
+        "max": 42.86,
+        "count": 6
+      },
+      "b": {
+        "name": "b",
+        "median": 38.25,
+        "min": 36.61,
+        "max": 41.34,
+        "count": 6
+      },
+      "a_wins": 3,
+      "b_wins": 3,
+      "paired_delta": {
+        "median": -0.240000000000002,
+        "min": -5.689999999999998,
+        "max": 2.5700000000000003
+      },
+      "ratio": 0.9874790241383762,
+      "paired_ratio": 0.9940294877640978
+    },
+    {
+      "metric": "h8-record-512B.alloc_ns",
+      "a": {
+        "name": "a",
+        "median": 54.349999999999994,
+        "min": 51.4,
+        "max": 60.4,
+        "count": 6
+      },
+      "b": {
+        "name": "b",
+        "median": 56.45,
+        "min": 54.7,
+        "max": 61.4,
+        "count": 6
+      },
+      "a_wins": 3,
+      "b_wins": 3,
+      "paired_delta": {
+        "median": 0.9500000000000028,
+        "min": -3.5,
+        "max": 8.5
+      },
+      "ratio": 1.0386384544618217,
+      "paired_ratio": 1.0184987566992567
+    },
+    {
+      "metric": "h8-record-512B.mark_ns",
+      "a": {
+        "name": "a",
+        "median": 40.894999999999996,
+        "min": 34.2,
+        "max": 41.94,
+        "count": 6
+      },
+      "b": {
+        "name": "b",
+        "median": 38.239999999999995,
+        "min": 33.97,
+        "max": 40.61,
+        "count": 6
+      },
+      "a_wins": 5,
+      "b_wins": 1,
+      "paired_delta": {
+        "median": -1.2199999999999989,
+        "min": -7.950000000000003,
+        "max": 2.299999999999997
+      },
+      "ratio": 0.9350776378530382,
+      "paired_ratio": 0.9707705212839914
+    }
+  ]
+}

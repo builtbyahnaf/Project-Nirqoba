@@ -1,0 +1,4 @@
+int function main() {
+    var p: ptr int = NULL;
+    return 0;
+}

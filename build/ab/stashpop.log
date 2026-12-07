@@ -1,0 +1,88 @@
+On branch main
+Changes not staged for commit:
+  (use "git add <file>..." to update what will be committed)
+  (use "git restore <file>..." to discard changes in working directory)
+	modified:   benchmarks/stress_test_2/benchmark_results.checkpoint.json
+	modified:   benchmarks/stress_test_2/benchmark_results.json
+	modified:   benchmarks/stress_test_2/bin/01_c.exe
+	modified:   benchmarks/stress_test_2/bin/01_cpp.exe
+	modified:   benchmarks/stress_test_2/bin/01_nirqoba.exe
+	modified:   benchmarks/stress_test_2/bin/01_rust.exe
+	modified:   benchmarks/stress_test_2/bin/01_rust.pdb
+	modified:   benchmarks/stress_test_2/bin/02_c.exe
+	modified:   benchmarks/stress_test_2/bin/02_cpp.exe
+	modified:   benchmarks/stress_test_2/bin/02_nirqoba.exe
+	modified:   benchmarks/stress_test_2/bin/02_rust.exe
+	modified:   benchmarks/stress_test_2/bin/02_rust.pdb
+	modified:   benchmarks/stress_test_2/bin/03_c.exe
+	modified:   benchmarks/stress_test_2/bin/03_cpp.exe
+	modified:   benchmarks/stress_test_2/bin/03_nirqoba.exe
+	modified:   benchmarks/stress_test_2/bin/03_rust.exe
+	modified:   benchmarks/stress_test_2/bin/03_rust.pdb
+	modified:   benchmarks/stress_test_2/bin/obj/01_c.obj
+	modified:   benchmarks/stress_test_2/bin/obj/01_cpp.obj
+	modified:   benchmarks/stress_test_2/bin/obj/01_managed_object_allocation.obj
+	modified:   benchmarks/stress_test_2/bin/obj/02_c.obj
+	modified:   benchmarks/stress_test_2/bin/obj/02_cpp.obj
+	modified:   benchmarks/stress_test_2/bin/obj/02_mark_and_sweep.obj
+	modified:   benchmarks/stress_test_2/bin/obj/03_c.obj
+	modified:   benchmarks/stress_test_2/bin/obj/03_cpp.obj
+	modified:   benchmarks/stress_test_2/bin/obj/03_cyclic_graph_reclamation.obj
+	modified:   benchmarks/stress_test_2/results/raw/01_c_run1.txt
+	modified:   benchmarks/stress_test_2/results/raw/01_c_run2.txt
+	modified:   benchmarks/stress_test_2/results/raw/01_c_run3.txt
+	modified:   benchmarks/stress_test_2/results/raw/01_cpp_run1.txt
+	modified:   benchmarks/stress_test_2/results/raw/01_cpp_run2.txt
+	modified:   benchmarks/stress_test_2/results/raw/01_cpp_run3.txt
+	modified:   benchmarks/stress_test_2/results/raw/01_java_run1.txt
+	modified:   benchmarks/stress_test_2/results/raw/01_java_run2.txt
+	modified:   benchmarks/stress_test_2/results/raw/01_java_run3.txt
+	modified:   benchmarks/stress_test_2/results/raw/01_nirqoba_run1.txt
+	modified:   benchmarks/stress_test_2/results/raw/01_nirqoba_run2.txt
+	modified:   benchmarks/stress_test_2/results/raw/01_nirqoba_run3.txt
+	modified:   benchmarks/stress_test_2/results/raw/01_rust_run1.txt
+	modified:   benchmarks/stress_test_2/results/raw/01_rust_run2.txt
+	modified:   benchmarks/stress_test_2/results/raw/01_rust_run3.txt
+	modified:   benchmarks/stress_test_2/results/raw/02_c_run1.txt
+	modified:   benchmarks/stress_test_2/results/raw/02_c_run2.txt
+	modified:   benchmarks/stress_test_2/results/raw/02_c_run3.txt
+	modified:   benchmarks/stress_test_2/results/raw/02_cpp_run1.txt
+	modified:   benchmarks/stress_test_2/results/raw/02_cpp_run2.txt
+	modified:   benchmarks/stress_test_2/results/raw/02_cpp_run3.txt
+	modified:   benchmarks/stress_test_2/results/raw/02_java_run1.txt
+	modified:   benchmarks/stress_test_2/results/raw/02_java_run2.txt
+	modified:   benchmarks/stress_test_2/results/raw/02_java_run3.txt
+	modified:   benchmarks/stress_test_2/results/raw/02_nirqoba_run1.txt
+	modified:   benchmarks/stress_test_2/results/raw/02_nirqoba_run2.txt
+	modified:   benchmarks/stress_test_2/results/raw/02_nirqoba_run3.txt
+	modified:   benchmarks/stress_test_2/results/raw/02_rust_run1.txt
+	modified:   benchmarks/stress_test_2/results/raw/02_rust_run2.txt
+	modified:   benchmarks/stress_test_2/results/raw/02_rust_run3.txt
+	modified:   benchmarks/stress_test_2/results/raw/03_c_run1.txt
+	modified:   benchmarks/stress_test_2/results/raw/03_c_run2.txt
+	modified:   benchmarks/stress_test_2/results/raw/03_c_run3.txt
+	modified:   benchmarks/stress_test_2/results/raw/03_cpp_run1.txt
+	modified:   benchmarks/stress_test_2/results/raw/03_cpp_run2.txt
+	modified:   benchmarks/stress_test_2/results/raw/03_cpp_run3.txt
+	modified:   benchmarks/stress_test_2/results/raw/03_java_run1.txt
+	modified:   benchmarks/stress_test_2/results/raw/03_java_run2.txt
+	modified:   benchmarks/stress_test_2/results/raw/03_java_run3.txt
+	modified:   benchmarks/stress_test_2/results/raw/03_nirqoba_run1.txt
+	modified:   benchmarks/stress_test_2/results/raw/03_nirqoba_run2.txt
+	modified:   benchmarks/stress_test_2/results/raw/03_nirqoba_run3.txt
+	modified:   benchmarks/stress_test_2/results/raw/03_rust_run1.txt
+	modified:   benchmarks/stress_test_2/results/raw/03_rust_run2.txt
+	modified:   benchmarks/stress_test_2/results/raw/03_rust_run3.txt
+	modified:   runtime/src/gc.cpp
+
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+	02_mark_and_sweep.obj
+	allocation_probe.obj
+	benchmarks/stress_test_2/benchmark_results_failed_1794985319.json
+	benchmarks/stress_test_2/investigation/build_probe.cpp
+	build_probe.obj
+	scripts/stress2_build_timing.py
+
+no changes added to commit (use "git add" and/or "git commit -a")
+Dropped refs/stash@{0} (402855351a1abcf688462d76119ccd218064a4eb)

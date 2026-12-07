@@ -1,0 +1,253 @@
+{
+  "metadata": {
+    "generated_at": "2026-11-19T01:48:52.661128+06:00",
+    "host": "DESKTOP-VO51V7J",
+    "os": "Windows-11-10.0.26300-SP0",
+    "architecture": "AMD64",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 4, GenuineIntel",
+    "logical_processors": 12,
+    "memory_bytes": null,
+    "python": "3.12.7",
+    "compilers": {
+      "nirqoba": "unknown",
+      "msvc": "unknown",
+      "rustc": "unknown",
+      "java": "unknown"
+    },
+    "source_root": "D:\\Actual Project Files\\Project Nirqoba",
+    "benchmark_directory": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2"
+  },
+  "valid": true,
+  "validation_failures": [],
+  "results": {
+    "managed_object_allocation": {
+      "nirqoba": {
+        "metrics": {
+          "ALLOC_MS": {
+            "samples": 5,
+            "median": 69.0,
+            "mean": 69.4,
+            "min": 66.0,
+            "max": 72.0,
+            "stdev": 2.302
+          },
+          "TRAVERSE_MS": {
+            "samples": 5,
+            "median": 2.0,
+            "mean": 2.4,
+            "min": 2.0,
+            "max": 3.0,
+            "stdev": 0.548
+          },
+          "COLLECT_MS": {
+            "samples": 5,
+            "median": 1.0,
+            "mean": 0.6,
+            "min": 0.0,
+            "max": 1.0,
+            "stdev": 0.548
+          }
+        },
+        "round_samples": 5,
+        "checksums": [
+          499999500000
+        ],
+        "live_after": [
+          0
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 0.593,
+            "globals": {
+              "TEST": "managed_object_allocation",
+              "IMPL": "nirqoba",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "ALLOC_MS": "69",
+                "TRAVERSE_MS": "3",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "727845",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "ALLOC_MS": "69",
+                "TRAVERSE_MS": "3",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "657227",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "ALLOC_MS": "71",
+                "TRAVERSE_MS": "2",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "643688",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "ALLOC_MS": "66",
+                "TRAVERSE_MS": "2",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "622235",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "ALLOC_MS": "72",
+                "TRAVERSE_MS": "2",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "699689",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "cyclic_graph_reclamation": {
+      "nirqoba": {
+        "metrics": {
+          "BUILD_MS": {
+            "samples": 5,
+            "median": 66.0,
+            "mean": 65.0,
+            "min": 63.0,
+            "max": 67.0,
+            "stdev": 1.871
+          },
+          "COLLECT_MS": {
+            "samples": 5,
+            "median": 0.0,
+            "mean": 0.4,
+            "min": 0.0,
+            "max": 1.0,
+            "stdev": 0.548
+          }
+        },
+        "round_samples": 5,
+        "checksums": [
+          499999500000
+        ],
+        "live_after": [
+          0
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 0.571,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "nirqoba",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "63",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "720890",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "66",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "1034258",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "63",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "587119",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "67",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "695289",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "66",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "626108",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "attempts": [
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "nirqoba",
+      "repeat": 1,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\01_nirqoba.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.593,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_nirqoba_run1.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "nirqoba",
+      "repeat": 1,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\03_nirqoba.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.571,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_nirqoba_run1.txt"
+    }
+  ],
+  "configuration": {
+    "repeats": 1,
+    "tests": [
+      "01",
+      "03"
+    ],
+    "implementations": [
+      "nirqoba"
+    ],
+    "run_timeout_seconds": 600
+  }
+}

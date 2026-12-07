@@ -1,0 +1,7 @@
+struct P { int x; int y; }
+int function main() {
+    P p = {1, 2};
+    int q = p.x;
+    print(q);
+    return 0;
+}

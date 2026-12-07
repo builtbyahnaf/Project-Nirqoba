@@ -1,0 +1,33 @@
+Stress Test 2 - GC benchmark suite
+  benchmarks: 02, 03
+  languages:  nirqoba
+  repeats:    1
+
+Compiling:
+  compile 02 nirqoba  OK (0.2s)
+  compile 03 nirqoba  OK (0.1s)
+
+[02 nirqoba] OK in 0.18s
+
+[03 nirqoba] OK in 0.10s
+
+
+=== Test 02: Mark and sweep ===
+  nirqoba .
+
+=== Test 03: Cyclic graph reclamation ===
+  nirqoba .
+
+Results saved to: D:\Actual Project Files\Project Nirqoba\build\ab\check_release.json
+
+mark_and_sweep
+language      COLLECT_MS      BUILD_MS   TRAVERSE_MS
+----------------------------------------------------
+nirqoba           44.000       218.000         6.000
+
+cyclic_graph_reclamation
+language        BUILD_MS    COLLECT_MS
+--------------------------------------
+nirqoba           68.000         1.000
+
+All validation checks passed.

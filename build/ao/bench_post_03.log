@@ -1,0 +1,22 @@
+Stress Test 2 - GC benchmark suite
+  benchmarks: 03
+  languages:  nirqoba
+  repeats:    1
+
+Compiling:
+  compile 03 nirqoba  OK (0.1s)
+
+[03 nirqoba] OK in 0.11s
+
+
+=== Test 03: Cyclic graph reclamation ===
+  nirqoba .
+
+Results saved to: D:\Actual Project Files\Project Nirqoba\benchmarks\stress_test_2\benchmark_results.json
+
+cyclic_graph_reclamation
+language        BUILD_MS    COLLECT_MS
+--------------------------------------
+nirqoba           52.000        15.000
+
+All validation checks passed.

@@ -1,0 +1,7 @@
+struct Box { memory.owned_array<int> data; int tag; }
+int function main() {
+    var b = Box { data: memory.owned_array<int>(4), tag: 7 };
+    var c = b;
+    print(c.tag);
+    return 0;
+}

@@ -1,0 +1,4 @@
+int function main() {
+    var ptr int;
+    return 0;
+}
