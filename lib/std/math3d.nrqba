@@ -1,0 +1,22 @@
+module math3d;
+
+import math;
+
+// 3D linear algebra primitives for Vulkan rendering (`Vec3`, `Vec4`, `Mat4`).
+// All aggregates are `@repr(C)` with contiguous float32 storage matching
+// GLSL / SPIR-V std140/push-constant column-major layout (`sizeof(Mat4) == 64`).
+
+@repr(C)
+public struct Vec3 {
+    public float x;
+    public float y;
+    public float z;
+}
+
+@repr(C)
+public struct Vec4 {
+    public float x;
+    public float y;
+    public float z;
+    public float w;
+}
