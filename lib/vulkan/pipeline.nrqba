@@ -340,3 +340,53 @@ public class GraphicsPipeline {
         }
     }
 }
+// Creates one `VkFramebuffer` per swapchain image view.
+public list.List<vulkan_types.VkFramebuffer> function create_framebuffers(
+    borrow ptr vulkan.VulkanDevice dev,
+    borrow ptr swapchain.Swapchain sc,
+    vulkan_types.VkRenderPass render_pass
+) {
+    let int count = (*sc).image_count();
+    var list.List<vulkan_types.VkFramebuffer> fbs =
+        list.list_new<vulkan_types.VkFramebuffer>(count);
+    let vulkan.PFN_vkCreateFramebuffer fn_fb = (*dev).pfn_create_framebuffer;
+    var int i = 0;
+    while (i < count) {
+        var vulkan_types.VkImageView att = (*sc).image_view(i);
+        var vulkan_types.VkFramebufferCreateInfo info = vulkan_types.VkFramebufferCreateInfo {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+            pNext: nullptr,
+            flags: 0 as uint32,
+            renderPass: render_pass,
+            attachmentCount: 1 as uint32,
+            pAttachments: &att,
+            width: (*sc).width(),
+            height: (*sc).height(),
+            layers: 1 as uint32
+        };
+        @Nullable var vulkan_types.VkFramebuffer fb = nullptr;
+        let vulkan_types.VkResult res = fn_fb((*dev).handle, &info, nullptr, &fb);
+        if (res == vulkan_types.VK_SUCCESS && fb != nullptr) {
+            list.list_push<vulkan_types.VkFramebuffer>(&fbs, fb);
+        }
+        i = i + 1;
+    }
+    return fbs;
+}
+
+public void function destroy_framebuffers(
+    borrow ptr vulkan.VulkanDevice dev,
+    borrow mut ptr list.List<vulkan_types.VkFramebuffer> fbs
+) {
+    let int count = list.list_len<vulkan_types.VkFramebuffer>(fbs);
+    let vulkan.PFN_vkDestroyFramebuffer fn_dfb = (*dev).pfn_destroy_framebuffer;
+    var int i = 0;
+    while (i < count) {
+        let vulkan_types.VkFramebuffer fb = list.list_get<vulkan_types.VkFramebuffer>(fbs, i);
+        if (fb != nullptr) {
+            fn_dfb((*dev).handle, fb, nullptr);
+        }
+        i = i + 1;
+    }
+    list.list_clear<vulkan_types.VkFramebuffer>(fbs);
+}
