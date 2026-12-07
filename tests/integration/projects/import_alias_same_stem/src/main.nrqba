@@ -1,0 +1,14 @@
+import "dir_a/util" as util_a;
+import "dir_b/util" as util_b;
+
+int function main() {
+    var util_a.Tag a = util_a.Tag.create();
+    var util_b.Tag b = util_b.Tag.create();
+    print(a.get());
+    print(b.get());
+    print(util_a.compute(5));
+    print(util_b.compute(5));
+    print(util_a.OFFSET);
+    print(util_b.OFFSET);
+    return 0;
+}

@@ -1,0 +1,17 @@
+public const int OFFSET = 200;
+
+public class Tag {
+    private int val;
+
+    public static function create() -> Tag {
+        return Tag { val: 202 };
+    }
+
+    public int function get() {
+        return self.val;
+    }
+}
+
+public int function compute(int x) {
+    return x * 20;
+}
