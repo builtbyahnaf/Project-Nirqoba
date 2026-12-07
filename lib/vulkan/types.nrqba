@@ -300,3 +300,23 @@ public struct VkImageViewCreateInfo {
     public VkComponentMapping components;
     public VkImageSubresourceRange subresourceRange;
 }
+// Exact 40-byte `VkShaderModuleCreateInfo` and 48-byte `VkPipelineShaderStageCreateInfo`.
+@repr(C)
+public struct VkShaderModuleCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public uint64 codeSize;
+    public ptr uint32 pCode;
+}
+
+@repr(C)
+public struct VkPipelineShaderStageCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public VkFlags stage;
+    public VkShaderModule shader_module;
+    public CStr pName;
+    public ptr void pSpecializationInfo;
+}
