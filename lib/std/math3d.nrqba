@@ -200,3 +200,18 @@ public Vec4 function mat4_mul_vec4(Mat4 m, Vec4 v) {
         w: m.data[3] * v.x + m.data[7] * v.y + m.data[11] * v.z + m.data[15] * v.w
     };
 }
+public Mat4 function mat4_translate(Vec3 t) {
+    var Mat4 m = mat4_identity();
+    m.data[12] = t.x;
+    m.data[13] = t.y;
+    m.data[14] = t.z;
+    return m;
+}
+
+public Mat4 function mat4_scale(Vec3 s) {
+    var Mat4 m = mat4_identity();
+    m.data[0] = s.x;
+    m.data[5] = s.y;
+    m.data[10] = s.z;
+    return m;
+}
