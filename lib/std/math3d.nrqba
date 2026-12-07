@@ -215,3 +215,35 @@ public Mat4 function mat4_scale(Vec3 s) {
     m.data[10] = s.z;
     return m;
 }
+public Mat4 function mat4_rotate_x(float radians) {
+    let float c = math.cosf(radians);
+    let float s = math.sinf(radians);
+    var Mat4 m = mat4_identity();
+    m.data[5] = c;
+    m.data[6] = s;
+    m.data[9] = (0.0 as float) - s;
+    m.data[10] = c;
+    return m;
+}
+
+public Mat4 function mat4_rotate_y(float radians) {
+    let float c = math.cosf(radians);
+    let float s = math.sinf(radians);
+    var Mat4 m = mat4_identity();
+    m.data[0] = c;
+    m.data[2] = (0.0 as float) - s;
+    m.data[8] = s;
+    m.data[10] = c;
+    return m;
+}
+
+public Mat4 function mat4_rotate_z(float radians) {
+    let float c = math.cosf(radians);
+    let float s = math.sinf(radians);
+    var Mat4 m = mat4_identity();
+    m.data[0] = c;
+    m.data[1] = s;
+    m.data[4] = (0.0 as float) - s;
+    m.data[5] = c;
+    return m;
+}
