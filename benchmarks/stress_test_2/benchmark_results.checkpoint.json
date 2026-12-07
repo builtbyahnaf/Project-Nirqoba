@@ -1,6 +1,6 @@
 {
   "metadata": {
-    "generated_at": "2026-11-23T02:42:11.571079+06:00",
+    "generated_at": "2026-12-07T19:28:09.038972+06:00",
     "host": "DESKTOP-VO51V7J",
     "os": "Microsoft Windows 11 Pro 10.0.26300",
     "architecture": "AMD64",
@@ -8,10 +8,10 @@
     "logical_processors": 12,
     "memory_bytes": 16890978304,
     "python": "3.12.7",
-    "git_revision": "1b97d57260664658cf9997438c4e9a6087fda8d5",
+    "git_revision": "e5691160a2a2a960241a538b9a4f6194f0c6d0c0",
     "git_dirty": true,
     "compilers": {
-      "nirqoba": "nirqoba compiler version 0.660-beta (Phase 10)",
+      "nirqoba": "Nirqoba compiler version 0.995-prerelease (Phase 19)",
       "msvc": "Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64",
       "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
       "java": "openjdk version \"17.0.20.1\" 2026-08-18"
@@ -26,31 +26,31 @@
       "nirqoba": {
         "metrics": {
           "ALLOC_MS": {
-            "samples": 5,
-            "median": 5.0,
-            "mean": 5.4,
-            "min": 5.0,
-            "max": 6.0,
-            "stdev": 0.5477
+            "samples": 15,
+            "median": 7.0,
+            "mean": 7.3333,
+            "min": 6.0,
+            "max": 11.0,
+            "stdev": 1.6762
           },
           "TRAVERSE_MS": {
-            "samples": 5,
+            "samples": 15,
             "median": 3.0,
-            "mean": 3.0,
-            "min": 3.0,
-            "max": 3.0,
-            "stdev": 0.0
+            "mean": 2.8,
+            "min": 1.0,
+            "max": 4.0,
+            "stdev": 0.8619
           },
           "COLLECT_MS": {
-            "samples": 5,
+            "samples": 15,
             "median": 0.0,
-            "mean": 0.0,
+            "mean": 0.2667,
             "min": 0.0,
-            "max": 0.0,
-            "stdev": 0.0
+            "max": 2.0,
+            "stdev": 0.5936
           }
         },
-        "round_samples": 5,
+        "round_samples": 15,
         "checksums": [
           499999500000
         ],
@@ -60,7 +60,7 @@
         "runs": [
           {
             "repeat": 1,
-            "wall_seconds": 0.142,
+            "wall_seconds": 0.173,
             "globals": {
               "TEST": "managed_object_allocation",
               "IMPL": "nirqoba",
@@ -71,28 +71,28 @@
             "rounds": [
               {
                 "ROUND": 0,
-                "ALLOC_MS": "5",
-                "TRAVERSE_MS": "3",
+                "ALLOC_MS": "10",
+                "TRAVERSE_MS": "2",
                 "COLLECT_MS": "0",
-                "COLLECT_CYCLES": "337461",
+                "COLLECT_CYCLES": "523432",
                 "CHECKSUM": "499999500000",
                 "LIVE_AFTER": "0"
               },
               {
                 "ROUND": 1,
-                "ALLOC_MS": "5",
-                "TRAVERSE_MS": "3",
-                "COLLECT_MS": "0",
-                "COLLECT_CYCLES": "382604",
+                "ALLOC_MS": "11",
+                "TRAVERSE_MS": "4",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "433047",
                 "CHECKSUM": "499999500000",
                 "LIVE_AFTER": "0"
               },
               {
                 "ROUND": 2,
-                "ALLOC_MS": "5",
+                "ALLOC_MS": "6",
                 "TRAVERSE_MS": "3",
-                "COLLECT_MS": "0",
-                "COLLECT_CYCLES": "389212",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "592010",
                 "CHECKSUM": "499999500000",
                 "LIVE_AFTER": "0"
               },
@@ -101,7 +101,65 @@
                 "ALLOC_MS": "6",
                 "TRAVERSE_MS": "3",
                 "COLLECT_MS": "0",
-                "COLLECT_CYCLES": "385430",
+                "COLLECT_CYCLES": "400737",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "ALLOC_MS": "9",
+                "TRAVERSE_MS": "4",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "736603",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          },
+          {
+            "repeat": 2,
+            "wall_seconds": 0.102,
+            "globals": {
+              "TEST": "managed_object_allocation",
+              "IMPL": "nirqoba",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "ALLOC_MS": "8",
+                "TRAVERSE_MS": "2",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "374926",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "ALLOC_MS": "6",
+                "TRAVERSE_MS": "3",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "395631",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "ALLOC_MS": "6",
+                "TRAVERSE_MS": "3",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "333155",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "ALLOC_MS": "7",
+                "TRAVERSE_MS": "3",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "450754",
                 "CHECKSUM": "499999500000",
                 "LIVE_AFTER": "0"
               },
@@ -110,9 +168,851 @@
                 "ALLOC_MS": "6",
                 "TRAVERSE_MS": "3",
                 "COLLECT_MS": "0",
-                "COLLECT_CYCLES": "391296",
+                "COLLECT_CYCLES": "341892",
                 "CHECKSUM": "499999500000",
                 "LIVE_AFTER": "0"
+              }
+            ]
+          },
+          {
+            "repeat": 3,
+            "wall_seconds": 0.11,
+            "globals": {
+              "TEST": "managed_object_allocation",
+              "IMPL": "nirqoba",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "ALLOC_MS": "6",
+                "TRAVERSE_MS": "4",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "490477",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "ALLOC_MS": "7",
+                "TRAVERSE_MS": "2",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "347315",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "ALLOC_MS": "6",
+                "TRAVERSE_MS": "3",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "354325",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "ALLOC_MS": "7",
+                "TRAVERSE_MS": "2",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "653033",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "ALLOC_MS": "9",
+                "TRAVERSE_MS": "1",
+                "COLLECT_MS": "2",
+                "COLLECT_CYCLES": "481632",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          }
+        ]
+      },
+      "c": {
+        "metrics": {
+          "ALLOC_MS": {
+            "samples": 15,
+            "median": 43.539,
+            "mean": 45.3905,
+            "min": 38.279,
+            "max": 62.069,
+            "stdev": 7.1627
+          },
+          "TRAVERSE_MS": {
+            "samples": 15,
+            "median": 7.975,
+            "mean": 8.2195,
+            "min": 7.464,
+            "max": 9.438,
+            "stdev": 0.5854
+          },
+          "COLLECT_MS": {
+            "samples": 15,
+            "median": 27.045,
+            "mean": 27.94,
+            "min": 22.141,
+            "max": 39.731,
+            "stdev": 4.8465
+          }
+        },
+        "round_samples": 15,
+        "checksums": [
+          499999500000
+        ],
+        "live_after": [
+          0
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 1.06,
+            "globals": {
+              "TEST": "managed_object_allocation",
+              "IMPL": "c",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "ALLOC_MS": "40.770",
+                "TRAVERSE_MS": "8.930",
+                "COLLECT_MS": "23.668",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "ALLOC_MS": "41.189",
+                "TRAVERSE_MS": "7.882",
+                "COLLECT_MS": "31.994",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "ALLOC_MS": "57.837",
+                "TRAVERSE_MS": "9.438",
+                "COLLECT_MS": "34.171",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "ALLOC_MS": "49.221",
+                "TRAVERSE_MS": "8.491",
+                "COLLECT_MS": "27.045",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "ALLOC_MS": "41.296",
+                "TRAVERSE_MS": "7.580",
+                "COLLECT_MS": "26.455",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          },
+          {
+            "repeat": 2,
+            "wall_seconds": 0.624,
+            "globals": {
+              "TEST": "managed_object_allocation",
+              "IMPL": "c",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "ALLOC_MS": "62.069",
+                "TRAVERSE_MS": "8.343",
+                "COLLECT_MS": "29.988",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "ALLOC_MS": "44.696",
+                "TRAVERSE_MS": "8.185",
+                "COLLECT_MS": "31.126",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "ALLOC_MS": "53.533",
+                "TRAVERSE_MS": "9.003",
+                "COLLECT_MS": "28.979",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "ALLOC_MS": "43.539",
+                "TRAVERSE_MS": "7.679",
+                "COLLECT_MS": "25.238",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "ALLOC_MS": "38.279",
+                "TRAVERSE_MS": "7.892",
+                "COLLECT_MS": "23.536",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          },
+          {
+            "repeat": 3,
+            "wall_seconds": 0.548,
+            "globals": {
+              "TEST": "managed_object_allocation",
+              "IMPL": "c",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "ALLOC_MS": "44.285",
+                "TRAVERSE_MS": "7.975",
+                "COLLECT_MS": "23.011",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "ALLOC_MS": "38.942",
+                "TRAVERSE_MS": "7.746",
+                "COLLECT_MS": "22.141",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "ALLOC_MS": "39.846",
+                "TRAVERSE_MS": "7.464",
+                "COLLECT_MS": "24.307",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "ALLOC_MS": "40.992",
+                "TRAVERSE_MS": "7.957",
+                "COLLECT_MS": "27.710",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "ALLOC_MS": "44.364",
+                "TRAVERSE_MS": "8.727",
+                "COLLECT_MS": "39.731",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          }
+        ]
+      },
+      "cpp": {
+        "metrics": {
+          "ALLOC_MS": {
+            "samples": 15,
+            "median": 38.892,
+            "mean": 43.3525,
+            "min": 36.153,
+            "max": 61.208,
+            "stdev": 7.9193
+          },
+          "TRAVERSE_MS": {
+            "samples": 15,
+            "median": 7.017,
+            "mean": 7.3977,
+            "min": 6.471,
+            "max": 9.242,
+            "stdev": 0.8825
+          },
+          "COLLECT_MS": {
+            "samples": 15,
+            "median": 24.323,
+            "mean": 25.9736,
+            "min": 22.267,
+            "max": 35.513,
+            "stdev": 4.1402
+          }
+        },
+        "round_samples": 15,
+        "checksums": [
+          499999500000
+        ],
+        "live_after": [
+          0
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 0.971,
+            "globals": {
+              "TEST": "managed_object_allocation",
+              "IMPL": "cpp",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "ALLOC_MS": "36.871",
+                "TRAVERSE_MS": "6.471",
+                "COLLECT_MS": "23.437",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "ALLOC_MS": "43.800",
+                "TRAVERSE_MS": "9.096",
+                "COLLECT_MS": "35.513",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "ALLOC_MS": "61.208",
+                "TRAVERSE_MS": "8.260",
+                "COLLECT_MS": "30.759",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "ALLOC_MS": "45.654",
+                "TRAVERSE_MS": "8.052",
+                "COLLECT_MS": "27.444",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "ALLOC_MS": "56.406",
+                "TRAVERSE_MS": "9.242",
+                "COLLECT_MS": "26.408",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          },
+          {
+            "repeat": 2,
+            "wall_seconds": 0.533,
+            "globals": {
+              "TEST": "managed_object_allocation",
+              "IMPL": "cpp",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "ALLOC_MS": "41.635",
+                "TRAVERSE_MS": "7.471",
+                "COLLECT_MS": "23.525",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "ALLOC_MS": "50.625",
+                "TRAVERSE_MS": "6.801",
+                "COLLECT_MS": "22.267",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "ALLOC_MS": "36.153",
+                "TRAVERSE_MS": "7.017",
+                "COLLECT_MS": "22.379",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "ALLOC_MS": "36.811",
+                "TRAVERSE_MS": "6.968",
+                "COLLECT_MS": "24.753",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "ALLOC_MS": "37.098",
+                "TRAVERSE_MS": "6.665",
+                "COLLECT_MS": "26.820",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          },
+          {
+            "repeat": 3,
+            "wall_seconds": 0.525,
+            "globals": {
+              "TEST": "managed_object_allocation",
+              "IMPL": "cpp",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "ALLOC_MS": "38.892",
+                "TRAVERSE_MS": "6.854",
+                "COLLECT_MS": "24.323",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "ALLOC_MS": "37.430",
+                "TRAVERSE_MS": "7.569",
+                "COLLECT_MS": "23.029",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "ALLOC_MS": "50.517",
+                "TRAVERSE_MS": "7.059",
+                "COLLECT_MS": "23.340",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "ALLOC_MS": "38.337",
+                "TRAVERSE_MS": "6.679",
+                "COLLECT_MS": "22.446",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "ALLOC_MS": "38.851",
+                "TRAVERSE_MS": "6.762",
+                "COLLECT_MS": "33.161",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          }
+        ]
+      },
+      "rust": {
+        "metrics": {
+          "ALLOC_MS": {
+            "samples": 15,
+            "median": 45.928,
+            "mean": 45.7519,
+            "min": 38.908,
+            "max": 54.442,
+            "stdev": 5.3806
+          },
+          "TRAVERSE_MS": {
+            "samples": 15,
+            "median": 7.302,
+            "mean": 7.4971,
+            "min": 6.274,
+            "max": 9.867,
+            "stdev": 0.9381
+          },
+          "COLLECT_MS": {
+            "samples": 15,
+            "median": 23.995,
+            "mean": 24.6619,
+            "min": 22.589,
+            "max": 29.397,
+            "stdev": 1.8199
+          }
+        },
+        "round_samples": 15,
+        "checksums": [
+          499999500000
+        ],
+        "live_after": [
+          0
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 0.681,
+            "globals": {
+              "TEST": "managed_object_allocation",
+              "IMPL": "rust",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "ALLOC_MS": "48.610",
+                "TRAVERSE_MS": "7.989",
+                "COLLECT_MS": "26.205",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "ALLOC_MS": "54.442",
+                "TRAVERSE_MS": "7.802",
+                "COLLECT_MS": "29.397",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "ALLOC_MS": "51.107",
+                "TRAVERSE_MS": "8.395",
+                "COLLECT_MS": "23.867",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "ALLOC_MS": "41.046",
+                "TRAVERSE_MS": "6.977",
+                "COLLECT_MS": "26.387",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "ALLOC_MS": "49.672",
+                "TRAVERSE_MS": "7.202",
+                "COLLECT_MS": "24.001",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          },
+          {
+            "repeat": 2,
+            "wall_seconds": 0.541,
+            "globals": {
+              "TEST": "managed_object_allocation",
+              "IMPL": "rust",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "ALLOC_MS": "40.609",
+                "TRAVERSE_MS": "6.456",
+                "COLLECT_MS": "22.784",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "ALLOC_MS": "45.928",
+                "TRAVERSE_MS": "7.575",
+                "COLLECT_MS": "23.451",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "ALLOC_MS": "48.587",
+                "TRAVERSE_MS": "7.212",
+                "COLLECT_MS": "25.555",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "ALLOC_MS": "40.450",
+                "TRAVERSE_MS": "7.302",
+                "COLLECT_MS": "23.626",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "ALLOC_MS": "39.538",
+                "TRAVERSE_MS": "6.697",
+                "COLLECT_MS": "23.361",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          },
+          {
+            "repeat": 3,
+            "wall_seconds": 0.578,
+            "globals": {
+              "TEST": "managed_object_allocation",
+              "IMPL": "rust",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "ALLOC_MS": "54.291",
+                "TRAVERSE_MS": "9.867",
+                "COLLECT_MS": "23.995",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "ALLOC_MS": "40.321",
+                "TRAVERSE_MS": "6.525",
+                "COLLECT_MS": "23.387",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "ALLOC_MS": "38.908",
+                "TRAVERSE_MS": "6.274",
+                "COLLECT_MS": "22.589",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "ALLOC_MS": "44.944",
+                "TRAVERSE_MS": "8.414",
+                "COLLECT_MS": "26.210",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "ALLOC_MS": "47.825",
+                "TRAVERSE_MS": "7.769",
+                "COLLECT_MS": "25.113",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          }
+        ]
+      },
+      "java": {
+        "metrics": {
+          "ALLOC_MS": {
+            "samples": 15,
+            "median": 3.733,
+            "mean": 3.6948,
+            "min": 2.874,
+            "max": 4.874,
+            "stdev": 0.6803
+          },
+          "TRAVERSE_MS": {
+            "samples": 15,
+            "median": 2.413,
+            "mean": 2.6455,
+            "min": 2.075,
+            "max": 3.733,
+            "stdev": 0.5734
+          },
+          "COLLECT_MS": {
+            "samples": 15,
+            "median": 8.539,
+            "mean": 8.5065,
+            "min": 7.58,
+            "max": 9.782,
+            "stdev": 0.7136
+          }
+        },
+        "round_samples": 15,
+        "checksums": [
+          499999500000
+        ],
+        "live_after": [
+          -1
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 0.277,
+            "globals": {
+              "TEST": "managed_object_allocation",
+              "IMPL": "java",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "ALLOC_MS": "4.057",
+                "TRAVERSE_MS": "2.204",
+                "COLLECT_MS": "7.740",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "-1"
+              },
+              {
+                "ROUND": 1,
+                "ALLOC_MS": "3.645",
+                "TRAVERSE_MS": "2.433",
+                "COLLECT_MS": "8.823",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "-1"
+              },
+              {
+                "ROUND": 2,
+                "ALLOC_MS": "3.071",
+                "TRAVERSE_MS": "2.231",
+                "COLLECT_MS": "7.765",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "-1"
+              },
+              {
+                "ROUND": 3,
+                "ALLOC_MS": "2.900",
+                "TRAVERSE_MS": "2.075",
+                "COLLECT_MS": "7.580",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "-1"
+              },
+              {
+                "ROUND": 4,
+                "ALLOC_MS": "4.130",
+                "TRAVERSE_MS": "3.234",
+                "COLLECT_MS": "8.539",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "-1"
+              }
+            ]
+          },
+          {
+            "repeat": 2,
+            "wall_seconds": 0.244,
+            "globals": {
+              "TEST": "managed_object_allocation",
+              "IMPL": "java",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "ALLOC_MS": "3.963",
+                "TRAVERSE_MS": "2.377",
+                "COLLECT_MS": "7.610",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "-1"
+              },
+              {
+                "ROUND": 1,
+                "ALLOC_MS": "2.874",
+                "TRAVERSE_MS": "3.716",
+                "COLLECT_MS": "9.734",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "-1"
+              },
+              {
+                "ROUND": 2,
+                "ALLOC_MS": "4.631",
+                "TRAVERSE_MS": "2.830",
+                "COLLECT_MS": "8.711",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "-1"
+              },
+              {
+                "ROUND": 3,
+                "ALLOC_MS": "2.929",
+                "TRAVERSE_MS": "2.251",
+                "COLLECT_MS": "8.344",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "-1"
+              },
+              {
+                "ROUND": 4,
+                "ALLOC_MS": "2.885",
+                "TRAVERSE_MS": "2.222",
+                "COLLECT_MS": "8.425",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "-1"
+              }
+            ]
+          },
+          {
+            "repeat": 3,
+            "wall_seconds": 0.264,
+            "globals": {
+              "TEST": "managed_object_allocation",
+              "IMPL": "java",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "ALLOC_MS": "4.563",
+                "TRAVERSE_MS": "3.733",
+                "COLLECT_MS": "9.782",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "-1"
+              },
+              {
+                "ROUND": 1,
+                "ALLOC_MS": "3.359",
+                "TRAVERSE_MS": "2.437",
+                "COLLECT_MS": "8.674",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "-1"
+              },
+              {
+                "ROUND": 2,
+                "ALLOC_MS": "3.808",
+                "TRAVERSE_MS": "2.204",
+                "COLLECT_MS": "7.881",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "-1"
+              },
+              {
+                "ROUND": 3,
+                "ALLOC_MS": "3.733",
+                "TRAVERSE_MS": "2.413",
+                "COLLECT_MS": "8.746",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "-1"
+              },
+              {
+                "ROUND": 4,
+                "ALLOC_MS": "4.874",
+                "TRAVERSE_MS": "3.322",
+                "COLLECT_MS": "9.243",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "-1"
               }
             ]
           }
@@ -123,31 +1023,31 @@
       "nirqoba": {
         "metrics": {
           "COLLECT_MS": {
-            "samples": 5,
-            "median": 30.0,
-            "mean": 30.0,
-            "min": 29.0,
-            "max": 31.0,
-            "stdev": 0.7071
+            "samples": 15,
+            "median": 70.0,
+            "mean": 76.8667,
+            "min": 63.0,
+            "max": 107.0,
+            "stdev": 16.2519
           },
           "BUILD_MS": {
-            "samples": 1,
-            "median": 21.0,
-            "mean": 21.0,
-            "min": 21.0,
-            "max": 21.0,
-            "stdev": 0.0
+            "samples": 3,
+            "median": 30.0,
+            "mean": 31.3333,
+            "min": 30.0,
+            "max": 34.0,
+            "stdev": 2.3094
           },
           "TRAVERSE_MS": {
-            "samples": 1,
-            "median": 5.0,
-            "mean": 5.0,
+            "samples": 3,
+            "median": 8.0,
+            "mean": 7.6667,
             "min": 5.0,
-            "max": 5.0,
-            "stdev": 0.0
+            "max": 10.0,
+            "stdev": 2.5166
           }
         },
-        "round_samples": 5,
+        "round_samples": 15,
         "checksums": [
           2199022206976
         ],
@@ -157,7 +1057,7 @@
         "runs": [
           {
             "repeat": 1,
-            "wall_seconds": 1.304,
+            "wall_seconds": 2.937,
             "globals": {
               "TEST": "mark_and_sweep",
               "IMPL": "nirqoba",
@@ -165,7 +1065,103 @@
               "WARMUP_BATCHES": "3",
               "COLLECT_BATCH": "5",
               "MEASURE_ROUNDS": "5",
-              "BUILD_MS": "21",
+              "BUILD_MS": "30",
+              "TRAVERSE_MS": "8",
+              "CHECKSUM": "2199022206976",
+              "ROOT_VALUE": "1"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "COLLECT_MS": "67",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 1,
+                "COLLECT_MS": "64",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 2,
+                "COLLECT_MS": "65",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 3,
+                "COLLECT_MS": "70",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 4,
+                "COLLECT_MS": "64",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              }
+            ]
+          },
+          {
+            "repeat": 2,
+            "wall_seconds": 3.113,
+            "globals": {
+              "TEST": "mark_and_sweep",
+              "IMPL": "nirqoba",
+              "OBJECTS": "2097151",
+              "WARMUP_BATCHES": "3",
+              "COLLECT_BATCH": "5",
+              "MEASURE_ROUNDS": "5",
+              "BUILD_MS": "30",
+              "TRAVERSE_MS": "10",
+              "CHECKSUM": "2199022206976",
+              "ROOT_VALUE": "1"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "COLLECT_MS": "71",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 1,
+                "COLLECT_MS": "65",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 2,
+                "COLLECT_MS": "63",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 3,
+                "COLLECT_MS": "63",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 4,
+                "COLLECT_MS": "70",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              }
+            ]
+          },
+          {
+            "repeat": 3,
+            "wall_seconds": 4.031,
+            "globals": {
+              "TEST": "mark_and_sweep",
+              "IMPL": "nirqoba",
+              "OBJECTS": "2097151",
+              "WARMUP_BATCHES": "3",
+              "COLLECT_BATCH": "5",
+              "MEASURE_ROUNDS": "5",
+              "BUILD_MS": "34",
               "TRAVERSE_MS": "5",
               "CHECKSUM": "2199022206976",
               "ROOT_VALUE": "1"
@@ -173,31 +1169,743 @@
             "rounds": [
               {
                 "ROUND": 0,
-                "COLLECT_MS": "30",
+                "COLLECT_MS": "102",
                 "LIVE_AFTER": "2097151",
                 "COLLECTIONS_DELTA": "5"
               },
               {
                 "ROUND": 1,
-                "COLLECT_MS": "31",
+                "COLLECT_MS": "91",
                 "LIVE_AFTER": "2097151",
                 "COLLECTIONS_DELTA": "5"
               },
               {
                 "ROUND": 2,
-                "COLLECT_MS": "30",
+                "COLLECT_MS": "91",
                 "LIVE_AFTER": "2097151",
                 "COLLECTIONS_DELTA": "5"
               },
               {
                 "ROUND": 3,
-                "COLLECT_MS": "29",
+                "COLLECT_MS": "107",
                 "LIVE_AFTER": "2097151",
                 "COLLECTIONS_DELTA": "5"
               },
               {
                 "ROUND": 4,
-                "COLLECT_MS": "30",
+                "COLLECT_MS": "100",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              }
+            ]
+          }
+        ]
+      },
+      "c": {
+        "metrics": {
+          "COLLECT_MS": {
+            "samples": 15,
+            "median": 59.229,
+            "mean": 60.1359,
+            "min": 55.757,
+            "max": 66.409,
+            "stdev": 3.7135
+          },
+          "BUILD_MS": {
+            "samples": 3,
+            "median": 52.676,
+            "mean": 49.7277,
+            "min": 43.547,
+            "max": 52.96,
+            "stdev": 5.3545
+          },
+          "TRAVERSE_MS": {
+            "samples": 3,
+            "median": 28.163,
+            "mean": 26.2087,
+            "min": 19.495,
+            "max": 30.968,
+            "stdev": 5.981
+          }
+        },
+        "round_samples": 15,
+        "checksums": [
+          2199022206976
+        ],
+        "live_after": [
+          2097151
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 3.471,
+            "globals": {
+              "TEST": "mark_and_sweep",
+              "IMPL": "c",
+              "OBJECTS": "2097151",
+              "WARMUP_BATCHES": "3",
+              "COLLECT_BATCH": "5",
+              "MEASURE_ROUNDS": "5",
+              "BUILD_MS": "52.960",
+              "TRAVERSE_MS": "30.968",
+              "CHECKSUM": "2199022206976"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "COLLECT_MS": "65.130",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 1,
+                "COLLECT_MS": "63.158",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 2,
+                "COLLECT_MS": "59.229",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 3,
+                "COLLECT_MS": "57.396",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 4,
+                "COLLECT_MS": "57.096",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              }
+            ]
+          },
+          {
+            "repeat": 2,
+            "wall_seconds": 2.598,
+            "globals": {
+              "TEST": "mark_and_sweep",
+              "IMPL": "c",
+              "OBJECTS": "2097151",
+              "WARMUP_BATCHES": "3",
+              "COLLECT_BATCH": "5",
+              "MEASURE_ROUNDS": "5",
+              "BUILD_MS": "43.547",
+              "TRAVERSE_MS": "28.163",
+              "CHECKSUM": "2199022206976"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "COLLECT_MS": "55.757",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 1,
+                "COLLECT_MS": "65.836",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 2,
+                "COLLECT_MS": "59.769",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 3,
+                "COLLECT_MS": "55.915",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 4,
+                "COLLECT_MS": "63.077",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              }
+            ]
+          },
+          {
+            "repeat": 3,
+            "wall_seconds": 2.569,
+            "globals": {
+              "TEST": "mark_and_sweep",
+              "IMPL": "c",
+              "OBJECTS": "2097151",
+              "WARMUP_BATCHES": "3",
+              "COLLECT_BATCH": "5",
+              "MEASURE_ROUNDS": "5",
+              "BUILD_MS": "52.676",
+              "TRAVERSE_MS": "19.495",
+              "CHECKSUM": "2199022206976"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "COLLECT_MS": "66.409",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 1,
+                "COLLECT_MS": "57.666",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 2,
+                "COLLECT_MS": "59.009",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 3,
+                "COLLECT_MS": "60.494",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 4,
+                "COLLECT_MS": "56.098",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              }
+            ]
+          }
+        ]
+      },
+      "cpp": {
+        "metrics": {
+          "COLLECT_MS": {
+            "samples": 15,
+            "median": 54.109,
+            "mean": 53.7083,
+            "min": 45.346,
+            "max": 66.199,
+            "stdev": 5.225
+          },
+          "BUILD_MS": {
+            "samples": 3,
+            "median": 39.069,
+            "mean": 40.4677,
+            "min": 36.997,
+            "max": 45.337,
+            "stdev": 4.3424
+          },
+          "TRAVERSE_MS": {
+            "samples": 3,
+            "median": 32.352,
+            "mean": 30.8783,
+            "min": 20.682,
+            "max": 39.601,
+            "stdev": 9.5452
+          }
+        },
+        "round_samples": 15,
+        "checksums": [
+          2199022206976
+        ],
+        "live_after": [
+          2097151
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 3.086,
+            "globals": {
+              "TEST": "mark_and_sweep",
+              "IMPL": "cpp",
+              "OBJECTS": "2097151",
+              "WARMUP_BATCHES": "3",
+              "COLLECT_BATCH": "5",
+              "MEASURE_ROUNDS": "5",
+              "BUILD_MS": "39.069",
+              "TRAVERSE_MS": "20.682",
+              "CHECKSUM": "2199022206976"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "COLLECT_MS": "55.039",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 1,
+                "COLLECT_MS": "53.336",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 2,
+                "COLLECT_MS": "53.699",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 3,
+                "COLLECT_MS": "54.992",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 4,
+                "COLLECT_MS": "50.788",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              }
+            ]
+          },
+          {
+            "repeat": 2,
+            "wall_seconds": 2.465,
+            "globals": {
+              "TEST": "mark_and_sweep",
+              "IMPL": "cpp",
+              "OBJECTS": "2097151",
+              "WARMUP_BATCHES": "3",
+              "COLLECT_BATCH": "5",
+              "MEASURE_ROUNDS": "5",
+              "BUILD_MS": "36.997",
+              "TRAVERSE_MS": "39.601",
+              "CHECKSUM": "2199022206976"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "COLLECT_MS": "59.084",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 1,
+                "COLLECT_MS": "52.868",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 2,
+                "COLLECT_MS": "66.199",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 3,
+                "COLLECT_MS": "54.109",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 4,
+                "COLLECT_MS": "54.392",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              }
+            ]
+          },
+          {
+            "repeat": 3,
+            "wall_seconds": 2.22,
+            "globals": {
+              "TEST": "mark_and_sweep",
+              "IMPL": "cpp",
+              "OBJECTS": "2097151",
+              "WARMUP_BATCHES": "3",
+              "COLLECT_BATCH": "5",
+              "MEASURE_ROUNDS": "5",
+              "BUILD_MS": "45.337",
+              "TRAVERSE_MS": "32.352",
+              "CHECKSUM": "2199022206976"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "COLLECT_MS": "56.831",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 1,
+                "COLLECT_MS": "55.539",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 2,
+                "COLLECT_MS": "47.848",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 3,
+                "COLLECT_MS": "45.554",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 4,
+                "COLLECT_MS": "45.346",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              }
+            ]
+          }
+        ]
+      },
+      "rust": {
+        "metrics": {
+          "COLLECT_MS": {
+            "samples": 15,
+            "median": 52.223,
+            "mean": 54.9015,
+            "min": 45.178,
+            "max": 64.97,
+            "stdev": 7.0316
+          },
+          "BUILD_MS": {
+            "samples": 3,
+            "median": 31.381,
+            "mean": 31.469,
+            "min": 30.567,
+            "max": 32.459,
+            "stdev": 0.9491
+          },
+          "TRAVERSE_MS": {
+            "samples": 3,
+            "median": 10.383,
+            "mean": 10.4607,
+            "min": 9.71,
+            "max": 11.289,
+            "stdev": 0.7924
+          }
+        },
+        "round_samples": 15,
+        "checksums": [
+          2199022206976
+        ],
+        "live_after": [
+          2097151
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 3.2,
+            "globals": {
+              "TEST": "mark_and_sweep",
+              "IMPL": "rust",
+              "OBJECTS": "2097151",
+              "WARMUP_BATCHES": "3",
+              "COLLECT_BATCH": "5",
+              "MEASURE_ROUNDS": "5",
+              "BUILD_MS": "30.567",
+              "TRAVERSE_MS": "9.710",
+              "CHECKSUM": "2199022206976"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "COLLECT_MS": "45.178",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 1,
+                "COLLECT_MS": "46.484",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 2,
+                "COLLECT_MS": "47.275",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 3,
+                "COLLECT_MS": "51.605",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 4,
+                "COLLECT_MS": "50.128",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              }
+            ]
+          },
+          {
+            "repeat": 2,
+            "wall_seconds": 2.361,
+            "globals": {
+              "TEST": "mark_and_sweep",
+              "IMPL": "rust",
+              "OBJECTS": "2097151",
+              "WARMUP_BATCHES": "3",
+              "COLLECT_BATCH": "5",
+              "MEASURE_ROUNDS": "5",
+              "BUILD_MS": "32.459",
+              "TRAVERSE_MS": "10.383",
+              "CHECKSUM": "2199022206976"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "COLLECT_MS": "62.159",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 1,
+                "COLLECT_MS": "64.970",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 2,
+                "COLLECT_MS": "52.223",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 3,
+                "COLLECT_MS": "48.661",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 4,
+                "COLLECT_MS": "49.802",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              }
+            ]
+          },
+          {
+            "repeat": 3,
+            "wall_seconds": 2.336,
+            "globals": {
+              "TEST": "mark_and_sweep",
+              "IMPL": "rust",
+              "OBJECTS": "2097151",
+              "WARMUP_BATCHES": "3",
+              "COLLECT_BATCH": "5",
+              "MEASURE_ROUNDS": "5",
+              "BUILD_MS": "31.381",
+              "TRAVERSE_MS": "11.289",
+              "CHECKSUM": "2199022206976"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "COLLECT_MS": "57.359",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 1,
+                "COLLECT_MS": "61.888",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 2,
+                "COLLECT_MS": "61.789",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 3,
+                "COLLECT_MS": "60.310",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 4,
+                "COLLECT_MS": "63.692",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              }
+            ]
+          }
+        ]
+      },
+      "java": {
+        "metrics": {
+          "COLLECT_MS": {
+            "samples": 15,
+            "median": 86.633,
+            "mean": 88.6409,
+            "min": 77.09,
+            "max": 106.05,
+            "stdev": 8.6266
+          },
+          "BUILD_MS": {
+            "samples": 3,
+            "median": 20.688,
+            "mean": 25.6753,
+            "min": 18.256,
+            "max": 38.082,
+            "stdev": 10.8131
+          },
+          "TRAVERSE_MS": {
+            "samples": 3,
+            "median": 7.743,
+            "mean": 7.5167,
+            "min": 6.063,
+            "max": 8.744,
+            "stdev": 1.3548
+          }
+        },
+        "round_samples": 15,
+        "checksums": [
+          2199022206976
+        ],
+        "live_after": [
+          2097151
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 3.988,
+            "globals": {
+              "TEST": "mark_and_sweep",
+              "IMPL": "java",
+              "OBJECTS": "2097151",
+              "WARMUP_BATCHES": "3",
+              "COLLECT_BATCH": "5",
+              "MEASURE_ROUNDS": "5",
+              "BUILD_MS": "38.082",
+              "TRAVERSE_MS": "8.744",
+              "CHECKSUM": "2199022206976"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "COLLECT_MS": "86.633",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 1,
+                "COLLECT_MS": "97.412",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 2,
+                "COLLECT_MS": "83.430",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 3,
+                "COLLECT_MS": "95.301",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 4,
+                "COLLECT_MS": "99.292",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              }
+            ]
+          },
+          {
+            "repeat": 2,
+            "wall_seconds": 3.655,
+            "globals": {
+              "TEST": "mark_and_sweep",
+              "IMPL": "java",
+              "OBJECTS": "2097151",
+              "WARMUP_BATCHES": "3",
+              "COLLECT_BATCH": "5",
+              "MEASURE_ROUNDS": "5",
+              "BUILD_MS": "18.256",
+              "TRAVERSE_MS": "7.743",
+              "CHECKSUM": "2199022206976"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "COLLECT_MS": "106.050",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 1,
+                "COLLECT_MS": "86.723",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 2,
+                "COLLECT_MS": "77.090",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 3,
+                "COLLECT_MS": "83.791",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 4,
+                "COLLECT_MS": "84.058",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              }
+            ]
+          },
+          {
+            "repeat": 3,
+            "wall_seconds": 3.707,
+            "globals": {
+              "TEST": "mark_and_sweep",
+              "IMPL": "java",
+              "OBJECTS": "2097151",
+              "WARMUP_BATCHES": "3",
+              "COLLECT_BATCH": "5",
+              "MEASURE_ROUNDS": "5",
+              "BUILD_MS": "20.688",
+              "TRAVERSE_MS": "6.063",
+              "CHECKSUM": "2199022206976"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "COLLECT_MS": "90.410",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 1,
+                "COLLECT_MS": "79.266",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 2,
+                "COLLECT_MS": "78.903",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 3,
+                "COLLECT_MS": "83.645",
+                "LIVE_AFTER": "2097151",
+                "COLLECTIONS_DELTA": "5"
+              },
+              {
+                "ROUND": 4,
+                "COLLECT_MS": "97.609",
                 "LIVE_AFTER": "2097151",
                 "COLLECTIONS_DELTA": "5"
               }
@@ -210,23 +1918,23 @@
       "nirqoba": {
         "metrics": {
           "BUILD_MS": {
-            "samples": 5,
-            "median": 5.0,
-            "mean": 5.0,
+            "samples": 15,
+            "median": 6.0,
+            "mean": 6.2667,
             "min": 5.0,
-            "max": 5.0,
-            "stdev": 0.0
+            "max": 9.0,
+            "stdev": 1.0328
           },
           "COLLECT_MS": {
-            "samples": 5,
+            "samples": 15,
             "median": 0.0,
-            "mean": 0.2,
+            "mean": 0.4,
             "min": 0.0,
             "max": 1.0,
-            "stdev": 0.4472
+            "stdev": 0.5071
           }
         },
-        "round_samples": 5,
+        "round_samples": 15,
         "checksums": [
           499999500000
         ],
@@ -236,7 +1944,7 @@
         "runs": [
           {
             "repeat": 1,
-            "wall_seconds": 0.127,
+            "wall_seconds": 0.186,
             "globals": {
               "TEST": "cyclic_graph_reclamation",
               "IMPL": "nirqoba",
@@ -247,18 +1955,18 @@
             "rounds": [
               {
                 "ROUND": 0,
-                "BUILD_MS": "5",
-                "COLLECT_MS": "0",
-                "COLLECT_CYCLES": "619310",
+                "BUILD_MS": "6",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "439006",
                 "CHECKSUM": "499999500000",
                 "LIVE_AFTER": "0",
                 "CYCLES_CLEARED": "500000"
               },
               {
                 "ROUND": 1,
-                "BUILD_MS": "5",
+                "BUILD_MS": "6",
                 "COLLECT_MS": "0",
-                "COLLECT_CYCLES": "917113",
+                "COLLECT_CYCLES": "484159",
                 "CHECKSUM": "499999500000",
                 "LIVE_AFTER": "0",
                 "CYCLES_CLEARED": "500000"
@@ -266,17 +1974,75 @@
               {
                 "ROUND": 2,
                 "BUILD_MS": "5",
-                "COLLECT_MS": "1",
-                "COLLECT_CYCLES": "910877",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "395421",
                 "CHECKSUM": "499999500000",
                 "LIVE_AFTER": "0",
                 "CYCLES_CLEARED": "500000"
               },
               {
                 "ROUND": 3,
-                "BUILD_MS": "5",
+                "BUILD_MS": "6",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "478796",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "9",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "698987",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              }
+            ]
+          },
+          {
+            "repeat": 2,
+            "wall_seconds": 0.136,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "nirqoba",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "6",
                 "COLLECT_MS": "0",
-                "COLLECT_CYCLES": "646010",
+                "COLLECT_CYCLES": "563896",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "6",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "485668",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "7",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "451016",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "7",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "1071822",
                 "CHECKSUM": "499999500000",
                 "LIVE_AFTER": "0",
                 "CYCLES_CLEARED": "500000"
@@ -284,8 +2050,782 @@
               {
                 "ROUND": 4,
                 "BUILD_MS": "5",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "444502",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              }
+            ]
+          },
+          {
+            "repeat": 3,
+            "wall_seconds": 0.088,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "nirqoba",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "7",
                 "COLLECT_MS": "0",
-                "COLLECT_CYCLES": "724878",
+                "COLLECT_CYCLES": "549770",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "6",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "850592",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "6",
+                "COLLECT_MS": "0",
+                "COLLECT_CYCLES": "483133",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "7",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "612213",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "5",
+                "COLLECT_MS": "1",
+                "COLLECT_CYCLES": "454452",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              }
+            ]
+          }
+        ]
+      },
+      "c": {
+        "metrics": {
+          "BUILD_MS": {
+            "samples": 15,
+            "median": 7.405,
+            "mean": 7.6562,
+            "min": 5.842,
+            "max": 9.979,
+            "stdev": 1.3596
+          },
+          "COLLECT_MS": {
+            "samples": 15,
+            "median": 7.827,
+            "mean": 7.7849,
+            "min": 5.672,
+            "max": 10.45,
+            "stdev": 1.3774
+          }
+        },
+        "round_samples": 15,
+        "checksums": [
+          499999500000
+        ],
+        "live_after": [
+          0
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 0.706,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "c",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5",
+              "FINAL_CHECKSUM": "499999500000"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "8.607",
+                "COLLECT_MS": "7.850",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "5.842",
+                "COLLECT_MS": "10.450",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "9.554",
+                "COLLECT_MS": "9.086",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "7.198",
+                "COLLECT_MS": "7.790",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "6.325",
+                "COLLECT_MS": "8.614",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          },
+          {
+            "repeat": 2,
+            "wall_seconds": 0.144,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "c",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5",
+              "FINAL_CHECKSUM": "499999500000"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "8.568",
+                "COLLECT_MS": "5.672",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "9.979",
+                "COLLECT_MS": "5.821",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "8.216",
+                "COLLECT_MS": "6.237",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "9.116",
+                "COLLECT_MS": "6.101",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "8.327",
+                "COLLECT_MS": "7.454",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          },
+          {
+            "repeat": 3,
+            "wall_seconds": 0.148,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "c",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5",
+              "FINAL_CHECKSUM": "499999500000"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "7.405",
+                "COLLECT_MS": "7.937",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "6.618",
+                "COLLECT_MS": "7.827",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "5.921",
+                "COLLECT_MS": "8.788",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "6.071",
+                "COLLECT_MS": "7.820",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "7.096",
+                "COLLECT_MS": "9.327",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          }
+        ]
+      },
+      "cpp": {
+        "metrics": {
+          "BUILD_MS": {
+            "samples": 15,
+            "median": 7.491,
+            "mean": 7.8213,
+            "min": 5.437,
+            "max": 11.696,
+            "stdev": 1.7754
+          },
+          "COLLECT_MS": {
+            "samples": 15,
+            "median": 7.689,
+            "mean": 7.3814,
+            "min": 5.048,
+            "max": 10.896,
+            "stdev": 1.7165
+          }
+        },
+        "round_samples": 15,
+        "checksums": [
+          499999500000
+        ],
+        "live_after": [
+          0
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 0.713,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "cpp",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5",
+              "FINAL_CHECKSUM": "499999500000"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "7.491",
+                "COLLECT_MS": "5.394",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "8.549",
+                "COLLECT_MS": "5.942",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "6.498",
+                "COLLECT_MS": "7.689",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "5.847",
+                "COLLECT_MS": "8.818",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "5.781",
+                "COLLECT_MS": "7.885",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          },
+          {
+            "repeat": 2,
+            "wall_seconds": 0.131,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "cpp",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5",
+              "FINAL_CHECKSUM": "499999500000"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "5.437",
+                "COLLECT_MS": "7.927",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "6.906",
+                "COLLECT_MS": "6.465",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "6.978",
+                "COLLECT_MS": "5.048",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "9.390",
+                "COLLECT_MS": "5.154",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "7.006",
+                "COLLECT_MS": "6.519",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          },
+          {
+            "repeat": 3,
+            "wall_seconds": 0.156,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "cpp",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5",
+              "FINAL_CHECKSUM": "499999500000"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "8.149",
+                "COLLECT_MS": "6.298",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "10.408",
+                "COLLECT_MS": "8.771",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "8.992",
+                "COLLECT_MS": "8.729",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "8.192",
+                "COLLECT_MS": "9.186",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "11.696",
+                "COLLECT_MS": "10.896",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          }
+        ]
+      },
+      "rust": {
+        "metrics": {
+          "BUILD_MS": {
+            "samples": 15,
+            "median": 12.03,
+            "mean": 11.3432,
+            "min": 8.042,
+            "max": 14.47,
+            "stdev": 1.878
+          },
+          "COLLECT_MS": {
+            "samples": 15,
+            "median": 11.84,
+            "mean": 12.0225,
+            "min": 8.295,
+            "max": 15.567,
+            "stdev": 2.5543
+          }
+        },
+        "round_samples": 15,
+        "checksums": [
+          499999500000
+        ],
+        "live_after": [
+          0
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 1.025,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "rust",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5",
+              "FINAL_CHECKSUM": "499999500000"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "9.652",
+                "COLLECT_MS": "10.534",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "8.981",
+                "COLLECT_MS": "9.953",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "10.052",
+                "COLLECT_MS": "9.210",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "12.507",
+                "COLLECT_MS": "13.374",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "13.109",
+                "COLLECT_MS": "11.840",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          },
+          {
+            "repeat": 2,
+            "wall_seconds": 0.245,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "rust",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5",
+              "FINAL_CHECKSUM": "499999500000"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "12.216",
+                "COLLECT_MS": "15.484",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "12.030",
+                "COLLECT_MS": "13.521",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "14.470",
+                "COLLECT_MS": "13.242",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "10.709",
+                "COLLECT_MS": "15.567",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "12.837",
+                "COLLECT_MS": "14.797",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          },
+          {
+            "repeat": 3,
+            "wall_seconds": 0.208,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "rust",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5",
+              "FINAL_CHECKSUM": "499999500000"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "13.318",
+                "COLLECT_MS": "15.175",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "12.491",
+                "COLLECT_MS": "9.641",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "10.449",
+                "COLLECT_MS": "8.295",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "9.285",
+                "COLLECT_MS": "9.555",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "8.042",
+                "COLLECT_MS": "10.150",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0"
+              }
+            ]
+          }
+        ]
+      },
+      "java": {
+        "metrics": {
+          "BUILD_MS": {
+            "samples": 15,
+            "median": 12.758,
+            "mean": 13.5045,
+            "min": 9.962,
+            "max": 28.797,
+            "stdev": 4.4756
+          },
+          "COLLECT_MS": {
+            "samples": 15,
+            "median": 81.971,
+            "mean": 81.9053,
+            "min": 68.409,
+            "max": 94.668,
+            "stdev": 7.2034
+          }
+        },
+        "round_samples": 15,
+        "checksums": [
+          499999500000
+        ],
+        "live_after": [
+          0
+        ],
+        "runs": [
+          {
+            "repeat": 1,
+            "wall_seconds": 0.935,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "java",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "13.745",
+                "COLLECT_MS": "79.486",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "10.768",
+                "COLLECT_MS": "73.302",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "9.962",
+                "COLLECT_MS": "68.409",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "12.152",
+                "COLLECT_MS": "78.840",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "11.070",
+                "COLLECT_MS": "73.204",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              }
+            ]
+          },
+          {
+            "repeat": 2,
+            "wall_seconds": 0.922,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "java",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "13.409",
+                "COLLECT_MS": "87.884",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "14.110",
+                "COLLECT_MS": "82.920",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "12.758",
+                "COLLECT_MS": "86.227",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "12.492",
+                "COLLECT_MS": "75.837",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "10.583",
+                "COLLECT_MS": "81.971",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              }
+            ]
+          },
+          {
+            "repeat": 3,
+            "wall_seconds": 0.978,
+            "globals": {
+              "TEST": "cyclic_graph_reclamation",
+              "IMPL": "java",
+              "OBJECTS": "1000000",
+              "WARMUP_ROUNDS": "2",
+              "MEASURE_ROUNDS": "5"
+            },
+            "rounds": [
+              {
+                "ROUND": 0,
+                "BUILD_MS": "12.810",
+                "COLLECT_MS": "81.595",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 1,
+                "BUILD_MS": "28.797",
+                "COLLECT_MS": "89.475",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 2,
+                "BUILD_MS": "14.617",
+                "COLLECT_MS": "94.668",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 3,
+                "BUILD_MS": "14.234",
+                "COLLECT_MS": "89.224",
+                "CHECKSUM": "499999500000",
+                "LIVE_AFTER": "0",
+                "CYCLES_CLEARED": "500000"
+              },
+              {
+                "ROUND": 4,
+                "BUILD_MS": "11.060",
+                "COLLECT_MS": "85.538",
                 "CHECKSUM": "499999500000",
                 "LIVE_AFTER": "0",
                 "CYCLES_CLEARED": "500000"
@@ -307,10 +2847,238 @@
       ],
       "status": "passed",
       "returncode": 0,
-      "wall_seconds": 0.142,
+      "wall_seconds": 0.173,
       "timeout_seconds": 600,
       "validation_problems": [],
       "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_nirqoba_run1.txt"
+    },
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "nirqoba",
+      "repeat": 2,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\01_nirqoba.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.102,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_nirqoba_run2.txt"
+    },
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "nirqoba",
+      "repeat": 3,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\01_nirqoba.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.11,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_nirqoba_run3.txt"
+    },
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "c",
+      "repeat": 1,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\01_c.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 1.06,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_c_run1.txt"
+    },
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "c",
+      "repeat": 2,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\01_c.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.624,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_c_run2.txt"
+    },
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "c",
+      "repeat": 3,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\01_c.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.548,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_c_run3.txt"
+    },
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "cpp",
+      "repeat": 1,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\01_cpp.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.971,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_cpp_run1.txt"
+    },
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "cpp",
+      "repeat": 2,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\01_cpp.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.533,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_cpp_run2.txt"
+    },
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "cpp",
+      "repeat": 3,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\01_cpp.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.525,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_cpp_run3.txt"
+    },
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "rust",
+      "repeat": 1,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\01_rust.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.681,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_rust_run1.txt"
+    },
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "rust",
+      "repeat": 2,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\01_rust.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.541,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_rust_run2.txt"
+    },
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "rust",
+      "repeat": 3,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\01_rust.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.578,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_rust_run3.txt"
+    },
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "java",
+      "repeat": 1,
+      "command": [
+        "D:\\Victim of space issue\\.gradle\\jdks\\eclipse_adoptium-17-amd64-windows.2\\bin\\java.exe",
+        "-Xms2g",
+        "-Xmx2g",
+        "-XX:+UseSerialGC",
+        "-cp",
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\java_classes",
+        "Benchmark01Allocation"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.277,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_java_run1.txt"
+    },
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "java",
+      "repeat": 2,
+      "command": [
+        "D:\\Victim of space issue\\.gradle\\jdks\\eclipse_adoptium-17-amd64-windows.2\\bin\\java.exe",
+        "-Xms2g",
+        "-Xmx2g",
+        "-XX:+UseSerialGC",
+        "-cp",
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\java_classes",
+        "Benchmark01Allocation"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.244,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_java_run2.txt"
+    },
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "java",
+      "repeat": 3,
+      "command": [
+        "D:\\Victim of space issue\\.gradle\\jdks\\eclipse_adoptium-17-amd64-windows.2\\bin\\java.exe",
+        "-Xms2g",
+        "-Xmx2g",
+        "-XX:+UseSerialGC",
+        "-cp",
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\java_classes",
+        "Benchmark01Allocation"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.264,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_java_run3.txt"
     },
     {
       "test": "02",
@@ -322,10 +3090,238 @@
       ],
       "status": "passed",
       "returncode": 0,
-      "wall_seconds": 1.304,
+      "wall_seconds": 2.937,
       "timeout_seconds": 600,
       "validation_problems": [],
       "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_nirqoba_run1.txt"
+    },
+    {
+      "test": "02",
+      "test_name": "mark_and_sweep",
+      "impl": "nirqoba",
+      "repeat": 2,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\02_nirqoba.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 3.113,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_nirqoba_run2.txt"
+    },
+    {
+      "test": "02",
+      "test_name": "mark_and_sweep",
+      "impl": "nirqoba",
+      "repeat": 3,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\02_nirqoba.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 4.031,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_nirqoba_run3.txt"
+    },
+    {
+      "test": "02",
+      "test_name": "mark_and_sweep",
+      "impl": "c",
+      "repeat": 1,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\02_c.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 3.471,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_c_run1.txt"
+    },
+    {
+      "test": "02",
+      "test_name": "mark_and_sweep",
+      "impl": "c",
+      "repeat": 2,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\02_c.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 2.598,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_c_run2.txt"
+    },
+    {
+      "test": "02",
+      "test_name": "mark_and_sweep",
+      "impl": "c",
+      "repeat": 3,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\02_c.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 2.569,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_c_run3.txt"
+    },
+    {
+      "test": "02",
+      "test_name": "mark_and_sweep",
+      "impl": "cpp",
+      "repeat": 1,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\02_cpp.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 3.086,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_cpp_run1.txt"
+    },
+    {
+      "test": "02",
+      "test_name": "mark_and_sweep",
+      "impl": "cpp",
+      "repeat": 2,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\02_cpp.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 2.465,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_cpp_run2.txt"
+    },
+    {
+      "test": "02",
+      "test_name": "mark_and_sweep",
+      "impl": "cpp",
+      "repeat": 3,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\02_cpp.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 2.22,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_cpp_run3.txt"
+    },
+    {
+      "test": "02",
+      "test_name": "mark_and_sweep",
+      "impl": "rust",
+      "repeat": 1,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\02_rust.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 3.2,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_rust_run1.txt"
+    },
+    {
+      "test": "02",
+      "test_name": "mark_and_sweep",
+      "impl": "rust",
+      "repeat": 2,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\02_rust.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 2.361,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_rust_run2.txt"
+    },
+    {
+      "test": "02",
+      "test_name": "mark_and_sweep",
+      "impl": "rust",
+      "repeat": 3,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\02_rust.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 2.336,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_rust_run3.txt"
+    },
+    {
+      "test": "02",
+      "test_name": "mark_and_sweep",
+      "impl": "java",
+      "repeat": 1,
+      "command": [
+        "D:\\Victim of space issue\\.gradle\\jdks\\eclipse_adoptium-17-amd64-windows.2\\bin\\java.exe",
+        "-Xms2g",
+        "-Xmx2g",
+        "-XX:+UseSerialGC",
+        "-cp",
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\java_classes",
+        "Benchmark02MarkSweep"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 3.988,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_java_run1.txt"
+    },
+    {
+      "test": "02",
+      "test_name": "mark_and_sweep",
+      "impl": "java",
+      "repeat": 2,
+      "command": [
+        "D:\\Victim of space issue\\.gradle\\jdks\\eclipse_adoptium-17-amd64-windows.2\\bin\\java.exe",
+        "-Xms2g",
+        "-Xmx2g",
+        "-XX:+UseSerialGC",
+        "-cp",
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\java_classes",
+        "Benchmark02MarkSweep"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 3.655,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_java_run2.txt"
+    },
+    {
+      "test": "02",
+      "test_name": "mark_and_sweep",
+      "impl": "java",
+      "repeat": 3,
+      "command": [
+        "D:\\Victim of space issue\\.gradle\\jdks\\eclipse_adoptium-17-amd64-windows.2\\bin\\java.exe",
+        "-Xms2g",
+        "-Xmx2g",
+        "-XX:+UseSerialGC",
+        "-cp",
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\java_classes",
+        "Benchmark02MarkSweep"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 3.707,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\02_java_run3.txt"
     },
     {
       "test": "03",
@@ -337,10 +3333,238 @@
       ],
       "status": "passed",
       "returncode": 0,
-      "wall_seconds": 0.127,
+      "wall_seconds": 0.186,
       "timeout_seconds": 600,
       "validation_problems": [],
       "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_nirqoba_run1.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "nirqoba",
+      "repeat": 2,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\03_nirqoba.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.136,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_nirqoba_run2.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "nirqoba",
+      "repeat": 3,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\03_nirqoba.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.088,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_nirqoba_run3.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "c",
+      "repeat": 1,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\03_c.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.706,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_c_run1.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "c",
+      "repeat": 2,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\03_c.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.144,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_c_run2.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "c",
+      "repeat": 3,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\03_c.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.148,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_c_run3.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "cpp",
+      "repeat": 1,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\03_cpp.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.713,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_cpp_run1.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "cpp",
+      "repeat": 2,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\03_cpp.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.131,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_cpp_run2.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "cpp",
+      "repeat": 3,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\03_cpp.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.156,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_cpp_run3.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "rust",
+      "repeat": 1,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\03_rust.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 1.025,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_rust_run1.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "rust",
+      "repeat": 2,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\03_rust.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.245,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_rust_run2.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "rust",
+      "repeat": 3,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\03_rust.exe"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.208,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_rust_run3.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "java",
+      "repeat": 1,
+      "command": [
+        "D:\\Victim of space issue\\.gradle\\jdks\\eclipse_adoptium-17-amd64-windows.2\\bin\\java.exe",
+        "-Xms2g",
+        "-Xmx2g",
+        "-XX:+UseSerialGC",
+        "-cp",
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\java_classes",
+        "Benchmark03Cycles"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.935,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_java_run1.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "java",
+      "repeat": 2,
+      "command": [
+        "D:\\Victim of space issue\\.gradle\\jdks\\eclipse_adoptium-17-amd64-windows.2\\bin\\java.exe",
+        "-Xms2g",
+        "-Xmx2g",
+        "-XX:+UseSerialGC",
+        "-cp",
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\java_classes",
+        "Benchmark03Cycles"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.922,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_java_run2.txt"
+    },
+    {
+      "test": "03",
+      "test_name": "cyclic_graph_reclamation",
+      "impl": "java",
+      "repeat": 3,
+      "command": [
+        "D:\\Victim of space issue\\.gradle\\jdks\\eclipse_adoptium-17-amd64-windows.2\\bin\\java.exe",
+        "-Xms2g",
+        "-Xmx2g",
+        "-XX:+UseSerialGC",
+        "-cp",
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\java_classes",
+        "Benchmark03Cycles"
+      ],
+      "status": "passed",
+      "returncode": 0,
+      "wall_seconds": 0.978,
+      "timeout_seconds": 600,
+      "validation_problems": [],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\03_java_run3.txt"
     }
   ]
 }

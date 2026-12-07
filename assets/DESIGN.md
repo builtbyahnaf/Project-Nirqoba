@@ -79,6 +79,7 @@ Wordmark and lockup SVGs use live text and load Jost and Jura from Google Fonts.
 | Token | Hex | Role |
 |---|---|---|
 | `abyss` | `#05184A` | Deepest shadow, dark surfaces |
+| `abyss-bg` | `#00040C` | To be used for dark backgrounds |
 | `core` | `#071D5C` | Center diamond, primary text on light |
 | `navy` | `#0B246B` | Petal shadow, headers |
 | `cobalt` | `#1C4AC2` | Primary actions and links on light |
@@ -203,10 +204,10 @@ text, letters, watermark, warped logo, extra petals, merged petals, color shift,
 ### HeyGen (presenter video)
 
 - Add the colors from section 3 and upload `nirqoba-mark-1024.png` as the logo. Add Jost and Jura if custom fonts are supported on your plan.
-- Background: solid `abyss` or `paper`. Lower third: `core` bar, `paper` Jost text, thin `violet` rule.
+- Background: solid `abyss-bg` or `paper`. Lower third: `core` bar, `paper` Jost text, thin `violet` rule.
 - Logo placement: top left, inside a 5% safe margin.
 - Presenter style: calm, direct, medium pace, no exaggerated gestures.
-- Pronunciation of NIRQOBA: `TBD` by the author. Set it in the pronunciation settings before publishing.
+- Pronunciation of NIRQOBA: `Neer-ko-bah` by the author. Set it in the pronunciation settings before publishing.
 - Script opener: "This is NIRQOBA, a programming language by Muhammad Tahmid Ahnaf."
 - Captions must spell `NIRQOBA` with a Latin A.
 

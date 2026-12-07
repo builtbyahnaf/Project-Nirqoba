@@ -10,7 +10,7 @@
 
 // Human-readable release label, e.g. "<major>.<minor>-beta". This carries the
 // pre-release channel that the numeric version cannot express.
-#define NIRQOBA_VERSION_LABEL "0.995-prerelease"
+#define NIRQOBA_VERSION_LABEL "0.996-prerelease"
 
 // Individual version components.
 #define NIRQOBA_VERSION_MAJOR 0
