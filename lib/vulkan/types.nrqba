@@ -348,3 +348,24 @@ public struct VkPipelineVertexInputStateCreateInfo {
     public uint32 vertexAttributeDescriptionCount;
     public ptr VkVertexInputAttributeDescription pVertexAttributeDescriptions;
 }
+// Exact 32-byte `VkPipelineInputAssemblyStateCreateInfo` and
+// 48-byte `VkPipelineViewportStateCreateInfo`.
+@repr(C)
+public struct VkPipelineInputAssemblyStateCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public int32 topology;
+    public VkBool32 primitiveRestartEnable;
+}
+
+@repr(C)
+public struct VkPipelineViewportStateCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public uint32 viewportCount;
+    public ptr VkViewport pViewports;
+    public uint32 scissorCount;
+    public ptr VkRect2D pScissors;
+}
