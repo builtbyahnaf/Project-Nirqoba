@@ -612,3 +612,94 @@ public class VulkanDevice {
         let PFN_vkQueuePresentKHR fn_pres = self.pfn_queue_present;
         return fn_pres(queue, info);
     }
+    public function create_command_pool(
+        uint32 queue_family_index,
+        ptr vulkan_types.VkCommandPool out_pool
+    ) -> vulkan_types.VkResult {
+        var vulkan_types.VkCommandPoolCreateInfo info = vulkan_types.VkCommandPoolCreateInfo {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+            pNext: nullptr,
+            flags: vulkan_types.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+            queueFamilyIndex: queue_family_index
+        };
+        let PFN_vkCreateCommandPool fn_cp = self.pfn_create_command_pool;
+        return fn_cp(self.handle, &info, nullptr, out_pool);
+    }
+
+    public function destroy_command_pool(vulkan_types.VkCommandPool pool) -> void {
+        if (pool != nullptr) {
+            let PFN_vkDestroyCommandPool fn_dcp = self.pfn_destroy_command_pool;
+            fn_dcp(self.handle, pool, nullptr);
+        }
+    }
+
+    public function allocate_command_buffer(
+        vulkan_types.VkCommandPool pool,
+        ptr vulkan_types.VkCommandBuffer out_cmd
+    ) -> vulkan_types.VkResult {
+        var vulkan_types.VkCommandBufferAllocateInfo info = vulkan_types.VkCommandBufferAllocateInfo {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            pNext: nullptr,
+            commandPool: pool,
+            level: vulkan_types.VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            commandBufferCount: 1 as uint32
+        };
+        let PFN_vkAllocateCommandBuffers fn_alloc = self.pfn_allocate_command_buffers;
+        return fn_alloc(self.handle, &info, out_cmd);
+    }
+
+    public function create_semaphore(ptr vulkan_types.VkSemaphore out_sem) -> vulkan_types.VkResult {
+        var vulkan_types.VkSemaphoreCreateInfo info = vulkan_types.VkSemaphoreCreateInfo {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+            pNext: nullptr,
+            flags: 0 as uint32
+        };
+        let PFN_vkCreateSemaphore fn_cs = self.pfn_create_semaphore;
+        return fn_cs(self.handle, &info, nullptr, out_sem);
+    }
+
+    public function destroy_semaphore(vulkan_types.VkSemaphore sem) -> void {
+        if (sem != nullptr) {
+            let PFN_vkDestroySemaphore fn_ds = self.pfn_destroy_semaphore;
+            fn_ds(self.handle, sem, nullptr);
+        }
+    }
+
+    public function create_fence(bool signaled, ptr vulkan_types.VkFence out_fence) -> vulkan_types.VkResult {
+        let uint32 flags = signaled ? vulkan_types.VK_FENCE_CREATE_SIGNALED_BIT : (0 as uint32);
+        var vulkan_types.VkFenceCreateInfo info = vulkan_types.VkFenceCreateInfo {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+            pNext: nullptr,
+            flags: flags
+        };
+        let PFN_vkCreateFence fn_cf = self.pfn_create_fence;
+        return fn_cf(self.handle, &info, nullptr, out_fence);
+    }
+
+    public function destroy_fence(vulkan_types.VkFence fence) -> void {
+        if (fence != nullptr) {
+            let PFN_vkDestroyFence fn_df = self.pfn_destroy_fence;
+            fn_df(self.handle, fence, nullptr);
+        }
+    }
+
+    public function wait_for_fence(vulkan_types.VkFence fence) -> vulkan_types.VkResult {
+        var vulkan_types.VkFence f = fence;
+        let PFN_vkWaitForFences fn_wf = self.pfn_wait_for_fences;
+        return fn_wf(self.handle, 1 as uint32, &f, vulkan_types.VK_TRUE, vulkan_types.VK_WAIT_INFINITE);
+    }
+
+    public function reset_fence(vulkan_types.VkFence fence) -> vulkan_types.VkResult {
+        var vulkan_types.VkFence f = fence;
+        let PFN_vkResetFences fn_rf = self.pfn_reset_fences;
+        return fn_rf(self.handle, 1 as uint32, &f);
+    }
+
+    public function destroy() -> void {
+        if (self.handle != nullptr && self.pfn_destroy_device != nullptr) {
+            let PFN_vkDestroyDevice fn_dd = self.pfn_destroy_device;
+            fn_dd(self.handle, nullptr);
+            self.handle = nullptr;
+        }
+    }
+}
