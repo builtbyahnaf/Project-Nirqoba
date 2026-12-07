@@ -350,8 +350,8 @@ public class VulkanGlobal {
     }
 
     public function create_instance(
-        ptr vulkan_types.VkInstanceCreateInfo info,
-        ptr vulkan_types.VkInstance out_instance
+        borrow ptr vulkan_types.VkInstanceCreateInfo info,
+        borrow mut ptr vulkan_types.VkInstance out_instance
     ) -> vulkan_types.VkResult {
         let PFN_vkCreateInstance fn_create = self.pfn_create_instance;
         return fn_create(info, nullptr, out_instance);
@@ -449,8 +449,8 @@ public class VulkanInstance {
 
     public function create_device(
         vulkan_types.VkPhysicalDevice phys,
-        ptr vulkan_types.VkDeviceCreateInfo info,
-        ptr vulkan_types.VkDevice out_device
+        borrow ptr vulkan_types.VkDeviceCreateInfo info,
+        borrow mut ptr vulkan_types.VkDevice out_device
     ) -> vulkan_types.VkResult {
         let PFN_vkCreateDevice fn_dev = self.pfn_create_device;
         return fn_dev(phys, info, nullptr, out_device);
@@ -589,7 +589,7 @@ public class VulkanDevice {
         uint64 timeout,
         vulkan_types.VkSemaphore semaphore,
         vulkan_types.VkFence fence,
-        ptr uint32 out_image_index
+        borrow mut ptr uint32 out_image_index
     ) -> vulkan_types.VkResult {
         let PFN_vkAcquireNextImageKHR fn_acq = self.pfn_acquire_next_image;
         return fn_acq(self.handle, swapchain, timeout, semaphore, fence, out_image_index);
@@ -598,7 +598,7 @@ public class VulkanDevice {
     public function queue_submit(
         vulkan_types.VkQueue queue,
         uint32 submit_count,
-        ptr vulkan_types.VkSubmitInfo submits,
+        borrow ptr vulkan_types.VkSubmitInfo submits,
         vulkan_types.VkFence fence
     ) -> vulkan_types.VkResult {
         let PFN_vkQueueSubmit fn_sub = self.pfn_queue_submit;
@@ -607,14 +607,14 @@ public class VulkanDevice {
 
     public function queue_present(
         vulkan_types.VkQueue queue,
-        ptr vulkan_types.VkPresentInfoKHR info
+        borrow ptr vulkan_types.VkPresentInfoKHR info
     ) -> vulkan_types.VkResult {
         let PFN_vkQueuePresentKHR fn_pres = self.pfn_queue_present;
         return fn_pres(queue, info);
     }
     public function create_command_pool(
         uint32 queue_family_index,
-        ptr vulkan_types.VkCommandPool out_pool
+        borrow mut ptr vulkan_types.VkCommandPool out_pool
     ) -> vulkan_types.VkResult {
         var vulkan_types.VkCommandPoolCreateInfo info = vulkan_types.VkCommandPoolCreateInfo {
             sType: vulkan_types.VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -635,7 +635,7 @@ public class VulkanDevice {
 
     public function allocate_command_buffer(
         vulkan_types.VkCommandPool pool,
-        ptr vulkan_types.VkCommandBuffer out_cmd
+        borrow mut ptr vulkan_types.VkCommandBuffer out_cmd
     ) -> vulkan_types.VkResult {
         var vulkan_types.VkCommandBufferAllocateInfo info = vulkan_types.VkCommandBufferAllocateInfo {
             sType: vulkan_types.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
@@ -648,7 +648,7 @@ public class VulkanDevice {
         return fn_alloc(self.handle, &info, out_cmd);
     }
 
-    public function create_semaphore(ptr vulkan_types.VkSemaphore out_sem) -> vulkan_types.VkResult {
+    public function create_semaphore(borrow mut ptr vulkan_types.VkSemaphore out_sem) -> vulkan_types.VkResult {
         var vulkan_types.VkSemaphoreCreateInfo info = vulkan_types.VkSemaphoreCreateInfo {
             sType: vulkan_types.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
             pNext: nullptr,
@@ -665,7 +665,7 @@ public class VulkanDevice {
         }
     }
 
-    public function create_fence(bool signaled, ptr vulkan_types.VkFence out_fence) -> vulkan_types.VkResult {
+    public function create_fence(bool signaled, borrow mut ptr vulkan_types.VkFence out_fence) -> vulkan_types.VkResult {
         let uint32 flags = signaled ? vulkan_types.VK_FENCE_CREATE_SIGNALED_BIT : (0 as uint32);
         var vulkan_types.VkFenceCreateInfo info = vulkan_types.VkFenceCreateInfo {
             sType: vulkan_types.VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
