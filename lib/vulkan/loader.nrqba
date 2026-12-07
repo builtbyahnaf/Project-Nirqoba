@@ -14,3 +14,66 @@ public extern "C" __stdcall ptr void function vkGetDeviceProcAddr(
     vulkan_types.VkDevice device,
     ptr byte name
 );
+// Global and instance-level Vulkan C function pointer types.
+public type PFN_vkCreateInstance = ptr fn(
+    ptr vulkan_types.VkInstanceCreateInfo,
+    ptr void,
+    ptr vulkan_types.VkInstance
+) -> vulkan_types.VkResult;
+
+public type PFN_vkDestroyInstance = ptr fn(
+    vulkan_types.VkInstance,
+    ptr void
+) -> void;
+
+public type PFN_vkEnumeratePhysicalDevices = ptr fn(
+    vulkan_types.VkInstance,
+    ptr uint32,
+    ptr vulkan_types.VkPhysicalDevice
+) -> vulkan_types.VkResult;
+
+public type PFN_vkGetPhysicalDeviceQueueFamilyProperties = ptr fn(
+    vulkan_types.VkPhysicalDevice,
+    ptr uint32,
+    ptr vulkan_types.VkQueueFamilyProperties
+) -> void;
+
+public type PFN_vkCreateDevice = ptr fn(
+    vulkan_types.VkPhysicalDevice,
+    ptr vulkan_types.VkDeviceCreateInfo,
+    ptr void,
+    ptr vulkan_types.VkDevice
+) -> vulkan_types.VkResult;
+
+public type PFN_vkDestroySurfaceKHR = ptr fn(
+    vulkan_types.VkInstance,
+    vulkan_types.VkSurfaceKHR,
+    ptr void
+) -> void;
+
+public type PFN_vkGetPhysicalDeviceSurfaceSupportKHR = ptr fn(
+    vulkan_types.VkPhysicalDevice,
+    uint32,
+    vulkan_types.VkSurfaceKHR,
+    ptr vulkan_types.VkBool32
+) -> vulkan_types.VkResult;
+
+public type PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR = ptr fn(
+    vulkan_types.VkPhysicalDevice,
+    vulkan_types.VkSurfaceKHR,
+    ptr vulkan_types.VkSurfaceCapabilitiesKHR
+) -> vulkan_types.VkResult;
+
+public type PFN_vkGetPhysicalDeviceSurfaceFormatsKHR = ptr fn(
+    vulkan_types.VkPhysicalDevice,
+    vulkan_types.VkSurfaceKHR,
+    ptr uint32,
+    ptr vulkan_types.VkSurfaceFormatKHR
+) -> vulkan_types.VkResult;
+
+public type PFN_vkGetPhysicalDeviceSurfacePresentModesKHR = ptr fn(
+    vulkan_types.VkPhysicalDevice,
+    vulkan_types.VkSurfaceKHR,
+    ptr uint32,
+    ptr int32
+) -> vulkan_types.VkResult;
