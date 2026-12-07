@@ -18,3 +18,24 @@ public extern "C" __stdcall int32 function SetDIBitsToDevice(
     ptr types.BITMAPINFO lpbmi,
     types.UINT colorUse
 );
+
+public extern "C" __stdcall int32 function SetStretchBltMode(
+    types.HDC hdc,
+    int32 mode
+);
+
+public extern "C" __stdcall int32 function StretchDIBits(
+    types.HDC hdc,
+    int32 xDest,
+    int32 yDest,
+    int32 DestWidth,
+    int32 DestHeight,
+    int32 xSrc,
+    int32 ySrc,
+    int32 SrcWidth,
+    int32 SrcHeight,
+    types.LPVOID lpBits,
+    ptr types.BITMAPINFO lpbmi,
+    types.UINT iUsage,
+    types.DWORD rop
+);

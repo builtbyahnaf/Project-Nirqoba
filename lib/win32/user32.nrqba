@@ -107,6 +107,11 @@ public extern "C" __stdcall int32 function ReleaseDC(
     types.HDC hDC
 );
 
+public extern "C" __stdcall types.BOOL function GetClientRect(
+    types.HWND hWnd,
+    ptr types.RECT lpRect
+);
+
 // Common Win32 Virtual Key codes (`winuser.h`).
 public const int32 VK_RETURN = 0x0D;
 public const int32 VK_SHIFT = 0x10;

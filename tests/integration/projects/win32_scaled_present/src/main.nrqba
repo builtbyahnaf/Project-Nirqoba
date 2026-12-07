@@ -1,0 +1,66 @@
+import types;
+import user32;
+import graphics;
+import win32;
+
+int function main() {
+    print(sizeof(types.RECT));
+
+    var win32.NativeWindow window = win32.NativeWindow.create(
+        "NirqobaWin32ScaledPresentClass",
+        "Nirqoba Scaled Present Fixture",
+        640 as int32,
+        480 as int32,
+        false
+    );
+    if (!window.is_valid()) {
+        print("window_failed");
+        return 1;
+    }
+
+    var types.RECT client = types.RECT {
+        left: 0 as types.LONG,
+        top: 0 as types.LONG,
+        right: 0 as types.LONG,
+        bottom: 0 as types.LONG
+    };
+    let types.BOOL got_rect = user32.GetClientRect(window.handle(), &client);
+    print(got_rect != (0 as types.BOOL) && client.right > client.left && client.bottom > client.top);
+
+    var graphics.PixelBuffer buffer = graphics.PixelBuffer.create(
+        160 as int32,
+        120 as int32
+    );
+    buffer.clear(graphics.PixelBuffer.pack_rgb(10 as uint32, 20 as uint32, 30 as uint32));
+
+    // Direct raw mutable pixel write via `data_mut()` and read via `data()`.
+    let uint32 marker = graphics.PixelBuffer.pack_rgb(200 as uint32, 100 as uint32, 50 as uint32);
+    {
+        var ptr uint32 rw = buffer.data_mut();
+        rw[0] = marker;
+        rw[161] = marker;
+    }
+    {
+        let ptr uint32 ro = buffer.data();
+        print(ro[0] == marker && ro[161] == marker);
+    }
+
+    // Exercise scaled GDI presentation (`GetClientRect` + `StretchDIBits`)
+    // and explicit destination rectangle presentation.
+    let int32 scaled_lines = buffer.present_scaled(window.handle());
+    let int32 rect_lines = buffer.present_rect(
+        window.handle(),
+        0 as int32,
+        0 as int32,
+        320 as int32,
+        240 as int32
+    );
+    print(scaled_lines > (0 as int32));
+    print(rect_lines > (0 as int32));
+
+    window.request_close();
+    while (window.poll_events()) {
+    }
+    print("scaled_present_ok");
+    return 0;
+}

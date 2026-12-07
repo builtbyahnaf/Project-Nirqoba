@@ -87,6 +87,18 @@ public class PixelBuffer {
         return (self.w as int) * (self.h as int);
     }
 
+    // Returns a borrowed read-only pointer to the contiguous row-major 32-bit
+    // ARGB pixel array (`width * height` elements). Ownership stays in `self`.
+    public borrow self ptr uint32 function data() {
+        return &self.pixels[0];
+    }
+
+    // Returns a borrowed mutable pointer to the contiguous row-major 32-bit
+    // ARGB pixel array for direct scanline / software-renderer writes.
+    public borrow mut self ptr uint32 function data_mut() {
+        return &self.pixels[0];
+    }
+
     public function clear(uint32 color) -> void {
         let int count = (self.w as int) * (self.h as int);
         var int i = 0;
@@ -320,5 +332,83 @@ public class PixelBuffer {
         );
         user32.ReleaseDC(hwnd, hdc);
         return lines;
+    }
+
+    // Presents the 32-bit ARGB pixel buffer stretched into an explicit
+    // destination rectangle `(dest_x, dest_y, dest_w, dest_h)` via GDI
+    // `StretchDIBits`.
+    public function present_rect(
+        types.HWND hwnd,
+        int32 dest_x,
+        int32 dest_y,
+        int32 dest_w,
+        int32 dest_h
+    ) -> int32 {
+        if (hwnd == nullptr || dest_w <= (0 as int32) || dest_h <= (0 as int32)) {
+            return 0 as int32;
+        }
+        let types.HDC hdc = user32.GetDC(hwnd);
+        if (hdc == nullptr) {
+            return 0 as int32;
+        }
+        gdi32.SetStretchBltMode(hdc, types.COLORONCOLOR);
+        var types.BITMAPINFO bmi = types.BITMAPINFO {
+            bmiHeader: types.BITMAPINFOHEADER {
+                biSize: sizeof(types.BITMAPINFOHEADER) as types.DWORD,
+                biWidth: self.w as types.LONG,
+                biHeight: ((0 as int32) - self.h) as types.LONG,
+                biPlanes: 1 as types.WORD,
+                biBitCount: 32 as types.WORD,
+                biCompression: types.BI_RGB,
+                biSizeImage: 0 as types.DWORD,
+                biXPelsPerMeter: 0 as types.LONG,
+                biYPelsPerMeter: 0 as types.LONG,
+                biClrUsed: 0 as types.DWORD,
+                biClrImportant: 0 as types.DWORD
+            },
+            bmiColors: 0 as types.DWORD
+        };
+        let int32 lines = gdi32.StretchDIBits(
+            hdc,
+            dest_x,
+            dest_y,
+            dest_w,
+            dest_h,
+            0 as int32,
+            0 as int32,
+            self.w,
+            self.h,
+            &self.pixels[0],
+            &bmi,
+            types.DIB_RGB_COLORS,
+            types.SRCCOPY
+        );
+        user32.ReleaseDC(hwnd, hdc);
+        return lines;
+    }
+
+    // Presents the 32-bit ARGB pixel buffer scaled to fill the target window's
+    // current client area (`GetClientRect` + `StretchDIBits`), supporting
+    // resizable windows out of the box.
+    public function present_scaled(types.HWND hwnd) -> int32 {
+        if (hwnd == nullptr) {
+            return 0 as int32;
+        }
+        var types.RECT rect = types.RECT {
+            left: 0 as types.LONG,
+            top: 0 as types.LONG,
+            right: 0 as types.LONG,
+            bottom: 0 as types.LONG
+        };
+        var int32 dst_w = self.w;
+        var int32 dst_h = self.h;
+        if (user32.GetClientRect(hwnd, &rect) != (0 as types.BOOL)) {
+            dst_w = (rect.right - rect.left) as int32;
+            dst_h = (rect.bottom - rect.top) as int32;
+            if (dst_w <= (0 as int32) || dst_h <= (0 as int32)) {
+                return 0 as int32;
+            }
+        }
+        return self.present_rect(hwnd, 0 as int32, 0 as int32, dst_w, dst_h);
     }
 }
