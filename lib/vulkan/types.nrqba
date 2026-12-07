@@ -194,3 +194,36 @@ public struct VkInstanceCreateInfo {
     public uint32 enabledExtensionCount;
     public ptr CStr ppEnabledExtensionNames;
 }
+// Exact 24-byte `VkQueueFamilyProperties`, 40-byte `VkDeviceQueueCreateInfo`,
+// and 72-byte `VkDeviceCreateInfo`.
+@repr(C)
+public struct VkQueueFamilyProperties {
+    public VkFlags queueFlags;
+    public uint32 queueCount;
+    public uint32 timestampValidBits;
+    public VkExtent3D minImageTransferGranularity;
+}
+
+@repr(C)
+public struct VkDeviceQueueCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public uint32 queueFamilyIndex;
+    public uint32 queueCount;
+    public ptr float pQueuePriorities;
+}
+
+@repr(C)
+public struct VkDeviceCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public uint32 queueCreateInfoCount;
+    public ptr VkDeviceQueueCreateInfo pQueueCreateInfos;
+    public uint32 enabledLayerCount;
+    public ptr CStr ppEnabledLayerNames;
+    public uint32 enabledExtensionCount;
+    public ptr CStr ppEnabledExtensionNames;
+    public ptr void pEnabledFeatures;
+}
