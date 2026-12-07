@@ -1,0 +1,2 @@
+import fx28;
+int function main() { var held = fx28.open("build/tmp-969/field2.txt", true); print(file.exists("build/tmp-969/field2.txt")); return 0; }

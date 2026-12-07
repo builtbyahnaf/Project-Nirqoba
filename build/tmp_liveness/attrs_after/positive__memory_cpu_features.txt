@@ -1,0 +1,5 @@
+declare i32 @nrq_print_string(ptr captures(none), i64) #0
+declare i64 @nrq_system_cpu_features() #1
+define i64 @main() {
+attributes #0 = { nounwind willreturn memory(readwrite, argmem: read, inaccessiblemem: none, errnomem: none, target_mem: none) }
+attributes #1 = { nounwind willreturn }

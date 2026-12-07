@@ -1,0 +1,12 @@
+int function total(int step) {
+    return step;
+}
+
+int function main() {
+    register let x = 5;
+    register var count = 0;
+    count = count + x;
+    count = count + total(3);
+    print(count);
+    return 0;
+}

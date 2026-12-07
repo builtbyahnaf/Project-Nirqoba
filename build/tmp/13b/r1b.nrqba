@@ -1,0 +1,7 @@
+int function main() {
+    var block = memory.allocate<int>(8192);
+    block[0] = 7;
+    block[1] = 9;
+    print(block[0] + block[1]);
+    return 0;
+}

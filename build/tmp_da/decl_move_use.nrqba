@@ -1,0 +1,5 @@
+int function main(string[] args) {
+    var copy = args;
+    print(args.length);
+    return 0;
+}

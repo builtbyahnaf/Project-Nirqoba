@@ -1,0 +1,6 @@
+int function main(string[] args) {
+    var copy = args;
+    print(copy.length);
+    print(memory.array_live_count());
+    return 0;
+}

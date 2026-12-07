@@ -1,0 +1,17 @@
+int* function alloc_and_return() {
+    var node = memory.allocate<int>(8);
+    node[0] = 42;
+    return node;
+}
+
+int function main() {
+    print(1);
+    var i = 0;
+    while (i < 3) {
+        var n = alloc_and_return();
+        print(n[0]);
+        i = i + 1;
+    }
+    print(2);
+    return 0;
+}

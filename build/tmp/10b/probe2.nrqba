@@ -1,0 +1,31 @@
+struct Cell {
+    dynamic_array<int> items;
+    owned ptr Cell next;
+}
+
+Cell* function chain(int count) {
+    var head = memory.allocate<Cell>(32);
+    *head = Cell { items: memory.dynamic_array<int>(), next: nullptr };
+    var cursor = head;
+    for (var i = 0; i < count; ++i) {
+        var node = memory.allocate<Cell>(32);
+        var items = memory.dynamic_array<int>();
+        memory.array_append(items, i);
+        *node = Cell { items: items, next: head };
+        head = node;
+        print(memory.array_live_count());
+    }
+    return head;
+}
+
+int function use() {
+    var root = chain(4);
+    print((*root).items.length);
+    return 0;
+}
+
+int function main() {
+    use();
+    print(memory.array_live_count());
+    return 0;
+}

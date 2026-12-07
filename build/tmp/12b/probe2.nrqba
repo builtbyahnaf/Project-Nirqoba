@@ -1,0 +1,12 @@
+struct Node { int value; }
+
+int* function make_value() {
+    var root = Node { value: 7 };
+    return &root.value;
+}
+
+int function main() {
+    var cell = make_value();
+    print(*cell);
+    return 0;
+}

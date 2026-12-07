@@ -1,0 +1,3 @@
+import result;
+import fx5;
+int function main() { print(fx5.size("CMakeLists.txt")); print(fx5.remove("build/tmp-969/none.txt").is_err()); return 0; }

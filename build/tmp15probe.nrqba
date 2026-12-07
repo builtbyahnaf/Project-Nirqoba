@@ -1,0 +1,20 @@
+class Pair2 {
+    int first;
+    int second;
+
+    int function read_second() {
+        return self.second;
+    }
+
+    void function set_second(int v) {
+        self.second = v;
+    }
+}
+
+int function main() {
+    var Pair2 p = Pair2 { first: 3, second: 9 };
+    print(p.read_second());
+    p.set_second(41);
+    print(p.second);
+    return 0;
+}

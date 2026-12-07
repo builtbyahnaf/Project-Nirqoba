@@ -1,0 +1,14 @@
+declare i32 @nrq_memory_unmap_file(ptr)
+declare ptr @nrq_memory_map_file(ptr, i32)
+declare void @nrq_mutex_destroy(ptr) #0
+declare ptr @nrq_mutex_create() #0
+declare i32 @nrq_file_close_handle(ptr)
+declare ptr @nrq_file_open_handle(ptr, i32)
+define noalias ptr @open_readonly_file(ptr %0) {
+define noalias ptr @forward_file(ptr noalias %0) {
+define noalias ptr @create_lock() {
+define noalias ptr @forward_lock(ptr noalias %0) {
+define noalias ptr @map_readonly_file(ptr %0) {
+define noalias ptr @forward_mapping(ptr noalias %0) {
+define i64 @main() {
+attributes #0 = { nounwind willreturn }

@@ -1,0 +1,10 @@
+int function main() {
+    var a = memory.allocate<int>(8192);
+    var b = memory.allocate<int>(8192);
+    var c = memory.allocate<int>(8192);
+    a[0] = 1;
+    b[0] = 2;
+    c[0] = 3;
+    print(a[0] + b[0] + c[0]);
+    return 0;
+}

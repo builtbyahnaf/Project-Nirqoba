@@ -1,0 +1,23 @@
+struct Pair {
+    bool flag;
+    int count;
+}
+
+struct Holder {
+    bool ready;
+    Pair pair;
+    int extra;
+}
+
+int function read(ptr Holder holder) {
+    return (*holder).pair.count;
+}
+
+int function main() {
+    var ptr Holder holder = memory.allocate<Holder>(sizeof(Holder));
+    (*holder).pair.count = 6;
+    (*holder).extra = 4;
+    print(read(holder));
+    print((*holder).pair.count + (*holder).extra);
+    return 0;
+}

@@ -1,0 +1,10 @@
+declare i32 @nrq_print_uint(i64) #0
+declare noalias ptr @nrq_memory_shared_allocate(i64, i64) #1
+declare i32 @nrq_memory_shared_release(ptr)
+declare ptr @nrq_memory_shared_retain(ptr)
+declare i64 @nrq_memory_shared_count(ptr)
+define i64 @main() {
+define void @consume(ptr %0) {
+define ptr @make_shared() {
+attributes #0 = { nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none, errnomem: none, target_mem: none) }
+attributes #1 = { nounwind }

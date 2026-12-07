@@ -1,0 +1,11 @@
+struct Node {
+    int value;
+    owned ptr Node next;
+}
+
+int function main() {
+    var node = memory.allocate<Node>(32);
+    (*node).value = 7;
+    print((*node).value);
+    return 0;
+}

@@ -1,0 +1,13 @@
+extern string_owned function c_string() ;
+
+struct AstNode {
+    string_owned identifier;
+    owned ptr AstNode next;
+}
+
+int function main() {
+    var node = memory.allocate<AstNode>(24);
+    *node = AstNode { identifier: c_string(), next: nullptr };
+    print((*node).identifier);
+    return 0;
+}

@@ -1,0 +1,734 @@
+diff --git a/compiler/include/nirqoba/TIR/IR.h b/compiler/include/nirqoba/TIR/IR.h
+index 675d07c..843d32d 100644
+--- a/compiler/include/nirqoba/TIR/IR.h
++++ b/compiler/include/nirqoba/TIR/IR.h
+@@ -112,6 +112,11 @@ enum class OpKind {
+   Borrow,            // operand = borrowed value, lhs = owner; no runtime action
+   EndBorrow,         // operand = borrow whose lexical lifetime ended
+   Drop,              // operand = owning value whose obligation is discharged
++  // An aggregate's field walk: lhs names the aggregate (or a pointer to it) and
++  // `release_fields`/`release_callees` name the managed fields. It is its own kind
++  // rather than a Call so the escape and lifetime analyses do not read it as
++  // passing the storage to a callee.
++  AggregateFieldDestroy,
+   Unreachable,       // marks a block control never reaches (emitted at a dead merge point)
+ };
+ 
+diff --git a/compiler/lib/Common/Type.cpp b/compiler/lib/Common/Type.cpp
+index adbc653..af82c96 100644
+--- a/compiler/lib/Common/Type.cpp
++++ b/compiler/lib/Common/Type.cpp
+@@ -88,18 +88,22 @@ bool arena_eligible_payload(const Type& type,
+   }
+   if (type.is_managed_pointer()) return false;
+   if (type.is_pointer()) {
+-    // Only storage the compiler frees: a shared token is reference counted, and a
+-    // resource handle names a runtime destructor, so neither may travel through a
+-    // chunk that release does not walk.
+-    if (type.is_shared_pointer() || type.is_resource_pointer()) return false;
++    // Only storage the compiler frees. A shared token is reference counted, and a
++    // resource handle names a runtime destructor: a file handle is the one domain
++    // the teardown registry can name, so it may travel through a chunk and the
++    // rest stay out until the registry grows a kind for them.
++    if (type.is_shared_pointer()) return false;
++    if (type.is_resource_pointer()) return type.resource_domain() == "file";
+     return arena_eligible_payload(type.element_type(), active);
+   }
+-  // Owned text and a dynamic container own storage, but a release can be named
+-  // for them: the arena records a field teardown when it allocates, so the chunk
+-  // releases the field's storage before it releases the chunk. Array views, SoA
+-  // containers, fixed owned arrays and resource handles still cannot be
+-  // described that way and stay out of the arena.
+-  if (type.is_owned_string() || type.is_dynamic_array()) return true;
++  // Owned text, a dynamic container and an owned array own storage, but a release
++  // can be named for them: the arena records a field teardown when it allocates,
++  // so the chunk releases each field's storage before it releases the chunk.
++  // Array views and SoA containers still cannot be described that way and stay
++  // out of the arena.
++  if (type.is_owned_string() || type.is_dynamic_array() ||
++      type.is_owned_array())
++    return true;
+   return false;
+ }
+ 
+diff --git a/compiler/lib/Lowering/TirToMlir.cpp b/compiler/lib/Lowering/TirToMlir.cpp
+index cada3e4..a9aefbd 100644
+--- a/compiler/lib/Lowering/TirToMlir.cpp
++++ b/compiler/lib/Lowering/TirToMlir.cpp
+@@ -2284,9 +2284,12 @@ class FunctionTranslator {
+         kind = 1;
+       else if (field.second == "file.free_text")
+         kind = 2;
+-      else if (field.second == "nrq_array_free" ||
+-               field.second == "array.owned_release")
++      else if (field.second == "nrq_array_free")
+         kind = 3;
++      else if (field.second == "array.owned_release")
++        kind = 4;
++      else if (field.second == "file.close")
++        kind = 5;
+       if (kind == 0) continue;
+       // The pack position is the field index, exactly as the pack itself was
+       // lowered, so both halves of the layout agree.
+@@ -2297,8 +2300,8 @@ class FunctionTranslator {
+                                      mlir::ValueRange{constant32(0),
+                                                       constant32(slot)})
+           .getResult();
+-      // The slot is at least eight-byte aligned, so the kind fits in the two low
+-      // bits of the encoded context without displacing part of the address.
++      // The slot is at least eight-byte aligned, so the kind fits in the three
++      // low bits of the encoded context without displacing part of the address.
+       mlir::Value encoded = builder_
+           .create<mlir::LLVM::PtrToIntOp>(loc, builder_.getI64Type(), address)
+           .getResult();
+@@ -6505,6 +6508,10 @@ class FunctionTranslator {
+ 
+       case tir::OpKind::Borrow:
+       case tir::OpKind::EndBorrow:
++      // Already expanded into a release per field, or dropped because a strategy's
++      // registry owns the storage. Nothing reaches lowering.
++      case tir::OpKind::AggregateFieldDestroy:
++        return true;
+       case tir::OpKind::Drop: {
+         // A pooled allocation goes back to its pool where its owner dies, so the
+         // next iteration's site reuses that slot instead of taking another one
+@@ -7572,6 +7579,93 @@ std::vector<std::string> cdmm_report(
+   return lines;
+ }
+ 
++namespace {
++
++// True when a pointer names storage an arena or a pool owns. The registry destroys
++// the fields of such storage, so the aggregate walk must not run a second time.
++// The walk goes through the pointer's history: a load names a slot, and the value
++// the slot holds is whatever the last store put there.
++bool traces_to_registry_storage(const tir::Function& function,
++                               const tir::Value& value,
++                               const std::unordered_set<int>& served, int depth) {
++  if (!value.is_valid() || depth > 8) return false;
++  if (served.count(value.id) != 0) return true;
++  const tir::Op* origin = nullptr;
++  for (auto op = function.operations().rbegin(); op != function.operations().rend();
++       ++op)
++    if (op->result.is_valid() && op->result.id == value.id) {
++      origin = &*op;
++      break;
++    }
++  if (origin == nullptr) return false;
++  if (origin->kind == tir::OpKind::GetElementPtr)
++    return traces_to_registry_storage(function, origin->lhs, served, depth + 1);
++  if (origin->kind != tir::OpKind::Load) return false;
++  // Every value the slot received is a candidate, not only the last one: a
++  // cleanup nulls a slot after moving out of it, and the allocation it held
++  // before that is still the storage the pointer names.
++  for (auto op = function.operations().rbegin(); op != function.operations().rend();
++       ++op)
++    if (op->kind == tir::OpKind::Store && op->lhs.is_valid() &&
++        op->lhs.id == origin->lhs.id && op->operand.is_valid() &&
++        traces_to_registry_storage(function, op->operand, served, depth + 1))
++      return true;
++  return false;
++}
++
++// Expands one aggregate field walk into a release per managed field at the
++// destination's address, and drops the walk where a registry owns the storage.
++void expand_aggregate_field_teardowns(tir::Function& function,
++                                      const std::unordered_set<int>& served) {
++  std::vector<tir::Op> expanded;
++  expanded.reserve(function.operations().size());
++  for (tir::Op& op : function.operations()) {
++    if (op.kind != tir::OpKind::AggregateFieldDestroy || !op.lhs.is_valid()) {
++      expanded.push_back(std::move(op));
++      continue;
++    }
++    const tir::Value base = op.lhs;
++    if (traces_to_registry_storage(function, base, served, 0)) continue;
++    // A pointer destination names the aggregate one level down; an aggregate
++    // binding is the aggregate itself.
++    const Type& aggregate =
++        base.type.is_pointer() ? base.type.element_type() : base.type;
++    const std::vector<std::pair<std::string, Type>> declared =
++        aggregate.struct_fields();
++    for (std::size_t index = 0;
++         index < op.release_fields.size() && index < op.release_callees.size();
++         ++index) {
++      const int field = op.release_fields[index];
++      if (field < 0 || static_cast<std::size_t>(field) >= declared.size()) continue;
++      const Type& field_type = declared[static_cast<std::size_t>(field)].second;
++      tir::Op address;
++      address.kind = tir::OpKind::GetElementPtr;
++      address.location = op.location;
++      address.lhs = base;
++      address.field_index = field;
++      address.result = function.allocate_value(field_type);
++      const tir::Value slot = address.result;
++      expanded.push_back(std::move(address));
++      tir::Op load;
++      load.kind = tir::OpKind::Load;
++      load.location = op.location;
++      load.lhs = slot;
++      load.result = function.allocate_value(field_type);
++      const tir::Value stored = load.result;
++      expanded.push_back(std::move(load));
++      tir::Op release;
++      release.kind = tir::OpKind::Call;
++      release.location = op.location;
++      release.callee = op.release_callees[index];
++      release.arguments.push_back(stored);
++      expanded.push_back(std::move(release));
++    }
++  }
++  function.operations() = std::move(expanded);
++}
++
++}  // namespace
++
+ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
+     const tir::Module& tir_module,
+     mlir::MLIRContext& context,
+@@ -7805,6 +7899,24 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
+     // claims leaves the selection here, which is why a function whose allocations
+     // all fit its frame emits no region calls at all.
+     drop_stack_claimed(selection, stack_allocations);
++    // The aggregate walks run last, once every strategy has had its say: a site
++    // the stack claimed has left the selection, so a walk into its storage is
++    // what frees the fields - exactly once, at the end of the frame. A walk into
++    // storage an arena or a pool owns is dropped here instead, because that
++    // strategy's registry destroys the fields itself.
++    {
++      std::unordered_set<int> served = selection.region_aliases;
++      // The sites themselves, not only the values that name them: a walk from the
++      // pointer a region handed out must find the storage it came from.
++      for (const RegionSelection& region : selection.regions)
++        served.insert(region.sites.begin(), region.sites.end());
++      served.insert(selection.pool_aliases.begin(), selection.pool_aliases.end());
++      served.insert(selection.activation_sites.begin(),
++                    selection.activation_sites.end());
++      served.insert(arena_param_sites.begin(), arena_param_sites.end());
++      served.insert(arena_param_aliases.begin(), arena_param_aliases.end());
++      expand_aggregate_field_teardowns(lowered_fn, served);
++    }
+     std::unordered_set<int> escaping_call_results;
+     if (const auto sites = arena_plan.escaping_call_results.find(tir_fn->name());
+         sites != arena_plan.escaping_call_results.end())
+diff --git a/compiler/lib/Sema/TypeChecker.cpp b/compiler/lib/Sema/TypeChecker.cpp
+index b096bae..81620ed 100644
+--- a/compiler/lib/Sema/TypeChecker.cpp
++++ b/compiler/lib/Sema/TypeChecker.cpp
+@@ -5728,7 +5728,12 @@ Type TypeChecker::check_call(CallExpr& call) {
+     // a lifetime the type does not show, so it never qualifies.
+     const bool arena_payload = arena_eligible_payload(payload_type) &&
+                                !contains_qualified_field(payload_type);
+-    if (requires_deterministic_cleanup(payload_type) && !arena_payload) {
++    // A manual allocation has no teardown registry: its release frees the block
++    // and nothing walks the fields, so it may not carry a managed field at all.
++    // An arena or a pool records a teardown per managed field and runs them
++    // before it reclaims the chunk, so the fields it can describe are allowed.
++    if (requires_deterministic_cleanup(payload_type) &&
++        (manual_allocation_call || !arena_payload)) {
+       // An arena-eligible payload is one bulk release can reclaim whole: its
+       // fields are plain data or pointers to more of the same, with no destructor
+       // and no collector root. Releasing the block alone is then the whole answer,
+diff --git a/compiler/lib/TIR/Builder.cpp b/compiler/lib/TIR/Builder.cpp
+index 4eb3609..2c4f8d8 100644
+--- a/compiler/lib/TIR/Builder.cpp
++++ b/compiler/lib/TIR/Builder.cpp
+@@ -435,6 +435,12 @@ static bool managed_field_release(const Type& type,
+     release = "array.owned_release";
+     return true;
+   }
++  // A resource handle's release is its domain's destructor, not a collector
++  // collection: the registry names the domains it can release as teardown kinds.
++  if (type.is_resource_pointer()) {
++    release = cleanup_for_resource_domain(type.resource_domain());
++    return !release.empty();
++  }
+   return false;
+ }
+ 
+@@ -445,48 +451,38 @@ void TirBuilder::emit_destruction(const DeferredCall& deferred,
+   // field and never a release of the aggregate itself: the memory belongs to the
+   // binding that holds it, and the fields own what is inside.
+   if (!deferred.field_releases.empty()) {
+-    const std::vector<std::pair<std::string, Type>>& fields =
+-        deferred.owner_slot.type.struct_fields();
++    // One operation stands for the whole field walk. Lowering expands it - or
++    // drops it, when the storage belongs to an arena or a pool and the registry
++    // destroys the fields instead - so the decision is made where the ownership
++    // of the storage is known, not here.
++    tir::Op teardown;
++    teardown.kind = tir::OpKind::AggregateFieldDestroy;
++    teardown.location = deferred.location;
++    teardown.lhs = deferred.owner_slot;
++    teardown.operand = deferred.owner_slot;
+     for (const std::pair<int, std::string>& field : deferred.field_releases) {
+-      if (field.first < 0 ||
+-          static_cast<std::size_t>(field.first) >= fields.size())
+-        continue;
+-      const Type& field_type = fields[static_cast<std::size_t>(field.first)].second;
+-      tir::Value field_ptr = function.allocate_value(field_type);
+-      tir::Op gep;
+-      gep.kind = tir::OpKind::GetElementPtr;
+-      gep.location = deferred.location;
+-      gep.lhs = deferred.owner_slot;
+-      gep.field_index = field.first;
+-      gep.result = field_ptr;
+-      function.add_operation(std::move(gep));
+-      tir::Value loaded = function.allocate_value(field_type);
+-      tir::Op load;
+-      load.kind = tir::OpKind::Load;
+-      load.location = deferred.location;
+-      load.lhs = field_ptr;
+-      load.result = loaded;
+-      function.add_operation(std::move(load));
+-      tir::Op release;
+-      release.kind = tir::OpKind::Call;
+-      release.location = deferred.location;
+-      release.callee = field.second;
+-      release.arguments.push_back(loaded);
+-      function.add_operation(std::move(release));
++      teardown.release_fields.push_back(field.first);
++      teardown.release_callees.push_back(field.second);
++    }
++    function.add_operation(std::move(teardown));
++    // An aggregate the code still holds is emptied like any other owner. A
++    // pointer already names storage that some other owner releases, so clearing it
++    // would only detach the program from a value it may still read.
++    if (!deferred.owner_slot.type.is_pointer()) {
++      tir::Value null_value = function.allocate_value(deferred.owner_slot.type);
++      tir::Op null_op;
++      null_op.kind = tir::OpKind::ConstantNull;
++      null_op.location = deferred.location;
++      null_op.result = null_value;
++      function.add_operation(std::move(null_op));
++      tir::Op clear;
++      clear.kind = tir::OpKind::Store;
++      clear.location = deferred.location;
++      clear.lhs = deferred.owner_slot;
++      clear.operand = null_value;
++      clear.result = deferred.owner_slot;
++      function.add_operation(std::move(clear));
+     }
+-    tir::Value null_value = function.allocate_value(deferred.owner_slot.type);
+-    tir::Op null_op;
+-    null_op.kind = tir::OpKind::ConstantNull;
+-    null_op.location = deferred.location;
+-    null_op.result = null_value;
+-    function.add_operation(std::move(null_op));
+-    tir::Op clear;
+-    clear.kind = tir::OpKind::Store;
+-    clear.location = deferred.location;
+-    clear.lhs = deferred.owner_slot;
+-    clear.operand = null_value;
+-    clear.result = deferred.owner_slot;
+-    function.add_operation(std::move(clear));
+     return;
+   }
+   tir::Value owner = function.allocate_value(
+@@ -836,6 +832,44 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
+         retain.arguments.push_back(value);
+         function.add_operation(std::move(retain));
+       }
++      // An aggregate literal assigned through a pointer transfers its managed
++      // fields to the storage the pointer names. The destination's lifetime now
++      // owns them, so the cleanup is pushed against the destination pointer and
++      // runs when that scope ends - unless the storage belongs to an arena or a
++      // pool, whose registry destroys the fields instead.
++      if (const tir::Op* origin = defining_operation(function, value);
++          origin != nullptr && origin->kind == tir::OpKind::AggregatePack &&
++          !origin->release_fields.empty()) {
++        // `*name` lowers to a zero index into the pointer the binding holds. The
++        // pointer itself is the value the lifetime analysis tracks, so the record
++        // names it: a destination an arena or a pool owns then matches the
++        // region's aliases and the registry keeps the teardown instead.
++        tir::Value destination = slot;
++        for (auto op = function.operations().rbegin();
++             op != function.operations().rend(); ++op) {
++          if (!op->result.is_valid() || op->result.id != slot.id) continue;
++          // A store names its destination as its own result, so it says nothing
++          // about where the pointer came from.
++          if (op->kind == tir::OpKind::Store) continue;
++          if (op->kind == tir::OpKind::GetElementPtr && op->lhs.is_valid() &&
++              op->lhs.type.is_pointer() &&
++              op->lhs.type.element_type().is_struct())
++            destination = op->lhs;
++          break;
++        }
++        DeferredCall teardown;
++        teardown.callee = "aggregate.field_destroy";
++        teardown.location = assignment.location();
++        teardown.automatic = true;
++        teardown.owner_slot = destination;
++        for (std::size_t i = 0; i < origin->release_fields.size() &&
++                                i < origin->release_callees.size();
++             ++i)
++          teardown.field_releases.emplace_back(origin->release_fields[i],
++                                               origin->release_callees[i]);
++        deferred_expressions_.back().push_back(std::move(teardown));
++        return;
++      }
+       track_assignment_cleanup(slot, assignment.cleanup_callee(),
+                                assignment.location());
+       return;
+@@ -1994,11 +2028,19 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
+       // whose type names only the struct still records every managed field in the
+       // slot the lowering will address. The element's own type decides whether it
+       // owns anything.
++      const std::vector<std::pair<std::string, Type>> declared_fields =
++          struct_type.struct_fields();
+       auto collect_release = [&](std::size_t position, const Expr& element,
+                                  const tir::Value& value) {
+         if (!value.is_valid()) return;
++        // The field's declared type decides what it owns: a move hands over a bare
++        // handle whose value type no longer carries the resource domain, and the
++        // declared type is what names the destructor.
++        const Type field_type =
++            position < declared_fields.size() ? declared_fields[position].second
++                                              : value.type;
+         std::string release;
+-        if (!managed_field_release(value.type, function, value, release)) return;
++        if (!managed_field_release(field_type, function, value, release)) return;
+         // A named owner moves into the field: the binding it left no longer owns
+         // it, so its own cleanup stands down and the field's takes over.
+         if (element.kind() == Expr::Kind::Name) {
+diff --git a/compiler/lib/TIR/IR.cpp b/compiler/lib/TIR/IR.cpp
+index 441329a..1e0cb27 100644
+--- a/compiler/lib/TIR/IR.cpp
++++ b/compiler/lib/TIR/IR.cpp
+@@ -49,6 +49,7 @@ std::string_view op_name(OpKind kind) {
+     case OpKind::Borrow: return "borrow";
+     case OpKind::EndBorrow: return "end_borrow";
+     case OpKind::Drop: return "drop";
++    case OpKind::AggregateFieldDestroy: return "aggregate_field_destroy";
+     case OpKind::Unreachable: return "unreachable";
+   }
+   return "unknown";
+diff --git a/compiler/lib/TIR/LifetimeAnalysis.cpp b/compiler/lib/TIR/LifetimeAnalysis.cpp
+index d6a1a87..0460a24 100644
+--- a/compiler/lib/TIR/LifetimeAnalysis.cpp
++++ b/compiler/lib/TIR/LifetimeAnalysis.cpp
+@@ -398,6 +398,9 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function) {
+       case OpKind::Borrow:
+       case OpKind::EndBorrow:
+       case OpKind::Drop:
++      // The walk names the storage but changes nothing about how long it lives:
++      // what it destroys is the fields, at the address it was given.
++      case OpKind::AggregateFieldDestroy:
+       case OpKind::ConstantInt:
+       case OpKind::ConstantNull:
+       case OpKind::ConstantFloat:
+diff --git a/compiler/lib/TIR/Printing.cpp b/compiler/lib/TIR/Printing.cpp
+index c7326a4..25fb6db 100644
+--- a/compiler/lib/TIR/Printing.cpp
++++ b/compiler/lib/TIR/Printing.cpp
+@@ -182,6 +182,14 @@ string print_tir(const tir::Module& module) {
+           out << " " << value_name(op.operand) << " obligation=" << op.obligation_id
+               << " release=" << op.string_value;
+           break;
++        case tir::OpKind::AggregateFieldDestroy:
++          out << " " << value_name(op.lhs);
++          for (std::size_t index = 0; index < op.release_fields.size() &&
++                                      index < op.release_callees.size();
++               ++index)
++            out << " field=" << op.release_fields[index] << ":"
++                << op.release_callees[index];
++          break;
+         case tir::OpKind::Unreachable:
+           break;
+       }
+diff --git a/docs/VERSION_LOG.md b/docs/VERSION_LOG.md
+index 3be91ef..9e08bd2 100644
+--- a/docs/VERSION_LOG.md
++++ b/docs/VERSION_LOG.md
+@@ -20,6 +20,31 @@ Phase 9 closes with the last two pieces: a dynamic array is a legal aggregate fi
+ and a pool runs the same field teardowns an arena runs. Release label `+0.004`
+ (`0.647-beta` -> `0.651-beta`) per the three-upgrade rule.
+ 
++- An aggregate literal assigned through a pointer (`*node = AstNode { ... }`) now
++transfers its managed fields to the storage the pointer names. The assignment's
++record is expanded into a release per field at the destination's address, so a
++stack-placed node frees its array exactly once when the frame ends.
++- The same record is dropped when the destination belongs to an arena or a pool: the
++registry already destroys the fields before the chunk goes, and running both freed
++the buffer twice. The walk traces the destination pointer back through its slot's
++loads and stores, so a slot that a cleanup already nulled still names its storage.
++- The walk is its own TIR operation (`tir.aggregate_field_destroy`) instead of a call
++to an internal function, so the escape and lifetime analyses do not read it as
++passing the storage to a callee.
++- Two more release kinds: 4 is an `owned_array<T>` field's buffer, released through
++the checked allocator the buffer came from, and 5 is a file resource's handle,
++closed with `nrq_file_close_handle`. The encoded context carries the kind in three
++low bits now that five are defined.
++- The classifier and the `NRQ3015` gate admit `owned_array` fields and file
++resources in arena and pool payloads. A resource domain with no teardown kind still
++stays out, and a manual allocation still refuses every managed field because it has
++no registry to run.
++- `positive/stack_aggregate_assignment_leak` proves the hole is closed: the array is
++alive inside the frame and the live count is zero after it returns.
++- `positive/arena_complete_registry` allocates a payload holding a dynamic array, an
++owned array and a file resource, registers three teardowns (kinds 3, 4 and 5) and
++reclaims all three when the arena is destroyed.
++
+ #### Dynamic array fields
+ 
+ - Sema no longer refuses a `dynamic_array<T>` field. Its release is kind 3
+@@ -49,6 +74,33 @@ and a pool runs the same field teardowns an arena runs. Release label `+0.004`
+   directly: a released slot reclaims its field, the reused slot inherits nothing,
+   and a pool that dies with live slots still reclaims all three.
+ 
++#### Micro-phase 10a: assignment transfer and the remaining kinds
++
++- An aggregate literal assigned through a pointer (`*node = AstNode { ... }`) now
++transfers its managed fields to the storage the pointer names. The assignment's
++record is expanded into a release per field at the destination's address, so a
++stack-placed node frees its array exactly once when the frame ends.
++- The same record is dropped when the destination belongs to an arena or a pool: the
++registry already destroys the fields before the chunk goes, and running both freed
++the buffer twice. The walk traces the destination pointer back through its slot's
++loads and stores, so a slot that a cleanup already nulled still names its storage.
++- The walk is its own TIR operation (`tir.aggregate_field_destroy`) instead of a call
++to an internal function, so the escape and lifetime analyses do not read it as
++passing the storage to a callee.
++- Two more release kinds: 4 is an `owned_array<T>` field's buffer, released through
++the checked allocator the buffer came from, and 5 is a file resource's handle,
++closed with `nrq_file_close_handle`. The encoded context carries the kind in three
++low bits now that five are defined.
++- The classifier and the `NRQ3015` gate admit `owned_array` fields and file
++resources in arena and pool payloads. A resource domain with no teardown kind still
++stays out, and a manual allocation still refuses every managed field because it has
++no registry to run.
++- `positive/stack_aggregate_assignment_leak` proves the hole is closed: the array is
++alive inside the frame and the live count is zero after it returns.
++- `positive/arena_complete_registry` allocates a payload holding a dynamic array, an
++owned array and a file resource, registers three teardowns (kinds 3, 4 and 5) and
++reclaims all three when the arena is destroyed.
++
+ ---
+ 
+ ## Version 0.647-beta
+diff --git a/docs/memory-model/cdmm.md b/docs/memory-model/cdmm.md
+index 90b0fca..25b8a90 100644
+--- a/docs/memory-model/cdmm.md
++++ b/docs/memory-model/cdmm.md
+@@ -433,10 +433,14 @@ with managed fields registers one record per field when it is allocated:
+ The compiler knows where the field's pointer word sits and the object's address is
+ the allocation's result, so registration follows the allocation rather than riding
+ on it. `context` is the field's pointer-word address with the release *kind* in the
+-two low bits - the address is at least eight-byte aligned, so the kind fits without
+-displacing a bit of it: 1 is `nrq_ffi_free`, 2 is `nrq_file_text_release`, 3 is
+-`nrq_array_free`. One runtime destructor reads that encoding, which is why no
+-function pointer crosses the boundary and no thunk has to be generated per payload.
++three low bits - the address is at least eight-byte aligned, so the kind fits
++without displacing a bit of it: 1 is `nrq_ffi_free`, 2 is
++`nrq_file_text_release`, 3 is `nrq_array_free`, 4 is a fixed owner's buffer
++(`nrq_memory_deallocate_checked`, since that buffer comes from the checked
++allocator rather than the dynamic container's), and 5 is a file resource
++(`nrq_file_close_handle`). One runtime destructor reads that encoding, which is
++why no function pointer crosses the boundary and no thunk has to be generated per
++payload.
+ 
+ `nrq_cdmm_arena_destroy` runs the records in reverse allocation order while every
+ chunk is still mapped, and only then releases the chunks. A node allocated three
+@@ -451,9 +455,14 @@ null as nothing to do, so a partially built chain is as safe as a complete one.
+ 
+ A `shared` field is a reference count, not storage: no chunk release can decrement
+ it, and there is no field teardown to name. A bare `string` is a view of someone
+-else's buffer, a fixed owned array has no registry kind, and a resource handle
+-names a runtime destructor of its own. Payloads holding any of those keep the
+-collector, and an explicit allocation of one is still refused with `NRQ3015`.
++else's buffer. A resource handle whose domain has no teardown kind - `socket`,
++`mutex`, `mapping`, `secure` - has the same problem, so only a file resource
++travels through a chunk today. Payloads holding any of those keep the collector,
++and an explicit allocation of one is still refused with `NRQ3015`.
++
++A manual allocation has no registry at all: `memory.manual_allocate` frees the
++block and walks nothing, so it refuses every payload with a managed field, not
++only the ones no kind can describe.
+ 
+ ### Pools reuse slots, so their teardowns run on release
+ 
+@@ -476,12 +485,37 @@ released, before the slot is poisoned and put back on the free list, and it cons
+ every remaining record when the pool is reset or destroyed - a pool that died with
+ live slots would otherwise leak exactly the buffers those objects owned. The
+ `context` encoding is the arena's: the field's pointer-word address with the release
+-kind in the two low bits, read by `nrq_cdmm_release_managed_field`.
++kind in the three low bits, read by `nrq_cdmm_release_managed_field`.
+ 
+ ### A dynamic array is a field
+ 
+ A `dynamic_array<T>` field owns its buffer, and both halves of the machinery above
+ can name its release, so the field is admitted. Its release kind is 3, and
+ `nrq_array_free` reclaims the buffer while the array's own three-word header lives
+-in the aggregate that holds it.
++in the aggregate that holds it. An `owned_array<T>` field is admitted the same way
++with kind 4, and a `owned file ptr` field with kind 5.
++
++### Assignment through a pointer transfers the fields
++
++An aggregate literal built on the right of an assignment owns its managed fields
++from the moment it exists. When the assignment's destination is the storage a
++pointer names - `*node = AstNode { children: items }` - the fields must end up
++owned by the *storage*, not by the temporary that filled it:
++
++```
++tir.aggregate_field_destroy %17 field=0:nrq_array_free
++```
++
++One record stands for the whole walk instead of an emitted address-load-release
++triple per field, because whether the walk should run is decided later, where the
++storage's strategy is known. Lowering expands the record into a release per field
++at the destination's address, or drops it when the destination belongs to an arena
++or a pool: that strategy's registry already destroys the fields before it reclaims
++the chunk, and running both would free the buffer twice. The decision traces the
++destination pointer back through the loads and stores of its slot, so a pointer
++loaded from a cleaned-out slot still finds the allocation it named.
++
++The record is its own TIR operation rather than a call to an internal function, so
++the escape and lifetime analyses do not read it as passing the storage to a callee
++and demote the site to the collector.
+ 
+diff --git a/project_context/AOR_ROADMAP.md b/project_context/AOR_ROADMAP.md
+index 8aa173b..9fc00ae 100644
+--- a/project_context/AOR_ROADMAP.md
++++ b/project_context/AOR_ROADMAP.md
+@@ -316,7 +316,7 @@ Prefer measurable performance improvements over merely matching H48.
+ 
+ If a representation is consistently slower than H48 for its intended workload, redesign it rather than forcing its adoption.
+ 
+-## 7. Execution Rules
++## 7. Coding Agent Execution Rules
+ 
+ 1. Inspect the actual repository and current implementation before modifying anything.
+ 2. Follow the existing architecture and naming conventions.
+@@ -330,6 +330,9 @@ If a representation is consistently slower than H48 for its intended workload, r
+ 10. Record regressions honestly and resolve them before continuing.
+ 11. Keep production and debug runtime implementations synchronized.
+ 12. Maintain clear progress reports, benchmark results, and architectural decision records.
++13. Use multiple separate, meaningful Git commits where appropriate. Do not combine the entire migration into one enormous commit.
++14. Do not add ChatGPT or any AI assistant as a Git co-author.
++15. Follow Nirqoba's versioning convention: bump the beta version by +0.004 after every two meaningful upgrades, not after every individual upgrade.
+ 
+ If an architectural decision proves inefficient, revise it based on measured evidence. Do not blindly follow the proposed design when repository evidence demonstrates a better solution, but document significant deviations and their justification.
+ 
+diff --git a/runtime/include/nirqoba/runtime/cdmm.h b/runtime/include/nirqoba/runtime/cdmm.h
+index 57405e8..ca87ec3 100644
+--- a/runtime/include/nirqoba/runtime/cdmm.h
++++ b/runtime/include/nirqoba/runtime/cdmm.h
+@@ -85,9 +85,11 @@ void* nrq_cdmm_arena_allocate_destructible(void* arena, size_t bytes,
+ // The compiler knows where a field's pointer word sits, and the object exists
+ // only after the allocation, so registration follows allocation instead of
+ // riding on it. `context` is the field's pointer-word address with the release
+-// kind in the two low bits - the address is at least eight-byte aligned, so the
++// kind in the three low bits - the address is at least eight-byte aligned, so the
+ // kind fits without displacing a bit of it:
+-//   1 = nrq_ffi_free, 2 = nrq_file_text_release, 3 = nrq_array_free.
++//   1 = nrq_ffi_free, 2 = nrq_file_text_release, 3 = nrq_array_free,
++//   4 = an owned array's buffer (nrq_array_free on the field's first word),
++//   5 = a file resource (nrq_file_close_handle).
+ // `nrq_cdmm_release_managed_field` is the destructor that reads that encoding,
+ // which is why no function pointer crosses the boundary.
+ //
+diff --git a/runtime/src/allocator_windows.cpp b/runtime/src/allocator_windows.cpp
+index b5e2a6d..761b7a0 100644
+--- a/runtime/src/allocator_windows.cpp
++++ b/runtime/src/allocator_windows.cpp
+@@ -3093,8 +3093,8 @@ void* nrq_cdmm_arena_allocate_destructible(void* handle, size_t bytes,
+ void nrq_cdmm_release_managed_field(void* object, void* context) {
+   (void)object;
+   const uintptr_t encoded = reinterpret_cast<uintptr_t>(context);
+-  const uint32_t kind = static_cast<uint32_t>(encoded & 0x3u);
+-  void** slot = reinterpret_cast<void**>(encoded & ~static_cast<uintptr_t>(0x3u));
++  const uint32_t kind = static_cast<uint32_t>(encoded & 0x7u);
++  void** slot = reinterpret_cast<void**>(encoded & ~static_cast<uintptr_t>(0x7u));
+   if (!slot) return;
+   void* pointer = *slot;
+   if (!pointer) return;
+@@ -3102,6 +3102,13 @@ void nrq_cdmm_release_managed_field(void* object, void* context) {
+     case 1: nrq_ffi_free(pointer); break;
+     case 2: nrq_file_text_release(static_cast<char*>(pointer)); break;
+     case 3: nrq_array_free(pointer); break;
++    // A fixed owner's buffer comes from the checked allocator, so its release is
++    // the allocator's, not the dynamic container's: the field's first word is the
++    // buffer, and one checked release reclaims it.
++    case 4: nrq_memory_deallocate_checked(pointer); break;
++    // A file resource is a handle, not collector storage: closing it is the whole
++    // release, and the OS reclaims what is behind it.
++    case 5: nrq_file_close_handle(pointer); break;
+     default: break;
+   }
+ }
+diff --git a/tests/memory_model/arena_cleanup_payload/expect.json b/tests/memory_model/arena_cleanup_payload/expect.json
+index 8536206..dd5fe80 100644
+--- a/tests/memory_model/arena_cleanup_payload/expect.json
++++ b/tests/memory_model/arena_cleanup_payload/expect.json
+@@ -1,5 +1,4 @@
+ {
+   "mode": "check",
+-  "expect_exit": 1,
+-  "expect_stderr_contains": "explicit allocations cannot contain"
++  "expect_exit": 0
+ }
+diff --git a/tests/memory_model/arena_cleanup_payload/main.nrqba b/tests/memory_model/arena_cleanup_payload/main.nrqba
+index 0b40b76..8e3cc57 100644
+--- a/tests/memory_model/arena_cleanup_payload/main.nrqba
++++ b/tests/memory_model/arena_cleanup_payload/main.nrqba
+@@ -1,10 +1,20 @@
++// An arena payload may hold an owned array: the registry records the field's
++// release when the payload is allocated, so destroying the arena frees the
++// buffer instead of leaving it behind. The payload is filled by the callee, so
++// the caller's frame owns the arena that served it.
+ struct OwnedPayload {
+     owned_array<int> items;
+ }
+ 
++OwnedPayload* function make_payload() {
++    var value = memory.allocate<OwnedPayload>(32);
++    var items = memory.owned_array<int>(2);
++    *value = OwnedPayload { items: items };
++    return value;
++}
++
+ int function main() {
+-    let arena = memory.arena(128);
+-    let value = memory.allocate<OwnedPayload>(16, arena);
+-    memory.arena_destroy(arena);
+-    return 42;
++    var root = make_payload();
++    print((*root).items.length);
++    return 0;
+ }
+diff --git a/tests/unit/lifetime_analysis_test.cpp b/tests/unit/lifetime_analysis_test.cpp
+index 900b41a..eda7896 100644
+--- a/tests/unit/lifetime_analysis_test.cpp
++++ b/tests/unit/lifetime_analysis_test.cpp
+@@ -365,18 +365,25 @@ TEST(LifetimeAnalysisTest, ArenaPayloadsArePlainData) {
+   ASSERT_TRUE(tir::is_arena_eligible_payload(Type::struct_type(
+       "AstNode", {{"name", Type::owned_string_type()},
+                   {"next", Type::pointer_type(Type::struct_type("AstNode"))}})));
++  // An owned array and a file resource are the same bargain: the registry names
++  // the buffer's release, and the file's handle close, so a payload holding them
++  // is released field by field before the chunk goes back.
++  ASSERT_TRUE(tir::is_arena_eligible_payload(
++      Type::owned_array_type(Type::int_type())));
++  ASSERT_TRUE(tir::is_arena_eligible_payload(Type::struct_type(
++      "Columns", {{"rows", Type::owned_array_type(Type::int_type())}})));
++  ASSERT_TRUE(tir::is_arena_eligible_payload(Type::struct_type(
++      "Handle", {{"file", Type::owned_pointer_type(Type::u8_type(), "file")}})));
+   // A bare `string` is a view of someone else's buffer, so it stays out.
+   ASSERT_FALSE(tir::is_arena_eligible_payload(Type::string_type()));
+-  ASSERT_FALSE(tir::is_arena_eligible_payload(
+-      Type::owned_array_type(Type::int_type())));
+   ASSERT_FALSE(tir::is_arena_eligible_payload(
+       Type::shared_pointer_type(Type::int_type())));
+   ASSERT_FALSE(tir::is_arena_eligible_payload(
+       Type::managed_pointer_type(Type::int_type())));
++  // A domain with no teardown kind stays out until the registry grows one.
+   ASSERT_FALSE(tir::is_arena_eligible_payload(Type::struct_type(
+-      "Columns", {{"rows", Type::owned_array_type(Type::int_type())}})));
+-  ASSERT_FALSE(tir::is_arena_eligible_payload(Type::struct_type(
+-      "Handle", {{"file", Type::owned_pointer_type(Type::u8_type(), "file")}})));
++      "Socket",
++      {{"handle", Type::owned_pointer_type(Type::u8_type(), "socket")}})));
+   ASSERT_FALSE(tir::is_arena_eligible_payload(Type::struct_type(
+       "Nodes", {{"next", Type::shared_pointer_type(Type::int_type())}})));
+ }

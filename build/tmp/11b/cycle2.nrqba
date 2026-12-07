@@ -1,0 +1,16 @@
+struct Node {
+    int value;
+    shared ptr Node next;
+}
+
+int function main() {
+    var a = memory.shared_allocate<Node>(16);
+    var b = memory.shared_allocate<Node>(16);
+    *a = Node { value: 1, next: nullptr };
+    *b = Node { value: 2, next: nullptr };
+    (*a).next = b;
+    (*b).next = a;
+    print(memory.shared_count(a));
+    print(memory.shared_count(b));
+    return 0;
+}

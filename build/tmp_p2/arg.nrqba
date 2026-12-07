@@ -1,0 +1,8 @@
+void function consume(byte* buffer) {
+    memory.deallocate(buffer);
+}
+int function main() {
+    let buffer = memory.allocate<byte>(8);
+    consume(buffer);
+    return 42;
+}

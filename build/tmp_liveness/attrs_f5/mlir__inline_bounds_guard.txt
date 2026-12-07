@@ -1,0 +1,7 @@
+declare i32 @nrq_print_int(i64) #0
+declare void @nrq_gc_root_unregister(ptr captures(none)) #1
+declare void @nrq_memory_array_bounds_fail() #2
+define i64 @main() {
+attributes #0 = { nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none, errnomem: none, target_mem: none) }
+attributes #1 = { nounwind willreturn }
+attributes #2 = { cold noreturn nounwind memory(readwrite, argmem: none, inaccessiblemem: none, errnomem: none, target_mem: none) }

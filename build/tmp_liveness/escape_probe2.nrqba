@@ -1,0 +1,13 @@
+void function sink(int* ptr) {
+    print(ptr[0]);
+}
+
+void function forward(borrow int* p) {
+    sink(p);
+}
+
+int function main() {
+    var x = 7;
+    forward(&x);
+    return 0;
+}

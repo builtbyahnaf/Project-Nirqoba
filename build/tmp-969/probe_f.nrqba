@@ -1,0 +1,21 @@
+import result;
+
+struct File {
+    owned file ptr byte handle;
+}
+
+impl Drop for File {
+    void function drop() {
+    }
+}
+
+int function main() {
+    {
+        var opened = file.open("build/tmp-969/drop_test.txt", true);
+        if (!opened.is_err()) {
+            var held = opened.unwrap();
+        }
+    }
+    print(file.remove("build/tmp-969/drop_test.txt"));
+    return 0;
+}

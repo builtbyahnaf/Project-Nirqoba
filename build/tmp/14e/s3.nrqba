@@ -1,0 +1,10 @@
+@Nullable int function make() {
+    @Nullable int x = 5;
+    return x;
+}
+
+int function main() {
+    var y = make();
+    print(y.value);
+    return 0;
+}

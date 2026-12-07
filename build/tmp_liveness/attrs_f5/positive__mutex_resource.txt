@@ -1,0 +1,7 @@
+declare void @nrq_mutex_destroy(ptr) #0
+declare void @nrq_mutex_unlock(ptr) #0
+declare void @nrq_mutex_lock(ptr) #1
+declare ptr @nrq_mutex_create() #0
+define i64 @main() {
+attributes #0 = { nounwind willreturn }
+attributes #1 = { nounwind }

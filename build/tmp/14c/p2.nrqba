@@ -1,0 +1,15 @@
+struct GraphNode {
+    int value;
+    shared ptr GraphNode next;
+}
+
+int function main() {
+    var a = memory.shared_allocate<GraphNode>(16);
+    var b = memory.shared_allocate<GraphNode>(16);
+    (*a).value = 1;
+    (*b).value = 2;
+    (*a).next = b;
+    (*b).next = a;
+    print((*a).value);
+    return 0;
+}

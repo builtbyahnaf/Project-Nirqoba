@@ -1,0 +1,14 @@
+struct AstNode {
+    int value;
+}
+
+AstNode* function make_node() {
+    var root = AstNode { value: 7 };
+    return &root;
+}
+
+int function main() {
+    var node = make_node();
+    print((*node).value);
+    return 0;
+}

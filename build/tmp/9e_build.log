@@ -1,0 +1,15 @@
+[1/96] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[2/96] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[3/95] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[4/95] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[5/92] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\LifetimeAnalysis.cpp" for CXX dependencies
+[6/92] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\lifetime_analysis_test.cpp" for CXX dependencies
+[7/92] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[8/43] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Lowering\TirToMlir.cpp" for CXX dependencies
+[9/43] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[10/15] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\lifetime_analysis_test.cpp.obj
+[11/15] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\LifetimeAnalysis.cpp.obj
+[12/15] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Lowering\TirToMlir.cpp.obj
+[13/15] Linking CXX static library compiler\nirqoba_compiler_lib.lib
+[14/15] Linking CXX executable bin\nirqoba.exe
+[15/15] Linking CXX executable tests\nirqoba_unit_tests.exe

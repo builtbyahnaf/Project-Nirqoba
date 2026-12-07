@@ -1,0 +1,10 @@
+declare i32 @nrq_print_uint(i64) #0
+declare void @nrq_memory_profiler_stop()
+declare void @nrq_memory_profiler_capture_into(ptr)
+declare noalias ptr @nrq_memory_allocate(i64, i64) #1
+declare void @nrq_memory_profiler_start()
+declare void @nrq_memory_deallocate_checked(ptr)
+define void @consume(ptr noalias %0) {
+define i64 @main() {
+attributes #0 = { nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none, errnomem: none, target_mem: none) }
+attributes #1 = { nounwind }

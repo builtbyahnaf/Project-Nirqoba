@@ -1,0 +1,157 @@
+tir.module
+  func @f() -> S12AsyncState_f {
+    %0 = tir.const_int 0 : i64
+    %1 = tir.const_int 0 : i64
+    %2 = tir.const_int 0 : i64
+    %3 = tir.aggregate_pack (%1, %2) : T2_i64_i64
+    %4 = tir.const_int 0 : i64
+    %5 = tir.const_int 0 : i64
+    %6 = tir.const_int 0 : i64
+    %7 = tir.aggregate_pack (%5, %6) : T2_i64_i64
+    %8 = tir.aggregate_pack (%0, %3, %4, %7) : S12AsyncState_f
+    %9 = tir.alloca "machine" : S12AsyncState_f
+    tir.store %9, %8
+    %10 = tir.load %9 : S12AsyncState_f
+    tir.return %10
+  }
+  func @main() -> i64 {
+    %0 = tir.call @task.__scope_enter()
+    %1 = tir.call @f()
+    %2 = tir.const_int 0 : i32
+    %3 = tir.call @task.__spawn(%1, %2)
+    %4 = tir.alloca "t" : TK_T2_i64_i64
+    tir.store %4, %3
+    %5 = tir.load %4 : TK_T2_i64_i64
+    %6 = tir.call @task.__await_sync(%5)
+    %7 = tir.alloca "r" : T2_i64_i64
+    tir.store %7, %6
+    %8 = tir.load %7 : T2_i64_i64
+    %9 = tir.aggregate_extract %8.0 : i64
+    tir.print %9 : i64
+    %10 = tir.load %7 : T2_i64_i64
+    %11 = tir.aggregate_extract %10.1 : i64
+    tir.print %11 : i64
+    %12 = tir.load %4 : TK_T2_i64_i64
+    tir.call @task.release(%12)
+    tir.call @task.__scope_exit(%0)
+    %13 = tir.const_int 0 : i64
+    tir.return %13
+  }
+  func @AsyncState_f_resume(%0 : P_S12AsyncState_f[mutable_borrowed]) -> void {
+    %1 = tir.alloca "self" : P_S12AsyncState_f
+    tir.store %1, %0
+    %2 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    %3 = tir.gep %2[<none>] field=0
+    %4 = tir.load %3 : i64
+    tir.branch ^bb4
+    ^bb4:
+    %5 = tir.const_int 1 : i64
+    %6 = tir.binary.eq %4, %5
+    tir.branch_cond %6, ^bb2, ^bb3
+    ^bb2:
+    tir.branch ^bb0
+    ^bb3:
+    tir.branch ^bb1
+    ^bb1:
+    %7 = tir.const_int 1 : i64
+    %8 = tir.const_int 2 : i64
+    %9 = tir.aggregate_pack (%7, %8) : T2_i64_i64
+    %10 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    %11 = tir.gep %10[<none>] field=1
+    tir.store %11, %9
+    %12 = tir.const_int 1 : i64
+    %13 = tir.call @task.sleep(%12)
+    %14 = tir.call @task.__await_prepare_stmt(%13)
+    %15 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    %16 = tir.gep %15[<none>] field=2
+    tir.store %16, %14
+    %17 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    %18 = tir.gep %17[<none>] field=2
+    %19 = tir.load %18 : i64
+    %20 = tir.call @task.__await_suspend(%19)
+    tir.branch_cond %20, ^bb5, ^bb6
+    ^bb5:
+    %21 = tir.const_int 1 : i64
+    %22 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    %23 = tir.gep %22[<none>] field=0
+    tir.store %23, %21
+    tir.return
+    ^bb6:
+    ^bb0:
+    %24 = tir.call @task.__check_cancel()
+    tir.branch_cond %24, ^bb7, ^bb8
+    ^bb7:
+    %25 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    %26 = tir.gep %25[<none>] field=2
+    %27 = tir.load %26 : i64
+    tir.call @task.__release_raw(%27)
+    %28 = tir.const_int -1 : i64
+    %29 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    %30 = tir.gep %29[<none>] field=0
+    tir.store %30, %28
+    tir.return
+    ^bb8:
+    %31 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    %32 = tir.gep %31[<none>] field=2
+    %33 = tir.load %32 : i64
+    tir.call @task.__await_finish(%33)
+    %34 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    %35 = tir.gep %34[<none>] field=2
+    %36 = tir.load %35 : i64
+    tir.call @task.__release_raw(%36)
+    %37 = tir.call @task.__check_cancel()
+    tir.branch_cond %37, ^bb9, ^bb10
+    ^bb9:
+    %38 = tir.const_int -1 : i64
+    %39 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    %40 = tir.gep %39[<none>] field=0
+    tir.store %40, %38
+    tir.return
+    ^bb10:
+    %41 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    %42 = tir.gep %41[<none>] field=1
+    %43 = tir.load %42 : T2_i64_i64
+    %44 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    %45 = tir.gep %44[<none>] field=3
+    tir.store %45, %43
+    %46 = tir.const_int -1 : i64
+    %47 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    %48 = tir.gep %47[<none>] field=0
+    tir.store %48, %46
+    tir.return
+    // lifetime parameter mutable borrow=%0 parameter=self
+  }
+  func @__nrq_async_step_f(%0 : P_S12AsyncState_f[mutable_borrowed]) -> i64 {
+    %1 = tir.alloca "self" : P_S12AsyncState_f
+    tir.store %1, %0
+    %2 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    tir.call @AsyncState_f_resume(%2)
+    %3 = tir.call @task.__poll_step_status()
+    %4 = tir.alloca "__nrq_step_st" : i64
+    tir.store %4, %3
+    %5 = tir.load %4 : i64
+    %6 = tir.const_int 0 : i64
+    %7 = tir.binary.lt %5, %6
+    tir.branch_cond %7, ^bb0, ^bb1
+    ^bb0:
+    %8 = tir.load %4 : i64
+    tir.return %8
+    ^bb1:
+    %9 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    %10 = tir.gep %9[<none>] field=0
+    %11 = tir.load %10 : i64
+    %12 = tir.const_int -1 : i64
+    %13 = tir.binary.eq %11, %12
+    tir.branch_cond %13, ^bb2, ^bb3
+    ^bb2:
+    %14 = tir.load %1 : P_S12AsyncState_f own=mutable_borrowed
+    %15 = tir.gep %14[<none>] field=3
+    %16 = tir.load %15 : T2_i64_i64
+    tir.call @task.__set_result(%16)
+    %17 = tir.const_int 0 : i64
+    tir.return %17
+    ^bb3:
+    %18 = tir.load %4 : i64
+    tir.return %18
+    // lifetime parameter mutable borrow=%0 parameter=self
+  }

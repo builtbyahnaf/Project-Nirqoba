@@ -1,0 +1,12 @@
+int function main() {
+    var text = "hello";
+    print(text.length);
+    print(text[0]);
+    print(text[4]);
+    print(text[9]);
+    print(text[1] == 'e');
+    var owned: string_owned = file.read_text_owned("tests/integration/positive/file_owned_annotation/data.txt");
+    print(owned.length);
+    print(owned[0]);
+    return 0;
+}

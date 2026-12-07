@@ -1,0 +1,16 @@
+struct Node {
+    int value;
+    owned ptr Node next;
+}
+
+int function main() {
+    var a = memory.allocate<Node>(16);
+    (*a).value = 1;
+    (*a).next = nullptr;
+    var b = memory.allocate<Node>(16);
+    (*b).value = 2;
+    (*b).next = nullptr;
+    (*a).next = b;
+    print((*((*a).next)).value);
+    return 0;
+}

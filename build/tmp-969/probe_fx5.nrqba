@@ -1,0 +1,2 @@
+import fx5;
+int function main() { print(fx5.size("CMakeLists.txt")); return 0; }

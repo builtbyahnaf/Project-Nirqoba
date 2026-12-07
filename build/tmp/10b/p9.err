@@ -1,0 +1,6 @@
+build/tmp/10b/probe9.nrqba:12:23: error[NRQ3015]: pool cannot be reset or destroyed while allocated values or borrows are live
+    memory.pool_reset(pool);
+                      ^~~~
+build/tmp/10b/probe9.nrqba:14:25: error[NRQ3015]: pool cannot be reset or destroyed while allocated values or borrows are live
+    memory.pool_destroy(pool);
+                        ^~~~

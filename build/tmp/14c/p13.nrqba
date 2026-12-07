@@ -1,0 +1,14 @@
+struct Node { int value; owned ptr Node next; }
+
+int function main() {
+    var kept = memory.dynamic_array<Node*>();
+    var child = memory.allocate<Node>(16);
+    (*child).value = 2;
+    (*child).next = nullptr;
+    var head = memory.allocate<Node>(16);
+    (*head).value = 1;
+    (*head).next = child;
+    memory.array_append(kept, head);
+    print((*((*head).next)).value);
+    return 0;
+}

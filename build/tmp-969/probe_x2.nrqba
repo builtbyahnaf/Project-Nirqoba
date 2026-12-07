@@ -1,0 +1,2 @@
+import fx2;
+int function main() { print(fx2.metadata("CMakeLists.txt").is_err()); return 0; }

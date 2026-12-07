@@ -1,0 +1,3 @@
+build/tmp/11a/cycle.nrqba:16:12: error[NRQ3015]: an owned binding cannot be rebound to a pointer with a different ownership domain
+    node = nullptr;
+           ^~~~~~~

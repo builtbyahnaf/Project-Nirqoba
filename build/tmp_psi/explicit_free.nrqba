@@ -1,0 +1,7 @@
+int function main() {
+    var value = memory.allocate<int>(32);
+    value[0] = 4;
+    print(value[0]);
+    memory.deallocate(value);
+    return 0;
+}

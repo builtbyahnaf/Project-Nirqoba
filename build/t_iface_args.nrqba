@@ -1,0 +1,23 @@
+trait Named {
+    string function name();
+}
+
+struct Dog {
+    string title;
+}
+
+impl Named for Dog {
+    string function name() {
+        return self.title;
+    }
+}
+
+string function greet(Named thing) {
+    return thing.name();
+}
+
+int function main() {
+    let Dog d = Dog { title: "fido" };
+    print(greet(d));
+    return 0;
+}

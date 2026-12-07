@@ -1,0 +1,106 @@
+diff --git a/compiler/lib/Lowering/TirToMlir.cpp b/compiler/lib/Lowering/TirToMlir.cpp
+index a9aefbd..0031b63 100644
+--- a/compiler/lib/Lowering/TirToMlir.cpp
++++ b/compiler/lib/Lowering/TirToMlir.cpp
+@@ -724,8 +724,11 @@ static std::unordered_map<int, StackAllocationLayout> analyze_stack_allocations(
+           }
+           continue;
+         }
++        // A field walk destroys what the storage holds; it neither keeps the
++        // storage nor lets it out of the frame.
+         if (op.kind == tir::OpKind::Borrow || op.kind == tir::OpKind::EndBorrow ||
+-            op.kind == tir::OpKind::Drop)
++            op.kind == tir::OpKind::Drop ||
++            op.kind == tir::OpKind::AggregateFieldDestroy)
+           continue;
+         escapes = true;
+       }
+@@ -831,8 +834,11 @@ static std::unordered_map<int, StackAllocationLayout> analyze_stack_allocations(
+           }
+           continue;
+         }
++        // A field walk destroys what the storage holds; it neither keeps the
++        // storage nor lets it out of the frame.
+         if (op.kind == tir::OpKind::Borrow || op.kind == tir::OpKind::EndBorrow ||
+-            op.kind == tir::OpKind::Drop)
++            op.kind == tir::OpKind::Drop ||
++            op.kind == tir::OpKind::AggregateFieldDestroy)
+           continue;
+         escapes = true;
+       }
+@@ -7905,12 +7911,14 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
+     // storage an arena or a pool owns is dropped here instead, because that
+     // strategy's registry destroys the fields itself.
+     {
+-      std::unordered_set<int> served = selection.region_aliases;
+-      // The sites themselves, not only the values that name them: a walk from the
+-      // pointer a region handed out must find the storage it came from.
+-      for (const RegionSelection& region : selection.regions)
++      // Only the regions that survived the stack analysis: a site the stack claimed
++      // has left them, and its frame runs the walk itself. Every surviving region
++      // names its storage by its sites and by the values that alias them.
++      std::unordered_set<int> served;
++      for (const RegionSelection& region : selection.regions) {
+         served.insert(region.sites.begin(), region.sites.end());
+-      served.insert(selection.pool_aliases.begin(), selection.pool_aliases.end());
++        served.insert(region.aliases.begin(), region.aliases.end());
++      }
+       served.insert(selection.activation_sites.begin(),
+                     selection.activation_sites.end());
+       served.insert(arena_param_sites.begin(), arena_param_sites.end());
+diff --git a/project_context/AOR_ROADMAP.md b/project_context/AOR_ROADMAP.md
+index 8aa173b..9fc00ae 100644
+--- a/project_context/AOR_ROADMAP.md
++++ b/project_context/AOR_ROADMAP.md
+@@ -316,7 +316,7 @@ Prefer measurable performance improvements over merely matching H48.
+ 
+ If a representation is consistently slower than H48 for its intended workload, redesign it rather than forcing its adoption.
+ 
+-## 7. Execution Rules
++## 7. Coding Agent Execution Rules
+ 
+ 1. Inspect the actual repository and current implementation before modifying anything.
+ 2. Follow the existing architecture and naming conventions.
+@@ -330,6 +330,9 @@ If a representation is consistently slower than H48 for its intended workload, r
+ 10. Record regressions honestly and resolve them before continuing.
+ 11. Keep production and debug runtime implementations synchronized.
+ 12. Maintain clear progress reports, benchmark results, and architectural decision records.
++13. Use multiple separate, meaningful Git commits where appropriate. Do not combine the entire migration into one enormous commit.
++14. Do not add ChatGPT or any AI assistant as a Git co-author.
++15. Follow Nirqoba's versioning convention: bump the beta version by +0.004 after every two meaningful upgrades, not after every individual upgrade.
+ 
+ If an architectural decision proves inefficient, revise it based on measured evidence. Do not blindly follow the proposed design when repository evidence demonstrates a better solution, but document significant deviations and their justification.
+ 
+diff --git a/tests/integration/positive/arena_complete_registry/main.nrqba b/tests/integration/positive/arena_complete_registry/main.nrqba
+index 726936d..20858d0 100644
+--- a/tests/integration/positive/arena_complete_registry/main.nrqba
++++ b/tests/integration/positive/arena_complete_registry/main.nrqba
+@@ -7,20 +7,25 @@ struct Payload {
+     owned file ptr byte handle;
+ }
+ 
+-int function hold() {
++Payload* function build_payload() {
+     var node = memory.allocate<Payload>(64);
+     var children = memory.dynamic_array<int>();
+     memory.array_append(children, 7);
+     var cells = memory.owned_array<int>(3);
+     var handle = file.open("tests/integration/positive/hello/expect.json", false);
+     *node = Payload { children: children, cells: cells, handle: handle };
++    return node;
++}
++
++int function use_payload() {
++    var root = build_payload();
+     print(memory.array_live_count());
+-    print((*node).cells.length);
++    print((*root).cells.length);
+     return 0;
+ }
+ 
+ int function main() {
+-    hold();
++    use_payload();
+     print(memory.array_live_count());
+     return 0;
+ }

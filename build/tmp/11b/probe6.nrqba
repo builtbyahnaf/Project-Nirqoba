@@ -1,0 +1,12 @@
+struct Node {
+    int value;
+    shared ptr int counter;
+}
+
+int function make(int seed) {
+    var kept = memory.dynamic_array<Node*>();
+    var node = memory.allocate<Node>(16);
+    *node = Node { value: 1, counter: nullptr };
+    *kept = memory.array_replace;
+    return 0;
+}

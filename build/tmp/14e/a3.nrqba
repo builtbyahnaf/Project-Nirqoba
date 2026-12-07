@@ -1,0 +1,5 @@
+int function main() {
+    Result<int, int> e = result.err(7);
+    print(e.unwrap_err());
+    return 0;
+}

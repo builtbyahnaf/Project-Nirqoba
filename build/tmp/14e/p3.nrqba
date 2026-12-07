@@ -1,0 +1,28 @@
+Result<int, string> function leaf(int v) {
+    if (v < 0) {
+        return result.err("negative input");
+    }
+    return result.ok(v * 2);
+}
+
+Result<int, string> function middle(int v) {
+    var doubled = leaf(v)?;
+    return result.ok(doubled + 1);
+}
+
+Result<int, string> function outer(int v) {
+    var adjusted = middle(v)?;
+    return result.ok(adjusted * 10);
+}
+
+int function main() {
+    var good = outer(3);
+    print(good.unwrap());
+    var bad = outer(-2);
+    if (bad.is_err()) {
+        print(bad.unwrap_err());
+    }
+    Result<int, int> oops = result.err(9);
+    print(oops.unwrap());
+    return 0;
+}

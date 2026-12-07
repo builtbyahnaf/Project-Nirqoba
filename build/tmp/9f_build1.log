@@ -1,0 +1,47 @@
+[1/115] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[2/115] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[3/114] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[4/114] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[5/111] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Common\Type.cpp" for CXX dependencies
+[6/111] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\IR.cpp" for CXX dependencies
+[7/111] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\SymbolTable.cpp" for CXX dependencies
+[8/111] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Frontend\Parser.cpp" for CXX dependencies
+[9/111] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\BorrowFlow.cpp" for CXX dependencies
+[10/111] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Verifier.cpp" for CXX dependencies
+[11/111] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Frontend\AstPrinter.cpp" for CXX dependencies
+[12/111] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Printing.cpp" for CXX dependencies
+[13/111] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\LifetimeAnalysis.cpp" for CXX dependencies
+[14/111] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Builder.cpp" for CXX dependencies
+[15/111] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Lowering\DataLayout.cpp" for CXX dependencies
+[16/111] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp" for CXX dependencies
+[17/111] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\type_metrics_test.cpp" for CXX dependencies
+[18/111] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\sema_test.cpp" for CXX dependencies
+[19/111] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\parser_test.cpp" for CXX dependencies
+[20/111] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\tir_test.cpp" for CXX dependencies
+[21/111] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\ownership_test.cpp" for CXX dependencies
+[22/111] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Driver\ModuleResolver.cpp" for CXX dependencies
+[23/111] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\lifetime_analysis_test.cpp" for CXX dependencies
+[24/111] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Lowering\TirToMlir.cpp" for CXX dependencies
+[25/111] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\mlir_pipeline_test.cpp" for CXX dependencies
+[26/111] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Driver\CompilationPipeline.cpp" for CXX dependencies
+[27/111] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[28/68] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[29/53] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Common\Type.cpp.obj
+FAILED: [code=2] compiler/CMakeFiles/nirqoba_compiler_lib.dir/lib/Common/Type.cpp.obj 
+"C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64\cl.exe"  /nologo /TP -DNOMINMAX -DUNICODE -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\include" -I"D:\Actual Project Files\Project Nirqoba\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\compiler\include" -I"D:\Actual Project Files\Project Nirqoba\compiler\..\runtime\include" -external:I"D:\Actual Project Files\Project Nirqoba\toolchain\llvm-23.1.4\include" -external:W0 /DWIN32 /D_WINDOWS   /Zc:inline /Zc:preprocessor /Zc:__cplusplus /Oi /bigobj /permissive- -wd4146 -wd4244 -wd4267 -wd4456 -wd4457 -wd4458 -wd4459 -wd4624 -wd4100 -wd4127 -wd4505 -wd4702 -wd4245 -wd4310 -wd4701 -wd4703 -wd4389 -wd4805 -wd4577 -wd4319 -wd4324 -wd4251 -wd4275 -w14062 -we4238 /Gw /O2 /Ob1 /DNDEBUG -std:c++20 -MD -Zi   -DNOMINMAX -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -DUNICODE -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS /W4 /permissive- /EHsc /wd4100 /wd4127 /wd4244 /wd4267 /wd4996 /showIncludes @compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Common\Type.cpp.obj.modmap /Focompiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Common\Type.cpp.obj /Fdcompiler\CMakeFiles\nirqoba_compiler_lib.dir\nirqoba_compiler_lib.pdb /FS -c "D:\Actual Project Files\Project Nirqoba\compiler\lib\Common\Type.cpp"
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Common\Type.cpp(51): error C7568: argument list missing after assumed function template 'unordered_set'
+D:\Actual Project Files\Project Nirqoba\compiler\lib\Common\Type.cpp(98): error C7568: argument list missing after assumed function template 'unordered_set'
+[30/53] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\IR.cpp.obj
+[31/53] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\type_metrics_test.cpp.obj
+[32/53] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\parser_test.cpp.obj
+[33/53] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Frontend\AstPrinter.cpp.obj
+[34/53] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\SymbolTable.cpp.obj
+[35/53] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\sema_test.cpp.obj
+[36/53] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\lifetime_analysis_test.cpp.obj
+[37/53] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\tir_test.cpp.obj
+[38/53] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\ownership_test.cpp.obj
+[39/53] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Frontend\Parser.cpp.obj
+[40/53] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\Builder.cpp.obj
+[41/53] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\mlir_pipeline_test.cpp.obj
+[42/53] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\TypeChecker.cpp.obj
+ninja: build stopped: subcommand failed.

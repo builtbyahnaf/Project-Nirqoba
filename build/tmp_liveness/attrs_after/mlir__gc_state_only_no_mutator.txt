@@ -1,0 +1,7 @@
+declare void @nrq_gc_disable() #0
+declare i32 @nrq_gc_is_enabled() #0
+declare void @nrq_gc_enable() #0
+define i64 @count_to_two() #1 {
+define i64 @main() {
+attributes #0 = { nounwind willreturn }
+attributes #1 = { memory(inaccessiblemem: readwrite) }

@@ -1,0 +1,15 @@
+managed<byte> function make_value() {
+    return array.allocate<byte>(8);
+}
+
+int function main(string[] args) {
+    var value = make_value();
+    var count = 0;
+    var limit = args.length + 1000;
+    while (count < limit) {
+        count += 1;
+    }
+    gc.collect();
+    print(count);
+    return 0;
+}

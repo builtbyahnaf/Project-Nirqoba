@@ -1,0 +1,13 @@
+int function main() {
+    var total = 0;
+    var index = 0;
+    var count = 8192;
+    while (index < 4) {
+        var value = memory.allocate<int>(count);
+        value[0] = index;
+        total = total + value[0];
+        index = index + 1;
+    }
+    print(total);
+    return 0;
+}

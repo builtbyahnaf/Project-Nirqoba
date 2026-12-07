@@ -1,0 +1,7 @@
+struct B { int tag; shared ptr B next; }
+int function main() {
+    var b = memory.shared_allocate<B>(16);
+    print(memory.shared_count(b));
+    memory.shared_release(b);
+    return 0;
+}

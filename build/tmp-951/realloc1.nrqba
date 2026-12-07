@@ -1,0 +1,22 @@
+struct Buffer<T> {
+    owned ptr T items;
+    int len;
+    int cap;
+}
+
+void function regrow<T>(borrow mut ptr Buffer<T> buffer) {
+    var ptr T block = memory.allocate<T>(sizeof(T) * 4);
+    (*buffer).items = block;
+    (*buffer).cap = 4;
+}
+
+int function main() {
+    var Buffer<int> b = Buffer<int> {
+        items: memory.allocate<int>(sizeof(int) * 2),
+        len: 0,
+        cap: 2
+    };
+    regrow<int>(&b);
+    print(b.cap);
+    return 0;
+}

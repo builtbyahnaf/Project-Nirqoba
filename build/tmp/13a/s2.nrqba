@@ -1,0 +1,24 @@
+struct Vec3 {
+    int x;
+    int y;
+    int z;
+}
+
+int function stack_phase() {
+    var checksum = 0;
+    var i = 0;
+    while (i < 5) {
+        var v = memory.allocate<Vec3>(1);
+        v[0].x = i;
+        v[0].y = i + 1;
+        v[0].z = i + 2;
+        checksum = checksum + v[0].x;
+        i = i + 1;
+    }
+    return checksum;
+}
+
+int function main() {
+    print(stack_phase());
+    return 0;
+}

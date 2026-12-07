@@ -1,0 +1,6 @@
+declare void @nrq_memory_deallocate_checked(ptr)
+declare noalias ptr @nrq_memory_allocate(i64, i64) #0
+define ptr @writable(ptr noalias %0) #1 {
+define i8 @main() {
+attributes #0 = { nounwind }
+attributes #1 = { memory(inaccessiblemem: readwrite) }

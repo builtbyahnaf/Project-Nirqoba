@@ -1,0 +1,8 @@
+[1/40] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[2/40] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[3/40] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime.dir\CXX.dd
+[4/24] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[5/8] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\gc.cpp.obj
+[6/8] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\gc.cpp.obj
+[7/8] Linking CXX static library lib\nirqoba_runtime.lib
+[8/8] Linking CXX static library lib\nirqoba_runtime_debug.lib

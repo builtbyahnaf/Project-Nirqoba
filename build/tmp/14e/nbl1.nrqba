@@ -1,0 +1,19 @@
+int function main() {
+    @Nullable int maybe = nullptr;
+    if (maybe == nullptr) {
+        print("empty");
+    }
+    if (maybe != nullptr) {
+        print("unexpected");
+    }
+    maybe = 42;
+    if (maybe != nullptr) {
+        print(maybe.value);
+    }
+    @Nullable int filled = 7;
+    if (filled != nullptr) {
+        print(filled.value);
+    }
+    print(filled == nullptr);
+    return 0;
+}

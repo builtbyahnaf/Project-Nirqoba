@@ -1,0 +1,15 @@
+void function keep(int* pointer) {
+    print(pointer[0]);
+    return;
+}
+int* function build_list(int depth) {
+    if (depth > 0) { return build_list(depth - 1); }
+    var node = memory.allocate<int>(8);
+    node[0] = depth;
+    return node;
+}
+int function main() {
+    var root = build_list(3);
+    keep(root);
+    return 0;
+}

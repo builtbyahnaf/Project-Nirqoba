@@ -1,0 +1,12 @@
+int function main() {
+    var total = 0;
+    var index = 0;
+    while (index < 3) {
+        var value = memory.allocate<byte>(4096);
+        value[0] = 1 as byte;
+        total = total + (value[0] as int);
+        index = index + 1;
+    }
+    print(total);
+    return 0;
+}

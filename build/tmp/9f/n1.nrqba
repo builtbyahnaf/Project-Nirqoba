@@ -1,0 +1,17 @@
+struct Node {
+    int value;
+    owned ptr Node next;
+}
+
+Node* function build_list(int depth) {
+    var node = memory.allocate<Node>(16);
+    var nothing = 0 as ptr Node;
+    *node = Node { value: depth, next: nothing };
+    return node;
+}
+
+int function main() {
+    var root = build_list(2);
+    print((*root).value);
+    return 0;
+}

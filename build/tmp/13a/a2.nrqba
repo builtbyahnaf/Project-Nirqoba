@@ -1,0 +1,20 @@
+struct ExprNode {
+    int value;
+    int left;
+    int right;
+}
+
+ExprNode* function make_root(int value) {
+    var root = ExprNode { value: value, left: 0, right: 0 };
+    return root;
+}
+
+int function arena_phase() {
+    var root = make_root(3);
+    return (*root).value + (*root).left;
+}
+
+int function main() {
+    print(arena_phase());
+    return 0;
+}

@@ -1,0 +1,33 @@
+enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+enum FileError {
+    FileDoesNotExist,
+    AccessDenied
+}
+
+Result<int, FileError> function step(int mode) {
+    if (mode == 0) {
+        return Result<int, FileError>.Ok(10);
+    }
+    return Result<int, FileError>.Err(FileError.AccessDenied);
+}
+
+void function work(int mode) {
+    attempt {
+        attempt step(mode);
+        attempt step(0);
+    } fetch_error {
+        error_type FileDoesNotExist: print(1);
+        error_type AccessDenied: print(2);
+    };
+    print(3);
+}
+
+int function main() {
+    work(0);
+    work(1);
+    return 0;
+}

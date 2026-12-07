@@ -1,0 +1,46 @@
+[1/151] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[2/151] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[3/96] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[4/96] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[5/95] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\fatal_windows.cpp" for CXX dependencies
+[6/95] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\sync_windows.cpp" for CXX dependencies
+[7/95] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp" for CXX dependencies
+[8/95] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\sync_windows.cpp" for CXX dependencies
+[9/95] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\array.cpp" for CXX dependencies
+[10/95] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\io_windows.cpp" for CXX dependencies
+[11/95] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\array.cpp" for CXX dependencies
+[12/95] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\mapping_windows.cpp" for CXX dependencies
+[13/95] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\io_windows.cpp" for CXX dependencies
+[14/95] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\fatal_windows.cpp" for CXX dependencies
+[15/95] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\mapping_windows.cpp" for CXX dependencies
+[16/95] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp" for CXX dependencies
+[17/95] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[18/95] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\Builder.cpp" for CXX dependencies
+[19/95] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp" for CXX dependencies
+[20/95] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[21/95] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime.dir\CXX.dd
+[22/84] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Lowering\TirToMlir.cpp" for CXX dependencies
+[23/84] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[24/73] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[25/46] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\fatal_windows.cpp.obj
+[26/46] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\fatal_windows.cpp.obj
+[27/46] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\array.cpp.obj
+[28/46] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\array.cpp.obj
+[29/46] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\sync_windows.cpp.obj
+[30/46] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\sync_windows.cpp.obj
+[31/46] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\io_windows.cpp.obj
+[32/46] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\io_windows.cpp.obj
+[33/46] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\mapping_windows.cpp.obj
+[34/46] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\mapping_windows.cpp.obj
+[35/46] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\allocator_windows.cpp.obj
+[36/46] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\allocator_windows.cpp.obj
+[37/46] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\gc.cpp.obj
+[38/46] Linking CXX static library lib\nirqoba_runtime_debug.lib
+[39/46] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\Builder.cpp.obj
+[40/46] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\gc.cpp.obj
+[41/46] Linking CXX static library lib\nirqoba_runtime.lib
+[42/46] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\TypeChecker.cpp.obj
+[43/46] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Lowering\TirToMlir.cpp.obj
+[44/46] Linking CXX static library compiler\nirqoba_compiler_lib.lib
+[45/46] Linking CXX executable bin\nirqoba.exe
+[46/46] Linking CXX executable tests\nirqoba_unit_tests.exe

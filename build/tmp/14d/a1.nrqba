@@ -1,0 +1,7 @@
+int function main(string[] args) {
+    print(args.length);
+    for (var i = 0; i < args.length; i += 1) {
+        print(args[i]);
+    }
+    return 0;
+}

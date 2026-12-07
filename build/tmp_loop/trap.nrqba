@@ -1,0 +1,16 @@
+int function main() {
+    var values = memory.owned_array<int>(8);
+    var i = 0;
+    while (i < 8) {
+        values[i] = i;
+        i += 1;
+    }
+    var j = 0;
+    var sum = 0;
+    while (j < 10) {
+        sum += values[j];
+        j += 1;
+    }
+    print(sum);
+    return 0;
+}

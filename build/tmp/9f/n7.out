@@ -1,0 +1,15 @@
+tir.module
+  func @identity(%0 : P_S4Leaf[owned]) -> P_S4Leaf {
+    %1 = tir.alloca "p" : P_S4Leaf
+    tir.store %1, %0
+    %2 = tir.load %1 : P_S4Leaf own=owned
+    %3 = tir.move %2 -> %3 kind=return own=owned
+    %4 = tir.const_null : P_S4Leaf
+    tir.store %1, %4
+    tir.return %3
+    // obligation 0 owner=%1 release=memory.deallocate state=transferred
+  }
+  func @main() -> i64 {
+    %0 = tir.const_int 0 : i64
+    tir.return %0
+  }

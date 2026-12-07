@@ -1,0 +1,29 @@
+struct Cell {
+    int value;
+}
+
+int function add(int a, int b) {
+    return a + b;
+}
+
+int function sum(int count) {
+    var cells = array.allocate<Cell>(count);
+    var i = 0;
+    while (i < count) {
+        cells[i].value = i * 3;
+        i += 1;
+    }
+    var total = 0;
+    var fixed = count * 2 + 1;
+    i = 0;
+    while (i < count) {
+        total = add(total, cells[i].value + fixed);
+        i += 1;
+    }
+    return total;
+}
+
+int function main() {
+    print(sum(10));
+    return 0;
+}

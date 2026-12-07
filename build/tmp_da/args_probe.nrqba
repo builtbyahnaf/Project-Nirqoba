@@ -1,0 +1,14 @@
+int function consume(dynamic_array<string> values) {
+    print(values.length);
+    print(values.capacity);
+    print(memory.array_live_count());
+    return 0;
+}
+
+int function main(string[] args) {
+    print(memory.array_live_count());
+    print(args[0].length);
+    consume(args);
+    print(memory.array_live_count());
+    return 0;
+}

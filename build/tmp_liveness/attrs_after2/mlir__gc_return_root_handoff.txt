@@ -1,0 +1,14 @@
+declare void @nrq_gc_collect() #0
+declare void @nrq_gc_root_store(ptr, ptr) #0
+declare void @nrq_gc_unpin(ptr captures(none)) #1
+declare void @nrq_gc_root_register_typed(ptr, i64, ptr captures(none), i64) #0
+declare void @nrq_gc_mutator_leave() #0
+declare void @nrq_gc_root_frame_end(i64) #1
+declare ptr @nrq_gc_pin_transfer(ptr) #0
+declare noalias ptr @nrq_gc_allocate_array_typed_rooted(ptr, i64, i64, ptr, i64) #0
+declare i64 @nrq_gc_root_frame_begin() #1
+declare void @nrq_gc_mutator_enter() #0
+define ptr @make_managed() {
+define i64 @main() {
+attributes #0 = { nounwind }
+attributes #1 = { nounwind willreturn }

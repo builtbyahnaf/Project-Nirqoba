@@ -1,0 +1,680 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 401dfd3..ed594f3 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -8,7 +8,7 @@ project(nirqoba VERSION 0.431.0 LANGUAGES C CXX)
+ # Human-readable release label shown by the compiler and the runtime. The
+ # canonical numeric version lives in the project() call above; this label adds
+ # the pre-release channel (e.g. -beta) that the numeric form cannot express.
+-set(NIRQOBA_VERSION_LABEL "0.651-beta")
++set(NIRQOBA_VERSION_LABEL "0.655-beta")
+ 
+ set(CMAKE_CXX_STANDARD 20)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+diff --git a/compiler/include/nirqoba/Common/Type.h b/compiler/include/nirqoba/Common/Type.h
+index 167caf8..d1b8f52 100644
+--- a/compiler/include/nirqoba/Common/Type.h
++++ b/compiler/include/nirqoba/Common/Type.h
+@@ -326,12 +326,13 @@ bool arena_eligible_payload(const Type& type);
+ using StructFieldTable =
+     std::unordered_map<std::string, std::vector<std::pair<std::string, Type>>>;
+ 
+-// True when `type`'s aggregate can close a cycle of owning edges: a struct that
+-// holds an owner, or a reference count, to itself - directly, or through other
+-// structs, fields and container elements. A borrow, a weak reference, a raw
+-// pointer and an array view are not owning edges (they do not keep their target
+-// alive), and a collector-managed pointer is left out because the collector is
+-// what reclaims a cycle it reaches.
++// True when `type`'s aggregate can close a cycle that deterministic release
++// cannot break: a loop of owning edges with a reference count somewhere on it.
++// A loop of unique owners is not a cycle - the closing edge would give the object
++// a second owner, which no well-formed program can write - so a tree of
++// `owned ptr` fields stays a tree. A borrow, a weak reference, a raw pointer and
++// an array view do not keep their target alive at all, and a collector-managed
++// pointer leaves the cycle to the collector.
+ //
+ // This is a property of the type, not of a program's runtime graph: it says the
+ // shape *allows* a cycle, which is the strongest statement the type alone can
+diff --git a/compiler/include/nirqoba/Lowering/TirToMlir.h b/compiler/include/nirqoba/Lowering/TirToMlir.h
+index 54d8d49..224288e 100644
+--- a/compiler/include/nirqoba/Lowering/TirToMlir.h
++++ b/compiler/include/nirqoba/Lowering/TirToMlir.h
+@@ -59,12 +59,17 @@ void reset_gc_root_analysis_stats();
+ // which site got which strategy and why - on the module, for the strategy audit
+ // pass to report. Without it nothing is recorded and the emitted program is
+ // identical.
++// `struct_types` is the program's struct catalog. The strategy report uses it to
++// say when a payload can close a cycle of owning edges and the collector was
++// chosen for that reason; a caller with no catalog gets the report without that
++// sentence, and no other part of the translation changes.
+ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
+     const tir::Module& tir_module,
+     mlir::MLIRContext& context,
+     DiagnosticEngine& diagnostics,
+     bool fast_math = false,
+     RuntimeConfiguration configuration = RuntimeConfiguration::Production,
+-    bool inspect_cdmm = false);
++    bool inspect_cdmm = false,
++    const StructFieldTable* struct_types = nullptr);
+ 
+ }  // namespace nirq
+diff --git a/compiler/include/nirqoba/Sema/TypeChecker.h b/compiler/include/nirqoba/Sema/TypeChecker.h
+index 74ea347..68264b3 100644
+--- a/compiler/include/nirqoba/Sema/TypeChecker.h
++++ b/compiler/include/nirqoba/Sema/TypeChecker.h
+@@ -79,6 +79,17 @@ class TypeChecker {
+   bool check(Program& program);
+   bool check_modules(const std::vector<std::unique_ptr<ModuleUnit>>& modules);
+ 
++  // The declared fields of every struct this checker registered, keyed by name,
++  // and the struct types whose owning edges can close a cycle. One walk produces
++  // both, so a later stage asks the checker instead of rebuilding the catalog
++  // from the types it happens to see.
++  const StructFieldTable& struct_field_table() const {
++    return struct_field_table_;
++  }
++  const std::unordered_set<std::string>& cyclic_structs() const {
++    return cyclic_structs_;
++  }
++
+  private:
+   struct DeferredCleanup {
+     const CallExpr* call = nullptr;
+@@ -89,6 +100,9 @@ class TypeChecker {
+     BorrowPathSet paths;
+     bool mutable_borrow = false;
+   };
++  // Fills `struct_field_table_` from the registered structs and decides, per
++  // struct, whether its field graph can close a cycle of owning edges.
++  void analyze_struct_types();
+   void check_function(FunctionDecl& function);
+   void check_statement(Stmt& statement);
+   void check_block(BlockStmt& block);
+@@ -257,6 +271,8 @@ class TypeChecker {
+   std::vector<std::vector<DeferredCleanup>> deferred_calls_;
+   std::unordered_map<std::string, FunctionSignature> functions_;
+   std::unordered_map<std::string, StructInfo> structs_;
++  StructFieldTable struct_field_table_;
++  std::unordered_set<std::string> cyclic_structs_;
+ };
+ 
+ }  // namespace nirq
+diff --git a/compiler/include/nirqoba/TIR/LifetimeAnalysis.h b/compiler/include/nirqoba/TIR/LifetimeAnalysis.h
+index a110fe2..38e4415 100644
+--- a/compiler/include/nirqoba/TIR/LifetimeAnalysis.h
++++ b/compiler/include/nirqoba/TIR/LifetimeAnalysis.h
+@@ -94,13 +94,23 @@ struct AllocationSite {
+   // slot it is stored in, the values loaded back out, and the element pointers
+   // derived from it. Ownership bookkeeping and rewrites need the whole set.
+   std::unordered_set<int> aliases;
++  // The payload's own type allows a cycle of owning edges (see
++  // `is_structurally_cyclic`). A site with this flag that still escapes is routed
++  // to the collector *because* of the shape, not because the classifier ran out
++  // of cheaper strategies - the report says so in those words.
++  bool cyclic_payload = false;
+ };
+ 
+ // The classification of every explicit allocation in one function, keyed by the
+ // allocation's result value.
+ class LifetimeAnalysis {
+  public:
+-  static LifetimeAnalysis analyze(const Function& function);
++  // `struct_types` is the program's struct catalog. With it, a site whose payload
++  // type can close a cycle of owning edges is flagged (`AllocationSite::cyclic_payload`);
++  // without it the classification is the same shape analysis it always was, which
++  // is what a caller that only needs escape facts passes.
++  static LifetimeAnalysis analyze(const Function& function,
++                                  const StructFieldTable* struct_types = nullptr);
+ 
+   // The site for an allocation result, or null when the value is not one.
+   const AllocationSite* site(int allocation_result) const;
+diff --git a/compiler/lib/Common/Type.cpp b/compiler/lib/Common/Type.cpp
+index f0830a7..5905221 100644
+--- a/compiler/lib/Common/Type.cpp
++++ b/compiler/lib/Common/Type.cpp
+@@ -1,6 +1,5 @@
+ #include "nirqoba/Common/Type.h"
+ 
+-#include <algorithm>
+ #include <unordered_set>
+ 
+ namespace nirq {
+@@ -405,23 +404,30 @@ Type parse_type_name(string_view spelling) {
+   return Type::error();
+ }
+ 
+-
+-
+ namespace {
+ 
+-// An edge is owning when the field keeps its target alive. A deterministic owner
+-// releases its target once; a shared pointer keeps a count that includes itself,
+-// so a cycle of shared owners never reaches zero - both are owning edges here.
+-bool owns_its_element(const Type& field) {
++// A deterministic owner releases its target once, so a chain of them is a tree:
++// unique ownership makes a cycle impossible in a well-formed program. A shared
++// pointer keeps a count that includes itself, so a cycle through one never reaches
++// zero - that is the edge deterministic release cannot break, and the only one
++// that makes a payload structurally cyclic.
++bool counts_references(const Type& field) {
++  return field.kind() == TypeKind::SharedPointer;
++}
++
++// A field whose payload the walk must enter. Ownership decides whether the walk
++// may cross the edge at all; whether a count was crossed rides along with the
++// frame, so the cycle test can ask what kind of loop it found.
++bool carries_the_walk_forward(const Type& field) {
+   switch (field.kind()) {
+     case TypeKind::OwnedPointer:
+     case TypeKind::SharedPointer:
+-    // A container owns its buffer, so its elements are reached by ownership.
+     case TypeKind::OwnedArray:
+     case TypeKind::DynamicArray:
+       return true;
+-    // Everything else either does not own (borrow, raw pointer, array view, weak)
+-    // or hands the cycle to the collector (managed pointer).
++    // A borrow, a raw pointer, a view and a weak reference do not keep their
++    // target alive, and a collector-managed reference hands the cycle to the
++    // collector, so none of them carries a lifetime question forward.
+     default:
+       return false;
+   }
+@@ -436,24 +442,37 @@ const std::vector<std::pair<std::string, Type>>* declared_fields(
+   return type.struct_fields().empty() ? nullptr : &type.struct_fields();
+ }
+ 
++// One frame of the walk: the struct being entered, and whether a reference count
++// was crossed on the way to it.
++struct Frame {
++  std::string name;
++  bool counted = false;
++};
++
+ bool field_closes_a_cycle(const Type& field, const StructFieldTable& table,
+-                          std::vector<std::string>& path);
++                          std::vector<Frame>& path, bool counted);
+ 
+ // Walks one aggregate's fields, reporting whether any of them leads back to a
+-// struct already on the path. The path is what bounds the walk: a struct is
+-// entered once, so a type graph no program could build (a struct holding itself
+-// by value) answers instead of recursing forever.
++// struct already on the path through a reference count. The path bounds the walk:
++// a struct is entered once, so a type graph no program could build answers
++// instead of recursing forever.
+ bool aggregate_closes_a_cycle(const Type& type, const StructFieldTable& table,
+-                              std::vector<std::string>& path) {
++                              std::vector<Frame>& path, bool counted) {
+   if (!type.is_struct()) return false;
+   const std::string& name = type.struct_name();
+   if (name.empty()) return false;
+-  if (std::find(path.begin(), path.end(), name) != path.end()) return true;
++  for (const Frame& frame : path) {
++    if (frame.name != name) continue;
++    // The loop closes here. It is a memory-management cycle only when a
++    // reference count is part of it: unique owners around the whole loop cannot
++    // form one, because the last edge would give the object a second owner.
++    return counted || frame.counted;
++  }
+   const auto* fields = declared_fields(type, table);
+   if (fields == nullptr) return false;
+-  path.push_back(name);
++  path.push_back(Frame{name, counted});
+   for (const auto& field : *fields) {
+-    if (!field_closes_a_cycle(field.second, table, path)) continue;
++    if (!field_closes_a_cycle(field.second, table, path, counted)) continue;
+     path.pop_back();
+     return true;
+   }
+@@ -462,20 +481,23 @@ bool aggregate_closes_a_cycle(const Type& type, const StructFieldTable& table,
+ }
+ 
+ bool field_closes_a_cycle(const Type& field, const StructFieldTable& table,
+-                          std::vector<std::string>& path) {
++                          std::vector<Frame>& path, bool counted) {
+   // A struct stored inline is part of the same allocation, so walking it is
+   // walking the parent's own fields.
+-  if (field.is_struct()) return aggregate_closes_a_cycle(field, table, path);
+-  if (!owns_its_element(field)) return false;
++  if (field.is_struct())
++    return aggregate_closes_a_cycle(field, table, path, counted);
++  if (!carries_the_walk_forward(field)) return false;
++  const bool counted_now = counted || counts_references(field);
+   const Type element = field.element_type();
+-  return element.is_valid() && field_closes_a_cycle(element, table, path);
++  return element.is_valid() &&
++         field_closes_a_cycle(element, table, path, counted_now);
+ }
+ 
+ }  // namespace
+ 
+ bool is_structurally_cyclic(const Type& type, const StructFieldTable& table) {
+-  std::vector<std::string> path;
+-  return field_closes_a_cycle(type, table, path);
++  std::vector<Frame> path;
++  return field_closes_a_cycle(type, table, path, false);
+ }
+ 
+ }  // namespace nirq
+diff --git a/compiler/lib/Driver/CompilationPipeline.cpp b/compiler/lib/Driver/CompilationPipeline.cpp
+index 220c441..a23b0d6 100644
+--- a/compiler/lib/Driver/CompilationPipeline.cpp
++++ b/compiler/lib/Driver/CompilationPipeline.cpp
+@@ -256,7 +256,8 @@ int run_pipeline(const PipelineOptions& options,
+   mlir::OwningOpRef<mlir::ModuleOp> mlir_module =
+       translate_tir_to_mlir(*tir_module, mlir_context, diagnostics,
+                             options.fast_math, options.runtime_configuration,
+-                            options.inspect_cdmm);
++                            options.inspect_cdmm,
++                            &checker.struct_field_table());
+   if (!mlir_module || diagnostics.has_errors()) {
+     return fail_with(diagnostics, sources);
+   }
+diff --git a/compiler/lib/Lowering/TirToMlir.cpp b/compiler/lib/Lowering/TirToMlir.cpp
+index 9834834..189adfa 100644
+--- a/compiler/lib/Lowering/TirToMlir.cpp
++++ b/compiler/lib/Lowering/TirToMlir.cpp
+@@ -7487,11 +7487,13 @@ std::vector<std::string> cdmm_report(
+     bool promoted_callee,
+     bool partially_promoted,
+     const std::unordered_set<int>& escaping_call_results,
+-    const std::unordered_set<int>& forwarded_call_results) {
++    const std::unordered_set<int>& forwarded_call_results,
++    const StructFieldTable* struct_types) {
+   std::vector<std::string> lines;
+   // A caller with no allocation sites of its own still reports the strategy it
+   // chose for a callee's storage, so an empty analysis is not an empty report.
+-  const tir::LifetimeAnalysis lifetimes = tir::LifetimeAnalysis::analyze(function);
++  const tir::LifetimeAnalysis lifetimes =
++      tir::LifetimeAnalysis::analyze(function, struct_types);
+ 
+   // A variable is named where its pointer is stored, not where it is allocated.
+   std::unordered_map<int, std::string> slot_names;
+@@ -7552,7 +7554,12 @@ std::vector<std::string> cdmm_report(
+       }
+     } else {
+       strategy = "gc";
+-      rationale = std::string(escape_rationale(site->reason));
++      // A payload whose own type can close a cycle of owning edges is storage no
++      // deterministic release can describe: the collector is the strategy the
++      // shape selects, so the report names the shape rather than the escape.
++      rationale = site->cyclic_payload
++                      ? std::string("cyclic object graph detected")
++                      : std::string(escape_rationale(site->reason));
+       if (site->in_loop) rationale += ", in loop";
+     }
+ 
+@@ -7712,7 +7719,8 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
+     DiagnosticEngine& diagnostics,
+     bool fast_math,
+     RuntimeConfiguration configuration,
+-    bool inspect_cdmm) {
++    bool inspect_cdmm,
++    const StructFieldTable* struct_types) {
+ 
+   mlir::OpBuilder builder(&context);
+   mlir::OwningOpRef<mlir::ModuleOp> module =
+@@ -7972,7 +7980,8 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
+                                            promoted_callee,
+                                            arena_plan.partial(tir_fn->name()),
+                                            escaping_call_results,
+-                                           forwarded_call_results))
++                                           forwarded_call_results,
++                                           struct_types))
+         cdmm_lines.push_back(std::move(line));
+     FunctionTranslator translator(
+         *module, lowered_fn, borrowed_summary, collections, func_op, builder,
+diff --git a/compiler/lib/Sema/TypeChecker.cpp b/compiler/lib/Sema/TypeChecker.cpp
+index 81620ed..c667c86 100644
+--- a/compiler/lib/Sema/TypeChecker.cpp
++++ b/compiler/lib/Sema/TypeChecker.cpp
+@@ -591,6 +591,11 @@ bool TypeChecker::check(Program& program) {
+     }
+   }
+ 
++  // The struct catalog is complete once the declarations are read, and both the
++  // allocation gate below and the strategy selector behind lowering ask it
++  // whether a payload can close a cycle.
++  analyze_struct_types();
++
+   // Pass 2: Type-check each function body.
+   for (const auto& function : program.functions()) {
+     check_function(*function);
+@@ -599,6 +604,28 @@ bool TypeChecker::check(Program& program) {
+   return !diagnostics_.has_errors();
+ }
+ 
++void TypeChecker::analyze_struct_types() {
++  struct_field_table_.clear();
++  cyclic_structs_.clear();
++  // The catalog is keyed by the name a field would use to name the struct, which
++  // is the name the checker registered. An imported struct may appear under both
++  // its qualified and its bare name; both entries describe the same fields.
++  for (const auto& entry : structs_) {
++    std::vector<std::pair<std::string, Type>> fields;
++    fields.reserve(entry.second.fields.size());
++    for (const Parameter& field : entry.second.fields)
++      fields.emplace_back(field.name, field.type);
++    struct_field_table_.emplace(entry.first, std::move(fields));
++  }
++  // A struct is cyclic when its own fields lead back to it. The walk is the one
++  // the type model owns, so the answer here and the answer any other stage gets
++  // for the same type cannot disagree.
++  for (const auto& entry : struct_field_table_)
++    if (is_structurally_cyclic(Type::struct_type(entry.first),
++                               struct_field_table_))
++      cyclic_structs_.insert(entry.first);
++}
++
+ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
+   functions_.clear();
+   structs_.clear();
+@@ -848,6 +875,11 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
+     }
+   }
+ 
++  // The struct catalog is complete once the declarations are read, and both the
++  // allocation gate below and the strategy selector behind lowering ask it
++  // whether a payload can close a cycle.
++  analyze_struct_types();
++
+   // Pass 2: Type-check each function body in each module.
+   for (const auto& unit : modules) {
+     if (!unit || !unit->ast) continue;
+@@ -5732,8 +5764,13 @@ Type TypeChecker::check_call(CallExpr& call) {
+     // and nothing walks the fields, so it may not carry a managed field at all.
+     // An arena or a pool records a teardown per managed field and runs them
+     // before it reclaims the chunk, so the fields it can describe are allowed.
++    // A payload whose type can close a cycle of owning edges has no deterministic
++    // release that could describe it, so the collector is the strategy the shape
++    // selects and the site is accepted for it. `--inspect-cdmm` names that reason.
++    const bool cyclic_payload =
++        is_structurally_cyclic(payload_type, struct_field_table_);
+     if (requires_deterministic_cleanup(payload_type) &&
+-        (manual_allocation_call || !arena_payload)) {
++        (manual_allocation_call || !arena_payload) && !cyclic_payload) {
+       // An arena-eligible payload is one bulk release can reclaim whole: its
+       // fields are plain data or pointers to more of the same, with no destructor
+       // and no collector root. Releasing the block alone is then the whole answer,
+diff --git a/compiler/lib/TIR/LifetimeAnalysis.cpp b/compiler/lib/TIR/LifetimeAnalysis.cpp
+index 6ab96aa..72cb0a5 100644
+--- a/compiler/lib/TIR/LifetimeAnalysis.cpp
++++ b/compiler/lib/TIR/LifetimeAnalysis.cpp
+@@ -262,7 +262,8 @@ class LoopNesting {
+   std::unordered_map<int, std::vector<std::size_t>> uses_;
+ };
+ 
+-LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function) {
++LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
++                                          const StructFieldTable* struct_types) {
+   LifetimeAnalysis analysis;
+ 
+   const std::unordered_set<int> slot_addresses = collect_slot_addresses(function);
+@@ -578,6 +579,16 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function) {
+         site.payload_bytes > 0 && allocation != nullptr &&
+         is_arena_eligible_payload(allocation->result.type.element_type()) &&
+         (site.in_loop || site.identical_sites >= kPoolSiteThreshold);
++    // The type decides whether deterministic ownership can describe this payload
++    // at all. The site is the allocation's payload, not the pointer the site hands
++    // back, so the pointer is unwrapped first.
++    if (struct_types != nullptr && allocation != nullptr) {
++      const Type& result_type = allocation->result.type;
++      const Type& payload = result_type.is_pointer()
++                                ? result_type.element_type()
++                                : result_type;
++      site.cyclic_payload = is_structurally_cyclic(payload, *struct_types);
++    }
+ 
+     analysis.sites_.emplace(id, std::move(site));
+   }
+diff --git a/docs/VERSION_LOG.md b/docs/VERSION_LOG.md
+index f8b73c3..014eab1 100644
+--- a/docs/VERSION_LOG.md
++++ b/docs/VERSION_LOG.md
+@@ -12,6 +12,43 @@ recorded below is made under that authority.
+ 
+ ---
+ 
++## Version 0.655-beta
++
++### Summary of Changes (since `0.651-beta`)
++
++Phase 10 closes its final arc: the collector stops being the strategy a site lands
++on when nothing cheaper applies and becomes one the *type* selects. Release label
++`+0.004` (`0.651-beta` -> `0.655-beta`) per the three-upgrade rule.
++
++#### Micro-phase 10d: cyclic graph detection
++
++- `is_structurally_cyclic` (`Common/Type`) walks an aggregate's owning edges through
++  the program's struct catalog and answers whether they can close a cycle that
++  deterministic release cannot break: a loop crossing a `shared ptr` reference count,
++  directly or through another struct, a by-value field or a container element. A loop
++  of unique owners is not a cycle, so a `TreeNode` owning its child stays a tree;
++  borrows, raw pointers, views and `managed` references are not owning edges at all.
++- `TypeChecker` publishes the catalog (`struct_field_table()`) and the struct names
++  that can close a cycle (`cyclic_structs()`) as products of reading declarations, so
++  Sema, the classifier and the report cannot disagree about a type.
++- `AllocationSite::cyclic_payload` carries the fact into the classification, and
++  `--inspect-cdmm` reports `-> gc (cyclic object graph detected)` for a site whose
++  payload has that shape and escapes, in place of the escape rationale.
++- Sema accepts such a payload for `memory.allocate`: the deterministic gate exists
++  because releasing a block cannot run field teardowns, and a cyclic payload has no
++  deterministic release to run - the collector is the strategy the shape selects.
++- `cli/inspect_cdmm_cyclic_graph` pins the sentence and
++  `cli/inspect_cdmm_acyclic_tree` pins its absence: the same escape with a payload
++  whose fields cannot close a cycle still reports `escaping into foreign storage`.
++- `CycleAnalysisTest` covers the predicate edge by edge, and `LifetimeAnalysisTest`
++  shows the flag is present exactly when the catalog it was asked with is.
++- Known gap for 10e: an accepted cyclic payload is still handed to the general
++  allocator, so the shared field inside it is not released at the end of the
++  activation. The site is now *selected* for the collector; moving its allocation
++  onto collector-managed storage is the next step.
++
++---
++
+ ## Version 0.651-beta
+ 
+ ### Summary of Changes (since `0.647-beta`)
+diff --git a/docs/memory-model/cdmm.md b/docs/memory-model/cdmm.md
+index a7ae48c..655dd46 100644
+--- a/docs/memory-model/cdmm.md
++++ b/docs/memory-model/cdmm.md
+@@ -518,6 +518,24 @@ membership is re-derived at lowering time from the loop's header label, because
+ teardown expansion changes the operation stream's length and a position measured
+ before it can land on the loop's own exit label.
+ 
++### A payload that can close a cycle is collector storage
++
++The classifier's shape analysis answers where a value's storage may live; it cannot
++answer whether the value's *type* lets deterministic release describe it at all.
++`is_structurally_cyclic` answers that second question from the program's struct
++catalog: a loop of owning edges that crosses a reference count (`shared ptr`) is a
++cycle no release can break, because the count includes the edge that closes it,
++while a loop of unique owners is a tree - the closing edge would give the object a
++second owner, and no well-formed program can write one. Borrows, raw pointers, views
++and weak references keep nothing alive, and a `managed` reference leaves the cycle to
++the collector.
++
++A site whose payload can close such a cycle is accepted for the collector even when
++its fields need destruction: the deterministic gate in Sema refuses a payload whose
++release would not run its field teardowns, and a cyclic payload has no such release
++to run. The report names the shape - `-> gc (cyclic object graph detected)` - rather
++than an escape rationale, which is the difference between a fallback and a selection.
++
+ ### A dynamic array is a field
+ 
+ A `dynamic_array<T>` field owns its buffer, and both halves of the machinery above
+diff --git a/project_context/AOR_ROADMAP.md b/project_context/AOR_ROADMAP.md
+index 8aa173b..9fc00ae 100644
+--- a/project_context/AOR_ROADMAP.md
++++ b/project_context/AOR_ROADMAP.md
+@@ -316,7 +316,7 @@ Prefer measurable performance improvements over merely matching H48.
+ 
+ If a representation is consistently slower than H48 for its intended workload, redesign it rather than forcing its adoption.
+ 
+-## 7. Execution Rules
++## 7. Coding Agent Execution Rules
+ 
+ 1. Inspect the actual repository and current implementation before modifying anything.
+ 2. Follow the existing architecture and naming conventions.
+@@ -330,6 +330,9 @@ If a representation is consistently slower than H48 for its intended workload, r
+ 10. Record regressions honestly and resolve them before continuing.
+ 11. Keep production and debug runtime implementations synchronized.
+ 12. Maintain clear progress reports, benchmark results, and architectural decision records.
++13. Use multiple separate, meaningful Git commits where appropriate. Do not combine the entire migration into one enormous commit.
++14. Do not add ChatGPT or any AI assistant as a Git co-author.
++15. Follow Nirqoba's versioning convention: bump the beta version by +0.004 after every two meaningful upgrades, not after every individual upgrade.
+ 
+ If an architectural decision proves inefficient, revise it based on measured evidence. Do not blindly follow the proposed design when repository evidence demonstrates a better solution, but document significant deviations and their justification.
+ 
+diff --git a/tests/run_tests.py b/tests/run_tests.py
+index fdfd4d6..bbc9a9b 100644
+--- a/tests/run_tests.py
++++ b/tests/run_tests.py
+@@ -120,6 +120,12 @@ def check_outputs(spec, out, err, stage):
+         if needle not in err:
+             return False, f"{stage}: stderr does not contain '{needle}'.\nGot:\n{err}"
+ 
++    # A report is only meaningful if it says a thing *and* does not say another:
++    # the negative side of a classifier needs the absence to be asserted too.
++    for needle in spec.get("expect_stderr_not_contains", []):
++        if needle in err:
++            return False, f"{stage}: stderr unexpectedly contains '{needle}'.\nGot:\n{err}"
++
+     return True, "PASSED"
+ 
+ 
+diff --git a/tests/unit/cycle_analysis_test.cpp b/tests/unit/cycle_analysis_test.cpp
+index 2d786a1..4ba1cf6 100644
+--- a/tests/unit/cycle_analysis_test.cpp
++++ b/tests/unit/cycle_analysis_test.cpp
+@@ -49,12 +49,25 @@ TEST(CycleAnalysisTest, ASharedPointerBackToItsOwnStructIsCyclic) {
+   EXPECT_TRUE(is_structurally_cyclic(Type::pointer_type(node), table) == false);
+ }
+ 
+-TEST(CycleAnalysisTest, AnOwnedPointerBackToItsOwnStructIsCyclic) {
++TEST(CycleAnalysisTest, AChainOfUniqueOwnersIsNotACycle) {
+   StructFieldTable table;
+   declare(table, "Ring",
+           {{"value", Type::int_type()},
+            {"next", Type::owned_pointer_type(struct_of("Ring"))}});
+-  EXPECT_TRUE(is_structurally_cyclic(site_type("Ring", table), table));
++  // Unique ownership makes a loop impossible: the closing edge would give the
++  // object a second owner, which no well-formed program can write. The type names
++  // itself, but nothing here can hold a cycle.
++  EXPECT_TRUE(!is_structurally_cyclic(site_type("Ring", table), table));
++}
++
++TEST(CycleAnalysisTest, ACycleThatCrossesAReferenceCountIsCyclic) {
++  StructFieldTable table;
++  declare(table, "First",
++          {{"to_second", Type::owned_pointer_type(struct_of("Second"))}});
++  declare(table, "Second",
++          {{"to_first", Type::shared_pointer_type(struct_of("First"))}});
++  // First owns Second while Second counts First: the count never reaches zero.
++  EXPECT_TRUE(is_structurally_cyclic(site_type("First", table), table));
+ }
+ 
+ TEST(CycleAnalysisTest, ACycleThroughAnotherStructIsCyclic) {
+@@ -91,10 +104,16 @@ TEST(CycleAnalysisTest, ATreeOfOwnedPointersIsNotCyclic) {
+   declare(table, "TreeNode",
+           {{"value", Type::int_type()},
+            {"child", Type::owned_pointer_type(struct_of("TreeNode"))}});
+-  // A tree node names itself, so the *type* allows a cycle even though the
+-  // program builds a tree. The predicate answers for the type; only a program
+-  // that never links a node back stays acyclic at runtime.
+-  EXPECT_TRUE(is_structurally_cyclic(site_type("TreeNode", table), table));
++  EXPECT_TRUE(!is_structurally_cyclic(site_type("TreeNode", table), table));
++}
++
++TEST(CycleAnalysisTest, AContainerOfUniqueOwnersIsNotACycle) {
++  StructFieldTable table;
++  declare(table, "Branch",
++          {{"children",
++            Type::owned_array_type(
++                Type::owned_pointer_type(struct_of("Branch")))}});
++  EXPECT_TRUE(!is_structurally_cyclic(site_type("Branch", table), table));
+ }
+ 
+ TEST(CycleAnalysisTest, ABorrowDoesNotCloseACycle) {
+diff --git a/tests/unit/lifetime_analysis_test.cpp b/tests/unit/lifetime_analysis_test.cpp
+index eda7896..cbb3405 100644
+--- a/tests/unit/lifetime_analysis_test.cpp
++++ b/tests/unit/lifetime_analysis_test.cpp
+@@ -587,3 +587,77 @@ TEST(LifetimeAnalysisTest, SelfRecursiveForwardingNeedsAHandle) {
+   ASSERT_TRUE(plan.forwarded_call_results.empty());
+   ASSERT_TRUE(plan.escaping_call_results.empty());
+ }
++
++// Micro-phase 10d: the type-level fact travels with the classification.
++//
++// A payload's shape is a fact about the program's struct catalog, not about the
++// operation stream the shape analysis walks: the analysis sees a pointer, and only
++// the catalog knows what the pointee owns. Both answers below come from the same
++// site, and the flag is exactly as present as the catalog it was asked with.
++TEST(LifetimeAnalysisTest, APayloadThatCanCloseACycleIsFlaggedAtItsSite) {
++  DiagnosticEngine diag;
++  auto module = build_tir(
++      "struct GraphNode {\n"
++      "  int value;\n"
++      "  shared ptr GraphNode next;\n"
++      "}\n"
++      "int function main() {\n"
++      "  var kept = memory.dynamic_array<GraphNode*>();\n"
++      "  var node = memory.allocate<GraphNode>(32);\n"
++      "  *node = GraphNode { value: 7, next: nullptr };\n"
++      "  memory.array_append(kept, node);\n"
++      "  return 0;\n"
++      "}\n",
++      diag);
++  ASSERT_TRUE(module != nullptr);
++  const tir::Function* main_fn = find_function(*module, "main");
++  ASSERT_TRUE(main_fn != nullptr);
++  const int id = allocation_result(*main_fn);
++  ASSERT_TRUE(id >= 0);
++
++  // Without a catalog the site is classified exactly as before, and the type-level
++  // question is simply unanswered.
++  const tir::LifetimeAnalysis blind = tir::LifetimeAnalysis::analyze(*main_fn);
++  ASSERT_TRUE(blind.site(id) != nullptr);
++  EXPECT_TRUE(!blind.site(id)->cyclic_payload);
++
++  StructFieldTable table;
++  table["GraphNode"] = {
++      {"value", Type::int_type()},
++      {"next", Type::shared_pointer_type(Type::struct_type("GraphNode"))}};
++  const tir::LifetimeAnalysis aware =
++      tir::LifetimeAnalysis::analyze(*main_fn, &table);
++  ASSERT_TRUE(aware.site(id) != nullptr);
++  EXPECT_TRUE(aware.site(id)->cyclic_payload);
++  // The escape fact itself does not depend on the catalog.
++  EXPECT_TRUE(aware.site(id)->reason == blind.site(id)->reason);
++  EXPECT_TRUE(aware.site(id)->lifetime == tir::AllocationLifetime::Escaping);
++}
++
++// The catalog the classifier reads is the one the checker publishes, so the
++// allocation gate, the report and this analysis cannot disagree about a type.
++TEST(LifetimeAnalysisTest, TheCheckerPublishesTheStructCatalogAndItsCyclicTypes) {
++  DiagnosticEngine diag;
++  SourceFile src("catalog.nrqba",
++                 "struct GraphNode {\n"
++                 "  int value;\n"
++                 "  shared ptr GraphNode next;\n"
++                 "}\n"
++                 "struct TreeNode {\n"
++                 "  int value;\n"
++                 "  owned ptr TreeNode child;\n"
++                 "}\n"
++                 "int function main() { return 0; }\n");
++  Lexer lexer(src, diag);
++  Parser parser(lexer.tokenize(), diag);
++  auto program = parser.parse_program();
++  ASSERT_TRUE(program != nullptr);
++  TypeChecker checker(diag);
++  ASSERT_TRUE(checker.check(*program));
++
++  EXPECT_TRUE(checker.struct_field_table().count("GraphNode") == 1);
++  EXPECT_TRUE(checker.struct_field_table().count("TreeNode") == 1);
++  // A reference count can close a loop; a chain of unique owners cannot.
++  EXPECT_TRUE(checker.cyclic_structs().count("GraphNode") == 1);
++  EXPECT_TRUE(checker.cyclic_structs().count("TreeNode") == 0);
++}

@@ -1,0 +1,605 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index df3ce41..11fb223 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -8,7 +8,7 @@ project(nirqoba VERSION 0.431.0 LANGUAGES C CXX)
+ # Human-readable release label shown by the compiler and the runtime. The
+ # canonical numeric version lives in the project() call above; this label adds
+ # the pre-release channel (e.g. -beta) that the numeric form cannot express.
+-set(NIRQOBA_VERSION_LABEL "0.640-beta")
++set(NIRQOBA_VERSION_LABEL "0.647-beta")
+ 
+ set(CMAKE_CXX_STANDARD 20)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+diff --git a/compiler/lib/Common/Type.cpp b/compiler/lib/Common/Type.cpp
+index b183220..adbc653 100644
+--- a/compiler/lib/Common/Type.cpp
++++ b/compiler/lib/Common/Type.cpp
+@@ -94,8 +94,12 @@ bool arena_eligible_payload(const Type& type,
+     if (type.is_shared_pointer() || type.is_resource_pointer()) return false;
+     return arena_eligible_payload(type.element_type(), active);
+   }
+-  // Text, containers and array views all own or observe storage with a release or
+-  // a lifetime of its own.
++  // Owned text and a dynamic container own storage, but a release can be named
++  // for them: the arena records a field teardown when it allocates, so the chunk
++  // releases the field's storage before it releases the chunk. Array views, SoA
++  // containers, fixed owned arrays and resource handles still cannot be
++  // described that way and stay out of the arena.
++  if (type.is_owned_string() || type.is_dynamic_array()) return true;
+   return false;
+ }
+ 
+diff --git a/compiler/lib/Lowering/TirToMlir.cpp b/compiler/lib/Lowering/TirToMlir.cpp
+index a576572..0963767 100644
+--- a/compiler/lib/Lowering/TirToMlir.cpp
++++ b/compiler/lib/Lowering/TirToMlir.cpp
+@@ -1555,6 +1555,14 @@ struct RegionScope {
+ // pool per layout group of the repeated ones. The scope is what decides where the
+ // create and the destroy go; the layout is what decides whether a group is worth
+ // a pool at all.
++// The managed fields a payload struct was packed with, and the layout the fields
++// belong to. Kept per struct name because one literal's field list describes
++// every allocation of that payload.
++struct PayloadTeardowns {
++  Type layout;
++  std::vector<std::pair<int, std::string>> fields;
++};
++
+ struct RegionSelection {
+   bool pooled = false;
+   std::string layout_key;
+@@ -1609,7 +1617,9 @@ class FunctionTranslator {
+                      std::unordered_set<std::string> promoted_callees,
+                      std::unordered_set<int> forwarded_call_results,
+                      std::unordered_set<int> activation_sites,
+-                     bool activation_handle_guaranteed)
++                     bool activation_handle_guaranteed,
++                     std::unordered_map<std::string, PayloadTeardowns>
++                         payload_field_releases)
+       : module_(module), tir_fn_(tir_fn), func_op_(func_op),
+         builder_(builder), ctx_(ctx), diag_(diag), fast_math_(fast_math),
+         configuration_(configuration),
+@@ -1625,6 +1635,7 @@ class FunctionTranslator {
+         forwarded_call_results_(std::move(forwarded_call_results)),
+         activation_sites_(std::move(activation_sites)),
+         activation_handle_guaranteed_(activation_handle_guaranteed),
++        payload_field_releases_(std::move(payload_field_releases)),
+         gc_roots_(analyze_gc_root_plan(tir_fn, collections)),
+         uses_gc_mutator_(needs_mutator_region),
+         needs_gc_root_frame_(uses_gc_mutator_ && gc_roots_.needs_root_frame),
+@@ -2236,6 +2247,80 @@ class FunctionTranslator {
+                                         mlir::ValueRange{handle});
+   }
+ 
++  // Registers one teardown per managed field of storage the arena owns. The
++  // address is the compiler's to compute: it knows where the field's pointer word
++  // sits, and the runtime only has to load that word and hand it to the release.
++  // Registration follows the allocation because the object's address is the
++  // allocation's result.
++  void emit_arena_field_teardowns(mlir::Value handle, mlir::Value object,
++                                  const Type& payload, mlir::Location loc) {
++    if (!handle || !object) return;
++    // An allocation's result is a pointer to the payload, and it is the payload's
++    // fields the teardown table describes.
++    const Type& storage_type =
++        payload.is_pointer() ? payload.element_type() : payload;
++    if (!storage_type.is_struct() || storage_type.struct_name().empty()) return;
++    const auto found =
++        payload_field_releases_.find(storage_type.struct_name());
++    if (found == payload_field_releases_.end() ||
++        found->second.fields.empty())
++      return;
++    mlir::Type payload_type = tir_type_to_mlir(storage_type, ctx_, builder_);
++    if (!payload_type) return;
++    const mlir::Type ptr = llvm_ptr_type(ctx_);
++    auto constant32 = [&](int64_t value) {
++      return builder_
++          .create<mlir::LLVM::ConstantOp>(loc, builder_.getI32Type(),
++                                          builder_.getI32IntegerAttr(value))
++          .getResult();
++    };
++    for (const std::pair<int, std::string>& field : found->second.fields) {
++      // The registry names a release by a small kind, not by a function pointer:
++      // the set of releases the language defines is closed, so one destructor
++      // reads the kind and calls the right one.
++      int64_t kind = 0;
++      if (field.second == "nrq_ffi_free")
++        kind = 1;
++      else if (field.second == "file.free_text")
++        kind = 2;
++      else if (field.second == "nrq_array_free" ||
++               field.second == "array.owned_release")
++        kind = 3;
++      if (kind == 0) continue;
++      // The pack position is the field index, exactly as the pack itself was
++      // lowered, so both halves of the layout agree.
++      const int64_t slot = field.first;
++      if (slot < 0) continue;
++      mlir::Value address = builder_
++          .create<mlir::LLVM::GEPOp>(loc, ptr, payload_type, object,
++                                     mlir::ValueRange{constant32(0),
++                                                      constant32(slot)})
++          .getResult();
++      // The slot is at least eight-byte aligned, so the kind fits in the two low
++      // bits of the encoded context without displacing part of the address.
++      mlir::Value encoded = builder_
++          .create<mlir::LLVM::PtrToIntOp>(loc, builder_.getI64Type(), address)
++          .getResult();
++      encoded = builder_
++          .create<mlir::LLVM::OrOp>(
++              loc, encoded,
++              builder_
++                  .create<mlir::LLVM::ConstantOp>(
++                      loc, builder_.getI64Type(),
++                      builder_.getI64IntegerAttr(kind))
++                  .getResult())
++          .getResult();
++      mlir::Value context = builder_
++          .create<mlir::LLVM::IntToPtrOp>(loc, ptr, encoded)
++          .getResult();
++      auto register_fn = ensure_runtime_fn(
++          module_, builder_, "nrq_cdmm_arena_register_teardown",
++          builder_.getI32Type(), {ptr, ptr, ptr});
++      builder_.create<mlir::LLVM::CallOp>(
++          loc, register_fn, mlir::ValueRange{handle, object, context});
++    }
++  }
++
+   // Emits the create for every loop-scoped region whose header this edge enters
+   // from outside the loop. The classifier picked the header as the single entry
+   // edge, so this is the one place the create belongs.
+@@ -5438,8 +5523,10 @@ class FunctionTranslator {
+             // own.
+             mlir::Value handle = func_op_.getArgument(
+                 static_cast<unsigned>(caller_arena_arg_index_));
+-            set(op.result, allocate_for_returned_storage(
+-                               handle, bytes, alignment, alignment_bytes, loc));
++            mlir::Value storage = allocate_for_returned_storage(
++                handle, bytes, alignment, alignment_bytes, loc);
++            set(op.result, storage);
++            emit_arena_field_teardowns(handle, storage, op.result.type, loc);
+             return true;
+           } else if (activation_sites_.count(op.result.id) != 0) {
+             // A promoted activation fills its caller's chunk rather than opening
+@@ -5458,6 +5545,8 @@ class FunctionTranslator {
+                           builder_.getStringAttr("arena"));
+             mark_fresh_allocation(arena_fn, alignment_bytes);
+             set(op.result, call.getResult());
++            emit_arena_field_teardowns(handle, call.getResult(), op.result.type,
++                                       loc);
+             return true;
+           } else if (const auto region = region_of_site_.find(op.result.id);
+                      region != region_of_site_.end()) {
+@@ -5506,6 +5595,7 @@ class FunctionTranslator {
+             mark_fresh_allocation(arena_fn, alignment_bytes);
+             result = call.getResult();
+             set(op.result, result);
++            emit_arena_field_teardowns(handle, result, op.result.type, loc);
+             return true;
+           } else {
+             auto fn = ensure_runtime_fn(module_, builder_, "nrq_memory_allocate",
+@@ -6855,6 +6945,9 @@ class FunctionTranslator {
+   // every call site passes one. A guaranteed handle means the body needs no null
+   // arm and no chunk of its own: this activation lives inside its caller's arena.
+   std::unordered_set<int> activation_sites_;
++  // Payload struct name -> the fields that own storage, with the release each
++  // one calls. The arena teardown registry is fed from this table.
++  std::unordered_map<std::string, PayloadTeardowns> payload_field_releases_;
+   bool activation_handle_guaranteed_ = false;
+   std::unordered_map<int, std::size_t> region_of_value_;
+   // Loop-scoped regions whose create belongs at the header label at this position
+@@ -7495,6 +7588,28 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
+   const CollectionSummary collections = summarize_collections(tir_module);
+   const std::unordered_set<std::string> mutator_regions =
+       summarize_mutator_regions(tir_module);
++  // The managed fields of every aggregate a literal packed with a release. An
++  // arena allocation of such a payload registers one teardown per field, because
++  // the chunk's bulk release cannot visit them: the release frees storage, and a
++  // field owns storage of its own.
++  std::unordered_map<std::string, PayloadTeardowns> payload_field_releases;
++  for (const auto& tir_fn : tir_module.functions())
++    for (const tir::Op& op : tir_fn->operations())
++      if (op.kind == tir::OpKind::AggregatePack && !op.slot_name.empty()) {
++        PayloadTeardowns& entry = payload_field_releases[op.slot_name];
++        if (entry.layout.struct_fields().empty()) entry.layout = op.result.type;
++        for (std::size_t i = 0;
++             i < op.release_fields.size() && i < op.release_callees.size(); ++i) {
++          // Two literals of the same payload describe the same field twice; the
++          // field is one slot, so it is registered once.
++          bool seen = false;
++          for (const std::pair<int, std::string>& known : entry.fields)
++            if (known.first == op.release_fields[i]) seen = true;
++          if (seen) continue;
++          entry.fields.emplace_back(op.release_fields[i],
++                                    op.release_callees[i]);
++        }
++      }
+   // One table for the whole module: literal globals live at module scope, so the
+   // names must not restart for every function the lowering visits.
+   StringLiteralTable string_literals;
+@@ -7707,7 +7822,8 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
+         std::move(arena_param_sites), std::move(arena_param_aliases),
+         std::move(selection.arena_call_regions),
+         arena_plan.promoted_callees, std::move(forwarded_call_results),
+-        std::move(selection.activation_sites), serves_from_caller);
++        std::move(selection.activation_sites), serves_from_caller,
++        payload_field_releases);
+     if (!translator.translate()) return nullptr;
+ 
+     builder.setInsertionPointAfter(func_op);
+diff --git a/compiler/lib/TIR/Builder.cpp b/compiler/lib/TIR/Builder.cpp
+index 714867a..4eb3609 100644
+--- a/compiler/lib/TIR/Builder.cpp
++++ b/compiler/lib/TIR/Builder.cpp
+@@ -1990,21 +1990,15 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
+       // now that storage's owner, so whoever destroys the aggregate destroys the
+       // field. The release is the one the producing value needed, which is why an
+       // extern result keeps the foreign deallocator.
+-      const std::vector<std::pair<std::string, Type>> declared_fields =
+-          struct_type.struct_fields();
+-      auto collect_release = [&](const std::string& field_name,
+-                                 const Expr& element, const tir::Value& value) {
+-        int index = -1;
+-        for (std::size_t i = 0; i < declared_fields.size(); ++i)
+-          if (declared_fields[i].first == field_name) {
+-            index = static_cast<int>(i);
+-            break;
+-          }
+-        if (index < 0 || !value.is_valid()) return;
++      // The pack position is the field index the lowering reads, so a literal
++      // whose type names only the struct still records every managed field in the
++      // slot the lowering will address. The element's own type decides whether it
++      // owns anything.
++      auto collect_release = [&](std::size_t position, const Expr& element,
++                                 const tir::Value& value) {
++        if (!value.is_valid()) return;
+         std::string release;
+-        if (!managed_field_release(declared_fields[static_cast<std::size_t>(index)].second,
+-                                   function, value, release))
+-          return;
++        if (!managed_field_release(value.type, function, value, release)) return;
+         // A named owner moves into the field: the binding it left no longer owns
+         // it, so its own cleanup stands down and the field's takes over.
+         if (element.kind() == Expr::Kind::Name) {
+@@ -2012,21 +2006,21 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
+               lookup_slot(static_cast<const NameExpr&>(element).name());
+           if (source.is_valid()) suppress_automatic_cleanup(source);
+         }
+-        pack.release_fields.push_back(index);
++        pack.release_fields.push_back(static_cast<int>(position));
+         pack.release_callees.push_back(std::move(release));
+       };
+       if (si.is_positional()) {
+-        for (std::size_t i = 0; i < si.positional_inits().size(); ++i)
+-          if (i < pack.aggregate_elements.size() && i < declared_fields.size())
+-            collect_release(declared_fields[i].first, *si.positional_inits()[i],
+-                            pack.aggregate_elements[i]);
++        for (std::size_t i = 0;
++             i < si.positional_inits().size() && i < pack.aggregate_elements.size();
++             ++i)
++          collect_release(i, *si.positional_inits()[i],
++                          pack.aggregate_elements[i]);
+       } else {
+         const std::vector<std::pair<std::string, ExprPtr>>& inits =
+             si.field_inits();
+         for (std::size_t i = 0; i < inits.size() && i < pack.aggregate_elements.size();
+              ++i)
+-          collect_release(inits[i].first, *inits[i].second,
+-                          pack.aggregate_elements[i]);
++          collect_release(i, *inits[i].second, pack.aggregate_elements[i]);
+       }
+       function.add_operation(std::move(pack));
+       return result;
+diff --git a/docs/VERSION_LOG.md b/docs/VERSION_LOG.md
+index 4ff8e40..18831b1 100644
+--- a/docs/VERSION_LOG.md
++++ b/docs/VERSION_LOG.md
+@@ -12,6 +12,65 @@ recorded below is made under that authority.
+ 
+ ---
+ 
++## Version 0.647-beta
++
++### Summary of Changes (since `0.640-beta`)
++
++Aggregates own their fields now, and the arena keeps a teardown registry, so a
++payload that holds owned text or a container can live in a chunk without leaking
++the storage its fields own. Release label `+0.007` (`0.640-beta` -> `0.647-beta`)
++per the three-upgrade rule.
++
++#### An aggregate owns its fields
++
++- Packing a managed value into a struct literal moves the release into the
++  aggregate: the literal records which field owns storage and which release that
++  field needs, and a named owner that moves into the field stops cleaning itself up.
++  Before this, `Holder { name: get_c_string() }` emitted the call and never freed
++  the resulting buffer.
++- Destruction of an aggregate is one release per managed field, and never a release
++  of the aggregate itself: the binding owns the memory, the fields own what is
++  inside. The release is the one the producing value needed, so a buffer C handed
++  over keeps `nrq_ffi_free` while a buffer the language allocated gets
++  `nrq_file_text_release`.
++
++#### Arena-registered field teardowns
++
++- `nrq_cdmm_arena_register_teardown(arena, object, context)` records a field's
++  release on an object the arena already handed out. The runtime's existing
++  destructor list runs the records in reverse allocation order on reset and
++  destroy, before any chunk is released.
++- `nrq_cdmm_release_managed_field` is the one destructor the records name: it
++  decodes the field's pointer-word address and the release kind from `context`,
++  loads the word, and does nothing when it is null. No function pointer crosses the
++  boundary and no per-payload thunk is generated.
++- The lowering registers one record per managed field at the arena allocation, with
++  the field address computed by the compiler and the kind taken from the release
++  the literal recorded.
++
++#### Arena eligibility
++
++- A payload may hold `string_owned` or `dynamic_array<T>` now: both have a release
++  the registry can name, so `struct AstNode { string_owned identifier; owned ptr
++  AstNode next; }` is arena storage and a three-node chain costs one create and one
++  destroy. `shared` fields, bare `string`, fixed owned arrays and resource handles
++  still keep a payload with the collector.
++
++#### Tests
++
++- `positive/arena_hybrid_payload_ast` builds a three-node AST in one arena and
++  asserts one create, one destroy, one arena allocate, no general allocator and one
++  registered teardown whose kind is the FFI deallocator.
++- `positive/arena_hybrid_payload_text` runs the same shape with language-allocated
++  text and proves three live buffers before the arena dies and zero after it: the
++  registered teardowns are what reclaimed them.
++- `positive/struct_owned_field_release` keeps the aggregate half visible: an extern
++  string held in a struct field is released exactly once, at scope exit.
++- `cli/inspect_cdmm_owned_string_payload` now refutes a payload holding a `shared`
++  token, which the arena still refuses.
++
++---
++
+ ## Version 0.640-beta
+ 
+ ### Summary of Changes (since `0.637-beta`)
+diff --git a/docs/memory-model/cdmm.md b/docs/memory-model/cdmm.md
+index 43977ef..5e20ec1 100644
+--- a/docs/memory-model/cdmm.md
++++ b/docs/memory-model/cdmm.md
+@@ -413,3 +413,45 @@ release of its own: the caller's destroy releases everything the activation and
+ its callees put in the chunk. A callee that is only partially promoted keeps the
+ null arm, keeps its own chunk for local work, and keeps the conditional release
+ that runs only when no handle arrived.
++
++### Managed fields in arena storage
++
++An arena releases a chunk, so a payload that owns storage of its own cannot be
++reclaimed by dropping the chunk alone: the chunk frees the node, and the node's
++buffer would leak. The arena therefore keeps a teardown registry, and a payload
++with managed fields registers one record per field when it is allocated:
++
++```llvm
++%4 = call ptr @nrq_cdmm_arena_allocate(ptr %1, i64 32, i64 8)
++%5 = getelementptr { ptr, ptr }, ptr %4, i32 0, i32 0
++%6 = ptrtoint ptr %5 to i64
++%7 = or i64 %6, 1
++%8 = inttoptr i64 %7 to ptr
++%9 = call i32 @nrq_cdmm_arena_register_teardown(ptr %1, ptr %4, ptr %8)
++```
++
++The compiler knows where the field's pointer word sits and the object's address is
++the allocation's result, so registration follows the allocation rather than riding
++on it. `context` is the field's pointer-word address with the release *kind* in the
++two low bits - the address is at least eight-byte aligned, so the kind fits without
++displacing a bit of it: 1 is `nrq_ffi_free`, 2 is `nrq_file_text_release`, 3 is
++`nrq_array_free`. One runtime destructor reads that encoding, which is why no
++function pointer crosses the boundary and no thunk has to be generated per payload.
++
++`nrq_cdmm_arena_destroy` runs the records in reverse allocation order while every
++chunk is still mapped, and only then releases the chunks. A node allocated three
++times therefore registers three teardowns from one site - the site is in the
++recursive activation, not in the caller - and a three-node chain releases three
++buffers before the chunk that held them goes away.
++
++A registered field that was never written holds null, and the destructor treats
++null as nothing to do, so a partially built chain is as safe as a complete one.
++
++#### What the arena still refuses
++
++A `shared` field is a reference count, not storage: no chunk release can decrement
++it, and there is no field teardown to name. A bare `string` is a view of someone
++else's buffer, a fixed owned array has no registry kind, and a resource handle
++names a runtime destructor of its own. Payloads holding any of those keep the
++collector, and an explicit allocation of one is still refused with `NRQ3015`.
++
+diff --git a/runtime/include/nirqoba/runtime/cdmm.h b/runtime/include/nirqoba/runtime/cdmm.h
+index 95bdbd9..58c3df5 100644
+--- a/runtime/include/nirqoba/runtime/cdmm.h
++++ b/runtime/include/nirqoba/runtime/cdmm.h
+@@ -78,6 +78,30 @@ void* nrq_cdmm_arena_allocate_destructible(void* arena, size_t bytes,
+                                            size_t alignment,
+                                            NrqCdmmDestructor destructor,
+                                            void* context);
++
++// Registers a teardown for an object the arena already handed out, so a bulk
++// destroy destroys the object's managed fields before releasing its chunks.
++//
++// The compiler knows where a field's pointer word sits, and the object exists
++// only after the allocation, so registration follows allocation instead of
++// riding on it. `context` is the field's pointer-word address with the release
++// kind in the two low bits - the address is at least eight-byte aligned, so the
++// kind fits without displacing a bit of it:
++//   1 = nrq_ffi_free, 2 = nrq_file_text_release, 3 = nrq_array_free.
++// `nrq_cdmm_release_managed_field` is the destructor that reads that encoding,
++// which is why no function pointer crosses the boundary.
++//
++// Returns one when the record was made and zero when the handle is unknown, the
++// object is null, or the arena has no room for the record.
++int32_t nrq_cdmm_arena_register_teardown(void* arena, void* object,
++                                         void* context);
++
++// The destructor registered above: loads the pointer word at the decoded
++// address, does nothing when it is null, and hands it to the release the kind
++// names. Exposed so a caller can register it directly with
++// `nrq_cdmm_arena_allocate_destructible` when the field address is already
++// known.
++void nrq_cdmm_release_managed_field(void* object, void* context);
+ // Allocates `count` blocks and stores the successful prefix in `output`. Stops
+ // at the first failure, so the return value is the number of blocks written.
+ size_t nrq_cdmm_arena_allocate_bulk(void* arena, size_t bytes, size_t alignment,
+diff --git a/runtime/src/allocator_windows.cpp b/runtime/src/allocator_windows.cpp
+index 1114c0a..953c502 100644
+--- a/runtime/src/allocator_windows.cpp
++++ b/runtime/src/allocator_windows.cpp
+@@ -7,7 +7,10 @@
+ #endif
+ 
+ #include "nirqoba/runtime/allocator.h"
++#include "nirqoba/runtime/array.h"
+ #include "nirqoba/runtime/cdmm.h"
++#include "nirqoba/runtime/ffi.h"
++#include "nirqoba/runtime/file.h"
+ #include "nirqoba/runtime/gc.h"
+ #include "nirqoba/runtime/alloc_hint.h"
+ #include "nirqoba/runtime/fatal.h"
+@@ -906,6 +909,23 @@ class ArenaAllocator : public Allocator {
+     return object;
+   }
+ 
++  // Registers a destructor for an object the arena already handed out. The
++  // record lives in the arena beside the object, so a registered teardown costs
++  // one record and nothing outside the chunk that owns the storage.
++  bool register_destructor(void* object, NrqCdmmDestructor destructor,
++                           void* context) {
++    if (destroying_ || !object || !destructor) return false;
++    void* record = allocate(sizeof(DestructorRecord), alignof(std::max_align_t));
++    if (!record) return false;
++    DestructorRecord* entry = static_cast<DestructorRecord*>(record);
++    entry->previous = destructors_;
++    entry->destructor = destructor;
++    entry->context = context;
++    entry->object = object;
++    destructors_ = entry;
++    return true;
++  }
++
+   void* allocate_destructible_serialized(size_t bytes, size_t alignment,
+                                          NrqCdmmDestructor destructor,
+                                          void* context) {
+@@ -3009,6 +3029,44 @@ void* nrq_cdmm_arena_allocate_destructible(void* handle, size_t bytes,
+   return cdmm_arena_entry(handle, bytes, alignment, destructor, context);
+ }
+ 
++// Releases one managed field of an object the arena owns. `context` carries the
++// address of the field's pointer word with the release kind in the two low bits:
++// a field pointer is at least eight-byte aligned, so the kind never overwrites a
++// bit the address needs. The object argument is the storage the arena allocated
++// and is not needed: the field address is the whole input.
++void nrq_cdmm_release_managed_field(void* object, void* context) {
++  (void)object;
++  const uintptr_t encoded = reinterpret_cast<uintptr_t>(context);
++  const uint32_t kind = static_cast<uint32_t>(encoded & 0x3u);
++  void** slot = reinterpret_cast<void**>(encoded & ~static_cast<uintptr_t>(0x3u));
++  if (!slot) return;
++  void* pointer = *slot;
++  if (!pointer) return;
++  switch (kind) {
++    case 1: nrq_ffi_free(pointer); break;
++    case 2: nrq_file_text_release(static_cast<char*>(pointer)); break;
++    case 3: nrq_array_free(pointer); break;
++    default: break;
++  }
++}
++
++int32_t nrq_cdmm_arena_register_teardown(void* handle, void* object,
++                                         void* context) {
++  if (!handle || !object) return 0;
++  std::shared_lock<std::shared_mutex> lock(cdmm_handle_mutex);
++  auto found = cdmm_handles.find(handle);
++  if (found == cdmm_handles.end()) return 0;
++  Allocator* allocator = found->second.get();
++  if (allocator->kind() != NRQ_ALLOCATOR_ARENA) return 0;
++  auto* arena = static_cast<ArenaAllocator*>(allocator);
++  return arena->serialize_operation([&] {
++    return arena->register_destructor(object, &nrq_cdmm_release_managed_field,
++                                      context)
++               ? 1
++               : 0;
++  });
++}
++
+ size_t nrq_cdmm_arena_allocate_bulk(void* handle, size_t bytes,
+                                     size_t alignment, size_t count,
+                                     void** output) {
+diff --git a/tests/integration/cli/inspect_cdmm_owned_string_payload/expect.json b/tests/integration/cli/inspect_cdmm_owned_string_payload/expect.json
+index 8965c81..c61aad4 100644
+--- a/tests/integration/cli/inspect_cdmm_owned_string_payload/expect.json
++++ b/tests/integration/cli/inspect_cdmm_owned_string_payload/expect.json
+@@ -1,5 +1,5 @@
+ {
+-  "mode": "build",
+-  "args": ["--inspect-cdmm"],
+-  "expect_stderr_contains": "'name' Name* -> gc (escaping via return)"
++  "mode": "check",
++  "expect_exit": 1,
++  "expect_stderr_contains": "explicit allocations cannot contain 'Name'"
+ }
+diff --git a/tests/integration/cli/inspect_cdmm_owned_string_payload/main.nrqba b/tests/integration/cli/inspect_cdmm_owned_string_payload/main.nrqba
+index b02fa74..0e7f9f4 100644
+--- a/tests/integration/cli/inspect_cdmm_owned_string_payload/main.nrqba
++++ b/tests/integration/cli/inspect_cdmm_owned_string_payload/main.nrqba
+@@ -1,9 +1,10 @@
+-// A payload with a destructor stays out of the arena. `Name` holds owned text,
+-// whose release is a runtime call an arena destroy cannot run, so the classifier
+-// refuses it and the allocation keeps the collector. The report is where that
+-// decision is visible, and this program exists to keep it visible.
++// A payload the arena still refuses. `Name` holds a shared token, which is a
++// reference count rather than storage: a chunk release cannot decrement it, and
++// the classifier will not pretend a field-level teardown exists for a lifetime the
++// type does not show. The allocation therefore keeps the collector, and the report
++// is where that decision stays visible.
+ struct Name {
+-    string_owned text;
++    shared ptr int slot;
+ }
+ 
+ Name* function make_name() {
+diff --git a/tests/unit/lifetime_analysis_test.cpp b/tests/unit/lifetime_analysis_test.cpp
+index e4a9bf5..900b41a 100644
+--- a/tests/unit/lifetime_analysis_test.cpp
++++ b/tests/unit/lifetime_analysis_test.cpp
+@@ -356,12 +356,17 @@ TEST(LifetimeAnalysisTest, ArenaPayloadsArePlainData) {
+   ASSERT_TRUE(tir::is_arena_eligible_payload(Type::struct_type(
+       "Node", {{"value", Type::int_type()},
+                {"next", Type::owned_pointer_type(Type::struct_type("Node"))}})));
+-  // Storage with a release of its own cannot: an arena frees in bulk, so nothing
+-  // here may need a destructor or a collector root.
+-  ASSERT_FALSE(tir::is_arena_eligible_payload(Type::string_type()));
+-  ASSERT_FALSE(tir::is_arena_eligible_payload(Type::owned_string_type()));
+-  ASSERT_FALSE(tir::is_arena_eligible_payload(
++  // Owned text and a dynamic container are hybrid: they own storage, and the
++  // arena records a field teardown when it allocates, so the chunk's release
++  // reclaims the field's buffer before it reclaims the chunk.
++  ASSERT_TRUE(tir::is_arena_eligible_payload(Type::owned_string_type()));
++  ASSERT_TRUE(tir::is_arena_eligible_payload(
+       Type::dynamic_array_type(Type::int_type())));
++  ASSERT_TRUE(tir::is_arena_eligible_payload(Type::struct_type(
++      "AstNode", {{"name", Type::owned_string_type()},
++                  {"next", Type::pointer_type(Type::struct_type("AstNode"))}})));
++  // A bare `string` is a view of someone else's buffer, so it stays out.
++  ASSERT_FALSE(tir::is_arena_eligible_payload(Type::string_type()));
+   ASSERT_FALSE(tir::is_arena_eligible_payload(
+       Type::owned_array_type(Type::int_type())));
+   ASSERT_FALSE(tir::is_arena_eligible_payload(
+@@ -369,11 +374,9 @@ TEST(LifetimeAnalysisTest, ArenaPayloadsArePlainData) {
+   ASSERT_FALSE(tir::is_arena_eligible_payload(
+       Type::managed_pointer_type(Type::int_type())));
+   ASSERT_FALSE(tir::is_arena_eligible_payload(Type::struct_type(
+-      "Text", {{"name", Type::owned_string_type()}})));
++      "Columns", {{"rows", Type::owned_array_type(Type::int_type())}})));
+   ASSERT_FALSE(tir::is_arena_eligible_payload(Type::struct_type(
+       "Handle", {{"file", Type::owned_pointer_type(Type::u8_type(), "file")}})));
+-  ASSERT_FALSE(tir::is_arena_eligible_payload(Type::struct_type(
+-      "Nodes", {{"items", Type::dynamic_array_type(Type::int_type())}})));
+   ASSERT_FALSE(tir::is_arena_eligible_payload(Type::struct_type(
+       "Nodes", {{"next", Type::shared_pointer_type(Type::int_type())}})));
+ }

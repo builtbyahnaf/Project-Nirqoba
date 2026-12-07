@@ -1,0 +1,10 @@
+struct Node { int value; owned ptr Node next; }
+
+int function main() {
+    var head = memory.allocate<Node>(16);
+    (*head).value = 1;
+    (*head).next = nullptr;
+    var cursor = head;
+    print((*cursor).value);
+    return 0;
+}

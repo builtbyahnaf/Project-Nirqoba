@@ -1,0 +1,7 @@
+int function take(int size) {
+  var buffer = memory.allocate<int*>(size);
+  return size;
+}
+int function main() {
+  return take(8);
+}

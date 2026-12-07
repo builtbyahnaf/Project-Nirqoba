@@ -1,0 +1,6 @@
+extern i64 function myabs(i64 value);
+
+int function main() {
+    print(myabs(-7));
+    return 0;
+}

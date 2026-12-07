@@ -1,0 +1,12 @@
+build/tmp/11a/probe.nrqba:7:13: error[NRQ3015]: shared allocations cannot contain 'GraphNode': the final release frees storage without running field destruction
+    var a = memory.shared_allocate<GraphNode>(24);
+            ^~~~~~
+build/tmp/11a/probe.nrqba:8:13: error[NRQ3015]: shared allocations cannot contain 'GraphNode': the final release frees storage without running field destruction
+    var b = memory.shared_allocate<GraphNode>(24);
+            ^~~~~~
+build/tmp/11a/probe.nrqba:13:31: error[NRQ3015]: operation requires a shared allocation
+    print(memory.shared_count(a));
+                              ^
+build/tmp/11a/probe.nrqba:14:31: error[NRQ3015]: operation requires a shared allocation
+    print(memory.shared_count(b));
+                              ^

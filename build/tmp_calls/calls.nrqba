@@ -1,0 +1,30 @@
+int function add_one(int value) {
+    return value + 1;
+}
+int function twice(int value) {
+    return add_one(add_one(value));
+}
+int function sum_to(int n) {
+    if (n <= 0) {
+        return 0;
+    }
+    return n + sum_to(n - 1);
+}
+int function count_down(int n, int acc) {
+    if (n <= 0) {
+        return acc;
+    }
+    return count_down(n - 1, acc + n);
+}
+int function main() {
+    var total = 0;
+    var i = 0;
+    while (i < 100) {
+        total += twice(i);
+        i += 1;
+    }
+    print(total);
+    print(sum_to(10));
+    print(count_down(10, 0));
+    return 0;
+}

@@ -1,0 +1,508 @@
+diff --git a/compiler/include/nirqoba/TIR/LifetimeAnalysis.h b/compiler/include/nirqoba/TIR/LifetimeAnalysis.h
+index f776d7a..a8db096 100644
+--- a/compiler/include/nirqoba/TIR/LifetimeAnalysis.h
++++ b/compiler/include/nirqoba/TIR/LifetimeAnalysis.h
+@@ -121,6 +121,16 @@ struct BoundedCallResult {
+   // it is stored into, the values loaded back out of that slot and the addresses
+   // derived from any of them. A Drop or an explicit release is recognised by it.
+   std::unordered_set<int> aliases;
++  // The narrowest loop that encloses the call and every use of the storage it
++  // returns, when one exists. The arena this activation creates for the call then
++  // lives for one iteration rather than for the whole frame: it is created on the
++  // loop's entry edge and released on its exits, so a long-running loop's peak is
++  // bounded by one iteration's work instead of by everything the frame allocated.
++  // `scope_begin` is the loop header's position in the caller's operation stream
++  // and `scope_end` the back edge that closes it.
++  bool loop_scoped = false;
++  std::size_t scope_begin = 0;
++  std::size_t scope_end = 0;
+ };
+ 
+ // Which callees take their caller's arena for the storage they return, and the
+diff --git a/compiler/lib/Lowering/TirToMlir.cpp b/compiler/lib/Lowering/TirToMlir.cpp
+index 8f32475..4a2222c 100644
+--- a/compiler/lib/Lowering/TirToMlir.cpp
++++ b/compiler/lib/Lowering/TirToMlir.cpp
+@@ -6869,7 +6869,13 @@ HybridSelection select_hybrid_strategies(
+   for (const tir::BoundedCallResult& site : promoted_calls) {
+     RegionSelection region;
+     region.pooled = false;
+-    region.scope.loop = false;
++    // The classifier already chose the narrowest scope that holds the call and
++    // every use of its storage. A loop-scoped site gets its arena created on the
++    // loop's entry edge and released on its exits, so the peak stays one
++    // iteration's worth; anything else lives until the frame returns.
++    region.scope.loop = site.loop_scoped;
++    region.scope.begin = site.scope_begin;
++    region.scope.end = site.scope_end;
+     region.alignment = 8;
+     region.sites.push_back(site.result);
+     region.aliases = site.aliases;
+@@ -7295,8 +7301,12 @@ std::vector<std::string> cdmm_report(
+     line += call->location.is_valid() ? call->location.to_string()
+                                       : std::string("<unknown>");
+     line += " '" + name + "' " + call->result.type.to_string();
+-    line += " -> arena (bounded to the caller's frame, filled by " +
+-            call->callee + ")";
++    // The scope is where the arena is created and released, so it belongs in the
++    // line: a loop-scoped site reclaims its storage once per iteration.
++    const bool loop_scoped = selection.regions[entry.second].scope.loop;
++    line += " -> arena (bounded to the ";
++    line += loop_scoped ? "loop" : "caller's frame";
++    line += ", filled by " + call->callee + ")";
+     lines.push_back(std::move(line));
+   }
+ 
+diff --git a/compiler/lib/TIR/LifetimeAnalysis.cpp b/compiler/lib/TIR/LifetimeAnalysis.cpp
+index be16e47..93392e0 100644
+--- a/compiler/lib/TIR/LifetimeAnalysis.cpp
++++ b/compiler/lib/TIR/LifetimeAnalysis.cpp
+@@ -134,6 +134,147 @@ bool is_arena_eligible_payload(const Type& type) {
+   return false;
+ }
+ 
++// The narrowest loop that encloses a site and everything the site's storage is
++// read at. A region scoped to it is created on the loop's entry edge and
++// destroyed on its exits, so the storage is reclaimed once per loop instead of
++// once per activation.
++struct LoopScope {
++  bool scoped = false;
++  // Positions in the operation stream: the loop's header label and the back edge
++  // that closes it.
++  std::size_t begin = 0;
++  std::size_t end = 0;
++};
++
++// The loops of one function as spans of its operation stream, plus every position
++// a value is read at. Both answers are about the frame the code lives in, not
++// about one allocation, so the allocation classifier and the call-site classifier
++// ask the same object and cannot disagree about where a loop starts or ends.
++class LoopNesting {
++ public:
++  static LoopNesting analyze(const Function& function) {
++    LoopNesting nesting;
++    std::unordered_map<int, std::size_t> label_index;
++    for (std::size_t index = 0; index < function.operations().size(); ++index) {
++      const Op& op = function.operations()[index];
++      if (op.kind == OpKind::Label) label_index.emplace(op.label_id, index);
++    }
++    // A branch that reaches backwards closes a loop: the span runs from the
++    // header it targets to the branch itself.
++    for (std::size_t index = 0; index < function.operations().size(); ++index) {
++      const Op& op = function.operations()[index];
++      if (op.kind != OpKind::Branch && op.kind != OpKind::BranchCond) continue;
++      for (int target : {op.label_id, op.true_label, op.false_label}) {
++        const auto found = label_index.find(target);
++        if (found == label_index.end() || found->second >= index) continue;
++        nesting.spans_.emplace_back(found->second, index);
++      }
++    }
++    for (const auto& span : nesting.spans_)
++      nesting.enterable_.push_back(enterable(function, label_index, span));
++    // Every position a value is read at. A region may only be scoped to a loop
++    // when the storage never leaves it, so containment is checked against the
++    // uses of the whole family rather than against where the site happens to sit.
++    for (std::size_t index = 0; index < function.operations().size(); ++index) {
++      const Op& op = function.operations()[index];
++      auto note = [&](const Value& value) {
++        if (value.is_valid()) nesting.uses_[value.id].push_back(index);
++      };
++      note(op.operand);
++      note(op.lhs);
++      note(op.rhs);
++      for (const Value& argument : op.arguments) note(argument);
++      for (const Value& element : op.aggregate_elements) note(element);
++    }
++    return nesting;
++  }
++
++  // True when a back edge encloses this position: the site runs once per
++  // iteration rather than once per activation.
++  bool under_back_edge(std::size_t index) const {
++    for (const auto& span : spans_)
++      if (index >= span.first && index <= span.second) return true;
++    return false;
++  }
++
++  // The narrowest loop whose span contains `position` and every use of the
++  // storage named by `aliases`, or an unscoped answer when no loop does. A wider
++  // loop would hold the storage past its last use, and a loop the create cannot
++  // enter from exactly one edge cannot host a region at all.
++  LoopScope scope_of(std::size_t position,
++                     const std::unordered_set<int>& aliases) const {
++    LoopScope scope;
++    std::size_t width = 0;
++    for (std::size_t index = 0; index < spans_.size(); ++index) {
++      const auto& span = spans_[index];
++      if (position < span.first || position > span.second) continue;
++      if (!enterable_[index]) continue;
++      const std::size_t candidate = span.second - span.first;
++      if (scope.scoped && candidate >= width) continue;
++      bool contained = true;
++      for (int alias : aliases) {
++        const auto uses = uses_.find(alias);
++        if (uses == uses_.end()) continue;
++        for (std::size_t use : uses->second) {
++          if (use >= span.first && use <= span.second) continue;
++          contained = false;
++          break;
++        }
++        if (!contained) break;
++      }
++      if (!contained) continue;
++      scope.scoped = true;
++      scope.begin = span.first;
++      scope.end = span.second;
++      width = candidate;
++    }
++    return scope;
++  }
++
++ private:
++  // Where a loop-scoped region's create can run: on the edge into the header,
++  // which is the fall-through from the operation before it. The header therefore
++  // needs exactly one way in from outside the loop, and the operation before it
++  // must leave its block open for the create.
++  static bool enterable(
++      const Function& function,
++      const std::unordered_map<int, std::size_t>& label_index,
++      const std::pair<std::size_t, std::size_t>& span) {
++    if (span.first == 0 || span.first >= function.operations().size())
++      return false;
++    // The edge into the header is the operation before it: either a branch the
++    // front end wrote explicitly (that target must be this header) or the
++    // fall-through that leaves its block open for the create.
++    const Op& before = function.operations()[span.first - 1];
++    if (before.kind == OpKind::Branch) {
++      const auto target = label_index.find(before.label_id);
++      if (target == label_index.end() || target->second != span.first)
++        return false;
++    } else if (before.kind == OpKind::BranchCond ||
++               before.kind == OpKind::Return ||
++               before.kind == OpKind::Unreachable) {
++      return false;
++    }
++    for (std::size_t index = 0; index < function.operations().size(); ++index) {
++      if (index >= span.first && index <= span.second) continue;
++      // The sanctioned entry edge is the create's home, not a second way in.
++      if (index + 1 == span.first) continue;
++      const Op& op = function.operations()[index];
++      if (op.kind != OpKind::Branch && op.kind != OpKind::BranchCond) continue;
++      for (int target : {op.label_id, op.true_label, op.false_label}) {
++        const auto found = label_index.find(target);
++        if (found != label_index.end() && found->second == span.first)
++          return false;
++      }
++    }
++    return true;
++  }
++
++  std::vector<std::pair<std::size_t, std::size_t>> spans_;
++  std::vector<bool> enterable_;
++  std::unordered_map<int, std::vector<std::size_t>> uses_;
++};
++
+ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function) {
+   LifetimeAnalysis analysis;
+ 
+@@ -365,85 +506,15 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function) {
+ 
+   // Repeated work. A site runs once per call unless a back edge encloses it, and
+   // sites that allocate one layout can share a pool. Both facts come from the
+-  // operation stream: labels plus branches that reach backwards mark loop bodies,
+-  // and the payload type plus its byte count name a layout.
+-  std::unordered_map<int, std::size_t> label_index;
++  // operation stream, and the payload type plus its byte count name a layout.
+   std::unordered_map<int, std::uint64_t> integer_constants;
+   for (std::size_t index = 0; index < function.operations().size(); ++index) {
+     const Op& op = function.operations()[index];
+-    if (op.kind == OpKind::Label) label_index.emplace(op.label_id, index);
+     if (op.kind == OpKind::ConstantInt && op.result.is_valid())
+       integer_constants.emplace(op.result.id,
+                                 static_cast<std::uint64_t>(op.integer_value));
+   }
+-  std::vector<std::pair<std::size_t, std::size_t>> loop_spans;
+-  for (std::size_t index = 0; index < function.operations().size(); ++index) {
+-    const Op& op = function.operations()[index];
+-    if (op.kind != OpKind::Branch && op.kind != OpKind::BranchCond) continue;
+-    for (int target : {op.label_id, op.true_label, op.false_label}) {
+-      const auto found = label_index.find(target);
+-      if (found == label_index.end() || found->second >= index) continue;
+-      loop_spans.emplace_back(found->second, index);
+-    }
+-  }
+-  auto under_back_edge = [&](std::size_t index) {
+-    for (const auto& span : loop_spans)
+-      if (index >= span.first && index <= span.second) return true;
+-    return false;
+-  };
+-  // Where a loop-scoped region's create can run: on the edge into the header,
+-  // which is the fall-through from the operation before it. The header therefore
+-  // needs exactly one way in from outside the loop, and the operation before it
+-  // must leave its block open for the create.
+-  auto loop_scope_enterable =
+-      [&](const std::pair<std::size_t, std::size_t>& span) {
+-        if (span.first == 0 || span.first >= function.operations().size())
+-          return false;
+-        // The edge into the header is the operation before it: either a branch
+-        // the front end wrote explicitly (that target must be this header) or the
+-        // fall-through that leaves its block open for the create.
+-        const Op& before = function.operations()[span.first - 1];
+-        if (before.kind == OpKind::Branch) {
+-          const auto target = label_index.find(before.label_id);
+-          if (target == label_index.end() || target->second != span.first)
+-            return false;
+-        } else if (before.kind == OpKind::BranchCond ||
+-                   before.kind == OpKind::Return ||
+-                   before.kind == OpKind::Unreachable) {
+-          return false;
+-        }
+-        for (std::size_t index = 0; index < function.operations().size();
+-             ++index) {
+-          if (index >= span.first && index <= span.second) continue;
+-          // The sanctioned entry edge is the create's home, not a second way in.
+-          if (index + 1 == span.first) continue;
+-          const Op& op = function.operations()[index];
+-          if (op.kind != OpKind::Branch && op.kind != OpKind::BranchCond)
+-            continue;
+-          for (int target : {op.label_id, op.true_label, op.false_label}) {
+-            const auto found = label_index.find(target);
+-            if (found != label_index.end() && found->second == span.first)
+-              return false;
+-          }
+-        }
+-        return true;
+-      };
+-
+-  // Every position a value is read at. A region may only be scoped to a loop when
+-  // the storage never leaves it, so containment is checked against the uses of
+-  // the whole family rather than against where the allocation happens to sit.
+-  std::unordered_map<int, std::vector<std::size_t>> use_positions;
+-  for (std::size_t index = 0; index < function.operations().size(); ++index) {
+-    const Op& op = function.operations()[index];
+-    auto note = [&](const Value& value) {
+-      if (value.is_valid()) use_positions[value.id].push_back(index);
+-    };
+-    note(op.operand);
+-    note(op.lhs);
+-    note(op.rhs);
+-    for (const Value& argument : op.arguments) note(argument);
+-    for (const Value& element : op.aggregate_elements) note(element);
+-  }
++  const LoopNesting nesting = LoopNesting::analyze(function);
+ 
+   std::unordered_map<int, std::size_t> operation_index;
+   std::unordered_map<std::string, std::size_t> layout_counts;
+@@ -481,34 +552,14 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function) {
+     const auto position = operation_index.find(id);
+     if (position != operation_index.end()) {
+       allocation = &function.operations()[position->second];
+-      site.in_loop = under_back_edge(position->second);
++      site.in_loop = nesting.under_back_edge(position->second);
+       // Loop scope: the narrowest loop whose span contains the site and every
+       // use of its storage. A wider loop would hold the storage past its last
+       // use, and no loop at all means the frame owns the region.
+-      std::size_t width = 0;
+-      for (const auto& span : loop_spans) {
+-        const std::size_t here = position->second;
+-        if (here < span.first || here > span.second) continue;
+-        const std::size_t candidate = span.second - span.first;
+-        if (site.loop_scoped && candidate >= width) continue;
+-        if (!loop_scope_enterable(span)) continue;
+-        bool contained = true;
+-        for (int alias : site.aliases) {
+-          const auto uses = use_positions.find(alias);
+-          if (uses == use_positions.end()) continue;
+-          for (std::size_t use : uses->second) {
+-            if (use >= span.first && use <= span.second) continue;
+-            contained = false;
+-            break;
+-          }
+-          if (!contained) break;
+-        }
+-        if (!contained) continue;
+-        site.loop_scoped = true;
+-        site.scope_begin = span.first;
+-        site.scope_end = span.second;
+-        width = candidate;
+-      }
++      const LoopScope scope = nesting.scope_of(position->second, site.aliases);
++      site.loop_scoped = scope.scoped;
++      site.scope_begin = scope.begin;
++      site.scope_end = scope.end;
+     }
+     if (allocation != nullptr) {
+       site.layout_key = allocation->result.type.element_type().mangle();
+@@ -660,8 +711,13 @@ CallSiteArenaPlan analyze_call_site_arenas(const Module& module) {
+     for (const Op& op : function->operations())
+       if (op.kind == OpKind::Call && op.callee == "memory.use_allocator")
+         caller_chooses_allocator = true;
++    // The same loop nesting the allocation classifier uses, so a call site and a
++    // local allocation that sit together in one loop describe the same span.
++    const LoopNesting nesting = LoopNesting::analyze(*function);
+ 
+-    for (const Op& op : function->operations()) {
++    for (std::size_t index = 0; index < function->operations().size();
++         ++index) {
++      const Op& op = function->operations()[index];
+       if (op.kind != OpKind::Call || op.external_call) continue;
+       if (!op.result.is_valid()) continue;
+       if (returns_storage.count(op.callee) == 0) continue;
+@@ -689,6 +745,13 @@ CallSiteArenaPlan analyze_call_site_arenas(const Module& module) {
+         escaped[caller].emplace_back(site.result, site.callee);
+         continue;
+       }
++      // The narrowest loop that holds the call and every use of what it returns.
++      // A site outside any loop, or one whose value outlives its loop, keeps the
++      // frame's arena: the region cannot be released before its last read.
++      const LoopScope scope = nesting.scope_of(index, site.aliases);
++      site.loop_scoped = scope.scoped;
++      site.scope_begin = scope.begin;
++      site.scope_end = scope.end;
+       state.any_bounded = true;
+       collected[caller].push_back(std::move(site));
+     }
+diff --git a/docs/VERSION_LOG.md b/docs/VERSION_LOG.md
+index 7694b3d..437324b 100644
+--- a/docs/VERSION_LOG.md
++++ b/docs/VERSION_LOG.md
+@@ -82,6 +82,19 @@ escaping one reports `gc (escaping call site, null arena handle passed to
+   promoted, and the CDMM report names the escaping call site and the null handle
+   it passes, so both halves of the dispatch are reviewable.
+ 
++#### Loop-scoped interprocedural arenas
++
++- A promoted call site whose storage is created and consumed inside one loop now
++  gets a loop-scoped arena: created on the loop's entry edge, released on its exit
++  edges, so a long-running loop's peak is one iteration's work instead of
++  everything the frame ever allocated.
++- The call-site classifier reuses the allocation classifier's loop nesting
++  (`LoopNesting`), so a call site and a local allocation in the same loop describe
++  the same span; the narrowest loop holding the call and every use of its result
++  wins, and everything else keeps the frame's arena.
++- The create carries `nirqoba.region_scope = "loop"` (frame regions say `"frame"`),
++  and `--inspect-cdmm` reports `arena (bounded to the loop, filled by <callee>)`.
++
+ #### Documentation
+ 
+ - `docs/memory-model/cdmm.md` gains the reporting vocabulary, the elision rule,
+diff --git a/docs/memory-model/cdmm.md b/docs/memory-model/cdmm.md
+index bcf52f2..e991cb4 100644
+--- a/docs/memory-model/cdmm.md
++++ b/docs/memory-model/cdmm.md
+@@ -263,6 +263,47 @@ cdmm: main.nrqba:13:13 'n' int* -> arena (bounded to the caller's frame, filled
+ cdmm: main.nrqba:15:13 'm' int* -> gc (escaping call site, null arena handle passed to alloc_and_return)
+ ```
+ 
++### A loop reclaims its arena
++
++A call site inside a loop usually keeps its storage for one iteration: the binding
++is declared in the body, read there, and dropped there. The classifier picks the
++narrowest loop that encloses the call and every use of the result, and the caller's
++arena is then created on that loop's entry edge and released on its exit edges, so
++a long-running loop's peak is one iteration's work rather than everything the frame
++ever allocated.
++
++```llvm
++  ; preheader: one arena for the whole loop
++  %5 = call ptr @nrq_cdmm_arena_create(i64 4096, i64 0)
++  store ptr %5, ptr %2, align 8
++  br label %6
++
++6:                                                ; loop header
++  %8 = icmp slt i64 %7, 3
++  br i1 %8, label %9, label %19
++
++9:                                                ; body: the callee fills it
++  %11 = call ptr @alloc_and_return(ptr %10)
++  br label %6
++
++19:                                               ; exit edge: release
++  %21 = call i32 @nrq_cdmm_arena_destroy(ptr %20)
++  br label %17
++```
++
++The create is tagged `nirqoba.region_scope = "loop"`; a frame-scoped one is tagged
++`"frame"` and sits in the entry block. The report names the scope, because that is
++the difference between one arena for the frame and one per loop:
++
++```
++cdmm: main.nrqba:10:17 'n' int* -> arena (bounded to the loop, filled by alloc_and_return)
++```
++
++A call outside any loop, or one whose result outlives its loop, keeps the frame's
++arena: releasing at a loop exit would free storage a later read still needs. The
++scope analysis is the same one Psi-3 uses for local allocations, so a call site and
++an allocation in the same loop describe exactly the same span.
++
+ ### What the optimizer is told
+ 
+ `noalias` follows from freshness: a pointer the allocator just returned cannot
+diff --git a/tests/unit/lifetime_analysis_test.cpp b/tests/unit/lifetime_analysis_test.cpp
+index 9627f6d..837da79 100644
+--- a/tests/unit/lifetime_analysis_test.cpp
++++ b/tests/unit/lifetime_analysis_test.cpp
+@@ -426,3 +426,63 @@ TEST(LifetimeAnalysisTest, EscapingOnlyCallerLeavesTheSignatureAlone) {
+   ASSERT_TRUE(plan.call_sites.empty());
+   ASSERT_TRUE(plan.escaping_call_results.empty());
+ }
++
++// Phase 9d: a bounded call site inside a loop asks for a loop-scoped arena.
++//
++// Every use of the returned storage is in the loop body, so the arena can be
++// created on the loop's entry edge and released on its exit instead of living
++// until the frame returns.
++TEST(LifetimeAnalysisTest, BoundedCallSiteInsideALoopIsLoopScoped) {
++  DiagnosticEngine diag;
++  auto module = build_tir(
++      "int* function alloc_and_return() {\n"
++      "  var node = memory.allocate<int>(8);\n"
++      "  node[0] = 42;\n"
++      "  return node;\n"
++      "}\n"
++      "int function main() {\n"
++      "  var i = 0;\n"
++      "  while (i < 3) {\n"
++      "    var n = alloc_and_return();\n"
++      "    print(n[0]);\n"
++      "    i = i + 1;\n"
++      "  }\n"
++      "  return 0;\n"
++      "}",
++      diag);
++  ASSERT_FALSE(diag.has_errors());
++
++  const tir::CallSiteArenaPlan plan = tir::analyze_call_site_arenas(*module);
++  ASSERT_TRUE(plan.promoted("alloc_and_return"));
++  const auto sites = plan.call_sites.find("main");
++  ASSERT_TRUE(sites != plan.call_sites.end());
++  ASSERT_EQ(sites->second.size(), static_cast<std::size_t>(1));
++  // The span runs from the loop header to the back edge that closes it.
++  ASSERT_TRUE(sites->second[0].loop_scoped);
++  ASSERT_TRUE(sites->second[0].scope_begin < sites->second[0].scope_end);
++}
++
++// The same call outside a loop keeps the frame's arena: there is no exit edge to
++// release at, so the storage lives as long as the activation does.
++TEST(LifetimeAnalysisTest, BoundedCallSiteOutsideALoopIsFrameScoped) {
++  DiagnosticEngine diag;
++  auto module = build_tir(
++      "int* function alloc_and_return() {\n"
++      "  var node = memory.allocate<int>(8);\n"
++      "  node[0] = 42;\n"
++      "  return node;\n"
++      "}\n"
++      "int function main() {\n"
++      "  var n = alloc_and_return();\n"
++      "  print(n[0]);\n"
++      "  return 0;\n"
++      "}",
++      diag);
++  ASSERT_FALSE(diag.has_errors());
++
++  const tir::CallSiteArenaPlan plan = tir::analyze_call_site_arenas(*module);
++  const auto sites = plan.call_sites.find("main");
++  ASSERT_TRUE(sites != plan.call_sites.end());
++  ASSERT_EQ(sites->second.size(), static_cast<std::size_t>(1));
++  ASSERT_FALSE(sites->second[0].loop_scoped);
++}

@@ -1,0 +1,7 @@
+struct A { int tag; string_owned text; }
+int function main() {
+    var a = memory.shared_allocate<A>(24);
+    print(memory.shared_count(a));
+    memory.shared_release(a);
+    return 0;
+}

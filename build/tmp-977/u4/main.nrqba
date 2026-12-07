@@ -1,0 +1,13 @@
+async int function f() {
+    var (int, bool) pair = (1, true);
+    await task.sleep(1);
+    return pair.0;
+}
+int function main() {
+    task_scope {
+        Task<int> t = launch f();
+        int v = await t;
+        print(v);
+    }
+    return 0;
+}

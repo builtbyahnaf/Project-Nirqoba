@@ -1,0 +1,8 @@
+struct A { string_owned name; }
+struct B { shared ptr int data; }
+struct C { owned ptr int data; }
+
+int function main() {
+    var a = memory.allocate<A>(16);
+    return 0;
+}

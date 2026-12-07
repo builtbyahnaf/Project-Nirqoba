@@ -1,0 +1,20 @@
+module file;
+import result;
+
+struct File {
+    file ptr byte handle;
+}
+
+impl Drop for File {
+    void function drop() {
+        file.close(self.handle);
+    }
+}
+
+result.Result<File, int> function open(string path, bool writable) {
+    var byte* handle = file.open(path, writable);
+    if (handle == nullptr) {
+        return result.err(file.last_error());
+    }
+    return result.ok(File { handle: handle });
+}

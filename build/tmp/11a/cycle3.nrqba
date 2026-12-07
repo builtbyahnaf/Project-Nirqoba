@@ -1,0 +1,24 @@
+struct Node {
+    int value;
+    shared ptr Node next;
+    shared ptr int counter;
+}
+
+int function build(shared ptr int counter) {
+    var node = memory.allocate<Node>(32);
+    *node = Node { value: 1, next: nullptr, counter: nullptr };
+    (*node).counter = counter;
+    return (*node).value;
+}
+
+int function main() {
+    var counter = memory.shared_allocate<int>(8);
+    *counter = 41;
+    var keep = memory.shared_retain(counter);
+    print(build(counter));
+    print(memory.shared_count(keep));
+    gc.collect();
+    gc.collect();
+    print(memory.shared_count(keep));
+    return 0;
+}

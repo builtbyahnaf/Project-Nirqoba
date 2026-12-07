@@ -1,0 +1,3 @@
+import result;
+import fx16;
+int function main() { print(fx16.first(1).is_err()); return 0; }

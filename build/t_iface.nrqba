@@ -1,0 +1,50 @@
+// Two types implement one interface; a call through the interface reaches the
+// method of whichever type the value was made from.
+interface Shape {
+    int function area();
+    string function label();
+}
+
+struct Rect {
+    int width;
+    int height;
+}
+
+struct Square {
+    int side;
+}
+
+impl Shape for Rect {
+    int function area() {
+        return self.width * self.height;
+    }
+
+    string function label() {
+        return "rect";
+    }
+}
+
+impl Shape for Square {
+    int function area() {
+        return self.side * self.side;
+    }
+
+    string function label() {
+        return "square";
+    }
+}
+
+void function describe(Shape shape) {
+    print(shape.label());
+    print(shape.area());
+}
+
+int function main() {
+    let Rect r = Rect { width: 2, height: 3 };
+    let Square q = Square { side: 4 };
+    let Shape a = r;
+    let Shape b = q;
+    describe(a);
+    describe(b);
+    return 0;
+}

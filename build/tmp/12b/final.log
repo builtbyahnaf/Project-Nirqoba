@@ -1,0 +1,18 @@
+[1/101] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[2/101] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[3/100] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[4/100] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[5/63] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\parser_test.cpp" for CXX dependencies
+[6/63] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\sema_test.cpp" for CXX dependencies
+[7/63] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\lifetime_analysis_test.cpp" for CXX dependencies
+[8/63] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\ownership_test.cpp" for CXX dependencies
+[9/63] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\tir_test.cpp" for CXX dependencies
+[10/63] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\mlir_pipeline_test.cpp" for CXX dependencies
+[11/63] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[12/18] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\parser_test.cpp.obj
+[13/18] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\sema_test.cpp.obj
+[14/18] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\tir_test.cpp.obj
+[15/18] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\lifetime_analysis_test.cpp.obj
+[16/18] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\ownership_test.cpp.obj
+[17/18] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\mlir_pipeline_test.cpp.obj
+[18/18] Linking CXX executable tests\nirqoba_unit_tests.exe

@@ -1,0 +1,10 @@
+struct Box {
+    owned_array<int> cells;
+}
+
+int function main() {
+    var cells = memory.owned_array<int>(3);
+    var box = Box { cells: cells };
+    print(box.cells.length);
+    return 0;
+}

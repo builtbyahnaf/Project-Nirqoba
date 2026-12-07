@@ -1,0 +1,5 @@
+cdmm: 4 allocation site(s) classified
+cdmm: build/tmp/10b/probe8.nrqba:6:17 'first' Cell* -> pool (bounded to function, repeated layout (4 sites))
+cdmm: build/tmp/10b/probe8.nrqba:10:18 'second' Cell* -> pool (bounded to function, repeated layout (4 sites))
+cdmm: build/tmp/10b/probe8.nrqba:14:17 'third' Cell* -> pool (bounded to function, repeated layout (4 sites))
+cdmm: build/tmp/10b/probe8.nrqba:18:18 'fourth' Cell* -> pool (bounded to function, repeated layout (4 sites))

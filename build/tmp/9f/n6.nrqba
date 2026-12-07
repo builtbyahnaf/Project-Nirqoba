@@ -1,0 +1,14 @@
+struct Leaf { int value; }
+struct Holder { owned ptr Leaf child; }
+
+Leaf* function make_leaf(int value) {
+    var leaf = memory.allocate<Leaf>(8);
+    *leaf = Leaf { value: value };
+    return leaf;
+}
+
+int function main() {
+    var l = make_leaf(3);
+    print((*l).value);
+    return 0;
+}

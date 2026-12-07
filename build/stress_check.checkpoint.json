@@ -1,0 +1,54 @@
+{
+  "metadata": {
+    "generated_at": "2026-11-18T15:13:05.677032+06:00",
+    "host": "DESKTOP-VO51V7J",
+    "os": "Windows-11-10.0.26300-SP0",
+    "architecture": "AMD64",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 4, GenuineIntel",
+    "logical_processors": 12,
+    "memory_bytes": null,
+    "python": "3.12.7",
+    "compilers": {
+      "nirqoba": "unknown",
+      "msvc": "unknown",
+      "rustc": "unknown",
+      "java": "unknown"
+    },
+    "source_root": "D:\\Actual Project Files\\Project Nirqoba",
+    "benchmark_directory": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2"
+  },
+  "valid": false,
+  "validation_failures": [
+    "01 nirqoba run 1: round 0: COLLECT_MS=0 is not positive",
+    "01 nirqoba run 1: round 1: COLLECT_MS=0 is not positive",
+    "01 nirqoba run 1: round 2: COLLECT_MS=0 is not positive",
+    "01 nirqoba run 1: round 3: COLLECT_MS=0 is not positive",
+    "01 nirqoba run 1: round 4: COLLECT_MS=0 is not positive"
+  ],
+  "results": {
+    "managed_object_allocation": {}
+  },
+  "attempts": [
+    {
+      "test": "01",
+      "test_name": "managed_object_allocation",
+      "impl": "nirqoba",
+      "repeat": 1,
+      "command": [
+        "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\bin\\01_nirqoba.exe"
+      ],
+      "status": "validation_failed",
+      "returncode": 0,
+      "wall_seconds": 0.592,
+      "timeout_seconds": 600,
+      "validation_problems": [
+        "round 0: COLLECT_MS=0 is not positive",
+        "round 1: COLLECT_MS=0 is not positive",
+        "round 2: COLLECT_MS=0 is not positive",
+        "round 3: COLLECT_MS=0 is not positive",
+        "round 4: COLLECT_MS=0 is not positive"
+      ],
+      "raw_log": "D:\\Actual Project Files\\Project Nirqoba\\benchmarks\\stress_test_2\\results\\raw\\01_nirqoba_run1.txt"
+    }
+  ]
+}

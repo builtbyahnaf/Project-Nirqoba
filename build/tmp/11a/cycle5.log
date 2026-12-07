@@ -1,0 +1,4 @@
+error[NRQ5005]: linking failed with exit code 1:
+lld-link: error: undefined symbol: nrq_gc_register_shared_fields
+>>> referenced by build/tmp/11a/out5\.cycle4.obj.nrq-tmp-3184-2-0:(build)
+

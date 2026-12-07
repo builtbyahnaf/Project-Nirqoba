@@ -1,0 +1,7 @@
+declare void @nrq_gc_root_unregister(ptr captures(none)) #0
+declare void @nrq_memory_array_range_check(i64, i64, i64) #1
+declare void @nrq_memory_array_bounds_fail() #2
+define i64 @main() {
+attributes #0 = { nounwind willreturn }
+attributes #1 = { nounwind memory(none) }
+attributes #2 = { cold noreturn nounwind memory(readwrite, argmem: none, inaccessiblemem: none, errnomem: none, target_mem: none) }

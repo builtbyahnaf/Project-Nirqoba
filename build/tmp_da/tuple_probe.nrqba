@@ -1,0 +1,7 @@
+int function main() {
+    var first = memory.dynamic_array<int>();
+    var second = memory.dynamic_array<int>();
+    var pair = (first, second);
+    print(pair.0.length);
+    return 0;
+}

@@ -1,0 +1,17 @@
+struct Buffer {
+    owned ptr int items;
+    int cap;
+}
+
+void function shrink(borrow ptr Buffer buffer) {
+    (*buffer).items = memory.allocate<int>(sizeof(int) * 2);
+    (*buffer).cap = 2;
+}
+
+int function main() {
+    var ptr Buffer b = memory.allocate<Buffer>(sizeof(Buffer));
+    (*b).items = memory.allocate<int>(sizeof(int));
+    (*b).cap = 1;
+    shrink(b);
+    return 0;
+}

@@ -1,0 +1,7 @@
+int function main() {
+    print(1 == 2);
+    @Nullable int maybe = nullptr;
+    maybe = 42;
+    print(maybe != nullptr);
+    return 0;
+}

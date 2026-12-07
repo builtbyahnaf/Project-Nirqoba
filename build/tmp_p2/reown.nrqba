@@ -1,0 +1,7 @@
+int function main() {
+    var buffer = memory.allocate<byte>(8);
+    let first = buffer;
+    buffer = memory.allocate<byte>(8);
+    memory.deallocate(first);
+    return 42;
+}

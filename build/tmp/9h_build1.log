@@ -1,0 +1,43 @@
+[1/143] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[2/142] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[3/142] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[4/142] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[5/139] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\strategy_boundary_test.cpp" for CXX dependencies
+[6/139] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_arena_test.cpp" for CXX dependencies
+[7/139] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_coexistence_test.cpp" for CXX dependencies
+[8/139] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_thread_stress_test.cpp" for CXX dependencies
+[9/139] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_pool_test.cpp" for CXX dependencies
+[10/139] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_pool_release_test.cpp" for CXX dependencies
+[11/139] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_stress_test.cpp" for CXX dependencies
+[12/139] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp" for CXX dependencies
+[13/139] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_layout_test.cpp" for CXX dependencies
+[14/139] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp" for CXX dependencies
+[15/139] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp" for CXX dependencies
+[16/139] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime.dir\CXX.dd
+[17/123] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[18/107] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[19/65] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Lowering\TirToMlir.cpp" for CXX dependencies
+[20/65] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[21/37] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\strategy_boundary_test.cpp.obj
+[22/37] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_coexistence_test.cpp.obj
+[23/37] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_layout_test.cpp.obj
+[24/37] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\allocator_windows.cpp.obj
+FAILED: [code=2] runtime/CMakeFiles/nirqoba_runtime_debug.dir/src/allocator_windows.cpp.obj 
+"C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64\cl.exe"  /nologo /TP -DNOMINMAX -DNRQ_RUNTIME_DEBUG_ENABLED=1 -DUNICODE -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\include" -I"D:\Actual Project Files\Project Nirqoba\runtime\include" -I"D:\Actual Project Files\Project Nirqoba\runtime\src" -external:I"D:\Actual Project Files\Project Nirqoba\toolchain\llvm-23.1.4\include" -external:W0 /DWIN32 /D_WINDOWS   /Zc:inline /Zc:preprocessor /Zc:__cplusplus /Oi /bigobj /permissive- -wd4146 -wd4244 -wd4267 -wd4456 -wd4457 -wd4458 -wd4459 -wd4624 -wd4100 -wd4127 -wd4505 -wd4702 -wd4245 -wd4310 -wd4701 -wd4703 -wd4389 -wd4805 -wd4577 -wd4319 -wd4324 -wd4251 -wd4275 -w14062 -we4238 /Gw /O2 /Ob2 /DNDEBUG -std:c++20 -MD -Zi   -DNOMINMAX -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -DUNICODE -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS /W4 /permissive- /EHsc /wd4100 /wd4127 /wd4244 /wd4267 /wd4996 /showIncludes @runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\allocator_windows.cpp.obj.modmap /Foruntime\CMakeFiles\nirqoba_runtime_debug.dir\src\allocator_windows.cpp.obj /Fdruntime\CMakeFiles\nirqoba_runtime_debug.dir\nirqoba_runtime_debug.pdb /FS -c "D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp"
+D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp(3393): error C2248: '`anonymous-namespace'::CdmmPool::register_serialized_teardown': cannot access private member declared in class '`anonymous-namespace'::CdmmPool'
+D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp(882): note: see declaration of '`anonymous-namespace'::CdmmPool::register_serialized_teardown'
+D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp(509): note: see declaration of '`anonymous-namespace'::CdmmPool'
+[25/37] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\allocator_windows.cpp.obj
+FAILED: [code=2] runtime/CMakeFiles/nirqoba_runtime.dir/src/allocator_windows.cpp.obj 
+"C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64\cl.exe"  /nologo /TP -DNOMINMAX -DNRQ_RUNTIME_DEBUG_ENABLED=0 -DUNICODE -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS -I"D:\Actual Project Files\Project Nirqoba\build\msvc-dev\include" -I"D:\Actual Project Files\Project Nirqoba\runtime\include" -I"D:\Actual Project Files\Project Nirqoba\runtime\src" -external:I"D:\Actual Project Files\Project Nirqoba\toolchain\llvm-23.1.4\include" -external:W0 /DWIN32 /D_WINDOWS   /Zc:inline /Zc:preprocessor /Zc:__cplusplus /Oi /bigobj /permissive- -wd4146 -wd4244 -wd4267 -wd4456 -wd4457 -wd4458 -wd4459 -wd4624 -wd4100 -wd4127 -wd4505 -wd4702 -wd4245 -wd4310 -wd4701 -wd4703 -wd4389 -wd4805 -wd4577 -wd4319 -wd4324 -wd4251 -wd4275 -w14062 -we4238 /Gw /O2 /Ob2 /DNDEBUG -std:c++20 -MD -Zi   -DNOMINMAX -D_CRT_SECURE_NO_DEPRECATE -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_DEPRECATE -D_CRT_NONSTDC_NO_WARNINGS -D_SCL_SECURE_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS -DUNICODE -D_UNICODE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS /W4 /permissive- /EHsc /wd4100 /wd4127 /wd4244 /wd4267 /wd4996 /showIncludes @runtime\CMakeFiles\nirqoba_runtime.dir\src\allocator_windows.cpp.obj.modmap /Foruntime\CMakeFiles\nirqoba_runtime.dir\src\allocator_windows.cpp.obj /Fdruntime\CMakeFiles\nirqoba_runtime.dir\nirqoba_runtime.pdb /FS -c "D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp"
+D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp(3393): error C2248: '`anonymous-namespace'::CdmmPool::register_serialized_teardown': cannot access private member declared in class '`anonymous-namespace'::CdmmPool'
+D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp(882): note: see declaration of '`anonymous-namespace'::CdmmPool::register_serialized_teardown'
+D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp(509): note: see declaration of '`anonymous-namespace'::CdmmPool'
+[26/37] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_arena_test.cpp.obj
+[27/37] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_thread_stress_test.cpp.obj
+[28/37] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_pool_release_test.cpp.obj
+[29/37] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_pool_test.cpp.obj
+[30/37] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_stress_test.cpp.obj
+[31/37] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\TypeChecker.cpp.obj
+[32/37] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Lowering\TirToMlir.cpp.obj
+ninja: build stopped: subcommand failed.

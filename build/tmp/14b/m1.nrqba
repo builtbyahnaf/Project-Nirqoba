@@ -1,0 +1,7 @@
+int function main() {
+    var x = -4;
+    print(math.abs(-4));
+    print(math.abs(x));
+    print(math.abs(-4.5));
+    return 0;
+}

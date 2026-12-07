@@ -1,0 +1,109 @@
+module list;
+import option;
+
+// A list of `T`.
+//
+// The elements live in one owned block and the header records how many of them
+// are live. The block belongs to the list, so the CDMM field walk releases it
+// when the list is destroyed: no `free` call, and no destructor to write. A push
+// into a full list grows the block, and replacing the block from inside a
+// `borrow mut ptr` receiver is a handoff the compiler lowers explicitly: the new
+// block is filled first, the store releases the one the field held, and nothing
+// runs a destructor on the elements that were copied.
+struct List<T> {
+    owned ptr T items;
+    int len;
+    int cap;
+}
+
+List<T> function list_new<T>(int capacity) {
+    var int room = capacity;
+    if (room < 1) {
+        room = 1;
+    }
+    return List<T> {
+        items: memory.allocate<T>(sizeof(T) * room),
+        len: 0,
+        cap: room
+    };
+}
+
+// One more slot in the block, with the live elements carried over. The copy runs
+// before the field is re-pointed: the store releases the block the field held, so
+// anything read from it has to be read first.
+//
+// The elements are copied, not moved, which is why a list grows for an element
+// type that owns nothing. Growing a list of owning elements needs the elements
+// themselves to be moved into the new block, and that is a later phase.
+bool function list_grow<T>(borrow mut ptr List<T> list) {
+    var int bigger = (*list).cap * 2;
+    if (bigger < 2) {
+        bigger = 2;
+    }
+    var ptr T block = memory.allocate<T>(sizeof(T) * bigger);
+    var int index = 0;
+    while (index < (*list).len) {
+        block[index] = (*list).items[index];
+        index = index + 1;
+    }
+    (*list).items = block;
+    (*list).cap = bigger;
+    return true;
+}
+
+// True when the value was stored. A full list stores nothing and says so.
+bool function list_push<T>(borrow mut ptr List<T> list, T value) {
+    if ((*list).len == (*list).cap) {
+        return false;
+    }
+    (*list).items[(*list).len] = value;
+    (*list).len = (*list).len + 1;
+    return true;
+}
+
+T function list_get<T>(borrow ptr List<T> list, int index) {
+    return (*list).items[index];
+}
+
+void function list_set<T>(borrow mut ptr List<T> list, int index, T value) {
+    (*list).items[index] = value;
+}
+
+int function list_len<T>(borrow ptr List<T> list) {
+    return (*list).len;
+}
+
+int function list_capacity<T>(borrow ptr List<T> list) {
+    return (*list).cap;
+}
+
+bool function list_is_empty<T>(borrow ptr List<T> list) {
+    return (*list).len == 0;
+}
+
+// Forget the elements without touching them.
+void function list_clear<T>(borrow mut ptr List<T> list) {
+    (*list).len = 0;
+}
+
+// The element at `index`, or `None` when the index is out of range. The bounds
+// check and the answer meet in one `match`, so a caller cannot read a slot the
+// list does not hold.
+option.Option<T> function list_get_checked<T>(borrow ptr List<T> list, int index) {
+    if (index < 0 || index >= (*list).len) {
+        return option.Option<T>.None;
+    }
+    return option.Option<T>.Some((*list).items[index]);
+}
+
+// The index of the first element equal to `value`, or `None`.
+option.Option<int> function list_index_of<T>(borrow ptr List<T> list, T value) {
+    var int index = 0;
+    while (index < (*list).len) {
+        if ((*list).items[index] == value) {
+            return option.Option<int>.Some(index);
+        }
+        index = index + 1;
+    }
+    return option.Option<int>.None;
+}

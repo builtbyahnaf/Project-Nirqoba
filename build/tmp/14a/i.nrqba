@@ -1,0 +1,5 @@
+int function main() {
+    var t = file.read_text_owned("nrq_probe.txt");
+    print(t);
+    return 0;
+}

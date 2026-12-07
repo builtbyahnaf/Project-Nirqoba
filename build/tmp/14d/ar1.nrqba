@@ -1,0 +1,11 @@
+int function main(string[] args) {
+    print(args.length);
+    for (var i = 0; i < args.length; i += 1) {
+        print(args[i]);
+        print(args[i].length);
+    }
+    if (args.length > 0 && args[0] == "alpha") {
+        print("matched");
+    }
+    return 3;
+}

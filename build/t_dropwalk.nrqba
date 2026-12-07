@@ -1,0 +1,37 @@
+enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+enum FileError {
+    Missing,
+    Denied
+}
+
+Result<int, FileError> function step(int mode) {
+    if (mode == 0) {
+        return Result<int, FileError>.Ok(5);
+    }
+    return Result<int, FileError>.Err(FileError.Denied);
+}
+
+void function load(int mode) {
+    attempt {
+        var values = memory.owned_array<int>(3);
+        values[0] = 1;
+        print(memory.array_live_count());
+        let int v = attempt step(mode);
+        print(v);
+    } fetch_error {
+        error_type Denied: print(99);
+        error_type Missing: print(98);
+    };
+}
+
+int function main() {
+    load(0);
+    print(memory.array_live_count());
+    load(1);
+    print(memory.array_live_count());
+    return 0;
+}

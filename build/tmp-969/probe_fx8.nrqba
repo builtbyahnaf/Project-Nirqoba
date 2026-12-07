@@ -1,0 +1,2 @@
+import fx8;
+int function main() { var names = fx8.list_dir("lib/std"); print(list.list_len<string_owned>(&names)); print(file.text_live_count()); return 0; }

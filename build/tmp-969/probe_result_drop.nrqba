@@ -1,0 +1,24 @@
+import result;
+import list;
+
+result.Result<list.List<string_owned>, int> function build(int count) {
+    var list.List<string_owned> names = list.list_new<string_owned>(count);
+    var int index = 0;
+    while (index < count) {
+        list.list_push<string_owned>(&names, string.from_int(index) + "-name");
+        index = index + 1;
+    }
+    return result.ok(names);
+}
+
+int function main() {
+    {
+        var made = build(2);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    var kept = build(2);
+    var names = kept.unwrap();
+    print(list.list_len<string_owned>(&names));
+    return 0;
+}

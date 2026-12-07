@@ -1,0 +1,5 @@
+int function main() {
+    var s = "x" as string_owned;
+    print(s);
+    return 0;
+}

@@ -1,0 +1,4 @@
+declare void @nrq_memory_deallocate(ptr, i64, i64)
+declare noalias ptr @nrq_memory_allocate(i64, i64) #0
+define i64 @main() {
+attributes #0 = { nounwind }

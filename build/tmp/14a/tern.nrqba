@@ -1,0 +1,6 @@
+int function main() {
+    var x = 1;
+    var y = x > 0 ? 5 : 6;
+    print(y);
+    return 0;
+}

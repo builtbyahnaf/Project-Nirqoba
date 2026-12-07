@@ -1,0 +1,10 @@
+int function main() {
+    var a = 1;
+    var b = 0;
+    if (a > 0 && b == 0) { print("and"); }
+    if (b != 0 || a == 1) { print("or"); }
+    var flag = true;
+    print(!flag);
+    print(flag && false);
+    return 0;
+}

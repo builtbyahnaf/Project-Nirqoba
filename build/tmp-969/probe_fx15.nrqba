@@ -1,0 +1,3 @@
+import result;
+import fx15;
+int function main() { print(fx15.size("CMakeLists.txt")); return 0; }

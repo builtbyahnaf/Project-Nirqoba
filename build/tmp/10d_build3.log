@@ -1,0 +1,15 @@
+[1/44] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[2/44] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[3/43] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[4/43] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[5/41] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\TIR\LifetimeAnalysis.cpp" for CXX dependencies
+[6/41] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp" for CXX dependencies
+[7/41] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Lowering\TirToMlir.cpp" for CXX dependencies
+[8/41] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Driver\CompilationPipeline.cpp" for CXX dependencies
+[9/41] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[10/15] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\TIR\LifetimeAnalysis.cpp.obj
+[11/15] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Driver\CompilationPipeline.cpp.obj
+[12/15] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\TypeChecker.cpp.obj
+[13/15] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Lowering\TirToMlir.cpp.obj
+[14/15] Linking CXX static library compiler\nirqoba_compiler_lib.lib
+[15/15] Linking CXX executable bin\nirqoba.exe

@@ -1,0 +1,12 @@
+int function fill(int count) {
+    var total = 0;
+    for (var i = 0; i < count; ++i) {
+        total += i;
+    }
+    return total;
+}
+
+int function main() {
+    print(fill(4));
+    return 0;
+}

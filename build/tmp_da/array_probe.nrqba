@@ -1,0 +1,5 @@
+int function main() {
+    var xs = [memory.dynamic_array<int>(), memory.dynamic_array<int>()];
+    print(xs[0].length);
+    return 0;
+}

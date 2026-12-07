@@ -1,0 +1,21 @@
+struct Cell {
+    dynamic_array<int> items;
+}
+
+int function fill() {
+    let pool = memory.pool(64);
+    var node = memory.allocate<Cell>(32, pool);
+    var items = memory.dynamic_array<int>();
+    memory.array_append(items, 7);
+    *node = Cell { items: items };
+    print(memory.array_live_count());
+    memory.pool_reset(pool);
+    print(memory.array_live_count());
+    memory.pool_destroy(pool);
+    return 0;
+}
+
+int function main() {
+    fill();
+    return 0;
+}

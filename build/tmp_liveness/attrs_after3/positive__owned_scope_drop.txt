@@ -1,0 +1,13 @@
+declare i32 @nrq_print_uint(i64) #0
+declare void @nrq_memory_profiler_stop()
+declare void @nrq_memory_profiler_capture_into(ptr)
+declare i32 @nrq_memory_shared_release(ptr)
+declare noalias ptr @nrq_memory_shared_allocate(i64, i64) #1
+declare void @nrq_memory_profiler_start()
+define i64 @main() {
+define void @owner_cleanup_on_loop_exits() #2 {
+define void @return_owner_early() #2 {
+define void @conditional_release(i1 %0) #2 {
+attributes #0 = { nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none, errnomem: none, target_mem: none) }
+attributes #1 = { nounwind }
+attributes #2 = { memory(inaccessiblemem: readwrite) }

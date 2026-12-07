@@ -1,0 +1,31 @@
+[1/142] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[2/142] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[3/141] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[4/141] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[5/105] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\strategy_boundary_test.cpp" for CXX dependencies
+[6/105] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_arena_test.cpp" for CXX dependencies
+[7/105] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\gc_thread_stress_test.cpp" for CXX dependencies
+[8/105] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_pool_test.cpp" for CXX dependencies
+[9/105] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_coexistence_test.cpp" for CXX dependencies
+[10/105] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_stress_test.cpp" for CXX dependencies
+[11/105] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_pool_release_test.cpp" for CXX dependencies
+[12/105] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\cdmm_layout_test.cpp" for CXX dependencies
+[13/105] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp" for CXX dependencies
+[14/105] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\allocator_windows.cpp" for CXX dependencies
+[15/105] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime.dir\CXX.dd
+[16/89] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[17/73] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[18/31] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\strategy_boundary_test.cpp.obj
+[19/31] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_coexistence_test.cpp.obj
+[20/31] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_layout_test.cpp.obj
+[21/31] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_pool_release_test.cpp.obj
+[22/31] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_arena_test.cpp.obj
+[23/31] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\gc_thread_stress_test.cpp.obj
+[24/31] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_pool_test.cpp.obj
+[25/31] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\cdmm_stress_test.cpp.obj
+[26/31] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\allocator_windows.cpp.obj
+[27/31] Building CXX object runtime\CMakeFiles\nirqoba_runtime.dir\src\allocator_windows.cpp.obj
+[28/31] Linking CXX static library lib\nirqoba_runtime_debug.lib
+[29/31] Linking CXX static library lib\nirqoba_runtime.lib
+[30/31] Linking CXX executable bin\nirqoba.exe
+[31/31] Linking CXX executable tests\nirqoba_unit_tests.exe

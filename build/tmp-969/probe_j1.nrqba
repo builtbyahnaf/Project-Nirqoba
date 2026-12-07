@@ -1,0 +1,18 @@
+import string;
+import list;
+
+int function main() {
+    var list.List<string_owned> parts = list.list_new<string_owned>(2);
+    print("a");
+    var byte* builder = string_builder.new();
+    print("b");
+    string_builder.append(builder, "x");
+    print("c");
+    var string_owned out = string_builder.build(builder);
+    print("d");
+    string_builder.free(builder);
+    print("e");
+    print(out);
+    print(file.text_live_count());
+    return 0;
+}

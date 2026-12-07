@@ -1,0 +1,18 @@
+int* function alloc_and_return() {
+    var node = memory.allocate<int>(8);
+    node[0] = 42;
+    return node;
+}
+
+int function keep(int* pointer) {
+    print(pointer[0]);
+    return 0;
+}
+
+int function main() {
+    var n = alloc_and_return();
+    print(n[0]);
+    var m = alloc_and_return();
+    keep(m);
+    return 0;
+}

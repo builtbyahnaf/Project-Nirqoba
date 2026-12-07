@@ -1,0 +1,38 @@
+[main 0cbbabe] refactor(runtime): give a pool one place to advance a generation
+ 1 file changed, 9 insertions(+)
+[main c232499] refactor(runtime): advance the generation through that helper on allocate
+ 1 file changed, 1 insertion(+), 7 deletions(-)
+[main 73ce94d] feat(runtime): advance a live slot's generation when the pool resets
+ 1 file changed, 5 insertions(+)
+[main 85859ae] fix(runtime): clear the pool's teardown registry once per reset
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+[main 926494d] test(tir): a reset runs the field teardowns of every live slot
+ 1 file changed, 42 insertions(+)
+[main dccc771] test(tir): a reset leaves no teardown for the next generation
+ 1 file changed, 30 insertions(+)
+[main 2768cce] test(tir): each reset advances the generation exactly once
+ 1 file changed, 26 insertions(+)
+warning: in the working copy of 'tests/integration/positive/pool_managed_payload/main.nrqba', LF will be replaced by CRLF the next time Git touches it
+[main cdffe76] test(integration): build four identical payloads the classifier pools
+ 1 file changed, 35 insertions(+)
+ create mode 100644 tests/integration/positive/pool_managed_payload/main.nrqba
+warning: in the working copy of 'tests/integration/positive/pool_managed_payload/expect.json', LF will be replaced by CRLF the next time Git touches it
+[main ad2c291] test(integration): assert four pooled slots and their teardown records
+ 1 file changed, 11 insertions(+)
+ create mode 100644 tests/integration/positive/pool_managed_payload/expect.json
+[main af02c18] docs(runtime): state what a pool reset destroys and advances
+ 1 file changed, 5 insertions(+)
+warning: in the working copy of 'docs/memory-model/cdmm.md', LF will be replaced by CRLF the next time Git touches it
+[main e4784c8] docs(memory-model): open the reset section with what it ends
+ 1 file changed, 494 insertions(+)
+warning: in the working copy of 'docs/memory-model/cdmm.md', LF will be replaced by CRLF the next time Git touches it
+[main 9dc1feb] docs(memory-model): list the order a reset walks a slot in
+ 1 file changed, 8 insertions(+)
+warning: in the working copy of 'docs/memory-model/cdmm.md', LF will be replaced by CRLF the next time Git touches it
+[main 2e2a680] docs(memory-model): explain why the generation moves on reset
+ 1 file changed, 37 insertions(+)
+Traceback (most recent call last):
+  File "D:\Actual Project Files\Project Nirqoba\build\tmp\10b\commits.py", line 135, in <module>
+    assert read(CDMM_DOC) == doc_text, "cdmm.md did not come out unchanged"
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: cdmm.md did not come out unchanged

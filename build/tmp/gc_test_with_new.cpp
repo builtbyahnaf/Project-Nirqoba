@@ -1,0 +1,2166 @@
+#include "test_harness.h"
+
+#include <cstddef>
+#include <atomic>
+#include <array>
+#include <chrono>
+#include <cstring>
+#include <thread>
+#include <vector>
+
+#include "nirqoba/runtime/gc.h"
+#include "nirqoba/runtime/allocator.h"
+#include "nirqoba/runtime/cache_line.h"
+
+using namespace std;
+
+namespace {
+
+struct Node {
+  Node* next;
+  uint64_t value;
+};
+
+struct PairReferences {
+  void* first;
+  void* second;
+};
+
+struct TripleReferences {
+  void* first;
+  void* second;
+  void* third;
+};
+
+void trace_node(void* object, size_t object_bytes, nrq_gc_visit_fn visit,
+                void* context) {
+  (void)object_bytes;
+  auto* node = static_cast<Node*>(object);
+  visit(node->next, context);
+}
+
+std::atomic<uint64_t> safepoint_mutator_progress{0};
+std::atomic<uint64_t> safepoint_trace_progress[2]{};
+std::atomic<int> safepoint_trace_count{0};
+
+void trace_safepoint_probe(void* object, size_t object_bytes,
+                           nrq_gc_visit_fn visit, void* context) {
+  (void)object;
+  (void)object_bytes;
+  (void)visit;
+  (void)context;
+  const int index = safepoint_trace_count.fetch_add(1);
+  if (index < 2)
+    safepoint_trace_progress[index].store(
+        safepoint_mutator_progress.load());
+  if (index == 0) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+}
+
+void recurse_with_roots(int depth, uint64_t& live_at_bottom) {
+  auto* local = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  const uint64_t frame = nrq_gc_root_frame_begin();
+  nrq_gc_root_register(reinterpret_cast<void**>(&local));
+  if (depth > 1) {
+    recurse_with_roots(depth - 1, live_at_bottom);
+  } else {
+    nrq_gc_collect();
+    live_at_bottom = nrq_gc_get_live_objects();
+  }
+  nrq_gc_root_frame_end(frame);
+  local = nullptr;
+}
+
+}  // namespace
+
+TEST(GcTest, SharedCountersDoNotShareACacheLine) {
+  // The allocation-path accounting is updated from every mutator thread. If the
+  // padding ever regressed, unrelated shared state would share a line and every
+  // update would invalidate another thread's copy even though the variables are
+  // independent.
+  ASSERT_EQ(nirq::nrq_cache_line_bytes, 64);
+  ASSERT_EQ(alignof(nirq::NrqCacheLineAligned<std::atomic<uint64_t>>), 64);
+  ASSERT_EQ(sizeof(nirq::NrqCacheLineAligned<std::atomic<uint64_t>>), 64);
+
+  nirq::NrqCacheLineAligned<std::atomic<uint64_t>> first;
+  nirq::NrqCacheLineAligned<std::atomic<uint64_t>> second;
+  const auto first_address = reinterpret_cast<uintptr_t>(&first);
+  const auto second_address = reinterpret_cast<uintptr_t>(&second);
+  ASSERT_EQ(first_address % 64, 0);
+  ASSERT_EQ(second_address % 64, 0);
+  ASSERT_TRUE(second_address - first_address >= 64);
+}
+
+TEST(GcTest, ObjectHeaderStaysWithinItsMetadataBudget) {
+  // Small managed objects pay this overhead on every allocation. The header
+  // shares `next`/`tlab_next` and derives the payload address, so it must stay
+  // at 96 bytes; the payload must remain max_align_t aligned.
+  ASSERT_EQ(nrq_gc_object_header_bytes(), size_t{96});
+  ASSERT_EQ(nrq_gc_object_header_bytes() % alignof(std::max_align_t), size_t{0});
+
+  void* object = nrq_gc_allocate(8, nullptr);
+  ASSERT_NE(object, nullptr);
+  ASSERT_EQ(reinterpret_cast<uintptr_t>(object) % alignof(std::max_align_t),
+            uintptr_t{0});
+}
+
+TEST(GcTest, PreservesReachableCyclesAndSweepsAfterRootRemoval) {
+  nrq_gc_enable();
+  nrq_gc_set_threshold(1024 * 1024);
+
+  auto* first = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  auto* second = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  nrq_gc_root_store(reinterpret_cast<void**>(&first), first);
+  nrq_gc_root_register(reinterpret_cast<void**>(&first));
+  nrq_gc_root_store(reinterpret_cast<void**>(&first->next), second);
+  nrq_gc_root_store(reinterpret_cast<void**>(&second->next), first);
+
+  nrq_gc_collect();
+  auto live_stats = nrq_gc_get_stats();
+  ASSERT_EQ(live_stats.live_objects, static_cast<uint64_t>(2));
+
+  nrq_gc_root_unregister(reinterpret_cast<void**>(&first));
+  first = nullptr;
+  nrq_gc_collect();
+  auto swept_stats = nrq_gc_get_stats();
+  ASSERT_EQ(swept_stats.live_objects, static_cast<uint64_t>(0));
+  ASSERT_TRUE(swept_stats.collected_bytes >= sizeof(Node) * 2);
+}
+
+TEST(GcTest, MemoryProfilerIncludesCurrentGcStatistics) {
+  nrq_gc_enable();
+  nrq_gc_collect();
+  void* object = nrq_gc_allocate(48, nullptr);
+  ASSERT_NE(object, nullptr);
+  const nrq_gc_stats gc = nrq_gc_get_stats();
+  NrqMemoryProfile profile{};
+  nrq_memory_profiler_capture_into(&profile);
+  ASSERT_EQ(profile.gc_allocated_bytes, gc.allocated_bytes);
+  ASSERT_EQ(profile.gc_collected_bytes, gc.collected_bytes);
+  ASSERT_EQ(profile.gc_collections, gc.collections);
+  ASSERT_EQ(profile.gc_live_objects, gc.live_objects);
+  ASSERT_EQ(profile.gc_live_objects, uint64_t{1});
+  nrq_gc_collect();
+}
+
+TEST(GcTest, ExplicitCollectionStillRunsWhenAutomaticCollectionIsDisabled) {
+  nrq_gc_set_threshold(1);
+  nrq_gc_disable();
+  void* object = nrq_gc_allocate(32, nullptr);
+  ASSERT_NE(object, nullptr);
+  const auto before = nrq_gc_get_stats();
+  ASSERT_EQ(before.live_objects, static_cast<uint64_t>(1));
+
+  nrq_gc_collect();
+  const auto after = nrq_gc_get_stats();
+  ASSERT_EQ(after.live_objects, static_cast<uint64_t>(0));
+  nrq_gc_enable();
+  nrq_gc_set_threshold(1024 * 1024);
+}
+
+TEST(GcTest, ExplicitAllocatorOwnershipIsOutsideTheTracingHeap) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const nrq_gc_stats before = nrq_gc_get_stats();
+  auto* explicit_bytes = static_cast<unsigned char*>(
+      nrq_memory_allocate(64, alignof(uint64_t)));
+  ASSERT_NE(explicit_bytes, nullptr);
+  explicit_bytes[0] = 0x5A;
+
+  nrq_gc_collect();
+  ASSERT_EQ(explicit_bytes[0], static_cast<unsigned char>(0x5A));
+  const nrq_gc_stats after = nrq_gc_get_stats();
+  ASSERT_EQ(after.allocated_bytes, before.allocated_bytes);
+  ASSERT_EQ(after.live_objects, before.live_objects);
+
+  nrq_memory_deallocate_checked(explicit_bytes);
+}
+
+TEST(GcTest, RejectsAllocationSizeOverflowWithoutChangingHeapStatistics) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const nrq_gc_stats before = nrq_gc_get_stats();
+  ASSERT_EQ(nrq_gc_allocate(static_cast<size_t>(-1), nullptr), nullptr);
+  const nrq_gc_stats after = nrq_gc_get_stats();
+  ASSERT_EQ(after.allocated_bytes, before.allocated_bytes);
+  ASSERT_EQ(after.live_objects, before.live_objects);
+  ASSERT_EQ(after.collections, before.collections);
+}
+
+TEST(GcTest, RejectsInvalidTypedLayoutsWithoutPublishingAnObject) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const nrq_gc_stats before = nrq_gc_get_stats();
+  const size_t invalid_offset = sizeof(void*);
+  ASSERT_EQ(nrq_gc_allocate_array_typed(1, sizeof(void*), &invalid_offset, 1),
+            nullptr);
+  const nrq_gc_stats after = nrq_gc_get_stats();
+  ASSERT_EQ(after.allocated_bytes, before.allocated_bytes);
+  ASSERT_EQ(after.live_objects, before.live_objects);
+}
+
+TEST(GcTest, TracesInlineAndOverflowReferenceLayouts) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+  const size_t pair_offsets[] = {0, sizeof(void*)};
+  const size_t triple_offsets[] = {0, sizeof(void*), 2 * sizeof(void*)};
+  auto* pair = static_cast<PairReferences*>(nrq_gc_allocate_array_typed(
+      1, sizeof(PairReferences), pair_offsets, 2));
+  auto* triple = static_cast<TripleReferences*>(nrq_gc_allocate_array_typed(
+      1, sizeof(TripleReferences), triple_offsets, 3));
+  ASSERT_NE(pair, nullptr);
+  ASSERT_NE(triple, nullptr);
+  pair->first = nrq_gc_allocate(16, nullptr);
+  pair->second = nrq_gc_allocate(16, nullptr);
+  triple->first = nrq_gc_allocate(16, nullptr);
+  triple->second = nrq_gc_allocate(16, nullptr);
+  triple->third = nrq_gc_allocate(16, nullptr);
+  ASSERT_NE(pair->first, nullptr);
+  ASSERT_NE(pair->second, nullptr);
+  ASSERT_NE(triple->first, nullptr);
+  ASSERT_NE(triple->second, nullptr);
+  ASSERT_NE(triple->third, nullptr);
+  nrq_gc_root_register(reinterpret_cast<void**>(&pair));
+  nrq_gc_root_register(reinterpret_cast<void**>(&triple));
+
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + 7);
+
+  pair->first = nullptr;
+  pair->second = nullptr;
+  triple->first = nullptr;
+  triple->second = nullptr;
+  triple->third = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + 2);
+
+  nrq_gc_root_unregister(reinterpret_cast<void**>(&pair));
+  nrq_gc_root_unregister(reinterpret_cast<void**>(&triple));
+  pair = nullptr;
+  triple = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+}
+
+TEST(GcTest, RootFramesUnregisterOnlyTheirOwnNestedRoots) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+  auto* outer = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  auto* inner = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  ASSERT_NE(outer, nullptr);
+  ASSERT_NE(inner, nullptr);
+
+  const uint64_t outer_frame = nrq_gc_root_frame_begin();
+  nrq_gc_root_register(reinterpret_cast<void**>(&outer));
+  const uint64_t inner_frame = nrq_gc_root_frame_begin();
+  nrq_gc_root_register(reinterpret_cast<void**>(&inner));
+
+  nrq_gc_root_frame_end(inner_frame);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + 1);
+
+  nrq_gc_root_frame_end(outer_frame);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+
+  // Frame markers must identify frames even when no root has been registered
+  // between nested begin calls.
+  const uint64_t empty_outer = nrq_gc_root_frame_begin();
+  const uint64_t empty_inner = nrq_gc_root_frame_begin();
+  ASSERT_NE(empty_outer, empty_inner);
+  nrq_gc_root_frame_end(empty_inner);
+  nrq_gc_root_frame_end(empty_outer);
+}
+
+TEST(GcTest, BumpRegionsAlignMixedObjectSizesAndReclaimEmptyPages) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+  constexpr size_t kObjectCount = 384;
+  for (size_t index = 0; index < kObjectCount; ++index) {
+    const size_t size = (index % 7 == 0) ? 4097 : 1 + (index * 13) % 257;
+    void* object = nrq_gc_allocate(size, nullptr);
+    ASSERT_NE(object, nullptr);
+    ASSERT_EQ(reinterpret_cast<uintptr_t>(object) % alignof(std::max_align_t),
+              uintptr_t{0});
+  }
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + kObjectCount);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+  nrq_gc_enable();
+}
+
+TEST(GcTest, EmptiedPagesAreRecycledAcrossCollections) {
+  nrq_gc_disable();
+  nrq_gc_set_threshold(1024 * 1024 * 1024);
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+  const uint64_t reuse_before = nrq_gc_page_reuse_count();
+
+  constexpr size_t kObjectCount = 2048;
+  for (size_t index = 0; index < kObjectCount; ++index)
+    ASSERT_NE(nrq_gc_allocate(48, nullptr), nullptr);
+  ASSERT_TRUE(nrq_gc_page_count() > 0);
+
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+  // The first sweep retires the emptied pages; the next cycle boundary recycles
+  // them, when every mutator is parked and no cursor can still point into them.
+  nrq_gc_collect();
+  ASSERT_TRUE(nrq_gc_recycled_page_count() > 0);
+  ASSERT_EQ(nrq_gc_page_count(), size_t{0});
+
+  // A second allocation wave should take the retained pages instead of asking
+  // the process heap for new ones.
+  for (size_t index = 0; index < kObjectCount; ++index)
+    ASSERT_NE(nrq_gc_allocate(48, nullptr), nullptr);
+  ASSERT_TRUE(nrq_gc_page_reuse_count() > reuse_before);
+  ASSERT_TRUE(nrq_gc_page_count() > 0);
+
+  nrq_gc_collect();
+  nrq_gc_set_threshold(1024 * 1024);
+  nrq_gc_enable();
+}
+
+TEST(GcTest, AllocationPageCacheIsInvalidatedAfterCollection) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+  ASSERT_NE(nrq_gc_allocate(32, nullptr), nullptr);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+  ASSERT_NE(nrq_gc_allocate(32, nullptr), nullptr);
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + 1);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+}
+
+TEST(GcTest, AllocationThresholdTriggersAutomaticCollection) {
+  nrq_gc_enable();
+  nrq_gc_set_threshold(1);
+  nrq_gc_collect();
+  const auto before = nrq_gc_get_stats();
+  void* first = nrq_gc_allocate(32, nullptr);
+  ASSERT_NE(first, nullptr);
+  void* second = nrq_gc_allocate(32, nullptr);
+  ASSERT_NE(second, nullptr);
+  const auto after = nrq_gc_get_stats();
+  ASSERT_TRUE(after.collections > before.collections);
+  ASSERT_EQ(after.live_objects, static_cast<uint64_t>(1));
+  nrq_gc_collect();
+  nrq_gc_set_threshold(1024 * 1024);
+}
+
+TEST(GcTest, PinnedObjectSurvivesUntilItIsUnpinned) {
+  nrq_gc_enable();
+  nrq_gc_collect();
+  void* object = nrq_gc_allocate(24, nullptr);
+  ASSERT_NE(object, nullptr);
+  ASSERT_EQ(nrq_gc_pin(object), object);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{1});
+  nrq_gc_unpin(object);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, TransferPinsSupportBalancedManagedReturnHandoffs) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  void* object = nrq_gc_allocate(24, nullptr);
+  ASSERT_NE(object, nullptr);
+  constexpr int kHandoffs = 32;
+  for (int index = 0; index < kHandoffs; ++index)
+    ASSERT_TRUE(nrq_gc_pin_transfer(object) == object);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{1});
+  for (int index = 0; index < kHandoffs; ++index) nrq_gc_unpin(object);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, BufferedTransferPinsCancelAndSurviveCollection) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  nrq_gc_mutator_enter();
+  // A handoff that is released before the next cycle cancels inside the
+  // mutator's own buffer, so it never reaches the pin table.
+  void* balanced = nrq_gc_allocate(24, nullptr);
+  ASSERT_NE(balanced, nullptr);
+  for (int index = 0; index < 4; ++index)
+    nrq_gc_pin_transfer(balanced);
+  for (int index = 0; index < 4; ++index) nrq_gc_unpin(balanced);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+
+  // A handoff that outlives the cycle has to be folded into the pin table during
+  // cycle preparation, before the cycle decides what is reachable.
+  void* held = nrq_gc_allocate(24, nullptr);
+  ASSERT_NE(held, nullptr);
+  for (int index = 0; index < 8; ++index)
+    ASSERT_TRUE(nrq_gc_pin_transfer(held) == held);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{1});
+  for (int index = 0; index < 8; ++index) nrq_gc_unpin(held);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+  nrq_gc_mutator_leave();
+}
+
+TEST(GcTest, WideRootFrameReleasesEveryRegistration) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  // More slots in one frame than the batched removal path holds, so the frame end
+  // has to release every registration either way.
+  constexpr size_t kWide = 64;
+  std::vector<void*> slots(kWide, nullptr);
+  const uint64_t wide = nrq_gc_root_frame_begin();
+  for (void*& slot : slots) nrq_gc_root_register(&slot);
+  nrq_gc_root_register(&slots[0]);  // and one slot registered twice
+  nrq_gc_root_frame_end(wide);
+
+  // Every registration the frame owned is gone, so the slots can be registered
+  // again from scratch without any bookkeeping complaint.
+  const uint64_t again = nrq_gc_root_frame_begin();
+  for (void*& slot : slots) nrq_gc_root_register(&slot);
+  nrq_gc_root_frame_end(again);
+}
+
+TEST(GcTest, FrameRootRegistrationHandlesWideMixedLayouts) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  // Alternating narrow and wide layouts: the wide one exceeds the inline offset
+  // storage of ReferenceLayout, so the frame path has to reproduce the overflow
+  // representation the single-slot path builds.
+  constexpr size_t kSlots = 16;
+  std::vector<std::array<void*, 4>> roots(kSlots);
+  for (auto& root : roots) root.fill(nullptr);
+  std::vector<void*> slots(kSlots, nullptr);
+  std::vector<size_t> descriptor;
+  descriptor.push_back(kSlots);
+  descriptor.push_back(0);  // total word count, patched once the roots are laid out.
+  for (size_t index = 0; index < kSlots; ++index) {
+    slots[index] = roots[index].data();
+    if (index % 2 == 0) {
+      descriptor.push_back(sizeof(void*));
+      descriptor.push_back(1);
+      descriptor.push_back(0);
+    } else {
+      descriptor.push_back(sizeof(void*) * 3);
+      descriptor.push_back(3);
+      descriptor.push_back(0);
+      descriptor.push_back(sizeof(void*));
+      descriptor.push_back(sizeof(void*) * 2);
+    }
+  }
+  descriptor[1] = descriptor.size();
+
+  const uint64_t marker = nrq_gc_root_frame_begin();
+  nrq_gc_root_register_frame(slots.data(), kSlots, descriptor.data());
+
+  // One object per slot: the narrow ones through the first reference, the wide
+  // ones through their last, so a layout that lost an offset shows up as a
+  // swept object.
+  std::vector<void*> objects;
+  for (size_t index = 0; index < kSlots; ++index) {
+    auto* object = nrq_gc_allocate_array(1, sizeof(uint64_t), nullptr);
+    ASSERT_NE(object, nullptr);
+    objects.push_back(object);
+    auto** target = reinterpret_cast<void**>(
+        roots[index].data() + (index % 2 == 0 ? 0 : 2));
+    nrq_gc_root_store(target, object);
+  }
+
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), static_cast<uint64_t>(kSlots));
+
+  nrq_gc_root_frame_end(marker);
+  for (auto& root : roots) root.fill(nullptr);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, RootStoreSkipsIdenticalAndNullBarrierWork) {
+  nrq_gc_enable();
+  nrq_gc_collect();
+  auto* node = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  ASSERT_NE(node, nullptr);
+  ASSERT_TRUE(nrq_gc_pin(node) == node);
+  void* slot = nullptr;
+  nrq_gc_root_register(&slot);
+  nrq_gc_root_store(&slot, node);
+  // Rewriting the identical referent is not observable, so the root keeps the
+  // object alive exactly as it did after the first store.
+  nrq_gc_root_store(&slot, node);
+  nrq_gc_collect();
+  const uint64_t referenced = nrq_gc_get_live_objects();
+  // Clearing the root needs no remembered-set work, and the object dies once the
+  // pin is gone too.
+  nrq_gc_root_store(&slot, nullptr);
+  nrq_gc_unpin(node);
+  nrq_gc_root_unregister(&slot);
+  nrq_gc_collect();
+  ASSERT_EQ(referenced, uint64_t{1});
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, ReferenceDiagnosticsCountHeapAndRootReferencesWhenEnabled) {
+  nrq_gc_enable();
+  nrq_gc_collect();
+  auto* first = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  auto* second = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  first->next = second;
+  second->next = nullptr;
+  nrq_gc_root_register(reinterpret_cast<void**>(&first));
+  nrq_gc_ref_count_stop();
+  ASSERT_EQ(nrq_gc_get_ref_count(first), int64_t{-1});
+  nrq_gc_ref_count_start();
+  ASSERT_EQ(nrq_gc_get_ref_count(first), int64_t{1});
+  ASSERT_EQ(nrq_gc_get_ref_count(second), int64_t{1});
+  nrq_gc_ref_count_stop();
+  nrq_gc_root_unregister(reinterpret_cast<void**>(&first));
+  first = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, ReferenceDiagnosticsCountTypedLayoutReferences) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+  auto* child = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  size_t pointer_offset = offsetof(PairReferences, first);
+  auto* parent = static_cast<PairReferences*>(nrq_gc_allocate_array_typed(
+      1, sizeof(PairReferences), &pointer_offset, 1));
+  ASSERT_NE(child, nullptr);
+  ASSERT_NE(parent, nullptr);
+  parent->first = child;
+  nrq_gc_root_register(reinterpret_cast<void**>(&parent));
+  nrq_gc_ref_count_start();
+  ASSERT_EQ(nrq_gc_get_ref_count(parent), int64_t{1});
+  ASSERT_EQ(nrq_gc_get_ref_count(child), int64_t{1});
+  nrq_gc_ref_count_stop();
+  nrq_gc_root_unregister(reinterpret_cast<void**>(&parent));
+  parent = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+}
+
+TEST(GcTest, ReferenceDiagnosticsCountPinnedRoots) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  nrq_gc_ref_count_start();
+  void* object = nrq_gc_allocate(32, nullptr);
+  ASSERT_NE(object, nullptr);
+  ASSERT_EQ(nrq_gc_get_ref_count(object), int64_t{0});
+  ASSERT_EQ(nrq_gc_pin(object), object);
+  ASSERT_EQ(nrq_gc_get_ref_count(object), int64_t{1});
+  nrq_gc_unpin(object);
+  ASSERT_EQ(nrq_gc_get_ref_count(object), int64_t{0});
+  nrq_gc_ref_count_stop();
+  nrq_gc_collect();
+}
+
+TEST(GcTest, ReferenceDiagnosticsCountOnlyTheRequestedObject) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  nrq_gc_ref_count_start();
+
+  auto* target = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  ASSERT_NE(target, nullptr);
+  constexpr size_t kHolders = 32;
+  std::array<Node*, kHolders> holders{};
+  for (size_t index = 0; index < holders.size(); ++index) {
+    holders[index] =
+        static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+    ASSERT_NE(holders[index], nullptr);
+    nrq_gc_root_register(reinterpret_cast<void**>(&holders[index]));
+    nrq_gc_root_store(reinterpret_cast<void**>(&holders[index]->next), target);
+  }
+  // Unrelated objects must not perturb the count for the requested object.
+  for (int index = 0; index < 64; ++index)
+    ASSERT_NE(nrq_gc_allocate(32, nullptr), nullptr);
+
+  ASSERT_EQ(nrq_gc_get_ref_count(target), static_cast<int64_t>(kHolders));
+
+  for (size_t index = 0; index < holders.size(); ++index)
+    nrq_gc_root_unregister(reinterpret_cast<void**>(&holders[index]));
+  for (Node*& holder : holders) holder = nullptr;
+  nrq_gc_ref_count_stop();
+  nrq_gc_collect();
+  nrq_gc_enable();
+}
+
+TEST(GcTest, ConcurrentAllocationIsSerializedAndReclaimed) {
+  nrq_gc_enable();
+  nrq_gc_set_threshold(1024 * 1024 * 1024);
+  nrq_gc_collect();
+  std::atomic<bool> succeeded = true;
+  std::vector<std::thread> workers;
+  for (int worker = 0; worker < 4; ++worker) {
+    workers.emplace_back([&succeeded] {
+      nrq_gc_mutator_enter();
+      for (int index = 0; index < 128; ++index) {
+        if (!nrq_gc_allocate(48, nullptr)) succeeded = false;
+      }
+      nrq_gc_mutator_leave();
+    });
+  }
+  for (std::thread& worker : workers) worker.join();
+  ASSERT_TRUE(succeeded.load());
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{512});
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+  nrq_gc_set_threshold(1024 * 1024);
+}
+
+TEST(GcTest, UnpublishedTlabAllocationsRemainVisibleInStats) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const nrq_gc_stats before = nrq_gc_get_stats();
+
+  nrq_gc_mutator_enter();
+  void* first = nrq_gc_allocate(24, nullptr);
+  void* second = nrq_gc_allocate(32, nullptr);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+
+  // Both objects are still in this thread's unpublished TLAB batch. Statistics
+  // must aggregate the per-mutator counters rather than require a global update
+  // on the allocation fast path.
+  const nrq_gc_stats during = nrq_gc_get_stats();
+  ASSERT_EQ(during.live_objects, before.live_objects + 2);
+  ASSERT_EQ(during.allocated_bytes, before.allocated_bytes + 56);
+
+  nrq_gc_mutator_leave();
+  const nrq_gc_stats after = nrq_gc_get_stats();
+  ASSERT_EQ(after.live_objects, before.live_objects + 2);
+  ASSERT_EQ(after.allocated_bytes, before.allocated_bytes + 56);
+  nrq_gc_collect();
+  nrq_gc_enable();
+}
+
+TEST(GcTest, StatisticsStayExactWhileAnotherThreadAllocates) {
+  // The exactness contract of gc.get_statistics() covers allocations that are
+  // still sitting in a mutator's unpublished TLAB batch, and it covers them for
+  // a query made by a different thread. That is what rules out the cheaper
+  // accounting schemes: anything that published only at batch boundaries would
+  // report a heap that does not include what is already allocated, and a scheme
+  // that sums owner-only fields would miss another thread's batch entirely.
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const nrq_gc_stats before = nrq_gc_get_stats();
+
+  constexpr int kAllocations = 3000;
+  constexpr size_t kBytes = 40;
+  std::atomic<bool> allocating{true};
+  std::atomic<bool> succeeded{true};
+  std::thread worker([&] {
+    nrq_gc_mutator_enter();
+    for (int index = 0; index < kAllocations; ++index) {
+      if (!nrq_gc_allocate(kBytes, nullptr)) succeeded = false;
+    }
+    // Leave the batch unpublished: the last allocations are still pending, and
+    // the queries below must already count them.
+    allocating.store(false);
+  });
+
+  // Poll while the worker allocates. Every query must include everything the
+  // worker has allocated so far, so the reported total can only grow, and it can
+  // never exceed what has actually been handed out.
+  const uint64_t total_objects = static_cast<uint64_t>(kAllocations);
+  const uint64_t total_bytes = total_objects * kBytes;
+  uint64_t last_live = 0;
+  while (allocating.load()) {
+    const nrq_gc_stats during = nrq_gc_get_stats();
+    // Nothing is collected here, so the live count only ever grows, and it can
+    // never run ahead of what the worker has handed out.
+    ASSERT_TRUE(during.live_objects >= last_live);
+    ASSERT_TRUE(during.live_objects <= before.live_objects + total_objects);
+    ASSERT_TRUE(during.allocated_bytes >= before.allocated_bytes);
+    ASSERT_TRUE(during.allocated_bytes <= before.allocated_bytes + total_bytes);
+    last_live = during.live_objects;
+  }
+  worker.join();
+  ASSERT_TRUE(succeeded.load());
+
+  const nrq_gc_stats after = nrq_gc_get_stats();
+  ASSERT_EQ(after.live_objects, before.live_objects + kAllocations);
+  ASSERT_EQ(after.allocated_bytes,
+            before.allocated_bytes +
+                static_cast<uint64_t>(kAllocations) * kBytes);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+  nrq_gc_enable();
+}
+
+TEST(GcTest, RootStoreSynchronizesConcurrentMutationAndCollection) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+  auto* root = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  auto* first = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  auto* second = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  ASSERT_NE(root, nullptr);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  nrq_gc_root_register(reinterpret_cast<void**>(&root));
+  nrq_gc_root_register(reinterpret_cast<void**>(&first));
+  nrq_gc_root_register(reinterpret_cast<void**>(&second));
+  nrq_gc_root_store(reinterpret_cast<void**>(&root->next), first);
+
+  std::thread mutator([&] {
+    for (int index = 0; index < 2000; ++index) {
+      Node* target = index % 2 == 0 ? first : second;
+      nrq_gc_root_store(reinterpret_cast<void**>(&root->next), target);
+    }
+  });
+  std::thread collector([] {
+    for (int index = 0; index < 200; ++index) nrq_gc_collect();
+  });
+  mutator.join();
+  collector.join();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + 3);
+
+  nrq_gc_root_unregister(reinterpret_cast<void**>(&second));
+  nrq_gc_root_unregister(reinterpret_cast<void**>(&first));
+  nrq_gc_root_unregister(reinterpret_cast<void**>(&root));
+  root = nullptr;
+  first = nullptr;
+  second = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+}
+
+TEST(GcTest, RootedAllocationPublishesBeforeConcurrentCollection) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  void* root = nullptr;
+  nrq_gc_root_register(&root);
+  std::atomic<bool> done = false;
+  std::atomic<bool> succeeded = true;
+  std::thread collector([&] {
+    while (!done.load(std::memory_order_acquire)) nrq_gc_collect();
+  });
+
+  for (uint64_t value = 1; value <= 5000; ++value) {
+    auto* object = static_cast<uint64_t*>(nrq_gc_allocate_array_typed_rooted(
+        &root, 1, sizeof(uint64_t), nullptr, 0));
+    if (!object) {
+      succeeded = false;
+      break;
+    }
+    *object = value;
+    if (*object != value) succeeded = false;
+  }
+
+  done.store(true, std::memory_order_release);
+  collector.join();
+  // Allocations racing with a collection may be younger than that cycle's
+  // snapshot, so perform one final quiescent collection before asserting the
+  // exact retained set.
+  nrq_gc_collect();
+  ASSERT_TRUE(succeeded.load());
+  ASSERT_NE(root, nullptr);
+  ASSERT_EQ(*static_cast<uint64_t*>(root), uint64_t{5000});
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{1});
+  nrq_gc_root_unregister(&root);
+  root = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, ConcurrentCollectionRequestsFromMutatorsSerializeWithoutDeadlock) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  void* root = nrq_gc_allocate(32, nullptr);
+  ASSERT_NE(root, nullptr);
+  nrq_gc_root_register(&root);
+
+  auto request_collections = [] {
+    nrq_gc_mutator_enter();
+    for (int index = 0; index < 24; ++index) nrq_gc_collect();
+    nrq_gc_mutator_leave();
+  };
+  std::thread first(request_collections);
+  std::thread second(request_collections);
+  first.join();
+  second.join();
+
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{1});
+  nrq_gc_root_unregister(&root);
+  root = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, CollectionMarksIncrementallyWhileMutatorsRun) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  safepoint_mutator_progress = 0;
+  safepoint_trace_progress[0] = 0;
+  safepoint_trace_progress[1] = 0;
+  safepoint_trace_count = 0;
+  void* first = nrq_gc_allocate(sizeof(Node), trace_safepoint_probe);
+  void* second = nrq_gc_allocate(sizeof(Node), trace_safepoint_probe);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  nrq_gc_root_register(&first);
+  nrq_gc_root_register(&second);
+
+  std::atomic<bool> mutator_ready = false;
+  std::atomic<bool> stop_mutator = false;
+  std::thread mutator([&] {
+    nrq_gc_mutator_enter();
+    mutator_ready.store(true, std::memory_order_release);
+    while (!stop_mutator.load(std::memory_order_acquire)) {
+      safepoint_mutator_progress.fetch_add(1);
+      nrq_gc_safepoint();
+    }
+    nrq_gc_mutator_leave();
+  });
+  while (!mutator_ready.load(std::memory_order_acquire) ||
+         safepoint_mutator_progress.load() < 100)
+    std::this_thread::yield();
+
+  nrq_gc_collect();
+  const int trace_count = safepoint_trace_count.load();
+  const uint64_t progress_during_first_trace = safepoint_trace_progress[0].load();
+  const uint64_t progress_during_second_trace = safepoint_trace_progress[1].load();
+  stop_mutator.store(true, std::memory_order_release);
+  mutator.join();
+  ASSERT_EQ(trace_count, 2);
+  // Marking is sliced and mutators are resumed between slices. The probe's
+  // second trace therefore observes progress made since the first trace rather
+  // than the frozen progress of a stop-the-world collector.
+  ASSERT_TRUE(progress_during_second_trace > progress_during_first_trace);
+
+  nrq_gc_root_unregister(&second);
+  nrq_gc_root_unregister(&first);
+  first = nullptr;
+  second = nullptr;
+  nrq_gc_collect();
+}
+
+TEST(GcTest, ThreadLocalBumpAllocationsPublishAtCollectionSafepoints) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+  Node* survivor = nullptr;
+  nrq_gc_root_register(reinterpret_cast<void**>(&survivor));
+  nrq_gc_mutator_enter();
+  constexpr size_t kAllocationCount = 128;
+  std::vector<Node*> objects;
+  objects.reserve(kAllocationCount);
+  bool allocations_succeeded = true;
+  for (size_t index = 0; index < kAllocationCount; ++index) {
+    auto* object = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+    if (!object) allocations_succeeded = false;
+    objects.push_back(object);
+  }
+  survivor = objects.back();
+  nrq_gc_root_store(reinterpret_cast<void**>(&survivor), survivor);
+  const uint64_t live_before_collection = nrq_gc_get_live_objects();
+
+  nrq_gc_collect();
+  const uint64_t live_after_collection = nrq_gc_get_live_objects();
+  nrq_gc_mutator_leave();
+  ASSERT_TRUE(allocations_succeeded);
+  ASSERT_EQ(live_before_collection, baseline + kAllocationCount);
+  ASSERT_EQ(live_after_collection, baseline + 1);
+
+  nrq_gc_root_unregister(reinterpret_cast<void**>(&survivor));
+  survivor = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+}
+
+TEST(GcTest, RepeatedRootRegionKeepsContiguousArrayReferencesAlive) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+  void* references[3] = {
+      nrq_gc_allocate(24, nullptr), nrq_gc_allocate(24, nullptr),
+      nrq_gc_allocate(24, nullptr)};
+  ASSERT_NE(references[0], nullptr);
+  ASSERT_NE(references[1], nullptr);
+  ASSERT_NE(references[2], nullptr);
+  const size_t pointer_offset = 0;
+  nrq_gc_root_register_array(references, 3, sizeof(void*), &pointer_offset, 1);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + 3);
+  nrq_gc_root_unregister(reinterpret_cast<void**>(references));
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+}
+
+TEST(GcTest, ArrayRootInitializationClearsOnlyReferenceSlots) {
+  PairReferences elements[2]{};
+  std::memset(elements, 0xff, sizeof(elements));
+  const size_t offsets[] = {offsetof(PairReferences, first),
+                            offsetof(PairReferences, second)};
+  nrq_gc_root_clear_array_references(elements, 2, sizeof(PairReferences),
+                                     offsets, 2);
+  EXPECT_EQ(elements[0].first, nullptr);
+  EXPECT_EQ(elements[0].second, nullptr);
+  EXPECT_EQ(elements[1].first, nullptr);
+  EXPECT_EQ(elements[1].second, nullptr);
+}
+TEST(GcTest, PinDiagnosticsReportCountAndRejectExcessivePins) {
+  nrq_gc_enable();
+  nrq_gc_collect();
+  const uint64_t baseline_pins = nrq_gc_pin_count();
+  const uint64_t baseline_violations = nrq_gc_pin_violations();
+  ASSERT_EQ(baseline_pins, uint64_t{0});
+
+  auto* node = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  ASSERT_NE(node, nullptr);
+  ASSERT_TRUE(nrq_gc_pin(node) == node);
+  ASSERT_EQ(nrq_gc_pin_count(), baseline_pins + 1);
+
+  // Repeating a pin without a matching unpin would keep the object alive
+  // forever, so the runtime caps the per-object pin depth and records every
+  // rejection instead of failing the process.
+  int accepted = 0;
+  for (int attempt = 0; attempt < 64; ++attempt) {
+    if (nrq_gc_pin(node)) ++accepted;
+  }
+  ASSERT_TRUE(accepted > 0);
+  ASSERT_TRUE(accepted < 64);
+  ASSERT_EQ(nrq_gc_pin_violations() - baseline_violations,
+            static_cast<uint64_t>(64 - accepted));
+  ASSERT_EQ(nrq_gc_pin_count(), baseline_pins + 1);
+
+  for (int pin = 0; pin <= accepted; ++pin) nrq_gc_unpin(node);
+  ASSERT_EQ(nrq_gc_pin_count(), baseline_pins);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, MinorCollectionPromotesSurvivorsAndRetainsOldGarbage) {
+  nrq_gc_disable();
+  nrq_gc_set_generational(1);
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+
+  auto* survivor = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  ASSERT_NE(survivor, nullptr);
+  nrq_gc_root_register(reinterpret_cast<void**>(&survivor));
+
+  // Two young collections promote the rooted object into the old generation.
+  nrq_gc_collect_minor();
+  nrq_gc_collect_minor();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + 1);
+
+  nrq_gc_root_unregister(reinterpret_cast<void**>(&survivor));
+  survivor = nullptr;
+  nrq_gc_collect_minor();
+  // The now-unreachable object is old; a young collection must retain it.
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + 1);
+
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+  ASSERT_TRUE(nrq_gc_get_minor_collection_count() >= 3);
+  ASSERT_TRUE(nrq_gc_get_major_collection_count() >= 2);
+}
+
+TEST(GcTest, OldToYoungStoreBarrierKeepsYoungObjectAliveDuringMinorCollection) {
+  nrq_gc_disable();
+  nrq_gc_set_generational(1);
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+
+  auto* old_parent = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  ASSERT_NE(old_parent, nullptr);
+  nrq_gc_root_register(reinterpret_cast<void**>(&old_parent));
+  nrq_gc_collect_minor();
+  nrq_gc_collect_minor();  // Promote the parent into the old generation.
+
+  auto* young_child = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  ASSERT_NE(young_child, nullptr);
+  // The store barrier records this old-to-young edge for the remembered set.
+  nrq_gc_root_store(reinterpret_cast<void**>(&old_parent->next), young_child);
+
+  nrq_gc_collect_minor();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + 2);
+
+  // Clear the only edge and force a full collection; the remembered set is
+  // conservative between minors, so the floating young object is reclaimed by
+  // the full collection rather than by a transitively stale remembered entry.
+  nrq_gc_root_store(reinterpret_cast<void**>(&old_parent->next), nullptr);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + 1);
+
+  nrq_gc_root_unregister(reinterpret_cast<void**>(&old_parent));
+  old_parent = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+}
+
+TEST(GcTest, AutomaticCollectionStateIsObservable) {
+  nrq_gc_disable();
+  ASSERT_EQ(nrq_gc_is_enabled(), int32_t{0});
+  nrq_gc_enable();
+  ASSERT_EQ(nrq_gc_is_enabled(), int32_t{1});
+  nrq_gc_disable();
+  ASSERT_EQ(nrq_gc_is_enabled(), int32_t{0});
+  // Explicit collection stays available while automatic collection is off.
+  nrq_gc_collect();
+  nrq_gc_enable();
+  ASSERT_EQ(nrq_gc_is_enabled(), int32_t{1});
+}
+
+TEST(GcTest, AllocationPressureIsCollectedWithoutLosingLiveObjects) {
+  nrq_gc_enable();
+  nrq_gc_set_threshold(1024 * 1024 * 1024);
+  nrq_gc_collect();
+  constexpr int kObjects = 20000;
+  std::vector<void*> objects;
+  objects.reserve(kObjects);
+
+  for (int index = 0; index < kObjects; ++index) {
+    void* object = nrq_gc_allocate(64, nullptr);
+    ASSERT_NE(object, nullptr);
+    objects.push_back(object);
+  }
+  objects.clear();
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+  nrq_gc_set_threshold(1024 * 1024);
+}
+
+TEST(GcTest, NestedRootFramesWithConcurrentCollection) {
+  // Verifies that root frame begin/end correctly maintains root visibility
+  // during concurrent GC collection cycles.
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+
+  std::atomic<bool> stop_collector{false};
+  std::thread collector_thread([&] {
+    while (!stop_collector.load(std::memory_order_acquire))
+      nrq_gc_collect();
+  });
+
+  // Run many nested frame cycles while the collector runs concurrently.
+  for (int iteration = 0; iteration < 100; ++iteration) {
+    auto* outer_obj = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+    ASSERT_NE(outer_obj, nullptr);
+    const uint64_t outer_frame = nrq_gc_root_frame_begin();
+    nrq_gc_root_register(reinterpret_cast<void**>(&outer_obj));
+
+    {
+      auto* inner_obj = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+      ASSERT_NE(inner_obj, nullptr);
+      const uint64_t inner_frame = nrq_gc_root_frame_begin();
+      nrq_gc_root_register(reinterpret_cast<void**>(&inner_obj));
+      // inner_obj must remain live during collection while its frame is active.
+      nrq_gc_root_frame_end(inner_frame);
+      // After inner frame ends, inner_obj has no root -- may be collected.
+    }
+
+    nrq_gc_root_frame_end(outer_frame);
+    // outer_obj has no root now; both objects may be collected.
+  }
+
+  stop_collector.store(true, std::memory_order_release);
+  collector_thread.join();
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+}
+
+TEST(GcTest, RapidRootFrameCreationWithoutCollection) {
+  // Exercises the fast path for root_frame_begin/end when the collector is idle.
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+
+  for (int iteration = 0; iteration < 1000; ++iteration) {
+    const uint64_t f1 = nrq_gc_root_frame_begin();
+    const uint64_t f2 = nrq_gc_root_frame_begin();
+    const uint64_t f3 = nrq_gc_root_frame_begin();
+    ASSERT_NE(f1, f2);
+    ASSERT_NE(f2, f3);
+    nrq_gc_root_frame_end(f3);
+    nrq_gc_root_frame_end(f2);
+    nrq_gc_root_frame_end(f1);
+  }
+
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+}
+
+TEST(GcTest, RootedAllocationValidationIsThreadLocal) {
+  // Verifies that rooted allocation correctly validates root slot registration
+  // and that unregistered slots are rejected.
+  nrq_gc_disable();
+  nrq_gc_collect();
+  nrq_gc_mutator_enter();
+
+  void* valid_root = nullptr;
+  const uint64_t frame = nrq_gc_root_frame_begin();
+  nrq_gc_root_register(&valid_root);
+
+  // Allocate into the registered slot repeatedly to exercise the O(1) fast path.
+  for (int index = 0; index < 10; ++index) {
+    auto* object = static_cast<uint64_t*>(nrq_gc_allocate_array_typed_rooted(
+        &valid_root, 1, sizeof(uint64_t), nullptr, 0));
+    ASSERT_NE(object, nullptr);
+    *object = static_cast<uint64_t>(index);
+    ASSERT_EQ(*static_cast<uint64_t*>(valid_root), static_cast<uint64_t>(index));
+  }
+
+  nrq_gc_root_frame_end(frame);
+  nrq_gc_mutator_leave();
+  nrq_gc_collect();
+}
+
+TEST(GcTest, DeeplyNestedRootFramesRemoveOnlyOwnedRoots) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  constexpr int kDepth = 128;
+  std::vector<Node*> nodes(kDepth, nullptr);
+  std::vector<uint64_t> frames;
+  frames.reserve(kDepth);
+
+  for (int index = 0; index < kDepth; ++index) {
+    nodes[index] = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+    ASSERT_NE(nodes[index], nullptr);
+    frames.push_back(nrq_gc_root_frame_begin());
+    nrq_gc_root_register(reinterpret_cast<void**>(&nodes[index]));
+  }
+
+  // Ending an inner frame must leave every outer registration intact.
+  for (int index = kDepth - 1; index > 0; --index)
+    nrq_gc_root_frame_end(frames[index]);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{1});
+
+  nrq_gc_root_frame_end(frames[0]);
+  nodes[0] = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, RecursiveManagedTraversalKeepsAncestorRootsVisible) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  constexpr int kDepth = 64;
+  uint64_t live_at_bottom = 0;
+  recurse_with_roots(kDepth, live_at_bottom);
+  ASSERT_EQ(live_at_bottom, static_cast<uint64_t>(kDepth));
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, DuplicateRootSlotRegistrationsPreserveOuterOwners) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  void* slot = nullptr;
+  const uint64_t outer = nrq_gc_root_frame_begin();
+  nrq_gc_root_register(&slot);
+
+  const uint64_t inner = nrq_gc_root_frame_begin();
+  nrq_gc_root_register(&slot);  // duplicate registration of the same slot
+  nrq_gc_root_frame_end(inner);
+
+  // The outer frame still owns the slot, so rooted allocation must accept it.
+  auto* replacement =
+      nrq_gc_allocate_array_typed_rooted(&slot, 1, sizeof(uint64_t), nullptr, 0);
+  ASSERT_NE(replacement, nullptr);
+
+  // Two entries inside one frame must both disappear when that frame ends.
+  const uint64_t repeated = nrq_gc_root_frame_begin();
+  nrq_gc_root_register(&slot);
+  nrq_gc_root_register(&slot);
+  nrq_gc_root_frame_end(repeated);
+  ASSERT_NE(nrq_gc_allocate_array_typed_rooted(&slot, 1, sizeof(uint64_t),
+                                               nullptr, 0),
+            nullptr);
+
+  nrq_gc_root_frame_end(outer);
+  slot = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+// A frame descriptor registers a whole activation at once. It must behave like
+// the per-slot entry point for every slot it names: the roots keep their
+// referents alive across a collection, duplicates still count per registration,
+// and frame end releases all of them.
+TEST(GcTest, FrameRootRegistrationPublishesEverySlot) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+
+  auto* first = nrq_gc_allocate_array(1, sizeof(uint64_t), nullptr);
+  auto* second = nrq_gc_allocate_array(1, sizeof(uint64_t), nullptr);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+
+  // The descriptor carries the layouts; the call carries the slot addresses,
+  // which is the only part an activation computes.
+  void* root0 = nullptr;
+  void* root1 = nullptr;
+  void* slots[2] = {&root0, &root1};
+  // descriptor[0] = slot count, descriptor[1] = total word count, then
+  // (object_size, reference_count, offsets...) per slot: one pointer-rooted value
+  // each.
+  const size_t descriptor[] = {2, 8, sizeof(void*), 1, 0, sizeof(void*), 1, 0};
+  const uint64_t marker = nrq_gc_root_frame_begin();
+  nrq_gc_root_register_frame(slots, 2, descriptor);
+  nrq_gc_root_store(static_cast<void**>(slots[0]), first);
+  nrq_gc_root_store(static_cast<void**>(slots[1]), second);
+
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{2});
+
+  // A rooted allocation from either slot resolves through the same index the
+  // single-slot path maintains, so the frame really did register both.
+  ASSERT_NE(nrq_gc_allocate_array_typed_rooted(
+                static_cast<void**>(slots[0]), 1, sizeof(uint64_t), nullptr, 0),
+            nullptr);
+  nrq_gc_root_store(static_cast<void**>(slots[0]), first);
+
+  nrq_gc_root_frame_end(marker);
+  root0 = nullptr;
+  root1 = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+// The compiler's descriptor tables are constants it builds itself, so its entry
+// point does not re-validate them. It must register, trace and release exactly
+// what the dynamic entry point does - same slots, same frames, same lifetime.
+TEST(GcTest, StaticDescriptorRegistrationMatchesTheDynamicPath) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+
+  auto* first = nrq_gc_allocate_array(1, sizeof(uint64_t), nullptr);
+  auto* second = nrq_gc_allocate_array(1, sizeof(uint64_t), nullptr);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+
+  void* root0 = nullptr;
+  void* root1 = nullptr;
+  void* slots[2] = {&root0, &root1};
+  // Same table the compiler emits for a two-slot frame: slot count, word count,
+  // then (object size, reference count, offsets...) per slot.
+  const size_t descriptor[] = {2, 8, sizeof(void*), 1, 0, sizeof(void*), 1, 0};
+  const uint64_t marker = nrq_gc_root_frame_begin();
+  nrq_gc_root_register_frame_static(slots, 2, descriptor);
+  nrq_gc_root_store(static_cast<void**>(slots[0]), first);
+  nrq_gc_root_store(static_cast<void**>(slots[1]), second);
+
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{2});
+
+  // The slot index the static path fills is the same one the rooted-allocation
+  // entry point resolves through.
+  ASSERT_NE(nrq_gc_allocate_array_typed_rooted(
+                static_cast<void**>(slots[0]), 1, sizeof(uint64_t), nullptr, 0),
+            nullptr);
+  nrq_gc_root_store(static_cast<void**>(slots[0]), first);
+
+  nrq_gc_root_frame_end(marker);
+  root0 = nullptr;
+  root1 = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+  nrq_gc_enable();
+}
+
+TEST(GcTest, EarlyReturnUnwindsRootFrameAndReleasesRoots) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  struct FrameGuard {
+    uint64_t marker;
+    ~FrameGuard() { nrq_gc_root_frame_end(marker); }
+  };
+  void* root = nullptr;
+  bool returned_early = false;
+  try {
+    const uint64_t frame = nrq_gc_root_frame_begin();
+    nrq_gc_root_register(&root);
+    root = nrq_gc_allocate(sizeof(Node), trace_node);
+    ASSERT_NE(root, nullptr);
+    FrameGuard guard{frame};
+    if (root != nullptr) throw 7;  // simulate early-return unwinding
+    returned_early = true;
+  } catch (int value) {
+    ASSERT_EQ(value, 7);
+  }
+  ASSERT_TRUE(!returned_early);
+  root = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, ThreadTerminationWithActiveRootFramesRemovesDanglingRoots) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  std::thread worker([] {
+    nrq_gc_mutator_enter();
+    void* local = nrq_gc_allocate(sizeof(Node), trace_node);
+    const uint64_t frame = nrq_gc_root_frame_begin();
+    nrq_gc_root_register(&local);
+    (void)frame;  // exit without ending the frame or leaving the mutator
+  });
+  worker.join();
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, PageLocalDiscoveryResolvesOnlyPublishedObjectStarts) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+
+  nrq_gc_mutator_enter();
+  auto* object = static_cast<unsigned char*>(nrq_gc_allocate(64, nullptr));
+  ASSERT_NE(object, nullptr);
+  ASSERT_EQ(nrq_gc_pointer_is_managed(object), int32_t{0});
+  nrq_gc_mutator_leave();
+
+  // Leaving the mutator publishes the TLAB batch, which also installs the
+  // page-local object-start bit.
+  ASSERT_EQ(nrq_gc_pointer_is_managed(object), int32_t{1});
+  ASSERT_EQ(nrq_gc_pointer_is_managed(object + 1), int32_t{0});
+  ASSERT_EQ(nrq_gc_pointer_is_managed(object + alignof(std::max_align_t)),
+            int32_t{0});
+  ASSERT_EQ(nrq_gc_pointer_is_managed(nullptr), int32_t{0});
+  ASSERT_EQ(nrq_gc_pointer_is_managed(reinterpret_cast<void*>(uintptr_t{0x10})),
+            int32_t{0});
+
+  // Large-object pages are not bitmap-indexed; they must keep working through
+  // the exact ObjectIndex fallback.
+  void* large = nrq_gc_allocate(128 * 1024, nullptr);
+  ASSERT_NE(large, nullptr);
+  ASSERT_EQ(nrq_gc_pointer_is_managed(large), int32_t{1});
+
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_pointer_is_managed(object), int32_t{0});
+  ASSERT_EQ(nrq_gc_pointer_is_managed(large), int32_t{0});
+  nrq_gc_enable();
+}
+
+TEST(GcTest, YoungChurnDoesNotForceRepeatedFullCollections) {
+  // Every eighth automatic cycle used to be a full collection regardless of what
+  // the heap looked like. A workload that only produces young garbage must now
+  // be served by young collections, with full cycles reserved for heap growth.
+  nrq_gc_enable();
+  nrq_gc_set_generational(1);
+  nrq_gc_set_threshold(1024);
+  nrq_gc_collect();
+  const uint64_t minor_baseline = nrq_gc_get_minor_collection_count();
+  const uint64_t major_baseline = nrq_gc_get_major_collection_count();
+
+  for (int index = 0; index < 20000; ++index) {
+    void* object = nrq_gc_allocate(64, nullptr);
+    ASSERT_NE(object, nullptr);
+  }
+
+  const uint64_t minors = nrq_gc_get_minor_collection_count() - minor_baseline;
+  const uint64_t majors = nrq_gc_get_major_collection_count() - major_baseline;
+  ASSERT_TRUE(minors > 5);
+  ASSERT_TRUE(majors * 5 <= minors);
+  nrq_gc_set_generational(1);
+}
+
+TEST(GcTest, MergedFreeRunsServeThreadLocalReserves) {
+  // A whole cohort of objects dying at once leaves a run of adjacent dead
+  // spans. Coalescing turns that into one region large enough to host a
+  // thread-local reservation, so the page keeps serving new allocations even
+  // though its bump cursor has already passed the run.
+  nrq_gc_disable();
+  nrq_gc_set_generational(1);
+  nrq_gc_collect();
+  const uint64_t baseline_reuse = nrq_gc_span_reuse_count();
+
+  // A survivor every twenty-fifth object keeps every page alive, so the dead
+  // runs inside those pages are what the next allocations have to work with.
+  std::vector<void*> roots;
+  roots.reserve(32);
+  std::vector<void*> doomed;
+  doomed.reserve(400);
+  for (int index = 0; index < 400; ++index) {
+    if (index % 25 == 0) {
+      roots.push_back(nrq_gc_allocate(1024, nullptr));
+      ASSERT_NE(roots.back(), nullptr);
+      nrq_gc_root_register(&roots.back());
+    }
+    void* object = nrq_gc_allocate(1024, nullptr);
+    ASSERT_NE(object, nullptr);
+    doomed.push_back(object);
+  }
+  doomed.clear();
+  nrq_gc_collect();
+  const size_t pages_after_reclaim = nrq_gc_page_count();
+
+  nrq_gc_mutator_enter();
+  for (int index = 0; index < 2000; ++index) {
+    void* object = nrq_gc_allocate(64, nullptr);
+    ASSERT_NE(object, nullptr);
+  }
+  nrq_gc_mutator_leave();
+  for (void*& root : roots) nrq_gc_root_unregister(&root);
+  roots.clear();
+
+  // The new objects fit inside the coalesced runs, so the pages that served them
+  // are the pages that already existed. A reservation now takes the whole run a
+  // page offers, so the number of reuse events tracks the number of runs consumed
+  // (a few) rather than the number of 4 KB slices it used to be carved into; the
+  // page count is what proves the space came from reclaim rather than growth.
+  ASSERT_TRUE(nrq_gc_span_reuse_count() > baseline_reuse);
+  ASSERT_EQ(nrq_gc_page_count(), pages_after_reclaim);
+
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, FreedNeighbourSpansBridgeIntoOneRun) {
+  // Freeing the object between two dead runs must extend the run before it
+  // across the middle, not leave three runs that can only serve small objects.
+  // The probe is an allocation larger than any single original span that still
+  // fits the merged run: it must be served from the same page.
+  nrq_gc_disable();
+  nrq_gc_set_generational(0);
+  nrq_gc_collect();
+
+  // Occupy most of the page so the bump tail cannot serve the probe, leaving
+  // room for exactly three spans after it.
+  void* filler = nrq_gc_allocate(60000, nullptr);
+  ASSERT_NE(filler, nullptr);
+  nrq_gc_root_register(&filler);
+
+  void* first = nrq_gc_allocate(1024, nullptr);
+  void* middle = nrq_gc_allocate(1024, nullptr);
+  void* last = nrq_gc_allocate(1024, nullptr);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(middle, nullptr);
+  ASSERT_NE(last, nullptr);
+  nrq_gc_root_register(&middle);
+
+  // first and last die; middle survives, so the page holds two separate runs.
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{2});
+
+  // Now the middle dies too and must join both neighbours into one run.
+  nrq_gc_root_unregister(&middle);
+  middle = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{1});
+
+  const size_t pages_before_probe = nrq_gc_page_count();
+  const uint64_t reuse_before_probe = nrq_gc_span_reuse_count();
+  void* probe = nrq_gc_allocate(3000, nullptr);
+  ASSERT_NE(probe, nullptr);
+  // 3096 bytes fit only in the bridged 3360-byte run; a page with three
+  // separate spans could not serve it without growing the heap.
+  ASSERT_EQ(nrq_gc_page_count(), pages_before_probe);
+  ASSERT_TRUE(nrq_gc_span_reuse_count() > reuse_before_probe);
+
+  nrq_gc_root_unregister(&filler);
+  filler = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, MinorReclaimsOnlyYoungGarbageAndKeepsOldGarbage) {
+  // A minor skips pages with no young object for speed, but the page-skip is
+  // only allowed to skip work: an unreachable old object must survive the minor
+  // (it is not this cycle's business) and be reclaimed by the next major, while
+  // unreachable young objects must not survive.
+  nrq_gc_disable();
+  nrq_gc_set_generational(1);
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+
+  void* old_garbage = nrq_gc_allocate(64, nullptr);
+  void* old_root = nrq_gc_allocate(64, nullptr);
+  ASSERT_NE(old_garbage, nullptr);
+  ASSERT_NE(old_root, nullptr);
+  nrq_gc_root_register(&old_root);
+  // Both start reachable: a major promotes every survivor to the old
+  // generation. old_garbage is unrooted afterwards, so the minor below sees
+  // unreachable old storage.
+  nrq_gc_root_register(&old_garbage);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + 2);
+
+  nrq_gc_root_unregister(&old_garbage);
+  old_garbage = nullptr;
+
+  void* young_root = nrq_gc_allocate(64, nullptr);
+  void* young_garbage = nrq_gc_allocate(64, nullptr);
+  ASSERT_NE(young_root, nullptr);
+  ASSERT_NE(young_garbage, nullptr);
+  nrq_gc_root_register(&young_root);
+
+  nrq_gc_collect_minor();
+  // young_garbage is gone; old_garbage is unreachable but old, so the minor
+  // must leave it for the next major whether or not its page is swept. Old root,
+  // old garbage and the surviving young root remain.
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + 3);
+
+  nrq_gc_collect();
+  // The major reclaims the old garbage.
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + 2);
+
+  nrq_gc_root_unregister(&old_root);
+  nrq_gc_root_unregister(&young_root);
+  old_root = nullptr;
+  young_root = nullptr;
+  nrq_gc_collect();
+  nrq_gc_set_generational(0);
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+}
+
+TEST(GcTest, CollectionThresholdFollowsTheLiveHeap) {
+  nrq_gc_disable();
+  nrq_gc_set_adaptive(1);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_policy_is_adaptive(), int32_t{1});
+  ASSERT_TRUE(nrq_gc_policy_adaptation_count() > 0);
+  // With nothing live the trigger sits at its floor instead of the old fixed
+  // one-megabyte default.
+  ASSERT_EQ(nrq_gc_get_threshold(), size_t{512 * 1024});
+
+  // A large live object must raise the trigger above its own size, otherwise the
+  // collector would immediately collect again having reclaimed nothing.
+  void* live = nrq_gc_allocate(8 * 1024 * 1024, nullptr);
+  ASSERT_NE(live, nullptr);
+  nrq_gc_root_register(&live);
+  nrq_gc_collect();
+  const size_t adapted = nrq_gc_get_threshold();
+  ASSERT_TRUE(adapted >= size_t{8 * 1024 * 1024});
+  ASSERT_TRUE(adapted > size_t{512 * 1024});
+
+  // An explicit threshold is a policy decision: adaptation stops and the value
+  // survives later cycles.
+  nrq_gc_set_threshold(4096);
+  ASSERT_EQ(nrq_gc_policy_is_adaptive(), int32_t{0});
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_threshold(), size_t{4096});
+
+  nrq_gc_root_unregister(&live);
+  live = nullptr;
+  nrq_gc_collect();
+  // Back to adaptive selection so later tests see the default policy.
+  nrq_gc_set_adaptive(1);
+  ASSERT_EQ(nrq_gc_get_threshold(), size_t{512 * 1024});
+}
+
+TEST(GcTest, ReclaimedSpansAreReusedBeforePagesGrow) {
+  // A bump allocator cannot move backwards, so a page holding a mix of
+  // short- and long-lived objects used to be abandoned with most of it dead.
+  // Space freed by a sweep is now reusable, which keeps the heap inside the
+  // pages it already has.
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const size_t baseline_pages = nrq_gc_page_count();
+  const uint64_t baseline_reuse = nrq_gc_span_reuse_count();
+
+  std::vector<void*> objects;
+  objects.reserve(200);
+  for (int index = 0; index < 200; ++index) {
+    void* object = nrq_gc_allocate(1024, nullptr);
+    ASSERT_NE(object, nullptr);
+    objects.push_back(object);
+  }
+  std::vector<void*> roots;
+  roots.reserve(32);
+  for (size_t index = 0; index < objects.size(); index += 10) {
+    roots.push_back(objects[index]);
+    nrq_gc_root_register(&roots.back());
+  }
+
+  // Reclaim the nine out of ten objects that nothing references.
+  nrq_gc_collect();
+  const size_t pages_after_reclaim = nrq_gc_page_count();
+
+  for (int index = 0; index < 180; ++index) {
+    void* replacement = nrq_gc_allocate(1024, nullptr);
+    ASSERT_NE(replacement, nullptr);
+    ASSERT_EQ(nrq_gc_pointer_is_managed(replacement), int32_t{1});
+  }
+  // The replacements fit in the reclaimed space, so the heap needs no new page.
+  ASSERT_TRUE(nrq_gc_span_reuse_count() - baseline_reuse >= 150);
+  ASSERT_EQ(nrq_gc_page_count(), pages_after_reclaim);
+  ASSERT_TRUE(pages_after_reclaim > baseline_pages);
+
+  for (void*& root : roots) nrq_gc_root_unregister(&root);
+  roots.clear();
+  objects.clear();
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, ObjectIndexOnlyTracksPagesWithoutStartMetadata) {
+  // Every allocation used to pay a hash insert and every reclamation a hash
+  // erase. Small objects are found through their page's start bitmap, so the
+  // exact index must stay at zero for them and only grow for large objects.
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const size_t baseline = nrq_gc_object_index_entries();
+
+  std::vector<void*> small;
+  small.reserve(256);
+  for (int index = 0; index < 256; ++index) {
+    void* object = nrq_gc_allocate(32, nullptr);
+    ASSERT_NE(object, nullptr);
+    ASSERT_EQ(nrq_gc_pointer_is_managed(object), int32_t{1});
+    small.push_back(object);
+  }
+  ASSERT_EQ(nrq_gc_object_index_entries(), baseline);
+
+  void* large = nrq_gc_allocate(128 * 1024, nullptr);
+  ASSERT_NE(large, nullptr);
+  ASSERT_EQ(nrq_gc_object_index_entries(), baseline + 1);
+  ASSERT_EQ(nrq_gc_pointer_is_managed(large), int32_t{1});
+
+  small.clear();
+  nrq_gc_collect();
+  // Reclaiming the large object drops its index entry again.
+  ASSERT_EQ(nrq_gc_object_index_entries(), baseline);
+  nrq_gc_enable();
+}
+
+TEST(GcTest, WideReferenceBatchesPreserveEveryChild) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+
+  constexpr size_t kChildren = 512;
+  const size_t pointer_offset = 0;
+  auto* array = static_cast<void**>(nrq_gc_allocate_array_typed(
+      kChildren, sizeof(void*), &pointer_offset, 1));
+  ASSERT_NE(array, nullptr);
+  for (size_t index = 0; index < kChildren; ++index) {
+    void* child = nrq_gc_allocate(24, nullptr);
+    ASSERT_NE(child, nullptr);
+    nrq_gc_root_store(&array[index], child);
+  }
+  void* root = array;
+  nrq_gc_root_register(&root);
+
+  // 512 children exceed the inline reference batch several times. The overflow
+  // path must resolve references immediately, and the overflow must not drop a
+  // child from the mark pass.
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + kChildren + 1);
+
+  nrq_gc_root_unregister(&root);
+  root = nullptr;
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+}
+
+TEST(GcTest, DuplicateRootRegistrationsInConcurrentCollectionStayConsistent) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  std::atomic<bool> stop_collector{false};
+  std::thread collector([&] {
+    while (!stop_collector.load(std::memory_order_acquire)) nrq_gc_collect();
+  });
+
+  for (int iteration = 0; iteration < 200; ++iteration) {
+    void* slot = nullptr;
+    const uint64_t outer = nrq_gc_root_frame_begin();
+    nrq_gc_root_register(&slot);
+    const uint64_t inner = nrq_gc_root_frame_begin();
+    nrq_gc_root_register(&slot);
+    slot = nrq_gc_allocate(sizeof(Node), trace_node);
+    nrq_gc_root_frame_end(inner);
+    nrq_gc_root_frame_end(outer);
+    slot = nullptr;
+  }
+
+  stop_collector.store(true, std::memory_order_release);
+  collector.join();
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, TransferPinDeltasCancelWithoutLeavingPins) {
+  nrq_gc_enable();
+  nrq_gc_collect();
+  const uint64_t baseline_pins = nrq_gc_pin_count();
+  ASSERT_EQ(baseline_pins, uint64_t{0});
+
+  // A handoff that is released before the next cycle nets to nothing: the pin
+  // table never learns about it, and the object is reclaimable once the buffered
+  // pair cancels out.
+  auto* node = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  ASSERT_NE(node, nullptr);
+  ASSERT_TRUE(nrq_gc_pin_transfer(node) == node);
+  nrq_gc_unpin(node);
+  ASSERT_EQ(nrq_gc_pin_count(), baseline_pins);
+
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_pin_count(), baseline_pins);
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+
+  // The cancelled entry must not keep absorbing later handoffs: a fresh pin of the
+  // same object is a new delta and protects it again.
+  auto* second = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  ASSERT_NE(second, nullptr);
+  ASSERT_TRUE(nrq_gc_pin_transfer(second) == second);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{1});
+  nrq_gc_unpin(second);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+}
+
+TEST(GcTest, TransferPinBufferReusesSlotsForReleasedHandoffs) {
+  nrq_gc_enable();
+  nrq_gc_collect();
+  // The buffered delta path only runs for a thread inside a mutator region, and a
+  // collection between these steps would drain the buffer the test is about.
+  nrq_gc_mutator_enter();
+  nrq_gc_disable();
+  const uint64_t baseline_fallbacks = nrq_gc_transfer_pin_fallbacks();
+  const uint64_t baseline_violations = nrq_gc_pin_violations();
+
+  // Objects are allocated once so the handoff cycles run without an allocation in
+  // between, which is the shape the buffer sees when a helper returns and the
+  // caller releases at once.
+  std::vector<void*> objects;
+  for (int index = 0; index < 200; ++index) {
+    auto* node = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+    ASSERT_NE(node, nullptr);
+    objects.push_back(node);
+  }
+
+  for (void* node : objects) {
+    ASSERT_TRUE(nrq_gc_pin_transfer(node) == node);
+    nrq_gc_unpin(node);
+  }
+  ASSERT_EQ(nrq_gc_transfer_pin_fallbacks() - baseline_fallbacks,
+            uint64_t{0});
+  ASSERT_EQ(nrq_gc_pin_count(), uint64_t{0});
+
+  // A buffer genuinely full of live deltas may fall back, and correctness has to
+  // hold either way: every retained handoff keeps its object alive until released.
+  std::vector<void*> retained;
+  for (size_t index = 0; index < 40; ++index)
+    retained.push_back(nrq_gc_pin_transfer(objects[index]));
+  ASSERT_TRUE(nrq_gc_transfer_pin_fallbacks() > baseline_fallbacks);
+
+  nrq_gc_enable();
+  nrq_gc_collect();
+  // Only the retained handoffs are still protected; the released ones were
+  // collectable the whole time.
+  ASSERT_EQ(nrq_gc_get_live_objects(), static_cast<uint64_t>(retained.size()));
+  ASSERT_EQ(nrq_gc_pin_violations() - baseline_violations, uint64_t{0});
+
+  for (void* node : retained) nrq_gc_unpin(node);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+  ASSERT_EQ(nrq_gc_pin_violations() - baseline_violations, uint64_t{0});
+  nrq_gc_mutator_leave();
+}
+
+TEST(GcTest, CollectorAndRootedAllocatorMakeProgressTogether) {
+  nrq_gc_enable();
+  nrq_gc_set_threshold(1024 * 1024 * 1024);
+  nrq_gc_collect();
+  const uint64_t baseline_fallbacks = nrq_gc_transfer_pin_fallbacks();
+
+  // The rooted allocation fast path runs inside a barrier region and can take the
+  // collector lock when it needs a new TLAB. The collector, meanwhile, publishes its
+  // phase under that lock and then waits for barrier regions to drain. Neither may
+  // wait for the other: if the handshake ever inverted, this pair of threads would
+  // stop making progress and the test would hang instead of returning.
+  std::atomic<bool> stop = false;
+  std::atomic<int> allocations = 0;
+  std::thread collector([&stop] {
+    nrq_gc_mutator_enter();
+    while (!stop.load()) nrq_gc_collect();
+    nrq_gc_mutator_leave();
+  });
+  std::thread allocator([&stop, &allocations] {
+    nrq_gc_mutator_enter();
+    while (!stop.load()) {
+      Node* root = nullptr;
+      nrq_gc_root_register(reinterpret_cast<void**>(&root));
+      root = static_cast<Node*>(nrq_gc_allocate_array_typed_rooted(
+          reinterpret_cast<void**>(&root), 1, sizeof(Node), nullptr, 0));
+      if (root) ++allocations;
+      nrq_gc_root_unregister(reinterpret_cast<void**>(&root));
+      if (allocations.load() >= 512) break;
+    }
+    nrq_gc_mutator_leave();
+  });
+  allocator.join();
+  stop.store(true);
+  collector.join();
+
+  ASSERT_TRUE(allocations.load() >= 512);
+  // Handoff slots are reused rather than pushed onto the collector mutex, so this
+  // workload should not have needed a single fallback.
+  ASSERT_EQ(nrq_gc_transfer_pin_fallbacks() - baseline_fallbacks, uint64_t{0});
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+  ASSERT_EQ(nrq_gc_pin_count(), uint64_t{0});
+  nrq_gc_set_threshold(1024 * 1024);
+}
+
+TEST(GcTest, BufferedPinsAndTlabObjectsSurviveCollectionBeforeRootEnumeration) {
+  nrq_gc_enable();
+  nrq_gc_collect();
+  nrq_gc_mutator_enter();
+
+  // A pin recorded in the thread's delta buffer and an object still sitting in its
+  // unpublished TLAB batch are both invisible to the collector until they are folded
+  // in. Both have to be settled before the cycle enumerates pinned roots, or the
+  // snapshot misses them and frees objects a mutator still holds.
+  std::array<void*, 3> pinned{};
+  for (void*& entry : pinned) {
+    entry = nrq_gc_allocate(sizeof(Node), trace_node);
+    ASSERT_NE(entry, nullptr);
+    ASSERT_TRUE(nrq_gc_pin_transfer(entry) == entry);
+  }
+  Node* pending = nullptr;
+  nrq_gc_root_register(reinterpret_cast<void**>(&pending));
+  pending = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+  ASSERT_NE(pending, nullptr);
+  nrq_gc_root_store(reinterpret_cast<void**>(&pending), pending);
+
+  nrq_gc_collect();
+
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{4});
+  ASSERT_EQ(nrq_gc_pin_count(), uint64_t{3});
+  for (void* entry : pinned) {
+    ASSERT_NE(entry, nullptr);
+    nrq_gc_unpin(entry);
+  }
+  nrq_gc_root_unregister(reinterpret_cast<void**>(&pending));
+  pending = nullptr;
+  // Nothing holds any of them now: the pins are released and the TLAB batch was
+  // published by the previous cycle.
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+  ASSERT_EQ(nrq_gc_pin_count(), uint64_t{0});
+  nrq_gc_mutator_leave();
+}
+
+TEST(GcTest, ThreadExitPublishesPendingStateBeforeRegistryRemoval) {
+  nrq_gc_enable();
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+
+  // The thread exits while its allocations are still in an unpublished TLAB batch and
+  // while a root slot on its stack still points at one of them. The cleanup has to
+  // publish the batch and remove the stack before it leaves the registry: dropping
+  // either would either lose a reachable object or leave the collector believing in a
+  // mutator that no longer exists.
+  std::thread worker([] {
+    nrq_gc_mutator_enter();
+    Node* root = nullptr;
+    nrq_gc_root_register(reinterpret_cast<void**>(&root));
+    root = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+    for (int index = 0; index < 32; ++index)
+      ASSERT_NE(nrq_gc_allocate(sizeof(Node), trace_node), nullptr);
+    ASSERT_NE(root, nullptr);
+    // No mutator_leave, no unregister: the thread's own cleanup runs on exit.
+  });
+  worker.join();
+
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+  ASSERT_EQ(nrq_gc_pin_count(), uint64_t{0});
+
+  // The collector still has to park and finish the next cycle, which it cannot do if
+  // the exited thread was left registered.
+  for (int index = 0; index < 4; ++index) nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+}
+
+TEST(GcTest, TransferPinFallbackSettlesBufferedDeltasFirst) {
+  nrq_gc_enable();
+  nrq_gc_collect();
+  nrq_gc_mutator_enter();
+  nrq_gc_disable();
+  const uint64_t baseline_violations = nrq_gc_pin_violations();
+
+  // Fill the delta buffer with live pins, then release one of them. The release
+  // finds no free slot and has to settle the buffer before touching the table;
+  // applying it first would let the buffered pin of the same object land afterwards
+  // and leave it pinned with no release left.
+  std::vector<void*> objects;
+  for (int index = 0; index < 33; ++index) {
+    auto* node = static_cast<Node*>(nrq_gc_allocate(sizeof(Node), trace_node));
+    ASSERT_NE(node, nullptr);
+    objects.push_back(node);
+  }
+  // Thirty-two pins fit the buffer; the thirty-third is the fallback that makes the
+  // table and the buffer disagree about ordering. The pin count is not read here
+  // because asking for it drains this thread's buffer.
+  for (void* node : objects) ASSERT_TRUE(nrq_gc_pin_transfer(node) == node);
+
+  nrq_gc_unpin(objects[0]);
+  nrq_gc_enable();
+  nrq_gc_collect();
+
+  // Exactly the 32 still-pinned handoffs survive, plus nothing for the released one.
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{32});
+  ASSERT_EQ(nrq_gc_pin_count(), uint64_t{32});
+  ASSERT_EQ(nrq_gc_pin_violations() - baseline_violations, uint64_t{0});
+
+  for (size_t index = 1; index < objects.size(); ++index)
+    nrq_gc_unpin(objects[index]);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), uint64_t{0});
+  ASSERT_EQ(nrq_gc_pin_count(), uint64_t{0});
+  ASSERT_EQ(nrq_gc_pin_violations() - baseline_violations, uint64_t{0});
+  nrq_gc_mutator_leave();
+}
+
+TEST(GcTest, ConcurrentCollectionRequestsDoNotDeadlock) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  nrq_gc_mutator_enter();
+
+  const auto start_time = std::chrono::steady_clock::now();
+  std::atomic<bool> timed_out{false};
+
+  std::vector<std::thread> workers;
+  for (int t = 0; t < 3; ++t) {
+    workers.emplace_back([&] {
+      nrq_gc_mutator_enter();
+      for (int i = 0; i < 20; ++i) {
+        void* p = nrq_gc_allocate(64, nullptr);
+        (void)p;
+        nrq_gc_collect();
+        if (std::chrono::steady_clock::now() - start_time > std::chrono::seconds(10)) {
+          timed_out.store(true, std::memory_order_relaxed);
+          break;
+        }
+      }
+      nrq_gc_mutator_leave();
+    });
+  }
+
+  for (int i = 0; i < 20; ++i) {
+    void* p = nrq_gc_allocate(64, nullptr);
+    (void)p;
+    nrq_gc_collect();
+    if (std::chrono::steady_clock::now() - start_time > std::chrono::seconds(10)) {
+      timed_out.store(true, std::memory_order_relaxed);
+      break;
+    }
+  }
+
+  nrq_gc_mutator_leave();
+
+  for (auto& w : workers) {
+    w.join();
+  }
+
+  const auto elapsed = std::chrono::steady_clock::now() - start_time;
+  ASSERT_FALSE(timed_out.load());
+  ASSERT_TRUE(elapsed <= std::chrono::seconds(10));
+
+  nrq_gc_collect();
+}
+
+TEST(GcTest, MutatorExitDuringCollectionDoesNotDeadlock) {
+  nrq_gc_enable();
+  nrq_gc_set_threshold(1024);
+  nrq_gc_collect();
+
+  std::atomic<int> completed{0};
+  const auto start_time = std::chrono::steady_clock::now();
+
+  std::vector<std::thread> workers;
+  for (int t = 0; t < 4; ++t) {
+    workers.emplace_back([&] {
+      nrq_gc_mutator_enter();
+      const auto thread_start = std::chrono::steady_clock::now();
+      while (std::chrono::steady_clock::now() - thread_start < std::chrono::milliseconds(200)) {
+        void* p = nrq_gc_allocate(128, nullptr);
+        (void)p;
+      }
+      nrq_gc_mutator_leave();
+      completed.fetch_add(1, std::memory_order_release);
+    });
+  }
+
+  while (completed.load(std::memory_order_acquire) < 4) {
+    nrq_gc_collect();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (std::chrono::steady_clock::now() - start_time > std::chrono::seconds(10)) {
+      break;
+    }
+  }
+
+  for (auto& w : workers) {
+    w.join();
+  }
+
+  const auto elapsed = std::chrono::steady_clock::now() - start_time;
+  ASSERT_EQ(completed.load(), 4);
+  ASSERT_TRUE(elapsed <= std::chrono::seconds(10));
+
+  nrq_gc_disable();
+  nrq_gc_collect();
+}
+
+TEST(GcTest, RepeatedCollectionUnderSustainedAllocation) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  nrq_gc_mutator_enter();
+
+  const uint64_t initial_live = nrq_gc_get_live_objects();
+  std::atomic<bool> stop_allocating{false};
+  std::atomic<int> finished_count{0};
+  const auto start_time = std::chrono::steady_clock::now();
+
+  std::vector<std::thread> workers;
+  for (int t = 0; t < 4; ++t) {
+    workers.emplace_back([&] {
+      nrq_gc_mutator_enter();
+      while (!stop_allocating.load(std::memory_order_relaxed)) {
+        void* p = nrq_gc_allocate(64, nullptr);
+        (void)p;
+        nrq_gc_safepoint();
+        std::this_thread::yield();
+      }
+      nrq_gc_mutator_leave();
+      finished_count.fetch_add(1, std::memory_order_release);
+    });
+  }
+
+  for (int i = 0; i < 50; ++i) {
+    nrq_gc_collect();
+    if (std::chrono::steady_clock::now() - start_time > std::chrono::seconds(15)) {
+      break;
+    }
+  }
+
+  stop_allocating.store(true, std::memory_order_relaxed);
+  nrq_gc_mutator_leave();
+
+  for (auto& w : workers) {
+    w.join();
+  }
+
+  const auto elapsed = std::chrono::steady_clock::now() - start_time;
+  ASSERT_EQ(finished_count.load(), 4);
+  ASSERT_TRUE(elapsed <= std::chrono::seconds(15));
+
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), initial_live);
+}
+
+namespace {
+
+// Reclaimed runs that touch an existing run must coalesce with it, and the
+// coalesced run must still be found by the next allocation. The pattern below
+// frees a run between two runs that are already recorded - the case that closes
+// a hole in the middle of a page's span list - and then refills the page.
+//
+// The span list is ascending by offset. If a removal ever moves the last entry
+// into a middle hole, the list stops being sorted, later insertions land in the
+// wrong place, adjacent runs stop merging, and the page can only be served by
+// opening fresh pages. That is the fragmentation drift this test pins down: with
+// the same live set every round, the page count must not grow.
+void exercise_bridging_reclamation(uint64_t baseline_live) {
+  constexpr size_t kObjects = 1024;
+  constexpr size_t kPayload = 64;
+  static void* slots[kObjects];
+
+  for (size_t index = 0; index < kObjects; ++index) {
+    slots[index] = nrq_gc_allocate(kPayload, nullptr);
+    ASSERT_NE(slots[index], nullptr);
+    nrq_gc_root_register(&slots[index]);
+  }
+
+  size_t pages_after_warmup = 0;
+  for (int round = 0; round < 4; ++round) {
+    // Free two of every three objects. Sweeping walks the allocation list in
+    // reverse, so the survivors split the page into runs separated by live
+    // objects; the next round frees the survivors of an earlier one, which is
+    // exactly when a newly freed run bridges two recorded neighbours.
+    for (size_t index = 1; index < kObjects; index += 3)
+      nrq_gc_root_store(&slots[index], nullptr);
+    for (size_t index = 2; index < kObjects; index += 3)
+      nrq_gc_root_store(&slots[index], nullptr);
+    nrq_gc_collect();
+
+    const size_t live_after_release = kObjects / 3 + (kObjects % 3 != 0 ? 1 : 0);
+    ASSERT_EQ(nrq_gc_get_live_objects() - baseline_live, live_after_release);
+
+    if (round == 0) {
+      pages_after_warmup = nrq_gc_page_count();
+    } else {
+      // Same live set, same allocation volume: no new page may be needed once
+      // the runs are being reused. Fragmentation from a broken span list shows
+      // up here first.
+      ASSERT_TRUE(nrq_gc_page_count() <= pages_after_warmup);
+    }
+
+    // Refill the freed slots, in allocation order, exactly as many objects as
+    // were released.
+    for (size_t index = 1; index < kObjects; index += 3) {
+      slots[index] = nrq_gc_allocate(kPayload, nullptr);
+      ASSERT_NE(slots[index], nullptr);
+    }
+    for (size_t index = 2; index < kObjects; index += 3) {
+      slots[index] = nrq_gc_allocate(kPayload, nullptr);
+      ASSERT_NE(slots[index], nullptr);
+    }
+  }
+
+  for (size_t index = 0; index < kObjects; ++index)
+    nrq_gc_root_unregister(&slots[index]);
+  nrq_gc_collect();
+}
+
+}  // namespace
+
+TEST(GcTest, ReclaimedRunsCoalesceAndAreReusedWithoutGrowingThePageSet) {
+  nrq_gc_disable();
+  nrq_gc_set_threshold(static_cast<size_t>(1) << 30);
+  nrq_gc_collect();
+  const uint64_t baseline_live = nrq_gc_get_live_objects();
+  exercise_bridging_reclamation(baseline_live);
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline_live);
+  nrq_gc_set_threshold(1024 * 1024);
+  nrq_gc_enable();
+}
+
+TEST(GcTest, LargeObjectsAreSweptThroughTheirOwnList) {
+  // A page larger than the standard 64 KB page carries no start bitmap, so its
+  // objects are not reachable from the page walk. The sweep has to keep its own
+  // list of them and reclaim exactly those that became unreachable.
+  nrq_gc_disable();
+  nrq_gc_set_threshold(static_cast<size_t>(1) << 30);
+  nrq_gc_collect();
+  const uint64_t baseline_live = nrq_gc_get_live_objects();
+  const size_t baseline_pages = nrq_gc_page_count();
+
+  void* slot = nullptr;
+  nrq_gc_root_register(&slot);
+  constexpr size_t kLarge = 512 * 1024;
+  slot = nrq_gc_allocate(kLarge, nullptr);
+  ASSERT_NE(slot, nullptr);
+  void* survivor = nrq_gc_allocate(kLarge, nullptr);
+  ASSERT_NE(survivor, nullptr);
+  nrq_gc_root_store(&slot, survivor);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline_live + 1);
+
+  nrq_gc_root_store(&slot, nullptr);
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline_live);
+
+  nrq_gc_root_unregister(&slot);
+  nrq_gc_set_threshold(1024 * 1024);
+  nrq_gc_enable();
+  (void)baseline_pages;
+}

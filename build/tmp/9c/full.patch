@@ -1,0 +1,650 @@
+diff --git a/compiler/include/nirqoba/TIR/LifetimeAnalysis.h b/compiler/include/nirqoba/TIR/LifetimeAnalysis.h
+index 3fa5a98..f776d7a 100644
+--- a/compiler/include/nirqoba/TIR/LifetimeAnalysis.h
++++ b/compiler/include/nirqoba/TIR/LifetimeAnalysis.h
+@@ -123,25 +123,38 @@ struct BoundedCallResult {
+   std::unordered_set<int> aliases;
+ };
+ 
+-// Which callees may be served from their caller's arena, and the call sites that
+-// must supply it.
++// Which callees take their caller's arena for the storage they return, and the
++// call sites that supply it.
+ //
+-// Promotion is all-or-nothing per callee. A callee whose returned storage escapes
+-// at one call site cannot take an arena there, and since its signature cannot mean
+-// two different things at two call sites, it is promoted only when every call in
+-// the module bounds the result. One escaped caller is enough to leave the
+-// function on the general allocator for everyone.
++// One signature serves every call site, so a callee that returns fresh storage
++// always gains the trailing handle as long as a single caller bounds the result.
++// The handle is therefore nullable: a bounded caller passes the arena it created,
++// an escaping caller passes null, and the callee picks its allocator from the
++// handle at runtime. That is what lets one call site use the arena while another
++// keeps the general allocator, which is the case a per-function decision cannot
++// express.
+ struct CallSiteArenaPlan {
+   // Callees that take a trailing arena handle instead of allocating from the
+   // general allocator for the storage they return.
+   std::unordered_set<std::string> promoted_callees;
++  // Of those, the callees that also have a call site which does not bound the
++  // result: their body checks the handle rather than assuming one arrived.
++  std::unordered_set<std::string> partially_promoted;
+   // Call sites per caller function: the ones whose handle the promoted callee
+   // will read. Keyed by caller name because TIR values are per function.
+   std::unordered_map<std::string, std::vector<BoundedCallResult>> call_sites;
++  // Call sites of promoted callees that pass a null handle, keyed by caller name:
++  // the result value of each call. These are the sites the callee falls back to
++  // the general allocator for.
++  std::unordered_map<std::string, std::unordered_set<int>> escaping_call_results;
+ 
+   bool promoted(const std::string& callee) const {
+     return promoted_callees.count(callee) != 0;
+   }
++
++  bool partial(const std::string& callee) const {
++    return partially_promoted.count(callee) != 0;
++  }
+ };
+ 
+ // Classifies the call sites of this module whose returned storage stays in the
+diff --git a/compiler/lib/Lowering/TirToMlir.cpp b/compiler/lib/Lowering/TirToMlir.cpp
+index 446374d..8f32475 100644
+--- a/compiler/lib/Lowering/TirToMlir.cpp
++++ b/compiler/lib/Lowering/TirToMlir.cpp
+@@ -1604,7 +1604,8 @@ class FunctionTranslator {
+                      std::vector<RegionSelection> regions,
+                      int caller_arena_arg_index,
+                      std::unordered_set<int> arena_param_sites,
+-                     std::unordered_map<int, std::size_t> arena_call_regions)
++                     std::unordered_map<int, std::size_t> arena_call_regions,
++                     std::unordered_set<std::string> promoted_callees)
+       : module_(module), tir_fn_(tir_fn), func_op_(func_op),
+         builder_(builder), ctx_(ctx), diag_(diag), fast_math_(fast_math),
+         configuration_(configuration),
+@@ -1615,6 +1616,7 @@ class FunctionTranslator {
+         caller_arena_arg_index_(caller_arena_arg_index),
+         arena_param_sites_(std::move(arena_param_sites)),
+         arena_call_regions_(std::move(arena_call_regions)),
++        promoted_callees_(std::move(promoted_callees)),
+         gc_roots_(analyze_gc_root_plan(tir_fn, collections)),
+         uses_gc_mutator_(needs_mutator_region),
+         needs_gc_root_frame_(uses_gc_mutator_ && gc_roots_.needs_root_frame),
+@@ -1864,6 +1866,57 @@ class FunctionTranslator {
+     builder_.setInsertionPointToStart(continue_block);
+   }
+ 
++  // Fresh storage a promoted callee returns has two possible homes: the arena the
++  // caller created when it bounds the result, or the general allocator when the
++  // caller passes null because the result leaves its frame. The handle is checked
++  // here at runtime, so one callee body serves both kinds of call site and a
++  // single escaping caller no longer denies the arena to every other caller. Both
++  // branches produce the pointer the function returns, so nothing downstream has
++  // to know which one ran.
++  mlir::Value allocate_for_returned_storage(mlir::Value handle, mlir::Value bytes,
++                                            mlir::Value alignment,
++                                            std::size_t alignment_bytes,
++                                            mlir::Location loc) {
++    auto arena_fn = ensure_runtime_fn(
++        module_, builder_, "nrq_cdmm_arena_allocate", llvm_ptr_type(ctx_),
++        {llvm_ptr_type(ctx_), builder_.getI64Type(), builder_.getI64Type()});
++    auto general_fn = ensure_runtime_fn(
++        module_, builder_, "nrq_memory_allocate", llvm_ptr_type(ctx_),
++        {builder_.getI64Type(), builder_.getI64Type()});
++    mark_fresh_allocation(arena_fn, alignment_bytes);
++    mark_fresh_allocation(general_fn, alignment_bytes);
++
++    const mlir::Type ptr = llvm_ptr_type(ctx_);
++    mlir::Value missing =
++        builder_.create<mlir::LLVM::ZeroOp>(loc, ptr).getResult();
++    mlir::Value absent = builder_.create<mlir::LLVM::ICmpOp>(
++        loc, mlir::LLVM::ICmpPredicate::eq, handle, missing).getResult();
++
++    mlir::Block* arena_block = func_op_.addBlock();
++    mlir::Block* general_block = func_op_.addBlock();
++    mlir::Block* merge_block = func_op_.addBlock();
++    mlir::Value merged = merge_block->addArgument(ptr, loc);
++    builder_.create<mlir::LLVM::CondBrOp>(loc, absent, general_block,
++                                          arena_block);
++
++    builder_.setInsertionPointToStart(arena_block);
++    auto arena_call = builder_.create<mlir::LLVM::CallOp>(
++        loc, arena_fn, mlir::ValueRange{handle, bytes, alignment});
++    builder_.create<mlir::LLVM::BrOp>(loc,
++                                      mlir::ValueRange{arena_call.getResult()},
++                                      merge_block);
++
++    builder_.setInsertionPointToStart(general_block);
++    auto general_call = builder_.create<mlir::LLVM::CallOp>(
++        loc, general_fn, mlir::ValueRange{bytes, alignment});
++    builder_.create<mlir::LLVM::BrOp>(loc,
++                                      mlir::ValueRange{general_call.getResult()},
++                                      merge_block);
++
++    builder_.setInsertionPointToStart(merge_block);
++    return merged;
++  }
++
+   // One cold failure block serves every bounds check in the function. The
+   // message, call and unreachable are identical for all of them, and giving each
+   // check its own block tripled the block count of bounds-checked code, which
+@@ -5321,21 +5374,16 @@ class FunctionTranslator {
+             result = call.getResult();
+           } else if (caller_arena_arg_index_ >= 0 &&
+                      arena_param_sites_.count(op.result.id) != 0) {
+-            // The caller proved this storage never leaves its frame, so the arena
+-            // it created is the right home: the callee fills it and the caller
+-            // releases the whole chunk at once. The decision belongs to the call
+-            // site, so this call carries no strategy attribute of its own.
+-            auto arena_fn = ensure_runtime_fn(
+-                module_, builder_, "nrq_cdmm_arena_allocate",
+-                llvm_ptr_type(ctx_),
+-                {llvm_ptr_type(ctx_), builder_.getI64Type(),
+-                 builder_.getI64Type()});
++            // The storage leaves through the return, so its home is the caller's
++            // arena - when the caller had one to give. An escaping call site
++            // passes null instead, and this body must then allocate the storage
++            // itself: one signature serves both. The decision belongs to the call
++            // site, so neither allocation carries a strategy attribute of its
++            // own.
+             mlir::Value handle = func_op_.getArgument(
+                 static_cast<unsigned>(caller_arena_arg_index_));
+-            auto call = builder_.create<mlir::LLVM::CallOp>(
+-                loc, arena_fn, mlir::ValueRange{handle, bytes, alignment});
+-            mark_fresh_allocation(arena_fn, alignment_bytes);
+-            set(op.result, call.getResult());
++            set(op.result, allocate_for_returned_storage(
++                               handle, bytes, alignment, alignment_bytes, loc));
+             return true;
+           } else if (const auto region = region_of_site_.find(op.result.id);
+                      region != region_of_site_.end()) {
+@@ -6108,20 +6156,29 @@ class FunctionTranslator {
+           return true;
+         }
+ 
+-        // The callee was promoted: it fills the storage it returns from the arena
+-        // this activation created for the call site, so the handle travels as the
+-        // trailing argument its signature gained.
+-        if (op.result.is_valid()) {
+-          const auto promoted = arena_call_regions_.find(op.result.id);
++        // The callee's signature carries a trailing arena handle. A bounded site
++        // names the arena this activation created for it; every other site passes
++        // null, and the callee picks the general allocator from the handle at
++        // runtime. Passing null is what makes one signature serve both kinds of
++        // caller, instead of the callee's storage decision being global.
++        if (promoted_callees_.count(op.callee) != 0) {
++          mlir::Value handle;
++          const auto promoted = op.result.is_valid()
++                                    ? arena_call_regions_.find(op.result.id)
++                                    : arena_call_regions_.end();
+           if (promoted != arena_call_regions_.end()) {
+-            mlir::Value handle = region_handle(promoted->second, loc);
++            handle = region_handle(promoted->second, loc);
+             if (!handle) {
+               diag_.error("NRQ4005", op.location,
+                           "internal: promoted call site has no arena handle");
+               return false;
+             }
+-            args.push_back(handle);
++          } else {
++            handle = builder_
++                         .create<mlir::LLVM::ZeroOp>(loc, llvm_ptr_type(ctx_))
++                         .getResult();
+           }
++          args.push_back(handle);
+         }
+         if (op.result.is_valid()) {
+           mlir::Type ret_ty = tir_type_to_mlir(op.result.type, ctx_, builder_);
+@@ -6684,6 +6741,9 @@ class FunctionTranslator {
+   // Call sites served from this activation's arena, and the region publishing
+   // the handle they receive.
+   std::unordered_map<int, std::size_t> arena_call_regions_;
++  // Callees in this module whose signature carries a trailing arena handle: every
++  // call to one of them supplies that argument, whether it names an arena or not.
++  std::unordered_set<std::string> promoted_callees_;
+   std::unordered_map<int, std::size_t> region_of_value_;
+   // Loop-scoped regions whose create belongs at the header label at this position
+   // in the operation stream.
+@@ -7138,7 +7198,9 @@ std::vector<std::string> cdmm_report(
+     const tir::Function& function,
+     const std::unordered_map<int, StackAllocationLayout>& stack_allocations,
+     const HybridSelection& selection,
+-    bool promoted_callee) {
++    bool promoted_callee,
++    bool partially_promoted,
++    const std::unordered_set<int>& escaping_call_results) {
+   std::vector<std::string> lines;
+   // A caller with no allocation sites of its own still reports the strategy it
+   // chose for a callee's storage, so an empty analysis is not an empty report.
+@@ -7175,10 +7237,15 @@ std::vector<std::string> cdmm_report(
+     std::string_view strategy;
+     std::string rationale;
+     if (promoted_callee && site->reason == tir::EscapeReason::Returned) {
+-      // The site escapes its own function, but every caller bounds it, so the
+-      // storage lives in the caller's arena rather than on the general allocator.
++      // The site escapes its own function, so its home belongs to the call site:
++      // the caller's arena when the caller passed one, the general allocator when
++      // it passed null. Both branches exist in this body.
+       strategy = "arena";
+-      rationale = "bounded by every caller, filled into the caller's arena";
++      rationale = partially_promoted
++                      ? "returned to bounded and escaping callers, arena handle "
++                        "checked at runtime"
++                      : "returned to bounded callers, arena handle checked at "
++                        "runtime";
+     } else if (stack_allocations.count(op.result.id) != 0) {
+       strategy = "stack";
+       rationale = "bounded to function, promoted to the stack";
+@@ -7232,6 +7299,24 @@ std::vector<std::string> cdmm_report(
+             call->callee + ")";
+     lines.push_back(std::move(line));
+   }
++
++  // A call site of a promoted callee that passes null. Lowering the storage to the
++  // general allocator happens inside the callee, so the call site is the only
++  // place this decision is visible: the callee's own lines describe both branches.
++  for (const tir::Op& op : function.operations()) {
++    if (op.kind != tir::OpKind::Call || !op.result.is_valid()) continue;
++    if (escaping_call_results.count(op.result.id) == 0) continue;
++    const auto binding = binding_names.find(op.result.id);
++    const std::string name =
++        binding != binding_names.end() ? binding->second : std::string("<temporary>");
++    std::string line = "cdmm: ";
++    line += op.location.is_valid() ? op.location.to_string()
++                                   : std::string("<unknown>");
++    line += " '" + name + "' " + op.result.type.to_string();
++    line += " -> gc (escaping call site, null arena handle passed to " + op.callee +
++            ")";
++    lines.push_back(std::move(line));
++  }
+   return lines;
+ }
+ 
+@@ -7433,9 +7518,15 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
+     // claims leaves the selection here, which is why a function whose allocations
+     // all fit its frame emits no region calls at all.
+     drop_stack_claimed(selection, stack_allocations);
++    std::unordered_set<int> escaping_call_results;
++    if (const auto sites = arena_plan.escaping_call_results.find(tir_fn->name());
++        sites != arena_plan.escaping_call_results.end())
++      escaping_call_results = sites->second;
+     if (inspect_cdmm)
+-      for (std::string& line :
+-           cdmm_report(lowered_fn, stack_allocations, selection, promoted_callee))
++      for (std::string& line : cdmm_report(lowered_fn, stack_allocations, selection,
++                                           promoted_callee,
++                                           arena_plan.partial(tir_fn->name()),
++                                           escaping_call_results))
+         cdmm_lines.push_back(std::move(line));
+     FunctionTranslator translator(
+         *module, lowered_fn, borrowed_summary, collections, func_op, builder,
+@@ -7443,7 +7534,8 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
+         symbol == "main", mutator_regions.count(tir_fn->name()) != 0,
+         stack_allocations, std::move(selection.regions),
+         promoted_callee ? static_cast<int>(param_types.size()) - 1 : -1,
+-        std::move(arena_param_sites), std::move(selection.arena_call_regions));
++        std::move(arena_param_sites), std::move(selection.arena_call_regions),
++        arena_plan.promoted_callees);
+     if (!translator.translate()) return nullptr;
+ 
+     builder.setInsertionPointAfter(func_op);
+diff --git a/compiler/lib/TIR/LifetimeAnalysis.cpp b/compiler/lib/TIR/LifetimeAnalysis.cpp
+index a7efb17..be16e47 100644
+--- a/compiler/lib/TIR/LifetimeAnalysis.cpp
++++ b/compiler/lib/TIR/LifetimeAnalysis.cpp
+@@ -638,10 +638,18 @@ CallSiteArenaPlan analyze_call_site_arenas(const Module& module) {
+ 
+   struct CalleeState {
+     bool called = false;
+-    bool all_bounded = true;
++    // At least one call site keeps the result in its own frame, so the callee is
++    // worth giving an arena handle to.
++    bool any_bounded = false;
++    // At least one call site lets the result out, so the same body must also be
++    // able to fill it from the general allocator.
++    bool any_escaping = false;
+   };
+   std::unordered_map<std::string, CalleeState> callees;
+   std::unordered_map<std::string, std::vector<BoundedCallResult>> collected;
++  // Sites that stay off the arena, with the callee they call: that callee needs
++  // the fallback there, and the report names the decision at the call site.
++  std::unordered_map<std::string, std::vector<std::pair<int, std::string>>> escaped;
+ 
+   for (const auto& function : module.functions()) {
+     if (function == nullptr) continue;
+@@ -667,7 +675,8 @@ CallSiteArenaPlan analyze_call_site_arenas(const Module& module) {
+           op.result.type.is_pointer() &&
+           is_arena_eligible_payload(op.result.type.element_type());
+       if (!promotable) {
+-        state.all_bounded = false;
++        state.any_escaping = true;
++        escaped[caller].emplace_back(op.result.id, op.callee);
+         continue;
+       }
+ 
+@@ -676,19 +685,23 @@ CallSiteArenaPlan analyze_call_site_arenas(const Module& module) {
+       site.callee = op.callee;
+       site.aliases = storage_alias_closure(*function, op.result.id);
+       if (!storage_stays_in_frame(*function, site.aliases)) {
+-        state.all_bounded = false;
++        state.any_escaping = true;
++        escaped[caller].emplace_back(site.result, site.callee);
+         continue;
+       }
++      state.any_bounded = true;
+       collected[caller].push_back(std::move(site));
+     }
+   }
+ 
+-  for (const auto& entry : callees)
+-    if (entry.second.called && entry.second.all_bounded)
+-      plan.promoted_callees.insert(entry.first);
++  // One bounded call site is enough to give the callee a handle: the other callers
++  // do not have to agree any more, because they pass null and the callee checks.
++  for (const auto& entry : callees) {
++    if (!entry.second.called || !entry.second.any_bounded) continue;
++    plan.promoted_callees.insert(entry.first);
++    if (entry.second.any_escaping) plan.partially_promoted.insert(entry.first);
++  }
+ 
+-  // Keep only the sites whose callee was promoted: a callee rejected because one
+-  // caller let its storage out is not served from anyone's arena.
+   for (auto& entry : collected) {
+     std::vector<BoundedCallResult> kept;
+     for (BoundedCallResult& site : entry.second)
+@@ -696,6 +709,14 @@ CallSiteArenaPlan analyze_call_site_arenas(const Module& module) {
+         kept.push_back(std::move(site));
+     if (!kept.empty()) plan.call_sites.emplace(entry.first, std::move(kept));
+   }
++  for (auto& entry : escaped) {
++    std::unordered_set<int> kept;
++    for (const auto& site : entry.second)
++      if (plan.promoted_callees.count(site.second) != 0)
++        kept.insert(site.first);
++    if (!kept.empty())
++      plan.escaping_call_results.emplace(entry.first, std::move(kept));
++  }
+   return plan;
+ }
+ 
+diff --git a/docs/VERSION_LOG.md b/docs/VERSION_LOG.md
+index 5497338..f0c32bf 100644
+--- a/docs/VERSION_LOG.md
++++ b/docs/VERSION_LOG.md
+@@ -66,6 +66,19 @@ its original signature.
+ every caller, ...)` and the call site reports `arena (bounded to the caller's
+ frame, filled by <callee>)`.
+ 
++#### Dynamic strategy dispatch
++
++- Promotion is per call site now. A callee that returns fresh storage always gains
++  the trailing arena handle when at least one caller bounds the result; every call
++  supplies that argument, with null standing for "the storage leaves this frame".
++- The callee branches on the handle at the allocation it returns: a real handle
++  fills the caller's arena, null falls back to `nrq_memory_allocate`. One
++  signature therefore serves both kinds of caller, and an escaping caller no
++  longer denies the arena to the bounded ones.
++- The classifier reports a callee with both kinds of call site as partially
++  promoted, and the CDMM report names the escaping call site and the null handle
++  it passes, so both halves of the dispatch are reviewable.
++
+ #### Documentation
+ 
+ - `docs/memory-model/cdmm.md` gains the reporting vocabulary, the elision rule,
+diff --git a/docs/memory-model/cdmm.md b/docs/memory-model/cdmm.md
+index eed9eed..644e5af 100644
+--- a/docs/memory-model/cdmm.md
++++ b/docs/memory-model/cdmm.md
+@@ -208,35 +208,56 @@ classifier now asks it.
+ 
+ For every call whose result the caller keeps in its own frame - no return, no
+ callee receives it, no store into memory the frame does not own - the call site is
+-marked *caller-bounded*. A callee is promoted only when **every** call to it in the
+-module bounds the result, because its signature cannot mean two things:
++marked *caller-bounded*. A single bounded call site is enough to give the callee a
++trailing arena handle, because the handle is nullable: that caller passes the arena
++it created, and every other caller passes null. Promotion is therefore per call
++site, not per function, and one escaping caller no longer denies the arena to the
++rest.
++
++The callee branches on the handle once, at the allocation it returns:
+ 
+ ```llvm
+-; promoted callee: the handle is the trailing argument
+ define internal ptr @alloc_and_return(ptr %0) {
+-  %2 = call ptr @nrq_cdmm_arena_allocate(ptr %0, i64 8, i64 8)
+-  ret ptr %2
+-}
++  %2 = icmp eq ptr %0, null
++  br i1 %2, label %5, label %3
++
++3:                                                ; preds = %1
++  %4 = call ptr @nrq_cdmm_arena_allocate(ptr %0, i64 8, i64 8)
++  br label %7
+ 
+-; caller: one arena for the frame, released on the way out
+-define i64 @main() {
+-  %2 = call ptr @nrq_cdmm_arena_create(i64 4096, i64 0)
+-  %4 = call ptr @alloc_and_return(ptr %3)
+-  %8 = call i32 @nrq_cdmm_arena_destroy(ptr %7)
++5:                                                ; preds = %1
++  %6 = call ptr @nrq_memory_allocate(i64 8, i64 8)
++  br label %7
++
++7:                                                ; preds = %5, %3
++  %8 = phi ptr [ %6, %5 ], [ %4, %3 ]
++  store i64 42, ptr %8, align 8
++  ret ptr %8
+ }
+ ```
+ 
+-One escaped caller leaves the function on the general allocator for everyone, with
+-its original signature. The caller's arena is created in its entry block and
+-destroyed on its return edges, and the binding that holds the returned pointer no
+-longer releases it: the arena owns the storage, so the release would be a second,
+-wrong free.
++The call sites differ only in that argument:
++
++```llvm
++; bounded: the arena this frame created and releases on the way out
++%4 = call ptr @nrq_cdmm_arena_create(i64 4096, i64 0)
++%5 = call ptr @alloc_and_return(ptr %4)
++
++; escaping: the storage must outlive this frame, so the callee allocates it
++%8 = call ptr @alloc_and_return(ptr null)
++```
++
++The caller's arena is created in its entry block and destroyed on its return
++edges, and a bounded binding no longer releases the returned pointer: the arena
++owns that storage, so the release would be a second, wrong free. An escaping site
++keeps its own release, because the general allocator handed that storage out.
+ 
+-The report names both halves of the decision:
++The report names all three decisions:
+ 
+ ```
+-cdmm: main.nrqba:5:16 'node' int* -> arena (bounded by every caller, filled into the caller's arena)
+-cdmm: main.nrqba:11:13 'n' int* -> arena (bounded to the caller's frame, filled by alloc_and_return)
++cdmm: main.nrqba:2:16 'node' int* -> arena (returned to bounded and escaping callers, arena handle checked at runtime)
++cdmm: main.nrqba:13:13 'n' int* -> arena (bounded to the caller's frame, filled by alloc_and_return)
++cdmm: main.nrqba:15:13 'm' int* -> gc (escaping call site, null arena handle passed to alloc_and_return)
+ ```
+ 
+ ### What the optimizer is told
+diff --git a/project_context/AOR_ROADMAP.md b/project_context/AOR_ROADMAP.md
+index 8aa173b..9fc00ae 100644
+--- a/project_context/AOR_ROADMAP.md
++++ b/project_context/AOR_ROADMAP.md
+@@ -316,7 +316,7 @@ Prefer measurable performance improvements over merely matching H48.
+ 
+ If a representation is consistently slower than H48 for its intended workload, redesign it rather than forcing its adoption.
+ 
+-## 7. Execution Rules
++## 7. Coding Agent Execution Rules
+ 
+ 1. Inspect the actual repository and current implementation before modifying anything.
+ 2. Follow the existing architecture and naming conventions.
+@@ -330,6 +330,9 @@ If a representation is consistently slower than H48 for its intended workload, r
+ 10. Record regressions honestly and resolve them before continuing.
+ 11. Keep production and debug runtime implementations synchronized.
+ 12. Maintain clear progress reports, benchmark results, and architectural decision records.
++13. Use multiple separate, meaningful Git commits where appropriate. Do not combine the entire migration into one enormous commit.
++14. Do not add ChatGPT or any AI assistant as a Git co-author.
++15. Follow Nirqoba's versioning convention: bump the beta version by +0.004 after every two meaningful upgrades, not after every individual upgrade.
+ 
+ If an architectural decision proves inefficient, revise it based on measured evidence. Do not blindly follow the proposed design when repository evidence demonstrates a better solution, but document significant deviations and their justification.
+ 
+diff --git a/tests/integration/mlir/interprocedural_arena_not_promoted/expect.json b/tests/integration/mlir/interprocedural_arena_not_promoted/expect.json
+index b2a5ae5..4c180fd 100644
+--- a/tests/integration/mlir/interprocedural_arena_not_promoted/expect.json
++++ b/tests/integration/mlir/interprocedural_arena_not_promoted/expect.json
+@@ -2,8 +2,10 @@
+   "mode": "build",
+   "args": ["--emit=llvm-raw"],
+   "expect_ir_counts": {
+-    "@nrq_cdmm_arena_allocate": 0,
+-    "@nrq_cdmm_arena_create": 0,
+-    "call ptr @nrq_memory_allocate": 1
++    "call ptr @nrq_cdmm_arena_create": 1,
++    "call ptr @nrq_cdmm_arena_allocate": 1,
++    "call ptr @nrq_memory_allocate": 1,
++    "call ptr @alloc_and_return(ptr null)": 1,
++    "call ptr @alloc_and_return(ptr %": 1
+   }
+ }
+diff --git a/tests/integration/mlir/interprocedural_arena_not_promoted/main.nrqba b/tests/integration/mlir/interprocedural_arena_not_promoted/main.nrqba
+index b877810..fd1caef 100644
+--- a/tests/integration/mlir/interprocedural_arena_not_promoted/main.nrqba
++++ b/tests/integration/mlir/interprocedural_arena_not_promoted/main.nrqba
+@@ -1,9 +1,12 @@
+-// The bound is only real when every caller agrees.
++// The escaping call site is not promoted; it passes null.
+ //
+-// `main` bounds the result of `alloc_and_return`, but `pass_through` hands it
+-// straight back to its own caller, so the callee's storage escapes there. One
+-// escaped caller is enough: the callee keeps the general allocator, keeps its
+-// original signature, and no arena is created for it anywhere.
++// `main` bounds the result of `alloc_and_return`, so the callee gains the trailing
++// handle and main's call fills the frame's arena. `pass_through` hands the same
++// storage straight back to its own caller, so nothing there can own it: that site
++// passes null and the callee allocates from the general allocator for it.
++//
++// One arena is still created - for main's call - and the callee's branch is what
++// keeps pass_through's result out of it.
+ int* function alloc_and_return() {
+     var node = memory.allocate<int>(8);
+     node[0] = 42;
+diff --git a/tests/integration/positive/interprocedural_arena_promotion/expect.json b/tests/integration/positive/interprocedural_arena_promotion/expect.json
+index 1e1f47d..5cd4bb7 100644
+--- a/tests/integration/positive/interprocedural_arena_promotion/expect.json
++++ b/tests/integration/positive/interprocedural_arena_promotion/expect.json
+@@ -6,7 +6,8 @@
+     "define internal ptr @alloc_and_return(ptr": 1,
+     "call ptr @nrq_cdmm_arena_create": 1,
+     "call ptr @nrq_cdmm_arena_allocate": 1,
++    "call ptr @nrq_memory_allocate": 1,
+     "call i32 @nrq_cdmm_arena_destroy": 1,
+-    "@nrq_memory_allocate": 0
++    "call ptr @alloc_and_return(ptr null)": 0
+   }
+ }
+diff --git a/tests/integration/positive/interprocedural_arena_promotion/main.nrqba b/tests/integration/positive/interprocedural_arena_promotion/main.nrqba
+index ae5fc4c..2f44cb0 100644
+--- a/tests/integration/positive/interprocedural_arena_promotion/main.nrqba
++++ b/tests/integration/positive/interprocedural_arena_promotion/main.nrqba
+@@ -5,10 +5,11 @@
+ // allocator. The caller is the one that knows the answer: `main` prints the value
+ // and lets the binding die with the frame, so the storage never leaves it.
+ //
+-// Every call to the callee bounds the result, which is what lets the callee's
+-// signature gain the arena handle. `main` creates the arena once, passes it, and
+-// releases the whole chunk on the way out; the callee fills it instead of calling
+-// the general allocator.
++// Every call to the callee bounds the result, so every call passes a real handle
++// and the general-allocator arm of the callee's branch never runs. The branch is
++// still emitted, because the callee's body does not know which caller reached it
++// and one signature has to serve a caller that passes null too. `main` creates the
++// arena once, passes it, and releases the whole chunk on the way out.
+ int* function alloc_and_return() {
+     var node = memory.allocate<int>(8);
+     node[0] = 42;
+diff --git a/tests/unit/lifetime_analysis_test.cpp b/tests/unit/lifetime_analysis_test.cpp
+index c53f583..9627f6d 100644
+--- a/tests/unit/lifetime_analysis_test.cpp
++++ b/tests/unit/lifetime_analysis_test.cpp
+@@ -354,3 +354,75 @@ TEST(LifetimeAnalysisTest, ArenaPayloadsArePlainData) {
+   ASSERT_FALSE(tir::is_arena_eligible_payload(
+       Type::struct_type("Holder", {{"slot", Type::pointer_type(Type::int_type())}})));
+ }
++
++// Phase 9c: one callee, two kinds of call site.
++//
++// The bounded caller keeps the arena it created; the escaping caller passes null
++// and the callee falls back. The plan therefore has to record both sides of the
++// same callee, and neither caller's decision may erase the other's.
++TEST(LifetimeAnalysisTest, BoundedAndEscapingCallSitesShareOnePromotedCallee) {
++  DiagnosticEngine diag;
++  auto module = build_tir(
++      "int* function alloc_and_return() {\n"
++      "  var node = memory.allocate<int>(8);\n"
++      "  node[0] = 42;\n"
++      "  return node;\n"
++      "}\n"
++      "void function keep(int* pointer) {\n"
++      "  print(pointer[0]);\n"
++      "  return;\n"
++      "}\n"
++      "int function main() {\n"
++      "  var bounded = alloc_and_return();\n"
++      "  print(bounded[0]);\n"
++      "  var escaped = alloc_and_return();\n"
++      "  keep(escaped);\n"
++      "  return 0;\n"
++      "}",
++      diag);
++  ASSERT_FALSE(diag.has_errors());
++
++  const tir::CallSiteArenaPlan plan = tir::analyze_call_site_arenas(*module);
++  // One bounded site is enough: the callee gains the handle even though the other
++  // site lets the storage out, and it is only partially promoted.
++  ASSERT_TRUE(plan.promoted("alloc_and_return"));
++  ASSERT_TRUE(plan.partial("alloc_and_return"));
++  const auto sites = plan.call_sites.find("main");
++  ASSERT_TRUE(sites != plan.call_sites.end());
++  ASSERT_EQ(sites->second.size(), static_cast<std::size_t>(1));
++  ASSERT_EQ(sites->second[0].callee, std::string("alloc_and_return"));
++  // The escaped site is recorded so the report can name the null handle it passes.
++  const auto escaped = plan.escaping_call_results.find("main");
++  ASSERT_TRUE(escaped != plan.escaping_call_results.end());
++  ASSERT_EQ(escaped->second.size(), static_cast<std::size_t>(1));
++  ASSERT_TRUE(escaped->second.count(sites->second[0].result) == 0);
++}
++
++// With no bounded caller at all there is no handle to pass, so the signature stays
++// as it was: a callee only gains a nullable argument when some call site supplies
++// one, and nothing here does.
++TEST(LifetimeAnalysisTest, EscapingOnlyCallerLeavesTheSignatureAlone) {
++  DiagnosticEngine diag;
++  auto module = build_tir(
++      "int* function alloc_and_return() {\n"
++      "  var node = memory.allocate<int>(8);\n"
++      "  node[0] = 42;\n"
++      "  return node;\n"
++      "}\n"
++      "int* function pass_through() {\n"
++      "  return alloc_and_return();\n"
++      "}\n"
++      "int function main() {\n"
++      "  var m = pass_through();\n"
++      "  print(m[0]);\n"
++      "  return 0;\n"
++      "}",
++      diag);
++  ASSERT_FALSE(diag.has_errors());
++
++  const tir::CallSiteArenaPlan plan = tir::analyze_call_site_arenas(*module);
++  ASSERT_FALSE(plan.promoted("alloc_and_return"));
++  ASSERT_FALSE(plan.partial("alloc_and_return"));
++  ASSERT_TRUE(plan.call_sites.empty());
++  ASSERT_TRUE(plan.escaping_call_results.empty());
++}

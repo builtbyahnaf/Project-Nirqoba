@@ -1,0 +1,17 @@
+int function main(string[] args) {
+    var n = 5 + args.length;
+    var values = memory.owned_array<int>(8);
+    var i = 0;
+    while (i < 8) {
+        values[i] = 9223372036854775807 - i;
+        i += 1;
+    }
+    var sum = 0;
+    var j = 0;
+    while (j < n) {
+        sum += values[j];
+        j += 1;
+    }
+    print(sum);
+    return 0;
+}

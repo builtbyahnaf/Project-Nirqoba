@@ -1,0 +1,8 @@
+declare i32 @nrq_socket_close_handle(ptr)
+declare ptr @nrq_socket_connect(ptr, i32)
+declare i64 @nrq_socket_send_text(ptr, ptr)
+define i64 @send_text(ptr readonly captures(none) %0, ptr %1) {
+define noalias ptr @open_stream(ptr %0, i64 %1) {
+define noalias ptr @forward_stream(ptr noalias %0) {
+define void @drop_stream(ptr noalias %0) {
+define i64 @main() {

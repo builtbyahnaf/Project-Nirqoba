@@ -1,0 +1,14 @@
+void function sink(int* ptr) {
+    print(ptr[0]);
+}
+
+void function forward(borrow int* p) {
+    sink(p);
+}
+
+int function main() {
+    var buf = memory.allocate<int>(1);
+    buf[0] = 7;
+    forward(buf);
+    return 0;
+}

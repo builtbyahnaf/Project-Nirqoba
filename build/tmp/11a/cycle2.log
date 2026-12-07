@@ -1,0 +1,6 @@
+build/tmp/11a/cycle2.nrqba:18:31: error[NRQ3033]: use of 'counter' after its allocation was deallocated
+    print(memory.shared_count(counter));
+                              ^~~~~~~
+build/tmp/11a/cycle2.nrqba:21:31: error[NRQ3033]: use of 'counter' after its allocation was deallocated
+    print(memory.shared_count(counter));
+                              ^~~~~~~

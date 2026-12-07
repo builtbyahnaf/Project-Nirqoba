@@ -1,0 +1,13 @@
+struct T { bool tag; int value; int error; }
+
+T function make(int v) {
+    return T { tag: true, value: v, error: 0 };
+}
+
+int function main() {
+    var t = make(3);
+    if (t.tag) {
+        print(t.value);
+    }
+    return 0;
+}

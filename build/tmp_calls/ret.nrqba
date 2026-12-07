@@ -1,0 +1,16 @@
+struct Node {
+    int value;
+}
+
+managed<Node> function make(int seed) {
+    var n = array.allocate<Node>(1);
+    n[0].value = seed;
+    return n;
+}
+
+int function main() {
+    var node = make(11);
+    gc.collect();
+    print(node[0].value);
+    return 0;
+}

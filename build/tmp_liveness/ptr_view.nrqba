@@ -1,0 +1,7 @@
+void function stash(borrow mut array_view<int*> slot, borrow int* value) {
+    slot[0] = value;
+}
+
+int function main() {
+    return 0;
+}

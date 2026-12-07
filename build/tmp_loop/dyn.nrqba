@@ -1,0 +1,21 @@
+int function sum_products(int count) {
+    var a = memory.owned_array<int>(count);
+    var b = memory.owned_array<int>(count);
+    var i = 0;
+    while (i < count) {
+        a[i] = i * 3;
+        b[i] = i + 1;
+        i += 1;
+    }
+    var sum = 0;
+    var j = 0;
+    while (j < count) {
+        sum += a[j] * b[j];
+        j += 1;
+    }
+    return sum;
+}
+int function main() {
+    print(sum_products(64));
+    return 0;
+}

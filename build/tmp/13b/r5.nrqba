@@ -1,0 +1,20 @@
+struct CycleNode {
+    int value;
+    shared ptr CycleNode next;
+}
+
+int function main() {
+    var kept = memory.dynamic_array<CycleNode*>();
+    var i = 0;
+    while (i < 4) {
+        var a = memory.allocate<CycleNode>(16);
+        var b = memory.allocate<CycleNode>(16);
+        *a = CycleNode { value: i, next: nullptr };
+        *b = CycleNode { value: i + 1, next: nullptr };
+        memory.array_append(kept, a);
+        memory.array_append(kept, b);
+        i = i + 1;
+    }
+    print(kept.length);
+    return 0;
+}

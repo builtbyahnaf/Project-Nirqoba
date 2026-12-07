@@ -1,0 +1,14 @@
+i32 function add32(i32 a, i32 b) {
+    return a + b;
+}
+
+byte function low_byte(int value) {
+    return value as byte;
+}
+
+int function main() {
+    var x = add32(10 as i32, 20 as i32);
+    print(x as int);
+    print(low_byte(300) as int);
+    return 0;
+}

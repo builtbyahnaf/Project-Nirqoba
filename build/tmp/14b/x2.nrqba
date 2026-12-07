@@ -1,0 +1,6 @@
+extern int function abs(int value);
+
+int function main() {
+    print(abs("x"));
+    return 0;
+}

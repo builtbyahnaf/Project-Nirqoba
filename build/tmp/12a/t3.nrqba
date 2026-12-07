@@ -1,0 +1,7 @@
+struct C { int tag; dynamic_array<int> items; }
+int function main() {
+    var c = memory.shared_allocate<C>(24);
+    print(memory.shared_count(c));
+    memory.shared_release(c);
+    return 0;
+}

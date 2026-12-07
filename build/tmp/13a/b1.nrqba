@@ -1,0 +1,13 @@
+struct ExprNode {
+    int value;
+    int left;
+    int right;
+}
+
+int function main() {
+    var tree = memory.allocate<ExprNode>(4);
+    tree[0].value = 1;
+    tree[1].value = 2;
+    print(tree[0].value + tree[1].value);
+    return 0;
+}

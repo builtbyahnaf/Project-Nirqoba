@@ -1,0 +1,12 @@
+dynamic_array<int> function make() {
+    var made = memory.dynamic_array<int>();
+    return made;
+}
+
+int function main() {
+    var values = make();
+    print(values.length);
+    print(values.capacity);
+    print(memory.array_live_count());
+    return 0;
+}

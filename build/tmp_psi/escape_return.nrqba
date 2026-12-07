@@ -1,0 +1,11 @@
+int* function make(int n) {
+    var p = memory.allocate<int>(n * 8);
+    p[0] = 1;
+    return p;
+}
+int function main() {
+    var q = make(2);
+    print(q[0]);
+    memory.deallocate(q);
+    return 0;
+}

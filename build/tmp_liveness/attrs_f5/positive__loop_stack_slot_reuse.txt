@@ -1,0 +1,13 @@
+declare i32 @nrq_print_int(i64) #0
+declare void @nrq_gc_root_register_typed(ptr, i64, ptr captures(none), i64) #1
+declare void @nrq_gc_mutator_leave() #1
+declare void @nrq_gc_root_frame_end(i64) #2
+declare void @nrq_gc_safepoint() #1
+declare void @nrq_memory_profiler_capture_into(ptr)
+declare noalias ptr @nrq_gc_allocate_array_typed_rooted(ptr, i64, i64, ptr, i64) #1
+declare i64 @nrq_gc_root_frame_begin() #2
+declare void @nrq_gc_mutator_enter() #1
+define i64 @main() {
+attributes #0 = { nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none, errnomem: none, target_mem: none) }
+attributes #1 = { nounwind }
+attributes #2 = { nounwind willreturn }

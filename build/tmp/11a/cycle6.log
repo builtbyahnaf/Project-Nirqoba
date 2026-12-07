@@ -1,0 +1,5 @@
+error[NRQ5005]: linking failed with exit code 1:
+lld-link: error: undefined symbol: void __cdecl `anonymous namespace'::release_registered_shared_fields(void *)
+>>> referenced by D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp:3312
+>>>               nirqoba_runtime.lib(gc.cpp.obj):(public: bool __cdecl `bool __cdecl `anonymous namespace'::sweep_chunk_locked(unsigned __int64)'::`2'::<lambda_1>::operator()(struct 0xe087c8fb::ObjectRef const &) const)
+

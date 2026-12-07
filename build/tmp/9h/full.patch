@@ -1,0 +1,374 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 11fb223..401dfd3 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -8,7 +8,7 @@ project(nirqoba VERSION 0.431.0 LANGUAGES C CXX)
+ # Human-readable release label shown by the compiler and the runtime. The
+ # canonical numeric version lives in the project() call above; this label adds
+ # the pre-release channel (e.g. -beta) that the numeric form cannot express.
+-set(NIRQOBA_VERSION_LABEL "0.647-beta")
++set(NIRQOBA_VERSION_LABEL "0.651-beta")
+ 
+ set(CMAKE_CXX_STANDARD 20)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+diff --git a/compiler/lib/Lowering/TirToMlir.cpp b/compiler/lib/Lowering/TirToMlir.cpp
+index 0963767..cada3e4 100644
+--- a/compiler/lib/Lowering/TirToMlir.cpp
++++ b/compiler/lib/Lowering/TirToMlir.cpp
+@@ -2253,7 +2253,8 @@ class FunctionTranslator {
+   // Registration follows the allocation because the object's address is the
+   // allocation's result.
+   void emit_arena_field_teardowns(mlir::Value handle, mlir::Value object,
+-                                  const Type& payload, mlir::Location loc) {
++                                  const Type& payload, mlir::Location loc,
++                                  bool pool_slot = false) {
+     if (!handle || !object) return;
+     // An allocation's result is a pointer to the payload, and it is the payload's
+     // fields the teardown table describes.
+@@ -2313,8 +2314,12 @@ class FunctionTranslator {
+       mlir::Value context = builder_
+           .create<mlir::LLVM::IntToPtrOp>(loc, ptr, encoded)
+           .getResult();
++      // A pool slot is reused, so its registry runs the teardown when the slot is
++      // released rather than when the pool dies; the record itself is the same.
+       auto register_fn = ensure_runtime_fn(
+-          module_, builder_, "nrq_cdmm_arena_register_teardown",
++          module_, builder_,
++          pool_slot ? "nrq_cdmm_pool_register_teardown"
++                    : "nrq_cdmm_arena_register_teardown",
+           builder_.getI32Type(), {ptr, ptr, ptr});
+       builder_.create<mlir::LLVM::CallOp>(
+           loc, register_fn, mlir::ValueRange{handle, object, context});
+@@ -5579,6 +5584,8 @@ class FunctionTranslator {
+               // malloc's and as aligned as the layout it was built from.
+               mark_fresh_allocation(pool_fn, regions_[region->second].alignment);
+               set(op.result, call.getResult());
++              emit_arena_field_teardowns(handle, call.getResult(), op.result.type,
++                                         loc, /*pool_slot=*/true);
+               return true;
+             }
+             auto arena_fn = ensure_runtime_fn(
+diff --git a/compiler/lib/Sema/TypeChecker.cpp b/compiler/lib/Sema/TypeChecker.cpp
+index 5718760..b096bae 100644
+--- a/compiler/lib/Sema/TypeChecker.cpp
++++ b/compiler/lib/Sema/TypeChecker.cpp
+@@ -249,14 +249,6 @@ static void validate_struct_field_contracts(const std::vector<Parameter>& fields
+                             "' needs an ownership qualifier: declare it 'owned', "
+                             "'borrow' or 'borrow mut'");
+     }
+-    if (field.type.is_dynamic_array()) {
+-      // The array destructor is registered for a binding or a parameter, not for
+-      // an aggregate's field, so a buffer stored here would never be released.
+-      diagnostics.error(diag::kTypeMismatch, field.location,
+-                        "field '" + field.name +
+-                            "' cannot hold a dynamic_array: aggregate field "
+-                            "destruction is not implemented yet");
+-    }
+     if (!field.resource_domain.empty() &&
+         (!field.type.is_pointer() || field.borrowed ||
+          !field.type.is_owned_pointer())) {
+diff --git a/docs/VERSION_LOG.md b/docs/VERSION_LOG.md
+index 18831b1..3be91ef 100644
+--- a/docs/VERSION_LOG.md
++++ b/docs/VERSION_LOG.md
+@@ -12,6 +12,45 @@ recorded below is made under that authority.
+ 
+ ---
+ 
++## Version 0.651-beta
++
++### Summary of Changes (since `0.647-beta`)
++
++Phase 9 closes with the last two pieces: a dynamic array is a legal aggregate field,
++and a pool runs the same field teardowns an arena runs. Release label `+0.004`
++(`0.647-beta` -> `0.651-beta`) per the three-upgrade rule.
++
++#### Dynamic array fields
++
++- Sema no longer refuses a `dynamic_array<T>` field. Its release is kind 3
++  (`nrq_array_free`), so an aggregate holding one has a teardown both halves of the
++  machinery can name: the binding-level field destruction from the previous phase
++  and the arena or pool registry.
++- `struct AstNode { dynamic_array<int> children; owned ptr AstNode next; }` is arena
++  storage, and a three-node chain reclaims all three buffers when the arena dies.
++
++#### Pool teardown registry
++
++- `CdmmPool` keeps a per-object record list. `nrq_cdmm_pool_register_teardown`
++  registers one, a slot release runs and consumes that object's records before the
++  slot is poisoned and put back on the free list, and reset or destroy runs every
++  remaining record before the chunks go.
++- The record is keyed by the object, not the slot: a pool hands the same address out
++  again, so an inherited record would destroy the next occupant's fields.
++- The lowering registers at the pooled allocation with the same encoded context the
++  arena uses, so one runtime destructor serves both strategies.
++
++#### Tests
++
++- `positive/arena_array_field_ast` builds a three-node AST whose nodes own dynamic
++  arrays and proves three live buffers before the arena dies and none after it.
++- `CdmmPoolTest.RegisteredFieldTeardownRunsWhenTheSlotIsReleased` and
++  `RegisteredFieldTeardownRunsForLiveSlotsOnPoolDestroy` prove the pool half
++  directly: a released slot reclaims its field, the reused slot inherits nothing,
++  and a pool that dies with live slots still reclaims all three.
++
++---
++
+ ## Version 0.647-beta
+ 
+ ### Summary of Changes (since `0.640-beta`)
+diff --git a/docs/memory-model/cdmm.md b/docs/memory-model/cdmm.md
+index 5e20ec1..90b0fca 100644
+--- a/docs/memory-model/cdmm.md
++++ b/docs/memory-model/cdmm.md
+@@ -455,3 +455,33 @@ else's buffer, a fixed owned array has no registry kind, and a resource handle
+ names a runtime destructor of its own. Payloads holding any of those keep the
+ collector, and an explicit allocation of one is still refused with `NRQ3015`.
+ 
++### Pools reuse slots, so their teardowns run on release
++
++An arena keeps its records until the chunk goes, because an arena never hands the
++same address out twice. A pool does: the slot goes back on the free list and the
++next allocation receives it, so a record that outlived its object would destroy the
++next occupant's fields. The registry is therefore per object, not per pool:
++
++```
++%4 = call ptr @nrq_cdmm_pool_allocate(ptr %1)
++%5 = getelementptr { ptr, i64, i64 }, ptr %4, i32 0, i32 0
++%6 = ptrtoint ptr %5 to i64
++%7 = or i64 %6, 3                     ; kind 3 = nrq_array_free
++%8 = inttoptr i64 %7 to ptr
++%9 = call i32 @nrq_cdmm_pool_register_teardown(ptr %1, ptr %4, ptr %8)
++```
++
++The pool consumes the records registered for an object when that object is
++released, before the slot is poisoned and put back on the free list, and it consumes
++every remaining record when the pool is reset or destroyed - a pool that died with
++live slots would otherwise leak exactly the buffers those objects owned. The
++`context` encoding is the arena's: the field's pointer-word address with the release
++kind in the two low bits, read by `nrq_cdmm_release_managed_field`.
++
++### A dynamic array is a field
++
++A `dynamic_array<T>` field owns its buffer, and both halves of the machinery above
++can name its release, so the field is admitted. Its release kind is 3, and
++`nrq_array_free` reclaims the buffer while the array's own three-word header lives
++in the aggregate that holds it.
++
+diff --git a/runtime/include/nirqoba/runtime/cdmm.h b/runtime/include/nirqoba/runtime/cdmm.h
+index 58c3df5..57405e8 100644
+--- a/runtime/include/nirqoba/runtime/cdmm.h
++++ b/runtime/include/nirqoba/runtime/cdmm.h
+@@ -171,6 +171,11 @@ int32_t nrq_cdmm_pool_release(void* pool, void* slot);
+ // Same, and also rejects `generation` when the slot has been reallocated since
+ // that generation was handed out.
+ int32_t nrq_cdmm_pool_release_checked(void* pool, void* slot, uint64_t generation);
++// Registers a field teardown for one live slot, with the same `context` encoding
++// `nrq_cdmm_arena_register_teardown` uses. The record is consumed when the object
++// is released or when the pool is reset or destroyed, so a reused slot never runs
++// the previous occupant's teardown. Returns one when the record was made.
++int32_t nrq_cdmm_pool_register_teardown(void* pool, void* object, void* context);
+ size_t nrq_cdmm_pool_release_bulk(void* pool, void* const* slots, size_t count);
+ // The generation handed out with the slot's current allocation, or zero when the
+ // pool was created without `NRQ_CDMM_POOL_GENERATIONS` or the slot is foreign.
+diff --git a/runtime/src/allocator_windows.cpp b/runtime/src/allocator_windows.cpp
+index 953c502..b5e2a6d 100644
+--- a/runtime/src/allocator_windows.cpp
++++ b/runtime/src/allocator_windows.cpp
+@@ -550,6 +550,32 @@ class CdmmPool final : public Allocator {
+     return release_slot(slot, checked, generation);
+   }
+ 
++  bool register_serialized_teardown(void* object, NrqCdmmDestructor destructor,
++                                   void* context) {
++    return serialize_operation(
++        [&] { return register_teardown(object, destructor, context); });
++  }
++
++  // Registers a field teardown for one live slot. A pool reuses slots, so the
++  // record is looked up by the object it belongs to and consumed when that object
++  // is released: the next occupant of the slot must not inherit it.
++  bool register_teardown(void* object, NrqCdmmDestructor destructor,
++                        void* context) {
++    if (!object || !destructor) return false;
++    size_t chunk_index = 0;
++    size_t local = 0;
++    if (!locate(object, chunk_index, local)) return false;
++    Chunk& chunk = chunks_[chunk_index];
++    if ((chunk.live_bits[local / 64] & (uint64_t{1} << (local % 64))) == 0)
++      return false;
++    try {
++      teardowns_.push_back(SlotTeardown{object, destructor, context});
++    } catch (...) {
++      return false;
++    }
++    return true;
++  }
++
+   bool reset() override {
+     free_slot_count_ = 0;
+     for (size_t chunk_index = 0; chunk_index < chunks_.size(); ++chunk_index) {
+@@ -573,6 +599,7 @@ class CdmmPool final : public Allocator {
+           const size_t local = word * 64 + bit_index;
+           if (local >= chunk.slot_count) break;
+           void* slot = reinterpret_cast<void*>(chunk.base + local * stride_);
++          run_slot_teardowns(slot);
+           if (destructor_) destructor_(slot, context_);
+           std::memset(slot, 0xDD, stride_);
+           *static_cast<size_t*>(slot) = chunk.free_head;
+@@ -583,6 +610,9 @@ class CdmmPool final : public Allocator {
+       chunk.live = 0;
+       chunk.free_count += released;
+       free_slot_count_ += chunk.free_count;
++      // Every live slot has been torn down, so no record can still be waiting for
++      // an object that no longer exists.
++      teardowns_.clear();
+       if (!chunk.in_free_set) {
+         chunk.in_free_set = true;
+         chunks_with_free_.push_back(chunk_index);
+@@ -752,6 +782,10 @@ class CdmmPool final : public Allocator {
+     chunk.live_bits[local / 64] &= ~bit;
+     --chunk.live;
+     --live_total_;
++    // The slot is about to be reused, so everything the object owns is destroyed
++    // before the slot leaves this call: a pool that only freed slots would leak
++    // every managed field the object held.
++    run_slot_teardowns(pointer);
+     if (destructor_) destructor_(pointer, context_);
+     // Poison the payload so a stale read is visible in tests and a debugger, then
+     // link the slot into this chunk's free list. The link overwrites the first
+@@ -768,6 +802,18 @@ class CdmmPool final : public Allocator {
+     return true;
+   }
+ 
++  // Runs and consumes the records registered for one object, newest first, so a
++  // nested field is destroyed in the reverse order it was registered.
++  void run_slot_teardowns(void* object) {
++    if (teardowns_.empty()) return;
++    for (size_t index = teardowns_.size(); index > 0; --index) {
++      const SlotTeardown& record = teardowns_[index - 1];
++      if (record.object != object) continue;
++      record.destructor(record.object, record.context);
++      teardowns_.erase(teardowns_.begin() + static_cast<ptrdiff_t>(index - 1));
++    }
++  }
++
+   bool add_chunk() {
+     const size_t slots = slots_per_chunk_;
+     if (slots == 0 || slots > (std::numeric_limits<size_t>::max() - 64) / stride_)
+@@ -830,6 +876,15 @@ class CdmmPool final : public Allocator {
+ 
+   size_t slot_bytes_ = 0;
+   size_t alignment_ = 8;
++  // One registered field teardown: the object it belongs to, and what to run when
++  // that object leaves the pool. The object pointer is the key because a slot is
++  // reused and its next occupant owns nothing of the previous one.
++  struct SlotTeardown {
++    void* object = nullptr;
++    NrqCdmmDestructor destructor = nullptr;
++    void* context = nullptr;
++  };
++
+   size_t stride_ = 0;
+   size_t slots_per_chunk_ = 0;
+   bool generations_ = false;
+@@ -844,6 +899,7 @@ class CdmmPool final : public Allocator {
+   // never invalidates them.
+   std::vector<size_t> chunk_order_;
+   std::vector<size_t> chunks_with_free_;
++  std::vector<SlotTeardown> teardowns_;
+ };
+ 
+ struct ArenaChunk {
+@@ -3323,6 +3379,26 @@ int32_t nrq_cdmm_pool_release_checked(void* handle, void* slot,
+   return cdmm_pool_release_entry(handle, slot, true, generation);
+ }
+ 
++int32_t nrq_cdmm_pool_register_teardown(void* handle, void* object,
++                                        void* context) {
++  if (!handle || !object) return 0;
++  CdmmPool* pool = nullptr;
++  {
++    std::shared_lock<std::shared_mutex> lock(cdmm_handle_mutex);
++    pool = pin_cdmm_pool_locked(handle);
++  }
++  if (!pool) return 0;
++  bool registered = false;
++  try {
++    registered = pool->register_serialized_teardown(
++        object, &nrq_cdmm_release_managed_field, context);
++  } catch (...) {
++    registered = false;
++  }
++  pool->unpin_operation();
++  return registered ? 1 : 0;
++}
++
+ size_t nrq_cdmm_pool_release_bulk(void* handle, void* const* slots,
+                                   size_t count) {
+   if (!handle || !slots) return 0;
+diff --git a/tests/unit/cdmm_pool_test.cpp b/tests/unit/cdmm_pool_test.cpp
+index d3ff1c8..38f4e5f 100644
+--- a/tests/unit/cdmm_pool_test.cpp
++++ b/tests/unit/cdmm_pool_test.cpp
+@@ -12,6 +12,7 @@
+ #include <set>
+ #include <vector>
+ 
++#include "nirqoba/runtime/array.h"
+ #include "nirqoba/runtime/cdmm.h"
+ 
+ namespace {
+@@ -245,3 +246,52 @@ TEST(CdmmPoolTest, InvalidCreateArgumentsAreRejected) {
+   ASSERT_EQ(nrq_cdmm_pool_reset(nullptr), int32_t{0});
+   ASSERT_EQ(nrq_cdmm_pool_destroy(pool), int32_t{1});
+ }
++// A pool slot is reused, so a managed field has to be destroyed before the slot
++// goes back on the free list. The registration names the release by a kind in the
++// low bits of the context, exactly as the arena does, and the pool consumes the
++// record when that object leaves.
++TEST(CdmmPoolTest, RegisteredFieldTeardownRunsWhenTheSlotIsReleased) {
++  void* pool = nrq_cdmm_pool_create(32, 8, 0, 0, nullptr, nullptr);
++  ASSERT_NE(pool, nullptr);
++  void* slot = nrq_cdmm_pool_allocate(pool);
++  ASSERT_NE(slot, nullptr);
++  void* buffer = nrq_array_create(4, 8, 8);
++  ASSERT_NE(buffer, nullptr);
++  *static_cast<void**>(slot) = buffer;
++  const int32_t live_before = nrq_array_live_count();
++  // Kind 3 is `nrq_array_free`; the address is the field's pointer word, which a
++  // pool slot keeps eight-byte aligned.
++  void* context = reinterpret_cast<void*>(
++      reinterpret_cast<uintptr_t>(slot) | uintptr_t{3});
++  ASSERT_EQ(nrq_cdmm_pool_register_teardown(pool, slot, context), int32_t{1});
++  ASSERT_EQ(nrq_cdmm_pool_release(pool, slot), int32_t{1});
++  ASSERT_EQ(nrq_array_live_count(), live_before - 1);
++  // The record belonged to that object, so the next occupant inherits nothing.
++  void* reused = nrq_cdmm_pool_allocate(pool);
++  ASSERT_EQ(reused, slot);
++  *static_cast<void**>(reused) = nullptr;
++  ASSERT_EQ(nrq_cdmm_pool_release(pool, reused), int32_t{1});
++  ASSERT_EQ(nrq_array_live_count(), live_before - 1);
++  ASSERT_EQ(nrq_cdmm_pool_destroy(pool), int32_t{1});
++}
++
++// A pool that dies with live slots still runs their teardowns: destroying the
++// chunks without them would leak every buffer those objects owned.
++TEST(CdmmPoolTest, RegisteredFieldTeardownRunsForLiveSlotsOnPoolDestroy) {
++  void* pool = nrq_cdmm_pool_create(32, 8, 0, 0, nullptr, nullptr);
++  ASSERT_NE(pool, nullptr);
++  const int32_t live_before = nrq_array_live_count();
++  for (int index = 0; index < 3; ++index) {
++    void* slot = nrq_cdmm_pool_allocate(pool);
++    ASSERT_NE(slot, nullptr);
++    void* buffer = nrq_array_create(4, 8, 8);
++    ASSERT_NE(buffer, nullptr);
++    *static_cast<void**>(slot) = buffer;
++    void* context = reinterpret_cast<void*>(
++        reinterpret_cast<uintptr_t>(slot) | uintptr_t{3});
++    ASSERT_EQ(nrq_cdmm_pool_register_teardown(pool, slot, context), int32_t{1});
++  }
++  ASSERT_EQ(nrq_array_live_count(), live_before + 3);
++  ASSERT_EQ(nrq_cdmm_pool_destroy(pool), int32_t{1});
++  ASSERT_EQ(nrq_array_live_count(), live_before);
++}

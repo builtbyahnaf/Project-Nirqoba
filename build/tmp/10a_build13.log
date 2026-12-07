@@ -1,0 +1,13 @@
+[1/96] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[2/96] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[3/95] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[4/95] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[5/91] Scanning "D:\Actual Project Files\Project Nirqoba\tests\unit\lifetime_analysis_test.cpp" for CXX dependencies
+[6/91] Scanning "D:\Actual Project Files\Project Nirqoba\compiler\lib\Sema\TypeChecker.cpp" for CXX dependencies
+[7/91] Generating CXX dyndep file compiler\CMakeFiles\nirqoba_compiler_lib.dir\CXX.dd
+[8/62] Generating CXX dyndep file tests\CMakeFiles\nirqoba_unit_tests.dir\CXX.dd
+[9/13] Building CXX object tests\CMakeFiles\nirqoba_unit_tests.dir\unit\lifetime_analysis_test.cpp.obj
+[10/13] Building CXX object compiler\CMakeFiles\nirqoba_compiler_lib.dir\lib\Sema\TypeChecker.cpp.obj
+[11/13] Linking CXX static library compiler\nirqoba_compiler_lib.lib
+[12/13] Linking CXX executable bin\nirqoba.exe
+[13/13] Linking CXX executable tests\nirqoba_unit_tests.exe

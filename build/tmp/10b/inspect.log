@@ -1,0 +1,2 @@
+cdmm: 1 allocation site(s) classified
+cdmm: build/tmp/10b/probe.nrqba:9:20 'cell' Cell* -> stack (bounded to function, promoted to the stack, loop-scoped)

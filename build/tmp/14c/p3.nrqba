@@ -1,0 +1,7 @@
+extern ptr u8 function strchr(ptr byte text, int ch);
+
+int function main() {
+    var found: string = strchr("nirqoba", 113);
+    print(found);
+    return 0;
+}

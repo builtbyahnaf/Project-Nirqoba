@@ -1,0 +1,5 @@
+int function main(int count) {
+  var value = memory.allocate<int>(count * 8);
+  value[0] = 7;
+  return value[0];
+}

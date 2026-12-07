@@ -1,0 +1,18 @@
+[1/115] Building include/nirqoba/Lowering/NrqDialect.cpp.inc...
+[2/115] Building include/nirqoba/Lowering/NrqDialect.h.inc...
+[3/114] Building include/nirqoba/Lowering/NrqOps.cpp.inc...
+[4/114] Building include/nirqoba/Lowering/NrqOps.h.inc...
+[5/26] Scanning "D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp" for CXX dependencies
+[6/26] Generating CXX dyndep file runtime\CMakeFiles\nirqoba_runtime_debug.dir\CXX.dd
+[7/10] Linking CXX executable bin\nirqoba.exe
+[8/10] Building CXX object runtime\CMakeFiles\nirqoba_runtime_debug.dir\src\gc.cpp.obj
+D:\Actual Project Files\Project Nirqoba\runtime\src\gc.cpp(1283): warning C5046: '`anonymous-namespace'::release_registered_shared_fields': Symbol involving type with internal linkage not defined
+[9/10] Linking CXX static library lib\nirqoba_runtime_debug.lib
+[10/10] Linking CXX executable tests\nirqoba_unit_tests.exe
+FAILED: [code=4294967295] tests/nirqoba_unit_tests.exe 
+C:\WINDOWS\system32\cmd.exe /C "cd . && "C:\Program Files\CMake\bin\cmake.exe" -E vs_link_exe --msvc-ver=1951 --intdir=tests\CMakeFiles\nirqoba_unit_tests.dir --rc="C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\rc.exe" --mt="C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\mt.exe" --manifests  -- "C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64\link.exe" /nologo @CMakeFiles\nirqoba_unit_tests.rsp  /out:tests\nirqoba_unit_tests.exe /implib:tests\nirqoba_unit_tests.lib /pdb:tests\nirqoba_unit_tests.pdb /version:0.0 /machine:x64 /debug /INCREMENTAL /subsystem:console /STACK:10000000 @tests\CMakeFiles\nirqoba_unit_tests.dir\CXXInterfaceObjects.rsp && cd ."
+LINK Pass 1: command "C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64\link.exe /nologo @CMakeFiles\nirqoba_unit_tests.rsp /out:tests\nirqoba_unit_tests.exe /implib:tests\nirqoba_unit_tests.lib /pdb:tests\nirqoba_unit_tests.pdb /version:0.0 /machine:x64 /debug /INCREMENTAL /subsystem:console /STACK:10000000 /MANIFEST /MANIFESTFILE:tests\CMakeFiles\nirqoba_unit_tests.dir/intermediate.manifest tests\CMakeFiles\nirqoba_unit_tests.dir/manifest.res" failed (exit code 1120) with the following output:
+   Creating library tests\nirqoba_unit_tests.lib and object tests\nirqoba_unit_tests.exp
+nirqoba_runtime_debug.lib(gc.cpp.obj) : error LNK2019: unresolved external symbol "void __cdecl `anonymous namespace'::release_registered_shared_fields(void *)" (?release_registered_shared_fields@?A0xe087c8fb@@YAXPEAX@Z) referenced in function "public: bool __cdecl `bool __cdecl `anonymous namespace'::sweep_chunk_locked(unsigned __int64)'::`2'::<lambda_1>::operator()(struct A0xe087c8fb::ObjectRef const &)const " (??R<lambda_1>@?1??sweep_chunk_locked@?A0xe087c8fb@@YA_N_K@Z@QEBA_NAEBUObjectRef@2@@Z)
+tests\nirqoba_unit_tests.exe : fatal error LNK1120: 1 unresolved externals
+ninja: build stopped: subcommand failed.

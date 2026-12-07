@@ -1,0 +1,10 @@
+void function stash(borrow mut int** slot, borrow int* value) {
+    slot[0] = value;
+}
+
+int function main() {
+    var x = 7;
+    var slot: int* = &x;
+    stash(&slot, &x);
+    return 0;
+}

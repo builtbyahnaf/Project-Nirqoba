@@ -1,0 +1,23 @@
+interface Measured {
+    int function size();
+}
+
+struct Mixed {
+    bool flag;
+    int count;
+    int wide;
+}
+
+impl Measured for Mixed {
+    int function size() {
+        return self.count + self.wide;
+    }
+}
+
+int function main() {
+    let Mixed value = Mixed { flag: false, count: 9, wide: 3 };
+    print(value.count);
+    print(value.wide);
+    print(value.size());
+    return 0;
+}

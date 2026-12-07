@@ -1,0 +1,14 @@
+declare i32 @nrq_print_int(i64) #0
+declare void @nrq_memory_deallocate_checked(ptr)
+declare void @nrq_gc_root_unregister(ptr captures(none)) #1
+declare void @nrq_memory_array_bounds_fail() #2
+declare noalias ptr @nrq_memory_allocate_array(i64, i64, i64) #3
+declare void @nrq_memory_array_range_check(i64, i64, i64) #4
+define { ptr, i64 } @tail({ ptr, i64 } %0, i64 %1) #5 {
+define i64 @main() {
+attributes #0 = { nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none, errnomem: none, target_mem: none) }
+attributes #1 = { nounwind willreturn }
+attributes #2 = { cold noreturn nounwind memory(readwrite, argmem: none, inaccessiblemem: none, errnomem: none, target_mem: none) }
+attributes #3 = { nounwind }
+attributes #4 = { nounwind memory(none) }
+attributes #5 = { memory(inaccessiblemem: readwrite) }

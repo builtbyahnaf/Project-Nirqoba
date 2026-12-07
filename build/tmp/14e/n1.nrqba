@@ -1,0 +1,5 @@
+int function main() {
+    @Nullable int maybe = nullptr;
+    print(maybe == nullptr);
+    return 0;
+}

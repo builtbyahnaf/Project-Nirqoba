@@ -1,0 +1,668 @@
+// === Unlowered MLIR (nrq dialect) ===
+module {
+  llvm.func @nrq_memory_allocate(i64, i64) -> (!llvm.ptr {llvm.align = 8 : i64, llvm.noalias}) attributes {no_unwind, passthrough = ["nounwind"]}
+  llvm.func @nrq_runtime_shutdown()
+  llvm.func @nrq_panic(!llvm.ptr)
+  llvm.mlir.global private constant @__nrq_strlit_1("unwrap on an Err value\00") {addr_space = 0 : i32}
+  llvm.func @nrq_memory_deallocate_checked(!llvm.ptr)
+  llvm.func @nrq_file_text_live_count() -> i32
+  llvm.func @nrq_runtime_abi_v1_production() attributes {memory_effects = #llvm.memory_effects<other = readwrite, argMem = none, inaccessibleMem = none, errnoMem = none, targetMem0 = none, targetMem1 = none>, no_unwind, passthrough = ["nounwind", "willreturn"], will_return}
+  llvm.func @nrq_string_concat(!llvm.ptr, !llvm.ptr) -> !llvm.ptr
+  llvm.mlir.global private constant @__nrq_strlit_0("-name\00") {addr_space = 0 : i32}
+  llvm.func @nrq_string_from_int(i64) -> !llvm.ptr
+  llvm.func @nrq_file_text_release(!llvm.ptr) -> i32
+  func.func @List_Drop_drop__string_owned(%arg0: !llvm.ptr {llvm.noalias, llvm.nocapture, nirqoba.ownership = "mutable_borrowed"}) attributes {nirqoba.lifetime_relations = "parameter:self:mutable;lexical:mutable", passthrough = ["nounwind"]} {
+    %0 = llvm.mlir.constant(1 : i64) : i64
+    %1 = llvm.alloca %0 x i64 : (i64) -> !llvm.ptr
+    %2 = llvm.mlir.constant(0 : i64) : i64
+    llvm.store %2, %1 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb1
+  ^bb1:  // 2 preds: ^bb0, ^bb2
+    %3 = llvm.load %1 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %4 = llvm.mlir.constant(1 : i64) : i64
+    %5 = llvm.mlir.constant(0 : i32) : i32
+    %6 = llvm.getelementptr %arg0[%5, 1] : (!llvm.ptr, i32) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %7 = llvm.load %6 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %8 = llvm.icmp "slt" %3, %7 : i64
+    llvm.cond_br %8, ^bb2, ^bb3
+  ^bb2:  // pred: ^bb1
+    %9 = llvm.mlir.constant(0 : i64) : i64
+    %10 = llvm.mlir.constant(0 : i32) : i32
+    %11 = llvm.getelementptr %arg0[%10, 0] : (!llvm.ptr, i32) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %12 = llvm.load %11 {alignment = 8 : i64} : !llvm.ptr -> !llvm.ptr
+    %13 = llvm.load %1 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %14 = llvm.mlir.constant(0 : i32) : i32
+    %15 = llvm.getelementptr %12[%13] {nirqoba.ownership = "mutable_borrowed"} : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.ptr
+    %16 = llvm.mlir.constant(0 : i64) : i64
+    %17 = llvm.mlir.constant(0 : i32) : i32
+    %18 = llvm.getelementptr %15[%16] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.ptr
+    %19 = llvm.load %18 {alignment = 8 : i64} : !llvm.ptr -> !llvm.ptr
+    %20 = llvm.call @nrq_file_text_release(%19) : (!llvm.ptr) -> i32
+    %21 = llvm.mlir.zero : !llvm.ptr
+    llvm.store %21, %18 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    %22 = llvm.load %1 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %23 = llvm.mlir.constant(1 : i64) : i64
+    %24 = llvm.add %22, %23 : i64
+    llvm.store %24, %1 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb1
+  ^bb3:  // pred: ^bb1
+    return
+  }
+  func.func @build(%arg0: i64) -> !llvm.struct<(i32, array<3 x i64>)> attributes {nirqoba.destruction_obligations = 1 : i32, nirqoba.lifetime_relations = "lexical:mutable", nirqoba.return_ownership = "owned", passthrough = ["nounwind"]} {
+    %0 = llvm.mlir.constant(1 : i64) : i64
+    %1 = llvm.alloca %0 x !llvm.struct<(i32, array<3 x i64>)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
+    %2 = llvm.mlir.constant(1 : i64) : i64
+    %3 = llvm.alloca %2 x i64 : (i64) -> !llvm.ptr
+    %4 = llvm.mlir.constant(1 : i64) : i64
+    %5 = llvm.alloca %4 x i1 : (i64) -> !llvm.ptr
+    %6 = llvm.mlir.constant(1 : i64) : i64
+    %7 = llvm.alloca %6 x !llvm.struct<(ptr, i64, i64)> {nirqoba.ownership = "mutable_borrowed"} : (i64) -> !llvm.ptr
+    %8 = call @list.list_new__string_owned(%arg0) {nirqoba.ownership = "owned"} : (i64) -> !llvm.struct<(ptr, i64, i64)>
+    llvm.store %8, %7 {alignment = 8 : i64} : !llvm.struct<(ptr, i64, i64)>, !llvm.ptr
+    %9 = llvm.mlir.constant(true) : i1
+    llvm.store %9, %5 : i1, !llvm.ptr
+    %10 = llvm.mlir.constant(0 : i64) : i64
+    llvm.store %10, %3 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb1
+  ^bb1:  // 2 preds: ^bb0, ^bb2
+    %11 = llvm.load %3 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %12 = llvm.icmp "slt" %11, %arg0 : i64
+    llvm.cond_br %12, ^bb2, ^bb3
+  ^bb2:  // pred: ^bb1
+    %13 = llvm.load %3 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %14 = llvm.call @nrq_string_from_int(%13) {nirqoba.ownership = "owned"} : (i64) -> !llvm.ptr
+    %15 = llvm.mlir.addressof @__nrq_strlit_0 : !llvm.ptr
+    %16 = llvm.call @nrq_string_concat(%14, %15) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
+    %17 = llvm.call @nrq_file_text_release(%14) : (!llvm.ptr) -> i32
+    %18 = call @list.list_push__string_owned(%7, %16) : (!llvm.ptr, !llvm.ptr) -> i1
+    %19 = llvm.load %3 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %20 = llvm.mlir.constant(1 : i64) : i64
+    %21 = llvm.add %19, %20 : i64
+    llvm.store %21, %3 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb1
+  ^bb3:  // pred: ^bb1
+    %22 = llvm.load %7 {alignment = 8 : i64, nirqoba.ownership = "owned"} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %23 = llvm.mlir.zero : !llvm.struct<(ptr, i64, i64)>
+    llvm.store %23, %7 {alignment = 8 : i64} : !llvm.struct<(ptr, i64, i64)>, !llvm.ptr
+    %24 = llvm.mlir.constant(false) : i1
+    llvm.store %24, %5 : i1, !llvm.ptr
+    %25 = llvm.mlir.zero : !llvm.struct<(i32, array<3 x i64>)>
+    llvm.store %25, %1 {alignment = 8 : i64} : !llvm.struct<(i32, array<3 x i64>)>, !llvm.ptr
+    %26 = llvm.mlir.constant(0 : i32) : i32
+    %27 = llvm.mlir.constant(0 : i32) : i32
+    %28 = llvm.getelementptr %1[%26, 0] : (!llvm.ptr, i32) -> !llvm.ptr, !llvm.struct<(i32, array<3 x i64>)>
+    %29 = llvm.mlir.constant(0 : i32) : i32
+    llvm.store %29, %28 {alignment = 4 : i64} : i32, !llvm.ptr
+    %30 = llvm.mlir.constant(8 : i64) : i64
+    %31 = llvm.getelementptr %1[%30] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    llvm.store %22, %31 {alignment = 8 : i64} : !llvm.struct<(ptr, i64, i64)>, !llvm.ptr
+    %32 = llvm.load %1 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(i32, array<3 x i64>)>
+    return %32 : !llvm.struct<(i32, array<3 x i64>)>
+  }
+  func.func @main() -> i64 attributes {nirqoba.destruction_obligations = 3 : i32, nirqoba.lifetime_relations = "lexical:immutable", passthrough = ["nounwind"]} {
+    %0 = llvm.mlir.constant(1 : i64) : i64
+    %1 = llvm.alloca %0 x i1 : (i64) -> !llvm.ptr
+    %2 = llvm.mlir.constant(1 : i64) : i64
+    %3 = llvm.alloca %2 x !llvm.struct<(ptr, i64, i64)> {nirqoba.ownership = "borrowed"} : (i64) -> !llvm.ptr
+    %4 = llvm.mlir.constant(1 : i64) : i64
+    %5 = llvm.alloca %4 x !llvm.struct<(i32, array<3 x i64>)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
+    %6 = llvm.mlir.constant(1 : i64) : i64
+    %7 = llvm.alloca %6 x !llvm.struct<(i32, array<3 x i64>)> : (i64) -> !llvm.ptr
+    %8 = llvm.mlir.constant(1 : i64) : i64
+    %9 = llvm.alloca %8 x !llvm.struct<(i32, array<3 x i64>)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
+    %10 = llvm.mlir.constant(1 : i64) : i64
+    %11 = llvm.alloca %10 x !llvm.struct<(i32, array<3 x i64>)> : (i64) -> !llvm.ptr
+    llvm.call @nrq_runtime_abi_v1_production() : () -> ()
+    %12 = llvm.mlir.constant(2 : i64) : i64
+    %13 = call @build(%12) {nirqoba.ownership = "owned"} : (i64) -> !llvm.struct<(i32, array<3 x i64>)>
+    llvm.store %13, %11 {alignment = 8 : i64} : !llvm.struct<(i32, array<3 x i64>)>, !llvm.ptr
+    %14 = llvm.call @nrq_file_text_live_count() : () -> i32
+    %15 = llvm.sext %14 : i32 to i64
+    nrq.print_int %15
+    %16 = llvm.load %11 {alignment = 8 : i64, nirqoba.ownership = "owned"} : !llvm.ptr -> !llvm.struct<(i32, array<3 x i64>)>
+    llvm.store %16, %9 {alignment = 8 : i64} : !llvm.struct<(i32, array<3 x i64>)>, !llvm.ptr
+    llvm.call @__nrq_adt_drop_ADT30_Result_List_string_owned__int_(%9) : (!llvm.ptr) -> ()
+    %17 = llvm.mlir.zero : !llvm.struct<(i32, array<3 x i64>)>
+    %18 = llvm.mlir.constant(-1 : i32) : i32
+    %19 = llvm.insertvalue %18, %17[0] : !llvm.struct<(i32, array<3 x i64>)> 
+    llvm.store %19, %11 {alignment = 8 : i64} : !llvm.struct<(i32, array<3 x i64>)>, !llvm.ptr
+    %20 = llvm.call @nrq_file_text_live_count() : () -> i32
+    %21 = llvm.sext %20 : i32 to i64
+    nrq.print_int %21
+    %22 = llvm.mlir.constant(2 : i64) : i64
+    %23 = call @build(%22) {nirqoba.ownership = "owned"} : (i64) -> !llvm.struct<(i32, array<3 x i64>)>
+    llvm.store %23, %7 {alignment = 8 : i64} : !llvm.struct<(i32, array<3 x i64>)>, !llvm.ptr
+    %24 = llvm.load %7 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(i32, array<3 x i64>)>
+    %25 = llvm.extractvalue %24[0] : !llvm.struct<(i32, array<3 x i64>)> 
+    %26 = llvm.mlir.constant(0 : i32) : i32
+    %27 = llvm.icmp "eq" %25, %26 : i32
+    llvm.cond_br %27, ^bb1, ^bb2
+  ^bb1:  // pred: ^bb0
+    llvm.store %24, %5 {alignment = 8 : i64} : !llvm.struct<(i32, array<3 x i64>)>, !llvm.ptr
+    %28 = llvm.mlir.constant(8 : i64) : i64
+    %29 = llvm.getelementptr %5[%28] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %30 = llvm.load %29 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %31 = llvm.mlir.zero : !llvm.struct<(i32, array<3 x i64>)>
+    %32 = llvm.mlir.constant(-1 : i32) : i32
+    %33 = llvm.insertvalue %32, %31[0] : !llvm.struct<(i32, array<3 x i64>)> 
+    llvm.store %33, %7 {alignment = 8 : i64} : !llvm.struct<(i32, array<3 x i64>)>, !llvm.ptr
+    llvm.store %30, %3 {alignment = 8 : i64} : !llvm.struct<(ptr, i64, i64)>, !llvm.ptr
+    %34 = llvm.mlir.constant(true) : i1
+    llvm.store %34, %1 : i1, !llvm.ptr
+    %35 = call @list.list_len__string_owned(%3) : (!llvm.ptr) -> i64
+    nrq.print_int %35
+    %36 = llvm.mlir.constant(0 : i64) : i64
+    %37 = llvm.load %1 : !llvm.ptr -> i1
+    llvm.cond_br %37, ^bb3, ^bb4
+  ^bb2:  // pred: ^bb0
+    %38 = llvm.mlir.addressof @__nrq_strlit_1 : !llvm.ptr
+    llvm.call @nrq_panic(%38) : (!llvm.ptr) -> ()
+    llvm.unreachable
+  ^bb3:  // pred: ^bb1
+    %39 = llvm.mlir.constant(false) : i1
+    llvm.store %39, %1 : i1, !llvm.ptr
+    call @List_Drop_drop__string_owned(%3) : (!llvm.ptr) -> ()
+    %40 = llvm.load %3 {alignment = 8 : i64, nirqoba.ownership = "owned"} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %41 = llvm.extractvalue %40[0] : !llvm.struct<(ptr, i64, i64)> 
+    llvm.call @nrq_memory_deallocate_checked(%41) : (!llvm.ptr) -> ()
+    %42 = llvm.mlir.zero : !llvm.struct<(ptr, i64, i64)>
+    llvm.store %42, %3 {alignment = 8 : i64} : !llvm.struct<(ptr, i64, i64)>, !llvm.ptr
+    llvm.br ^bb4
+  ^bb4:  // 2 preds: ^bb1, ^bb3
+    llvm.call @nrq_runtime_shutdown() : () -> ()
+    return %36 : i64
+  }
+  func.func @list.list_new__string_owned(%arg0: i64) -> !llvm.struct<(ptr, i64, i64)> attributes {nirqoba.return_ownership = "owned", passthrough = ["nounwind"]} {
+    %0 = llvm.mlir.constant(1 : i64) : i64
+    %1 = llvm.alloca %0 x i64 : (i64) -> !llvm.ptr
+    llvm.store %arg0, %1 {alignment = 8 : i64} : i64, !llvm.ptr
+    %2 = llvm.load %1 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %3 = llvm.mlir.constant(1 : i64) : i64
+    %4 = llvm.icmp "slt" %2, %3 : i64
+    llvm.cond_br %4, ^bb1, ^bb2
+  ^bb1:  // pred: ^bb0
+    %5 = llvm.mlir.constant(1 : i64) : i64
+    llvm.store %5, %1 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb2
+  ^bb2:  // 2 preds: ^bb0, ^bb1
+    %6 = llvm.mlir.constant(8 : i64) : i64
+    %7 = llvm.load %1 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %8 = llvm.mul %6, %7 : i64
+    %9 = llvm.mlir.constant(8 : i64) : i64
+    %10 = llvm.call @nrq_memory_allocate(%8, %9) {nirqoba.ownership = "owned"} : (i64, i64) -> !llvm.ptr
+    %11 = llvm.mlir.constant(0 : i64) : i64
+    %12 = llvm.load %1 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %13 = llvm.mlir.undef : !llvm.struct<(ptr, i64, i64)>
+    %14 = llvm.insertvalue %10, %13[0] : !llvm.struct<(ptr, i64, i64)> 
+    %15 = llvm.insertvalue %11, %14[1] : !llvm.struct<(ptr, i64, i64)> 
+    %16 = llvm.insertvalue %12, %15[2] : !llvm.struct<(ptr, i64, i64)> 
+    return %16 : !llvm.struct<(ptr, i64, i64)>
+  }
+  func.func @list.list_push__string_owned(%arg0: !llvm.ptr {llvm.noalias, nirqoba.ownership = "mutable_borrowed"}, %arg1: !llvm.ptr {nirqoba.ownership = "owned"}) -> i1 attributes {nirqoba.destruction_obligations = 1 : i32, nirqoba.lifetime_relations = "parameter:list:mutable", passthrough = ["nounwind"]} {
+    %0 = llvm.mlir.constant(1 : i64) : i64
+    %1 = llvm.alloca %0 x !llvm.ptr : (i64) -> !llvm.ptr
+    llvm.store %arg1, %1 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    %2 = llvm.mlir.constant(0 : i64) : i64
+    %3 = llvm.mlir.constant(0 : i32) : i32
+    %4 = llvm.getelementptr %arg0[%2] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %5 = llvm.load %4 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %6 = llvm.extractvalue %5[1] : !llvm.struct<(ptr, i64, i64)> 
+    %7 = llvm.mlir.constant(0 : i64) : i64
+    %8 = llvm.mlir.constant(0 : i32) : i32
+    %9 = llvm.getelementptr %arg0[%7] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %10 = llvm.load %9 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %11 = llvm.extractvalue %10[2] : !llvm.struct<(ptr, i64, i64)> 
+    %12 = llvm.icmp "eq" %6, %11 : i64
+    llvm.cond_br %12, ^bb1, ^bb2
+  ^bb1:  // pred: ^bb0
+    %13 = call @list.list_grow__string_owned(%arg0) : (!llvm.ptr) -> i1
+    %14 = llvm.mlir.constant(true) : i1
+    %15 = llvm.xor %13, %14 : i1
+    llvm.cond_br %15, ^bb3, ^bb4
+  ^bb2:  // 2 preds: ^bb0, ^bb4
+    %16 = llvm.load %1 {alignment = 8 : i64, nirqoba.ownership = "owned"} : !llvm.ptr -> !llvm.ptr
+    %17 = llvm.mlir.zero : !llvm.ptr
+    llvm.store %17, %1 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    %18 = llvm.mlir.constant(0 : i64) : i64
+    %19 = llvm.mlir.constant(0 : i32) : i32
+    %20 = llvm.getelementptr %arg0[%18] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %21 = llvm.load %20 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %22 = llvm.extractvalue %21[0] : !llvm.struct<(ptr, i64, i64)> 
+    %23 = llvm.mlir.constant(0 : i64) : i64
+    %24 = llvm.mlir.constant(0 : i32) : i32
+    %25 = llvm.getelementptr %arg0[%23] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %26 = llvm.load %25 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %27 = llvm.extractvalue %26[1] : !llvm.struct<(ptr, i64, i64)> 
+    %28 = llvm.mlir.constant(0 : i32) : i32
+    %29 = llvm.getelementptr %22[%27] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.ptr
+    llvm.store %16, %29 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    %30 = llvm.mlir.constant(0 : i64) : i64
+    %31 = llvm.mlir.constant(0 : i32) : i32
+    %32 = llvm.getelementptr %arg0[%30] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %33 = llvm.load %32 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %34 = llvm.extractvalue %33[1] : !llvm.struct<(ptr, i64, i64)> 
+    %35 = llvm.mlir.constant(1 : i64) : i64
+    %36 = llvm.add %34, %35 : i64
+    %37 = llvm.mlir.constant(0 : i64) : i64
+    %38 = llvm.mlir.constant(0 : i32) : i32
+    %39 = llvm.getelementptr %arg0[%37] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %40 = llvm.mlir.constant(1 : i64) : i64
+    %41 = llvm.mlir.constant(0 : i32) : i32
+    %42 = llvm.getelementptr %39[%41, 1] : (!llvm.ptr, i32) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    llvm.store %36, %42 {alignment = 8 : i64} : i64, !llvm.ptr
+    %43 = llvm.mlir.constant(true) : i1
+    return %43 : i1
+  ^bb3:  // pred: ^bb1
+    %44 = llvm.mlir.constant(false) : i1
+    %45 = llvm.load %1 {alignment = 8 : i64, nirqoba.ownership = "owned"} : !llvm.ptr -> !llvm.ptr
+    %46 = llvm.call @nrq_file_text_release(%45) : (!llvm.ptr) -> i32
+    return %44 : i1
+  ^bb4:  // pred: ^bb1
+    llvm.br ^bb2
+  }
+  func.func @list.list_grow__string_owned(%arg0: !llvm.ptr {llvm.noalias, nirqoba.ownership = "mutable_borrowed"}) -> i1 attributes {nirqoba.destruction_obligations = 1 : i32, nirqoba.lifetime_relations = "parameter:list:mutable", passthrough = ["nounwind"]} {
+    %0 = llvm.mlir.constant(1 : i64) : i64
+    %1 = llvm.alloca %0 x i64 : (i64) -> !llvm.ptr
+    %2 = llvm.mlir.constant(1 : i64) : i64
+    %3 = llvm.alloca %2 x !llvm.ptr : (i64) -> !llvm.ptr
+    %4 = llvm.mlir.constant(1 : i64) : i64
+    %5 = llvm.alloca %4 x i64 : (i64) -> !llvm.ptr
+    %6 = llvm.mlir.constant(0 : i64) : i64
+    %7 = llvm.mlir.constant(0 : i32) : i32
+    %8 = llvm.getelementptr %arg0[%6] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %9 = llvm.load %8 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %10 = llvm.extractvalue %9[2] : !llvm.struct<(ptr, i64, i64)> 
+    %11 = llvm.mlir.constant(2 : i64) : i64
+    %12 = llvm.mul %10, %11 : i64
+    llvm.store %12, %5 {alignment = 8 : i64} : i64, !llvm.ptr
+    %13 = llvm.load %5 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %14 = llvm.mlir.constant(2 : i64) : i64
+    %15 = llvm.icmp "slt" %13, %14 : i64
+    llvm.cond_br %15, ^bb1, ^bb2
+  ^bb1:  // pred: ^bb0
+    %16 = llvm.mlir.constant(2 : i64) : i64
+    llvm.store %16, %5 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb2
+  ^bb2:  // 2 preds: ^bb0, ^bb1
+    %17 = llvm.mlir.constant(8 : i64) : i64
+    %18 = llvm.load %5 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %19 = llvm.mul %17, %18 : i64
+    %20 = llvm.mlir.constant(8 : i64) : i64
+    %21 = llvm.call @nrq_memory_allocate(%19, %20) {nirqoba.ownership = "owned"} : (i64, i64) -> !llvm.ptr
+    llvm.store %21, %3 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    %22 = llvm.mlir.constant(0 : i64) : i64
+    llvm.store %22, %1 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb3
+  ^bb3:  // 2 preds: ^bb2, ^bb4
+    %23 = llvm.load %1 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %24 = llvm.mlir.constant(0 : i64) : i64
+    %25 = llvm.mlir.constant(0 : i32) : i32
+    %26 = llvm.getelementptr %arg0[%24] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %27 = llvm.load %26 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %28 = llvm.extractvalue %27[1] : !llvm.struct<(ptr, i64, i64)> 
+    %29 = llvm.icmp "slt" %23, %28 : i64
+    llvm.cond_br %29, ^bb4, ^bb5
+  ^bb4:  // pred: ^bb3
+    %30 = llvm.mlir.constant(0 : i64) : i64
+    %31 = llvm.mlir.constant(0 : i32) : i32
+    %32 = llvm.getelementptr %arg0[%30] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %33 = llvm.load %32 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %34 = llvm.extractvalue %33[0] : !llvm.struct<(ptr, i64, i64)> 
+    %35 = llvm.load %1 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %36 = llvm.mlir.constant(0 : i32) : i32
+    %37 = llvm.getelementptr %34[%35] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.ptr
+    %38 = llvm.load %37 {alignment = 8 : i64} : !llvm.ptr -> !llvm.ptr
+    %39 = llvm.load %3 {alignment = 8 : i64, nirqoba.ownership = "owned"} : !llvm.ptr -> !llvm.ptr
+    %40 = llvm.load %1 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %41 = llvm.mlir.constant(0 : i32) : i32
+    %42 = llvm.getelementptr %39[%40] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.ptr
+    llvm.store %38, %42 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    %43 = llvm.load %1 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %44 = llvm.mlir.constant(1 : i64) : i64
+    %45 = llvm.add %43, %44 : i64
+    llvm.store %45, %1 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb3
+  ^bb5:  // pred: ^bb3
+    %46 = llvm.load %3 {alignment = 8 : i64, nirqoba.ownership = "owned"} : !llvm.ptr -> !llvm.ptr
+    %47 = llvm.mlir.zero : !llvm.ptr
+    llvm.store %47, %3 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    %48 = llvm.mlir.constant(0 : i64) : i64
+    %49 = llvm.mlir.constant(0 : i32) : i32
+    %50 = llvm.getelementptr %arg0[%48] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %51 = llvm.mlir.constant(0 : i64) : i64
+    %52 = llvm.mlir.constant(0 : i32) : i32
+    %53 = llvm.getelementptr %50[%52, 0] : (!llvm.ptr, i32) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %54 = llvm.load %53 {alignment = 8 : i64} : !llvm.ptr -> !llvm.ptr
+    llvm.call @nrq_memory_deallocate_checked(%54) : (!llvm.ptr) -> ()
+    llvm.store %46, %53 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    %55 = llvm.load %5 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %56 = llvm.mlir.constant(0 : i64) : i64
+    %57 = llvm.mlir.constant(0 : i32) : i32
+    %58 = llvm.getelementptr %arg0[%56] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %59 = llvm.mlir.constant(2 : i64) : i64
+    %60 = llvm.mlir.constant(0 : i32) : i32
+    %61 = llvm.getelementptr %58[%60, 2] : (!llvm.ptr, i32) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    llvm.store %55, %61 {alignment = 8 : i64} : i64, !llvm.ptr
+    %62 = llvm.mlir.constant(true) : i1
+    return %62 : i1
+  }
+  func.func @list.list_len__string_owned(%arg0: !llvm.ptr {llvm.nocapture, llvm.readonly, nirqoba.ownership = "borrowed"}) -> i64 attributes {nirqoba.lifetime_relations = "parameter:list:immutable", passthrough = ["nounwind"]} {
+    %0 = llvm.mlir.constant(0 : i64) : i64
+    %1 = llvm.mlir.constant(0 : i32) : i32
+    %2 = llvm.getelementptr %arg0[%0] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %3 = llvm.load %2 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %4 = llvm.extractvalue %3[1] : !llvm.struct<(ptr, i64, i64)> 
+    return %4 : i64
+  }
+  llvm.func @__nrq_adt_drop_ADT30_Result_List_string_owned__int_(%arg0: !llvm.ptr) {
+    %0 = llvm.mlir.zero : !llvm.ptr
+    %1 = llvm.icmp "eq" %arg0, %0 : !llvm.ptr
+    llvm.cond_br %1, ^bb3, ^bb1
+  ^bb1:  // pred: ^bb0
+    %2 = llvm.load %arg0 {alignment = 4 : i64} : !llvm.ptr -> i32
+    %3 = llvm.mlir.constant(0 : i32) : i32
+    %4 = llvm.icmp "eq" %2, %3 : i32
+    llvm.cond_br %4, ^bb2, ^bb3
+  ^bb2:  // pred: ^bb1
+    %5 = llvm.mlir.constant(-1 : i32) : i32
+    llvm.store %5, %arg0 {alignment = 4 : i64} : i32, !llvm.ptr
+    %6 = llvm.mlir.constant(8 : i64) : i64
+    %7 = llvm.getelementptr %arg0[%6] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %8 = llvm.load %7 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %9 = llvm.extractvalue %8[0] : !llvm.struct<(ptr, i64, i64)> 
+    llvm.call @nrq_memory_deallocate_checked(%9) : (!llvm.ptr) -> ()
+    llvm.br ^bb3
+  ^bb3:  // 3 preds: ^bb0, ^bb1, ^bb2
+    llvm.return
+  }
+}
+
+
+// === Lowered MLIR (LLVM dialect) ===
+module {
+  llvm.func @nrq_print_int(i64) -> i32 attributes {memory_effects = #llvm.memory_effects<other = readwrite, argMem = none, inaccessibleMem = none, errnoMem = none, targetMem0 = none, targetMem1 = none>, no_unwind, passthrough = ["nounwind", "willreturn"], will_return}
+  llvm.func @nrq_memory_allocate(i64, i64) -> (!llvm.ptr {llvm.align = 8 : i64, llvm.noalias}) attributes {no_unwind, passthrough = ["nounwind"]}
+  llvm.func @nrq_runtime_shutdown()
+  llvm.func @nrq_panic(!llvm.ptr)
+  llvm.mlir.global private constant @__nrq_strlit_1("unwrap on an Err value\00") {addr_space = 0 : i32}
+  llvm.func @nrq_memory_deallocate_checked(!llvm.ptr)
+  llvm.func @nrq_file_text_live_count() -> i32
+  llvm.func @nrq_runtime_abi_v1_production() attributes {memory_effects = #llvm.memory_effects<other = readwrite, argMem = none, inaccessibleMem = none, errnoMem = none, targetMem0 = none, targetMem1 = none>, no_unwind, passthrough = ["nounwind", "willreturn"], will_return}
+  llvm.func @nrq_string_concat(!llvm.ptr, !llvm.ptr) -> !llvm.ptr
+  llvm.mlir.global private constant @__nrq_strlit_0("-name\00") {addr_space = 0 : i32}
+  llvm.func @nrq_string_from_int(i64) -> !llvm.ptr
+  llvm.func @nrq_file_text_release(!llvm.ptr) -> i32
+  llvm.func internal @List_Drop_drop__string_owned(%arg0: !llvm.ptr {llvm.noalias, llvm.nocapture, nirqoba.ownership = "mutable_borrowed"}) attributes {nirqoba.lifetime_relations = "parameter:self:mutable;lexical:mutable"} {
+    %0 = llvm.mlir.zero : !llvm.ptr
+    %1 = llvm.mlir.constant(0 : i64) : i64
+    %2 = llvm.mlir.constant(1 : i64) : i64
+    %3 = llvm.alloca %2 x i64 : (i64) -> !llvm.ptr
+    llvm.store %1, %3 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb1
+  ^bb1:  // 2 preds: ^bb0, ^bb2
+    %4 = llvm.load %3 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %5 = llvm.getelementptr %arg0[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %6 = llvm.load %5 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %7 = llvm.icmp "slt" %4, %6 : i64
+    llvm.cond_br %7, ^bb2, ^bb3
+  ^bb2:  // pred: ^bb1
+    %8 = llvm.getelementptr %arg0[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %9 = llvm.load %8 {alignment = 8 : i64} : !llvm.ptr -> !llvm.ptr
+    %10 = llvm.load %3 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %11 = llvm.getelementptr %9[%10] {nirqoba.ownership = "mutable_borrowed"} : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.ptr
+    %12 = llvm.load %11 {alignment = 8 : i64} : !llvm.ptr -> !llvm.ptr
+    %13 = llvm.call @nrq_file_text_release(%12) : (!llvm.ptr) -> i32
+    llvm.store %0, %11 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    %14 = llvm.load %3 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %15 = llvm.add %14, %2 : i64
+    llvm.store %15, %3 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb1
+  ^bb3:  // pred: ^bb1
+    llvm.return
+  }
+  llvm.func internal @build(%arg0: i64) -> !llvm.struct<(i32, array<3 x i64>)> attributes {nirqoba.destruction_obligations = 1 : i32, nirqoba.lifetime_relations = "lexical:mutable", nirqoba.return_ownership = "owned"} {
+    %0 = llvm.mlir.constant(0 : i32) : i32
+    %1 = llvm.mlir.zero : !llvm.struct<(i32, array<3 x i64>)>
+    %2 = llvm.mlir.constant(false) : i1
+    %3 = llvm.mlir.zero : !llvm.struct<(ptr, i64, i64)>
+    %4 = llvm.mlir.addressof @__nrq_strlit_0 : !llvm.ptr
+    %5 = llvm.mlir.constant(0 : i64) : i64
+    %6 = llvm.mlir.constant(true) : i1
+    %7 = llvm.mlir.constant(1 : i64) : i64
+    %8 = llvm.alloca %7 x !llvm.struct<(i32, array<3 x i64>)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
+    %9 = llvm.alloca %7 x i64 : (i64) -> !llvm.ptr
+    %10 = llvm.alloca %7 x i1 : (i64) -> !llvm.ptr
+    %11 = llvm.alloca %7 x !llvm.struct<(ptr, i64, i64)> {nirqoba.ownership = "mutable_borrowed"} : (i64) -> !llvm.ptr
+    %12 = llvm.call @list.list_new__string_owned(%arg0) {nirqoba.ownership = "owned"} : (i64) -> !llvm.struct<(ptr, i64, i64)>
+    llvm.store %12, %11 {alignment = 8 : i64} : !llvm.struct<(ptr, i64, i64)>, !llvm.ptr
+    llvm.store %6, %10 : i1, !llvm.ptr
+    llvm.store %5, %9 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb1
+  ^bb1:  // 2 preds: ^bb0, ^bb2
+    %13 = llvm.load %9 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %14 = llvm.icmp "slt" %13, %arg0 : i64
+    llvm.cond_br %14, ^bb2, ^bb3
+  ^bb2:  // pred: ^bb1
+    %15 = llvm.load %9 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %16 = llvm.call @nrq_string_from_int(%15) {nirqoba.ownership = "owned"} : (i64) -> !llvm.ptr
+    %17 = llvm.call @nrq_string_concat(%16, %4) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
+    %18 = llvm.call @nrq_file_text_release(%16) : (!llvm.ptr) -> i32
+    %19 = llvm.call @list.list_push__string_owned(%11, %17) : (!llvm.ptr, !llvm.ptr) -> i1
+    %20 = llvm.load %9 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %21 = llvm.add %20, %7 : i64
+    llvm.store %21, %9 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb1
+  ^bb3:  // pred: ^bb1
+    %22 = llvm.load %11 {alignment = 8 : i64, nirqoba.ownership = "owned"} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    llvm.store %3, %11 {alignment = 8 : i64} : !llvm.struct<(ptr, i64, i64)>, !llvm.ptr
+    llvm.store %2, %10 : i1, !llvm.ptr
+    llvm.store %1, %8 {alignment = 8 : i64} : !llvm.struct<(i32, array<3 x i64>)>, !llvm.ptr
+    %23 = llvm.getelementptr %8[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, array<3 x i64>)>
+    llvm.store %0, %23 {alignment = 4 : i64} : i32, !llvm.ptr
+    %24 = llvm.getelementptr %8[8] : (!llvm.ptr) -> !llvm.ptr, i8
+    llvm.store %22, %24 {alignment = 8 : i64} : !llvm.struct<(ptr, i64, i64)>, !llvm.ptr
+    %25 = llvm.load %8 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(i32, array<3 x i64>)>
+    llvm.return %25 : !llvm.struct<(i32, array<3 x i64>)>
+  }
+  llvm.func @main() -> i64 attributes {nirqoba.destruction_obligations = 3 : i32, nirqoba.lifetime_relations = "lexical:immutable"} {
+    %0 = llvm.mlir.zero : !llvm.struct<(ptr, i64, i64)>
+    %1 = llvm.mlir.constant(false) : i1
+    %2 = llvm.mlir.addressof @__nrq_strlit_1 : !llvm.ptr
+    %3 = llvm.mlir.constant(0 : i64) : i64
+    %4 = llvm.mlir.constant(true) : i1
+    %5 = llvm.mlir.constant(0 : i32) : i32
+    %6 = llvm.mlir.constant(-1 : i32) : i32
+    %7 = llvm.mlir.zero : !llvm.struct<(i32, array<3 x i64>)>
+    %8 = llvm.mlir.constant(2 : i64) : i64
+    %9 = llvm.mlir.constant(1 : i64) : i64
+    %10 = llvm.alloca %9 x i1 : (i64) -> !llvm.ptr
+    %11 = llvm.alloca %9 x !llvm.struct<(ptr, i64, i64)> {nirqoba.ownership = "borrowed"} : (i64) -> !llvm.ptr
+    %12 = llvm.alloca %9 x !llvm.struct<(i32, array<3 x i64>)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
+    %13 = llvm.alloca %9 x !llvm.struct<(i32, array<3 x i64>)> : (i64) -> !llvm.ptr
+    %14 = llvm.alloca %9 x !llvm.struct<(i32, array<3 x i64>)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
+    %15 = llvm.alloca %9 x !llvm.struct<(i32, array<3 x i64>)> : (i64) -> !llvm.ptr
+    llvm.call @nrq_runtime_abi_v1_production() : () -> ()
+    %16 = llvm.call @build(%8) {nirqoba.ownership = "owned"} : (i64) -> !llvm.struct<(i32, array<3 x i64>)>
+    llvm.store %16, %15 {alignment = 8 : i64} : !llvm.struct<(i32, array<3 x i64>)>, !llvm.ptr
+    %17 = llvm.call @nrq_file_text_live_count() : () -> i32
+    %18 = llvm.sext %17 : i32 to i64
+    %19 = llvm.call @nrq_print_int(%18) : (i64) -> i32
+    %20 = llvm.load %15 {alignment = 8 : i64, nirqoba.ownership = "owned"} : !llvm.ptr -> !llvm.struct<(i32, array<3 x i64>)>
+    llvm.store %20, %14 {alignment = 8 : i64} : !llvm.struct<(i32, array<3 x i64>)>, !llvm.ptr
+    llvm.call @__nrq_adt_drop_ADT30_Result_List_string_owned__int_(%14) : (!llvm.ptr) -> ()
+    %21 = llvm.insertvalue %6, %7[0] : !llvm.struct<(i32, array<3 x i64>)> 
+    llvm.store %21, %15 {alignment = 8 : i64} : !llvm.struct<(i32, array<3 x i64>)>, !llvm.ptr
+    %22 = llvm.call @nrq_file_text_live_count() : () -> i32
+    %23 = llvm.sext %22 : i32 to i64
+    %24 = llvm.call @nrq_print_int(%23) : (i64) -> i32
+    %25 = llvm.call @build(%8) {nirqoba.ownership = "owned"} : (i64) -> !llvm.struct<(i32, array<3 x i64>)>
+    llvm.store %25, %13 {alignment = 8 : i64} : !llvm.struct<(i32, array<3 x i64>)>, !llvm.ptr
+    %26 = llvm.load %13 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(i32, array<3 x i64>)>
+    %27 = llvm.extractvalue %26[0] : !llvm.struct<(i32, array<3 x i64>)> 
+    %28 = llvm.icmp "eq" %27, %5 : i32
+    llvm.cond_br %28, ^bb1, ^bb2
+  ^bb1:  // pred: ^bb0
+    llvm.store %26, %12 {alignment = 8 : i64} : !llvm.struct<(i32, array<3 x i64>)>, !llvm.ptr
+    %29 = llvm.getelementptr %12[8] : (!llvm.ptr) -> !llvm.ptr, i8
+    %30 = llvm.load %29 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    llvm.store %21, %13 {alignment = 8 : i64} : !llvm.struct<(i32, array<3 x i64>)>, !llvm.ptr
+    llvm.store %30, %11 {alignment = 8 : i64} : !llvm.struct<(ptr, i64, i64)>, !llvm.ptr
+    llvm.store %4, %10 : i1, !llvm.ptr
+    %31 = llvm.call @list.list_len__string_owned(%11) : (!llvm.ptr) -> i64
+    %32 = llvm.call @nrq_print_int(%31) : (i64) -> i32
+    %33 = llvm.load %10 : !llvm.ptr -> i1
+    llvm.cond_br %33, ^bb3, ^bb4
+  ^bb2:  // pred: ^bb0
+    llvm.call @nrq_panic(%2) : (!llvm.ptr) -> ()
+    llvm.unreachable
+  ^bb3:  // pred: ^bb1
+    llvm.store %1, %10 : i1, !llvm.ptr
+    llvm.call @List_Drop_drop__string_owned(%11) : (!llvm.ptr) -> ()
+    %34 = llvm.load %11 {alignment = 8 : i64, nirqoba.ownership = "owned"} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %35 = llvm.extractvalue %34[0] : !llvm.struct<(ptr, i64, i64)> 
+    llvm.call @nrq_memory_deallocate_checked(%35) : (!llvm.ptr) -> ()
+    llvm.store %0, %11 {alignment = 8 : i64} : !llvm.struct<(ptr, i64, i64)>, !llvm.ptr
+    llvm.br ^bb4
+  ^bb4:  // 2 preds: ^bb1, ^bb3
+    llvm.call @nrq_runtime_shutdown() : () -> ()
+    llvm.return %3 : i64
+  }
+  llvm.func internal @list.list_new__string_owned(%arg0: i64) -> !llvm.struct<(ptr, i64, i64)> attributes {nirqoba.return_ownership = "owned"} {
+    %0 = llvm.mlir.undef : !llvm.struct<(ptr, i64, i64)>
+    %1 = llvm.mlir.constant(0 : i64) : i64
+    %2 = llvm.mlir.constant(8 : i64) : i64
+    %3 = llvm.mlir.constant(1 : i64) : i64
+    %4 = llvm.alloca %3 x i64 : (i64) -> !llvm.ptr
+    llvm.store %arg0, %4 {alignment = 8 : i64} : i64, !llvm.ptr
+    %5 = llvm.load %4 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %6 = llvm.icmp "slt" %5, %3 : i64
+    llvm.cond_br %6, ^bb1, ^bb2
+  ^bb1:  // pred: ^bb0
+    llvm.store %3, %4 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb2
+  ^bb2:  // 2 preds: ^bb0, ^bb1
+    %7 = llvm.load %4 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %8 = llvm.mul %7, %2 : i64
+    %9 = llvm.call @nrq_memory_allocate(%8, %2) {nirqoba.ownership = "owned"} : (i64, i64) -> !llvm.ptr
+    %10 = llvm.load %4 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %11 = llvm.insertvalue %9, %0[0] : !llvm.struct<(ptr, i64, i64)> 
+    %12 = llvm.insertvalue %1, %11[1] : !llvm.struct<(ptr, i64, i64)> 
+    %13 = llvm.insertvalue %10, %12[2] : !llvm.struct<(ptr, i64, i64)> 
+    llvm.return %13 : !llvm.struct<(ptr, i64, i64)>
+  }
+  llvm.func internal @list.list_push__string_owned(%arg0: !llvm.ptr {llvm.noalias, nirqoba.ownership = "mutable_borrowed"}, %arg1: !llvm.ptr {nirqoba.ownership = "owned"}) -> i1 attributes {nirqoba.destruction_obligations = 1 : i32, nirqoba.lifetime_relations = "parameter:list:mutable"} {
+    %0 = llvm.mlir.zero : !llvm.ptr
+    %1 = llvm.mlir.constant(true) : i1
+    %2 = llvm.mlir.constant(1 : i64) : i64
+    %3 = llvm.alloca %2 x !llvm.ptr : (i64) -> !llvm.ptr
+    llvm.store %arg1, %3 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    %4 = llvm.load %arg0 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %5 = llvm.extractvalue %4[1] : !llvm.struct<(ptr, i64, i64)> 
+    %6 = llvm.extractvalue %4[2] : !llvm.struct<(ptr, i64, i64)> 
+    %7 = llvm.icmp "eq" %5, %6 : i64
+    llvm.cond_br %7, ^bb1, ^bb2
+  ^bb1:  // pred: ^bb0
+    %8 = llvm.call @list.list_grow__string_owned(%arg0) : (!llvm.ptr) -> i1
+    llvm.br ^bb3
+  ^bb2:  // 2 preds: ^bb0, ^bb3
+    %9 = llvm.load %3 {alignment = 8 : i64, nirqoba.ownership = "owned"} : !llvm.ptr -> !llvm.ptr
+    llvm.store %0, %3 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    %10 = llvm.load %arg0 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %11 = llvm.extractvalue %10[0] : !llvm.struct<(ptr, i64, i64)> 
+    %12 = llvm.extractvalue %10[1] : !llvm.struct<(ptr, i64, i64)> 
+    %13 = llvm.getelementptr %11[%12] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.ptr
+    llvm.store %9, %13 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    %14 = llvm.load %arg0 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %15 = llvm.extractvalue %14[1] : !llvm.struct<(ptr, i64, i64)> 
+    %16 = llvm.add %15, %2 : i64
+    %17 = llvm.getelementptr %arg0[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    llvm.store %16, %17 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.return %1 : i1
+  ^bb3:  // pred: ^bb1
+    llvm.br ^bb2
+  }
+  llvm.func internal @list.list_grow__string_owned(%arg0: !llvm.ptr {llvm.noalias, nirqoba.ownership = "mutable_borrowed"}) -> i1 attributes {nirqoba.destruction_obligations = 1 : i32, nirqoba.lifetime_relations = "parameter:list:mutable"} {
+    %0 = llvm.mlir.constant(true) : i1
+    %1 = llvm.mlir.zero : !llvm.ptr
+    %2 = llvm.mlir.constant(8 : i64) : i64
+    %3 = llvm.mlir.constant(2 : i64) : i64
+    %4 = llvm.mlir.constant(0 : i64) : i64
+    %5 = llvm.mlir.constant(1 : i64) : i64
+    %6 = llvm.alloca %5 x i64 : (i64) -> !llvm.ptr
+    %7 = llvm.alloca %5 x !llvm.ptr : (i64) -> !llvm.ptr
+    %8 = llvm.alloca %5 x i64 : (i64) -> !llvm.ptr
+    %9 = llvm.load %arg0 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %10 = llvm.extractvalue %9[2] : !llvm.struct<(ptr, i64, i64)> 
+    %11 = llvm.mul %10, %3 : i64
+    llvm.store %11, %8 {alignment = 8 : i64} : i64, !llvm.ptr
+    %12 = llvm.load %8 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %13 = llvm.icmp "slt" %12, %3 : i64
+    llvm.cond_br %13, ^bb1, ^bb2
+  ^bb1:  // pred: ^bb0
+    llvm.store %3, %8 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb2
+  ^bb2:  // 2 preds: ^bb0, ^bb1
+    %14 = llvm.load %8 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %15 = llvm.mul %14, %2 : i64
+    %16 = llvm.call @nrq_memory_allocate(%15, %2) {nirqoba.ownership = "owned"} : (i64, i64) -> !llvm.ptr
+    llvm.store %16, %7 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    llvm.store %4, %6 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb3
+  ^bb3:  // 2 preds: ^bb2, ^bb4
+    %17 = llvm.load %6 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %18 = llvm.load %arg0 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %19 = llvm.extractvalue %18[1] : !llvm.struct<(ptr, i64, i64)> 
+    %20 = llvm.icmp "slt" %17, %19 : i64
+    llvm.cond_br %20, ^bb4, ^bb5
+  ^bb4:  // pred: ^bb3
+    %21 = llvm.load %arg0 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %22 = llvm.extractvalue %21[0] : !llvm.struct<(ptr, i64, i64)> 
+    %23 = llvm.load %6 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %24 = llvm.getelementptr %22[%23] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.ptr
+    %25 = llvm.load %24 {alignment = 8 : i64} : !llvm.ptr -> !llvm.ptr
+    %26 = llvm.load %7 {alignment = 8 : i64, nirqoba.ownership = "owned"} : !llvm.ptr -> !llvm.ptr
+    %27 = llvm.getelementptr %26[%23] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.ptr
+    llvm.store %25, %27 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    %28 = llvm.load %6 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %29 = llvm.add %28, %5 : i64
+    llvm.store %29, %6 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.br ^bb3
+  ^bb5:  // pred: ^bb3
+    %30 = llvm.load %7 {alignment = 8 : i64, nirqoba.ownership = "owned"} : !llvm.ptr -> !llvm.ptr
+    llvm.store %1, %7 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    %31 = llvm.getelementptr %arg0[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    %32 = llvm.load %31 {alignment = 8 : i64} : !llvm.ptr -> !llvm.ptr
+    llvm.call @nrq_memory_deallocate_checked(%32) : (!llvm.ptr) -> ()
+    llvm.store %30, %31 {alignment = 8 : i64} : !llvm.ptr, !llvm.ptr
+    %33 = llvm.load %8 {alignment = 8 : i64} : !llvm.ptr -> i64
+    %34 = llvm.getelementptr %arg0[0, 2] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, i64, i64)>
+    llvm.store %33, %34 {alignment = 8 : i64} : i64, !llvm.ptr
+    llvm.return %0 : i1
+  }
+  llvm.func internal @list.list_len__string_owned(%arg0: !llvm.ptr {llvm.nocapture, llvm.readonly, nirqoba.ownership = "borrowed"}) -> i64 attributes {memory_effects = #llvm.memory_effects<other = none, argMem = read, inaccessibleMem = none, errnoMem = none, targetMem0 = none, targetMem1 = none>, nirqoba.lifetime_relations = "parameter:list:immutable"} {
+    %0 = llvm.load %arg0 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %1 = llvm.extractvalue %0[1] : !llvm.struct<(ptr, i64, i64)> 
+    llvm.return %1 : i64
+  }
+  llvm.func internal @__nrq_adt_drop_ADT30_Result_List_string_owned__int_(%arg0: !llvm.ptr) {
+    %0 = llvm.mlir.constant(-1 : i32) : i32
+    %1 = llvm.mlir.constant(0 : i32) : i32
+    %2 = llvm.mlir.zero : !llvm.ptr
+    %3 = llvm.icmp "eq" %arg0, %2 : !llvm.ptr
+    llvm.cond_br %3, ^bb3, ^bb1
+  ^bb1:  // pred: ^bb0
+    %4 = llvm.load %arg0 {alignment = 4 : i64} : !llvm.ptr -> i32
+    %5 = llvm.icmp "eq" %4, %1 : i32
+    llvm.cond_br %5, ^bb2, ^bb3
+  ^bb2:  // pred: ^bb1
+    llvm.store %0, %arg0 {alignment = 4 : i64} : i32, !llvm.ptr
+    %6 = llvm.getelementptr %arg0[8] : (!llvm.ptr) -> !llvm.ptr, i8
+    %7 = llvm.load %6 {alignment = 8 : i64} : !llvm.ptr -> !llvm.struct<(ptr, i64, i64)>
+    %8 = llvm.extractvalue %7[0] : !llvm.struct<(ptr, i64, i64)> 
+    llvm.call @nrq_memory_deallocate_checked(%8) : (!llvm.ptr) -> ()
+    llvm.br ^bb3
+  ^bb3:  // 3 preds: ^bb0, ^bb1, ^bb2
+    llvm.return
+  }
+}
+
