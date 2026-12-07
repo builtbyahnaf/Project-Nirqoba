@@ -1168,23 +1168,31 @@ class ModuleDecl {
 
 class ImportDecl {
  public:
-  ImportDecl(std::string module_name, std::string item_name, std::string alias, SourceLocation location)
+  ImportDecl(std::string module_name, std::string item_name, std::string alias,
+             SourceLocation location, bool is_path_import = false)
       : module_name_(std::move(module_name)), item_name_(std::move(item_name)),
-        alias_(std::move(alias)), location_(std::move(location)) {}
+        alias_(std::move(alias)), location_(std::move(location)),
+        is_path_import_(is_path_import) {}
 
   const std::string& module_name() const { return module_name_; }
   const std::string& item_name() const { return item_name_; }
   const std::string& alias() const { return alias_; }
+  const std::string& resolved_module() const { return resolved_module_; }
   const SourceLocation& location() const { return location_; }
 
   bool is_selective() const { return !item_name_.empty(); }
   bool is_aliased() const { return !alias_.empty(); }
+  bool is_path_import() const { return is_path_import_; }
+  bool has_resolved_module() const { return !resolved_module_.empty(); }
+  void set_resolved_module(std::string name) { resolved_module_ = std::move(name); }
 
  private:
   std::string module_name_;
   std::string item_name_;
   std::string alias_;
+  std::string resolved_module_;
   SourceLocation location_;
+  bool is_path_import_ = false;
 };
 
 struct Parameter {

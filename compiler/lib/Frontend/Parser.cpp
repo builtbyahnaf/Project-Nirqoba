@@ -1658,12 +1658,12 @@ unique_ptr<ImportDecl> Parser::parse_import() {
     return nullptr;
   }
   const Token mod_tok = advance();
-  // `import "utils";` names the module with a string literal, which is how a
-  // build manifest writes a dependency's module name. The literal's value is
-  // the name, without the quotes that delimit it in the source.
-  string module_name =
-      mod_tok.kind == TokenKind::StringLiteral ? mod_tok.string_value
-                                               : mod_tok.text;
+  // `import "utils";` or `import "sub/file1" as gfxlib;` names the target
+  // module with a string literal path. The literal's value is preserved
+  // verbatim for the module resolver while an optional `as <ident>` clause
+  // binds the imported namespace to a concise local alias.
+  const bool is_path_import = mod_tok.kind == TokenKind::StringLiteral;
+  string module_name = is_path_import ? mod_tok.string_value : mod_tok.text;
   string item_name;
   string alias;
 
@@ -1687,7 +1687,7 @@ unique_ptr<ImportDecl> Parser::parse_import() {
 
   expect(TokenKind::Semicolon, "after import statement");
   return make_unique<ImportDecl>(move(module_name), move(item_name), move(alias),
-                                 kw.location);
+                                 kw.location, is_path_import);
 }
 
 vector<string> Parser::parse_type_parameter_list() {
