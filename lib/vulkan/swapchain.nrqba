@@ -185,3 +185,51 @@ public class Swapchain {
             views: empty_views
         };
     }
+    public function is_valid() -> bool {
+        return self.sc_handle != nullptr &&
+               list.list_len<vulkan_types.VkImageView>(&self.views) > 0;
+    }
+
+    public function handle() -> vulkan_types.VkSwapchainKHR {
+        return self.sc_handle;
+    }
+
+    public function format() -> int32 {
+        return self.sc_format;
+    }
+
+    public function width() -> uint32 {
+        return self.sc_width;
+    }
+
+    public function height() -> uint32 {
+        return self.sc_height;
+    }
+
+    public function image_count() -> int {
+        return list.list_len<vulkan_types.VkImageView>(&self.views);
+    }
+
+    public function image_view(int index) -> vulkan_types.VkImageView {
+        return list.list_get<vulkan_types.VkImageView>(&self.views, index);
+    }
+
+    public function destroy(borrow ptr vulkan.VulkanDevice dev) -> void {
+        let int count = list.list_len<vulkan_types.VkImageView>(&self.views);
+        let vulkan.PFN_vkDestroyImageView fn_dv = (*dev).pfn_destroy_image_view;
+        var int i = 0;
+        while (i < count) {
+            let vulkan_types.VkImageView iv = list.list_get<vulkan_types.VkImageView>(&self.views, i);
+            if (iv != nullptr) {
+                fn_dv((*dev).handle, iv, nullptr);
+            }
+            i = i + 1;
+        }
+        list.list_clear<vulkan_types.VkImageView>(&self.views);
+        if (self.sc_handle != nullptr) {
+            let vulkan.PFN_vkDestroySwapchainKHR fn_dsc = (*dev).pfn_destroy_swapchain;
+            fn_dsc((*dev).handle, self.sc_handle, nullptr);
+            self.sc_handle = nullptr;
+        }
+    }
+}
