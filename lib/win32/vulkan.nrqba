@@ -1,0 +1,24 @@
+module win32_vulkan;
+
+import types;
+import user32;
+import win32;
+import vulkan_types;
+import vulkan;
+
+// Win32 Vulkan Surface extension (`VK_KHR_win32_surface`) bindings bridging
+// Nirqoba's `NativeWindow` (`HWND` + `HINSTANCE`) directly to `VkSurfaceKHR`.
+
+public const string VK_KHR_SURFACE_EXTENSION_NAME = "VK_KHR_surface";
+public const string VK_KHR_WIN32_SURFACE_EXTENSION_NAME = "VK_KHR_win32_surface";
+public const string VK_KHR_SWAPCHAIN_EXTENSION_NAME = "VK_KHR_swapchain";
+
+// Exact 40-byte Win32 `VkWin32SurfaceCreateInfoKHR` layout (align 8).
+@repr(C)
+public struct VkWin32SurfaceCreateInfoKHR {
+    public vulkan_types.VkStructureType sType;
+    public ptr void pNext;
+    public vulkan_types.VkFlags flags;
+    public types.HINSTANCE hinstance;
+    public types.HWND hwnd;
+}
