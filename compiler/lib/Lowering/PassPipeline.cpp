@@ -686,16 +686,16 @@ class InferFunctionMemoryEffectsPass
 // frame. Windows x64 has no red zone and a sibling call releases this frame
 // before the callee runs, so such an address dangles there even though it is
 // perfectly valid in a normal call: the call is not a tail call.
-static bool call_passes_frame_address(mlir::LLVM::CallOp call,
-                                      mlir::LLVM::LLVMFuncOp caller) {
+static llvm::SmallPtrSet<mlir::Value, 16> frame_addresses_of(
+    mlir::LLVM::LLVMFuncOp function) {
   llvm::SmallPtrSet<mlir::Value, 16> frame_addresses;
-  caller.walk([&](mlir::LLVM::AllocaOp alloca) {
+  function.walk([&](mlir::LLVM::AllocaOp alloca) {
     frame_addresses.insert(alloca.getResult());
   });
   bool changed = true;
   while (changed) {
     changed = false;
-    caller.walk([&](mlir::LLVM::GEPOp gep) {
+    function.walk([&](mlir::LLVM::GEPOp gep) {
       if (frame_addresses.count(gep.getBase()) != 0 &&
           frame_addresses.count(gep.getResult()) == 0) {
         frame_addresses.insert(gep.getResult());
@@ -703,19 +703,59 @@ static bool call_passes_frame_address(mlir::LLVM::CallOp call,
       }
     });
   }
-  const auto names_frame = [&](mlir::Value value) {
-    if (frame_addresses.count(value) != 0) return true;
-    // A pointer loaded out of a frame slot holds whatever was stored there, and
-    // the compiler spills arguments and allocas through exactly such slots.
-    if (auto load = value.getDefiningOp<mlir::LLVM::LoadOp>())
-      return frame_addresses.count(load.getAddr()) != 0;
-    if (auto cast = value.getDefiningOp<mlir::LLVM::BitcastOp>())
-      return frame_addresses.count(cast.getOperand()) != 0;
-    return false;
-  };
-  for (mlir::Value operand : call.getOperands())
-    if (names_frame(operand)) return true;
+  return frame_addresses;
+}
+
+// True when `value` is an address into the caller's own frame, directly or through
+// the spill slot the lowering keeps arguments and allocas in.
+static bool names_frame_address(mlir::Value value,
+                                const llvm::SmallPtrSet<mlir::Value, 16>& frame) {
+  if (frame.count(value) != 0) return true;
+  if (auto load = value.getDefiningOp<mlir::LLVM::LoadOp>())
+    return frame.count(load.getAddr()) != 0;
+  if (auto cast = value.getDefiningOp<mlir::LLVM::BitcastOp>())
+    return frame.count(cast.getOperand()) != 0;
   return false;
+}
+
+static bool call_passes_frame_address(mlir::LLVM::CallOp call,
+                                      mlir::LLVM::LLVMFuncOp caller) {
+  const llvm::SmallPtrSet<mlir::Value, 16> frame =
+      frame_addresses_of(caller);
+  for (mlir::Value operand : call.getOperands())
+    if (names_frame_address(operand, frame)) return true;
+  return false;
+}
+
+// True when an address into this frame has already been handed to something that
+// outlives the call receiving it: another call, or a store outside the frame.
+// Releasing the frame at a later sibling call would then invalidate a pointer
+// still held somewhere, so no call in this function may be a tail call.
+static bool frame_address_escaped(mlir::LLVM::LLVMFuncOp function) {
+  const llvm::SmallPtrSet<mlir::Value, 16> frame =
+      frame_addresses_of(function);
+  if (frame.empty()) return false;
+  bool escaped = false;
+  function.walk([&](mlir::Operation* operation) {
+    if (escaped) return;
+    if (auto call = mlir::dyn_cast<mlir::LLVM::CallOp>(operation)) {
+      for (mlir::Value operand : call.getOperands()) {
+        if (names_frame_address(operand, frame)) {
+          escaped = true;
+          return;
+        }
+      }
+      return;
+    }
+    if (auto store = mlir::dyn_cast<mlir::LLVM::StoreOp>(operation)) {
+      // Storing the address into this frame is how the lowering spills values;
+      // storing it anywhere else publishes it beyond the activation.
+      if (names_frame_address(store.getValue(), frame) &&
+          frame.count(store.getAddr()) == 0)
+        escaped = true;
+    }
+  });
+  return escaped;
 }
 
 class MarkTailCallsPass
@@ -754,6 +794,10 @@ class MarkTailCallsPass
       if (callee.getCConv() != caller.getCConv()) return;
       if (callee.getFunctionType().isVarArg()) return;
       if (call_passes_frame_address(call, caller)) return;
+      // A sibling call releases this frame, so it may not run once any address
+      // into the frame has been published to another call or to memory outside
+      // it: that pointer is still valid only while the frame is.
+      if (frame_address_escaped(caller)) return;
 
       call.setTailCallKind(mlir::LLVM::tailcallkind::TailCallKind::Tail);
     });

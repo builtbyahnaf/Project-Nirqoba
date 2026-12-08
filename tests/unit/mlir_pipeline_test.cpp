@@ -163,6 +163,14 @@ module {
     %result = llvm.call @callee_two(%x, %slot) : (i64, !llvm.ptr) -> i64
     llvm.return %result : i64
   }
+  llvm.func @keep_frame(!llvm.ptr)
+  llvm.func @escape_then_tail(%x : i64, %p : !llvm.ptr) -> i64 {
+    %one = llvm.mlir.constant(1 : i64) : i64
+    %slot = llvm.alloca %one x i64 : (i64) -> !llvm.ptr
+    llvm.call @keep_frame(%slot) : (!llvm.ptr) -> ()
+    %result = llvm.call @callee_two(%x, %p) : (i64, !llvm.ptr) -> i64
+    llvm.return %result : i64
+  }
 }
 )mlir";
 
@@ -526,6 +534,20 @@ TEST(MlirPipelineTest, MarksOnlyTailCallsThatDoNotPassAFrameAddress) {
   auto frame_call = first_call("frame_pointer_tail");
   ASSERT_TRUE(static_cast<bool>(frame_call));
   ASSERT_EQ(frame_call.getTailCallKind(), TailCallKind::None);
+
+  // The slot address is handed to @keep_frame first, so the frame is already
+  // published somewhere that outlives this activation. The later call passes no
+  // frame address of its own, but marking it tail would still free a frame a
+  // still-live pointer points into.
+  mlir::LLVM::CallOp escaped_call;
+  auto escaping = module->lookupSymbol<mlir::LLVM::LLVMFuncOp>("escape_then_tail");
+  ASSERT_TRUE(static_cast<bool>(escaping));
+  escaping.walk([&](mlir::LLVM::CallOp call) {
+    const std::optional<llvm::StringRef> callee = call.getCallee();
+    if (!escaped_call && callee && *callee == "callee_two") escaped_call = call;
+  });
+  ASSERT_TRUE(static_cast<bool>(escaped_call));
+  EXPECT_EQ(escaped_call.getTailCallKind(), TailCallKind::None);
 }
 
 TEST(MlirPipelineTest, RemovesOnlyTheArenaBelongingToEachDeadCreate) {
