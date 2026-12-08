@@ -176,3 +176,18 @@ target_link_libraries(nirqoba_audio PUBLIC ole32 winmm)
 set_target_properties(nirqoba_audio PROPERTIES
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
 )
+
+add_library(nirqoba_font STATIC
+  src/font_shim.cpp
+)
+set_property(TARGET nirqoba_font PROPERTY CXX_STANDARD 20)
+set_property(TARGET nirqoba_font PROPERTY CXX_STANDARD_REQUIRED ON)
+target_include_directories(nirqoba_font
+  PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  PRIVATE
+    "${CMAKE_SOURCE_DIR}/third_party/stb"
+)
+set_target_properties(nirqoba_font PROPERTIES
+  ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+)
