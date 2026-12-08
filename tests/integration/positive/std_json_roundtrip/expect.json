@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "true\ntrue\nNirqoba\n997\ntrue\ntrue\ntrue\ntrue\n3\nv\nNirqoba\n997\nv\ntrue\n{\"title\":\"save2\",\"nums\":[10,20]}\ntrue\ntrue\ntrue\njson_ok\n"
+}

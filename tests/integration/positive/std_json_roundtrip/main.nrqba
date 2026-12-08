@@ -1,0 +1,84 @@
+import json;
+import result;
+import string;
+
+int function main() {
+    // 1. Parse complex nested JSON with escapes, scientific notation, unicode escape.
+    let string src = "{\"name\":\"Nirqoba\",\"version\":997,\"ok\":true,\"none\":null,\"sci\":1.25e2,\"esc\":\"a\\nb\\t\\\"c\\\"\\\\\\u0041\",\"arr\":[1,2,{\"k\":\"v\"}]}";
+    let result.Result<json.JsonDocument, json.JsonError> parsed = json.parse(src);
+    switch (parsed) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            let int32 root = doc.root();
+            print(doc.is_object(root));
+            print(doc.has_key(root, "name"));
+            print(doc.as_string(doc.get(root, "name")));
+            print(doc.as_int(doc.get(root, "version")));
+            print(doc.as_bool(doc.get(root, "ok")));
+            print(doc.is_null(doc.get(root, "none")));
+            print(doc.as_number(doc.get(root, "sci")) == 125.0);
+            let string esc_val = doc.as_string(doc.get(root, "esc"));
+            print(string.contains(esc_val, "A"));
+
+            let int32 arr = doc.get(root, "arr");
+            print(doc.len(arr));
+            let int32 nested_obj = doc.at(arr, 2 as int32);
+            print(doc.as_string(doc.get(nested_obj, "k")));
+
+            // Roundtrip: stringify -> re-parse -> verify equality.
+            let string_owned compact = json.stringify(&doc);
+            let result.Result<json.JsonDocument, json.JsonError> reparsed = json.parse(compact);
+            switch (reparsed) {
+                case Result.Ok(json.JsonDocument d2): {
+                    var json.JsonDocument doc2 = d2;
+                    print(doc2.as_string(doc2.get(doc2.root(), "name")));
+                    print(doc2.as_int(doc2.get(doc2.root(), "version")));
+                    print(doc2.as_string(doc2.get(doc2.at(doc2.get(doc2.root(), "arr"), 2 as int32), "k")));
+                }
+                case Result.Err(json.JsonError e): {
+                    print("reparse_err");
+                    return 2;
+                }
+            }
+
+            let string_owned pretty = json.stringify_pretty(&doc, 2 as int32);
+            print(string.contains(pretty, "\n  \"name\": \"Nirqoba\""));
+        }
+        case Result.Err(json.JsonError e): {
+            print("parse_err");
+            return 1;
+        }
+    }
+
+    // 2. Programmatic builder & mutation API.
+    var json.JsonDocument built = json.JsonDocument.create();
+    let int32 obj = built.make_object();
+    let int32 nums = built.make_array();
+    built.array_push(nums, built.make_int(10 as int64));
+    built.array_push(nums, built.make_int(20 as int64));
+    built.object_set(obj, "title", built.make_string("save1"));
+    built.object_set(obj, "nums", nums);
+    built.object_set(obj, "title", built.make_string("save2"));
+    built.set_root(obj);
+    print(json.stringify(&built));
+
+    // 3. Negative checks: malformed JSON reports exact line/column error.
+    let result.Result<json.JsonDocument, json.JsonError> bad1 = json.parse("{\n  \"a\": 01\n}");
+    switch (bad1) {
+        case Result.Ok(json.JsonDocument d): { print("unexpected_ok_1"); return 3; }
+        case Result.Err(json.JsonError e): { print(e.line == (2 as int32)); }
+    }
+    let result.Result<json.JsonDocument, json.JsonError> bad2 = json.parse("[1, 2] trailing");
+    switch (bad2) {
+        case Result.Ok(json.JsonDocument d): { print("unexpected_ok_2"); return 4; }
+        case Result.Err(json.JsonError e): { print(e.column > (6 as int32)); }
+    }
+    let result.Result<json.JsonDocument, json.JsonError> bad3 = json.parse("\"unterminated");
+    switch (bad3) {
+        case Result.Ok(json.JsonDocument d): { print("unexpected_ok_3"); return 5; }
+        case Result.Err(json.JsonError e): { print(e.line == (1 as int32)); }
+    }
+
+    print("json_ok");
+    return 0;
+}
