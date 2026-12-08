@@ -380,7 +380,20 @@ void Lexer::scan_char(Token& token, size_t start_offset) {
   uint32_t val = 0;
   if (peek() == '\\') {
     ++offset_;
-    if (at_end()) return;
+    if (at_end()) {
+      // A backslash at end of file has no escape to name: report the literal
+      // instead of returning an unset token with no diagnostic.
+      diagnostics_.error(
+          "NRQ1011",
+          source_.location(start_offset, offset_ - start_offset),
+          "unterminated character literal");
+      token.kind = TokenKind::CharLiteral;
+      token.text =
+          string(source_text_.substr(start_offset, offset_ - start_offset));
+      token.location =
+          source_.location(start_offset, offset_ - start_offset);
+      return;
+    }
     char escaped = peek();
     ++offset_;
     switch (escaped) {

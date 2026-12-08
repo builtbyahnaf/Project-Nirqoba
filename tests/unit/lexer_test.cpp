@@ -200,3 +200,15 @@ TEST(LexerTest, AFloatLiteralMustBeConsumedEntirely) {
   }
 }
 
+TEST(LexerTest, ABackslashAtEndOfFileIsAnUnterminatedCharacter) {
+  DiagnosticEngine diag;
+  SourceFile src("eof_char.nrqba", "'\\");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_NE(diag.diagnostics()[0].message.find("unterminated"),
+            std::string::npos);
+  ASSERT_EQ(tokens[0].kind, TokenKind::CharLiteral);
+}
+
