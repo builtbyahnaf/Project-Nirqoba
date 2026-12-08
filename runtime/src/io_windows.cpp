@@ -257,7 +257,9 @@ char* nrq_input_line(const char* prompt) {
 
     size_t capacity = 256;
     char* buffer = static_cast<char*>(std::malloc(capacity));
-    if (!buffer) return nrq_owned_text_allocate(0);
+    // An empty line is still a live owned string, so the failure and empty
+    // paths allocate one byte rather than returning null.
+    if (!buffer) return nrq_owned_text_allocate(1);
     buffer[0] = '\0';
     size_t length = 0;
 
@@ -271,7 +273,7 @@ char* nrq_input_line(const char* prompt) {
             char* grown = static_cast<char*>(std::realloc(buffer, wanted));
             if (!grown) {
                 std::free(buffer);
-                return nrq_owned_text_allocate(0);
+                return nrq_owned_text_allocate(1);
             }
             buffer = grown;
             capacity = wanted;
@@ -282,8 +284,13 @@ char* nrq_input_line(const char* prompt) {
         if (status != 0 || got + 1 < sizeof(chunk)) break;
     }
 
-    char* owned = nrq_owned_text_allocate(static_cast<int64_t>(length));
-    if (owned) std::memcpy(owned, buffer, length);
+    // The owned text carries its own NUL terminator: allocate one byte more
+    // than the content so `length + 1` consumers always see it.
+    char* owned = nrq_owned_text_allocate(static_cast<int64_t>(length) + 1);
+    if (owned) {
+        std::memcpy(owned, buffer, length);
+        owned[length] = '\0';
+    }
     std::free(buffer);
     return owned;
 }
