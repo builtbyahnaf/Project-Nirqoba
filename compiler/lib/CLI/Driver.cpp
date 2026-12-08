@@ -1017,10 +1017,21 @@ int run_driver(int argc, const char* const* argv) {
     }
     if (options.command == CommandKind::Test)
       return run_project_tests(project, options);
-    options.source_paths.push_back(
-        options.command == CommandKind::Check && !project.has_bin
-            ? project.lib_entry.string()
-            : project.bin_entry.string());
+    if (options.command == CommandKind::Check && !project.has_bin) {
+      // A library-only project is checked through its library entry point. A
+      // project with neither section has nothing to check, and pushing an empty
+      // path would only produce a confusing "cannot open ''" error.
+      if (project.lib_entry.empty()) {
+        diag.error(diag::kMissingEntryPoint, SourceLocation{},
+                   "project '" + project.manifest.package_name +
+                       "' has no entry point: add '[bin]' or '[lib]'");
+        render_diagnostics(diag, nullptr);
+        return 1;
+      }
+      options.source_paths.push_back(project.lib_entry.string());
+    } else {
+      options.source_paths.push_back(project.bin_entry.string());
+    }
   }
 
   // Determine artifact paths. A project names its artifact after its package;
