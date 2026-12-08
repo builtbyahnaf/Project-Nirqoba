@@ -141,8 +141,12 @@ llvm::OptimizationLevel llvm_level_for(OptimizationLevel level) {
 // formatting to stderr, which keeps the compiler's own diagnostics untouched.
 class RemarkDiagnosticHandler final : public llvm::DiagnosticHandler {
  public:
+  // The filter is owned, not borrowed: the handler lives on the LLVMContext, and
+  // the options struct the string came from can be destroyed before the context
+  // is. A StringRef there would dangle and every remark check would read freed
+  // memory.
   RemarkDiagnosticHandler(RemarkMode mode, llvm::StringRef filter)
-      : mode_(mode), filter_(filter) {}
+      : mode_(mode), filter_(filter.str()) {}
 
   bool isAnalysisRemarkEnabled(llvm::StringRef pass) const override {
     return enabled(pass);
@@ -164,7 +168,7 @@ class RemarkDiagnosticHandler final : public llvm::DiagnosticHandler {
   }
 
   RemarkMode mode_;
-  llvm::StringRef filter_;
+  std::string filter_;
 };
 
 void apply_size_attributes(llvm::Module& module, OptimizationLevel level) {
