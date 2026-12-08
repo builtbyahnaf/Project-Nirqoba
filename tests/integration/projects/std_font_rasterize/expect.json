@@ -1,0 +1,5 @@
+{
+  "mode": "project_run",
+  "expect_exit": 0,
+  "expect_stdout": "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfont_ok\n"
+}

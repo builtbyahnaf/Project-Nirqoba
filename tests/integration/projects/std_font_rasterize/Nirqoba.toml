@@ -1,0 +1,11 @@
+[package]
+name = "std_font_rasterize"
+version = "0.997.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "std_font_rasterize"
+path = "src/main.nrqba"
+
+[dependencies]
+font = { path = "../../../../lib/std/font" }

@@ -1,0 +1,88 @@
+import font;
+import fs;
+import list;
+import result;
+
+int function main() {
+    var string ttf_path = "C:\\Windows\\Fonts\\consola.ttf";
+    if (!fs.exists(ttf_path)) {
+        ttf_path = "C:\\Windows\\Fonts\\arial.ttf";
+    }
+
+    let result.Result<font.Font, string_owned> f_res = font.Font.load_file(ttf_path);
+    switch (f_res) {
+        case Result.Ok(font.Font loaded): {
+            var font.Font f = loaded;
+
+            // 1. Vertical line metrics & text measurement.
+            let font.FontMetrics lm = f.line_metrics(24.0 as float);
+            print(lm.ascent > (0.0 as float));
+            print(lm.line_height > (0.0 as float));
+
+            let font.TextMetrics tm = f.measure_text("Nirqoba 0.997", 24.0 as float);
+            print(tm.width > (20.0 as float));
+            print(tm.height > (10.0 as float));
+
+            // 2. Single glyph rasterization ('A' = 65).
+            var font.GlyphBitmap g = f.rasterize_glyph(65 as int32, 32.0 as float);
+            print(g.width > (0 as int32) && g.height > (0 as int32));
+            var int covered = 0;
+            var int i = 0;
+            let int glen = list.list_len<uint8>(&g.alpha);
+            while (i < glen) {
+                if (list.list_get<uint8>(&g.alpha, i) > (0 as uint8)) {
+                    covered = covered + 1;
+                }
+                i = i + 1;
+            }
+            print(covered > 10);
+
+            // 3. Bake 512x512 ASCII atlas and query 'A' quad.
+            let result.Result<font.FontAtlas, string_owned> a_res =
+                f.bake_ascii_atlas(20.0 as float, 512 as int32, 512 as int32);
+            switch (a_res) {
+                case Result.Ok(font.FontAtlas at): {
+                    var font.FontAtlas atlas = at;
+                    print(atlas.width == (512 as int32) && atlas.height == (512 as int32));
+                    let font.BakedGlyph ga = font.atlas_glyph(&atlas, 65 as int32);
+                    print(ga.width > (0.0 as float) && ga.advance_x > (0.0 as float));
+                    print(ga.u1 > ga.u0 && ga.v1 > ga.v0);
+                }
+                case Result.Err(string_owned err): {
+                    print("atlas_err");
+                    return 2;
+                }
+            }
+
+            // 4. Render colored HUD string directly to RGBA + convert to ARGB.
+            var font.TextBitmap hud = f.render_text_rgba(
+                "SCORE 997",
+                24.0 as float,
+                255 as uint8,
+                220 as uint8,
+                64 as uint8,
+                255 as uint8
+            );
+            print(hud.width > (20 as int32) && hud.height > (10 as int32));
+            var list.List<uint32> argb = font.text_bitmap_to_argb(&hud);
+            var int lit = 0;
+            var int p = 0;
+            let int plen = list.list_len<uint32>(&argb);
+            while (p < plen) {
+                let uint32 px = list.list_get<uint32>(&argb, p);
+                if (((px >> (24 as uint32)) & (255 as uint32)) > (0 as uint32)) {
+                    lit = lit + 1;
+                }
+                p = p + 1;
+            }
+            print(lit > 20);
+        }
+        case Result.Err(string_owned err): {
+            print("font_err");
+            return 1;
+        }
+    }
+
+    print("font_ok");
+    return 0;
+}
