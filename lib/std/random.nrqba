@@ -19,6 +19,7 @@ const uint64 SPLITMIX_MUL2 = 0x94D049BB133111EB;
 
 const uint64 FNV1A_64_OFFSET = 0xCBF29CE484222325;
 const uint64 FNV1A_64_PRIME = 0x00000100000001B3;
+const uint64 UINT64_MAX_VAL = 0xFFFFFFFFFFFFFFFF;
 
 // SplitMix64 bijective 64-bit mixer / hash step.
 public uint64 function splitmix64(uint64 x) {
@@ -123,7 +124,7 @@ public class Rng {
             return min_val;
         }
         let uint64 diff = (max_val as uint64) - (min_val as uint64);
-        if (diff == (0xFFFFFFFFFFFFFFFF as uint64)) {
+        if (diff == UINT64_MAX_VAL) {
             return self.next_u64() as int64;
         }
         let uint64 span = diff + (1 as uint64);
@@ -187,5 +188,23 @@ public class Rng {
             (*items).items[j] = tmp;
             i = i - 1;
         }
+    }
+}
+
+// Generic in-place Fisher-Yates shuffle over any `List<T>`.
+public void function shuffle<T>(
+    borrow mut ptr Rng rng,
+    borrow mut ptr list.List<T> items
+) {
+    let int n = list.list_len<T>(items);
+    var int i = n - 1;
+    while (i > 0) {
+        let int j = (*rng).next_int(0 as int64, i as int64) as int;
+        if (i != j) {
+            let T tmp = (*items).items[i];
+            (*items).items[i] = (*items).items[j];
+            (*items).items[j] = tmp;
+        }
+        i = i - 1;
     }
 }
