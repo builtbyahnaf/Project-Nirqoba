@@ -1,0 +1,5 @@
+{
+  "mode": "project_run",
+  "expect_exit": 0,
+  "expect_stdout": "1\n1\ntrue\n6\nname\n1\nAstra\n9001\ntrue\n4\n40\ntrue\nfalse\n997\n1\n0\n997\nsqlite_ok\n"
+}

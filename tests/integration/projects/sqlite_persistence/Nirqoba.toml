@@ -1,0 +1,11 @@
+[package]
+name = "sqlite_persistence"
+version = "0.997.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "sqlite_persistence"
+path = "src/main.nrqba"
+
+[dependencies]
+sqlite = { path = "../../../../lib/sqlite" }
