@@ -8389,10 +8389,15 @@ class FunctionTranslator {
           mlir::Value pool_kind = args[1];
           mlir::Type frame_ty = frame_val.getType();
           const uint64_t frame_bytes = type_size(op.arguments[0].type);
-          mlir::Value one = builder_.create<mlir::LLVM::ConstantOp>(
-              loc, builder_.getI64Type(), builder_.getI64IntegerAttr(1)).getResult();
-          mlir::Value frame_slot = builder_.create<mlir::LLVM::AllocaOp>(
-              loc, llvm_ptr_type(ctx_), frame_ty, one, /*alignment=*/8).getResult();
+          // The spawning site can sit in a loop body, and an alloca executed per
+          // iteration grows the stack until the process dies. The frame slot is
+          // one per activation, so it belongs in the entry block.
+          mlir::Value frame_slot = alloca_at_entry(frame_ty, loc);
+          if (!frame_slot) {
+            diag_.error("NRQ4005", op.location,
+                        "internal: no entry block for a spawned task frame");
+            return false;
+          }
           builder_.create<mlir::LLVM::StoreOp>(loc, frame_val, frame_slot);
           mlir::Value size_val = builder_.create<mlir::LLVM::ConstantOp>(
               loc, builder_.getI64Type(),
