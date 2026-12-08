@@ -155,3 +155,22 @@ TEST(LexerTest, TwoDotsStayTwoTokens) {
   ASSERT_EQ(tokens[3].kind, TokenKind::Identifier);
   ASSERT_EQ(tokens[1].location.offset + 1u, tokens[2].location.offset);
 }
+
+TEST(LexerTest, ATypeSuffixMustEndAtATokenBoundary) {
+  DiagnosticEngine diag;
+  SourceFile src("suffix.nrqba", "123i32abc 456i32");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+
+  ASSERT_FALSE(diag.has_errors());
+  // `123i32abc` is a plain 123 followed by an identifier, not a typed literal.
+  ASSERT_EQ(tokens[0].kind, TokenKind::IntegerLiteral);
+  ASSERT_EQ(tokens[0].integer_value, 123);
+  ASSERT_EQ(tokens[0].suffix, std::string());
+  ASSERT_EQ(tokens[1].kind, TokenKind::Identifier);
+  ASSERT_EQ(tokens[1].text, "i32abc");
+  // A real suffix still attaches.
+  ASSERT_EQ(tokens[2].kind, TokenKind::IntegerLiteral);
+  ASSERT_EQ(tokens[2].integer_value, 456);
+  ASSERT_EQ(tokens[2].suffix, std::string("i32"));
+}

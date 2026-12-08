@@ -277,11 +277,18 @@ void Lexer::scan_number(Token& token, size_t start_offset) {
         "f64",      "i8",       "u8"};
     if (!at_end()) {
       for (const string_view suffix : kSuffixes) {
-        if (source_text_.size() - offset_ >= suffix.size() &&
-            source_text_.substr(offset_, suffix.size()) == suffix) {
-          offset_ += suffix.size();
-          break;
-        }
+        if (source_text_.size() - offset_ < suffix.size() ||
+            source_text_.substr(offset_, suffix.size()) != suffix)
+          continue;
+        // A suffix is a type name, so it must end at a token boundary:
+        // `123i32abc` is not `123i32` followed by `abc`, and swallowing `i32`
+        // there would hide the malformed identifier.
+        const size_t after = offset_ + suffix.size();
+        if (after < source_text_.size() &&
+            is_identifier_continue(source_text_[after]))
+          continue;
+        offset_ = after;
+        break;
       }
     }
   }
