@@ -205,3 +205,78 @@ TEST(ChannelTest, StreamFailureReachesTheConsumer) {
   nrq_stream_release(stream);
   shutdown();
 }
+TEST(ChannelTest, SendSkipsACancelledReceiverWithoutLosingTheMessage) {
+  nrq_channel* channel = nrq_channel_create(0);
+  int64_t cancelled_slot = -12345;
+  int64_t live_slot = 0;
+
+  void* cancelled =
+      nrq_channel_receive(channel, &cancelled_slot, sizeof(cancelled_slot));
+  ASSERT_FALSE(token_done(cancelled));
+  nrq_task_cancel(cancelled);
+  ASSERT_EQ(nrq_task_status(cancelled), int64_t{NRQ_TASK_STATUS_CANCELLED});
+
+  void* live = nrq_channel_receive(channel, &live_slot, sizeof(live_slot));
+  void* send = nrq_channel_send(channel, 77);
+  EXPECT_TRUE(token_done(live));
+  EXPECT_EQ(live_slot, int64_t{77});
+  // The cancelled receiver's slot belongs to a task that no longer exists: the
+  // message goes to the next live receiver and never touches that memory.
+  EXPECT_EQ(cancelled_slot, int64_t{-12345});
+  EXPECT_TRUE(token_done(send));
+
+  nrq_task_release(cancelled);
+  nrq_task_release(live);
+  nrq_task_release(send);
+  nrq_channel_release(channel);
+  shutdown();
+}
+
+TEST(ChannelTest, StreamTakeTakesAParkedRendezvousSender) {
+  nrq_stream* stream = nrq_stream_create(0);
+  void* push = nrq_stream_push(stream, 42);
+  ASSERT_FALSE(token_done(push));
+
+  // `take` must reach a sender parked before any ready arrived instead of
+  // reporting an empty stream while the producer waits.
+  int64_t value = 0;
+  ASSERT_EQ(nrq_stream_take(stream, &value, sizeof(value)), 1);
+  ASSERT_EQ(value, int64_t{42});
+  ASSERT_TRUE(token_done(push));
+  ASSERT_EQ(nrq_stream_take(stream, &value, sizeof(value)), 0);
+
+  nrq_task_release(push);
+  nrq_stream_release(stream);
+  shutdown();
+}
+
+TEST(ChannelTest, ReadyWaitersShareOneSlotWithoutOverwritingIt) {
+  nrq_stream* stream = nrq_stream_create(0);
+  void* first_ready = nrq_stream_ready(stream);
+  void* second_ready = nrq_stream_ready(stream);
+  ASSERT_FALSE(token_done(first_ready));
+  ASSERT_FALSE(token_done(second_ready));
+
+  void* first_push = nrq_stream_push(stream, 11);
+  EXPECT_TRUE(token_done(first_ready));
+  EXPECT_TRUE(token_done(second_ready));
+  EXPECT_TRUE(token_done(first_push));
+
+  int64_t value = 0;
+  EXPECT_EQ(nrq_stream_take(stream, &value, sizeof(value)), 1);
+  EXPECT_EQ(value, int64_t{11});
+
+  // A second value arrives after the slot was consumed: it must not overwrite
+  // the value the first ready already handed over.
+  void* second_push = nrq_stream_push(stream, 22);
+  EXPECT_EQ(nrq_stream_take(stream, &value, sizeof(value)), 1);
+  EXPECT_EQ(value, int64_t{22});
+  EXPECT_TRUE(token_done(second_push));
+
+  nrq_task_release(first_ready);
+  nrq_task_release(second_ready);
+  nrq_task_release(first_push);
+  nrq_task_release(second_push);
+  nrq_stream_release(stream);
+  shutdown();
+}

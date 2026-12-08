@@ -75,6 +75,12 @@ void nrq_task_resolve_cancelled(void* handle);
 // token can call this on a waiter that was cancelled in the meantime and then
 // forget the entry.
 int32_t nrq_task_try_resolve(void* handle, int64_t result_bits);
+// Delivers `value` into the slot a waiting coroutine named and completes the
+// token with a success result, but only while the token is still pending. A
+// cancelled waiter's slot belongs to a frame that is going away, so nothing is
+// written and the caller keeps the value. Answers 1 when it was delivered.
+int32_t nrq_task_try_deliver(void* handle, int64_t value, void* out,
+                             int64_t out_size);
 
 // Timeout regions (`with_timeout(duration) { ... }`). Entering one opens a child
 // scope and arms a timer against the I/O reactor; expiry cancels the scope, so

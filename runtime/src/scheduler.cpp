@@ -1073,6 +1073,31 @@ void nrq_task_resolve(void* handle, int64_t result_bits) {
   nrq_task_try_resolve(handle, result_bits);
 }
 
+int32_t nrq_task_try_deliver(void* handle, int64_t value, void* out,
+                             int64_t out_size) {
+  Task* task = static_cast<Task*>(handle);
+  if (!task) return 0;
+  bool live = false;
+  {
+    // The slot belongs to the waiting coroutine's frame. Taking the task lock
+    // orders this write against cancellation (which publishes the terminal
+    // state under the same lock) and against the resume that reads the slot.
+    std::lock_guard<std::mutex> lock(task->mutex);
+    if (!task->is_terminal()) {
+      if (out != nullptr) {
+        const int64_t bytes = out_size <= 0 || out_size > 8 ? 8 : out_size;
+        std::memcpy(out, &value, static_cast<std::size_t>(bytes));
+      }
+      live = true;
+    }
+  }
+  // A receive completes with "performed": the message itself travelled in the
+  // slot, not in the token's result word.
+  const bool won = live && finish_task(task, TaskState::Completed, 1, 0);
+  release_task(task);
+  return won ? 1 : 0;
+}
+
 void nrq_task_resolve_cancelled(void* handle) {
   Task* task = static_cast<Task*>(handle);
   if (!task) return;
