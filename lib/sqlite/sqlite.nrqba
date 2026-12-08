@@ -135,3 +135,129 @@ SqliteError function make_error(int32 code, ptr void raw_msg) {
         message: take_cstr_owned(raw_msg)
     };
 }
+
+public class Statement {
+    private ptr void handle;
+
+    public result.Result<bool, SqliteError> function bind_int(int32 index, int32 value) {
+        var int32 code = 0 as int32;
+        @Nullable var ptr void msg = nullptr;
+        let int32 rc = nrq_sqlite_bind_int(self.handle, index, value, &code, &msg);
+        if (rc != (0 as int32)) {
+            return result.err(make_error(code, msg));
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, SqliteError> function bind_int64(int32 index, int64 value) {
+        var int32 code = 0 as int32;
+        @Nullable var ptr void msg = nullptr;
+        let int32 rc = nrq_sqlite_bind_int64(self.handle, index, value, &code, &msg);
+        if (rc != (0 as int32)) {
+            return result.err(make_error(code, msg));
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, SqliteError> function bind_double(int32 index, double value) {
+        var int32 code = 0 as int32;
+        @Nullable var ptr void msg = nullptr;
+        let int32 rc = nrq_sqlite_bind_double(self.handle, index, value, &code, &msg);
+        if (rc != (0 as int32)) {
+            return result.err(make_error(code, msg));
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, SqliteError> function bind_text(int32 index, string value) {
+        var int32 code = 0 as int32;
+        @Nullable var ptr void msg = nullptr;
+        let int32 rc = nrq_sqlite_bind_text_copy(
+            self.handle, index, value, (0 - 1) as int32, &code, &msg
+        );
+        if (rc != (0 as int32)) {
+            return result.err(make_error(code, msg));
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, SqliteError> function bind_blob(
+        int32 index,
+        borrow ptr list.List<uint8> data
+    ) {
+        let int count = (*data).len;
+        var int32 code = 0 as int32;
+        @Nullable var ptr void msg = nullptr;
+        var int32 rc = 0 as int32;
+        if (count <= 0) {
+            rc = nrq_sqlite_bind_blob_copy(
+                self.handle, index, nullptr, 0 as int32, &code, &msg
+            );
+        } else {
+            rc = nrq_sqlite_bind_blob_copy(
+                self.handle, index, &(*data).items[0], count as int32, &code, &msg
+            );
+        }
+        if (rc != (0 as int32)) {
+            return result.err(make_error(code, msg));
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, SqliteError> function bind_null(int32 index) {
+        var int32 code = 0 as int32;
+        @Nullable var ptr void msg = nullptr;
+        let int32 rc = nrq_sqlite_bind_null(self.handle, index, &code, &msg);
+        if (rc != (0 as int32)) {
+            return result.err(make_error(code, msg));
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, SqliteError> function step() {
+        var int32 has_row = 0 as int32;
+        var int32 code = 0 as int32;
+        @Nullable var ptr void msg = nullptr;
+        let int32 rc = nrq_sqlite_step(self.handle, &has_row, &code, &msg);
+        if (rc != (0 as int32)) {
+            return result.err(make_error(code, msg));
+        }
+        return result.ok(has_row != (0 as int32));
+    }
+
+    public result.Result<bool, SqliteError> function reset() {
+        var int32 code = 0 as int32;
+        @Nullable var ptr void msg = nullptr;
+        let int32 rc = nrq_sqlite_reset(self.handle, &code, &msg);
+        if (rc != (0 as int32)) {
+            return result.err(make_error(code, msg));
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, SqliteError> function clear_bindings() {
+        var int32 code = 0 as int32;
+        @Nullable var ptr void msg = nullptr;
+        let int32 rc = nrq_sqlite_clear_bindings(self.handle, &code, &msg);
+        if (rc != (0 as int32)) {
+            return result.err(make_error(code, msg));
+        }
+        return result.ok(true);
+    }
+
+    public void function finalize() {
+        if (self.handle != nullptr) {
+            nrq_sqlite_finalize(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+impl Drop for Statement {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_sqlite_finalize(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
