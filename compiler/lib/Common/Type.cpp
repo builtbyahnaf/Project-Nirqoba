@@ -852,29 +852,38 @@ struct Frame {
 };
 
 bool field_closes_a_cycle(const Type& field, const StructFieldTable& table,
-                          std::vector<Frame>& path, bool counted);
+                          std::vector<Frame>& path, bool edge_counted);
 
 // Walks one aggregate's fields, reporting whether any of them leads back to a
-// struct already on the path through a reference count. The path bounds the walk:
-// a struct is entered once, so a type graph no program could build answers
-// instead of recursing forever.
+// struct already on the path through a reference count. `edge_counted` says
+// whether the edge that entered this aggregate crossed a reference count; it is
+// recorded on the aggregate's own frame. The path bounds the walk: a struct is
+// entered once, so a type graph no program could build answers instead of
+// recursing forever.
 bool aggregate_closes_a_cycle(const Type& type, const StructFieldTable& table,
-                              std::vector<Frame>& path, bool counted) {
+                              std::vector<Frame>& path, bool edge_counted) {
   if (!type.is_struct()) return false;
   const std::string& name = type.struct_name();
   if (name.empty()) return false;
-  for (const Frame& frame : path) {
-    if (frame.name != name) continue;
+  for (std::size_t i = 0; i < path.size(); ++i) {
+    if (path[i].name != name) continue;
     // The loop closes here. It is a memory-management cycle only when a
-    // reference count is part of it: unique owners around the whole loop cannot
-    // form one, because the last edge would give the object a second owner.
-    return counted || frame.counted;
+    // reference count is crossed on an edge that is *inside* the loop: the
+    // closing edge, or an edge entering a frame after the repeated one. The
+    // repeated frame's own count describes the edge that first entered it from
+    // outside the loop, so it must not make `A -> B -> B` look counted.
+    bool loop_counted = edge_counted;
+    for (std::size_t j = i + 1; j < path.size(); ++j)
+      if (path[j].counted) loop_counted = true;
+    return loop_counted;
   }
   const auto* fields = declared_fields(type, table);
   if (fields == nullptr) return false;
-  path.push_back(Frame{name, counted});
+  path.push_back(Frame{name, edge_counted});
   for (const auto& field : *fields) {
-    if (!field_closes_a_cycle(field.second, table, path, counted)) continue;
+    // A field stored inline is part of this allocation, so the edge to it is
+    // not a reference-count edge. A pointer field computes its own edge.
+    if (!field_closes_a_cycle(field.second, table, path, false)) continue;
     path.pop_back();
     return true;
   }
@@ -883,20 +892,25 @@ bool aggregate_closes_a_cycle(const Type& type, const StructFieldTable& table,
 }
 
 bool adt_closes_a_cycle(const Type& type, const StructFieldTable& table,
-                        std::vector<Frame>& path, bool counted) {
+                        std::vector<Frame>& path, bool edge_counted) {
   if (!type.is_adt()) return false;
   const std::string& name = type.adt_name();
   if (name.empty()) return false;
-  for (const Frame& frame : path) {
-    if (frame.name != name) continue;
-    return counted || frame.counted;
+  for (std::size_t i = 0; i < path.size(); ++i) {
+    if (path[i].name != name) continue;
+    // Same rule as the struct walk: only a counted edge inside the loop makes
+    // the cycle a reference-count cycle.
+    bool loop_counted = edge_counted;
+    for (std::size_t j = i + 1; j < path.size(); ++j)
+      if (path[j].counted) loop_counted = true;
+    return loop_counted;
   }
   if (type.adt_variants().empty()) return false;
-  path.push_back(Frame{name, counted});
+  path.push_back(Frame{name, edge_counted});
   for (const AdtVariant& variant : type.adt_variants()) {
     if (!variant.has_payload()) continue;
     for (const Type& payload : variant.payload_types) {
-      if (!field_closes_a_cycle(payload, table, path, counted)) continue;
+      if (!field_closes_a_cycle(payload, table, path, false)) continue;
       path.pop_back();
       return true;
     }
@@ -906,23 +920,27 @@ bool adt_closes_a_cycle(const Type& type, const StructFieldTable& table,
 }
 
 bool field_closes_a_cycle(const Type& field, const StructFieldTable& table,
-                          std::vector<Frame>& path, bool counted) {
+                          std::vector<Frame>& path, bool edge_counted) {
   // A struct or ADT stored inline is part of the same allocation, so walking it
-  // is walking the parent's own fields.
+  // is walking the parent's own fields; it inherits the edge that entered it.
   if (field.is_struct())
-    return aggregate_closes_a_cycle(field, table, path, counted);
+    return aggregate_closes_a_cycle(field, table, path, edge_counted);
   if (field.is_adt())
-    return adt_closes_a_cycle(field, table, path, counted);
+    return adt_closes_a_cycle(field, table, path, edge_counted);
+  // A tuple, a fixed array and a view are anonymous inline wrappers: they add no
+  // frame, so the edge that entered them is the edge that enters their element.
   if (field.is_tuple()) {
     for (const Type& elem : field.tuple_elements()) {
-      if (field_closes_a_cycle(elem, table, path, counted)) return true;
+      if (field_closes_a_cycle(elem, table, path, edge_counted)) return true;
     }
     return false;
   }
   if (field.is_array())
-    return field_closes_a_cycle(field.element_type(), table, path, counted);
+    return field_closes_a_cycle(field.element_type(), table, path, edge_counted);
   if (!carries_the_walk_forward(field)) return false;
-  const bool counted_now = counted || counts_references(field);
+  // Crossing this field is a fresh edge: it is counted only when the pointer
+  // itself counts references, regardless of how the parent was entered.
+  const bool counted_now = counts_references(field);
   const Type element = field.element_type();
   return element.is_valid() &&
          field_closes_a_cycle(element, table, path, counted_now);
