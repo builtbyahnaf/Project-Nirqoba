@@ -29,8 +29,8 @@ build/msvc-dev/bin/nirqoba.ilk
 toolchain/*
 !toolchain/versions.lock.json
 
-tasks/*
-tasks/
+tasks/sessions/*
+
 benchmarks/stress_test_4/artifacts/*
 out/
 .git-rewrite/
@@ -42,4 +42,3 @@ __pycache__/
 windows_installer/*
 windows_installer/
 build/
-.codeflow/
