@@ -1143,7 +1143,7 @@ class ArenaAllocator : public Allocator {
   // Growing the most recent allocation only moves the bump pointer; the start
   // address is unchanged, so the alignment recorded at allocation time still
   // holds. Anything else is copied into a fresh block, and the old bytes stay
-  // inside the region â€” the documented arena behavior.
+  // inside the region — the documented arena behavior.
   void* reallocate(void* pointer, size_t old_bytes, size_t bytes,
                    size_t alignment) override {
     // "The most recent allocation" is only a fact once the compiled fast path's
@@ -1157,6 +1157,11 @@ class ArenaAllocator : public Allocator {
         const size_t offset = static_cast<size_t>(address - chunk.base);
         if (offset <= chunk.size && bytes <= chunk.size - offset) {
           chunk.used = offset + bytes;
+          // The compiled bump path reads this window directly, so the growth
+          // has to move it past the reallocated tail. Without the republish the
+          // next inline allocation would start at the old end and overwrite the
+          // bytes this call just promised.
+          resync_bump();
           return pointer;
         }
       }

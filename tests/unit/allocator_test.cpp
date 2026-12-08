@@ -1394,3 +1394,28 @@ TEST(AllocatorTest, ConcurrentInPlaceReallocationOfOneAddressSerializes) {
   nrq_memory_deallocate_checked(block);
   ASSERT_EQ(nrq_arena_destroy(arena), int32_t{1});
 }
+
+// In-place arena growth moves the chunk's used figure. The published bump window
+// has to move with it, or the next allocation the compiled fast path serves
+// starts at the old end and overwrites the tail the growth just promised.
+TEST(AllocatorTest, ArenaInPlaceGrowthKeepsItsTailForTheNextAllocation) {
+  void* arena = nrq_allocator_create(NRQ_ALLOCATOR_ARENA, 64 * 1024);
+  ASSERT_NE(arena, nullptr);
+  auto* block = static_cast<unsigned char*>(
+      nrq_memory_allocate_from(arena, 32, 16));
+  ASSERT_NE(block, nullptr);
+  std::memset(block, 0x5A, 32);
+  auto* grown = static_cast<unsigned char*>(nrq_memory_reallocate(block, 64));
+  ASSERT_EQ(grown, block);
+  std::memset(grown + 32, 0x7E, 32);
+  auto* next = static_cast<unsigned char*>(
+      nrq_memory_allocate_from(arena, 16, 16));
+  ASSERT_NE(next, nullptr);
+  // The next allocation starts after the grown tail rather than inside it.
+  ASSERT_EQ(next, grown + 64);
+  for (size_t index = 0; index < 32; ++index)
+    ASSERT_EQ(grown[32 + index], static_cast<unsigned char>(0x7E));
+  nrq_memory_deallocate_checked(next);
+  nrq_memory_deallocate_checked(grown);
+  ASSERT_EQ(nrq_arena_destroy(arena), int32_t{1});
+}
