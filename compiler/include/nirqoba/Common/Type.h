@@ -482,10 +482,15 @@ class Type {
   }
   // True for the element types a message can carry. A message travels as its
   // 64-bit representation, so the payload has to fit in one word and must not
-  // own storage the queue would then have to release.
+  // own storage the queue would then have to release. An `owned` or `shared`
+  // pointer owns the block it names, so it is refused even though both are
+  // pointer kinds; a raw or managed pointer does not own anything.
   static bool is_message_element(const Type& type) {
+    const bool unowned_pointer =
+        type.is_pointer() && !type.is_owned_pointer() &&
+        !type.is_shared_pointer();
     return type.is_integer() || type.is_bool() || type.is_float() ||
-           type.is_pointer();
+           unowned_pointer || type.is_managed_pointer();
   }
 
   bool is_signed_integer() const {
