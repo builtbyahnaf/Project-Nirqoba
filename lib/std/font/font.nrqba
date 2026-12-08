@@ -168,3 +168,178 @@ public list.List<uint32> function text_bitmap_to_argb(borrow ptr TextBitmap bmp)
     }
     return out;
 }
+
+public class Font {
+    private ptr void handle;
+
+    public static function load_file(string path) -> result.Result<Font, string_owned> {
+        @Nullable var ptr void raw = nullptr;
+        @Nullable var ptr void err = nullptr;
+        let int32 rc = nrq_font_load_file(path, &raw, &err);
+        if (rc != (0 as int32) || raw == nullptr) {
+            return result.err(take_err(err));
+        }
+        return result.ok(Font { handle: raw });
+    }
+
+    public static function load_bytes(borrow ptr list.List<uint8> bytes) -> result.Result<Font, string_owned> {
+        let int len = (*bytes).len;
+        if (len <= 0) {
+            return result.err("" + "empty font byte buffer");
+        }
+        @Nullable var ptr void raw = nullptr;
+        @Nullable var ptr void err = nullptr;
+        let int32 rc = nrq_font_load_memory(&(*bytes).items[0], len as int64, &raw, &err);
+        if (rc != (0 as int32) || raw == nullptr) {
+            return result.err(take_err(err));
+        }
+        return result.ok(Font { handle: raw });
+    }
+
+    public FontMetrics function line_metrics(float pixel_height) {
+        var float ascent = 0.0 as float;
+        var float descent = 0.0 as float;
+        var float line_gap = 0.0 as float;
+        var float line_height = 0.0 as float;
+        nrq_font_line_metrics(
+            self.handle, pixel_height, &ascent, &descent, &line_gap, &line_height
+        );
+        return FontMetrics {
+            ascent: ascent,
+            descent: descent,
+            line_gap: line_gap,
+            line_height: line_height
+        };
+    }
+
+    public TextMetrics function measure_text(string text, float pixel_height) {
+        var float width = 0.0 as float;
+        var float height = 0.0 as float;
+        nrq_font_measure_text(self.handle, text, pixel_height, &width, &height);
+        return TextMetrics { width: width, height: height };
+    }
+
+    public GlyphBitmap function rasterize_glyph(int32 codepoint, float pixel_height) {
+        var int32 w = 0 as int32;
+        var int32 h = 0 as int32;
+        var int32 xoff = 0 as int32;
+        var int32 yoff = 0 as int32;
+        var float adv = 0.0 as float;
+        @Nullable var ptr void raw_alpha = nullptr;
+        let int32 rc = nrq_font_rasterize_glyph(
+            self.handle, codepoint, pixel_height,
+            &w, &h, &xoff, &yoff, &adv, &raw_alpha
+        );
+        if (rc != (0 as int32) || raw_alpha == nullptr || w <= (0 as int32) || h <= (0 as int32)) {
+            if (raw_alpha != nullptr) {
+                nrq_font_free_buf(raw_alpha);
+            }
+            return GlyphBitmap {
+                width: 0 as int32,
+                height: 0 as int32,
+                x_offset: xoff,
+                y_offset: yoff,
+                advance_x: adv,
+                alpha: list.list_new<uint8>(0)
+            };
+        }
+        let int total = (w as int) * (h as int);
+        let list.List<uint8> alpha = copy_and_free_bytes(raw_alpha, total);
+        return GlyphBitmap {
+            width: w,
+            height: h,
+            x_offset: xoff,
+            y_offset: yoff,
+            advance_x: adv,
+            alpha: alpha
+        };
+    }
+
+    public result.Result<FontAtlas, string_owned> function bake_ascii_atlas(
+        float pixel_height,
+        int32 atlas_w,
+        int32 atlas_h
+    ) {
+        @Nullable var ptr void raw_alpha = nullptr;
+        @Nullable var ptr void err = nullptr;
+        var ptr float quads = memory.allocate<float>(sizeof(float) * 864);
+        let int32 rc = nrq_font_bake_ascii_atlas(
+            self.handle, pixel_height, atlas_w, atlas_h, &raw_alpha, quads, &err
+        );
+        if (rc != (0 as int32) || raw_alpha == nullptr) {
+            return result.err(take_err(err));
+        }
+        let int total = (atlas_w as int) * (atlas_h as int);
+        let list.List<uint8> alpha = copy_and_free_bytes(raw_alpha, total);
+        var list.List<BakedGlyph> glyphs = list.list_new<BakedGlyph>(96);
+        var int i = 0;
+        while (i < 96) {
+            let int b = i * 9;
+            list.list_push<BakedGlyph>(&glyphs, BakedGlyph {
+                codepoint: (32 + i) as int32,
+                u0: quads[b + 0],
+                v0: quads[b + 1],
+                u1: quads[b + 2],
+                v1: quads[b + 3],
+                width: quads[b + 4],
+                height: quads[b + 5],
+                x_offset: quads[b + 6],
+                y_offset: quads[b + 7],
+                advance_x: quads[b + 8]
+            });
+            i = i + 1;
+        }
+        return result.ok(FontAtlas {
+            width: atlas_w,
+            height: atlas_h,
+            pixel_height: pixel_height,
+            alpha: alpha,
+            glyphs: glyphs
+        });
+    }
+
+    public TextBitmap function render_text_rgba(
+        string text,
+        float pixel_height,
+        uint8 r,
+        uint8 g,
+        uint8 b,
+        uint8 a
+    ) {
+        var int32 w = 0 as int32;
+        var int32 h = 0 as int32;
+        @Nullable var ptr void raw_rgba = nullptr;
+        let int32 rc = nrq_font_render_text_rgba(
+            self.handle, text, pixel_height, r, g, b, a, &w, &h, &raw_rgba
+        );
+        if (rc != (0 as int32) || raw_rgba == nullptr || w <= (0 as int32) || h <= (0 as int32)) {
+            if (raw_rgba != nullptr) {
+                nrq_font_free_buf(raw_rgba);
+            }
+            return TextBitmap {
+                width: 0 as int32,
+                height: 0 as int32,
+                rgba: list.list_new<uint8>(0)
+            };
+        }
+        let int total = (w as int) * (h as int) * 4;
+        let list.List<uint8> rgba = copy_and_free_bytes(raw_rgba, total);
+        return TextBitmap { width: w, height: h, rgba: rgba };
+    }
+
+    public void function destroy() {
+        if (self.handle != nullptr) {
+            nrq_font_destroy(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+impl Drop for Font {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_font_destroy(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
