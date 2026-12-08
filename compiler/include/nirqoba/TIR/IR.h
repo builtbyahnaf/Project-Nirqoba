@@ -448,6 +448,18 @@ class Function {
   // them is a code-generation simplification, not a change to destruction:
   // the release call has already run and the obligation remains discharged.
   void remove_dead_slot_clears_before_return() {
+    // A store is only safe to delete when it is the compiler's own cleanup of a
+    // local slot. A user store such as `self.next = nullptr;` stores into memory
+    // the function does not own, and the following `return` does not make it
+    // dead: on the next call that slot is read back.
+    const auto is_local_slot = [this](Value value) {
+      for (const Op& op : operations_) {
+        if ((op.kind == OpKind::Alloca || op.kind == OpKind::ArrayAlloca) &&
+            op.result.id == value.id)
+          return true;
+      }
+      return false;
+    };
     for (std::size_t index = 0; index + 2 < operations_.size(); ++index) {
       Op& null_op = operations_[index];
       Op& clear = operations_[index + 1];
@@ -456,6 +468,7 @@ class Function {
           clear.kind != OpKind::Store || next.kind != OpKind::Return)
         continue;
       if (clear.operand.id != null_op.result.id) continue;
+      if (!clear.compiler_generated && !is_local_slot(clear.lhs)) continue;
       bool null_used_elsewhere = false;
       for (std::size_t other = 0; other < operations_.size(); ++other) {
         if (other == index || other == index + 1) continue;
