@@ -224,3 +224,20 @@ TEST(LexerTest, AnUnknownEscapeKeepsTheByteUnsigned) {
   ASSERT_EQ(tokens[0].char_value, 0xFFu);
 }
 
+TEST(LexerTest, ACharacterLiteralCanHoldAMultiByteScalar) {
+  DiagnosticEngine diag;
+  // U+00E9, U+20AC and U+1F600 as their UTF-8 byte sequences.
+  const std::string text = "'\xC3\xA9' '\xE2\x82\xAC' '\xF0\x9F\x98\x80'";
+  SourceFile src("utf8_char.nrqba", text);
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_EQ(tokens[0].kind, TokenKind::CharLiteral);
+  ASSERT_EQ(tokens[0].char_value, 0xE9u);
+  ASSERT_EQ(tokens[1].kind, TokenKind::CharLiteral);
+  ASSERT_EQ(tokens[1].char_value, 0x20ACu);
+  ASSERT_EQ(tokens[2].kind, TokenKind::CharLiteral);
+  ASSERT_EQ(tokens[2].char_value, 0x1F600u);
+}
+

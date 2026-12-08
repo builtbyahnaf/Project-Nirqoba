@@ -427,8 +427,40 @@ void Lexer::scan_char(Token& token, size_t start_offset) {
         break;
     }
   } else {
-    val = static_cast<unsigned char>(peek());
-    ++offset_;
+    // A source character may be a multi-byte UTF-8 scalar: `'é'` is one
+    // character, not its first byte followed by stray continuation bytes.
+    const auto lead = static_cast<unsigned char>(peek());
+    size_t width = 1;
+    uint32_t scalar = lead;
+    if ((lead & 0xE0) == 0xC0) {
+      width = 2;
+      scalar = lead & 0x1Fu;
+    } else if ((lead & 0xF0) == 0xE0) {
+      width = 3;
+      scalar = lead & 0x0Fu;
+    } else if ((lead & 0xF8) == 0xF0) {
+      width = 4;
+      scalar = lead & 0x07u;
+    }
+    bool complete = width > 1 && offset_ + width <= source_text_.size();
+    if (complete) {
+      for (size_t index = 1; index < width; ++index) {
+        const auto continuation = static_cast<unsigned char>(peek(index));
+        if ((continuation & 0xC0) != 0x80) {
+          complete = false;
+          break;
+        }
+        scalar = (scalar << 6) | (continuation & 0x3Fu);
+      }
+    }
+    if (!complete) {
+      // A truncated or invalid sequence stays a single byte so the closing
+      // quote check below reports the mistake at the right place.
+      width = 1;
+      scalar = lead;
+    }
+    offset_ += width;
+    val = scalar;
   }
 
   if (at_end() || peek() != '\'') {
