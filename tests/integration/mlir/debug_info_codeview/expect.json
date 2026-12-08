@@ -1,0 +1,8 @@
+{
+  "mode": "build",
+  "args": ["--emit=llvm-raw", "--debug"],
+  "expect_ir_contains": [
+    "CodeView",
+    "Dwarf Version"
+  ]
+}

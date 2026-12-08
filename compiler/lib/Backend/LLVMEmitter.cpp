@@ -12,8 +12,10 @@
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/TargetParser/Triple.h"
 #include "mlir/Target/LLVMIR/Export.h"
 
+#include "nirqoba/Backend/TargetInfo.h"
 #include "nirqoba/Diagnostics/Diagnostic.h"
 #include "nirqoba/Diagnostics/SourceLocation.h"
 #include "nirqoba/Version.h"
@@ -143,6 +145,19 @@ bool emit_llvm_debug_metadata(llvm::Module& llvm_module,
   }
   if (!llvm_module.getModuleFlag("Dwarf Version")) {
     llvm_module.addModuleFlag(llvm::Module::Warning, "Dwarf Version", 4);
+  }
+  // A Windows target writes its debug information as CodeView: that is what
+  // lld-link turns into a .pdb and what WinDbg and the Visual Studio debugger
+  // read. The DWARF version flag alongside it is inert, so stating only DWARF
+  // left `--debug` producing no readable symbols for any Windows debugger.
+  // The module often carries no triple of its own until code generation sets
+  // one, so fall back to the triple this build targets.
+  const string module_triple = llvm_module.getTargetTriple().str();
+  const string debug_triple =
+      module_triple.empty() ? default_target_triple() : module_triple;
+  if (llvm::Triple(debug_triple).isOSWindows() &&
+      !llvm_module.getModuleFlag("CodeView")) {
+    llvm_module.addModuleFlag(llvm::Module::Warning, "CodeView", 1);
   }
 
   // Step 3: Generate and attach `DISubprogram` scopes for every defined
