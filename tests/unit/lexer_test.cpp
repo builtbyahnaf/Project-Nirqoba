@@ -212,3 +212,15 @@ TEST(LexerTest, ABackslashAtEndOfFileIsAnUnterminatedCharacter) {
   ASSERT_EQ(tokens[0].kind, TokenKind::CharLiteral);
 }
 
+TEST(LexerTest, AnUnknownEscapeKeepsTheByteUnsigned) {
+  DiagnosticEngine diag;
+  const std::string text = "'\\" "\xFF" "'";
+  SourceFile src("escaped_byte.nrqba", text);
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_EQ(tokens[0].kind, TokenKind::CharLiteral);
+  ASSERT_EQ(tokens[0].char_value, 0xFFu);
+}
+

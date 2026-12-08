@@ -421,7 +421,9 @@ void Lexer::scan_char(Token& token, size_t start_offset) {
       default:
         diagnostics_.error(diag::kUnknownEscape, source_.location(start_offset, 2),
                            string("unknown escape sequence in character literal '\\") + escaped + "'");
-        val = static_cast<uint32_t>(escaped);
+        // `escaped` is a signed char: widening it directly sign-extends bytes
+        // above 0x7F to 0xFFFFFFxx instead of the byte a user wrote.
+        val = static_cast<unsigned char>(escaped);
         break;
     }
   } else {
