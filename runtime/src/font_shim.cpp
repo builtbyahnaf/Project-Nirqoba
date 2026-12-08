@@ -269,4 +269,159 @@ int32_t nrq_font_rasterize_glyph(void* font_ptr, int32_t codepoint,
   return 0;
 }
 
+int32_t nrq_font_bake_ascii_atlas(void* font_ptr, float pixel_height,
+                                  int32_t atlas_w, int32_t atlas_h,
+                                  void** out_alpha, float* out_quads_96x9,
+                                  void** out_err) {
+  if (out_alpha != nullptr) *out_alpha = nullptr;
+  if (out_err != nullptr) *out_err = nullptr;
+  if (font_ptr == nullptr || pixel_height <= 0.0f || atlas_w <= 0 ||
+      atlas_h <= 0 || out_alpha == nullptr || out_quads_96x9 == nullptr) {
+    if (out_err != nullptr) *out_err = dup_cstr("invalid atlas bake arguments");
+    return 1;
+  }
+  auto* h = static_cast<NrqFontHandle*>(font_ptr);
+  const size_t nbytes =
+      static_cast<size_t>(atlas_w) * static_cast<size_t>(atlas_h);
+  auto* bitmap = static_cast<unsigned char*>(std::calloc(1, nbytes));
+  if (bitmap == nullptr) {
+    if (out_err != nullptr) *out_err = dup_cstr("out of memory");
+    return 2;
+  }
+  stbtt_bakedchar cdata[96];
+  std::memset(cdata, 0, sizeof(cdata));
+  const int baked = stbtt_BakeFontBitmap(h->data, 0, pixel_height, bitmap,
+                                         atlas_w, atlas_h, 32, 96, cdata);
+  if (baked <= 0) {
+    std::free(bitmap);
+    if (out_err != nullptr) {
+      *out_err = dup_cstr("atlas dimensions too small to fit ASCII glyphs");
+    }
+    return 3;
+  }
+  const float inv_w = 1.0f / static_cast<float>(atlas_w);
+  const float inv_h = 1.0f / static_cast<float>(atlas_h);
+  for (int i = 0; i < 96; ++i) {
+    const stbtt_bakedchar& c = cdata[i];
+    float* q = out_quads_96x9 + (i * 9);
+    q[0] = static_cast<float>(c.x0) * inv_w;
+    q[1] = static_cast<float>(c.y0) * inv_h;
+    q[2] = static_cast<float>(c.x1) * inv_w;
+    q[3] = static_cast<float>(c.y1) * inv_h;
+    q[4] = static_cast<float>(c.x1 - c.x0);
+    q[5] = static_cast<float>(c.y1 - c.y0);
+    q[6] = c.xoff;
+    q[7] = c.yoff;
+    q[8] = c.xadvance;
+  }
+  *out_alpha = bitmap;
+  return 0;
+}
+
+int32_t nrq_font_render_text_rgba(void* font_ptr, const char* text,
+                                  float pixel_height, uint8_t r, uint8_t g,
+                                  uint8_t b, uint8_t a, int32_t* out_w,
+                                  int32_t* out_h, void** out_rgba) {
+  if (out_w != nullptr) *out_w = 0;
+  if (out_h != nullptr) *out_h = 0;
+  if (out_rgba != nullptr) *out_rgba = nullptr;
+  if (font_ptr == nullptr || pixel_height <= 0.0f || out_w == nullptr ||
+      out_h == nullptr || out_rgba == nullptr) {
+    return 1;
+  }
+  if (text == nullptr || text[0] == '\0') {
+    return 0;
+  }
+  auto* h = static_cast<NrqFontHandle*>(font_ptr);
+  const float scale = stbtt_ScaleForPixelHeight(&h->info, pixel_height);
+  int ascent = 0;
+  int descent = 0;
+  int line_gap = 0;
+  stbtt_GetFontVMetrics(&h->info, &ascent, &descent, &line_gap);
+  const int baseline = static_cast<int>(std::ceil(static_cast<float>(ascent) * scale));
+  const int line_h = static_cast<int>(
+      std::ceil(static_cast<float>(ascent - descent) * scale)) + 2;
+
+  float meas_w = 0.0f;
+  float meas_h = 0.0f;
+  nrq_font_measure_text(font_ptr, text, pixel_height, &meas_w, &meas_h);
+  const int canvas_w = static_cast<int>(std::ceil(meas_w)) + 4;
+  const int canvas_h = line_h > 0 ? line_h : 1;
+  if (canvas_w <= 0 || canvas_h <= 0) return 0;
+
+  const size_t total =
+      static_cast<size_t>(canvas_w) * static_cast<size_t>(canvas_h) * 4u;
+  auto* rgba = static_cast<uint8_t*>(std::calloc(1, total));
+  if (rgba == nullptr) return 2;
+
+  const size_t len = std::strlen(text);
+  size_t pos = 0;
+  float pen_x = 1.0f;
+  int32_t prev_cp = 0;
+  while (pos < len) {
+    const int32_t cp = decode_next_utf8(text, len, &pos);
+    if (prev_cp != 0) {
+      pen_x += static_cast<float>(
+                   stbtt_GetCodepointKernAdvance(&h->info, prev_cp, cp)) *
+               scale;
+    }
+    int adv = 0;
+    int lsb = 0;
+    stbtt_GetCodepointHMetrics(&h->info, cp, &adv, &lsb);
+
+    int gw = 0;
+    int gh = 0;
+    int xoff = 0;
+    int yoff = 0;
+    unsigned char* bmp = stbtt_GetCodepointBitmap(&h->info, 0.0f, scale, cp,
+                                                  &gw, &gh, &xoff, &yoff);
+    if (bmp != nullptr && gw > 0 && gh > 0) {
+      const int dst_x0 = static_cast<int>(std::floor(pen_x)) + xoff;
+      const int dst_y0 = baseline + yoff;
+      for (int gy = 0; gy < gh; ++gy) {
+        const int py = dst_y0 + gy;
+        if (py < 0 || py >= canvas_h) continue;
+        for (int gx = 0; gx < gw; ++gx) {
+          const int px = dst_x0 + gx;
+          if (px < 0 || px >= canvas_w) continue;
+          const uint32_t cov = bmp[gy * gw + gx];
+          if (cov == 0) continue;
+          const uint32_t out_a = (static_cast<uint32_t>(a) * cov) / 255u;
+          const size_t idx =
+              (static_cast<size_t>(py) * static_cast<size_t>(canvas_w) +
+               static_cast<size_t>(px)) *
+              4u;
+          if (out_a > rgba[idx + 3]) {
+            rgba[idx + 0] = r;
+            rgba[idx + 1] = g;
+            rgba[idx + 2] = b;
+            rgba[idx + 3] = static_cast<uint8_t>(out_a);
+          }
+        }
+      }
+      stbtt_FreeBitmap(bmp, nullptr);
+    }
+    pen_x += static_cast<float>(adv) * scale;
+    prev_cp = cp;
+  }
+
+  *out_w = static_cast<int32_t>(canvas_w);
+  *out_h = static_cast<int32_t>(canvas_h);
+  *out_rgba = rgba;
+  return 0;
+}
+
+uint8_t nrq_font_byte_at(const void* buf, int64_t index) {
+  if (buf == nullptr || index < 0) return 0;
+  return static_cast<const uint8_t*>(buf)[static_cast<size_t>(index)];
+}
+
+const char* nrq_font_cstr_view(const void* err) {
+  return (err != nullptr) ? static_cast<const char*>(err) : "";
+}
+
+void nrq_font_free_buf(void* buf) {
+  if (buf != nullptr) std::free(buf);
+}
+
 }  // extern "C"
