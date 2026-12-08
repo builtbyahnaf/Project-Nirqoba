@@ -245,6 +245,55 @@ public class Statement {
         return result.ok(true);
     }
 
+    public int32 function col_count() {
+        return nrq_sqlite_col_count(self.handle);
+    }
+
+    public string_owned function col_name(int32 index) {
+        @Nullable var ptr void raw = nullptr;
+        nrq_sqlite_col_name_copy(self.handle, index, &raw);
+        return take_cstr_owned(raw);
+    }
+
+    public bool function col_is_null(int32 index) {
+        return nrq_sqlite_col_is_null(self.handle, index) != (0 as int32);
+    }
+
+    public int32 function col_int(int32 index) {
+        return nrq_sqlite_col_int(self.handle, index);
+    }
+
+    public int64 function col_int64(int32 index) {
+        return nrq_sqlite_col_int64(self.handle, index);
+    }
+
+    public double function col_double(int32 index) {
+        return nrq_sqlite_col_double(self.handle, index);
+    }
+
+    public string_owned function col_text(int32 index) {
+        @Nullable var ptr void raw = nullptr;
+        nrq_sqlite_col_text_copy(self.handle, index, &raw);
+        return take_cstr_owned(raw);
+    }
+
+    public list.List<uint8> function col_blob(int32 index) {
+        @Nullable var ptr void raw = nullptr;
+        var int64 byte_len = 0 as int64;
+        let int32 rc = nrq_sqlite_col_blob_copy(self.handle, index, &raw, &byte_len);
+        let int count = (rc == (0 as int32) && byte_len > (0 as int64)) ? (byte_len as int) : 0;
+        var list.List<uint8> out = list.list_new<uint8>(count);
+        var int i = 0;
+        while (i < count) {
+            list.list_push<uint8>(&out, nrq_sqlite_byte_at(raw, i as int64));
+            i = i + 1;
+        }
+        if (raw != nullptr) {
+            nrq_sqlite_free(raw);
+        }
+        return out;
+    }
+
     public void function finalize() {
         if (self.handle != nullptr) {
             nrq_sqlite_finalize(self.handle);
