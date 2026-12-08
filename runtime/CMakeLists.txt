@@ -52,6 +52,7 @@ set(NIRQOBA_RUNTIME_SOURCES
   src/math.cpp
   src/file_windows.cpp
   src/fs.cpp
+  src/time.cpp
   src/string_windows.cpp
   src/array.cpp
   src/ffi.cpp
