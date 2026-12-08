@@ -1,0 +1,121 @@
+module path;
+
+import list;
+import string;
+
+// Pure-Nirqoba filesystem path manipulation supporting both `/` and `\`
+// separators and Windows drive prefixes (`C:\`, `C:/`).
+
+bool function is_sep(char c) {
+    return c == '/' || c == '\\';
+}
+
+bool function is_ascii_alpha(char c) {
+    let int code = c as int;
+    return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+bool function has_drive_prefix(string p) {
+    return p.length >= 2 && is_ascii_alpha(p[0]) && p[1] == ':';
+}
+
+// Returns true when `p` starts with `/`, `\`, or a Windows drive root (`C:\` / `C:/`).
+public bool function is_absolute(string p) {
+    if (p.length == 0) {
+        return false;
+    }
+    if (is_sep(p[0])) {
+        return true;
+    }
+    if (p.length >= 3 && has_drive_prefix(p) && is_sep(p[2])) {
+        return true;
+    }
+    return false;
+}
+
+// Joins two path segments. If `b` is absolute, returns a copy of `b`.
+public string_owned function join(string a, string b) {
+    if (b.length == 0) {
+        return "" + a;
+    }
+    if (a.length == 0 || is_absolute(b)) {
+        return "" + b;
+    }
+    if (is_sep(a[a.length - 1])) {
+        return a + b;
+    }
+    return (a + "/") + b;
+}
+
+// Normalizes separators to `/`, collapses redundant separators, and resolves `.` and `..`.
+public string_owned function normalize(string p) {
+    if (p.length == 0) {
+        return "" + ".";
+    }
+    var int start = 0;
+    var bool rooted = false;
+    var string_owned prefix = "" + "";
+    if (has_drive_prefix(p)) {
+        prefix = string.slice(p, 0, 2);
+        start = 2;
+        if (p.length > 2 && is_sep(p[2])) {
+            rooted = true;
+            start = 3;
+        }
+    } else if (is_sep(p[0])) {
+        rooted = true;
+        start = 1;
+    }
+
+    var list.List<string_owned> stack = list.list_new<string_owned>(8);
+    var int i = start;
+    let int len = p.length;
+    while (i < len) {
+        while (i < len && is_sep(p[i])) {
+            i = i + 1;
+        }
+        let int seg_start = i;
+        while (i < len && !is_sep(p[i])) {
+            i = i + 1;
+        }
+        if (i > seg_start) {
+            let string_owned seg = string.slice(p, seg_start, i);
+            if (seg == ".") {
+                // skip current-directory segment
+            } else if (seg == "..") {
+                let int count = list.list_len<string_owned>(&stack);
+                if (count > 0 && string.at(&stack, count - 1) != "..") {
+                    var list.List<string_owned> shrunk = list.list_new<string_owned>(count);
+                    var int k = 0;
+                    while (k < count - 1) {
+                        list.list_push<string_owned>(&shrunk, "" + string.at(&stack, k));
+                        k = k + 1;
+                    }
+                    stack = shrunk;
+                } else if (!rooted) {
+                    list.list_push<string_owned>(&stack, seg);
+                }
+            } else {
+                list.list_push<string_owned>(&stack, seg);
+            }
+        }
+    }
+
+    let string_owned joined = string.join(&stack, "/");
+    if (rooted) {
+        if (prefix.length > 0) {
+            return (prefix + "/") + joined;
+        }
+        return "/" + joined;
+    }
+    if (joined.length == 0) {
+        if (prefix.length > 0) {
+            return prefix + ".";
+        }
+        return "" + ".";
+    }
+    if (prefix.length > 0) {
+        return prefix + joined;
+    }
+    return joined;
+}
