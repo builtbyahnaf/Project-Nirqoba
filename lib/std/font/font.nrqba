@@ -1,0 +1,170 @@
+module font;
+
+import list;
+import result;
+
+// TrueType font metrics, glyph rasterization, ASCII atlas baking, and colored
+// RGBA HUD text rendering backed by opt-in `nirqoba_font` (`stb_truetype`).
+
+extern "C" __cdecl int32 function nrq_font_load_file(
+    ptr byte path,
+    ptr ptr void out_font,
+    ptr ptr void out_err
+);
+extern "C" __cdecl int32 function nrq_font_load_memory(
+    ptr void data,
+    int64 byte_len,
+    ptr ptr void out_font,
+    ptr ptr void out_err
+);
+extern "C" __cdecl void function nrq_font_destroy(ptr void font_handle);
+extern "C" __cdecl int32 function nrq_font_line_metrics(
+    ptr void font_handle,
+    float pixel_height,
+    ptr float out_ascent,
+    ptr float out_descent,
+    ptr float out_line_gap,
+    ptr float out_line_height
+);
+extern "C" __cdecl int32 function nrq_font_measure_text(
+    ptr void font_handle,
+    ptr byte text,
+    float pixel_height,
+    ptr float out_width,
+    ptr float out_height
+);
+extern "C" __cdecl int32 function nrq_font_rasterize_glyph(
+    ptr void font_handle,
+    int32 codepoint,
+    float pixel_height,
+    ptr int32 out_w,
+    ptr int32 out_h,
+    ptr int32 out_xoff,
+    ptr int32 out_yoff,
+    ptr float out_advance,
+    ptr ptr void out_alpha
+);
+extern "C" __cdecl int32 function nrq_font_bake_ascii_atlas(
+    ptr void font_handle,
+    float pixel_height,
+    int32 atlas_w,
+    int32 atlas_h,
+    ptr ptr void out_alpha,
+    ptr float out_quads_96x9,
+    ptr ptr void out_err
+);
+extern "C" __cdecl int32 function nrq_font_render_text_rgba(
+    ptr void font_handle,
+    ptr byte text,
+    float pixel_height,
+    uint8 r,
+    uint8 g,
+    uint8 b,
+    uint8 a,
+    ptr int32 out_w,
+    ptr int32 out_h,
+    ptr ptr void out_rgba
+);
+extern "C" __cdecl uint8 function nrq_font_byte_at(ptr void buf, int64 index);
+extern "C" __cdecl string function nrq_font_cstr_view(ptr void err);
+extern "C" __cdecl void function nrq_font_free_buf(ptr void buf);
+
+public struct FontMetrics {
+    public float ascent;
+    public float descent;
+    public float line_gap;
+    public float line_height;
+}
+
+public struct TextMetrics {
+    public float width;
+    public float height;
+}
+
+public struct GlyphBitmap {
+    public int32 width;
+    public int32 height;
+    public int32 x_offset;
+    public int32 y_offset;
+    public float advance_x;
+    public list.List<uint8> alpha;
+}
+
+public struct BakedGlyph {
+    public int32 codepoint;
+    public float u0;
+    public float v0;
+    public float u1;
+    public float v1;
+    public float width;
+    public float height;
+    public float x_offset;
+    public float y_offset;
+    public float advance_x;
+}
+
+public struct FontAtlas {
+    public int32 width;
+    public int32 height;
+    public float pixel_height;
+    public list.List<uint8> alpha;
+    public list.List<BakedGlyph> glyphs;
+}
+
+public struct TextBitmap {
+    public int32 width;
+    public int32 height;
+    public list.List<uint8> rgba;
+}
+
+string_owned function take_err(ptr void raw_err) {
+    let string_owned msg = "" + nrq_font_cstr_view(raw_err);
+    if (raw_err != nullptr) {
+        nrq_font_free_buf(raw_err);
+    }
+    return msg;
+}
+
+list.List<uint8> function copy_and_free_bytes(ptr void raw, int byte_count) {
+    var list.List<uint8> out = list.list_new<uint8>(byte_count);
+    var int i = 0;
+    while (i < byte_count) {
+        list.list_push<uint8>(&out, nrq_font_byte_at(raw, i as int64));
+        i = i + 1;
+    }
+    if (raw != nullptr) {
+        nrq_font_free_buf(raw);
+    }
+    return out;
+}
+
+// Looks up a printable ASCII glyph (32..127) inside a baked `FontAtlas`.
+public BakedGlyph function atlas_glyph(borrow ptr FontAtlas atlas, int32 codepoint) {
+    var int idx = (codepoint - (32 as int32)) as int;
+    let int total = list.list_len<BakedGlyph>(&(*atlas).glyphs);
+    if (idx < 0 || idx >= total) {
+        idx = 0;
+    }
+    return list.list_get<BakedGlyph>(&(*atlas).glyphs, idx);
+}
+
+// Converts a rendered `TextBitmap` RGBA8 canvas to `0xAARRGGBB` pixels
+// compatible with `lib/win32/graphics.nrqba`'s `PixelBuffer` and `blit_alpha`.
+public list.List<uint32> function text_bitmap_to_argb(borrow ptr TextBitmap bmp) {
+    let int count = ((*bmp).width as int) * ((*bmp).height as int);
+    var list.List<uint32> out = list.list_new<uint32>(count);
+    var int i = 0;
+    while (i < count) {
+        let int base = i * 4;
+        let uint32 r = list.list_get<uint8>(&(*bmp).rgba, base) as uint32;
+        let uint32 g = list.list_get<uint8>(&(*bmp).rgba, base + 1) as uint32;
+        let uint32 b = list.list_get<uint8>(&(*bmp).rgba, base + 2) as uint32;
+        let uint32 a = list.list_get<uint8>(&(*bmp).rgba, base + 3) as uint32;
+        list.list_push<uint32>(
+            &out,
+            (a << (24 as uint32)) | (r << (16 as uint32)) | (g << (8 as uint32)) | b
+        );
+        i = i + 1;
+    }
+    return out;
+}
