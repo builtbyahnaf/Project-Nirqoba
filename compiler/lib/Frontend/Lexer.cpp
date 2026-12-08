@@ -317,12 +317,22 @@ void Lexer::scan_number(Token& token, size_t start_offset) {
 
   if (is_float) {
     token.kind = TokenKind::FloatLiteral;
-    try {
-      token.float_value = stod(clean_digits);
-    } catch (...) {
-      diagnostics_.error("NRQ1010", token.location, "invalid floating-point literal '" + token.text + "'");
+    // `from_chars` is locale-independent and reports how much it consumed, so
+    // `1e+`, `0b101f32` and other truncated spellings are rejected instead of
+    // silently becoming 1.0 or 0.0 through `stod`'s prefix parse.
+    double value = 0.0;
+    const auto [end, error] =
+        from_chars(clean_digits.data(),
+                   clean_digits.data() + clean_digits.size(), value);
+    const bool whole = error == errc() &&
+                       end == clean_digits.data() + clean_digits.size();
+    if (!whole) {
+      diagnostics_.error("NRQ1010", token.location,
+                         "invalid floating-point literal '" + token.text + "'");
       token.float_value = 0.0;
+      return;
     }
+    token.float_value = value;
     return;
   }
 

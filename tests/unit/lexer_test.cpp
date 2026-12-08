@@ -186,3 +186,17 @@ TEST(LexerTest, APrefixWithoutDigitsIsItsOwnError) {
   ASSERT_NE(diag.diagnostics()[0].message.find("at least one digit"),
             std::string::npos);
 }
+
+TEST(LexerTest, AFloatLiteralMustBeConsumedEntirely) {
+  DiagnosticEngine diag;
+  SourceFile src("float.nrqba", "let a = 1e+; let b = 0b101f32;");
+  Lexer lexer(src, diag);
+  lexer.tokenize();
+
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_EQ(diag.diagnostics().size(), 2u);
+  for (const auto& diagnostic : diag.diagnostics()) {
+    ASSERT_EQ(diagnostic.code, diag::kInvalidFloatLiteral);
+  }
+}
+
