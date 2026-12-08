@@ -45,9 +45,11 @@ result.Result<bool, int> function remove(string path) {
     return result.err(code);
 }
 
+extern "C" __cdecl int32 function nrq_file_rename(ptr byte from, ptr byte to);
+
 // Renames `from` to `to`, replacing `to` when it exists.
 result.Result<bool, int> function rename(string from, string to) {
-    var int code = fs.rename(from, to);
+    var int code = nrq_file_rename(from, to) as int;
     if (code == 0) {
         return result.ok(true);
     }

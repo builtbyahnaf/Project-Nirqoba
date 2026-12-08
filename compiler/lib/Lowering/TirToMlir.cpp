@@ -9104,7 +9104,8 @@ class FunctionTranslator {
                                                 : "nrq_file_mkdir";
           runtime_ret_ty = builder_.getI32Type();
           runtime_arg_tys = {llvm_ptr_type(ctx_)};
-        } else if (callee == "fs.rename") {
+        } else if (callee == "fs.rename" &&
+                   !module_.lookupSymbol<mlir::func::FuncOp>("fs.rename")) {
           runtime_sym = "nrq_file_rename";
           runtime_ret_ty = builder_.getI32Type();
           runtime_arg_tys = {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)};

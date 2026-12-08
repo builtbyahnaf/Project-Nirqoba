@@ -13786,7 +13786,7 @@ Type TypeChecker::check_call(CallExpr& call) {
                              path_type.to_string() + "'");
     return Type::int_type();
   }
-  if (call.callee() == "fs.rename") {
+  if (call.callee() == "fs.rename" && find_function("fs.rename") == nullptr) {
     if (call.arguments().size() != 2) {
       diagnostics_.error(diag::kPrintArity, call.location(),
                          "'file.rename' expects 2 arguments (from: string, to: string)");
