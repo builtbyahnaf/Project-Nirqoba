@@ -8931,21 +8931,26 @@ bool TypeChecker::verify_generic_bounds(const GenericFunctionInfo& info,
 // name is emitted as a function symbol; `Box<int>` becomes `Box_int`.
 static std::string mangle_generic_symbol(const std::string& base,
                                          const std::vector<Type>& type_arguments) {
+  // Each argument is spelled by the type mangler and then escaped byte by byte:
+  // alphanumerics stand and everything else becomes `_hh`. Collapsing a run of
+  // punctuation to a single `_` made `f<int>`, `f<int*>` and `f<int[]>` the same
+  // symbol, so one instantiation overwrote another's body and every caller of
+  // either bound to whichever was emitted last.
+  static constexpr char kHex[] = "0123456789abcdef";
   std::string symbol = base;
   for (const Type& argument : type_arguments) {
-    symbol += "__";
-    bool previous_underscore = false;
-    for (const char character : argument.to_string()) {
+    std::string escaped;
+    for (const char character : argument.mangle()) {
       const unsigned char byte = static_cast<unsigned char>(character);
       if (std::isalnum(byte) != 0) {
-        symbol += static_cast<char>(byte);
-        previous_underscore = false;
-      } else if (!previous_underscore) {
-        symbol += '_';
-        previous_underscore = true;
+        escaped.push_back(static_cast<char>(byte));
+      } else {
+        escaped.push_back('_');
+        escaped.push_back(kHex[byte >> 4]);
+        escaped.push_back(kHex[byte & 0x0F]);
       }
     }
-    while (!symbol.empty() && symbol.back() == '_') symbol.pop_back();
+    symbol += "__" + std::to_string(escaped.size()) + "_" + escaped;
   }
   return symbol;
 }
