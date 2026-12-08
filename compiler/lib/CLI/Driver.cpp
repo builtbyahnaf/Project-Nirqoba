@@ -1084,7 +1084,10 @@ int run_driver(int argc, const char* const* argv) {
                                     : pipe_opts.output_path;
 
   if (options.command == CommandKind::Check) {
-    pipe_opts.emit = options.emit_specified ? options.emit : EmitKind::Tir;
+    // Without an explicit `--emit`, `check` only reports diagnostics: printing
+    // the whole TIR module to stdout is not what a silent check asked for.
+    pipe_opts.emit =
+        options.emit_specified ? options.emit : EmitKind::None;
     DiagnosticEngine diag;
     // For check without emit, run_pipeline up to TIR then stop
     int ret = run_pipeline(pipe_opts, diag);

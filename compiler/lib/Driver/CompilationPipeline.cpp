@@ -350,6 +350,10 @@ int run_pipeline(const PipelineOptions& options,
     return 0;
   }
 
+  // A silent check has still verified the typed IR; there is nothing to print
+  // and no later stage to run.
+  if (options.emit == EmitKind::None) return 0;
+
   // The layout report needs the fully typed TIR module but nothing after it.
   if (options.emit == EmitKind::Layout) {
     cout << print_data_layout(*tir_module);

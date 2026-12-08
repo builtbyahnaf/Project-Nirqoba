@@ -18,6 +18,7 @@ namespace nirq {
 
 // What the pipeline should produce; used by `--emit` to stop early.
 enum class EmitKind {
+  None,   // type-check only: print nothing, exit after TIR verification
   Ast,    // print AST text, exit
   Layout, // print aggregate sizes/field offsets, exit
   Tir,    // print TIR text, exit
