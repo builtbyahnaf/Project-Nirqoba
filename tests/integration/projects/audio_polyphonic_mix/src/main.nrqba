@@ -1,0 +1,138 @@
+import audio;
+import fs;
+import math;
+import list;
+import result;
+
+void function push_u16_le(borrow mut ptr list.List<uint8> buf, uint32 v) {
+    list.list_push<uint8>(buf, (v & (255 as uint32)) as uint8);
+    list.list_push<uint8>(buf, ((v >> (8 as uint32)) & (255 as uint32)) as uint8);
+}
+
+void function push_u32_le(borrow mut ptr list.List<uint8> buf, uint32 v) {
+    list.list_push<uint8>(buf, (v & (255 as uint32)) as uint8);
+    list.list_push<uint8>(buf, ((v >> (8 as uint32)) & (255 as uint32)) as uint8);
+    list.list_push<uint8>(buf, ((v >> (16 as uint32)) & (255 as uint32)) as uint8);
+    list.list_push<uint8>(buf, ((v >> (24 as uint32)) & (255 as uint32)) as uint8);
+}
+
+void function write_sine_wav(string path, double freq_hz, int sample_rate, int frames) {
+    let uint32 data_bytes = (frames * 2) as uint32;
+    var list.List<uint8> wav = list.list_new<uint8>(44 + frames * 2);
+    // "RIFF"
+    list.list_push<uint8>(&wav, 82 as uint8);
+    list.list_push<uint8>(&wav, 73 as uint8);
+    list.list_push<uint8>(&wav, 70 as uint8);
+    list.list_push<uint8>(&wav, 70 as uint8);
+    push_u32_le(&wav, (36 as uint32) + data_bytes);
+    // "WAVEfmt "
+    list.list_push<uint8>(&wav, 87 as uint8);
+    list.list_push<uint8>(&wav, 65 as uint8);
+    list.list_push<uint8>(&wav, 86 as uint8);
+    list.list_push<uint8>(&wav, 69 as uint8);
+    list.list_push<uint8>(&wav, 102 as uint8);
+    list.list_push<uint8>(&wav, 109 as uint8);
+    list.list_push<uint8>(&wav, 116 as uint8);
+    list.list_push<uint8>(&wav, 32 as uint8);
+    push_u32_le(&wav, 16 as uint32);
+    push_u16_le(&wav, 1 as uint32);
+    push_u16_le(&wav, 1 as uint32);
+    push_u32_le(&wav, sample_rate as uint32);
+    push_u32_le(&wav, (sample_rate * 2) as uint32);
+    push_u16_le(&wav, 2 as uint32);
+    push_u16_le(&wav, 16 as uint32);
+    // "data"
+    list.list_push<uint8>(&wav, 100 as uint8);
+    list.list_push<uint8>(&wav, 97 as uint8);
+    list.list_push<uint8>(&wav, 116 as uint8);
+    list.list_push<uint8>(&wav, 97 as uint8);
+    push_u32_le(&wav, data_bytes);
+
+    var int i = 0;
+    while (i < frames) {
+        let double phase = math.TAU * freq_hz * (i as double) / (sample_rate as double);
+        let int sample = (math.sin(phase) * 16000.0) as int;
+        let uint32 u16 = (sample & 65535) as uint32;
+        push_u16_le(&wav, u16);
+        i = i + 1;
+    }
+    let _ = fs.write_bytes(path, &wav);
+}
+
+int function main() {
+    let string wav_a = "tmp_audio_tone_a.wav";
+    let string wav_b = "tmp_audio_tone_b.wav";
+    write_sine_wav(wav_a, 440.0, 44100, 4410);
+    write_sine_wav(wav_b, 660.0, 44100, 4410);
+
+    let result.Result<audio.AudioEngine, string_owned> eng_res =
+        audio.AudioEngine.create_headless(44100 as uint32, 2 as uint32);
+    switch (eng_res) {
+        case Result.Ok(audio.AudioEngine e): {
+            var audio.AudioEngine engine = e;
+            engine.set_master_volume(1.0 as float);
+            print(engine.channels());
+
+            let result.Result<audio.Sound, string_owned> r1 = engine.load_sound(wav_a);
+            let result.Result<audio.Sound, string_owned> r2 = engine.load_sound(wav_b);
+            switch (r1) {
+                case Result.Ok(audio.Sound sa): {
+                    var audio.Sound s1 = sa;
+                    switch (r2) {
+                        case Result.Ok(audio.Sound sb): {
+                            var audio.Sound s2 = sb;
+                            s1.set_volume(0.5 as float);
+                            s1.set_pan((0.0 - 0.5) as float);
+                            s1.set_looping(true);
+                            s2.set_volume(0.5 as float);
+                            s2.set_pan(0.5 as float);
+                            s2.set_pitch(1.05 as float);
+
+                            print(s1.play());
+                            print(s2.play());
+                            print(s1.is_playing());
+
+                            var list.List<float> pcm = engine.read_pcm_frames(512 as uint32);
+                            let int n = list.list_len<float>(&pcm);
+                            print(n == 1024);
+
+                            var double energy_l = 0.0;
+                            var double energy_r = 0.0;
+                            var int idx = 0;
+                            while (idx < n) {
+                                let double l = list.list_get<float>(&pcm, idx) as double;
+                                let double r = list.list_get<float>(&pcm, idx + 1) as double;
+                                energy_l = energy_l + math.abs(l);
+                                energy_r = energy_r + math.abs(r);
+                                idx = idx + 2;
+                            }
+                            print(energy_l > 1.0);
+                            print(energy_r > 1.0);
+
+                            s1.stop();
+                            s2.stop();
+                            print(!s1.is_playing());
+                        }
+                        case Result.Err(string_owned err): {
+                            print("s2_err");
+                            return 2;
+                        }
+                    }
+                }
+                case Result.Err(string_owned err): {
+                    print("s1_err");
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(string_owned err): {
+            print("eng_err");
+            return 3;
+        }
+    }
+
+    let _ = fs.remove_file(wav_a);
+    let _ = fs.remove_file(wav_b);
+    print("audio_ok");
+    return 0;
+}

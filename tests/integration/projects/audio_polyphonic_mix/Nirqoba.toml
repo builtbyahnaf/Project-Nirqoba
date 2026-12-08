@@ -1,0 +1,11 @@
+[package]
+name = "audio_polyphonic_mix"
+version = "0.997.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "audio_polyphonic_mix"
+path = "src/main.nrqba"
+
+[dependencies]
+audio = { path = "../../../../lib/audio" }
