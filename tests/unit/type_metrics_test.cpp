@@ -75,3 +75,39 @@ TEST(TypeMetricsTest, ATypeWithoutAFixedLayoutReportsZero) {
   ASSERT_EQ(tuple.alignment(), 0u);
   ASSERT_EQ(Type::error().byte_size(), 0u);
 }
+
+TEST(TypeMetricsTest, AMessageElementMustNotOwnItsReferent) {
+  ASSERT_TRUE(Type::is_message_element(Type::int_type()));
+  ASSERT_TRUE(Type::is_message_element(Type::pointer_type(Type::int_type())));
+  ASSERT_TRUE(Type::is_message_element(
+      Type::managed_pointer_type(Type::int_type())));
+  ASSERT_FALSE(Type::is_message_element(
+      Type::owned_pointer_type(Type::int_type())));
+  ASSERT_FALSE(Type::is_message_element(
+      Type::shared_pointer_type(Type::int_type())));
+}
+
+TEST(TypeMetricsTest, AnArenaPayloadRejectsManagedReferencesInsideContainers) {
+  ASSERT_TRUE(nirq::arena_eligible_payload(
+      Type::dynamic_array_type(Type::int_type())));
+  ASSERT_FALSE(nirq::arena_eligible_payload(
+      Type::dynamic_array_type(Type::shared_pointer_type(Type::int_type()))));
+  ASSERT_FALSE(nirq::arena_eligible_payload(
+      Type::owned_array_type(Type::managed_pointer_type(Type::int_type()))));
+}
+
+TEST(TypeMetricsTest, ACycleCountsOnlyCountedEdgesInsideTheLoop) {
+  const Type a = Type::struct_type("A");
+  const Type b = Type::struct_type("B");
+  const Type c = Type::struct_type("C");
+  nirq::StructFieldTable table;
+  table["A"] = {{"b", Type::shared_pointer_type(b)}};
+  table["B"] = {{"c", Type::owned_pointer_type(c)}};
+  table["C"] = {{"b", Type::owned_pointer_type(b)}};
+  // A -> shared B, then the B <-> C loop is unique owners only. The shared edge
+  // entering the loop from outside must not make it a reference-count cycle.
+  ASSERT_FALSE(nirq::is_structurally_cyclic(a, table));
+  // Moving the reference count onto an edge inside the loop does close one.
+  table["B"] = {{"c", Type::shared_pointer_type(c)}};
+  ASSERT_TRUE(nirq::is_structurally_cyclic(a, table));
+}
