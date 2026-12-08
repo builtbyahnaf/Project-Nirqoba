@@ -1748,7 +1748,14 @@ class AllocationTable {
     for (size_t probes = 0; probes < capacity_; ++probes) {
       Entry& entry = entries_[index];
       if (!entry.key) {
-        if (reusable == capacity_) reusable = index;
+        // Filling a slot a previous erase turned into a tombstone retires that
+        // tombstone. Leaving the count alone made every reuse look like a new
+        // tombstone, so the table compacted long before it was one half dead.
+        if (reusable == capacity_) {
+          reusable = index;
+        } else {
+          --tombstones_;
+        }
         entries_[reusable] = Entry{key, owner};
         ++size_;
         return true;
@@ -1762,6 +1769,7 @@ class AllocationTable {
     }
     if (reusable != capacity_) {
       entries_[reusable] = Entry{key, owner};
+      --tombstones_;
       ++size_;
       return true;
     }
