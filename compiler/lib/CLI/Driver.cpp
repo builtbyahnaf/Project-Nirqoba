@@ -1026,12 +1026,9 @@ int run_driver(int argc, const char* const* argv) {
         options.link_libs.push_back(lib);
       }
     }
-    for (const string& arg : project.link_args) {
-      if (std::find(options.link_args.begin(), options.link_args.end(), arg) ==
-          options.link_args.end()) {
-        options.link_args.push_back(arg);
-      }
-    }
+    options.link_args.insert(options.link_args.end(),
+                             project.link_args.begin(),
+                             project.link_args.end());
     if (options.command == CommandKind::Test)
       return run_project_tests(project, options);
     if (options.command == CommandKind::Check && !project.has_bin) {

@@ -65,7 +65,9 @@ class GraphLoader {
     graph_.root = manifest.root;
     graph_.manifest = manifest;
     append_unique(graph_.link_libs, manifest.link_libs);
-    append_unique(graph_.link_args, manifest.link_args);
+    // Linker flags keep their order and repeats: `-L dir1 -L dir2` is two
+    // flags with two operands, so dropping the second `-L` breaks the pair.
+    append_all(graph_.link_args, manifest.link_args);
 
     const fs::path bin_entry = bin_entry_point(manifest);
     if (manifest.has_bin) {
@@ -195,7 +197,7 @@ class GraphLoader {
       graph_.modules.push_back(ProjectModule{published, library});
       loaded_.push_back(dependency_root);
       append_unique(graph_.link_libs, dependency_manifest.link_libs);
-      append_unique(graph_.link_args, dependency_manifest.link_args);
+      append_all(graph_.link_args, dependency_manifest.link_args);
 
       const fs::path source_root = dependency_manifest.root / "src";
       if (fs::is_directory(source_root))
@@ -219,6 +221,12 @@ class GraphLoader {
       if (find(dst.begin(), dst.end(), item) == dst.end())
         dst.push_back(item);
     }
+  }
+
+  // Linker flags are a sequence, not a set: a flag and its operand must stay
+  // together, so the same token may legitimately repeat.
+  static void append_all(vector<string>& dst, const vector<string>& src) {
+    dst.insert(dst.end(), src.begin(), src.end());
   }
 
   DiagnosticEngine& diagnostics_;
