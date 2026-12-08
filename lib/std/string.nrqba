@@ -1,5 +1,6 @@
 module string;
 import list;
+import result;
 
 // The standard text surface on top of the compiler's `string` builtins.
 //
@@ -95,4 +96,37 @@ list.List<int> function code_points(string text) {
         index = index + 1;
     }
     return points;
+}
+
+bool function is_ascii_space(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+// Removes leading ASCII whitespace and returns an owned copy.
+public string_owned function trim_start(string text) {
+    var int i = 0;
+    let int len = text.length;
+    while (i < len && is_ascii_space(text[i])) {
+        i = i + 1;
+    }
+    return string.slice(text, i, len);
+}
+
+// Removes trailing ASCII whitespace and returns an owned copy.
+public string_owned function trim_end(string text) {
+    var int end = text.length;
+    while (end > 0 && is_ascii_space(text[end - 1])) {
+        end = end - 1;
+    }
+    return string.slice(text, 0, end);
+}
+
+// Byte index of the first occurrence of `needle` in `text`, or `-1` when absent.
+public int function index_of(string text, string needle) {
+    return string.find(text, needle);
+}
+
+// Returns the byte slice `text[start..end)` clamped safely to string bounds.
+public string_owned function substring(string text, int start, int end) {
+    return string.slice(text, start, end);
 }
