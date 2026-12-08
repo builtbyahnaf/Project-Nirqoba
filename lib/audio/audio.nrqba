@@ -112,3 +112,104 @@ impl Drop for Sound {
         }
     }
 }
+
+public class AudioEngine {
+    private ptr void handle;
+    private uint32 ch_count;
+
+    // Creates a live OS playback audio engine.
+    public static function create() -> result.Result<AudioEngine, string_owned> {
+        @Nullable var ptr void raw = nullptr;
+        @Nullable var ptr void err = nullptr;
+        let int32 rc = nrq_audio_engine_create(&raw, &err);
+        if (rc != (0 as int32) || raw == nullptr) {
+            return result.err(take_err(err));
+        }
+        let uint32 ch = nrq_audio_engine_channels(raw);
+        return result.ok(AudioEngine { handle: raw, ch_count: ch });
+    }
+
+    // Creates a deterministic offline mixer (`noDevice = MA_TRUE`) for CI and
+    // software mixing verification without requiring physical audio hardware.
+    public static function create_headless(
+        uint32 sample_rate,
+        uint32 channels
+    ) -> result.Result<AudioEngine, string_owned> {
+        @Nullable var ptr void raw = nullptr;
+        @Nullable var ptr void err = nullptr;
+        let int32 rc = nrq_audio_engine_create_headless(sample_rate, channels, &raw, &err);
+        if (rc != (0 as int32) || raw == nullptr) {
+            return result.err(take_err(err));
+        }
+        let uint32 ch = nrq_audio_engine_channels(raw);
+        return result.ok(AudioEngine { handle: raw, ch_count: ch });
+    }
+
+    public uint32 function channels() {
+        return self.ch_count;
+    }
+
+    public void function set_master_volume(float vol) {
+        nrq_audio_engine_set_master_volume(self.handle, vol);
+    }
+
+    public result.Result<bool, string_owned> function play_one_shot(string path) {
+        @Nullable var ptr void err = nullptr;
+        let int32 rc = nrq_audio_engine_play_one_shot(self.handle, path, &err);
+        if (rc != (0 as int32)) {
+            return result.err(take_err(err));
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<Sound, string_owned> function load_sound(string path) {
+        @Nullable var ptr void raw_snd = nullptr;
+        @Nullable var ptr void err = nullptr;
+        let int32 rc = nrq_audio_sound_load(self.handle, path, &raw_snd, &err);
+        if (rc != (0 as int32) || raw_snd == nullptr) {
+            return result.err(take_err(err));
+        }
+        return result.ok(Sound { handle: raw_snd });
+    }
+
+    // Pulls `frame_count` interleaved float32 PCM frames from a headless engine.
+    public list.List<float> function read_pcm_frames(uint32 frame_count) {
+        if (self.handle == nullptr || frame_count == (0 as uint32) ||
+            self.ch_count == (0 as uint32)) {
+            return list.list_new<float>(0);
+        }
+        let int total_samples = (frame_count as int) * (self.ch_count as int);
+        var ptr float tmp = memory.allocate<float>(sizeof(float) * total_samples);
+        var uint64 frames_read = 0 as uint64;
+        let int32 rc = nrq_audio_engine_read_pcm_frames(
+            self.handle, frame_count, tmp, &frames_read
+        );
+        if (rc != (0 as int32) || frames_read == (0 as uint64)) {
+            return list.list_new<float>(0);
+        }
+        let int count = (frames_read as int) * (self.ch_count as int);
+        var list.List<float> out = list.list_new<float>(count);
+        var int i = 0;
+        while (i < count) {
+            list.list_push<float>(&out, tmp[i]);
+            i = i + 1;
+        }
+        return out;
+    }
+
+    public void function destroy() {
+        if (self.handle != nullptr) {
+            nrq_audio_engine_destroy(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+impl Drop for AudioEngine {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_audio_engine_destroy(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
