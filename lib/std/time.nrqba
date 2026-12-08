@@ -1,27 +1,53 @@
 module time;
 
-// Synchronous process sleep and timing utilities.
-//
-// `time.sleep_ms(ms)` is a SYNCHRONOUS, BLOCKING call backed by the operating
-// system's thread sleep primitive (`Sleep` on Windows x64, equivalent to POSIX
-// `usleep`). It parks the current OS thread for at least `ms` milliseconds
-// without initializing or touching the Nirqoba asynchronous task scheduler.
-//
-// Difference from `task.sleep(ms)`:
-//   - Use `time.sleep_ms(ms)` inside synchronous main/game loops, TUI frame
-//     pacers, or CLI tools where blocking the current thread is desired and no
-//     coroutine runtime overhead is wanted.
-//   - Use `await task.sleep(ms)` inside `async` functions and `task_scope`
-//     blocks to suspend only the current coroutine without blocking worker
-//     threads from executing other concurrent tasks.
+// Wall-clock UTC epoch timestamps, QPC monotonic clocks, synchronous thread
+// sleep, and UTC civil calendar / ISO-8601 formatting.
 
-extern "C" __stdcall void function Sleep(uint32 ms);
+extern "C" __cdecl int64 function nrq_wall_unix_sec();
+extern "C" __cdecl int64 function nrq_wall_unix_ms();
+extern "C" __cdecl int64 function nrq_wall_unix_us();
+extern "C" __cdecl int64 function nrq_monotonic_ms();
+extern "C" __cdecl int64 function nrq_monotonic_us();
+extern "C" __cdecl void function nrq_time_sleep_ms(uint32 ms);
+
+// Current UTC wall-clock time in whole seconds since 1970-01-01T00:00:00Z.
+public int64 function now_unix_sec() {
+    return nrq_wall_unix_sec();
+}
+
+// Current UTC wall-clock time in milliseconds since 1970-01-01T00:00:00Z.
+public int64 function now_unix_ms() {
+    return nrq_wall_unix_ms();
+}
+
+// Current UTC wall-clock time in microseconds since 1970-01-01T00:00:00Z.
+public int64 function now_unix_us() {
+    return nrq_wall_unix_us();
+}
+
+// High-resolution monotonic clock in milliseconds (never moves backward).
+public int64 function monotonic_ms() {
+    return nrq_monotonic_ms();
+}
+
+// High-resolution monotonic clock in microseconds (never moves backward).
+public int64 function monotonic_us() {
+    return nrq_monotonic_us();
+}
 
 // Blocks the calling OS thread for at least `ms` milliseconds.
-// Non-positive durations return immediately without calling into the OS.
+// Non-positive durations return immediately.
 public void function sleep_ms(int32 ms) {
     if (ms <= (0 as int32)) {
         return;
     }
-    Sleep(ms as uint32);
+    nrq_time_sleep_ms(ms as uint32);
+}
+
+// Blocks the calling OS thread for at least `ms` milliseconds (unsigned variant).
+public void function sleep_ms_u32(uint32 ms) {
+    if (ms == (0 as uint32)) {
+        return;
+    }
+    nrq_time_sleep_ms(ms);
 }
