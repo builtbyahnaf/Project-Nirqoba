@@ -1,0 +1,19 @@
+// `relay` only reads `src` to forward it, but the callee is a call this function
+// does not see through. `readonly` on such a parameter promises the whole call
+// leaves the memory alone, which needs an interprocedural proof; claiming it
+// lets the optimizer hoist a load of `src[0]` above the call.
+int function peek(borrow int* src) {
+    return src[0];
+}
+
+int function relay(borrow int* src) {
+    return peek(src);
+}
+
+int function main() {
+    var a = memory.allocate<int>(1);
+    a[0] = 4;
+    print(relay(a));
+    memory.deallocate(a);
+    return 0;
+}

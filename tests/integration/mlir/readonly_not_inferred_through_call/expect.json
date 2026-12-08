@@ -1,0 +1,12 @@
+{
+  "mode": "build",
+  "args": [
+    "--emit=llvm",
+    "-O0"
+  ],
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "@peek(ptr readonly captures(none)",
+    "@relay(ptr captures(none)"
+  ]
+}

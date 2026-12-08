@@ -476,10 +476,15 @@ static bool borrowed_parameter_does_not_escape(
 //
 // This is the proof behind `llvm.readonly`. Ownership alone only makes the
 // promise plausible: the attribute says the body does not write through this
-// pointer, which is a statement about the instructions, not about the type. A
-// callee cannot write through it either, because handing an immutable borrow to
-// a mutable or owning parameter is rejected before lowering, so the local scan
-// is sufficient.
+// pointer, which is a statement about the instructions, not about the type.
+//
+// The scan has to see through the spills the lowering introduces: a parameter is
+// stored into an alloca and reloaded, and both the reloaded pointer and any GEP
+// of it address the same memory. A store whose destination is that memory breaks
+// the promise, and so does a call that receives it: the callee is a body this
+// function does not see, and `readonly` claims no store happens anywhere in the
+// call. Only an interprocedural summary of the callee could lift the last one, so
+// without it the answer is false rather than an unproven promise.
 static bool parameter_is_never_stored_through(const tir::Function& function,
                                              std::size_t parameter_index) {
   if (parameter_index >= function.parameters().size()) return false;
@@ -522,6 +527,9 @@ static bool parameter_is_never_stored_through(const tir::Function& function,
     if (!uses_data) continue;
 
     if (op.kind == tir::OpKind::Store) {
+      // A store whose destination is the parameter writes through it. A store of
+      // the parameter into one of this function's own slots only spills it, and
+      // the reload above keeps tracking it.
       if (data_pointers.count(op.lhs.id)) return false;
       continue;
     }
@@ -530,7 +538,10 @@ static bool parameter_is_never_stored_through(const tir::Function& function,
       data_pointers.insert(op.result.id);
       continue;
     }
-    if (op.kind == tir::OpKind::Load || op.kind == tir::OpKind::Call) continue;
+    if (op.kind == tir::OpKind::Load) continue;
+    // The callee may write through the pointer; only a summary could say it does
+    // not, and `readonly` would then be a promise nothing proved.
+    if (op.kind == tir::OpKind::Call) return false;
     // Ownership markers observe a pointer without writing through it.
     if (op.kind == tir::OpKind::Move || op.kind == tir::OpKind::Borrow ||
         op.kind == tir::OpKind::EndBorrow || op.kind == tir::OpKind::Drop ||
