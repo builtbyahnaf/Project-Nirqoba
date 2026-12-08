@@ -556,6 +556,18 @@ int run_pipeline(const PipelineOptions& options,
   for (const auto& lib_dir : linker_env.lib_dirs) {
     link_args.push_back("/LIBPATH:" + lib_dir);
   }
+  // Expose the runtime output directory so opt-in static libraries
+  // (nirqoba_sqlite, nirqoba_image, nirqoba_audio, nirqoba_font) resolve when
+  // requested via Nirqoba.toml `[build] link_libs` or `--link-lib`, without
+  // linking any of them into minimal binaries by default.
+  {
+    std::error_code ec;
+    const fs::path runtime_dir = fs::path(runtime_lib).parent_path();
+    if (!runtime_dir.empty() && fs::is_directory(runtime_dir, ec)) {
+      link_args.push_back(
+          "/LIBPATH:" + fs::weakly_canonical(runtime_dir, ec).string());
+    }
+  }
   if (const char* vulkan_sdk = std::getenv("VULKAN_SDK");
       vulkan_sdk != nullptr && vulkan_sdk[0] != '\0') {
     std::error_code ec;
