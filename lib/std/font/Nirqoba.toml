@@ -1,0 +1,11 @@
+[package]
+name = "font"
+version = "0.997.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[lib]
+name = "font"
+path = "font.nrqba"
+
+[build]
+link_libs = ["nirqoba_font"]
