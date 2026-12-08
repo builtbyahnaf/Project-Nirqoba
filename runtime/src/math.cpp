@@ -11,8 +11,10 @@ extern "C" {
 
 int64_t nrq_pow_i64(int64_t base, int64_t exp) {
     if (exp < 0) return 0;
-    int64_t result = 1;
-    int64_t current = base;
+    // Unsigned arithmetic wraps by definition; signed overflow is undefined and
+    // the final squaring in the loop overflows even for in-range results.
+    uint64_t result = 1;
+    uint64_t current = static_cast<uint64_t>(base);
     uint64_t power = static_cast<uint64_t>(exp);
     while (power > 0) {
         if (power & 1) {
@@ -21,7 +23,7 @@ int64_t nrq_pow_i64(int64_t base, int64_t exp) {
         current *= current;
         power >>= 1;
     }
-    return result;
+    return static_cast<int64_t>(result);
 }
 
 double nrq_pow_f64(double base, double exp) {
