@@ -146,10 +146,11 @@ ProcessResult run_process(const string& executable,
   vector<wchar_t> cmdline_buf(cmdline.begin(), cmdline.end());
   cmdline_buf.push_back(L'\0');
 
-  wstring exe_w = to_wstring(executable);
-
   BOOL success = CreateProcessW(
-      exe_w.c_str(),
+      // A non-null application name disables PATH lookup. The command line's
+      // first token is the quoted executable, so leaving this null lets the
+      // system resolve commands such as `cl.exe` through PATH.
+      nullptr,
       cmdline_buf.data(),
       nullptr,
       nullptr,
