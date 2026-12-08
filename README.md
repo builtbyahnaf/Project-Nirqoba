@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <strong>Current Release:</strong> <code>0.996-prerelease</code> &nbsp;|&nbsp;
+  <strong>Current Release:</strong> <code>0.998-prerelease</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
   <strong>Verification:</strong> 613/613 Unit Tests &middot; 1,041/1,041 Integration &amp; Memory-Model Tests
 </p>
@@ -178,7 +178,7 @@ Nirqoba follows a predictable, CPU-first model:
 
 ## Development Status & Roadmap
 
-Current active release: **`0.996-prerelease`** (Feature-complete prerelease in Factory QA ahead of `v1.0-stable`).
+Current active release: **`0.998-prerelease`** (Feature-complete prerelease in Factory QA ahead of `v1.0-stable`).
 
 | Milestone | Scope | Status |
 |---|---|---|

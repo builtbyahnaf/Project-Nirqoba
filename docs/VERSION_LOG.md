@@ -12,6 +12,32 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.998-prerelease
+
+### Summary of Changes (since `0.997-prerelease`)
+
+Release label `0.997-prerelease` -> `0.998-prerelease`. A correctness pass over the findings of the whole-codebase audit (`reports/nirqoba_audit_report.md`): unsound LLVM attribute and memory-effect declarations, container deletion that broke open-addressed probe chains, and link-symbol collisions between generic instantiations.
+
+#### Lowering: Honest Runtime Declarations
+
+- **`RuntimeAttributes.h`** - `nrq_memory_reallocate` no longer claims `noalias` on its result or `nocapture` on argument 0, because it grows blocks in place and returns its own argument; `nrq_gc_allocate_array_typed` now declares that it reads the reference-offset descriptor (new `ArgReadOtherReadWrite` effect) instead of claiming argument memory is untouched; `nrq_gc_unpin` and `nrq_gc_get_ref_count` no longer claim `willreturn` and no longer claim to reach no argument memory; the bounds checks and `nrq_sqrt` no longer claim `memory(none)`, since a failing check writes a diagnostic and `sqrt` reports a domain error through `errno`.
+
+#### Collections: Deletion That Keeps the Probe Chain
+
+- **`lib/std/collections/hashmap.nrqba`, `set.nrqba`** - removal marks the slot as a tombstone instead of clearing it, so keys placed after a removed one stay reachable and are never inserted twice; a put or add reuses the first tombstone on its own path.
+- **`lib/std/collections/text_map.nrqba`** - `text_map_contains` probes the bucket through `hashmap.map_contains` instead of copying `V` out of the table and dropping the copy.
+
+#### Types & Sema: One Symbol Per Type
+
+- **`Type.cpp`, `TypeChecker.cpp`** - signed, unsigned, `char` and `string_owned` have distinct manglings, `sanitize_mangle_component` escapes each non-alphanumeric byte as `_hh` instead of folding it to `_`, and generic instance symbols are built from the type mangler with per-argument escaping. `f<int>`, `f<int*>` and `f<int[]>` no longer share one link symbol.
+- **`TypeChecker.cpp`** - `instantiate_generic_struct` no longer holds a `ClassInfo&` across an insert into the same map.
+
+#### Allocator
+
+- **`allocator_windows.cpp`** - `AllocationTable::insert` retires a tombstone when it reuses the slot, so the table stops rehashing itself once half of its live-removal churn has accumulated.
+
+---
+
 ## Version 0.997-prerelease
 
 ### Summary of Changes (since `0.996-prerelease`)
