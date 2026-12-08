@@ -156,7 +156,8 @@ public result.Result<int64, int> function parse_int(string text) {
     if (i >= len) {
         return result.err(1);
     }
-    let uint64 limit = neg ? (9223372036854775808 as uint64) : (9223372036854775807 as uint64);
+    let uint64 pos_limit = 9223372036854775807 as uint64;
+    let uint64 limit = neg ? (pos_limit + (1 as uint64)) : pos_limit;
     var uint64 acc = 0 as uint64;
     while (i < len) {
         if (!is_ascii_digit(trimmed[i])) {
