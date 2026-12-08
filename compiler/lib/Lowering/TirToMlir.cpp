@@ -1593,7 +1593,11 @@ static GcRootPlan analyze_gc_root_plan(
         (collect_has_managed_reference(op.result.type) ||
          collector_cell_slots.count(op.result.id) != 0))
       has_managed_slots = true;
-    if (op.kind == tir::OpKind::Call && op.result.is_valid() &&
+    // An indirect call reaches a callee the module cannot name, so its result is
+    // a managed handoff like any other and may be live across a collection.
+    if ((op.kind == tir::OpKind::Call ||
+         op.kind == tir::OpKind::CallIndirect) &&
+        op.result.is_valid() &&
         collect_has_managed_reference(op.result.type) &&
         op.callee != "memory.array_view" &&
         op.callee != "memory.array_view_mut")
@@ -1741,8 +1745,14 @@ static GcRootPlan analyze_gc_root_plan(
       plan.rooted_values.insert(parameter.value.id);
   }
 
+  // A closure or interface call returns a managed reference exactly like a direct
+  // call does, and the summary above already treats it as a collection point, so
+  // its result needs the same root slot when it is live across one.
   for (const tir::Op& op : operations) {
-    if (op.kind != tir::OpKind::Call || !op.result.is_valid()) continue;
+    if (op.kind != tir::OpKind::Call &&
+        op.kind != tir::OpKind::CallIndirect)
+      continue;
+    if (!op.result.is_valid()) continue;
     if (!collect_has_managed_reference(op.result.type)) continue;
     if (live_at_any_collection_point(op.result.id))
       plan.rooted_call_results.insert(op.result.id);
@@ -2145,7 +2155,12 @@ class FunctionTranslator {
     }
     for (std::size_t index = 0; index < operations.size(); ++index) {
       const tir::Op& op = operations[index];
-      if (op.kind == tir::OpKind::Call && collections.call_may_collect(op.callee)) {
+      // The callee of an indirect call is not named by this module, so it is a
+      // collection point by definition: the collection summary already answers
+      // `true` for every function containing one.
+      if ((op.kind == tir::OpKind::Call &&
+           collections.call_may_collect(op.callee)) ||
+          op.kind == tir::OpKind::CallIndirect) {
         has_collection_point_ = true;
         break;
       }
@@ -2235,9 +2250,14 @@ class FunctionTranslator {
           ((op.callee == "array.allocate" &&
             op.result.type.is_managed_pointer()) ||
            (op.callee == "memory.owned_soa" && op.result.type.is_soa()));
-      if (op.kind == tir::OpKind::Call || op.kind == tir::OpKind::Label ||
+      if (op.kind == tir::OpKind::Call ||
+          op.kind == tir::OpKind::CallIndirect ||
+          op.kind == tir::OpKind::Label ||
           op.kind == tir::OpKind::Branch ||
           op.kind == tir::OpKind::BranchCond) {
+        // An indirect call is an unknown callee: it may publish, move or collect
+        // whatever a slot holds, so a value forwarded across it is not reusable
+        // and the cached configuration word is not either.
         forwarded_root_values_.clear();
         if (!inline_cfg_call) invalidate_inline_cfg_cache();
       }

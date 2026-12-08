@@ -1,0 +1,51 @@
+// A closure call returns a managed reference exactly like a direct call, and it can
+// collect before it returns. The result therefore needs a root of its own, and the
+// write into a managed field after the indirect call must keep its barrier.
+struct Node {
+    int value;
+}
+
+struct Box {
+    managed<Node> node;
+}
+
+fn(int) -> managed<Node> function make_factory() {
+    return fn (seed: int) -> managed<Node> {
+        var node = array.allocate<Node>(1);
+        node[0].value = seed;
+        gc.collect();
+        return node;
+    };
+}
+
+fn() -> int function make_collector() {
+    return fn () -> int {
+        gc.collect();
+        return 777;
+    };
+}
+
+managed<Node> function through_closure(int seed) {
+    let factory = make_factory();
+    return factory(seed);
+}
+
+int function main() {
+    var box = Box { node: through_closure(411) };
+    gc.collect();
+    print(box.node[0].value);
+
+    box.node = through_closure(412);
+    gc.collect();
+    print(box.node[0].value);
+
+    // The only collection point in this frame that runs after the allocation is
+    // inside the indirect call below, so the promoted stack allocation still has to
+    // be published as a root before it.
+    let collector = make_collector();
+    var raw = memory.allocate<Node>(sizeof(Node));
+    (*raw).value = 413;
+    print(collector());
+    print((*raw).value);
+    return 0;
+}
