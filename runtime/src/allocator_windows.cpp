@@ -2537,9 +2537,9 @@ int32_t nrq_memory_shared_release(void* pointer) {
       // A malformed call can reach a pointer whose allocator record is gone.
       // Restore the reference token rather than freeing or corrupting it.
       if (rooted) {
-        nrq_gc_root_register_typed(pointer, root_metadata.object_size,
-                                   root_metadata.data(),
-                                   root_metadata.count());
+        nrq_gc_root_register_external(pointer, root_metadata.object_size,
+                                      root_metadata.data(),
+                                      root_metadata.count());
         std::lock_guard<std::mutex> root_lock(shared_roots_mutex);
         shared_roots.emplace(pointer, std::move(root_metadata));
       }
@@ -2615,9 +2615,9 @@ int32_t nrq_memory_shared_release(void* pointer) {
     // The allocator rejected the release (a stack allocator requires LIFO), so
     // the object is still live. Restore its root and token before reporting
     // the failure.
-    nrq_gc_root_register_typed(pointer, root_metadata.object_size,
-                               root_metadata.data(),
-                               root_metadata.count());
+    nrq_gc_root_register_external(pointer, root_metadata.object_size,
+                                  root_metadata.data(),
+                                  root_metadata.count());
     std::lock_guard<std::mutex> root_lock(shared_roots_mutex);
     shared_roots.emplace(pointer, std::move(root_metadata));
   }
@@ -2650,8 +2650,8 @@ void* nrq_memory_shared_allocate_rooted(size_t bytes, size_t alignment,
   metadata.object_size = object_size;
   try {
     metadata.assign(reference_offsets, reference_count);
-    nrq_gc_root_register_typed(pointer, object_size, metadata.data(),
-                               metadata.count());
+    nrq_gc_root_register_external(pointer, object_size, metadata.data(),
+                                  metadata.count());
     std::lock_guard<std::mutex> lock(shared_roots_mutex);
     shared_roots.emplace(pointer, std::move(metadata));
   } catch (...) {

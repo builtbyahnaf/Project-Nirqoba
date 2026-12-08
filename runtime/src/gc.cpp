@@ -8797,6 +8797,53 @@ void nrq_gc_root_register_array(void* data, size_t count, size_t element_size,
   }
 }
 
+void nrq_gc_root_register_external(void* object, size_t object_size,
+                                   const size_t* reference_offsets,
+                                   size_t reference_count) {
+  if (!object) return;
+  if (object_size == 0 || reference_count == 0 || !reference_offsets)
+    nrq_runtime_fatal(
+        "GC external root registration received an invalid descriptor");
+  for (size_t index = 0; index < reference_count; ++index) {
+    const size_t offset = reference_offsets[index];
+    if (offset > object_size || sizeof(void*) > object_size - offset)
+      nrq_runtime_fatal(
+          "GC external root registration contains an out-of-range pointer offset");
+  }
+  const nrq_object_layout* layout = root_layout(
+      object_size, object_size, 0, reference_offsets, reference_count);
+  if (!layout)
+    nrq_runtime_fatal(
+        "GC external root registration received an undescribable layout");
+  // The global table is the only place this storage can be described: a shadow
+  // stack push would be truncated when the allocating activation ends, and the
+  // final release may run on a different thread, which cannot pop another
+  // thread's stack.
+  HeapLockGuard lock(gc_mutex);
+  auto found = roots.find(object);
+  if (found != roots.end()) {
+    if (found->second.references == SIZE_MAX)
+      nrq_runtime_fatal("GC external root registration count overflow");
+    ++found->second.references;
+    return;
+  }
+  try {
+    RootInfo root;
+    root.references = 1;
+    root.object_size = object_size;
+    root.layout = layout;
+    roots.emplace(object, std::move(root));
+  } catch (...) {
+    nrq_runtime_fatal(
+        "GC external root registration failed to allocate metadata");
+  }
+  // A registration that arrives while a cycle runs is not part of the root
+  // snapshot that already happened, so its referents are marked here.
+  const CollectionPhase phase = collection_phase.load(std::memory_order_acquire);
+  if (phase == CollectionPhase::Marking || phase == CollectionPhase::Sweeping)
+    mark_root_values_locked(object, layout, 0);
+}
+
 void nrq_gc_root_clear_array_references(void* data, size_t count,
                                         size_t element_size,
                                         const size_t* reference_offsets,

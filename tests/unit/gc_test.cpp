@@ -3056,6 +3056,22 @@ TEST(GcTest, ReallocatingTheRootBufferKeepsEveryRoot) {
 
 // --- Page-capacity boundary and externally rooted shared fields ---------------
 
+namespace {
+
+// Reserves a shared block with one managed field and ends the root frame before
+// returning it, the way an allocating activation hands the reference token to a
+// caller that keeps no stack slot of its own.
+void* allocate_rooted_shared_outside_a_frame(const size_t* offsets,
+                                             size_t object_size) {
+  const uint64_t frame = nrq_gc_root_frame_begin();
+  void* shared = nrq_memory_shared_allocate_rooted(
+      object_size, alignof(std::max_align_t), object_size, offsets, 1);
+  nrq_gc_root_frame_end(frame);
+  return shared;
+}
+
+}  // namespace
+
 // A 64 KiB page holds an object only when the span including the
 // representation's header fits. 65,528 is the last payload an 8-byte Compact
 // header can hold once the span is aligned; every larger size must move to a
@@ -3100,4 +3116,36 @@ TEST(GcTest, PageBoundaryRecordsKeepTheirHeaderAndEveryTailByte) {
   ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
   for (size_t index = 0; index < kCases; ++index)
     ASSERT_EQ(nrq_gc_object_header_size(objects[index]), size_t{0});
+}
+
+// A rooted shared block is addressed by its reference token, not by a stack
+// slot. Registering it on the allocating thread's shadow stack loses the root at
+// the first frame end and lets the collector reclaim the field's referent.
+TEST(GcTest, RootedSharedAllocationOutlivesItsAllocatingActivation) {
+  nrq_gc_enable();
+  nrq_gc_set_threshold(1024 * 1024);
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+  const size_t offsets[] = {0};
+  void* target = nrq_gc_allocate(sizeof(uint64_t), nullptr);
+  ASSERT_NE(target, nullptr);
+  void* shared = allocate_rooted_shared_outside_a_frame(offsets, sizeof(void*));
+  ASSERT_NE(shared, nullptr);
+  *static_cast<void**>(shared) = target;
+
+  nrq_gc_collect();
+  // The only path to `target` is the shared block's field, and the root that
+  // keeps it is in the global table rather than the ended frame.
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline + 1);
+  ASSERT_EQ(*static_cast<void**>(shared), target);
+
+  // The final release may run on any thread: it removes the global root and
+  // frees storage the allocating thread no longer touches.
+  std::atomic<int32_t> released{-1};
+  std::thread releaser(
+      [&] { released.store(nrq_memory_shared_release(shared)); });
+  releaser.join();
+  ASSERT_EQ(released.load(), int32_t{1});
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
 }
