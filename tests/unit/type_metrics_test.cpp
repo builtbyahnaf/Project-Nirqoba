@@ -32,6 +32,11 @@ TEST(TypeMetricsTest, ScalarSizesAndAlignmentFollowTheirWidth) {
   ASSERT_EQ(Type::int_type().byte_size(), 8u);
 }
 
+TEST(TypeMetricsTest, ACharIsItsFourByteI32Representation) {
+  ASSERT_EQ(Type::char_type().byte_size(), 4u);
+  ASSERT_EQ(Type::char_type().alignment(), 4u);
+}
+
 TEST(TypeMetricsTest, AnOwnedStringIsAWord) {
   ASSERT_EQ(Type::owned_string_type().byte_size(), 8u);
   ASSERT_EQ(Type::owned_string_type().alignment(), 8u);

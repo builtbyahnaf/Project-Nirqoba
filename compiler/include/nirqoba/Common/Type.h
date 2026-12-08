@@ -279,11 +279,13 @@ class Type {
       case TypeKind::Bool:
       case TypeKind::I8:
       case TypeKind::U8:
-      case TypeKind::Char:
         return 1;
       case TypeKind::I16:
       case TypeKind::U16:
         return 2;
+      // A `char` is a Unicode scalar stored as an i32 (see the lowering), so a
+      // lone char, a `char[]` stride and a channel message all agree on 4.
+      case TypeKind::Char:
       case TypeKind::I32:
       case TypeKind::U32:
       case TypeKind::F32:
