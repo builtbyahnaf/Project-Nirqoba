@@ -1598,6 +1598,52 @@ int function main() {
     }
   }
 }
+// Reallocation may fail, and a failed reallocation leaves the original block live.
+// The root swap is therefore a runtime decision: the unregistration and the new
+// registration belong to the branch taken only when the call returned non-null.
+TEST(MlirPipelineTest, SwapsReallocationRootsOnlyOnASuccessfulCall) {
+  constexpr const char* source = R"nrqba(
+struct Node {
+    managed<Node> next;
+    int value;
+}
+
+int function main() {
+    var block = memory.allocate<Node>(sizeof(Node));
+    (*block).value = 1;
+    block = memory.reallocate<Node>(block, sizeof(Node) * 2);
+    print((*block).value);
+    return 0;
+}
+)nrqba";
+
+  mlir::DialectRegistry registry;
+  nirq::register_all_dialects(registry);
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  nirq::DiagnosticEngine diagnostics;
+
+  auto module = lower_source_to_mlir(source, context, diagnostics);
+  ASSERT_FALSE(diagnostics.has_errors());
+  ASSERT_TRUE(static_cast<bool>(module));
+  ASSERT_TRUE(mlir::succeeded(mlir::verify(*module)));
+
+  std::string printed;
+  llvm::raw_string_ostream os(printed);
+  module->print(os);
+  os.flush();
+
+  const std::size_t call = printed.find("nrq_memory_reallocate");
+  ASSERT_TRUE(call != std::string::npos);
+  const std::size_t guard = printed.find("llvm.cond_br", call);
+  ASSERT_TRUE(guard != std::string::npos);
+  const std::size_t unregister = printed.find("nrq_gc_root_unregister", call);
+  ASSERT_TRUE(unregister != std::string::npos);
+  // The unregistration is inside the branch the null test guards, never in the
+  // straight-line path that follows the call.
+  ASSERT_TRUE(guard < unregister);
+}
+
 // A promoted allocation's storage is uninitialized when the first collection can
 // see it, so the reference words are cleared before the storage is registered as
 // a root.

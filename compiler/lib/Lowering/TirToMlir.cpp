@@ -8336,14 +8336,28 @@ class FunctionTranslator {
               llvm_ptr_type(ctx_), {llvm_ptr_type(ctx_), builder_.getI64Type()});
           mlir::Value result = builder_.create<mlir::LLVM::CallOp>(
               loc, fn, mlir::ValueRange{pointer, bytes}).getResult();
-          // Reallocation moves the object, so the old address must stop being a
-          // root before the replacement becomes one. Keep the old registration
-          // when reallocation fails and the original block remains valid.
-          if (result) {
-            emit_gc_root_unregistration(pointer, op.result.type.element_type(), loc);
-            emit_gc_root_registration(result, op.result.type.element_type(), loc);
-          }
           set(op.result, result);
+          // Reallocation moves the object, so the old address must stop being a
+          // root before the replacement becomes one. That is only true when the
+          // call succeeded: a null result means the request was refused and the
+          // original block is still the live one, so the swap is guarded by a
+          // runtime test and not by a compile-time one.
+          if (!collect_has_managed_reference(op.result.type.element_type()))
+            return true;
+          mlir::Value null_pointer = builder_.create<mlir::LLVM::ZeroOp>(
+              loc, llvm_ptr_type(ctx_)).getResult();
+          mlir::Value moved = builder_.create<mlir::LLVM::ICmpOp>(
+              loc, mlir::LLVM::ICmpPredicate::ne, result, null_pointer)
+                                 .getResult();
+          mlir::Block* moved_block = func_op_.addBlock();
+          mlir::Block* done_block = func_op_.addBlock();
+          builder_.create<mlir::LLVM::CondBrOp>(loc, moved, moved_block,
+                                               done_block);
+          builder_.setInsertionPointToStart(moved_block);
+          emit_gc_root_unregistration(pointer, op.result.type.element_type(), loc);
+          emit_gc_root_registration(result, op.result.type.element_type(), loc);
+          builder_.create<mlir::LLVM::BrOp>(loc, done_block);
+          builder_.setInsertionPointToStart(done_block);
           return true;
         }
         if (op.callee == "memory.deallocate" ||
