@@ -133,6 +133,77 @@ module {
     llvm.call @writer(%p) : (!llvm.ptr) -> ()
     llvm.return
   }
+  llvm.func @local_caller() {
+    %one = llvm.mlir.constant(2 : i64) : i64
+    %slot = llvm.alloca %one x i64 : (i64) -> !llvm.ptr
+    llvm.call @writer(%slot) : (!llvm.ptr) -> ()
+    llvm.return
+  }
+}
+)mlir";
+
+// Two calls in tail position that the pass must treat differently: one passes a
+// caller argument, which the callee may keep naming, and one passes the address
+// of a caller stack slot, which the callee pop cannot keep alive.
+constexpr const char* kTailCallProbe = R"mlir(
+module {
+  llvm.func @callee_two(%x : i64, %p : !llvm.ptr) -> i64 {
+    %value = llvm.load %p : !llvm.ptr -> i64
+    %sum = llvm.add %x, %value : i64
+    llvm.return %sum : i64
+  }
+  llvm.func @argument_tail(%x : i64, %p : !llvm.ptr) -> i64 {
+    %result = llvm.call @callee_two(%x, %p) : (i64, !llvm.ptr) -> i64
+    llvm.return %result : i64
+  }
+  llvm.func @frame_pointer_tail(%x : i64, %p : !llvm.ptr) -> i64 {
+    %one = llvm.mlir.constant(1 : i64) : i64
+    %slot = llvm.alloca %one x i64 : (i64) -> !llvm.ptr
+    llvm.store %x, %slot : i64, !llvm.ptr
+    %result = llvm.call @callee_two(%x, %slot) : (i64, !llvm.ptr) -> i64
+    llvm.return %result : i64
+  }
+}
+)mlir";
+
+// Two dead arenas and one live one. The cleanup must erase exactly the create,
+// the publishing store and the destroy of each dead arena, and leave the live
+// arena whole.
+constexpr const char* kHybridStrategyProbe = R"mlir(
+module {
+  llvm.func @nrq_cdmm_arena_create() -> !llvm.ptr
+  llvm.func @nrq_cdmm_arena_destroy(!llvm.ptr)
+  llvm.func @use_arena(!llvm.ptr)
+  llvm.func @two_dead_arenas() -> i64 {
+    %one = llvm.mlir.constant(1 : i64) : i64
+    %slot_a = llvm.alloca %one x !llvm.ptr : (i64) -> !llvm.ptr
+    %slot_b = llvm.alloca %one x !llvm.ptr : (i64) -> !llvm.ptr
+    %a = llvm.call @nrq_cdmm_arena_create() : () -> !llvm.ptr
+    %b = llvm.call @nrq_cdmm_arena_create() : () -> !llvm.ptr
+    llvm.store %a, %slot_a : !llvm.ptr, !llvm.ptr
+    llvm.store %b, %slot_b : !llvm.ptr, !llvm.ptr
+    %loaded_a = llvm.load %slot_a : !llvm.ptr -> !llvm.ptr
+    llvm.call @nrq_cdmm_arena_destroy(%loaded_a) : (!llvm.ptr) -> ()
+    %loaded_b = llvm.load %slot_b : !llvm.ptr -> !llvm.ptr
+    llvm.call @nrq_cdmm_arena_destroy(%loaded_b) : (!llvm.ptr) -> ()
+    llvm.return %one : i64
+  }
+  llvm.func @one_dead_one_used() -> i64 {
+    %one = llvm.mlir.constant(1 : i64) : i64
+    %dead_slot = llvm.alloca %one x !llvm.ptr : (i64) -> !llvm.ptr
+    %live_slot = llvm.alloca %one x !llvm.ptr : (i64) -> !llvm.ptr
+    %dead = llvm.call @nrq_cdmm_arena_create() : () -> !llvm.ptr
+    %live = llvm.call @nrq_cdmm_arena_create() : () -> !llvm.ptr
+    llvm.store %dead, %dead_slot : !llvm.ptr, !llvm.ptr
+    llvm.store %live, %live_slot : !llvm.ptr, !llvm.ptr
+    %live_handle = llvm.load %live_slot : !llvm.ptr -> !llvm.ptr
+    llvm.call @use_arena(%live_handle) : (!llvm.ptr) -> ()
+    %dead_handle = llvm.load %dead_slot : !llvm.ptr -> !llvm.ptr
+    llvm.call @nrq_cdmm_arena_destroy(%dead_handle) : (!llvm.ptr) -> ()
+    %live_again = llvm.load %live_slot : !llvm.ptr -> !llvm.ptr
+    llvm.call @nrq_cdmm_arena_destroy(%live_again) : (!llvm.ptr) -> ()
+    llvm.return %one : i64
+  }
 }
 )mlir";
 
@@ -408,6 +479,89 @@ TEST(MlirPipelineTest, InfersFunctionMemoryEffectsFromProvenance) {
   ASSERT_TRUE(static_cast<bool>(propagate_effects));
   ASSERT_EQ(propagate_effects.getArgMem(), ModRefInfo::Mod);
   ASSERT_EQ(propagate_effects.getOther(), ModRefInfo::NoModRef);
+
+  // The callee writes through a pointer, but this caller passes its own stack
+  // slot. That write lands in this frame, which no caller of ours can name, so
+  // the call must not charge argument memory: copying the callee's `argmem` bit
+  // across made a parameterless helper look like it touched its caller's
+  // pointers, and LLVM may then drop the argument effects of the whole chain.
+  auto local_caller = fixture.function("local_caller");
+  ASSERT_TRUE(static_cast<bool>(local_caller));
+  auto local_effects = local_caller.getMemoryEffectsAttr();
+  ASSERT_TRUE(static_cast<bool>(local_effects));
+  ASSERT_EQ(local_effects.getArgMem(), ModRefInfo::NoModRef);
+  ASSERT_EQ(local_effects.getOther(), ModRefInfo::NoModRef);
+  ASSERT_EQ(local_effects.getInaccessibleMem(), ModRefInfo::Mod);
+}
+
+TEST(MlirPipelineTest, MarksOnlyTailCallsThatDoNotPassAFrameAddress) {
+  mlir::DialectRegistry registry;
+  nirq::register_all_dialects(registry);
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(kTailCallProbe, &context);
+  ASSERT_TRUE(static_cast<bool>(module));
+
+  mlir::PassManager pass_manager(&context);
+  nirq::build_lowering_pipeline(pass_manager, /*optimize=*/false);
+  ASSERT_TRUE(mlir::succeeded(pass_manager.run(*module)));
+
+  const auto first_call = [&](llvm::StringRef name) {
+    mlir::LLVM::CallOp found;
+    auto function = module->lookupSymbol<mlir::LLVM::LLVMFuncOp>(name);
+    ASSERT_TRUE(static_cast<bool>(function));
+    function.walk([&](mlir::LLVM::CallOp call) {
+      if (!found) found = call;
+    });
+    return found;
+  };
+
+  using mlir::LLVM::tailcallkind::TailCallKind;
+  auto argument_call = first_call("argument_tail");
+  ASSERT_TRUE(static_cast<bool>(argument_call));
+  ASSERT_EQ(argument_call.getTailCallKind(), TailCallKind::Tail);
+
+  // Windows x64 has no red zone: a sibling call releases this frame before the
+  // callee runs, so the slot address passed here would dangle.
+  auto frame_call = first_call("frame_pointer_tail");
+  ASSERT_TRUE(static_cast<bool>(frame_call));
+  ASSERT_EQ(frame_call.getTailCallKind(), TailCallKind::None);
+}
+
+TEST(MlirPipelineTest, RemovesOnlyTheArenaBelongingToEachDeadCreate) {
+  mlir::DialectRegistry registry;
+  nirq::register_all_dialects(registry);
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  auto module =
+      mlir::parseSourceString<mlir::ModuleOp>(kHybridStrategyProbe, &context);
+  ASSERT_TRUE(static_cast<bool>(module));
+
+  mlir::PassManager pass_manager(&context);
+  nirq::build_lowering_pipeline(pass_manager, /*optimize=*/false);
+  ASSERT_TRUE(mlir::succeeded(pass_manager.run(*module)));
+
+  const auto count_calls = [&](llvm::StringRef function_name,
+                               llvm::StringRef symbol) {
+    int count = 0;
+    auto function =
+        module->lookupSymbol<mlir::LLVM::LLVMFuncOp>(function_name);
+    ASSERT_TRUE(static_cast<bool>(function));
+    function.walk([&](mlir::LLVM::CallOp call) {
+      if (call.getCallee() && *call.getCallee() == symbol) ++count;
+    });
+    return count;
+  };
+
+  // Two dead creates: erasing every destroy on the first one freed the second
+  // create's destroy and then erased it again.
+  ASSERT_EQ(count_calls("two_dead_arenas", "nrq_cdmm_arena_create"), 0);
+  ASSERT_EQ(count_calls("two_dead_arenas", "nrq_cdmm_arena_destroy"), 0);
+
+  // One dead, one handed to a callee: the live arena keeps its create and its
+  // teardown, and only the dead arena's teardown goes.
+  ASSERT_EQ(count_calls("one_dead_one_used", "nrq_cdmm_arena_create"), 1);
+  ASSERT_EQ(count_calls("one_dead_one_used", "nrq_cdmm_arena_destroy"), 1);
 }
 
 TEST(MlirPipelineTest, AllocatesEveryStackSlotInTheEntryBlock) {

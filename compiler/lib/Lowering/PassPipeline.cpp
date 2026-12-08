@@ -353,6 +353,16 @@ void scan_body(mlir::LLVM::LLVMFuncOp function,
 
   llvm::DenseMap<mlir::Value, AddressOrigin> origins;
   llvm::DenseMap<mlir::Value, mlir::Value> root_slot;
+
+  // A volatile or atomic access is observable in ways the memory-effect model
+  // does not describe: it cannot be reordered, merged or elided, so the function
+  // is charged as if it reached everything rather than claiming a narrower
+  // effect LLVM would act on.
+  const auto is_volatile_or_atomic = [](mlir::Operation& operation) {
+    const llvm::StringRef op_name = operation.getName().getStringRef();
+    if (op_name.contains("atomic") || op_name.contains("fence")) return true;
+    return static_cast<bool>(operation.getAttr("volatile_"));
+  };
   // Every parameter is argument memory, including aggregates: a pointer
   // extracted from a by-value array view still points into the caller's memory.
   for (mlir::BlockArgument argument : function.getBody().front().getArguments())
@@ -381,6 +391,10 @@ void scan_body(mlir::LLVM::LLVMFuncOp function,
 
   for (mlir::Block& block : function.getBody()) {
     for (mlir::Operation& operation : block) {
+      if (is_volatile_or_atomic(operation)) {
+        charge_unknown_effects(summary);
+        continue;
+      }
       if (auto load = mlir::dyn_cast<mlir::LLVM::LoadOp>(operation)) {
         const AddressOrigin origin = origin_of(load.getAddr());
         charge_access(summary, origin, /*write=*/false);
@@ -423,7 +437,65 @@ void scan_body(mlir::LLVM::LLVMFuncOp function,
         const std::string name =
             callee ? callee.getValue().str() : std::string();
         if (!name.empty() && callees_with_known_effects.count(name) != 0) {
-          summary.add(known_callees.lookup(name));
+          const MemoryEffectSummary& callee_effects = known_callees.lookup(name);
+          // A callee's `argmem` describes memory reachable from the pointers this
+          // call passes, which is a different set from this function's own
+          // arguments. Copying the bit across made a parameterless helper that
+          // calls another function look like it read its caller's pointers, and
+          // from there LLVM could drop the argument effects of everything up the
+          // chain. Charge each bit where the pointer it applies to actually lives.
+          summary.reads_other |= callee_effects.reads_other;
+          summary.writes_other |= callee_effects.writes_other;
+          summary.reads_inaccessible |= callee_effects.reads_inaccessible;
+          summary.writes_inaccessible |= callee_effects.writes_inaccessible;
+          if (callee_effects.reads_argument || callee_effects.writes_argument) {
+            // Which memory this pointer argument addresses. A value whose origin
+            // is already known (an argument, or this frame) answers it directly;
+            // only a pointer of unknown provenance is refined through the slot it
+            // was loaded from. Asking `address_origin` first treated a plain
+            // `llvm.alloca` pointer as unproven, because it also looks up what
+            // was stored into the slot, which for the slot's own address is
+            // nothing.
+            const auto pointer_origin = [&](mlir::Value operand) {
+              const AddressOrigin value_origin = origin_of(operand);
+              if (value_origin != AddressOrigin::Unknown) return value_origin;
+              return address_origin(operand);
+            };
+            bool unproven_argument = false;
+            for (mlir::Value operand : call.getOperands()) {
+              if (!mlir::isa<mlir::LLVM::LLVMPointerType>(operand.getType()))
+                continue;
+              switch (pointer_origin(operand)) {
+                case AddressOrigin::Argument:
+                  if (callee_effects.reads_argument) summary.reads_argument = true;
+                  if (callee_effects.writes_argument)
+                    summary.writes_argument = true;
+                  break;
+                case AddressOrigin::Local:
+                  // The callee writes into this frame, which no caller of ours
+                  // can name: the same place a local access is charged.
+                  if (callee_effects.reads_argument)
+                    summary.reads_inaccessible = true;
+                  if (callee_effects.writes_argument)
+                    summary.writes_inaccessible = true;
+                  break;
+                case AddressOrigin::Unknown:
+                  unproven_argument = true;
+                  break;
+              }
+              if (unproven_argument) break;
+            }
+            if (unproven_argument) {
+              if (callee_effects.reads_argument) {
+                summary.reads_argument = true;
+                summary.reads_other = true;
+              }
+              if (callee_effects.writes_argument) {
+                summary.writes_argument = true;
+                summary.writes_other = true;
+              }
+            }
+          }
         } else {
           charge_unknown_effects(summary);
         }
@@ -452,8 +524,25 @@ MemoryEffectSummary analyze_body(
 
   llvm::DenseMap<mlir::Value, AddressOrigin> slot_value_origins;
   MemoryEffectSummary ignored;
-  scan_body(function, known_callees, callees_with_known_effects,
-            slot_value_origins, /*collect_slots=*/true, ignored);
+  // One slot's origin can depend on another's (a pointer loaded out of one slot
+  // and stored into a second), so collection runs to a fixpoint. Widening is
+  // monotone towards Unknown, so the loop is bounded by the number of slots.
+  const auto same_origins = [](const llvm::DenseMap<mlir::Value, AddressOrigin>& lhs,
+                               const llvm::DenseMap<mlir::Value, AddressOrigin>& rhs) {
+    if (lhs.size() != rhs.size()) return false;
+    for (const auto& entry : lhs) {
+      const auto found = rhs.find(entry.first);
+      if (found == rhs.end() || found->second != entry.second) return false;
+    }
+    return true;
+  };
+  for (std::size_t iteration = 0; iteration <= slot_value_origins.size() + 4;
+       ++iteration) {
+    const llvm::DenseMap<mlir::Value, AddressOrigin> previous = slot_value_origins;
+    scan_body(function, known_callees, callees_with_known_effects,
+              slot_value_origins, /*collect_slots=*/true, ignored);
+    if (same_origins(previous, slot_value_origins)) break;
+  }
   MemoryEffectSummary summary;
   scan_body(function, known_callees, callees_with_known_effects,
             slot_value_origins, /*collect_slots=*/false, summary);
@@ -593,6 +682,42 @@ class InferFunctionMemoryEffectsPass
 // caller's prototype. The adjacency requirement also excludes functions that
 // must tear down a GC root frame after the call: that teardown is a call, so the
 // user call is no longer in tail position and marking it would be a lie.
+// True when the call can hand the callee an address inside the caller's own
+// frame. Windows x64 has no red zone and a sibling call releases this frame
+// before the callee runs, so such an address dangles there even though it is
+// perfectly valid in a normal call: the call is not a tail call.
+static bool call_passes_frame_address(mlir::LLVM::CallOp call,
+                                      mlir::LLVM::LLVMFuncOp caller) {
+  llvm::SmallPtrSet<mlir::Value, 16> frame_addresses;
+  caller.walk([&](mlir::LLVM::AllocaOp alloca) {
+    frame_addresses.insert(alloca.getResult());
+  });
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    caller.walk([&](mlir::LLVM::GEPOp gep) {
+      if (frame_addresses.count(gep.getBase()) != 0 &&
+          frame_addresses.count(gep.getResult()) == 0) {
+        frame_addresses.insert(gep.getResult());
+        changed = true;
+      }
+    });
+  }
+  const auto names_frame = [&](mlir::Value value) {
+    if (frame_addresses.count(value) != 0) return true;
+    // A pointer loaded out of a frame slot holds whatever was stored there, and
+    // the compiler spills arguments and allocas through exactly such slots.
+    if (auto load = value.getDefiningOp<mlir::LLVM::LoadOp>())
+      return frame_addresses.count(load.getAddr()) != 0;
+    if (auto cast = value.getDefiningOp<mlir::LLVM::BitcastOp>())
+      return frame_addresses.count(cast.getOperand()) != 0;
+    return false;
+  };
+  for (mlir::Value operand : call.getOperands())
+    if (names_frame(operand)) return true;
+  return false;
+}
+
 class MarkTailCallsPass
     : public mlir::PassWrapper<MarkTailCallsPass,
                                mlir::OperationPass<>> {
@@ -628,6 +753,7 @@ class MarkTailCallsPass
       if (callee.getFunctionType() != caller.getFunctionType()) return;
       if (callee.getCConv() != caller.getCConv()) return;
       if (callee.getFunctionType().isVarArg()) return;
+      if (call_passes_frame_address(call, caller)) return;
 
       call.setTailCallKind(mlir::LLVM::tailcallkind::TailCallKind::Tail);
     });
@@ -899,6 +1025,8 @@ class HybridStrategySelectionPass
   static bool check_and_clean(mlir::LLVM::LLVMFuncOp function) {
     llvm::SmallVector<mlir::LLVM::CallOp, 4> selected;
     llvm::SmallVector<mlir::LLVM::CallOp, 4> creates;
+    // Erased entries are cleared in place, so a later create in the same
+    // activation never reaches an operation whose memory is already freed.
     llvm::SmallVector<mlir::LLVM::CallOp, 4> destroys;
     function.walk([&](mlir::LLVM::CallOp call) {
       if (call->hasAttr("nirqoba.hybrid_strategy"))
@@ -995,8 +1123,34 @@ class HybridStrategySelectionPass
         });
       }
       if (outbound) continue;
+      // The slots that publish this handle, read before the stores are erased.
+      llvm::SmallVector<mlir::Value, 4> handle_slots;
+      for (mlir::Operation* store : publishers)
+        handle_slots.push_back(
+            mlir::cast<mlir::LLVM::StoreOp>(store).getAddr());
       for (mlir::Operation* store : publishers) store->erase();
-      for (mlir::LLVM::CallOp destroy : destroys) destroy.erase();
+      // Only the destroy that reads this handle goes with it. Erasing the whole
+      // list removed every other activation's destroy as well, so the next
+      // create in this loop erased operations that were already freed, and a
+      // still-live arena lost its teardown.
+      for (mlir::LLVM::CallOp& destroy : destroys) {
+        if (!destroy) continue;
+        if (destroy.getNumOperands() == 0) continue;
+        const mlir::Value operand = destroy.getOperand(0);
+        bool belongs = operand == handle;
+        if (!belongs) {
+          const mlir::Value destroy_slot = arena_slot(operand);
+          for (mlir::Value slot : handle_slots) {
+            if (destroy_slot && destroy_slot == slot) {
+              belongs = true;
+              break;
+            }
+          }
+        }
+        if (!belongs) continue;
+        destroy.erase();
+        destroy = mlir::LLVM::CallOp();
+      }
       create.erase();
     }
     return consistent;
