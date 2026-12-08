@@ -4179,10 +4179,23 @@ bool h0_shared_table_fits_slot(const SharedTable& table, size_t slot_bytes) {
 // so already-reclaimed holes from prior cycles are never read and start bits do
 // not have to be materialized or atomically cleared one by one.
 void release_h0_page_shared_fields_locked(const GcPage& page,
-                                          const SharedTable& table) {
+                                          const SharedTable& table,
+                                          std::vector<void*>& pending) {
   if (table.count == 0 || page.slot_bytes == 0 || page.storage == nullptr) {
     return;
   }
+  // The values are copied out, then released by the caller once the heap lock
+  // is gone. A final release unregisters the block's GC root, which takes
+  // gc_mutex: calling it from inside a sweep slice deadlocks the collector
+  // against itself.
+  auto defer_release = [&pending](void* value) {
+    if (value == nullptr) return;
+    try {
+      pending.push_back(value);
+    } catch (...) {
+      nrq_runtime_fatal("GC shared-field release batch allocation failed");
+    }
+  };
   const size_t stride = page.slot_bytes;
   if (table.count == 1) {
     const size_t field_offset = table.offsets[0];
@@ -4199,7 +4212,7 @@ void release_h0_page_shared_fields_locked(const GcPage& page,
           void* value = nullptr;
           std::memcpy(&value, page.storage + offset + field_offset,
                       sizeof(void*));
-          if (value != nullptr) nrq_memory_shared_release(value);
+          defer_release(value);
         }
       }
     }
@@ -4212,7 +4225,7 @@ void release_h0_page_shared_fields_locked(const GcPage& page,
         for (; cursor + stride <= end; cursor += stride) {
           void* value = nullptr;
           std::memcpy(&value, cursor + field_offset, sizeof(void*));
-          if (value != nullptr) nrq_memory_shared_release(value);
+          defer_release(value);
         }
       }
     }
@@ -4225,7 +4238,7 @@ void release_h0_page_shared_fields_locked(const GcPage& page,
       if (field_offset + sizeof(void*) > stride) continue;
       void* value = nullptr;
       std::memcpy(&value, slot + field_offset, sizeof(void*));
-      if (value != nullptr) nrq_memory_shared_release(value);
+      defer_release(value);
     }
   };
   if (page.object_starts != nullptr) {
@@ -4254,7 +4267,8 @@ void release_h0_page_shared_fields_locked(const GcPage& page,
   }
 }
 
-bool sweep_chunk_locked(size_t budget_bytes) {
+bool sweep_chunk_locked(size_t budget_bytes,
+                        std::vector<void*>& pending_releases) {
   size_t steps = 0;
   size_t touched = 0;
   size_t bitmap_words = 0;
@@ -4474,7 +4488,8 @@ bool sweep_chunk_locked(size_t budget_bytes) {
           (!holds_registered_payloads || h0_shared_table != nullptr)) {
         const size_t payload_bytes = page->live_payload_bytes;
         if (h0_shared_table != nullptr) {
-          release_h0_page_shared_fields_locked(*page, *h0_shared_table);
+          release_h0_page_shared_fields_locked(*page, *h0_shared_table,
+                                               pending_releases);
           touched += payload_bytes;
         }
         // Managed payloads have no destructors, so there is nothing else to run
@@ -6439,6 +6454,10 @@ void run_collection(bool young_only) {
   begin_cycle(young_only);
   cycle_timing.prepare_ns += cycle_ns(prepare_start);
   bool sweeping = false;
+  // Shared-field releases the sweep collected while it held the heap lock. They
+  // are drained after the lock is gone: a final release drops reference counts
+  // and unregisters a root, which needs gc_mutex and the shared-control locks.
+  std::vector<void*> pending_releases;
   for (;;) {
     bool finished = false;
     bool made_progress = false;
@@ -6488,7 +6507,8 @@ void run_collection(bool young_only) {
         made_progress = true;
         if (drained) {
           const CycleClock::time_point sweep_start = CycleClock::now();
-          const bool chunk_done = sweep_chunk_locked(kSweepSliceBytes);
+          const bool chunk_done =
+              sweep_chunk_locked(kSweepSliceBytes, pending_releases);
           cycle_timing.sweep_ns += cycle_ns(sweep_start);
           if (chunk_done) {
             const CycleClock::time_point finish_start = CycleClock::now();
@@ -6501,6 +6521,10 @@ void run_collection(bool young_only) {
         }
       }
     }
+    // Outside the heap lock: the batch was copied out of pages the sweep has
+    // already accounted for, so nothing here reads collector storage.
+    for (void* value : pending_releases) nrq_memory_shared_release(value);
+    pending_releases.clear();
     if (finished) return;
     if (!made_progress) std::this_thread::yield();
   }

@@ -3182,3 +3182,28 @@ TEST(GcTest, RootedSharedAllocationZeroesRecycledStorageBeforeItBecomesARoot) {
   ASSERT_EQ(nrq_memory_shared_release(shared), int32_t{1});
   nrq_memory_set_default_allocator(previous_default);
 }
+
+// The only sweep path that releases shared fields is the whole-page reclaim of a
+// Headerless page. Releasing a rooted block there used to run under gc_mutex and
+// then take it again to unregister the root. The release has to be drained after
+// the heap lock is gone.
+TEST(GcTest, SweepingAPageOfRootedSharedFieldsDrainsOutsideTheHeapLock) {
+  nrq_gc_enable();
+  nrq_gc_set_threshold(1024 * 1024);
+  nrq_gc_collect();
+  const size_t offsets[] = {0};
+  // A 64-byte fixed record is Headerless, so its page carries one shared-field
+  // table for every object on it.
+  auto* record = static_cast<void**>(nrq_gc_allocate(64, nullptr));
+  ASSERT_NE(record, nullptr);
+  nrq_gc_register_shared_fields(record, offsets, 1);
+  void* shared = nrq_memory_shared_allocate_rooted(
+      16, alignof(uint64_t), 16, offsets, 1);
+  ASSERT_NE(shared, nullptr);
+  *record = shared;
+  // The record is unreachable. The first cycle owns it because it was born in
+  // that cycle; the second reclaims its page and releases the field.
+  nrq_gc_collect();
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_memory_shared_count(shared), uint64_t{0});
+}
