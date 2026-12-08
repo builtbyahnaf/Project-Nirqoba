@@ -95,6 +95,7 @@ ProcessResult run_process(const string& executable,
   HANDLE hChildRead = INVALID_HANDLE_VALUE;
   HANDLE hChildWrite = INVALID_HANDLE_VALUE;
   HANDLE hNullInput = INVALID_HANDLE_VALUE;
+  HANDLE hInheritedInput = INVALID_HANDLE_VALUE;
   SECURITY_ATTRIBUTES sa_inherit{};
   HANDLE hErrorRead = INVALID_HANDLE_VALUE;
   HANDLE hErrorWrite = INVALID_HANDLE_VALUE;
@@ -131,9 +132,17 @@ ProcessResult run_process(const string& executable,
   // the terminal instead of meeting an invalid handle. A driver with no stdin of
   // its own passes the NUL device, which reads as end of input rather than as a
   // bad-handle failure.
+  // STARTF_USESTDHANDLES requires inheritable handles, and the driver's own
+  // console stdin is usually not inheritable. Duplicate it as inheritable for
+  // the child and close the copy after CreateProcess; fall back to NUL when the
+  // driver has no usable stdin.
   sa_inherit = sa;
-  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-  if (si.hStdInput == nullptr || si.hStdInput == INVALID_HANDLE_VALUE) {
+  HANDLE stdin_source = GetStdHandle(STD_INPUT_HANDLE);
+  if (stdin_source != nullptr && stdin_source != INVALID_HANDLE_VALUE &&
+      DuplicateHandle(GetCurrentProcess(), stdin_source, GetCurrentProcess(),
+                      &hInheritedInput, 0, TRUE, DUPLICATE_SAME_ACCESS)) {
+    si.hStdInput = hInheritedInput;
+  } else {
     hNullInput = CreateFileW(L"NUL", GENERIC_READ,
                              FILE_SHARE_READ | FILE_SHARE_WRITE, &sa_inherit,
                              OPEN_EXISTING, 0, nullptr);
@@ -165,6 +174,7 @@ ProcessResult run_process(const string& executable,
   CloseHandle(hChildWrite);
   CloseHandle(hErrorWrite);
   if (hNullInput != INVALID_HANDLE_VALUE) CloseHandle(hNullInput);
+  if (hInheritedInput != INVALID_HANDLE_VALUE) CloseHandle(hInheritedInput);
 
   if (!success) {
     CloseHandle(hChildRead);
