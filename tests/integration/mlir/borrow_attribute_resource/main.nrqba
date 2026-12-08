@@ -1,5 +1,7 @@
 // The resource operations use the handle for the duration of the call and never
-// retain it, so a borrowed handle passed to one of them does not escape.
+// retain it, so `nocapture` holds. `readonly` does not: it promises no store
+// happens anywhere in the call, including inside `file.write`, and this function
+// does not see that body. Only a summary of the callee could justify it.
 i32 function write_text(borrow file byte* handle, string content) {
     return file.write(handle, content);
 }
