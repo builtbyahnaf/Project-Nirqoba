@@ -23,13 +23,23 @@ string trim(const string& text) {
   return text.substr(begin, end - begin);
 }
 
+// True when the quote at `index` is preceded by an odd number of backslashes:
+// the backslash escapes the quote. `\\"` is an escaped backslash followed by a
+// closing quote, so the quote still ends the string.
+bool quote_is_escaped(const string& text, size_t index) {
+  size_t backslashes = 0;
+  while (index > backslashes && text[index - backslashes - 1] == '\\')
+    ++backslashes;
+  return (backslashes % 2) != 0;
+}
+
 // Removes a trailing comment. A `#` inside a quoted string is text, so the
 // scanner tracks one level of quoting while looking for the comment marker.
 string strip_comment(const string& line) {
   bool in_string = false;
   for (size_t i = 0; i < line.size(); ++i) {
     const char c = line[i];
-    if (c == '"' && (i == 0 || line[i - 1] != '\\')) in_string = !in_string;
+    if (c == '"' && !quote_is_escaped(line, i)) in_string = !in_string;
     if (c == '#' && !in_string) return line.substr(0, i);
   }
   return line;
@@ -59,7 +69,7 @@ vector<string> split_list(const string& text) {
   bool in_string = false;
   for (size_t i = 0; i < text.size(); ++i) {
     const char c = text[i];
-    if (c == '"' && (i == 0 || text[i - 1] != '\\')) in_string = !in_string;
+    if (c == '"' && !quote_is_escaped(text, i)) in_string = !in_string;
     if (c == ',' && !in_string) {
       parts.push_back(trim(current));
       current.clear();
@@ -77,7 +87,7 @@ bool split_assignment(const string& line, string& key, string& value) {
   bool in_string = false;
   for (size_t i = 0; i < line.size(); ++i) {
     const char c = line[i];
-    if (c == '"' && (i == 0 || line[i - 1] != '\\')) in_string = !in_string;
+    if (c == '"' && !quote_is_escaped(line, i)) in_string = !in_string;
     if (c == '=' && !in_string) {
       key = trim(line.substr(0, i));
       value = trim(line.substr(i + 1));
