@@ -6638,7 +6638,7 @@ class FunctionTranslator {
               result = encode(val, op.minifloat_width,
                               op.minifloat_exponent_bits,
                               op.minifloat_has_sign);
-              if (result.getType().getIntOrFloatBitWidth() != 32)
+              if (target_ty.getIntOrFloatBitWidth() != 32)
                 result = builder_.create<mlir::LLVM::TruncOp>(
                     loc, target_ty, result).getResult();
               break;
@@ -6649,7 +6649,7 @@ class FunctionTranslator {
               result = encode(decoded, op.minifloat_width,
                               op.minifloat_exponent_bits,
                               op.minifloat_has_sign);
-              if (result.getType().getIntOrFloatBitWidth() != 32)
+              if (target_ty.getIntOrFloatBitWidth() != 32)
                 result = builder_.create<mlir::LLVM::TruncOp>(
                     loc, target_ty, result).getResult();
             } else if (op.result.type.is_float()) {
