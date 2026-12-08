@@ -3265,15 +3265,21 @@ void trace_children(const ObjectRef& object, nrq_gc_visit_fn visit,
   // A structure-of-arrays payload has no per-element reference map. Each managed
   // column is contiguous with its own stride, so it is walked column by column;
   // reading it as array elements would visit row-interleaved scalar slots.
-  if (layout->soa_column_pairs != 0 && layout->soa_columns) {
+  if (layout->soa_column_triples != 0 && layout->soa_columns) {
     const size_t rows = layout->payload_size ? payload_bytes / layout->payload_size : 0;
     const auto* bytes =
         static_cast<const unsigned char*>(object_payload(object));
-    for (uint32_t pair = 0; pair + 1 < layout->soa_column_pairs; pair += 2) {
-      const size_t base = layout->soa_columns[pair];
-      const size_t stride = layout->soa_columns[pair + 1];
+    // The payload is column-major: column k's block starts `rows * start` bytes
+    // in, the traced field sits at a fixed offset inside one row of it, and the
+    // rows are one column stride apart. Scaling the field offset by the row
+    // count as well would read the block that starts at the column's middle.
+    for (uint32_t triple = 0; triple + 2 < layout->soa_column_triples;
+         triple += 3) {
+      const size_t column = rows * layout->soa_columns[triple];
+      const size_t field = layout->soa_columns[triple + 1];
+      const size_t stride = layout->soa_columns[triple + 2];
       for (size_t row = 0; row < rows; ++row) {
-        const size_t at = base + row * stride;
+        const size_t at = column + field + row * stride;
         if (at + sizeof(void*) > payload_bytes) break;
         void* referenced = nullptr;
         std::memcpy(&referenced, bytes + at, sizeof(void*));
@@ -6586,7 +6592,7 @@ GcRepresentation select_representation(size_t payload_bytes, size_t elements,
                                        GcRepresentation hint, bool& valid) {
   const bool array = (layout->flags & NRQ_OBJECT_LAYOUT_ARRAY) != 0;
   const bool soa =
-      layout->soa_column_pairs != 0 && layout->soa_columns != nullptr;
+      layout->soa_column_triples != 0 && layout->soa_columns != nullptr;
   // The span a page must hold includes the representation's header. Testing the
   // payload alone lets a 65,529..65,536-byte record pick Compact, whose page is
   // one page wide, and then the allocator promotes it to a 16-byte-header Large
@@ -8443,13 +8449,13 @@ struct SoaGeometryMemo {
 thread_local SoaGeometryMemo soa_geometry_memo;
 // Column tables are narrowed into this thread's own storage: a vector that keeps
 // its capacity allocates once per thread instead of once per object.
-thread_local std::vector<uint32_t> soa_pair_scratch;
+thread_local std::vector<uint32_t> soa_triple_scratch;
 
 const nrq_object_layout* soa_layout_for(size_t element_bytes,
-                                       const uint32_t* pairs,
-                                       size_t pair_count) noexcept {
+                                       const uint32_t* triples,
+                                       size_t triple_count) noexcept {
   if (const nrq_object_layout* cached =
-          soa_geometry_memo.find(element_bytes, pairs, pair_count))
+          soa_geometry_memo.find(element_bytes, triples, triple_count))
     return cached;
   // The key must include the element size: two layouts can carry identical
   // reference geometry and still differ in payload per row, and sharing a
@@ -8460,21 +8466,21 @@ const nrq_object_layout* soa_layout_for(size_t element_bytes,
   // become a null result rather than an exception crossing the boundary.
   try {
     std::vector<uint32_t> key;
-    key.reserve(pair_count + 1);
+    key.reserve(triple_count + 1);
     key.push_back(static_cast<uint32_t>(element_bytes));
-    key.insert(key.end(), pairs, pairs + pair_count);
+    key.insert(key.end(), triples, triples + triple_count);
     std::lock_guard<std::mutex> lock(layout_mutex);
     const auto found = soa_layout_pool.find(key);
     if (found != soa_layout_pool.end()) {
       try {
-        soa_geometry_memo.remember(element_bytes, pairs, pair_count,
+        soa_geometry_memo.remember(element_bytes, triples, triple_count,
                                    found->second);
       } catch (...) {
       }
       return found->second;
     }
-    std::unique_ptr<uint32_t[]> stored(new uint32_t[pair_count]);
-    std::copy(pairs, pairs + pair_count, stored.get());
+    std::unique_ptr<uint32_t[]> stored(new uint32_t[triple_count]);
+    std::copy(triples, triples + triple_count, stored.get());
     std::unique_ptr<nrq_object_layout> layout(new nrq_object_layout{});
     layout->payload_size = static_cast<uint32_t>(element_bytes);
     layout->reference_count = 0;
@@ -8482,13 +8488,14 @@ const nrq_object_layout* soa_layout_for(size_t element_bytes,
     layout->reference_offsets = nullptr;
     layout->trace = nullptr;
     layout->soa_columns = stored.get();
-    layout->soa_column_pairs = static_cast<uint32_t>(pair_count);
+    layout->soa_column_triples = static_cast<uint32_t>(triple_count);
     soa_layout_pool.emplace(std::move(key), layout.get());
     // The pool owns the column table now; release the guard that would otherwise
     // free it alongside the descriptor if the memo insert below fails.
     stored.release();
     try {
-      soa_geometry_memo.remember(element_bytes, pairs, pair_count, layout.get());
+      soa_geometry_memo.remember(element_bytes, triples, triple_count,
+                                 layout.get());
     } catch (...) {
       // The memo is a cache; the pool entry is the authority and a later lookup
       // still finds it.
@@ -8498,27 +8505,34 @@ const nrq_object_layout* soa_layout_for(size_t element_bytes,
     return nullptr;
   }
 }
-// Validates a structure-of-arrays column table and narrows it to the uint32 pairs
-// a descriptor stores. A column base must leave room for a pointer inside one
-// element, so a malformed table is refused here rather than described to the
+// Validates a structure-of-arrays column table and narrows it to the uint32
+// triples a descriptor stores. A column must fit one element together with its
+// own stride, and the traced field must leave room for a pointer inside one row
+// of it, so a malformed table is refused here rather than described to the
 // collector. The narrowed table is returned through the caller's view of this
 // thread's scratch storage, so a valid call does not allocate.
-static bool collect_soa_pairs(size_t element_bytes, const size_t* column_pairs,
-                              size_t pair_count, const uint32_t*& pairs,
-                              size_t& count) {
-  if (!column_pairs || pair_count == 0 || (pair_count % 2) != 0) return false;
+static bool collect_soa_triplets(size_t element_bytes,
+                                 const size_t* column_triples,
+                                 size_t triple_count, const uint32_t*& triples,
+                                 size_t& count) {
+  if (!column_triples || triple_count == 0 || (triple_count % 3) != 0)
+    return false;
   if (element_bytes == 0 || element_bytes > UINT32_MAX) return false;
-  soa_pair_scratch.resize(pair_count);
-  for (size_t index = 0; index < pair_count; ++index) {
-    if (column_pairs[index] > UINT32_MAX) return false;
-    soa_pair_scratch[index] = static_cast<uint32_t>(column_pairs[index]);
-    if ((index % 2) == 0 &&
-        static_cast<size_t>(soa_pair_scratch[index]) + sizeof(void*) >
-            element_bytes)
+  soa_triple_scratch.resize(triple_count);
+  for (size_t index = 0; index < triple_count; index += 3) {
+    const size_t base = column_triples[index];
+    const size_t field = column_triples[index + 1];
+    const size_t stride = column_triples[index + 2];
+    if (base > UINT32_MAX || field > UINT32_MAX || stride > UINT32_MAX)
       return false;
+    if (stride == 0 || base + stride > element_bytes) return false;
+    if (field + sizeof(void*) > stride) return false;
+    soa_triple_scratch[index] = static_cast<uint32_t>(base);
+    soa_triple_scratch[index + 1] = static_cast<uint32_t>(field);
+    soa_triple_scratch[index + 2] = static_cast<uint32_t>(stride);
   }
-  pairs = soa_pair_scratch.data();
-  count = pair_count;
+  triples = soa_triple_scratch.data();
+  count = triple_count;
   return true;
 }
 
@@ -8526,43 +8540,45 @@ static bool collect_soa_pairs(size_t element_bytes, const size_t* column_pairs,
 // overwritten site cache can name a descriptor of the right size with different
 // columns, which would trace a pointer at the wrong offset.
 static bool soa_layout_matches(const nrq_object_layout* layout,
-                               size_t element_bytes, const uint32_t* pairs,
+                               size_t element_bytes, const uint32_t* triples,
                                size_t count) {
   if (!layout) return false;
   if (layout->payload_size != element_bytes) return false;
   if (layout->trace != nullptr) return false;
   if ((layout->flags & NRQ_OBJECT_LAYOUT_ARRAY) == 0) return false;
-  if (layout->soa_column_pairs != count) return false;
+  if (layout->soa_column_triples != count) return false;
   if (!layout->soa_columns) return false;
-  return count == 0 || std::equal(pairs, pairs + count, layout->soa_columns);
+  return count == 0 || std::equal(triples, triples + count, layout->soa_columns);
 }
 
 void* nrq_gc_allocate_soa_rooted(void** root_slot, size_t count,
                                  size_t element_bytes,
-                                 const size_t* column_pairs, size_t pair_count) {
-  const uint32_t* pairs = nullptr;
-  size_t pair_values = 0;
-  if (!collect_soa_pairs(element_bytes, column_pairs, pair_count, pairs,
-                         pair_values))
+                                 const size_t* column_triples,
+                                 size_t triple_count) {
+  const uint32_t* triples = nullptr;
+  size_t triple_values = 0;
+  if (!collect_soa_triplets(element_bytes, column_triples, triple_count,
+                            triples, triple_values))
     return nullptr;
   const nrq_object_layout* layout =
-      soa_layout_for(element_bytes, pairs, pair_values);
+      soa_layout_for(element_bytes, triples, triple_values);
   return allocate_array_rooted_impl(root_slot, count, element_bytes, nullptr, 0,
                                     layout);
 }
 
 void* nrq_gc_allocate_soa_planned(void** root_slot, size_t count,
                                   size_t element_bytes,
-                                  const size_t* column_pairs, size_t pair_count,
-                                  void** site_cache, uint32_t plan_flags) {
+                                  const size_t* column_triples,
+                                  size_t triple_count, void** site_cache,
+                                  uint32_t plan_flags) {
   if (!root_slot || count == 0 || count > UINT32_MAX) return nullptr;
   // See nrq_gc_allocate_planned: a deterministic plan is not this entry point's
   // to honour.
   if ((plan_flags & NRQ_ALLOC_PLAN_DETERMINISTIC) != 0) return nullptr;
-  const uint32_t* pairs = nullptr;
-  size_t pair_values = 0;
-  if (!collect_soa_pairs(element_bytes, column_pairs, pair_count, pairs,
-                         pair_values))
+  const uint32_t* triples = nullptr;
+  size_t triple_values = 0;
+  if (!collect_soa_triplets(element_bytes, column_triples, triple_count,
+                            triples, triple_values))
     return nullptr;
   const bool plan_usable =
       (plan_flags & NRQ_ALLOC_PLAN_REJECTED) == 0 &&
@@ -8572,10 +8588,10 @@ void* nrq_gc_allocate_soa_planned(void** root_slot, size_t count,
       plan_usable ? GcRepresentation::Extended : GcRepresentation::Auto;
   const nrq_object_layout* layout = nullptr;
   if (site_cache) layout = static_cast<const nrq_object_layout*>(*site_cache);
-  if (!soa_layout_matches(layout, element_bytes, pairs, pair_values))
+  if (!soa_layout_matches(layout, element_bytes, triples, triple_values))
     layout = nullptr;
   if (!layout) {
-    layout = soa_layout_for(element_bytes, pairs, pair_values);
+    layout = soa_layout_for(element_bytes, triples, triple_values);
     if (!layout) return nullptr;
     if (site_cache) *site_cache = const_cast<nrq_object_layout*>(layout);
   }

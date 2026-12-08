@@ -308,22 +308,24 @@ TEST(GcPhase7Test, SoaGeometryKeepsItsIdentityAndTracesItsColumn) {
   CleanHeap heap;
   const uint64_t base = nrq_gc_get_live_objects();
 
-  // Column 0 is a contiguous pointer column at offset 0 with stride 8; the rows
-  // are twelve bytes, so the scalar column follows it. The geometry lookup is
-  // memoised per thread, which must return the same descriptor for the same
-  // table and a different one for a different table.
-  const size_t pointers[] = {0, 8};
-  const size_t other_pointers[] = {0, 12};
+  // Column 0 is a contiguous pointer column that starts at byte 0 of an element
+  // with a row stride of 8; the rows are twelve bytes, so the scalar column
+  // follows it. One triple per traced field: (column start, field offset, row
+  // stride). The geometry lookup is memoised per thread, which must return the
+  // same descriptor for the same table and a different one for a different
+  // table.
+  const size_t pointers[] = {0, 0, 8};
+  const size_t other_pointers[] = {0, 0, 12};
 
   RootSlot allocation;
   void* first = nrq_gc_allocate_soa_rooted(allocation.slot(), 4,
-                                           12, pointers, 2);
+                                           12, pointers, 3);
   ASSERT_NE(first, nullptr);
   void* second = nrq_gc_allocate_soa_rooted(allocation.slot(), 4,
-                                            12, pointers, 2);
+                                            12, pointers, 3);
   ASSERT_NE(second, nullptr);
   void* different = nrq_gc_allocate_soa_rooted(
-      allocation.slot(), 4, 12, other_pointers, 2);
+      allocation.slot(), 4, 12, other_pointers, 3);
   ASSERT_NE(different, nullptr);
   ASSERT_EQ(nrq_gc_object_layout(first), nrq_gc_object_layout(second));
   ASSERT_TRUE(nrq_gc_object_layout(first) != nrq_gc_object_layout(different));

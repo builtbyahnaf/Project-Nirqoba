@@ -122,7 +122,7 @@ NrqAllocPlan nrq_alloc_plan_for_layout(const struct nrq_object_layout* layout,
   if (!layout) return rejected_plan(0, 0);
   const bool array = (layout->flags & NRQ_OBJECT_LAYOUT_ARRAY) != 0;
   const bool soa =
-      layout->soa_column_pairs != 0 && layout->soa_columns != nullptr;
+      layout->soa_column_triples != 0 && layout->soa_columns != nullptr;
   return plan_for(layout->payload_size, array ? element_count : 1,
                   kPlanAlignment, layout->reference_count, array, false, soa);
 }

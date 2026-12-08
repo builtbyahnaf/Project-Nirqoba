@@ -6891,14 +6891,18 @@ class FunctionTranslator {
               builder_.getI64IntegerAttr(static_cast<int64_t>(layout.element_bytes)))
                                 .getResult();
           // Reference columns need strided tracing: each managed column is
-          // contiguous with its own stride, so the runtime receives (offset, stride)
-          // pairs and walks every column for the recorded element count.
+          // contiguous with its own stride, so the runtime receives one triple per
+          // traced field and walks every column for the recorded element count.
+          // The payload is column-major, so the column's start is count-independent
+          // (the runtime scales it by the row count) while the field offset inside
+          // one row of it is not.
           std::vector<uint64_t> column_pairs;
           for (const SoaColumn& column : layout.columns) {
             std::vector<uint64_t> offsets;
             collect_managed_reference_offsets(column.type, 0, offsets);
             for (uint64_t offset : offsets) {
-              column_pairs.push_back(column.index_in_bytes + offset);
+              column_pairs.push_back(column.index_in_bytes);
+              column_pairs.push_back(offset);
               column_pairs.push_back(column.element_bytes);
             }
           }

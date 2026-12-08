@@ -45,11 +45,14 @@ struct nrq_object_layout {
   // Visits references this table cannot describe. Null when the table is
   // complete, which is the usual case and keeps tracing table-driven.
   nrq_gc_trace_fn trace;
-  // Strided reference columns of a structure-of-arrays payload: (offset, stride)
-  // byte pairs. A column is contiguous per column rather than interleaved per row,
-  // so the flat offset table cannot describe it. Null when there are none.
+  // Strided reference columns of a structure-of-arrays payload: one
+  // (column start, field offset, row stride) byte triple per traced field. The
+  // payload is column-major, so a column's block begins `rows * start` bytes in,
+  // the field sits at a fixed offset inside one row of it, and rows are `stride`
+  // bytes apart. A count-independent start is what lets one descriptor describe
+  // every instance of a container type. Null when there are none.
   const uint32_t* soa_columns;
-  uint32_t soa_column_pairs;
+  uint32_t soa_column_triples;
   // Inline map for a hot record layout (`NRQ_OBJECT_LAYOUT_INLINE_MAP`). The
   // count is `reference_count`; entries beyond it are zero. This is part of the
   // descriptor's immutable data, so it costs no per-object storage.
@@ -65,11 +68,13 @@ const struct nrq_object_layout* nrq_gc_layout_intern(
     size_t payload_bytes, size_t element_bytes, nrq_gc_trace_fn trace,
     const size_t* reference_offsets, size_t reference_count);
 // Allocates a structure-of-arrays payload whose managed references live in strided
-// columns. `column_pairs` holds (offset, stride) byte pairs; the descriptor is
-// interned by that geometry, so every instance of one layout shares a description.
+// columns. `column_triples` holds (column start, field offset, row stride) byte
+// triples, one per traced field; the descriptor is interned by that geometry, so
+// every instance of one layout shares a description.
 void* nrq_gc_allocate_soa_rooted(void** root_slot, size_t count,
                                  size_t element_bytes,
-                                 const size_t* column_pairs, size_t pair_count);
+                                 const size_t* column_triples,
+                                 size_t triple_count);
 // Allocation through a descriptor the caller owns. No copy is made and no
 // interning lookup runs: the pointer the object stores is the one passed here.
 // The descriptor must be immutable and must outlive every object allocated with
@@ -217,12 +222,13 @@ void* nrq_gc_allocate_array_planned(void** root_slot, size_t count,
                                    const size_t* reference_offsets,
                                    size_t reference_count, void** site_cache,
                                    uint32_t plan_flags);
-// The same contract for a structure-of-arrays payload: `column_pairs` is the
-// (offset, stride) table and `site_cache` caches that column layout per site.
+// The same contract for a structure-of-arrays payload: `column_triples` is the
+// (column start, field offset, row stride) table and `site_cache` caches that
+// column layout per site.
 void* nrq_gc_allocate_soa_planned(void** root_slot, size_t count,
                                   size_t element_size,
-                                  const size_t* column_pairs,
-                                  size_t pair_count, void** site_cache,
+                                  const size_t* column_triples,
+                                  size_t triple_count, void** site_cache,
                                   uint32_t plan_flags);
 
 // Root slots are addresses containing managed object pointers. Register the

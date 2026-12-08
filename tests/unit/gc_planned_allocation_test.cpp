@@ -175,18 +175,18 @@ TEST(GcPlannedAllocationTest, PlannedSoAUsesAndCachesItsColumnLayout) {
   nrq_gc_disable();
   nrq_gc_collect();
   nrq_gc_root_register(&root_slot);
-  // One managed column at offset 0 and one scalar column at offset 8, each with
-  // stride 8 inside a 24-byte element.
-  const size_t columns[4] = {0, 8, 8, 8};
+  // One managed column at offset 0 and one at offset 8, each with a row stride of
+  // 8 inside a 24-byte element: one (start, field offset, stride) triple each.
+  const size_t columns[6] = {0, 0, 8, 8, 0, 8};
   void* site_cache = nullptr;
-  void* object = nrq_gc_allocate_soa_planned(&root_slot, 4, 24, columns, 4,
+  void* object = nrq_gc_allocate_soa_planned(&root_slot, 4, 24, columns, 6,
                                              &site_cache, kArrayExtendedPlan);
   ASSERT_NE(object, nullptr);
   ASSERT_EQ(nrq_gc_object_representation(object),
             static_cast<int32_t>(NRQ_GC_REPR_EXTENDED));
   ASSERT_NE(site_cache, nullptr);
   const uint64_t misses = nrq_gc_layout_memo_misses();
-  void* second = nrq_gc_allocate_soa_planned(&root_slot, 4, 24, columns, 4,
+  void* second = nrq_gc_allocate_soa_planned(&root_slot, 4, 24, columns, 6,
                                               &site_cache, kArrayExtendedPlan);
   ASSERT_NE(second, nullptr);
   ASSERT_EQ(nrq_gc_layout_memo_misses(), misses);
@@ -207,8 +207,8 @@ TEST(GcPlannedAllocationTest, SoACacheWithDifferentColumnsIsIgnored) {
       nrq_gc_layout_intern(24, 24, nullptr, offsets, 1);
   ASSERT_NE(array, nullptr);
   void* site_cache = const_cast<void*>(static_cast<const void*>(array));
-  const size_t columns[4] = {0, 8, 8, 8};
-  void* object = nrq_gc_allocate_soa_planned(&root_slot, 2, 24, columns, 4,
+  const size_t columns[6] = {0, 0, 8, 8, 0, 8};
+  void* object = nrq_gc_allocate_soa_planned(&root_slot, 2, 24, columns, 6,
                                              &site_cache, kArrayExtendedPlan);
   ASSERT_NE(object, nullptr);
   ASSERT_EQ(nrq_gc_object_representation(object),

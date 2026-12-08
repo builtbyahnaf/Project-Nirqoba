@@ -254,13 +254,13 @@ TEST(GcThreadStressTest, MixedAllocationUnderConcurrentCollection) {
         }
         // SoA: strided pointer columns.
         if ((index % 17) == 0) {
-          const size_t columns[] = {0, 8};
+          const size_t columns[] = {0, 0, 8};
           Slot soa_slot;
           // A rooted allocation publishes through a slot that must already be a
           // registered pointer root.
           nrq_gc_root_register(soa_slot.address());
           void* soa =
-              nrq_gc_allocate_soa_rooted(soa_slot.address(), 4, 12, columns, 2);
+              nrq_gc_allocate_soa_rooted(soa_slot.address(), 4, 12, columns, 3);
           if (!soa) failure.allocation_failed.fetch_add(1);
           nrq_gc_root_unregister(soa_slot.address());
         }
@@ -352,8 +352,8 @@ TEST(GcThreadStressTest, MixedAllocationUnderConcurrentCollection) {
         &slots[1], nrq_gc_allocate_repr(512, nullptr, NRQ_GC_REPR_COMPACT));
     nrq_gc_root_store(
         &slots[2], nrq_gc_allocate_array_typed(4, sizeof(void*), nullptr, 0));
-    const size_t columns[] = {0, 8};
-    void* soa = nrq_gc_allocate_soa_rooted(&slots[3], 4, 12, columns, 2);
+    const size_t columns[] = {0, 0, 8};
+    void* soa = nrq_gc_allocate_soa_rooted(&slots[3], 4, 12, columns, 3);
     // Leaving publishes this thread's batch; only now can the collector name
     // these objects, and only now do they have a representation to report.
     nrq_gc_mutator_leave();

@@ -3607,7 +3607,7 @@ void nrq_cdmm_arena_end(NrqCdmmArenaScope* scope) {
 static bool cdmm_layout_is_plain(const nrq_object_layout* layout) {
   return layout != nullptr && layout->payload_size != 0 &&
          layout->trace == nullptr && layout->reference_count == 0 &&
-         layout->soa_column_pairs == 0 &&
+         layout->soa_column_triples == 0 &&
          (layout->flags & NRQ_OBJECT_LAYOUT_ARRAY) == 0;
 }
 

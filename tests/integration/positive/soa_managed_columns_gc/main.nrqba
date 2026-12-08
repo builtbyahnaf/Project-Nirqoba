@@ -1,0 +1,60 @@
+// A container's payload is column-major: each column starts count * column_offset
+// bytes in. A trace that does not scale the column start by the element count reads
+// the wrong block, so with more than one row most elements are never visited. The
+// node handles are created inside a helper, so the container's columns are the only
+// thing keeping them alive at the collection below.
+struct Node {
+    int value;
+}
+
+struct Row {
+    int tag;
+    managed<Node> node;
+    int extra;
+}
+
+managed<Node> function make_node(int value) {
+    var node = array.allocate<Node>(1);
+    node[0].value = value;
+    return node;
+}
+
+int function main() {
+    var rows = memory.owned_soa<Row>(8);
+
+    rows[0].tag = 101;
+    rows[1].tag = 102;
+    rows[2].tag = 103;
+    rows[3].tag = 104;
+    rows[4].tag = 105;
+    rows[5].tag = 106;
+    rows[6].tag = 107;
+    rows[7].tag = 108;
+
+    rows[0].node = make_node(201);
+    rows[1].node = make_node(202);
+    rows[2].node = make_node(203);
+    rows[3].node = make_node(204);
+    rows[4].node = make_node(205);
+    rows[5].node = make_node(206);
+    rows[6].node = make_node(207);
+    rows[7].node = make_node(208);
+
+    rows[0].extra = 301;
+    rows[3].extra = 304;
+    rows[7].extra = 308;
+
+    gc.collect();
+    gc.collect();
+
+    print(rows[0].tag);
+    print(rows[7].tag);
+    print(rows[0].node[0].value);
+    print(rows[1].node[0].value);
+    print(rows[4].node[0].value);
+    print(rows[7].node[0].value);
+    print(rows[0].extra);
+    print(rows[3].extra);
+    print(rows[7].extra);
+    return 0;
+}
