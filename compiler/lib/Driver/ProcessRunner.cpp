@@ -201,6 +201,15 @@ ProcessResult run_process(const string& executable,
       result.error_output.append(error_buffer, error_read);
     }
   });
+  // Destroying a joinable std::thread calls std::terminate. A throwing append
+  // must not take the process down with it, so the join is guaranteed on every
+  // exit path.
+  struct JoinOnExit {
+    std::thread& thread;
+    ~JoinOnExit() {
+      if (thread.joinable()) thread.join();
+    }
+  } join_on_exit{error_reader};
 
   char buffer[4096];
   DWORD bytes_read = 0;
