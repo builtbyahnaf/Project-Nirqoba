@@ -69,6 +69,12 @@ add_executable(nirqoba_unit_tests
   unit/cli_test.cpp
   unit/optimization_test.cpp
   unit/target_test.cpp
+  unit/fs_dir_test.cpp
+  unit/time_wallclock_test.cpp
+  unit/sqlite_shim_test.cpp
+  unit/image_shim_test.cpp
+  unit/audio_shim_test.cpp
+  unit/font_shim_test.cpp
 )
 
 set_property(TARGET nirqoba_unit_tests PROPERTY CXX_STANDARD 20)
@@ -93,6 +99,10 @@ target_link_libraries(nirqoba_unit_tests
     # production runtime is exercised end to end by tests/run_tests.py, which
     # builds programs without --debug-enabled.
     nirqoba_runtime_debug
+    nirqoba_sqlite
+    nirqoba_image
+    nirqoba_audio
+    nirqoba_font
 )
 
 # Register with ctest so `ctest --preset windows-msvc-dev` finds it.
