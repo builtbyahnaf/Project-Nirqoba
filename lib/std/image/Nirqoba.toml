@@ -1,0 +1,11 @@
+[package]
+name = "image"
+version = "0.997.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[lib]
+name = "image"
+path = "image.nrqba"
+
+[build]
+link_libs = ["nirqoba_image"]
