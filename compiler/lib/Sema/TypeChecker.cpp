@@ -8431,7 +8431,10 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
         current_module_ = saved_module;
       }
       functions_[symbol] = make_signature(*instance, symbol, info.module_name);
-      owner.methods[source->name()] = instance.get();
+      // The module-qualified insert below can rehash `classes_`, which frees the
+      // node `owner` refers to. Reaching it through the map again on every use
+      // keeps the write inside the live table instead of into freed storage.
+      classes_[canonical].methods[source->name()] = instance.get();
       if (!info.module_name.empty()) {
         ClassInfo& qual_owner = classes_[info.module_name + "." + canonical];
         qual_owner.name = canonical;
