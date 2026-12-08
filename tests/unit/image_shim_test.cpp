@@ -8,9 +8,9 @@
 
 namespace {
 
-// Constructs a valid uncompressed 2x2 24-bit top-down BMP in memory:
-//   (0,0) = Red (255,0,0), (1,0) = Green (0,255,0)
-//   (0,1) = Blue (0,0,255), (1,1) = White (255,255,255)
+// Constructs a valid uncompressed 2x2 24-bit bottom-up BMP in memory:
+//   top row (y=0):    (0,0) = Red (255,0,0), (1,0) = Green (0,255,0)
+//   bottom row (y=1): (0,1) = Blue (0,0,255), (1,1) = White (255,255,255)
 std::vector<uint8_t> make_2x2_bmp() {
   std::vector<uint8_t> bmp(54 + 16, 0);
   auto put16 = [&](size_t off, uint16_t v) {
@@ -29,15 +29,15 @@ std::vector<uint8_t> make_2x2_bmp() {
   put32(10, 54);
   put32(14, 40);
   put32(18, 2);
-  put32(22, static_cast<uint32_t>(-2));  // top-down
+  put32(22, 2);  // bottom-up
   put16(26, 1);
   put16(28, 24);
-  // Row 0 (BGR, padded to 8 bytes): Red then Green
-  bmp[54 + 0] = 0;   bmp[54 + 1] = 0;   bmp[54 + 2] = 255;
-  bmp[54 + 3] = 0;   bmp[54 + 4] = 255; bmp[54 + 5] = 0;
-  // Row 1 (BGR, padded to 8 bytes): Blue then White
-  bmp[62 + 0] = 255; bmp[62 + 1] = 0;   bmp[62 + 2] = 0;
-  bmp[62 + 3] = 255; bmp[62 + 4] = 255; bmp[62 + 5] = 255;
+  // Bottom row first (y=1, BGR, padded to 8 bytes): Blue then White
+  bmp[54 + 0] = 255; bmp[54 + 1] = 0;   bmp[54 + 2] = 0;
+  bmp[54 + 3] = 255; bmp[54 + 4] = 255; bmp[54 + 5] = 255;
+  // Top row second (y=0, BGR, padded to 8 bytes): Red then Green
+  bmp[62 + 0] = 0;   bmp[62 + 1] = 0;   bmp[62 + 2] = 255;
+  bmp[62 + 3] = 0;   bmp[62 + 4] = 255; bmp[62 + 5] = 0;
   return bmp;
 }
 

@@ -19,14 +19,14 @@ int function main() {
 
     // 2. Filesystem directory & text operations.
     let string root = "tmp_std_path_fs_0997";
-    let string nested = path.join(root, "sub/deep");
-    let _ = fs.create_dir_all(nested);
+    let string_owned nested = path.join(root, "sub/deep");
+    fs.create_dir_all(nested);
     print(fs.is_dir(nested));
     print(fs.is_file(nested));
 
-    let string f1 = path.join(nested, "hello.txt");
-    let string f2 = path.join(nested, "renamed.txt");
-    let _ = fs.write_text(f1, "nirqoba-0997");
+    let string_owned f1 = path.join(nested, "hello.txt");
+    let string_owned f2 = path.join(nested, "renamed.txt");
+    fs.write_text(f1, "nirqoba-0997");
     print(fs.is_file(f1));
 
     let result.Result<string_owned, int> rd = fs.read_text(f1);
@@ -39,7 +39,7 @@ int function main() {
         }
     }
 
-    let _ = fs.rename(f1, f2);
+    fs.rename(f1, f2);
     print(fs.exists(f1));
     print(fs.is_file(f2));
 
@@ -55,10 +55,10 @@ int function main() {
         }
     }
 
-    let _ = fs.remove_file(f2);
-    let _ = fs.remove_dir(nested);
-    let _ = fs.remove_dir(path.join(root, "sub"));
-    let _ = fs.remove_dir(root);
+    fs.remove_file(f2);
+    fs.remove_dir(nested);
+    fs.remove_dir(path.join(root, "sub"));
+    fs.remove_dir(root);
     print(fs.exists(root));
 
     // 3. String operations.

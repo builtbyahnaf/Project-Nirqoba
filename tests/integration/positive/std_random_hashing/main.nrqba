@@ -1,6 +1,9 @@
 import random;
 import list;
 
+const uint64 FNV_EMPTY = 0xCBF29CE484222325;
+const uint64 FNV_FOOBAR = 0x85944171F73967E8;
+
 int function main() {
     // Deterministic Xoshiro256** repeatability from seed.
     var random.Rng a = random.Rng.from_seed(1337 as uint64);
@@ -60,8 +63,8 @@ int function main() {
     // SplitMix64 & FNV-1a 64-bit golden hashes.
     print(random.splitmix64(42 as uint64) == random.splitmix64(42 as uint64));
     print(random.splitmix64(42 as uint64) != random.splitmix64(43 as uint64));
-    print(random.fnv1a_64("") == 0xCBF29CE484222325uint64);
-    print(random.fnv1a_64("foobar") == 0x85944171F73967E8uint64);
+    print(random.fnv1a_64("") == FNV_EMPTY);
+    print(random.fnv1a_64("foobar") == FNV_FOOBAR);
 
     var list.List<uint8> fb = list.list_new<uint8>(6);
     list.list_push<uint8>(&fb, 102 as uint8); // f

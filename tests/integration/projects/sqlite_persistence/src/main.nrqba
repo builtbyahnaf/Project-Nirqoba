@@ -3,8 +3,12 @@ import fs;
 import list;
 import result;
 
+result.Result<bool, sqlite.SqliteError> function bad_query(borrow mut ptr sqlite.Database db) {
+    return (*db).exec("SELECT * FROM no_such_table_xyz;");
+}
+
 int function run_bad_sql(borrow mut ptr sqlite.Database db) {
-    let bool ok = attempt (*db).exec("SELECT * FROM no_such_table_xyz;") fetch_error {
+    let bool ok = attempt bad_query(db) fetch_error {
         error_type default: fallback false;
     };
     return ok ? 1 : 0;
@@ -16,12 +20,12 @@ int function main() {
     switch (mem_res) {
         case Result.Ok(sqlite.Database opened_db): {
             var sqlite.Database db = opened_db;
-            let _ = db.exec(
+            db.exec(
                 "CREATE TABLE heroes(id INTEGER PRIMARY KEY, name TEXT, xp INTEGER, ratio REAL, raw BLOB, tag TEXT);"
             );
 
             // Insert committed row via transaction.
-            let _ = db.begin_tx();
+            db.begin_tx();
             let result.Result<sqlite.Statement, sqlite.SqliteError> prep = db.prepare(
                 "INSERT INTO heroes(name, xp, ratio, raw, tag) VALUES(?1, ?2, ?3, ?4, ?5);"
             );
@@ -34,26 +38,26 @@ int function main() {
                     list.list_push<uint8>(&blob, 30 as uint8);
                     list.list_push<uint8>(&blob, 40 as uint8);
 
-                    let _ = st.bind_text(1 as int32, "Astra");
-                    let _ = st.bind_int64(2 as int32, 9001 as int64);
-                    let _ = st.bind_double(3 as int32, 2.5);
-                    let _ = st.bind_blob(4 as int32, &blob);
-                    let _ = st.bind_null(5 as int32);
-                    let _ = st.step();
+                    st.bind_text(1 as int32, "Astra");
+                    st.bind_int64(2 as int32, 9001 as int64);
+                    st.bind_double(3 as int32, 2.5);
+                    st.bind_blob(4 as int32, &blob);
+                    st.bind_null(5 as int32);
+                    st.step();
                 }
                 case Result.Err(sqlite.SqliteError e): {
                     print("prep_err");
                     return 1;
                 }
             }
-            let _ = db.commit();
+            db.commit();
             print(db.last_insert_rowid());
             print(db.changes());
 
             // Verify rollback discards uncommitted row.
-            let _ = db.begin_tx();
-            let _ = db.exec("INSERT INTO heroes(name, xp, ratio, raw, tag) VALUES('Ghost', 1, 0.0, X'00', 'x');");
-            let _ = db.rollback();
+            db.begin_tx();
+            db.exec("INSERT INTO heroes(name, xp, ratio, raw, tag) VALUES('Ghost', 1, 0.0, X'00', 'x');");
+            db.rollback();
 
             // Query back committed row and check all typed column getters.
             let result.Result<sqlite.Statement, sqlite.SqliteError> q_res = db.prepare(
@@ -86,15 +90,15 @@ int function main() {
             }
 
             // FTS5 + JSON1 verification.
-            let _ = db.exec("CREATE VIRTUAL TABLE notes USING fts5(content);");
-            let _ = db.exec("INSERT INTO notes(content) VALUES('nirqoba sqlite persistence');");
+            db.exec("CREATE VIRTUAL TABLE notes USING fts5(content);");
+            db.exec("INSERT INTO notes(content) VALUES('nirqoba sqlite persistence');");
             let result.Result<sqlite.Statement, sqlite.SqliteError> fj = db.prepare(
                 "SELECT json_extract('{\"phase\":997}', '$.phase'), count(*) FROM notes WHERE notes MATCH 'sqlite';"
             );
             switch (fj) {
                 case Result.Ok(sqlite.Statement s): {
                     var sqlite.Statement st = s;
-                    let _ = st.step();
+                    st.step();
                     print(st.col_int(0 as int32));
                     print(st.col_int(1 as int32));
                 }
@@ -115,14 +119,14 @@ int function main() {
 
     // 2. File-backed DB persistence roundtrip.
     let string db_path = "sqlite_persistence_tmp.db";
-    let _ = fs.remove_file(db_path);
+    fs.remove_file(db_path);
     {
         let result.Result<sqlite.Database, sqlite.SqliteError> f1 = sqlite.Database.open(db_path);
         switch (f1) {
             case Result.Ok(sqlite.Database d): {
                 var sqlite.Database fdb = d;
-                let _ = fdb.exec("CREATE TABLE kv(k TEXT PRIMARY KEY, v INTEGER);");
-                let _ = fdb.exec("INSERT INTO kv(k, v) VALUES('ver', 997);");
+                fdb.exec("CREATE TABLE kv(k TEXT PRIMARY KEY, v INTEGER);");
+                fdb.exec("INSERT INTO kv(k, v) VALUES('ver', 997);");
             }
             case Result.Err(sqlite.SqliteError e): { return 5; }
         }
@@ -138,7 +142,7 @@ int function main() {
                 switch (qr) {
                     case Result.Ok(sqlite.Statement q): {
                         var sqlite.Statement st = q;
-                        let _ = st.step();
+                        st.step();
                         print(st.col_int(0 as int32));
                     }
                     case Result.Err(sqlite.SqliteError e): { return 6; }
@@ -147,7 +151,7 @@ int function main() {
             case Result.Err(sqlite.SqliteError e): { return 7; }
         }
     }
-    let _ = fs.remove_file(db_path);
+    fs.remove_file(db_path);
     print("sqlite_ok");
     return 0;
 }

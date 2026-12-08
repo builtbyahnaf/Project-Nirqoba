@@ -52,11 +52,11 @@ void function write_sine_wav(string path, double freq_hz, int sample_rate, int f
     while (i < frames) {
         let double phase = math.TAU * freq_hz * (i as double) / (sample_rate as double);
         let int sample = (math.sin(phase) * 16000.0) as int;
-        let uint32 u16 = (sample & 65535) as uint32;
-        push_u16_le(&wav, u16);
+        let uint32 val16 = (sample & 65535) as uint32;
+        push_u16_le(&wav, val16);
         i = i + 1;
     }
-    let _ = fs.write_bytes(path, &wav);
+    fs.write_bytes(path, &wav);
 }
 
 int function main() {
@@ -131,8 +131,8 @@ int function main() {
         }
     }
 
-    let _ = fs.remove_file(wav_a);
-    let _ = fs.remove_file(wav_b);
+    fs.remove_file(wav_a);
+    fs.remove_file(wav_b);
     print("audio_ok");
     return 0;
 }

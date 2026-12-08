@@ -13,18 +13,18 @@ int function main() {
             print(png.width());
             print(png.height());
             print(png.channels());
-            print(png.get_pixel_rgba(0 as int32, 0 as int32) == 0xFF0000FFuint32);
-            print(png.get_pixel_rgba(1 as int32, 0 as int32) == 0x00FF00FFuint32);
-            print(png.get_pixel_rgba(0 as int32, 1 as int32) == 0x0000FFFFuint32);
-            print(png.get_pixel_rgba(1 as int32, 1 as int32) == 0xFFFFFF80uint32);
+            print(png.get_pixel_rgba(0 as int32, 0 as int32) == (0xFF0000FF as uint32));
+            print(png.get_pixel_rgba(1 as int32, 0 as int32) == (0x00FF00FF as uint32));
+            print(png.get_pixel_rgba(0 as int32, 1 as int32) == (0x0000FFFF as uint32));
+            print(png.get_pixel_rgba(1 as int32, 1 as int32) == (0xFFFFFF80 as uint32));
 
             // Bridge to Win32 PixelBuffer via to_argb_pixels().
             var list.List<uint32> argb = png.to_argb_pixels();
             var graphics.PixelBuffer pb = graphics.PixelBuffer.create(png.width(), png.height());
             pb.set_pixel(0 as int32, 0 as int32, list.list_get<uint32>(&argb, 0));
             pb.set_pixel(1 as int32, 1 as int32, list.list_get<uint32>(&argb, 3));
-            print(pb.get_pixel(0 as int32, 0 as int32) == 0xFFFF0000uint32);
-            print(pb.get_pixel(1 as int32, 1 as int32) == 0x80FFFFFFuint32);
+            print(pb.get_pixel(0 as int32, 0 as int32) == (0xFFFF0000 as uint32));
+            print(pb.get_pixel(1 as int32, 1 as int32) == (0x80FFFFFF as uint32));
         }
         case Result.Err(string_owned err): {
             print("png_err");
@@ -38,7 +38,7 @@ int function main() {
         case Result.Ok(image.Image img): {
             var image.Image bmp = img;
             print(bmp.width() == (2 as int32) && bmp.height() == (2 as int32));
-            print(bmp.get_pixel_rgba(0 as int32, 1 as int32) == 0x0000FFFFuint32);
+            print(bmp.get_pixel_rgba(0 as int32, 1 as int32) == (0x0000FFFF as uint32));
         }
         case Result.Err(string_owned err): {
             print("bmp_err");
@@ -73,7 +73,7 @@ int function main() {
             switch (mem_res) {
                 case Result.Ok(image.Image img): {
                     var image.Image decoded = img;
-                    print(decoded.get_pixel_argb(1 as int32, 0 as int32) == 0xFF00FF00uint32);
+                    print(decoded.get_pixel_argb(1 as int32, 0 as int32) == (0xFF00FF00 as uint32));
                 }
                 case Result.Err(string_owned err): {
                     print("mem_err");
