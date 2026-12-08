@@ -4179,23 +4179,10 @@ bool h0_shared_table_fits_slot(const SharedTable& table, size_t slot_bytes) {
 // so already-reclaimed holes from prior cycles are never read and start bits do
 // not have to be materialized or atomically cleared one by one.
 void release_h0_page_shared_fields_locked(const GcPage& page,
-                                          const SharedTable& table,
-                                          std::vector<void*>& pending) {
+                                          const SharedTable& table) {
   if (table.count == 0 || page.slot_bytes == 0 || page.storage == nullptr) {
     return;
   }
-  // The values are copied out, then released by the caller once the heap lock
-  // is gone. A final release unregisters the block's GC root, which takes
-  // gc_mutex: calling it from inside a sweep slice deadlocks the collector
-  // against itself.
-  auto defer_release = [&pending](void* value) {
-    if (value == nullptr) return;
-    try {
-      pending.push_back(value);
-    } catch (...) {
-      nrq_runtime_fatal("GC shared-field release batch allocation failed");
-    }
-  };
   const size_t stride = page.slot_bytes;
   if (table.count == 1) {
     const size_t field_offset = table.offsets[0];
@@ -4212,7 +4199,7 @@ void release_h0_page_shared_fields_locked(const GcPage& page,
           void* value = nullptr;
           std::memcpy(&value, page.storage + offset + field_offset,
                       sizeof(void*));
-          defer_release(value);
+          if (value != nullptr) nrq_memory_shared_release(value);
         }
       }
     }
@@ -4225,7 +4212,7 @@ void release_h0_page_shared_fields_locked(const GcPage& page,
         for (; cursor + stride <= end; cursor += stride) {
           void* value = nullptr;
           std::memcpy(&value, cursor + field_offset, sizeof(void*));
-          defer_release(value);
+          if (value != nullptr) nrq_memory_shared_release(value);
         }
       }
     }
@@ -4238,7 +4225,7 @@ void release_h0_page_shared_fields_locked(const GcPage& page,
       if (field_offset + sizeof(void*) > stride) continue;
       void* value = nullptr;
       std::memcpy(&value, slot + field_offset, sizeof(void*));
-      defer_release(value);
+      if (value != nullptr) nrq_memory_shared_release(value);
     }
   };
   if (page.object_starts != nullptr) {
@@ -4267,8 +4254,7 @@ void release_h0_page_shared_fields_locked(const GcPage& page,
   }
 }
 
-bool sweep_chunk_locked(size_t budget_bytes,
-                        std::vector<void*>& pending_releases) {
+bool sweep_chunk_locked(size_t budget_bytes) {
   size_t steps = 0;
   size_t touched = 0;
   size_t bitmap_words = 0;
@@ -4488,8 +4474,7 @@ bool sweep_chunk_locked(size_t budget_bytes,
           (!holds_registered_payloads || h0_shared_table != nullptr)) {
         const size_t payload_bytes = page->live_payload_bytes;
         if (h0_shared_table != nullptr) {
-          release_h0_page_shared_fields_locked(*page, *h0_shared_table,
-                                               pending_releases);
+          release_h0_page_shared_fields_locked(*page, *h0_shared_table);
           touched += payload_bytes;
         }
         // Managed payloads have no destructors, so there is nothing else to run
@@ -6454,10 +6439,6 @@ void run_collection(bool young_only) {
   begin_cycle(young_only);
   cycle_timing.prepare_ns += cycle_ns(prepare_start);
   bool sweeping = false;
-  // Shared-field releases the sweep collected while it held the heap lock. They
-  // are drained after the lock is gone: a final release drops reference counts
-  // and unregisters a root, which needs gc_mutex and the shared-control locks.
-  std::vector<void*> pending_releases;
   for (;;) {
     bool finished = false;
     bool made_progress = false;
@@ -6507,8 +6488,7 @@ void run_collection(bool young_only) {
         made_progress = true;
         if (drained) {
           const CycleClock::time_point sweep_start = CycleClock::now();
-          const bool chunk_done =
-              sweep_chunk_locked(kSweepSliceBytes, pending_releases);
+          const bool chunk_done = sweep_chunk_locked(kSweepSliceBytes);
           cycle_timing.sweep_ns += cycle_ns(sweep_start);
           if (chunk_done) {
             const CycleClock::time_point finish_start = CycleClock::now();
@@ -6521,10 +6501,6 @@ void run_collection(bool young_only) {
         }
       }
     }
-    // Outside the heap lock: the batch was copied out of pages the sweep has
-    // already accounted for, so nothing here reads collector storage.
-    for (void* value : pending_releases) nrq_memory_shared_release(value);
-    pending_releases.clear();
     if (finished) return;
     if (!made_progress) std::this_thread::yield();
   }
@@ -8819,53 +8795,6 @@ void nrq_gc_root_register_array(void* data, size_t count, size_t element_size,
   } catch (...) {
     nrq_runtime_fatal("GC array-root registration failed to allocate metadata");
   }
-}
-
-void nrq_gc_root_register_external(void* object, size_t object_size,
-                                   const size_t* reference_offsets,
-                                   size_t reference_count) {
-  if (!object) return;
-  if (object_size == 0 || reference_count == 0 || !reference_offsets)
-    nrq_runtime_fatal(
-        "GC external root registration received an invalid descriptor");
-  for (size_t index = 0; index < reference_count; ++index) {
-    const size_t offset = reference_offsets[index];
-    if (offset > object_size || sizeof(void*) > object_size - offset)
-      nrq_runtime_fatal(
-          "GC external root registration contains an out-of-range pointer offset");
-  }
-  const nrq_object_layout* layout = root_layout(
-      object_size, object_size, 0, reference_offsets, reference_count);
-  if (!layout)
-    nrq_runtime_fatal(
-        "GC external root registration received an undescribable layout");
-  // The global table is the only place this storage can be described: a shadow
-  // stack push would be truncated when the allocating activation ends, and the
-  // final release may run on a different thread, which cannot pop another
-  // thread's stack.
-  HeapLockGuard lock(gc_mutex);
-  auto found = roots.find(object);
-  if (found != roots.end()) {
-    if (found->second.references == SIZE_MAX)
-      nrq_runtime_fatal("GC external root registration count overflow");
-    ++found->second.references;
-    return;
-  }
-  try {
-    RootInfo root;
-    root.references = 1;
-    root.object_size = object_size;
-    root.layout = layout;
-    roots.emplace(object, std::move(root));
-  } catch (...) {
-    nrq_runtime_fatal(
-        "GC external root registration failed to allocate metadata");
-  }
-  // A registration that arrives while a cycle runs is not part of the root
-  // snapshot that already happened, so its referents are marked here.
-  const CollectionPhase phase = collection_phase.load(std::memory_order_acquire);
-  if (phase == CollectionPhase::Marking || phase == CollectionPhase::Sweeping)
-    mark_root_values_locked(object, layout, 0);
 }
 
 void nrq_gc_root_clear_array_references(void* data, size_t count,

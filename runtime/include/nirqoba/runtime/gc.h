@@ -276,16 +276,6 @@ void nrq_gc_root_clear_array_references(void* data, size_t count,
 void nrq_gc_root_register_array(void* data, size_t count, size_t element_size,
                                 const size_t* reference_offsets,
                                 size_t reference_count);
-// Registers externally owned storage as a typed root region. Unlike a root
-// slot, the registration lives in the collector's global root table instead of
-// the calling thread's shadow stack: it survives the allocating activation, and
-// its owner may unregister it from any thread. `object` is both the scanned
-// address and the base the reference offsets are relative to, so the descriptor
-// describes the payload itself. Registering the same address again adds one
-// reference, exactly like an array root.
-void nrq_gc_root_register_external(void* object, size_t object_size,
-                                   const size_t* reference_offsets,
-                                   size_t reference_count);
 // Ordinary root slots must be unregistered by a thread that registered them.
 // Repeated array roots are external storage and may be unregistered by owner.
 void nrq_gc_root_unregister(void** slot);
