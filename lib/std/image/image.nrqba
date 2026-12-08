@@ -1,0 +1,129 @@
+module image;
+
+import list;
+import result;
+
+// Opt-in PNG/JPEG/BMP image decoding backed by `nirqoba_image` (`stb_image`).
+// Decodes to normalized 4-channel RGBA8 and copies pixels into CDMM-owned
+// storage immediately before releasing the temporary `stbi` buffer.
+
+extern "C" __cdecl int32 function nrq_image_load_file(
+    ptr byte path,
+    ptr int32 out_w,
+    ptr int32 out_h,
+    ptr int32 out_channels,
+    ptr ptr void out_rgba,
+    ptr ptr void out_err
+);
+extern "C" __cdecl int32 function nrq_image_load_memory(
+    ptr void data,
+    int32 byte_len,
+    ptr int32 out_w,
+    ptr int32 out_h,
+    ptr int32 out_channels,
+    ptr ptr void out_rgba,
+    ptr ptr void out_err
+);
+extern "C" __cdecl uint8 function nrq_image_byte_at(ptr void rgba, int64 index);
+extern "C" __cdecl void function nrq_image_free(ptr void rgba);
+extern "C" __cdecl string function nrq_image_cstr_view(ptr void err);
+extern "C" __cdecl void function nrq_image_free_err(ptr void err);
+
+string_owned function take_err(ptr void raw_err) {
+    let string_owned msg = "" + nrq_image_cstr_view(raw_err);
+    if (raw_err != nullptr) {
+        nrq_image_free_err(raw_err);
+    }
+    return msg;
+}
+
+list.List<uint8> function copy_and_free_rgba(ptr void raw_rgba, int32 w, int32 h) {
+    let int total = (w as int) * (h as int) * 4;
+    var list.List<uint8> pixels = list.list_new<uint8>(total);
+    var int i = 0;
+    while (i < total) {
+        list.list_push<uint8>(&pixels, nrq_image_byte_at(raw_rgba, i as int64));
+        i = i + 1;
+    }
+    nrq_image_free(raw_rgba);
+    return pixels;
+}
+
+public class Image {
+    private int32 w;
+    private int32 h;
+    private int32 ch;
+    private list.List<uint8> pixels;
+
+    // Decodes a PNG, JPEG, or BMP file from disk into normalized 4-channel RGBA8.
+    public static function load_file(string path) -> result.Result<Image, string_owned> {
+        var int32 w = 0 as int32;
+        var int32 h = 0 as int32;
+        var int32 ch = 0 as int32;
+        @Nullable var ptr void raw = nullptr;
+        @Nullable var ptr void err = nullptr;
+        let int32 rc = nrq_image_load_file(path, &w, &h, &ch, &raw, &err);
+        if (rc != (0 as int32) || raw == nullptr) {
+            return result.err(take_err(err));
+        }
+        let list.List<uint8> buf = copy_and_free_rgba(raw, w, h);
+        return result.ok(Image {
+            w: w,
+            h: h,
+            ch: ch,
+            pixels: buf
+        });
+    }
+
+    // Decodes an in-memory PNG, JPEG, or BMP byte buffer into normalized RGBA8.
+    public static function load_bytes(borrow ptr list.List<uint8> bytes) -> result.Result<Image, string_owned> {
+        let int len = (*bytes).len;
+        if (len <= 0) {
+            return result.err("" + "empty image byte buffer");
+        }
+        var int32 w = 0 as int32;
+        var int32 h = 0 as int32;
+        var int32 ch = 0 as int32;
+        @Nullable var ptr void raw = nullptr;
+        @Nullable var ptr void err = nullptr;
+        let int32 rc = nrq_image_load_memory(
+            &(*bytes).items[0], len as int32, &w, &h, &ch, &raw, &err
+        );
+        if (rc != (0 as int32) || raw == nullptr) {
+            return result.err(take_err(err));
+        }
+        let list.List<uint8> buf = copy_and_free_rgba(raw, w, h);
+        return result.ok(Image {
+            w: w,
+            h: h,
+            ch: ch,
+            pixels: buf
+        });
+    }
+
+    // Constructs an `Image` directly from an owned RGBA8 byte list.
+    public static function from_rgba(
+        int32 width,
+        int32 height,
+        list.List<uint8> rgba
+    ) -> Image {
+        return Image {
+            w: width,
+            h: height,
+            ch: 4 as int32,
+            pixels: rgba
+        };
+    }
+
+    public int32 function width() {
+        return self.w;
+    }
+
+    public int32 function height() {
+        return self.h;
+    }
+
+    public int32 function channels() {
+        return self.ch;
+    }
+}
