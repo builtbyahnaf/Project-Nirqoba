@@ -1,0 +1,11 @@
+[package]
+name = "audio"
+version = "0.997.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[lib]
+name = "audio"
+path = "audio.nrqba"
+
+[build]
+link_libs = ["nirqoba_audio", "ole32", "winmm"]
