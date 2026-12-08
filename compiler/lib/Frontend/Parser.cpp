@@ -3444,7 +3444,10 @@ ExprPtr Parser::parse_match() {
     error_at(peek(), diag::kExpectedToken,
              "expected '{' to open the 'match' arms");
     synchronize();
-    return nullptr;
+    // parse_match is called from expression context, which requires a non-null
+    // node; a placeholder keeps the already-reported error from becoming a
+    // null dereference in parse_postfix.
+    return make_unique<IntegerLiteralExpr>(match_tok.location, 0);
   }
   advance();  // '{'
 
