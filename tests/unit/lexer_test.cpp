@@ -51,6 +51,19 @@ TEST(LexerTest, LineColumnTracking) {
   ASSERT_EQ(tokens[2].location.column, 5u);
 }
 
+TEST(LexerTest, AU8BomIsNotSourceText) {
+  DiagnosticEngine diag;
+  const std::string text = "\xEF\xBB\xBFint function main() { return 0; }";
+  SourceFile src("bom.nrqba", text);
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_EQ(tokens[0].kind, TokenKind::KwInt);
+  ASSERT_EQ(tokens[0].location.offset, 3u);
+  ASSERT_EQ(tokens[0].location.column, 4u);
+}
+
 TEST(LexerTest, EscapeHandling) {
   DiagnosticEngine diag;
   SourceFile src("escapes.nrqba", "\"Hello\\n\\t\\r\\\\\\\"World\"");

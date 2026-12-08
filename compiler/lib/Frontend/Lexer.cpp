@@ -36,6 +36,13 @@ bool is_binary_digit(char c) { return c == '0' || c == '1'; }
 }  // namespace
 
 vector<Token> Lexer::tokenize() {
+  // A UTF-8 byte-order mark is an encoding signature, not source text. Without
+  // this it lexes as three unexpected characters before the first token.
+  if (source_text_.size() >= 3 &&
+      static_cast<unsigned char>(source_text_[0]) == 0xEF &&
+      static_cast<unsigned char>(source_text_[1]) == 0xBB &&
+      static_cast<unsigned char>(source_text_[2]) == 0xBF)
+    offset_ = 3;
   vector<Token> tokens;
   while (true) {
     skip_trivia();
