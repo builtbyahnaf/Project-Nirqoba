@@ -6767,7 +6767,13 @@ GcPage* create_headerless_page_locked(const nrq_object_layout* layout,
   const size_t state_bytes = page->capacity / slot;
   if (!page->h0_states || page->h0_state_capacity < state_bytes) {
     page->h0_states.reset(new (std::nothrow) uint8_t[state_bytes]());
-    if (!page->h0_states) return nullptr;
+    if (!page->h0_states) {
+      // The page struct is destroyed with `new_page`, but its storage comes from
+      // the region rather than the struct, so the backing must be released here
+      // or the whole page is leaked.
+      release_page_backing_locked(*page);
+      return nullptr;
+    }
     page->h0_state_capacity = state_bytes;
   }
   try {
