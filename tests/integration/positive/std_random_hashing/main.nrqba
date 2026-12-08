@@ -1,0 +1,76 @@
+import random;
+import list;
+
+int function main() {
+    // Deterministic Xoshiro256** repeatability from seed.
+    var random.Rng a = random.Rng.from_seed(1337 as uint64);
+    var random.Rng b = random.Rng.from_seed(1337 as uint64);
+    var random.Rng c = random.Rng.from_seed(7331 as uint64);
+    let uint64 a0 = a.next_u64();
+    let uint64 b0 = b.next_u64();
+    let uint64 c0 = c.next_u64();
+    print(a0 == b0);
+    print(a0 != c0);
+
+    // Entropy-seeded PRNG produces valid draws.
+    var random.Rng ent = random.Rng.from_entropy();
+    let double ef = ent.next_float();
+    print(ef >= 0.0 && ef < 1.0);
+
+    // Unbiased inclusive range [10, 20] and float range [-5.0, 5.0).
+    var bool int_ok = true;
+    var bool flt_ok = true;
+    var bool saw_min = false;
+    var bool saw_max = false;
+    var int i = 0;
+    while (i < 256) {
+        let int64 v = a.next_int(10 as int64, 20 as int64);
+        if (v < (10 as int64) || v > (20 as int64)) {
+            int_ok = false;
+        }
+        if (v == (10 as int64)) { saw_min = true; }
+        if (v == (20 as int64)) { saw_max = true; }
+        let double f = a.next_float_range(0.0 - 5.0, 5.0);
+        if (f < (0.0 - 5.0) || f >= 5.0) {
+            flt_ok = false;
+        }
+        i = i + 1;
+    }
+    print(int_ok && saw_min && saw_max);
+    print(flt_ok);
+    print(a.next_bool(0.0) == false && a.next_bool(1.0) == true);
+
+    // Fisher-Yates shuffle preserves exact element sum & count.
+    var list.List<int> deck = list.list_new<int>(16);
+    var int k = 1;
+    while (k <= 16) {
+        list.list_push<int>(&deck, k);
+        k = k + 1;
+    }
+    a.shuffle_ints(&deck);
+    random.shuffle<int>(&a, &deck);
+    var int sum = 0;
+    var int idx = 0;
+    while (idx < list.list_len<int>(&deck)) {
+        sum = sum + list.list_get<int>(&deck, idx);
+        idx = idx + 1;
+    }
+    print(sum == 136);
+
+    // SplitMix64 & FNV-1a 64-bit golden hashes.
+    print(random.splitmix64(42 as uint64) == random.splitmix64(42 as uint64));
+    print(random.splitmix64(42 as uint64) != random.splitmix64(43 as uint64));
+    print(random.fnv1a_64("") == (14695981039346656037 as uint64));
+    print(random.fnv1a_64("foobar") == (9625390261332436968 as uint64));
+
+    var list.List<uint8> fb = list.list_new<uint8>(6);
+    list.list_push<uint8>(&fb, 102 as uint8); // f
+    list.list_push<uint8>(&fb, 111 as uint8); // o
+    list.list_push<uint8>(&fb, 111 as uint8); // o
+    list.list_push<uint8>(&fb, 98 as uint8);  // b
+    list.list_push<uint8>(&fb, 97 as uint8);  // a
+    list.list_push<uint8>(&fb, 114 as uint8); // r
+    print(random.fnv1a_64_bytes(&fb) == random.fnv1a_64("foobar"));
+    print("random_ok");
+    return 0;
+}
