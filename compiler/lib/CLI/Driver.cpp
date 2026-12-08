@@ -202,7 +202,10 @@ static bool write_scaffold_file(const fs::path& path, const string& contents,
 }
 
 static int create_project(const string& directory) {
-  const fs::path root(directory);
+  fs::path root(directory);
+  // `nirqoba new myproj/` names the same directory as `myproj`; without this
+  // the empty filename makes the package name fall back to "project".
+  if (root.filename().empty()) root = root.parent_path();
   error_code ec;
 
   if (fs::exists(root, ec) && !fs::is_empty(root, ec)) {

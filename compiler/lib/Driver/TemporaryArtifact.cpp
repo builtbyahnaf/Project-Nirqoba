@@ -53,8 +53,13 @@ TemporaryDirectory& TemporaryDirectory::operator=(
 }
 
 fs::path TemporaryDirectory::make_staged_path(const fs::path& final_path) {
-  fs::path directory = final_path.parent_path();
-  string filename = final_path.filename().string();
+  // A trailing separator leaves `filename()` empty while `parent_path()` names
+  // the target itself, which would put the staging directory inside the project
+  // it is staging. Normalize away the separator first.
+  fs::path cleaned = final_path.lexically_normal();
+  if (cleaned.filename().empty()) cleaned = cleaned.parent_path();
+  fs::path directory = cleaned.parent_path();
+  string filename = cleaned.filename().string();
   if (filename.empty()) filename = "project";
 
   const unsigned long long counter = ++g_staged_counter;
