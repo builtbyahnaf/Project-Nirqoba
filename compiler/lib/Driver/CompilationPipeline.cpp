@@ -55,10 +55,18 @@ string get_executable_dir() {
 #ifdef _WIN32
   wchar_t buf[4096] = {};
   if (GetModuleFileNameW(nullptr, buf, 4096) != 0) {
-    string path;
-    for (int i = 0; buf[i]; ++i) path.push_back(static_cast<char>(buf[i]));
-    auto sep = path.find_last_of("/\\");
-    if (sep != string::npos) return path.substr(0, sep);
+    // The path is UTF-16; widen each character to the byte it actually needs
+    // instead of truncating non-ASCII directory names to their low byte.
+    const int length = static_cast<int>(wcslen(buf));
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, buf, length, nullptr, 0,
+                                           nullptr, nullptr);
+    if (needed > 0) {
+      string path(static_cast<size_t>(needed), '\0');
+      WideCharToMultiByte(CP_UTF8, 0, buf, length, path.data(), needed, nullptr,
+                          nullptr);
+      auto sep = path.find_last_of("/\\");
+      if (sep != string::npos) return path.substr(0, sep);
+    }
   }
 #endif
   return ".";

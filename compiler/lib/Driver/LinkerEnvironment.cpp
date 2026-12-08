@@ -57,6 +57,21 @@ static string read_file(const string& path) {
   return buf.str();
 }
 
+// UTF-16 to UTF-8. Casting each wchar_t to char keeps only its low byte, which
+// turns any non-ASCII Windows path into a different path.
+#ifdef _WIN32
+static string to_utf8(const wchar_t* text, size_t length) {
+  if (text == nullptr || length == 0) return {};
+  const int needed = WideCharToMultiByte(
+      CP_UTF8, 0, text, static_cast<int>(length), nullptr, 0, nullptr, nullptr);
+  if (needed <= 0) return {};
+  string result(static_cast<size_t>(needed), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, text, static_cast<int>(length),
+                      result.data(), needed, nullptr, nullptr);
+  return result;
+}
+#endif
+
 // Best-effort: walk up from the executable's directory to find the repo root
 // (the directory containing toolchain/versions.lock.json). Returns empty if
 // not found.
@@ -65,9 +80,7 @@ static string find_repo_root() {
 #ifdef _WIN32
   wchar_t buf[4096] = {};
   if (GetModuleFileNameW(nullptr, buf, 4096) == 0) return {};
-  // Convert to narrow string (ASCII/UTF-8 paths on our build machine).
-  string path;
-  for (int i = 0; buf[i]; ++i) path.push_back(static_cast<char>(buf[i]));
+  string path = to_utf8(buf, wcslen(buf));
   // Walk up to find the directory containing toolchain/
   while (!path.empty()) {
     const auto sep = path.find_last_of("/\\");
