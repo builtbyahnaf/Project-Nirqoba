@@ -1,0 +1,57 @@
+// A reference that only travels through an ADT construction, an aggregate pack or
+// an extraction is still a live reference: the value carrying it is what a
+// collection sees, so the slot behind it has to stay registered. A payload's drop
+// body can allocate and collect, so its call is a collection point too.
+struct Node {
+    int value;
+}
+
+struct Wrap {
+    managed<Node> node;
+    int tag;
+}
+
+enum Holder {
+    Filled(managed<Node>),
+    Empty
+}
+
+struct Noisy {
+    int id;
+}
+
+impl Drop for Noisy {
+    void function drop() {
+        var spare = array.allocate<Node>(1);
+        spare[0].value = 900;
+        gc.collect();
+        print(self.id);
+    }
+}
+
+managed<Node> function make_node(int value) {
+    var node = array.allocate<Node>(1);
+    node[0].value = value;
+    return node;
+}
+
+int function main() {
+    var holder = Holder.Filled(make_node(701));
+    gc.collect();
+    switch (holder) {
+        case Holder.Filled(node): { print(node[0].value); }
+        case Holder.Empty: { print(0); }
+    }
+
+    var wrap = Wrap { node: make_node(702), tag: 9 };
+    gc.collect();
+    print(wrap.node[0].value);
+    print(wrap.tag);
+
+    var held = make_node(703);
+    {
+        let Noisy noisy = Noisy { id: 55 };
+    }
+    print(held[0].value);
+    return 0;
+}

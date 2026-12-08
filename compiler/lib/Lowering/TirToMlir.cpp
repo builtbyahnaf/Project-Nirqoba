@@ -1186,7 +1186,7 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "memory.manual_allocate", "memory.deallocate", "memory.manual_release",
       "memory.reallocate", "memory.shared_allocate",
       "memory.shared_retain",
-      "memory.shared_release", "memory.shared_count", "memory.secure_allocate",
+      "memory.shared_count", "memory.secure_allocate",
       "memory.secure_release", "memory.secure_zero", "memory.start_ref_count",
       "memory.stop_ref_count", "memory.pin", "memory.unpin", "memory.map_file",
       "memory.unmap_file", "memory.mapping_size", "memory.mapped_read",
@@ -1211,7 +1211,7 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "string.byte_at",
       "string.from_int",
       "string.from_float", "string.to_int", "string.to_float",
-      "aggregate.owned_drop", "file.open", "file.close", "file.write",
+      "file.open", "file.close", "file.write",
       "file.read", "file.read_text", "file.read_text_owned",
       "file.free_text", "file.text_live_count", "file.write_text",
       "file.append_text",
@@ -1220,10 +1220,17 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "fs.modified_time", "fs.last_error",
       "socket.connect", "socket.close", "socket.send",
       "socket.receive", "system.exit", "env.exit", "panic", "runtime.assert_failed",
+      // `aggregate.owned_drop`, `memory.shared_release`, `task.yield` and
+      // `task.sleep` are deliberately absent: the first two run a payload's drop
+      // (arbitrary user code, which may allocate and collect), and the last two
+      // switch coroutines, so another task's collection can run while this frame
+      // is parked. Treating them as collection-free let their callers drop the
+      // roots of live values.
+      //
       // Scheduler telemetry, task handle, and coroutine state transitions.
       "task.configure", "task.is_initialized", "task.cpu_workers",
       "task.io_workers", "task.completed_count", "task.active_count",
-      "task.shutdown", "task.sleep", "task.io_work", "task.yield",
+      "task.shutdown", "task.io_work",
       "task.cancel", "task.fail", "task.is_cancelled", "task.status",
       "task.error_code", "task.cancel_scope", "task.scope_error",
       "task.release", "task.__await_prepare_stmt", "task.__await_prepare_val",
@@ -1682,20 +1689,84 @@ static GcRootPlan analyze_gc_root_plan(
   // order attributes every address: no fixpoint, and no rescanning the function once
   // per slot to find the derivations.
   std::unordered_map<int, int> slot_of_address;
+  // A value can name more than one slot: an aggregate packed from two managed
+  // fields keeps both of them alive, and a projection of it names the same set.
+  std::unordered_map<int, std::unordered_set<int>> slot_of_candidate;
+  auto attribute = [&](int value, int slot) {
+    if (value < 0 || slot < 0) return;
+    slot_of_candidate[value].insert(slot);
+  };
+  auto forward_slots = [&](int source, int value) {
+    if (value < 0) return;
+    const auto found = slot_of_candidate.find(source);
+    if (found == slot_of_candidate.end()) return;
+    auto& target = slot_of_candidate[value];
+    target.insert(found->second.begin(), found->second.end());
+  };
+  // One pass in program order attributes every address and every reference that
+  // only travels through another value: TIR values are SSA, so a derivation can
+  // only name a value defined before it.
   for (const tir::Op& op : operations) {
     if (!op.result.is_valid()) continue;
-    if (op.kind == tir::OpKind::Alloca &&
+    // Both slot forms are roots when their storage can hold a managed reference.
+    if ((op.kind == tir::OpKind::Alloca ||
+         op.kind == tir::OpKind::ArrayAlloca) &&
         (collect_has_managed_reference(op.result.type) ||
          collector_cell_slots.count(op.result.id) != 0)) {
       slot_of_address.emplace(op.result.id, op.result.id);
+      attribute(op.result.id, op.result.id);
       continue;
     }
-    if (op.kind != tir::OpKind::GetElementPtr) continue;
-    ++stats.address_scans;
-    const auto source = slot_of_address.find(op.lhs.id);
-    if (source == slot_of_address.end()) continue;
-    slot_of_address.emplace(op.result.id, source->second);
-    ++stats.address_derivations;
+    // An address derived from a slot names part of it: a field, an element, the
+    // frame slot an `&value` takes, or one column of a container whose payload
+    // the value points at. A load through any of them still needs its slot.
+    if (op.kind == tir::OpKind::GetElementPtr ||
+        op.kind == tir::OpKind::AddressOf ||
+        op.kind == tir::OpKind::SoaColumnPtr) {
+      ++stats.address_scans;
+      const int source = op.kind == tir::OpKind::GetElementPtr
+                             ? op.lhs.id
+                             : (op.kind == tir::OpKind::AddressOf ? op.operand.id
+                                                                  : op.lhs.id);
+      const auto direct = slot_of_address.find(source);
+      if (direct != slot_of_address.end()) {
+        slot_of_address.emplace(op.result.id, direct->second);
+        attribute(op.result.id, direct->second);
+        ++stats.address_derivations;
+        continue;
+      }
+      // A container is named by the value loaded out of its slot, not by the
+      // slot's address, so a column of it keeps that slot alive.
+      forward_slots(source, op.result.id);
+      continue;
+    }
+    // Liveness tracks values, not references: a load whose result only travels
+    // through a move, a cast, an aggregate pack or an ADT construction is dead as
+    // soon as it is forwarded, and the value that carries the reference onwards is
+    // what a collection point sees. Every op that only passes its reference
+    // through therefore inherits the slot set of its source.
+    switch (op.kind) {
+      case tir::OpKind::Load: {
+        const auto source = slot_of_address.find(op.lhs.id);
+        if (source == slot_of_address.end()) break;
+        attribute(op.result.id, source->second);
+        ++stats.loads;
+        break;
+      }
+      case tir::OpKind::Move:
+      case tir::OpKind::Cast:
+      case tir::OpKind::AggregateExtract:
+      case tir::OpKind::AdtProject:
+        forward_slots(op.operand.id, op.result.id);
+        break;
+      case tir::OpKind::AggregatePack:
+      case tir::OpKind::AdtConstruct:
+        for (const tir::Value& element : op.aggregate_elements)
+          forward_slots(element.id, op.result.id);
+        break;
+      default:
+        break;
+    }
   }
 
   // Slot -> every address that names part of it, kept in program order so the
@@ -1706,28 +1777,13 @@ static GcRootPlan analyze_gc_root_plan(
 
   for (const auto& entry : slot_addresses) stats.slot_addresses += entry.second.size();
 
-  // A value loaded out of a slot keeps the object alive only while its source slot
-  // still holds the reference, so a slot has to stay registered as long as any
-  // address of it, or any value loaded from it, is live at a collection point.
-  // Asking liveness once per candidate made this quadratic; instead every address
-  // and load is mapped to its slot once, and the live sets at the collection points
-  // decide which slots are needed.
-  std::unordered_map<int, int> slot_of_candidate;
-  for (const auto& entry : slot_of_address) slot_of_candidate.emplace(entry.first, entry.second);
-  for (const tir::Op& op : operations) {
-    if (op.kind != tir::OpKind::Load || !op.result.is_valid()) continue;
-    const auto source = slot_of_address.find(op.lhs.id);
-    if (source == slot_of_address.end()) continue;
-    slot_of_candidate.emplace(op.result.id, source->second);
-    ++stats.loads;
-  }
-
   std::unordered_set<int> needed_slots;
   for (std::size_t point : collection_points) {
     liveness.for_each_live_in(point, [&](int value) {
       ++stats.liveness_probes;
       const auto candidate = slot_of_candidate.find(value);
-      if (candidate != slot_of_candidate.end()) needed_slots.insert(candidate->second);
+      if (candidate == slot_of_candidate.end()) return;
+      needed_slots.insert(candidate->second.begin(), candidate->second.end());
     });
   }
 
