@@ -9125,22 +9125,18 @@ void nrq_gc_collect_minor(void) {
 void nrq_gc_set_generational(int32_t enabled) {
   HeapLockGuard lock(gc_mutex);
   if (enabled) {
-    // Raise the derived switch first: a mutator that still sees the switch raised
-    // after generations are turned off only records extra entries.
-    std::atomic_ref<uint64_t>(nrq_gc_inline_config.packed_state)
-        .fetch_or(uint64_t{NRQ_GC_INLINE_GATE_STORE_BARRIER_BIT},
-                  std::memory_order_acq_rel);
-    std::atomic_ref<uint32_t>(nrq_gc_inline_config.store_barrier)
-        .store(1u, std::memory_order_release);
-    store_barrier_active.store(true, std::memory_order_release);
+    // Turn the collection switch on first, then raise both barrier flags
+    // together. Raising only `store_barrier_active` leaves
+    // `generational_barrier_active` false, so `remember_young_locked` and
+    // `defer_remembered_locked` drop every old-to-young edge until the first
+    // collection cycle happens to raise it.
     generational_collection_enabled.store(true, std::memory_order_relaxed);
+    raise_store_barrier();
     refresh_inline_config_locked();
     return;
   }
-  store_barrier_active.store(false, std::memory_order_release);
-  std::atomic_ref<uint32_t>(nrq_gc_inline_config.store_barrier)
-      .store(0u, std::memory_order_release);
   generational_collection_enabled.store(false, std::memory_order_relaxed);
+  lower_store_barrier();
   refresh_inline_config_locked();
 }
 
