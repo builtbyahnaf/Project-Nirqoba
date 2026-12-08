@@ -2246,7 +2246,13 @@ int32_t nrq_arena_destroy(void* handle) {
   if (allocator->kind() != NRQ_ALLOCATOR_ARENA &&
       allocator->kind() != NRQ_ALLOCATOR_POOL)
     return 0;
+  // The same selection guards `nrq_allocator_destroy` applies: an arena that is
+  // the process-wide default, or that a thread still has selected, would leave
+  // those selectors pointing at a freed allocator the next allocation follows.
+  if (policy_default_allocator == allocator) return 0;
   if (allocator->in_flight_operations() != 0) return 0;
+  auto selected = selected_counts.find(allocator);
+  if (selected != selected_counts.end() && selected->second != 0) return 0;
   if (!erase_arena_allocations_locked(allocator)) return 0;
   allocator->reset_serialized();
   allocator_handles.erase(found);

@@ -1306,3 +1306,18 @@ TEST(AllocatorTest, GeneralHeapSupportsConcurrentAllocateWriteAndRelease) {
   ASSERT_EQ(failures.load(), 0);
   ASSERT_EQ(nrq_allocator_destroy(allocator), int32_t{1});
 }
+
+// Destroying the arena the process selected as its default would leave every
+// later explicit allocation following freed storage, so the destroy is refused
+// while it is selected and accepted once the default is restored.
+TEST(AllocatorTest, RefusesToDestroyTheDefaultArena) {
+  void* arena = nrq_allocator_create(NRQ_ALLOCATOR_ARENA, 64 * 1024);
+  ASSERT_NE(arena, nullptr);
+  void* previous = nrq_memory_set_default_allocator(arena);
+  EXPECT_EQ(nrq_arena_destroy(arena), 0);
+  // The refusal leaves the arena usable rather than half destroyed.
+  void* block = nrq_arena_allocate(arena, 32, 8);
+  ASSERT_NE(block, nullptr);
+  nrq_memory_set_default_allocator(previous);
+  EXPECT_EQ(nrq_arena_destroy(arena), 1);
+}
