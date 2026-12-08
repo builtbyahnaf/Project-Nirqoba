@@ -88,7 +88,10 @@ bool TemporaryDirectory::publish() {
   bool removed_empty_target = false;
   if (fs::exists(final_path_, error)) {
     // The caller checked for a non-empty target before staging. Recheck here so
-    // a concurrently created project cannot be replaced.
+    // a concurrently created project cannot be replaced. Only a directory may
+    // be replaced: a 0-byte regular file is also "empty" to `is_empty`, and
+    // deleting it would destroy a file the caller already had.
+    if (!fs::is_directory(final_path_, error) || error) return false;
     if (!fs::is_empty(final_path_, error) || error) return false;
     if (!fs::remove(final_path_, error) || error) return false;
     removed_empty_target = true;
