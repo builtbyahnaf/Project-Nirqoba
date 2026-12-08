@@ -128,3 +128,69 @@ public bool function is_file(string path) {
 public bool function is_dir(string path) {
     return nrq_fs_is_dir(path) != (0 as int32);
 }
+
+
+// Creates a single directory at `path`.
+public result.Result<bool, int> function create_dir(string path) {
+    let int32 status = nrq_fs_create_dir(path);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}
+
+// Recursively creates `path` and all missing parent directories.
+public result.Result<bool, int> function create_dir_all(string path) {
+    let int32 status = nrq_fs_create_dir_all(path);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}
+
+// Removes a file at `path`.
+public result.Result<bool, int> function remove_file(string path) {
+    let int32 status = nrq_fs_remove_file(path);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}
+
+// Removes an empty directory at `path`.
+public result.Result<bool, int> function remove_dir(string path) {
+    let int32 status = nrq_fs_remove_dir(path);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}
+
+// Renames or moves `src` to `dst`, replacing an existing target file.
+public result.Result<bool, int> function rename(string src, string dst) {
+    let int32 status = nrq_fs_rename(src, dst);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}
+
+// Lists directory entry names in `path` (excluding `.` and `..`).
+public result.Result<list.List<string_owned>, int> function list_dir(string path) {
+    @Nullable var ptr void raw_list = nullptr;
+    var int64 count = 0 as int64;
+    let int32 status = nrq_fs_list_dir_open(path, &raw_list, &count);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    let int n = count as int;
+    var list.List<string_owned> out = list.list_new<string_owned>(n);
+    var int i = 0;
+    while (i < n) {
+        let string entry = nrq_fs_list_dir_entry(raw_list, i as int64);
+        list.list_push<string_owned>(&out, "" + entry);
+        i = i + 1;
+    }
+    nrq_fs_list_dir_free(raw_list);
+    return result.ok(out);
+}
