@@ -170,4 +170,146 @@ public class JsonDocument {
         list.list_set<int32>(&self.child_count, obj_id as int, cur_len + (1 as int32));
         return true;
     }
+
+    bool function valid_id(int32 id) {
+        return id >= (0 as int32) && (id as int) < list.list_len<int32>(&self.kinds);
+    }
+
+    public int32 function kind(int32 id) {
+        if (!self.valid_id(id)) {
+            return JSON_NONE;
+        }
+        return list.list_get<int32>(&self.kinds, id as int);
+    }
+
+    public bool function is_null(int32 id) {
+        return self.kind(id) == JSON_NULL;
+    }
+
+    public bool function is_bool(int32 id) {
+        return self.kind(id) == JSON_BOOL;
+    }
+
+    public bool function is_number(int32 id) {
+        return self.kind(id) == JSON_NUMBER;
+    }
+
+    public bool function is_string(int32 id) {
+        return self.kind(id) == JSON_STRING;
+    }
+
+    public bool function is_array(int32 id) {
+        return self.kind(id) == JSON_ARRAY;
+    }
+
+    public bool function is_object(int32 id) {
+        return self.kind(id) == JSON_OBJECT;
+    }
+
+    public bool function as_bool(int32 id) {
+        if (!self.is_bool(id)) {
+            return false;
+        }
+        return list.list_get<bool>(&self.bool_vals, id as int);
+    }
+
+    public double function as_number(int32 id) {
+        if (!self.is_number(id)) {
+            return 0.0;
+        }
+        return list.list_get<double>(&self.num_vals, id as int);
+    }
+
+    public int64 function as_int(int32 id) {
+        if (!self.is_number(id)) {
+            return 0 as int64;
+        }
+        return list.list_get<double>(&self.num_vals, id as int) as int64;
+    }
+
+    public string function as_string(int32 id) {
+        if (!self.is_string(id)) {
+            return "";
+        }
+        return string.at(&self.str_vals, id as int);
+    }
+
+    public int32 function len(int32 id) {
+        let int32 k = self.kind(id);
+        if (k == JSON_ARRAY || k == JSON_OBJECT) {
+            return list.list_get<int32>(&self.child_count, id as int);
+        }
+        if (k == JSON_STRING) {
+            return string.at(&self.str_vals, id as int).length as int32;
+        }
+        return 0 as int32;
+    }
+
+    public int32 function first_child_of(int32 id) {
+        if (!self.valid_id(id)) {
+            return JSON_NONE;
+        }
+        return list.list_get<int32>(&self.first_child, id as int);
+    }
+
+    public int32 function next_sibling_of(int32 id) {
+        if (!self.valid_id(id)) {
+            return JSON_NONE;
+        }
+        return list.list_get<int32>(&self.next_sibling, id as int);
+    }
+
+    public string function entry_key(int32 id) {
+        if (!self.valid_id(id)) {
+            return "";
+        }
+        return string.at(&self.entry_keys, id as int);
+    }
+
+    public int32 function get(int32 obj_id, string key) {
+        if (!self.is_object(obj_id)) {
+            return JSON_NONE;
+        }
+        var int32 cur = list.list_get<int32>(&self.first_child, obj_id as int);
+        while (cur != JSON_NONE) {
+            if (string.at(&self.entry_keys, cur as int) == key) {
+                return cur;
+            }
+            cur = list.list_get<int32>(&self.next_sibling, cur as int);
+        }
+        return JSON_NONE;
+    }
+
+    public bool function has_key(int32 obj_id, string key) {
+        return self.get(obj_id, key) != JSON_NONE;
+    }
+
+    public int32 function at(int32 container_id, int32 index) {
+        let int32 k = self.kind(container_id);
+        if ((k != JSON_ARRAY && k != JSON_OBJECT) || index < (0 as int32)) {
+            return JSON_NONE;
+        }
+        var int32 cur = list.list_get<int32>(&self.first_child, container_id as int);
+        var int32 i = 0 as int32;
+        while (cur != JSON_NONE) {
+            if (i == index) {
+                return cur;
+            }
+            cur = list.list_get<int32>(&self.next_sibling, cur as int);
+            i = i + (1 as int32);
+        }
+        return JSON_NONE;
+    }
+
+    public string function key_at(int32 obj_id, int32 index) {
+        let int32 child = self.at(obj_id, index);
+        if (child == JSON_NONE) {
+            return "";
+        }
+        return string.at(&self.entry_keys, child as int);
+    }
+
+    public int32 function value_at(int32 obj_id, int32 index) {
+        return self.at(obj_id, index);
+    }
 }
