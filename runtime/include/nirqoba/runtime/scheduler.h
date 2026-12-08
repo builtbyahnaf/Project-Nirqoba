@@ -69,6 +69,12 @@ void* nrq_task_io_work(int64_t milliseconds, int64_t payload);
 void* nrq_task_pending(void);
 void nrq_task_resolve(void* handle, int64_t result_bits);
 void nrq_task_resolve_cancelled(void* handle);
+// Non-blocking resolution: answers 1 when this call moved the token to
+// completed and 0 when it had already been cancelled or completed. The
+// resolver's reference is consumed either way, so a subsystem that queued a
+// token can call this on a waiter that was cancelled in the meantime and then
+// forget the entry.
+int32_t nrq_task_try_resolve(void* handle, int64_t result_bits);
 
 // Timeout regions (`with_timeout(duration) { ... }`). Entering one opens a child
 // scope and arms a timer against the I/O reactor; expiry cancels the scope, so

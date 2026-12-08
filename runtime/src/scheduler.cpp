@@ -1059,11 +1059,18 @@ void* nrq_task_pending(void) {
   return spawn_pending_task();
 }
 
-void nrq_task_resolve(void* handle, int64_t result_bits) {
+int32_t nrq_task_try_resolve(void* handle, int64_t result_bits) {
   Task* task = static_cast<Task*>(handle);
-  if (!task) return;
-  finish_task(task, TaskState::Completed, result_bits, 0);
+  if (!task) return 0;
+  const bool won = finish_task(task, TaskState::Completed, result_bits, 0);
+  // The resolver's reference is consumed either way: a token someone already
+  // cancelled still has to be dropped by whoever holds the queued entry.
   release_task(task);
+  return won ? 1 : 0;
+}
+
+void nrq_task_resolve(void* handle, int64_t result_bits) {
+  nrq_task_try_resolve(handle, result_bits);
 }
 
 void nrq_task_resolve_cancelled(void* handle) {
@@ -1286,6 +1293,10 @@ int32_t suspend_many(void** raw_handles, int64_t count, int32_t any_mode) {
     std::lock_guard<std::mutex> lock(current->mutex);
     current->parked_group = group;
   }
+  // Registration is over: the caller's reference is no longer needed. A handle
+  // that completed during the loop has already released its own, and this is the
+  // last one that could keep the group alive without a parked wait.
+  release_wait_group(group);
   tls_step_status = NRQ_TASK_STEP_SUSPENDED;
   return 1;
 }
@@ -1353,10 +1364,6 @@ int32_t nrq_task_suspend_on(void* target_handle) {
     retain_task(current);
     target->waiters.push_back(current);
   }
-  // Registration is over: the caller's reference is no longer needed. A handle
-  // that completed during the loop has already released its own, and this is the
-  // last one that could keep the group alive without a parked wait.
-  release_wait_group(group);
   tls_step_status = NRQ_TASK_STEP_SUSPENDED;
   return 1;
 }

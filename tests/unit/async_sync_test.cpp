@@ -137,3 +137,45 @@ TEST(AsyncSyncTest, ConcurrentPermitAccountingStaysExact) {
   nrq_amutex_release(mutex);
   shutdown();
 }
+TEST(AsyncSyncTest, CancelledMutexWaiterDoesNotStrandTheLock) {
+  nrq_amutex* mutex = nrq_amutex_create();
+  void* holder = nrq_amutex_lock(mutex);
+  EXPECT_TRUE(token_done(holder));
+
+  void* cancelled = nrq_amutex_lock(mutex);
+  EXPECT_FALSE(token_done(cancelled));
+  nrq_task_cancel(cancelled);
+  EXPECT_EQ(nrq_task_status(cancelled), int64_t{NRQ_TASK_STATUS_CANCELLED});
+
+  // The queue head is a dead token. Handing the lock to it would leave the
+  // mutex held forever, so the unlock has to skip it and drop the lock.
+  nrq_amutex_unlock(mutex);
+  EXPECT_EQ(nrq_amutex_is_locked(mutex), 0);
+  EXPECT_EQ(nrq_amutex_try_lock(mutex), 1);
+  nrq_amutex_unlock(mutex);
+
+  nrq_task_release(holder);
+  nrq_task_release(cancelled);
+  nrq_amutex_release(mutex);
+  shutdown();
+}
+
+TEST(AsyncSyncTest, CancelledSemaphoreWaiterDoesNotEatThePermit) {
+  nrq_asem* semaphore = nrq_asem_create(1);
+  void* first = nrq_asem_acquire(semaphore);
+  EXPECT_TRUE(token_done(first));
+
+  void* cancelled = nrq_asem_acquire(semaphore);
+  EXPECT_FALSE(token_done(cancelled));
+  nrq_task_cancel(cancelled);
+
+  // The release must not hand the permit to a waiter that can never take it.
+  nrq_asem_release(semaphore);
+  EXPECT_EQ(nrq_asem_count(semaphore), int64_t{1});
+  EXPECT_EQ(nrq_asem_try_acquire(semaphore), 1);
+
+  nrq_task_release(first);
+  nrq_task_release(cancelled);
+  nrq_asem_destroy(semaphore);
+  shutdown();
+}

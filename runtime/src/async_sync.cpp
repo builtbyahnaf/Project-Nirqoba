@@ -55,19 +55,24 @@ int32_t nrq_amutex_try_lock(nrq_amutex* mutex) {
 
 void nrq_amutex_unlock(nrq_amutex* mutex) {
   if (mutex == nullptr) return;
-  void* next = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(mutex->mutex);
-    if (!mutex->locked) return;
-    if (!mutex->waiters.empty()) {
+  for (;;) {
+    void* next = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(mutex->mutex);
+      if (!mutex->locked) return;
+      if (mutex->waiters.empty()) {
+        mutex->locked = false;
+        return;
+      }
       next = mutex->waiters.front();
       mutex->waiters.pop_front();
       // The lock stays held: it simply changes hands.
-    } else {
-      mutex->locked = false;
     }
+    // A waiter that was cancelled before it could be handed the lock never runs,
+    // so resolving it does nothing and the lock would be stranded. Skip to the
+    // next waiter instead, and only drop the lock once the queue is empty.
+    if (nrq_task_try_resolve(next, 1) != 0) return;
   }
-  if (next != nullptr) nrq_task_resolve(next, 1);
 }
 
 int32_t nrq_amutex_is_locked(nrq_amutex* mutex) {
@@ -121,18 +126,22 @@ int32_t nrq_asem_try_acquire(nrq_asem* semaphore) {
 
 void nrq_asem_release(nrq_asem* semaphore) {
   if (semaphore == nullptr) return;
-  void* next = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(semaphore->mutex);
-    if (!semaphore->waiters.empty()) {
+  for (;;) {
+    void* next = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(semaphore->mutex);
+      if (semaphore->waiters.empty()) {
+        ++semaphore->permits;
+        return;
+      }
       next = semaphore->waiters.front();
       semaphore->waiters.pop_front();
       // The permit goes straight to the waiter instead of being counted first.
-    } else {
-      ++semaphore->permits;
     }
+    // A cancelled waiter cannot take the permit, and the count must not lose it:
+    // keep looking for one that can, then fall back to a counted permit.
+    if (nrq_task_try_resolve(next, 1) != 0) return;
   }
-  if (next != nullptr) nrq_task_resolve(next, 1);
 }
 
 int64_t nrq_asem_count(nrq_asem* semaphore) {
