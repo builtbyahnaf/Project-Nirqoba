@@ -310,3 +310,79 @@ impl Drop for Statement {
         }
     }
 }
+
+public class Database {
+    private ptr void handle;
+
+    public static function open(string path) -> result.Result<Database, SqliteError> {
+        @Nullable var ptr void raw_db = nullptr;
+        var int32 code = 0 as int32;
+        @Nullable var ptr void msg = nullptr;
+        let int32 rc = nrq_sqlite_open(path, &raw_db, &code, &msg);
+        if (rc != (0 as int32) || raw_db == nullptr) {
+            return result.err(make_error(code, msg));
+        }
+        return result.ok(Database { handle: raw_db });
+    }
+
+    public static function open_memory() -> result.Result<Database, SqliteError> {
+        return Database.open(":memory:");
+    }
+
+    public result.Result<bool, SqliteError> function exec(string sql) {
+        var int32 code = 0 as int32;
+        @Nullable var ptr void msg = nullptr;
+        let int32 rc = nrq_sqlite_exec(self.handle, sql, &code, &msg);
+        if (rc != (0 as int32)) {
+            return result.err(make_error(code, msg));
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<Statement, SqliteError> function prepare(string sql) {
+        @Nullable var ptr void raw_stmt = nullptr;
+        var int32 code = 0 as int32;
+        @Nullable var ptr void msg = nullptr;
+        let int32 rc = nrq_sqlite_prepare(self.handle, sql, &raw_stmt, &code, &msg);
+        if (rc != (0 as int32) || raw_stmt == nullptr) {
+            return result.err(make_error(code, msg));
+        }
+        return result.ok(Statement { handle: raw_stmt });
+    }
+
+    public result.Result<bool, SqliteError> function begin_tx() {
+        return self.exec("BEGIN TRANSACTION;");
+    }
+
+    public result.Result<bool, SqliteError> function commit() {
+        return self.exec("COMMIT;");
+    }
+
+    public result.Result<bool, SqliteError> function rollback() {
+        return self.exec("ROLLBACK;");
+    }
+
+    public int64 function last_insert_rowid() {
+        return nrq_sqlite_last_insert_rowid(self.handle);
+    }
+
+    public int32 function changes() {
+        return nrq_sqlite_changes(self.handle);
+    }
+
+    public void function close() {
+        if (self.handle != nullptr) {
+            nrq_sqlite_close(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+impl Drop for Database {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_sqlite_close(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
