@@ -387,9 +387,12 @@ int32_t decode_code_point(const char* source, int64_t& consumed) {
     }
     if (width == 3) {
         const unsigned char second = static_cast<unsigned char>(source[1]);
+        if (second == 0 || !continuation(second)) {
+            consumed = 1;
+            return 0xfffd;
+        }
         const unsigned char third = static_cast<unsigned char>(source[2]);
-        if (second == 0 || !continuation(second) || third == 0 ||
-            !continuation(third)) {
+        if (third == 0 || !continuation(third)) {
             consumed = 1;
             return 0xfffd;
         }
@@ -400,11 +403,20 @@ int32_t decode_code_point(const char* source, int64_t& consumed) {
             return 0xfffd;
         return value;
     }
+    // Check each continuation byte before reading the next one: a truncated
+    // sequence ends at a NUL, and reading past it would be a heap over-read.
     const unsigned char second = static_cast<unsigned char>(source[1]);
+    if (second == 0 || !continuation(second)) {
+        consumed = 1;
+        return 0xfffd;
+    }
     const unsigned char third = static_cast<unsigned char>(source[2]);
+    if (third == 0 || !continuation(third)) {
+        consumed = 1;
+        return 0xfffd;
+    }
     const unsigned char fourth = static_cast<unsigned char>(source[3]);
-    if (second == 0 || !continuation(second) || third == 0 ||
-        !continuation(third) || fourth == 0 || !continuation(fourth)) {
+    if (fourth == 0 || !continuation(fourth)) {
         consumed = 1;
         return 0xfffd;
     }
