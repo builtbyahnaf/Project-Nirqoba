@@ -29,6 +29,11 @@ enum class MemoryEffectKind {
   // pointer arguments. Used where the entry point dereferences its arguments but
   // the effects still cannot reach errno or target extension memory.
   ArgReadWriteOtherReadWrite,
+  // As ArgNoneOtherReadWrite, but the only argument memory touched is read: the
+  // entry point copies what its pointer arguments describe without writing it.
+  // `argmem` must not become NoModRef here, or a call that reads a descriptor out
+  // of caller storage can be reordered with the store that filled it in.
+  ArgReadOtherReadWrite,
 };
 
 struct RuntimeFunctionPolicy {
@@ -43,15 +48,19 @@ struct RuntimeFunctionPolicy {
 
 inline std::optional<RuntimeFunctionPolicy> get_runtime_function_policy(llvm::StringRef symbol) {
   // 1. Pure math
-  if (symbol == "nrq_pow_i64" || symbol == "nrq_sqrt" || symbol == "nrq_abs" ||
-      symbol == "nrq_floor" || symbol == "nrq_ceil") {
+  if (symbol == "nrq_pow_i64" || symbol == "nrq_abs" || symbol == "nrq_floor" ||
+      symbol == "nrq_ceil") {
     RuntimeFunctionPolicy policy;
     policy.nounwind = true;
     policy.willreturn = true;
     policy.memory = MemoryEffectKind::None;
     return policy;
   }
-  if (symbol == "nrq_sin" || symbol == "nrq_cos" || symbol == "nrq_pow_f64") {
+  // MSVC's sqrt reports a negative argument through errno, so the call cannot
+  // claim memory(none): a program that reads errno afterwards must not see the
+  // store elided or moved across it.
+  if (symbol == "nrq_sqrt" || symbol == "nrq_sin" || symbol == "nrq_cos" ||
+      symbol == "nrq_pow_f64") {
     RuntimeFunctionPolicy policy;
     policy.nounwind = true;
     policy.willreturn = true;
@@ -142,20 +151,41 @@ inline std::optional<RuntimeFunctionPolicy> get_runtime_function_policy(llvm::St
   // return is new memory, not argument memory, and collection they may trigger
   // touches runtime state only.
   if (symbol == "nrq_gc_allocate" || symbol == "nrq_gc_allocate_pinned" ||
-      symbol == "nrq_gc_allocate_array" ||
-      symbol == "nrq_gc_allocate_array_typed") {
+      symbol == "nrq_gc_allocate_array") {
     RuntimeFunctionPolicy policy;
     policy.nounwind = true;
     policy.return_noalias = true;
     policy.memory = MemoryEffectKind::ArgNoneOtherReadWrite;
     return policy;
   }
-  if (symbol == "nrq_memory_allocate_from" || symbol == "nrq_memory_allocate_array_from" ||
-      symbol == "nrq_memory_reallocate") {
+  // The typed array entry point also reads the reference-offset descriptor out of
+  // argument 2 and copies it into the instance's layout record. Its argument
+  // memory is therefore read, not untouched, even though it writes none of it.
+  if (symbol == "nrq_gc_allocate_array_typed") {
+    RuntimeFunctionPolicy policy;
+    policy.nounwind = true;
+    policy.return_noalias = true;
+    policy.memory = MemoryEffectKind::ArgReadOtherReadWrite;
+    policy.nocapture_args_mask = (1u << 2);
+    return policy;
+  }
+  if (symbol == "nrq_memory_allocate_from" ||
+      symbol == "nrq_memory_allocate_array_from") {
     RuntimeFunctionPolicy policy;
     policy.nounwind = true;
     policy.return_noalias = true;
     policy.nocapture_args_mask = (1u << 0);
+    return policy;
+  }
+  // Reallocation grows a block in place when it can, and then returns the
+  // argument pointer itself: the result may alias argument 0, and the block stays
+  // reachable from it, so neither `noalias` on the result nor `nocapture` on the
+  // argument holds. It copies the old contents and may free them on the move
+  // path, so both reads and writes of argument memory occur.
+  if (symbol == "nrq_memory_reallocate") {
+    RuntimeFunctionPolicy policy;
+    policy.nounwind = true;
+    policy.memory = MemoryEffectKind::ArgReadWriteOtherReadWrite;
     return policy;
   }
 
@@ -188,7 +218,11 @@ inline std::optional<RuntimeFunctionPolicy> get_runtime_function_policy(llvm::St
       symbol == "nrq_memory_bounds_check") {
     RuntimeFunctionPolicy policy;
     policy.nounwind = true;
-    policy.memory = MemoryEffectKind::None;
+    // A failing check formats and writes a diagnostic to the error stream before
+    // terminating, so the call is not `memory(none)`: that claim would let LLVM
+    // remove or reorder the write, and would also let it hoist the check itself
+    // above the store that makes it fail.
+    policy.memory = MemoryEffectKind::OtherReadWrite;
     return policy;
   }
 
@@ -276,13 +310,22 @@ inline std::optional<RuntimeFunctionPolicy> get_runtime_function_policy(llvm::St
   }
   // The slot address is only compared, never stored or dereferenced, so no
   // caller storage is reachable through the argument.
-  if (symbol == "nrq_gc_root_unregister" || symbol == "nrq_gc_unpin") {
+  if (symbol == "nrq_gc_root_unregister") {
     RuntimeFunctionPolicy policy;
     policy.nounwind = true;
     policy.willreturn = true;
-    if (symbol == "nrq_gc_unpin") policy.cold = true;
     policy.memory = MemoryEffectKind::ArgNoneOtherReadWrite;
     policy.nocapture_args_mask = (1u << 0);
+    return policy;
+  }
+  // Unpinning is not willreturn: the slow path takes the collector mutex. It also
+  // records the object in this thread's transfer-pin buffer, which outlives the
+  // call, so the argument is captured rather than merely inspected.
+  if (symbol == "nrq_gc_unpin") {
+    RuntimeFunctionPolicy policy;
+    policy.nounwind = true;
+    policy.cold = true;
+    policy.memory = MemoryEffectKind::ArgReadWriteOtherReadWrite;
     return policy;
   }
   // Both consult the object index and, during a cycle, read and set mark bits
@@ -379,12 +422,21 @@ inline std::optional<RuntimeFunctionPolicy> get_runtime_function_policy(llvm::St
       symbol == "nrq_gc_get_threshold" ||
       symbol == "nrq_gc_pin_count" || symbol == "nrq_gc_pin_violations" ||
       symbol == "nrq_gc_transfer_pin_fallbacks" ||
-      symbol == "nrq_gc_ref_count_start" || symbol == "nrq_gc_ref_count_stop" ||
-      symbol == "nrq_gc_get_ref_count") {
+      symbol == "nrq_gc_ref_count_start" || symbol == "nrq_gc_ref_count_stop") {
     RuntimeFunctionPolicy policy;
     policy.nounwind = true;
     policy.willreturn = true;
     policy.memory = MemoryEffectKind::ArgNoneOtherReadWrite;
+    return policy;
+  }
+  // The reference-count query walks the object graph through the same descriptors
+  // the marker uses, so it reads the fields of every live object, including
+  // through its own argument. It takes the collector mutex and so does not return
+  // "immediately" in the attribute's sense.
+  if (symbol == "nrq_gc_get_ref_count") {
+    RuntimeFunctionPolicy policy;
+    policy.nounwind = true;
+    policy.memory = MemoryEffectKind::ArgReadWriteOtherReadWrite;
     return policy;
   }
 
@@ -471,7 +523,8 @@ inline void apply_runtime_function_attributes(
         /*targetMem1=*/mlir::LLVM::ModRefInfo::NoModRef);
     func_op.setMemoryEffectsAttr(mem_attr);
   } else if (policy.memory == MemoryEffectKind::ArgNoneOtherReadWrite ||
-             policy.memory == MemoryEffectKind::ArgReadWriteOtherReadWrite) {
+             policy.memory == MemoryEffectKind::ArgReadWriteOtherReadWrite ||
+             policy.memory == MemoryEffectKind::ArgReadOtherReadWrite) {
     // The GC protocol lives in TLS and file-static state, so "other" is always
     // read and written. Its bookkeeping also includes memory the program cannot
     // name, so "inaccessible" stays ModRef rather than an unprovable claim. What
@@ -482,7 +535,9 @@ inline void apply_runtime_function_attributes(
         /*other=*/mlir::LLVM::ModRefInfo::ModRef,
         /*argMem=*/policy.memory == MemoryEffectKind::ArgNoneOtherReadWrite
             ? mlir::LLVM::ModRefInfo::NoModRef
-            : mlir::LLVM::ModRefInfo::ModRef,
+            : (policy.memory == MemoryEffectKind::ArgReadOtherReadWrite
+                   ? mlir::LLVM::ModRefInfo::Ref
+                   : mlir::LLVM::ModRefInfo::ModRef),
         /*inaccessibleMem=*/mlir::LLVM::ModRefInfo::ModRef,
         /*errnoMem=*/mlir::LLVM::ModRefInfo::NoModRef,
         /*targetMem0=*/mlir::LLVM::ModRefInfo::NoModRef,
