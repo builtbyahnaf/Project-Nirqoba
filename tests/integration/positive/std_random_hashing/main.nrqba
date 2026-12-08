@@ -60,8 +60,8 @@ int function main() {
     // SplitMix64 & FNV-1a 64-bit golden hashes.
     print(random.splitmix64(42 as uint64) == random.splitmix64(42 as uint64));
     print(random.splitmix64(42 as uint64) != random.splitmix64(43 as uint64));
-    print(random.fnv1a_64("") == (14695981039346656037 as uint64));
-    print(random.fnv1a_64("foobar") == (9625390261332436968 as uint64));
+    print(random.fnv1a_64("") == 0xCBF29CE484222325uint64);
+    print(random.fnv1a_64("foobar") == 0x85944171F73967E8uint64);
 
     var list.List<uint8> fb = list.list_new<uint8>(6);
     list.list_push<uint8>(&fb, 102 as uint8); // f
