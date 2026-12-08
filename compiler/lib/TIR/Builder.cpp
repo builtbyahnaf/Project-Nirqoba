@@ -6139,15 +6139,58 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       }
 
       std::vector<tir::Value> field_vals;
+      // The pack is addressed by declaration index, but a named initializer may
+      // be written in any order. Lower every initializer in written order (so
+      // side effects keep their order) and place each value at its declared
+      // position. `field_exprs` mirrors the placement so release collection
+      // reads the expression that produced each slot.
+      std::vector<const Expr*> field_exprs;
       if (si.is_positional()) {
         field_vals.reserve(si.positional_inits().size());
         for (const ExprPtr& e : si.positional_inits()) {
           field_vals.push_back(lower_expression(*e, function));
+          field_exprs.push_back(e.get());
         }
       } else {
-        field_vals.reserve(si.field_inits().size());
-        for (const auto& kv : si.field_inits()) {
-          field_vals.push_back(lower_expression(*kv.second, function));
+        const std::vector<std::pair<std::string, Type>> declared_fields =
+            struct_type.struct_fields();
+        const std::vector<std::pair<std::string, ExprPtr>>& inits =
+            si.field_inits();
+        // Only reorder when every written name names a declared field; if the
+        // type carries no fields or a name is unknown, keep written order.
+        std::vector<std::size_t> target_positions;
+        bool ordered = !declared_fields.empty();
+        if (ordered) {
+          target_positions.reserve(inits.size());
+          for (const auto& kv : inits) {
+            std::size_t position = declared_fields.size();
+            for (std::size_t j = 0; j < declared_fields.size(); ++j) {
+              if (declared_fields[j].first == kv.first) {
+                position = j;
+                break;
+              }
+            }
+            if (position == declared_fields.size()) {
+              ordered = false;
+              break;
+            }
+            target_positions.push_back(position);
+          }
+        }
+        if (ordered) {
+          field_vals.resize(declared_fields.size());
+          field_exprs.assign(declared_fields.size(), nullptr);
+          for (std::size_t i = 0; i < inits.size(); ++i) {
+            field_vals[target_positions[i]] =
+                lower_expression(*inits[i].second, function);
+            field_exprs[target_positions[i]] = inits[i].second.get();
+          }
+        } else {
+          field_vals.reserve(inits.size());
+          for (const auto& kv : inits) {
+            field_vals.push_back(lower_expression(*kv.second, function));
+            field_exprs.push_back(kv.second.get());
+          }
         }
       }
 
@@ -6192,18 +6235,10 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         pack.release_fields.push_back(static_cast<int>(position));
         pack.release_callees.push_back(std::move(release));
       };
-      if (si.is_positional()) {
-        for (std::size_t i = 0;
-             i < si.positional_inits().size() && i < pack.aggregate_elements.size();
-             ++i)
-          collect_release(i, *si.positional_inits()[i],
-                          pack.aggregate_elements[i]);
-      } else {
-        const std::vector<std::pair<std::string, ExprPtr>>& inits =
-            si.field_inits();
-        for (std::size_t i = 0; i < inits.size() && i < pack.aggregate_elements.size();
-             ++i)
-          collect_release(i, *inits[i].second, pack.aggregate_elements[i]);
+      for (std::size_t i = 0;
+           i < pack.aggregate_elements.size() && i < field_exprs.size(); ++i) {
+        if (field_exprs[i] != nullptr)
+          collect_release(i, *field_exprs[i], pack.aggregate_elements[i]);
       }
       function.add_operation(std::move(pack));
       return result;
