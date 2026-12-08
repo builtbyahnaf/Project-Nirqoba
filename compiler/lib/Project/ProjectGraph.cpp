@@ -160,6 +160,13 @@ class GraphLoader {
         return false;
       }
 
+      // A diamond (`A -> B -> D` and `A -> C -> D`) reaches the same project
+      // twice. Its modules, link flags and transitive dependencies are already
+      // in the graph after the first visit, so the second must skip it instead
+      // of registering the same module twice.
+      if (find(loaded_.begin(), loaded_.end(), dependency_root) != loaded_.end())
+        continue;
+
       Manifest dependency_manifest;
       if (!load_manifest(dependency_root, dependency_manifest, diagnostics_))
         return false;
@@ -186,6 +193,7 @@ class GraphLoader {
         return false;
       }
       graph_.modules.push_back(ProjectModule{published, library});
+      loaded_.push_back(dependency_root);
       append_unique(graph_.link_libs, dependency_manifest.link_libs);
       append_unique(graph_.link_args, dependency_manifest.link_args);
 
@@ -215,6 +223,7 @@ class GraphLoader {
 
   DiagnosticEngine& diagnostics_;
   ProjectGraph& graph_;
+  vector<fs::path> loaded_;
 };
 
 }  // namespace
