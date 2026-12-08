@@ -145,3 +145,18 @@ endif()
 set_target_properties(nirqoba_sqlite PROPERTIES
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
 )
+
+add_library(nirqoba_image STATIC
+  src/image_shim.cpp
+)
+set_property(TARGET nirqoba_image PROPERTY CXX_STANDARD 20)
+set_property(TARGET nirqoba_image PROPERTY CXX_STANDARD_REQUIRED ON)
+target_include_directories(nirqoba_image
+  PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  PRIVATE
+    "${CMAKE_SOURCE_DIR}/third_party/stb"
+)
+set_target_properties(nirqoba_image PROPERTIES
+  ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+)
