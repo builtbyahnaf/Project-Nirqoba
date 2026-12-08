@@ -761,3 +761,176 @@ public result.Result<JsonDocument, JsonError> function parse(string input) {
     doc.set_root(root_node);
     return result.ok(doc);
 }
+
+void function append_escaped_string(ptr byte sb, string text) {
+    string_builder.append(sb, "\"");
+    let int len = text.length;
+    var int i = 0;
+    while (i < len) {
+        let int seg_start = i;
+        while (i < len) {
+            let char c = text[i];
+            let int code = (c as int) & 255;
+            if (c == '"' || c == '\\' || code < 32) {
+                break;
+            }
+            i = i + 1;
+        }
+        if (i > seg_start) {
+            string_builder.append(sb, string.slice(text, seg_start, i));
+        }
+        if (i < len) {
+            let char c = text[i];
+            let int code = (c as int) & 255;
+            if (c == '"') {
+                string_builder.append(sb, "\\\"");
+            } else if (c == '\\') {
+                string_builder.append(sb, "\\\\");
+            } else if (code == 8) {
+                string_builder.append(sb, "\\b");
+            } else if (code == 12) {
+                string_builder.append(sb, "\\f");
+            } else if (code == 10) {
+                string_builder.append(sb, "\\n");
+            } else if (code == 13) {
+                string_builder.append(sb, "\\r");
+            } else if (code == 9) {
+                string_builder.append(sb, "\\t");
+            } else {
+                string_builder.append(sb, "\\u00");
+                let int hi = (code >> 4) & 15;
+                let int lo = code & 15;
+                string_builder.append(sb, string.slice(JSON_HEX_DIGITS, hi, hi + 1));
+                string_builder.append(sb, string.slice(JSON_HEX_DIGITS, lo, lo + 1));
+            }
+            i = i + 1;
+        }
+    }
+    string_builder.append(sb, "\"");
+}
+
+void function append_indent(ptr byte sb, int32 spaces) {
+    var int32 i = 0 as int32;
+    while (i < spaces) {
+        string_builder.append(sb, " ");
+        i = i + (1 as int32);
+    }
+}
+
+void function write_node(
+    ptr byte sb,
+    borrow ptr JsonDocument doc,
+    int32 node_id,
+    int32 indent,
+    int32 level
+) {
+    let int32 k = (*doc).kind(node_id);
+    if (k == JSON_NULL || k == JSON_NONE) {
+        string_builder.append(sb, "null");
+        return;
+    }
+    if (k == JSON_BOOL) {
+        if ((*doc).as_bool(node_id)) {
+            string_builder.append(sb, "true");
+        } else {
+            string_builder.append(sb, "false");
+        }
+        return;
+    }
+    if (k == JSON_NUMBER) {
+        let double num = (*doc).as_number(node_id);
+        string_builder.append(sb, string.from_float(num));
+        return;
+    }
+    if (k == JSON_STRING) {
+        append_escaped_string(sb, (*doc).as_string(node_id));
+        return;
+    }
+    if (k == JSON_ARRAY) {
+        let int32 count = (*doc).len(node_id);
+        if (count == (0 as int32)) {
+            string_builder.append(sb, "[]");
+            return;
+        }
+        string_builder.append(sb, "[");
+        var int32 cur = (*doc).first_child_of(node_id);
+        var bool first = true;
+        while (cur != JSON_NONE) {
+            if (!first) {
+                string_builder.append(sb, ",");
+            }
+            first = false;
+            if (indent > (0 as int32)) {
+                string_builder.append(sb, "\n");
+                append_indent(sb, (level + (1 as int32)) * indent);
+            }
+            write_node(sb, doc, cur, indent, level + (1 as int32));
+            cur = (*doc).next_sibling_of(cur);
+        }
+        if (indent > (0 as int32)) {
+            string_builder.append(sb, "\n");
+            append_indent(sb, level * indent);
+        }
+        string_builder.append(sb, "]");
+        return;
+    }
+    if (k == JSON_OBJECT) {
+        let int32 count = (*doc).len(node_id);
+        if (count == (0 as int32)) {
+            string_builder.append(sb, "{}");
+            return;
+        }
+        string_builder.append(sb, "{");
+        var int32 cur = (*doc).first_child_of(node_id);
+        var bool first = true;
+        while (cur != JSON_NONE) {
+            if (!first) {
+                string_builder.append(sb, ",");
+            }
+            first = false;
+            if (indent > (0 as int32)) {
+                string_builder.append(sb, "\n");
+                append_indent(sb, (level + (1 as int32)) * indent);
+            }
+            append_escaped_string(sb, (*doc).entry_key(cur));
+            if (indent > (0 as int32)) {
+                string_builder.append(sb, ": ");
+            } else {
+                string_builder.append(sb, ":");
+            }
+            write_node(sb, doc, cur, indent, level + (1 as int32));
+            cur = (*doc).next_sibling_of(cur);
+        }
+        if (indent > (0 as int32)) {
+            string_builder.append(sb, "\n");
+            append_indent(sb, level * indent);
+        }
+        string_builder.append(sb, "}");
+        return;
+    }
+}
+
+// Serializes a specific node within `doc` as compact RFC 8259 JSON.
+public string_owned function stringify_node(borrow ptr JsonDocument doc, int32 node_id) {
+    var sb = string_builder.new();
+    defer string_builder.free(sb);
+    write_node(sb, doc, node_id, 0 as int32, 0 as int32);
+    return string_builder.build(sb);
+}
+
+// Serializes the document root as compact RFC 8259 JSON.
+public string_owned function stringify(borrow ptr JsonDocument doc) {
+    return stringify_node(doc, (*doc).root());
+}
+
+// Serializes the document root with `indent` spaces per nesting level.
+public string_owned function stringify_pretty(borrow ptr JsonDocument doc, int32 indent) {
+    var int32 sp = indent;
+    if (sp < (0 as int32)) {
+        sp = 0 as int32;
+    }
+    var sb = string_builder.new();
+    defer string_builder.free(sb);
+    write_node(sb, doc, (*doc).root(), sp, 0 as int32);
+    return string_builder.build(sb);
+}
