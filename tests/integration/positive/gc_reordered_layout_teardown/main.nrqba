@@ -1,0 +1,56 @@
+// A non-@repr(C) struct is laid out widest-alignment first, so a field's byte
+// offset is not its declaration index. Tracing a managed field and dropping the
+// count a shared field holds both read offsets, and reading them from declaration
+// order names the wrong words once the layout reorders.
+struct Node {
+    int value;
+}
+
+struct Mixed {
+    bool flag;
+    shared ptr int counter;
+    managed<Node> node;
+    uint8 code;
+    int64 total;
+}
+
+uint64 function build(shared ptr int counter) {
+    var payload = memory.allocate<Mixed>(sizeof(Mixed));
+    (*payload).flag = true;
+    (*payload).counter = counter;
+    (*payload).node = array.allocate<Node>(1);
+    (*payload).node[0].value = 801;
+    (*payload).code = 9u8;
+    (*payload).total = 5000;
+
+    gc.collect();
+    print(*(*payload).counter);
+    print((*payload).node[0].value);
+    print((*payload).total);
+
+    var stats = gc.get_statistics();
+    return stats.live_objects;
+}
+
+int function main() {
+    var counter = memory.shared_allocate<int>(1);
+    *counter = 33;
+    var handed = memory.shared_retain(counter);
+
+    var peak = build(handed);
+    gc.collect();
+    gc.collect();
+
+    // The sweep releases the count the payload's shared field held, so exactly the
+    // caller's own reference is left.
+    print(memory.shared_count(counter) + 40u64);
+
+    var after_stats = gc.get_statistics();
+    if (after_stats.live_objects < peak) {
+        print(66);
+    } else {
+        print(60);
+    }
+    memory.shared_release(counter);
+    return 0;
+}

@@ -1005,13 +1005,19 @@ static void collect_catalog_shared_offsets(const Type& type,
     collect_shared_reference_offsets(resolved, base, offsets);
     return;
   }
+  // The catalog keeps a struct's fields in declaration order, but the value is
+  // stored widest-alignment first. The walk therefore follows the type's physical
+  // order and uses the catalog only to name what each field owns; taking offsets
+  // from declaration order describes a layout the value does not have.
+  const std::vector<std::size_t> order = aggregate_physical_order(resolved);
   uint64_t field_offset = 0;
-  for (const std::pair<std::string, Type>& field : found->second) {
-    const uint64_t alignment = type_alignment(field.second);
+  for (const std::size_t declaration : order) {
+    if (declaration >= found->second.size()) break;
+    const Type& field = found->second[declaration].second;
+    const uint64_t alignment = type_alignment(field);
     field_offset = (field_offset + alignment - 1) & ~(alignment - 1);
-    collect_catalog_shared_offsets(field.second, table, base + field_offset,
-                                   offsets);
-    field_offset += type_size(field.second);
+    collect_catalog_shared_offsets(field, table, base + field_offset, offsets);
+    field_offset += type_size(field);
   }
 }
 
@@ -3206,10 +3212,13 @@ class FunctionTranslator {
                field.second == "nrq_memory_deallocate_checked")
         kind = 6;
       if (kind == 0) continue;
-      // The pack position is the field index, exactly as the pack itself was
-      // lowered, so both halves of the layout agree.
-      const int64_t slot = field.first;
-      if (slot < 0) continue;
+      // The registry records the declaration index the pack carried, while the
+      // payload's struct is laid out widest-alignment first. The address has to
+      // name the slot the field actually occupies, so the index is mapped through
+      // the same physical order the pack used.
+      if (field.first < 0) continue;
+      const int64_t slot =
+          aggregate_physical_index(storage_type, field.first);
       mlir::Value address = builder_
           .create<mlir::LLVM::GEPOp>(loc, ptr, payload_type, object,
                                      mlir::ValueRange{constant32(0),
