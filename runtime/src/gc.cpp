@@ -6560,8 +6560,15 @@ GcRepresentation select_representation(size_t payload_bytes, size_t elements,
   const bool array = (layout->flags & NRQ_OBJECT_LAYOUT_ARRAY) != 0;
   const bool soa =
       layout->soa_column_pairs != 0 && layout->soa_columns != nullptr;
-  const bool fits_page =
+  // The span a page must hold includes the representation's header. Testing the
+  // payload alone lets a 65,529..65,536-byte record pick Compact, whose page is
+  // one page wide, and then the allocator promotes it to a 16-byte-header Large
+  // page and writes past the Compact page's capacity.
+  const bool fits_page_headerless =
       object_span_bytes(0, payload_bytes) <= kGcPageBytes;
+  const bool fits_page_compact =
+      object_span_bytes(page_header_bytes(PageKind::Compact), payload_bytes) <=
+      kGcPageBytes;
   if (array) {
     // Non-SoA one-element arrays whose 8-byte-header span fits within a single
     // page can use Compact (H8): Compact pages already imply element_count == 1,
@@ -6591,20 +6598,20 @@ GcRepresentation select_representation(size_t payload_bytes, size_t elements,
   }
   switch (hint) {
     case GcRepresentation::Headerless:
-      valid = payload_bytes <= kHeaderlessMaxPayload && fits_page;
+      valid = payload_bytes <= kHeaderlessMaxPayload && fits_page_headerless;
       return valid ? GcRepresentation::Headerless : GcRepresentation::Extended;
     case GcRepresentation::Compact:
-      valid = fits_page;
+      valid = fits_page_compact;
       return valid ? GcRepresentation::Compact : GcRepresentation::Extended;
     case GcRepresentation::Extended:
       valid = true;
       return GcRepresentation::Extended;
     case GcRepresentation::Auto:
       valid = true;
-      if (payload_bytes <= kHeaderlessMaxPayload && fits_page)
+      if (payload_bytes <= kHeaderlessMaxPayload && fits_page_headerless)
         return GcRepresentation::Headerless;
-      return fits_page ? GcRepresentation::Compact
-                       : GcRepresentation::Extended;
+      return fits_page_compact ? GcRepresentation::Compact
+                               : GcRepresentation::Extended;
   }
   valid = false;
   return GcRepresentation::Extended;
