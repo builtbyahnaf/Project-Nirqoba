@@ -27,7 +27,11 @@ bool power_of_two(uint64_t value) {
   return value != 0 && (value & (value - 1)) == 0;
 }
 
+// Rounds `value` up to `alignment`. Returns 0 when the rounding would overflow.
+// No legitimate slot size is zero (that is rejected earlier), so 0 unambiguously
+// means "this request cannot be honoured" instead of wrapping to a tiny value.
 uint64_t align_up(uint64_t value, uint64_t alignment) {
+  if (value > UINT64_MAX - (alignment - 1)) return 0;
   return (value + alignment - 1) & ~(alignment - 1);
 }
 
@@ -64,6 +68,7 @@ NrqAllocPlan plan_for(uint64_t payload_bytes, uint64_t element_count,
     plan.flags |= NRQ_ALLOC_PLAN_DETERMINISTIC;
     plan.header_bytes = 0;
     plan.slot_bytes = align_up(payload_bytes, alignment);
+    if (plan.slot_bytes == 0) return rejected_plan(payload_bytes, alignment);
     return plan;
   }
   const bool compact_array =
@@ -93,6 +98,7 @@ NrqAllocPlan plan_for(uint64_t payload_bytes, uint64_t element_count,
   }
   if (plan.total_bytes > kPlanLargeThreshold) plan.flags |= NRQ_ALLOC_PLAN_LARGE;
   plan.slot_bytes = align_up(payload_bytes, alignment);
+  if (plan.slot_bytes == 0) return rejected_plan(payload_bytes, alignment);
   return plan;
 }
 
