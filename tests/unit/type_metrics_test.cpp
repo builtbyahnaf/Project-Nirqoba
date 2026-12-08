@@ -37,6 +37,13 @@ TEST(TypeMetricsTest, AnOwnedStringIsAWord) {
   ASSERT_EQ(Type::owned_string_type().alignment(), 8u);
 }
 
+TEST(TypeMetricsTest, SoaEqualityComparesTheStructItPresents) {
+  const Type point = Type::struct_type("Point");
+  const Type enemy = Type::struct_type("Enemy");
+  ASSERT_TRUE(Type::soa_type(point) == Type::soa_type(point));
+  ASSERT_FALSE(Type::soa_type(point) == Type::soa_type(enemy));
+}
+
 TEST(TypeMetricsTest, ATypeWithoutAFixedLayoutReportsZero) {
   // A tuple's size depends on its element list, which this metric does not walk;
   // answering zero keeps callers from treating an unknown layout as known.

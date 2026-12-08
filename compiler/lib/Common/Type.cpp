@@ -704,6 +704,7 @@ bool operator==(const Type& lhs, const Type& rhs) {
     case TypeKind::OwnedArray:
     case TypeKind::SharedPointer:
     case TypeKind::ArrayView:
+    case TypeKind::Soa:
       return lhs.element_type() == rhs.element_type();
     case TypeKind::OwnedPointer:
       return lhs.element_type() == rhs.element_type() &&
