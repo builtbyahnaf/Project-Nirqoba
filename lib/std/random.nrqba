@@ -1,76 +1,191 @@
 module random;
 
-// Fast, local-state PCG32 (XSH-RR) pseudorandom number generator.
+import list;
+
+// Fast, local-state Xoshiro256** PRNG (seeded via SplitMix64) and deterministic
+// 64-bit non-cryptographic hashing (SplitMix64, FNV-1a 64-bit).
 //
-// Encapsulates all state inside an `Rng` instance so callers avoid global
-// mutable state, thread contention, and C FFI `rand()` call overhead inside
-// tight game loops, simulations, and procedural generators.
+// Zero external C library dependencies; `from_entropy()` mixes OS wall-clock,
+// monotonic QPC, and CPU cycle timestamps from the base runtime.
 
-class Rng {
-    private uint64 state;
-    private uint64 inc;
+extern "C" __cdecl int64 function nrq_time_now_ms();
+extern "C" __cdecl int64 function nrq_time_now_us();
+extern "C" __cdecl int64 function nrq_time_now_ns();
+extern "C" __cdecl int64 function nrq_time_cycles();
 
-    // Creates a new deterministic PRNG seeded from `seed` on the default stream.
+const uint64 SPLITMIX_GAMMA = 0x9E3779B97F4A7C15;
+const uint64 SPLITMIX_MUL1 = 0xBF58476D1CE4E5B9;
+const uint64 SPLITMIX_MUL2 = 0x94D049BB133111EB;
+
+const uint64 FNV1A_64_OFFSET = 0xCBF29CE484222325;
+const uint64 FNV1A_64_PRIME = 0x00000100000001B3;
+
+// SplitMix64 bijective 64-bit mixer / hash step.
+public uint64 function splitmix64(uint64 x) {
+    var uint64 z = x + SPLITMIX_GAMMA;
+    z = (z ^ (z >> (30 as uint64))) * SPLITMIX_MUL1;
+    z = (z ^ (z >> (27 as uint64))) * SPLITMIX_MUL2;
+    return z ^ (z >> (31 as uint64));
+}
+
+// 64-bit FNV-1a hash of a UTF-8 string's raw bytes.
+public uint64 function fnv1a_64(string data) {
+    var uint64 hash = FNV1A_64_OFFSET;
+    let int len = data.length;
+    var int i = 0;
+    while (i < len) {
+        let uint64 b = ((data[i] as int) & 255) as uint64;
+        hash = (hash ^ b) * FNV1A_64_PRIME;
+        i = i + 1;
+    }
+    return hash;
+}
+
+// 64-bit FNV-1a hash of an arbitrary byte buffer.
+public uint64 function fnv1a_64_bytes(borrow ptr list.List<uint8> data) {
+    var uint64 hash = FNV1A_64_OFFSET;
+    let int len = list.list_len<uint8>(data);
+    var int i = 0;
+    while (i < len) {
+        let uint64 b = list.list_get<uint8>(data, i) as uint64;
+        hash = (hash ^ b) * FNV1A_64_PRIME;
+        i = i + 1;
+    }
+    return hash;
+}
+
+uint64 function rotl64(uint64 x, uint64 k) {
+    return (x << k) | (x >> ((64 as uint64) - k));
+}
+
+public class Rng {
+    private uint64 s0;
+    private uint64 s1;
+    private uint64 s2;
+    private uint64 s3;
+
+    // Creates a 100% deterministic Xoshiro256** PRNG expanded from `seed` via SplitMix64.
+    public static function from_seed(uint64 seed) -> Rng {
+        var uint64 cur = seed;
+        let uint64 a = splitmix64(cur);
+        cur = cur + SPLITMIX_GAMMA;
+        let uint64 b = splitmix64(cur);
+        cur = cur + SPLITMIX_GAMMA;
+        let uint64 c = splitmix64(cur);
+        cur = cur + SPLITMIX_GAMMA;
+        let uint64 d = splitmix64(cur);
+        return Rng { s0: a, s1: b, s2: c, s3: d };
+    }
+
+    // Creates a PRNG seeded from OS wall-clock, monotonic QPC, and CPU cycle entropy.
+    public static function from_entropy() -> Rng {
+        let uint64 t_ms = nrq_time_now_ms() as uint64;
+        let uint64 t_ns = nrq_time_now_ns() as uint64;
+        let uint64 cyc = nrq_time_cycles() as uint64;
+        let uint64 mixed = splitmix64(t_ms) ^ splitmix64(t_ns + SPLITMIX_GAMMA) ^ splitmix64(cyc);
+        return Rng.from_seed(mixed);
+    }
+
+    // Backward-compatible constructor alias for `from_seed`.
     public static function new(uint64 seed) -> Rng {
-        return Rng.with_stream(seed, 1442695040888963407 as uint64);
+        return Rng.from_seed(seed);
     }
 
-    // Creates a new PRNG seeded from `seed` on an independent sequence `stream`.
-    // Distinct stream values produce statistically independent sequences even
-    // when initialized with the same seed.
+    // Creates a deterministic PRNG on an independent sequence `stream`.
     public static function with_stream(uint64 seed, uint64 stream) -> Rng {
-        let uint64 increment = (stream << (1 as uint64)) | (1 as uint64);
-        var Rng rng = Rng {
-            state: 0 as uint64,
-            inc: increment
-        };
-        let uint32 warm1 = rng.next_u32();
-        rng.state = rng.state + seed;
-        let uint32 warm2 = rng.next_u32();
-        return rng;
+        let uint64 mixed_seed = seed ^ splitmix64(stream + SPLITMIX_GAMMA);
+        return Rng.from_seed(mixed_seed);
     }
 
-    // Advances the 64-bit LCG state and returns a permuted 32-bit unsigned word.
-    public uint32 function next_u32() {
-        let uint64 oldstate = self.state;
-        self.state = oldstate * (6364136223846793005 as uint64) + self.inc;
-        let uint64 xored = ((oldstate >> (18 as uint64)) ^ oldstate) >> (27 as uint64);
-        let uint32 xorshifted = xored as uint32;
-        let uint32 rot = (oldstate >> (59 as uint64)) as uint32;
-        let uint32 inv_rot = ((0 as uint32) - rot) & (31 as uint32);
-        return (xorshifted >> rot) | (xorshifted << inv_rot);
-    }
-
-    // Returns a 64-bit unsigned value composed from two PCG32 outputs.
+    // Advances the 256-bit Xoshiro256** state and returns a 64-bit unsigned word.
     public uint64 function next_u64() {
-        let uint64 hi = (self.next_u32() as uint64) << (32 as uint64);
-        let uint64 lo = self.next_u32() as uint64;
-        return hi | lo;
+        let uint64 res = rotl64(self.s1 * (5 as uint64), 7 as uint64) * (9 as uint64);
+        let uint64 t = self.s1 << (17 as uint64);
+
+        self.s2 = self.s2 ^ self.s0;
+        self.s3 = self.s3 ^ self.s1;
+        self.s1 = self.s1 ^ self.s2;
+        self.s0 = self.s0 ^ self.s3;
+        self.s2 = self.s2 ^ t;
+        self.s3 = rotl64(self.s3, 45 as uint64);
+
+        return res;
     }
 
-    // Returns a non-negative `int` in `[0, 2^31 - 1]`.
-    public int function next_int() {
-        return (self.next_u32() as int) & 2147483647;
+    // Returns the high 32 bits of the next Xoshiro256** output.
+    public uint32 function next_u32() {
+        return (self.next_u64() >> (32 as uint64)) as uint32;
     }
 
-    // Returns a pseudorandom `int` in the half-open interval `[min_val, max_val)`.
-    // If `max_val <= min_val`, returns `min_val`.
+    // Unbiased rejection-sampled signed 64-bit integer in the inclusive interval `[min_val, max_val]`.
+    public int64 function next_int(int64 min_val, int64 max_val) {
+        if (max_val <= min_val) {
+            return min_val;
+        }
+        let uint64 diff = (max_val as uint64) - (min_val as uint64);
+        if (diff == (0xFFFFFFFFFFFFFFFF as uint64)) {
+            return self.next_u64() as int64;
+        }
+        let uint64 span = diff + (1 as uint64);
+        let uint64 threshold = ((0 as uint64) - span) % span;
+        while (true) {
+            let uint64 r = self.next_u64();
+            if (r >= threshold) {
+                let uint64 offset = r % span;
+                return ((min_val as uint64) + offset) as int64;
+            }
+        }
+        return min_val;
+    }
+
+    // Backward-compatible half-open integer draw in `[min_val, max_val)`.
     public int function range(int min_val, int max_val) {
         if (max_val <= min_val) {
             return min_val;
         }
-        let int span = max_val - min_val;
-        let int offset = (self.next_u32() as int) % span;
-        return min_val + offset;
+        return self.next_int(min_val as int64, (max_val - 1) as int64) as int;
     }
 
-    // Returns a pseudorandom `double` uniformly distributed in `[0.0, 1.0)`.
+    // Uniform IEEE-754 float64 in `[0.0, 1.0)` using 53 random significand bits.
+    public double function next_float() {
+        let uint64 mantissa = self.next_u64() >> (11 as uint64);
+        return (mantissa as double) * (1.0 / 9007199254740992.0);
+    }
+
+    // Backward-compatible alias for `next_float()`.
     public double function next_double() {
-        return (self.next_u32() as double) / 4294967296.0;
+        return self.next_float();
     }
 
-    // Returns a fair pseudorandom boolean (`true` or `false`).
-    public bool function next_bool() {
-        return (self.next_u32() & (1 as uint32)) != (0 as uint32);
+    // Uniform float64 in `[min_val, max_val)`.
+    public double function next_float_range(double min_val, double max_val) {
+        if (max_val <= min_val) {
+            return min_val;
+        }
+        return min_val + self.next_float() * (max_val - min_val);
+    }
+
+    // Bernoulli trial returning `true` with probability `prob` in `[0.0, 1.0]`.
+    public bool function next_bool(double prob) {
+        if (prob <= 0.0) {
+            return false;
+        }
+        if (prob >= 1.0) {
+            return true;
+        }
+        return self.next_float() < prob;
+    }
+
+    // In-place Fisher-Yates shuffle over a list of integers.
+    public void function shuffle_ints(borrow mut ptr list.List<int> items) {
+        let int n = list.list_len<int>(items);
+        var int i = n - 1;
+        while (i > 0) {
+            let int j = self.next_int(0 as int64, i as int64) as int;
+            let int tmp = (*items).items[i];
+            (*items).items[i] = (*items).items[j];
+            (*items).items[j] = tmp;
+            i = i - 1;
+        }
     }
 }
