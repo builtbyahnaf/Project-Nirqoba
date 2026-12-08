@@ -1064,7 +1064,27 @@ int run_driver(int argc, const char* const* argv) {
     }
   }
 
-  string obj_file = (out_directory / (stem + ".obj")).string();
+  // `-o sub/app.exe` may name a directory that does not exist yet. Creating it
+  // here means the staged artifact lease and the final publish both have a
+  // parent, instead of failing partway through the build.
+  const fs::path output_parent = fs::path(output_file).parent_path();
+  if (!output_parent.empty()) {
+    error_code output_parent_error;
+    fs::create_directories(output_parent, output_parent_error);
+    if (output_parent_error) {
+      DiagnosticEngine diag;
+      diag.error(diag::kInvalidCommandLine, SourceLocation{},
+                 "cannot create output directory '" +
+                     output_parent.string() + "': " +
+                     output_parent_error.message());
+      render_diagnostics(diag, nullptr);
+      return 2;
+    }
+  }
+
+  const fs::path object_directory =
+      output_parent.empty() ? fs::path(".") : output_parent;
+  string obj_file = (object_directory / (stem + ".obj")).string();
 
   // `run` owns its executable and object only for the duration of the run.
   // `build` owns them as outputs, but stages each one so a failed compile or
