@@ -254,3 +254,14 @@ TEST(LexerTest, ACharacterLiteralCanHoldAMultiByteScalar) {
   ASSERT_EQ(tokens[2].char_value, 0x1F600u);
 }
 
+TEST(LexerTest, AnUnterminatedBlockCommentPointsAtItsOpening) {
+  DiagnosticEngine diag;
+  SourceFile src("comment.nrqba", "let x = 1; /* never closed\nmore text here");
+  Lexer lexer(src, diag);
+  lexer.tokenize();
+
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_EQ(diag.diagnostics()[0].code, diag::kUnterminatedComment);
+  ASSERT_EQ(diag.diagnostics()[0].location.length, 2u);
+}
+

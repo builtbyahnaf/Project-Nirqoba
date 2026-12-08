@@ -82,7 +82,10 @@ void Lexer::skip_trivia() {
         ++offset_;
       }
       if (!closed) {
-        diagnostics_.error(diag::kUnterminatedString, source_.location(start, offset_ - start),
+        // Point at the opening `/*` rather than the rest of the file: the old
+        // span drew a caret line thousands of characters long on one row.
+        diagnostics_.error(diag::kUnterminatedComment,
+                           source_.location(start, 2),
                            "unterminated block comment");
       }
       continue;

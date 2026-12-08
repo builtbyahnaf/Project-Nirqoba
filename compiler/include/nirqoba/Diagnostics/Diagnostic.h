@@ -19,6 +19,7 @@ inline constexpr const char* kUnknownEscape = "NRQ1006";
 inline constexpr const char* kEmptySource = "NRQ1005";
 inline constexpr const char* kInvalidFloatLiteral = "NRQ1010";
 inline constexpr const char* kUnterminatedChar = "NRQ1011";
+inline constexpr const char* kUnterminatedComment = "NRQ1012";
 inline constexpr const char* kNotImplementedInPhase1 = "NRQ2100";
 inline constexpr const char* kUnexpectedToken = "NRQ2001";
 inline constexpr const char* kExpectedToken = "NRQ2002";
