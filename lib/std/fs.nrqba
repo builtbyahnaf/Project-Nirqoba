@@ -23,6 +23,26 @@ extern "C" __cdecl int32 function nrq_fs_byte_size(
     ptr byte path,
     ptr int64 out_size
 );
+extern "C" __cdecl int32 function nrq_fs_read_text_copy(
+    ptr byte path,
+    ptr ptr void out_str
+);
+extern "C" __cdecl string function nrq_fs_cstr_view(ptr void buf);
+extern "C" __cdecl int32 function nrq_file_write_text(ptr byte path, ptr byte text);
+extern "C" __cdecl int32 function nrq_fs_is_file(ptr byte path);
+extern "C" __cdecl int32 function nrq_fs_is_dir(ptr byte path);
+extern "C" __cdecl int32 function nrq_fs_create_dir(ptr byte path);
+extern "C" __cdecl int32 function nrq_fs_create_dir_all(ptr byte path);
+extern "C" __cdecl int32 function nrq_fs_remove_file(ptr byte path);
+extern "C" __cdecl int32 function nrq_fs_remove_dir(ptr byte path);
+extern "C" __cdecl int32 function nrq_fs_rename(ptr byte src, ptr byte dst);
+extern "C" __cdecl int32 function nrq_fs_list_dir_open(
+    ptr byte path,
+    ptr ptr void out_list,
+    ptr int64 out_count
+);
+extern "C" __cdecl string function nrq_fs_list_dir_entry(ptr void list_handle, int64 index);
+extern "C" __cdecl void function nrq_fs_list_dir_free(ptr void list_handle);
 // Opens path in binary mode ("rb"), reads all bytes, and returns a CDMM-owned
 // List<uint8> wrapped in Result. The temporary C read buffer is always
 // released before returning.
@@ -76,4 +96,35 @@ public result.Result<int64, int> function file_size(string path) {
         return result.err(status as int);
     }
     return result.ok(size);
+}
+
+// Reads a UTF-8 text file into a CDMM-owned `string_owned`.
+public result.Result<string_owned, int> function read_text(string path) {
+    @Nullable var ptr void raw = nullptr;
+    let int32 status = nrq_fs_read_text_copy(path, &raw);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    let string_owned out = "" + nrq_fs_cstr_view(raw);
+    nrq_fs_free_bytes(raw);
+    return result.ok(out);
+}
+
+// Writes UTF-8 text to `path`, creating or truncating the file.
+public result.Result<bool, int> function write_text(string path, string content) {
+    let int32 status = nrq_file_write_text(path, content);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}
+
+// Returns true when `path` exists and is a regular file (not a directory).
+public bool function is_file(string path) {
+    return nrq_fs_is_file(path) != (0 as int32);
+}
+
+// Returns true when `path` exists and is a directory.
+public bool function is_dir(string path) {
+    return nrq_fs_is_dir(path) != (0 as int32);
 }
