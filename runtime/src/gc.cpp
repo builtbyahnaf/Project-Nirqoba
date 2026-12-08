@@ -8418,7 +8418,7 @@ thread_local std::vector<uint32_t> soa_pair_scratch;
 
 const nrq_object_layout* soa_layout_for(size_t element_bytes,
                                        const uint32_t* pairs,
-                                       size_t pair_count) {
+                                       size_t pair_count) noexcept {
   if (const nrq_object_layout* cached =
           soa_geometry_memo.find(element_bytes, pairs, pair_count))
     return cached;
@@ -8426,29 +8426,48 @@ const nrq_object_layout* soa_layout_for(size_t element_bytes,
   // reference geometry and still differ in payload per row, and sharing a
   // descriptor between them would trace the wrong number of rows. The descriptor
   // itself stores only the pairs, because payload_size already carries the size.
-  std::vector<uint32_t> key;
-  key.reserve(pair_count + 1);
-  key.push_back(static_cast<uint32_t>(element_bytes));
-  key.insert(key.end(), pairs, pairs + pair_count);
-  std::lock_guard<std::mutex> lock(layout_mutex);
-  const auto found = soa_layout_pool.find(key);
-  if (found != soa_layout_pool.end()) {
-    soa_geometry_memo.remember(element_bytes, pairs, pair_count, found->second);
-    return found->second;
+  //
+  // This is reached from extern "C" entry points, so an allocation failure must
+  // become a null result rather than an exception crossing the boundary.
+  try {
+    std::vector<uint32_t> key;
+    key.reserve(pair_count + 1);
+    key.push_back(static_cast<uint32_t>(element_bytes));
+    key.insert(key.end(), pairs, pairs + pair_count);
+    std::lock_guard<std::mutex> lock(layout_mutex);
+    const auto found = soa_layout_pool.find(key);
+    if (found != soa_layout_pool.end()) {
+      try {
+        soa_geometry_memo.remember(element_bytes, pairs, pair_count,
+                                   found->second);
+      } catch (...) {
+      }
+      return found->second;
+    }
+    std::unique_ptr<uint32_t[]> stored(new uint32_t[pair_count]);
+    std::copy(pairs, pairs + pair_count, stored.get());
+    std::unique_ptr<nrq_object_layout> layout(new nrq_object_layout{});
+    layout->payload_size = static_cast<uint32_t>(element_bytes);
+    layout->reference_count = 0;
+    layout->flags = NRQ_OBJECT_LAYOUT_ARRAY;
+    layout->reference_offsets = nullptr;
+    layout->trace = nullptr;
+    layout->soa_columns = stored.get();
+    layout->soa_column_pairs = static_cast<uint32_t>(pair_count);
+    soa_layout_pool.emplace(std::move(key), layout.get());
+    // The pool owns the column table now; release the guard that would otherwise
+    // free it alongside the descriptor if the memo insert below fails.
+    stored.release();
+    try {
+      soa_geometry_memo.remember(element_bytes, pairs, pair_count, layout.get());
+    } catch (...) {
+      // The memo is a cache; the pool entry is the authority and a later lookup
+      // still finds it.
+    }
+    return layout.release();
+  } catch (...) {
+    return nullptr;
   }
-  auto* stored = new uint32_t[pair_count];
-  std::copy(pairs, pairs + pair_count, stored);
-  auto* layout = new nrq_object_layout{};
-  layout->payload_size = static_cast<uint32_t>(element_bytes);
-  layout->reference_count = 0;
-  layout->flags = NRQ_OBJECT_LAYOUT_ARRAY;
-  layout->reference_offsets = nullptr;
-  layout->trace = nullptr;
-  layout->soa_columns = stored;
-  layout->soa_column_pairs = static_cast<uint32_t>(pair_count);
-  soa_layout_pool.emplace(std::move(key), layout);
-  soa_geometry_memo.remember(element_bytes, pairs, pair_count, layout);
-  return layout;
 }
 // Validates a structure-of-arrays column table and narrows it to the uint32 pairs
 // a descriptor stores. A column base must leave room for a pointer inside one
