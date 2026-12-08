@@ -2637,7 +2637,8 @@ void* nrq_memory_shared_allocate_rooted(size_t bytes, size_t alignment,
                                         size_t object_size,
                                         const size_t* reference_offsets,
                                         size_t reference_count) {
-  if (object_size == 0 || reference_count == 0 || !reference_offsets)
+  if (object_size == 0 || object_size > bytes || reference_count == 0 ||
+      !reference_offsets)
     return nullptr;
   for (size_t index = 0; index < reference_count; ++index) {
     if (reference_offsets[index] > object_size ||
@@ -2646,6 +2647,12 @@ void* nrq_memory_shared_allocate_rooted(size_t bytes, size_t alignment,
   }
   void* pointer = nrq_memory_shared_allocate(bytes, alignment);
   if (!pointer) return nullptr;
+  // The block can come from the thread's small-block cache, which keeps the
+  // bytes its previous owner wrote. A root is scanned before the payload is
+  // initialised, so those stale words would be traced as pointers. Zeroing the
+  // described region makes every reference field null until the program writes
+  // it; the checked `object_size <= bytes` above keeps that write in bounds.
+  std::memset(pointer, 0, object_size);
   SharedRootMetadata metadata;
   metadata.object_size = object_size;
   try {

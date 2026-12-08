@@ -3149,3 +3149,36 @@ TEST(GcTest, RootedSharedAllocationOutlivesItsAllocatingActivation) {
   nrq_gc_collect();
   ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
 }
+
+// A block recycled from the thread's small-block cache still holds its previous
+// owner's bytes. Those words are scanned as reference fields the moment the
+// block becomes a root, before the program has initialized anything.
+TEST(GcTest, RootedSharedAllocationZeroesRecycledStorageBeforeItBecomesARoot) {
+  nrq_gc_enable();
+  nrq_gc_set_threshold(1024 * 1024);
+  void* previous_default = nrq_memory_set_default_allocator(nullptr);
+  const size_t offsets[] = {0};
+  // Two dirty blocks of the size the rooted allocation asks for, so the cache
+  // has to hand one of them back.
+  for (int index = 0; index < 2; ++index) {
+    void* block = nrq_memory_allocate(sizeof(uint64_t), alignof(uint64_t));
+    ASSERT_NE(block, nullptr);
+    std::memset(block, 0xCD, sizeof(uint64_t));
+    nrq_memory_deallocate_checked(block);
+  }
+  void* shared = nrq_memory_shared_allocate_rooted(
+      sizeof(uint64_t), alignof(uint64_t), sizeof(uint64_t), offsets, 1);
+  ASSERT_NE(shared, nullptr);
+  ASSERT_EQ(*static_cast<void**>(shared), nullptr);
+
+  // A descriptor wider than the block is refused before any root is published:
+  // the scanner would otherwise read past the allocation.
+  ASSERT_EQ(nrq_memory_shared_allocate_rooted(
+                sizeof(uint64_t), alignof(uint64_t), sizeof(uint64_t) + 8,
+                offsets, 1),
+            nullptr);
+
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_memory_shared_release(shared), int32_t{1});
+  nrq_memory_set_default_allocator(previous_default);
+}
