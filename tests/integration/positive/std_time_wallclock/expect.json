@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "true\ntrue\ntrue\ntrue\ntrue\n1970-01-01T00:00:00.000Z\n2024\n2\n29\n12\n34\n56\n789\n2024-02-29T12:34:56.789Z\n2026-12-08T08:57:00.000Z\ntime_ok\n"
+}

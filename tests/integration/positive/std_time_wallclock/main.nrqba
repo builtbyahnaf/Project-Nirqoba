@@ -1,0 +1,37 @@
+import time;
+
+int function main() {
+    let int64 sec = time.now_unix_sec();
+    let int64 ms = time.now_unix_ms();
+    let int64 us = time.now_unix_us();
+    print(sec > (1577836800 as int64));
+    print(ms >= (sec - (1 as int64)) * (1000 as int64));
+    print(us >= (ms - (5 as int64)) * (1000 as int64));
+
+    let int64 m0 = time.monotonic_ms();
+    let int64 u0 = time.monotonic_us();
+    time.sleep_ms(3 as int32);
+    let int64 m1 = time.monotonic_ms();
+    let int64 u1 = time.monotonic_us();
+    print(m1 >= m0);
+    print(u1 > u0);
+
+    // Epoch 0 -> 1970-01-01T00:00:00.000Z
+    print(time.format_iso8601(0 as int64));
+
+    // Leap day 2024-02-29T12:34:56.789Z
+    let time.DateTime leap = time.from_unix_ms(1709210096789 as int64);
+    print(leap.year);
+    print(leap.month);
+    print(leap.day);
+    print(leap.hour);
+    print(leap.minute);
+    print(leap.second);
+    print(leap.millisecond);
+    print(time.format_iso8601(1709210096789 as int64));
+
+    // Target reference date: 2026-12-08T08:57:00.000Z
+    print(time.format_iso8601(1796720220000 as int64));
+    print("time_ok");
+    return 0;
+}
