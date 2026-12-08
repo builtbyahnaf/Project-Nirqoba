@@ -43,6 +43,14 @@ fs::path canonical_dependency(const Manifest& manifest,
   return candidate;
 }
 
+// The root's own directory in the same canonical form a dependency is compared
+// in, so a project that depends back on itself is still seen as a cycle.
+fs::path canonical_root(const Manifest& manifest) {
+  error_code ec;
+  const fs::path canonical = fs::weakly_canonical(manifest.root, ec);
+  return ec ? manifest.root : canonical;
+}
+
 class GraphLoader {
  public:
   GraphLoader(DiagnosticEngine& diagnostics, ProjectGraph& graph)
@@ -102,7 +110,7 @@ class GraphLoader {
     }
     collect_module_directories(source_root, 0, graph_.module_search_paths);
 
-    vector<fs::path> chain{manifest.root};
+    vector<fs::path> chain{canonical_root(manifest)};
     vector<string> names{manifest.package_name};
     if (!load_dependencies(manifest, chain, names)) return false;
 
