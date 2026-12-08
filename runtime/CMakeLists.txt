@@ -109,3 +109,38 @@ endfunction()
 
 nirqoba_add_runtime_target(nirqoba_runtime)
 nirqoba_add_runtime_target(nirqoba_runtime_debug DEBUG)
+
+# ---------------------------------------------------------------------------
+# Opt-in static libraries (zero bloat in base nirqoba_runtime)
+# ---------------------------------------------------------------------------
+# Third-party C libraries are compiled into separate static archives beside
+# nirqoba_runtime.lib and are pulled in only when a project declares the
+# corresponding package in Nirqoba.toml (`[build] link_libs`).
+
+add_library(nirqoba_sqlite STATIC
+  "${CMAKE_SOURCE_DIR}/third_party/sqlite/sqlite3.c"
+  src/sqlite_shim.cpp
+)
+set_property(TARGET nirqoba_sqlite PROPERTY CXX_STANDARD 20)
+set_property(TARGET nirqoba_sqlite PROPERTY CXX_STANDARD_REQUIRED ON)
+target_include_directories(nirqoba_sqlite
+  PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  PRIVATE
+    "${CMAKE_SOURCE_DIR}/third_party/sqlite"
+)
+target_compile_definitions(nirqoba_sqlite PRIVATE
+  SQLITE_THREADSAFE=1
+  SQLITE_ENABLE_FTS5
+  SQLITE_ENABLE_JSON1
+  SQLITE_DQS=0
+)
+if(MSVC)
+  set_source_files_properties(
+    "${CMAKE_SOURCE_DIR}/third_party/sqlite/sqlite3.c"
+    PROPERTIES COMPILE_OPTIONS "/w"
+  )
+endif()
+set_target_properties(nirqoba_sqlite PROPERTIES
+  ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+)
