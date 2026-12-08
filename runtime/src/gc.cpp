@@ -7209,12 +7209,17 @@ bool reserve_h0_tlab_locked(MutatorState& mutator,
       mutator.spare_run_count < MutatorState::kSpareRunCapacity
           ? MutatorState::kSpareRunCapacity - mutator.spare_run_count
           : 0;
-  if (room == 0) return false;
+  // A full spare list does not mean the allocation failed: there is simply no
+  // room to keep reclaimed runs, so skip harvesting and serve the request from
+  // a page tail (allocating a fresh H0 page if needed).
+  const bool can_store_runs = room != 0;
   GcPage::FreeSpan runs[MutatorState::kSpareRunCapacity];
   GcPage* run_page = nullptr;
-  const size_t taken = take_free_runs_locked(
-      slot, byte_budget, room, slot, run_page, runs, PageKind::Headerless,
-      layout);
+  const size_t taken =
+      can_store_runs
+          ? take_free_runs_locked(slot, byte_budget, room, slot, run_page, runs,
+                                  PageKind::Headerless, layout)
+          : 0;
   NrqGcFastTls& fast = *mutator.fast;
   auto release_h0_tail = [&]() {
     GcPage* const h0_page = static_cast<GcPage*>(fast.h0_page);
