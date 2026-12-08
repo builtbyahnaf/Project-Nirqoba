@@ -140,6 +140,10 @@ void* nrq_scope_enter(void);
 void nrq_scope_exit(void* scope);
 void nrq_scope_cancel_current(void);
 int64_t nrq_scope_last_error(void);
+// How many children the innermost `task_scope` of this thread is still
+// tracking. A completed child is dropped as it finishes, so the count stays
+// bounded however long the scope's loop runs.
+int64_t nrq_scope_child_count(void);
 
 #ifdef __cplusplus
 }

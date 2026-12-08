@@ -634,3 +634,25 @@ TEST(SchedulerTest, FixedArityWaitClampsAnOversizedCount) {
   nrq_scheduler_shutdown();
 }
 
+TEST(SchedulerTest, ScopeDropsAChildAsSoonAsItCompletes) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 1);
+
+  void* scope = nrq_scope_enter();
+  int64_t peak = 0;
+  for (int64_t i = 0; i < 1000; ++i) {
+    void* child = nrq_task_sleep(0);
+    ASSERT_EQ(nrq_task_await_sync(child), int64_t{0});
+    nrq_task_release(child);
+    const int64_t tracked = nrq_scope_child_count();
+    if (tracked > peak) peak = tracked;
+  }
+  // A finished child is unlinked by the step that finished it. Without pruning
+  // this would be the whole loop (1000) at the scope's exit.
+  ASSERT_TRUE(peak <= 8);
+  ASSERT_TRUE(nrq_scope_child_count() <= 8);
+  nrq_scope_exit(scope);
+
+  nrq_scheduler_shutdown();
+}
+

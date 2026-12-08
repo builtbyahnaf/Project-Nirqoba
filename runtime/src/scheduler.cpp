@@ -247,7 +247,7 @@ void release_task(Task* task) {
 
 void enqueue_task(Task* task);
 void schedule_resume(Task* task);
-void finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
+bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
                  int64_t error_code);
 void cancel_scope_tree(TaskScope* scope, int64_t error_code);
 
@@ -268,13 +268,6 @@ bool task_is_cancelled(Task* task) {
     return true;
   }
   return false;
-}
-
-void notify_scope_child_done(TaskScope* scope) {
-  if (!scope) return;
-  std::lock_guard<std::mutex> lock(scope->mutex);
-  if (scope->pending_children > 0) --scope->pending_children;
-  if (scope->pending_children == 0) scope->done_cv.notify_all();
 }
 
 void cancel_scope_tree(TaskScope* scope, int64_t error_code) {
@@ -407,7 +400,9 @@ void notify_wait_group(WaitGroup* group, Task* source) {
   release_wait_group(group);
 }
 
-void finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
+// Publishes a terminal state. Answers false when another thread already did, so
+// a resolver racing a cancellation can tell whether it is the one that won.
+bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
                  int64_t error_code) {
   std::vector<Task*> to_wake;
   std::vector<WaitGroup*> groups_to_notify;
@@ -415,7 +410,7 @@ void finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
   WaitGroup* parked = nullptr;
   {
     std::lock_guard<std::mutex> lock(task->mutex);
-    if (task->is_terminal()) return;
+    if (task->is_terminal()) return false;
     // Account for the finishing task before publishing it as terminal. A
     // synchronous waiter observes `is_terminal()` (directly, or through the
     // condition variable) and may read the active count as soon as it wakes,
@@ -450,8 +445,20 @@ void finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
     notify_wait_group(group, task);
   }
 
+  // The scope tracks this child only until it finishes. Dropping the entry here,
+  // together with the reference the scope held, is what keeps a long-running
+  // `task_scope` from retaining every completed sleep, channel operation or
+  // spawned task for the lifetime of the scope.
+  bool release_scope_child = false;
   if (scope != nullptr) {
-    notify_scope_child_done(scope);
+    std::lock_guard<std::mutex> lock(scope->mutex);
+    auto child = std::find(scope->children.begin(), scope->children.end(), task);
+    if (child != scope->children.end()) {
+      scope->children.erase(child);
+      release_scope_child = true;
+    }
+    if (scope->pending_children > 0) --scope->pending_children;
+    if (scope->pending_children == 0) scope->done_cv.notify_all();
   }
 
   // This task was parked in a multi-wait that did not fire (cancellation or a
@@ -468,6 +475,9 @@ void finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
     if (was_waiter) release_task(task);
     release_wait_group(parked);
   }
+  // Last use of `task`: the scope's reference may be the one that frees it.
+  if (release_scope_child) release_task(task);
+  return true;
 }
 
 void execute_task_step(Task* task) {
@@ -1621,6 +1631,13 @@ void nrq_scope_cancel_current(void) {
 
 int64_t nrq_scope_last_error(void) {
   return tls_last_scope_error;
+}
+
+int64_t nrq_scope_child_count(void) {
+  TaskScope* scope = tls_current_scope;
+  if (!scope) return 0;
+  std::lock_guard<std::mutex> lock(scope->mutex);
+  return static_cast<int64_t>(scope->children.size());
 }
 
 }  // extern "C"
