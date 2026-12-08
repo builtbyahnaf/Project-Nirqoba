@@ -58,6 +58,11 @@ class ModuleResolver {
                 std::vector<std::string>& current_path,
                 std::vector<std::string>& sorted_names);
 
+  // Every module parsed so far, plus the source text of a module that failed to
+  // lex or parse. Diagnostic rendering needs the source even when resolution
+  // fails, so an error path returns this instead of an empty list.
+  std::vector<std::unique_ptr<ModuleUnit>> partial_modules();
+
   DiagnosticEngine& diagnostics_;
   std::vector<std::filesystem::path> search_paths_;
   std::unordered_map<std::string, std::unique_ptr<ModuleUnit>> loaded_modules_;
@@ -66,6 +71,9 @@ class ModuleResolver {
   // The module a file was loaded as, keyed by its canonical path. Two imports
   // that reach one file through different names load it once.
   std::unordered_map<std::string, std::string> loaded_paths_;
+  // Source files whose lex or parse failed before a module unit existed. They
+  // are kept so the diagnostic can point at the offending line.
+  std::vector<std::pair<std::string, std::unique_ptr<SourceFile>>> failed_sources_;
 };
 
 

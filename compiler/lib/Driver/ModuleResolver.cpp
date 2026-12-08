@@ -11,17 +11,35 @@
 namespace nirq {
 using namespace std;
 
+vector<unique_ptr<ModuleUnit>> ModuleResolver::partial_modules() {
+  vector<unique_ptr<ModuleUnit>> result;
+  result.reserve(loaded_modules_.size() + failed_sources_.size());
+  for (auto& entry : loaded_modules_) {
+    if (entry.second) result.push_back(move(entry.second));
+  }
+  loaded_modules_.clear();
+  for (auto& entry : failed_sources_) {
+    auto unit = make_unique<ModuleUnit>();
+    unit->name = entry.first;
+    unit->source_file = move(entry.second);
+    result.push_back(move(unit));
+  }
+  failed_sources_.clear();
+  return result;
+}
+
 vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
     const vector<filesystem::path>& root_files) {
   loaded_modules_.clear();
   loaded_paths_.clear();
   dependency_edges_.clear();
+  failed_sources_.clear();
 
   vector<string> root_module_names;
   for (const auto& root_file : root_files) {
     string mod_name;
     if (!load_module(root_file, true, "", mod_name)) {
-      return {};
+      return partial_modules();
     }
     error_code path_error;
     loaded_paths_[filesystem::weakly_canonical(root_file, path_error).string()] =
@@ -60,7 +78,7 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
                            "module '" + target_mod +
                                "' not found in the project's 'src' tree or "
                                "its path dependencies");
-        return {};
+        return partial_modules();
       }
 
       // One file is one module however many names reach it: a dependency and a
@@ -74,7 +92,8 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
           already != loaded_paths_.end()) {
         loaded_name = already->second;
       } else {
-        if (!load_module(target_file, false, target_mod, loaded_name)) return {};
+        if (!load_module(target_file, false, target_mod, loaded_name))
+          return partial_modules();
         loaded_paths_[target_key] = loaded_name;
         // A dependency exposes the name its `[dependencies]` key gave it, so
         // the file it names has to declare that name. An import that resolved
@@ -87,7 +106,7 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
               "dependency '" + target_mod + "' declares module '" +
                   loaded_name + "' in '" + target_file.string() +
                   "'; the key in [dependencies] is the module name");
-          return {};
+          return partial_modules();
         }
         queue.push_back(loaded_name);
       }
@@ -108,7 +127,7 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
   for (const auto& root : root_module_names) {
     if (states[root] == NodeState::Unvisited) {
       if (!dfs_sort(root, states, current_path, sorted_names)) {
-        return {};
+        return partial_modules();
       }
     }
   }
@@ -117,7 +136,7 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
   for (const auto& kv : loaded_modules_) {
     if (states[kv.first] == NodeState::Unvisited) {
       if (!dfs_sort(kv.first, states, current_path, sorted_names)) {
-        return {};
+        return partial_modules();
       }
     }
   }
@@ -176,11 +195,17 @@ bool ModuleResolver::load_module(const filesystem::path& file_path, bool is_root
   auto src = make_unique<SourceFile>(file_path.string(), move(source_text));
   Lexer lexer(*src, diagnostics_);
   auto tokens = lexer.tokenize();
-  if (diagnostics_.has_errors()) return false;
+  if (diagnostics_.has_errors()) {
+    failed_sources_.emplace_back(file_path.stem().string(), move(src));
+    return false;
+  }
 
   Parser parser(move(tokens), diagnostics_);
   auto ast = parser.parse_program();
-  if (!ast || diagnostics_.has_errors()) return false;
+  if (!ast || diagnostics_.has_errors()) {
+    failed_sources_.emplace_back(file_path.stem().string(), move(src));
+    return false;
+  }
 
   string mod_name;
   if (ast->module_decl()) {
