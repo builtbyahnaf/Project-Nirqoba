@@ -35,6 +35,7 @@
 #include <new>
 #include <set>
 #include <shared_mutex>
+#include <thread>
 #include <iterator>
 #include <unordered_map>
 #include <utility>
@@ -199,7 +200,37 @@ class Allocator {
     std::lock_guard<std::mutex> lock(operation_mutex_);
     return function();
   }
+  // The const form a diagnostic query needs: reading chunk bookkeeping while a
+  // reset rewrites it is the same race the mutation path already excludes.
+  template <typename Function>
+  auto serialize_read(Function&& function) const -> decltype(function()) {
+    if (!requires_operation_serialization()) return function();
+    std::lock_guard<std::mutex> lock(operation_mutex_);
+    return function();
+  }
   size_t capacity() const { return capacity_; }
+
+  // A CDMM scope owns its region for the scope's lifetime and allocates without
+  // the operation lock, because the scope is supposed to be the only user. A
+  // second scope from another thread would otherwise bump the same chunk cursor
+  // concurrently. Lexically nested scopes on the owning thread stay allowed:
+  // they run one after the other and cannot race themselves.
+  bool try_begin_scope() {
+    const std::thread::id self = std::this_thread::get_id();
+    std::lock_guard<std::mutex> lock(scope_mutex_);
+    if (scope_depth_ == 0) {
+      scope_owner_ = self;
+    } else if (scope_owner_ != self) {
+      return false;
+    }
+    ++scope_depth_;
+    return true;
+  }
+  void end_scope() {
+    std::lock_guard<std::mutex> lock(scope_mutex_);
+    if (scope_depth_ == 0 || scope_owner_ != std::this_thread::get_id()) return;
+    if (--scope_depth_ == 0) scope_owner_ = std::thread::id{};
+  }
 
   bool try_pin_operation() {
     size_t current = in_flight_operations_.load(std::memory_order_relaxed);
@@ -296,6 +327,9 @@ class Allocator {
  private:
   mutable std::mutex operation_mutex_;
   std::atomic<size_t> in_flight_operations_{0};
+  std::mutex scope_mutex_;
+  std::thread::id scope_owner_{};
+  size_t scope_depth_ = 0;
 };
 
 class GeneralAllocator final : public Allocator {
@@ -1157,6 +1191,11 @@ class ArenaAllocator : public Allocator {
         const size_t offset = static_cast<size_t>(address - chunk.base);
         if (offset <= chunk.size && bytes <= chunk.size - offset) {
           chunk.used = offset + bytes;
+          // The compiled bump path reads this window directly, so the growth
+          // has to move it past the reallocated tail. Without the republish the
+          // next inline allocation would start at the old end and overwrite the
+          // bytes this call just promised.
+          resync_bump();
           return pointer;
         }
       }
@@ -1863,30 +1902,47 @@ void visit_all_allocations_locked(Visitor&& visitor) {
     shard.allocations.for_each(visitor);
 }
 
+// Accounts for storage a bulk region release frees without visiting objects.
+// Defined with the other profiler helpers below; the region paths above need it.
+void record_bulk_release_profile(size_t bytes);
+
 // Removes every registry record owned by `allocator` after checking that no
 // allocation operation is in flight. The caller must hold `allocator_mutex`.
 // Bulk reset/destroy deliberately invalidates the region's storage; object-level
 // cleanup is a compiler/language obligation, not something this path can infer.
-bool erase_arena_allocations_locked(Allocator* allocator) {
+//
+// Shared storage is the one exception: its lifetime belongs to the reference
+// count, and the final release is what unregisters its GC root and runs its
+// teardowns. Freeing it here would leave a live token naming storage the region
+// no longer maps, so a region that still owns one is not reset or destroyed.
+bool erase_arena_allocations_locked(Allocator* allocator,
+                                    size_t& released_bytes) {
   std::array<std::unique_lock<std::mutex>, kAllocationShardCount> locks;
   for (size_t index = 0; index < kAllocationShardCount; ++index)
     locks[index] = std::unique_lock<std::mutex>(allocation_shards[index].mutex);
   bool in_flight = false;
+  bool owns_shared = false;
   for (const AllocationShard& shard : allocation_shards) {
     shard.allocations.for_each([&](const auto& entry) {
-      if (entry.owner.allocator == allocator &&
-          entry.owner.operation_in_flight)
-        in_flight = true;
+      if (entry.owner.allocator != allocator) return;
+      if (entry.owner.operation_in_flight) in_flight = true;
+      if (entry.owner.shared) owns_shared = true;
     });
   }
-  if (in_flight) return false;
+  if (in_flight || owns_shared) return false;
   for (AllocationShard& shard : allocation_shards) {
     std::vector<void*> released;
+    size_t bytes = 0;
     shard.allocations.for_each([&](const auto& entry) {
-      if (entry.owner.allocator == allocator) released.push_back(entry.key);
+      if (entry.owner.allocator != allocator) return;
+      released.push_back(entry.key);
+      bytes += entry.owner.bytes;
     });
     for (void* pointer : released) shard.allocations.erase(pointer);
-    if (!released.empty()) shard.changed.notify_all();
+    if (!released.empty()) {
+      released_bytes += bytes;
+      shard.changed.notify_all();
+    }
   }
   return true;
 }
@@ -2074,6 +2130,19 @@ void record_deallocation_profile(size_t bytes) {
   ++memory_profile.deallocations;
 }
 
+void record_bulk_release_profile(size_t bytes) {
+  if (bytes == 0) return;
+  if (!memory_profiler_enabled.load(std::memory_order_relaxed)) return;
+  std::lock_guard<std::mutex> lock(memory_profile_mutex);
+  if (!memory_profiler_enabled.load(std::memory_order_relaxed)) return;
+  // Clamped: a profile started after the allocation never counted these bytes,
+  // and a region may be reset with allocations that predate it.
+  memory_profile.current_bytes = memory_profile.current_bytes > bytes
+                                     ? memory_profile.current_bytes - bytes
+                                     : 0;
+  ++memory_profile.deallocations;
+}
+
 std::unique_ptr<Allocator> make_allocator(NrqAllocatorKind kind, size_t capacity) {
   switch (kind) {
     case NRQ_ALLOCATOR_GENERAL: return std::make_unique<GeneralAllocator>();
@@ -2233,8 +2302,11 @@ int32_t nrq_arena_reset(void* handle) {
       allocator->kind() != NRQ_ALLOCATOR_POOL)
     return 0;
   if (allocator->in_flight_operations() != 0) return 0;
-  if (!erase_arena_allocations_locked(allocator)) return 0;
-  return allocator->reset_serialized() ? 1 : 0;
+  size_t released_bytes = 0;
+  if (!erase_arena_allocations_locked(allocator, released_bytes)) return 0;
+  if (!allocator->reset_serialized()) return 0;
+  record_bulk_release_profile(released_bytes);
+  return 1;
 }
 
 int32_t nrq_arena_destroy(void* handle) {
@@ -2253,8 +2325,10 @@ int32_t nrq_arena_destroy(void* handle) {
   if (allocator->in_flight_operations() != 0) return 0;
   auto selected = selected_counts.find(allocator);
   if (selected != selected_counts.end() && selected->second != 0) return 0;
-  if (!erase_arena_allocations_locked(allocator)) return 0;
+  size_t released_bytes = 0;
+  if (!erase_arena_allocations_locked(allocator, released_bytes)) return 0;
   allocator->reset_serialized();
+  record_bulk_release_profile(released_bytes);
   allocator_handles.erase(found);
   return 1;
 }
@@ -2537,9 +2611,9 @@ int32_t nrq_memory_shared_release(void* pointer) {
       // A malformed call can reach a pointer whose allocator record is gone.
       // Restore the reference token rather than freeing or corrupting it.
       if (rooted) {
-        nrq_gc_root_register_typed(pointer, root_metadata.object_size,
-                                   root_metadata.data(),
-                                   root_metadata.count());
+        nrq_gc_root_register_external(pointer, root_metadata.object_size,
+                                      root_metadata.data(),
+                                      root_metadata.count());
         std::lock_guard<std::mutex> root_lock(shared_roots_mutex);
         shared_roots.emplace(pointer, std::move(root_metadata));
       }
@@ -2615,9 +2689,9 @@ int32_t nrq_memory_shared_release(void* pointer) {
     // The allocator rejected the release (a stack allocator requires LIFO), so
     // the object is still live. Restore its root and token before reporting
     // the failure.
-    nrq_gc_root_register_typed(pointer, root_metadata.object_size,
-                               root_metadata.data(),
-                               root_metadata.count());
+    nrq_gc_root_register_external(pointer, root_metadata.object_size,
+                                  root_metadata.data(),
+                                  root_metadata.count());
     std::lock_guard<std::mutex> root_lock(shared_roots_mutex);
     shared_roots.emplace(pointer, std::move(root_metadata));
   }
@@ -2637,7 +2711,8 @@ void* nrq_memory_shared_allocate_rooted(size_t bytes, size_t alignment,
                                         size_t object_size,
                                         const size_t* reference_offsets,
                                         size_t reference_count) {
-  if (object_size == 0 || reference_count == 0 || !reference_offsets)
+  if (object_size == 0 || object_size > bytes || reference_count == 0 ||
+      !reference_offsets)
     return nullptr;
   for (size_t index = 0; index < reference_count; ++index) {
     if (reference_offsets[index] > object_size ||
@@ -2646,12 +2721,18 @@ void* nrq_memory_shared_allocate_rooted(size_t bytes, size_t alignment,
   }
   void* pointer = nrq_memory_shared_allocate(bytes, alignment);
   if (!pointer) return nullptr;
+  // The block can come from the thread's small-block cache, which keeps the
+  // bytes its previous owner wrote. A root is scanned before the payload is
+  // initialised, so those stale words would be traced as pointers. Zeroing the
+  // described region makes every reference field null until the program writes
+  // it; the checked `object_size <= bytes` above keeps that write in bounds.
+  std::memset(pointer, 0, object_size);
   SharedRootMetadata metadata;
   metadata.object_size = object_size;
   try {
     metadata.assign(reference_offsets, reference_count);
-    nrq_gc_root_register_typed(pointer, object_size, metadata.data(),
-                               metadata.count());
+    nrq_gc_root_register_external(pointer, object_size, metadata.data(),
+                                  metadata.count());
     std::lock_guard<std::mutex> lock(shared_roots_mutex);
     shared_roots.emplace(pointer, std::move(metadata));
   } catch (...) {
@@ -2813,15 +2894,23 @@ void* nrq_memory_reallocate(void* pointer, size_t bytes) {
   size_t alignment = 0;
   AllocationShard& old_shard = shard_for(pointer);
   {
-    std::lock_guard<std::mutex> shard_lock(old_shard.mutex);
+    std::unique_lock<std::mutex> shard_lock(old_shard.mutex);
     auto* found = old_shard.allocations.find(pointer);
+    // Another operation on this address owns the record right now. An address
+    // is reusable the moment its record goes away, so a concurrent reallocate
+    // has to wait for the record instead of stopping: the allocator below may
+    // still be deciding whether the block moves, and reporting a race here
+    // turns ordinary multithreaded address reuse into a fatal error. This is
+    // the same wait the allocation path performs for a recycled address.
+    while (found != nullptr && found->owner.operation_in_flight) {
+      old_shard.changed.wait(shard_lock);
+      found = old_shard.allocations.find(pointer);
+    }
     if (!found)
       nrq_runtime_fatal(
           "memory.reallocate received an invalid or already freed pointer");
     if (found->owner.shared)
       nrq_runtime_fatal("shared allocations cannot be resized");
-    if (found->owner.operation_in_flight)
-      nrq_runtime_fatal("memory.reallocate raced with another operation on the same pointer");
     allocator = found->owner.allocator;
     old_bytes = found->owner.bytes;
     alignment = found->owner.alignment;

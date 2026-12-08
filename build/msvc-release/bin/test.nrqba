@@ -1,0 +1,4 @@
+int function main(){
+    print("\nHello Nirqoba!\n");
+    return 0;
+}

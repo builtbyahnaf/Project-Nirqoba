@@ -1,0 +1,13 @@
+{
+    "version": 1,
+    "revision": 0,
+    "rules": [
+        {
+            "primary-output": "tests\\CMakeFiles\\nirqoba_unit_tests.dir\\support\\unit_test_main.cpp.obj",
+            "outputs": [
+                "tests\\CMakeFiles\\nirqoba_unit_tests.dir\\support\\unit_test_main.cpp.obj.ddi"
+            ],
+            "requires": []
+        }
+    ]
+}

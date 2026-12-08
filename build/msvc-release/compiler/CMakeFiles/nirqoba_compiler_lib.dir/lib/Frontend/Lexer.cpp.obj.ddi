@@ -1,0 +1,13 @@
+{
+    "version": 1,
+    "revision": 0,
+    "rules": [
+        {
+            "primary-output": "compiler\\CMakeFiles\\nirqoba_compiler_lib.dir\\lib\\Frontend\\Lexer.cpp.obj",
+            "outputs": [
+                "compiler\\CMakeFiles\\nirqoba_compiler_lib.dir\\lib\\Frontend\\Lexer.cpp.obj.ddi"
+            ],
+            "requires": []
+        }
+    ]
+}

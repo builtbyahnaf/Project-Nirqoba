@@ -1,0 +1,13 @@
+{
+    "version": 1,
+    "revision": 0,
+    "rules": [
+        {
+            "primary-output": "tests\\CMakeFiles\\nirqoba_unit_tests.dir\\unit\\gc_evacuation_test.cpp.obj",
+            "outputs": [
+                "tests\\CMakeFiles\\nirqoba_unit_tests.dir\\unit\\gc_evacuation_test.cpp.obj.ddi"
+            ],
+            "requires": []
+        }
+    ]
+}

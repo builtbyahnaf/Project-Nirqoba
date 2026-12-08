@@ -1,0 +1,14 @@
+{
+    "version": 1,
+    "revision": 0,
+    "rules": [
+        {
+            "primary-output": "benchmarks\\aor\\phase5\\CMakeFiles\\nirqoba_phase5_benchmark.dir\\phase5_benchmark.cpp.obj",
+            "outputs": [
+                "D:\\Actual Project Files\\Project Nirqoba\\build\\msvc-dev\\vc140.pdb",
+                "benchmarks\\aor\\phase5\\CMakeFiles\\nirqoba_phase5_benchmark.dir\\phase5_benchmark.cpp.obj.ddi"
+            ],
+            "requires": []
+        }
+    ]
+}

@@ -1,0 +1,13 @@
+{
+    "version": 1,
+    "revision": 0,
+    "rules": [
+        {
+            "primary-output": "runtime\\CMakeFiles\\nirqoba_runtime_debug.dir\\src\\array.cpp.obj",
+            "outputs": [
+                "runtime\\CMakeFiles\\nirqoba_runtime_debug.dir\\src\\array.cpp.obj.ddi"
+            ],
+            "requires": []
+        }
+    ]
+}
