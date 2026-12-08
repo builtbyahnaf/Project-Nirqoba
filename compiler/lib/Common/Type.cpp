@@ -184,16 +184,22 @@ static const vector<pair<string, Type>> kEmptyFields;
 static const vector<AdtVariant> kEmptyAdtVariants;
 
 string sanitize_mangle_component(const string& name) {
+  // Every character that is not alphanumeric is spelled `_hh`, its byte in
+  // hexadecimal. Folding punctuation to a bare `_` made distinct spellings share
+  // a component (`A<B_C, D>` and `A<B, C_D>`), which gives two types one link
+  // symbol; an escape is decodable, so it cannot collide.
+  static constexpr char kHex[] = "0123456789abcdef";
   string out;
   out.reserve(name.size());
   for (char c : name) {
     if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-        (c >= '0' && c <= '9') || c == '_') {
+        (c >= '0' && c <= '9')) {
       out.push_back(c);
-    } else if (c == '*') {
-      out += "_ptr_";
-    } else if (c != ' ') {
+    } else {
+      const unsigned char byte = static_cast<unsigned char>(c);
       out.push_back('_');
+      out.push_back(kHex[byte >> 4]);
+      out.push_back(kHex[byte & 0x0F]);
     }
   }
   return out;
@@ -594,24 +600,27 @@ string Type::mangle() const {
     case TypeKind::Bool: return "i1";
     case TypeKind::Int:
     case TypeKind::I64: return "i64";
-    case TypeKind::I8:
-    case TypeKind::U8: return "i8";
-    case TypeKind::I16:
-    case TypeKind::U16: return "i16";
-    case TypeKind::I32:
-    case TypeKind::U32:
-    case TypeKind::Char: return "i32";
-    case TypeKind::U64: return "i64";
+    case TypeKind::I8: return "i8";
+    case TypeKind::U8: return "u8";
+    case TypeKind::I16: return "i16";
+    case TypeKind::U16: return "u16";
+    case TypeKind::I32: return "i32";
+    case TypeKind::U32: return "u32";
+    // A char is a distinct type even though it is carried in an i32 register:
+    // two instantiations that differ only by char-versus-int are different
+    // functions and may not share a symbol.
+    case TypeKind::Char: return "c32";
+    case TypeKind::U64: return "u64";
     case TypeKind::F32: return "f32";
     case TypeKind::F64: return "f64";
     // A quantized width keeps its datum in the mangling: two types of different
     // widths are different types at the ABI too.
-    case TypeKind::I4:
-    case TypeKind::U4: return "i4";
-    case TypeKind::I12:
-    case TypeKind::U12: return "i12";
-    case TypeKind::I24:
-    case TypeKind::U24: return "i24";
+    case TypeKind::I4: return "i4";
+    case TypeKind::U4: return "u4";
+    case TypeKind::I12: return "i12";
+    case TypeKind::U12: return "u12";
+    case TypeKind::I24: return "i24";
+    case TypeKind::U24: return "u24";
     case TypeKind::Ternary: return "i2";
     case TypeKind::F16: return "f16";
     case TypeKind::F4:
@@ -623,8 +632,10 @@ string Type::mangle() const {
     case TypeKind::UF12:
     case TypeKind::UF16:
     case TypeKind::UF24: return "uq" + std::to_string(bit_width());
-    case TypeKind::String:
-    case TypeKind::OwnedString: return "ptr";
+    case TypeKind::String: return "ptr";
+    // An owned string carries a release obligation, so it is not the borrowed
+    // spelling of the same thing at the ABI.
+    case TypeKind::OwnedString: return "ostr";
     case TypeKind::Array:
       return "A" + std::to_string(array_length()) + "_" + element_type().mangle();
     case TypeKind::DynamicArray:
