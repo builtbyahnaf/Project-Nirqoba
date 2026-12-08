@@ -181,7 +181,8 @@ static string sanitize_module_identity(const string& raw) {
 bool ModuleResolver::load_module(const filesystem::path& file_path, bool is_root,
                                  const string& import_hint,
                                  string& out_module_name) {
-  ifstream file(file_path);
+  // Binary mode: a 0x1A byte in a source file must not be read as EOF.
+  ifstream file(file_path, ios::binary);
   if (!file.is_open()) {
     diagnostics_.error(diag::kMissingSourceFile, SourceLocation{},
                        "could not open source file '" + file_path.string() + "'");
