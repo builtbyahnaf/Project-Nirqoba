@@ -1,0 +1,97 @@
+import path;
+import fs;
+import string;
+import list;
+import result;
+
+int function main() {
+    // 1. Path operations (Windows & POSIX separators).
+    print(path.join("assets", "sprites/hero.png"));
+    print(path.normalize("C:\\games\\demo\\..\\assets\\.\\hero.png"));
+    print(path.dirname("assets/sprites/hero.png"));
+    print(path.basename("assets/sprites/hero.png"));
+    print(path.stem("assets/sprites/hero.png"));
+    print(path.extension("assets/sprites/hero.png"));
+    print(path.with_extension("assets/sprites/hero.png", "webp"));
+    print(path.is_absolute("C:\\Windows\\System32"));
+    print(path.is_absolute("/usr/local/bin"));
+    print(path.is_absolute("relative/path.nrqba"));
+
+    // 2. Filesystem directory & text operations.
+    let string root = "tmp_std_path_fs_0997";
+    let string nested = path.join(root, "sub/deep");
+    let _ = fs.create_dir_all(nested);
+    print(fs.is_dir(nested));
+    print(fs.is_file(nested));
+
+    let string f1 = path.join(nested, "hello.txt");
+    let string f2 = path.join(nested, "renamed.txt");
+    let _ = fs.write_text(f1, "nirqoba-0997");
+    print(fs.is_file(f1));
+
+    let result.Result<string_owned, int> rd = fs.read_text(f1);
+    switch (rd) {
+        case Result.Ok(string_owned txt): {
+            print(txt);
+        }
+        case Result.Err(int code): {
+            print("read_err");
+        }
+    }
+
+    let _ = fs.rename(f1, f2);
+    print(fs.exists(f1));
+    print(fs.is_file(f2));
+
+    let result.Result<list.List<string_owned>, int> ls = fs.list_dir(nested);
+    switch (ls) {
+        case Result.Ok(list.List<string_owned> entries): {
+            var list.List<string_owned> items = entries;
+            print(list.list_len<string_owned>(&items));
+            print(string.at(&items, 0));
+        }
+        case Result.Err(int code): {
+            print("list_err");
+        }
+    }
+
+    let _ = fs.remove_file(f2);
+    let _ = fs.remove_dir(nested);
+    let _ = fs.remove_dir(path.join(root, "sub"));
+    let _ = fs.remove_dir(root);
+    print(fs.exists(root));
+
+    // 3. String operations.
+    var list.List<string_owned> parts = string.split("alpha,beta,gamma", ",");
+    print(list.list_len<string_owned>(&parts));
+    print(string.join(&parts, "|"));
+    print(string.trim("  hi  "));
+    print(string.trim_start("  left"));
+    print(string.trim_end("right  "));
+    print(string.starts_with("nirqoba", "nir"));
+    print(string.ends_with("nirqoba", "oba"));
+    print(string.contains("nirqoba", "qob"));
+    print(string.index_of("nirqoba", "qob"));
+    print(string.replace("a-b-c", "-", "_"));
+    print(string.substring("nirqoba", 3, 7));
+    print(string.to_lower("NiRqObA"));
+    print(string.to_upper("NiRqObA"));
+
+    let result.Result<int64, int> pi_ok = string.parse_int("  -4200  ");
+    let int64 pi_val = match pi_ok { Result.Ok(v) => v, Result.Err(e) => 0 as int64 };
+    print(pi_val);
+
+    let result.Result<int64, int> pi_bad = string.parse_int("42abc");
+    let bool pi_is_err = match pi_bad { Result.Ok(v) => false, Result.Err(e) => true };
+    print(pi_is_err);
+
+    let result.Result<double, int> pf_ok = string.parse_float(" 3.25e1 ");
+    let double pf_val = match pf_ok { Result.Ok(v) => v, Result.Err(e) => 0.0 };
+    print(pf_val == 32.5);
+
+    let result.Result<double, int> pf_bad = string.parse_float("not-a-float");
+    let bool pf_is_err = match pf_bad { Result.Ok(v) => false, Result.Err(e) => true };
+    print(pf_is_err);
+    print("path_fs_string_ok");
+    return 0;
+}

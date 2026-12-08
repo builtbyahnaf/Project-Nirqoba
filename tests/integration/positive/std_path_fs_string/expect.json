@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "assets/sprites/hero.png\nC:/games/assets/hero.png\nassets/sprites\nhero.png\nhero\npng\nassets/sprites/hero.webp\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\nnirqoba-0997\nfalse\ntrue\n1\nrenamed.txt\nfalse\n3\nalpha|beta|gamma\nhi\nleft\nright\ntrue\ntrue\ntrue\n3\na_b_c\nqoba\nnirqoba\nNIRQOBA\n-4200\ntrue\ntrue\ntrue\npath_fs_string_ok\n"
+}
