@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -656,3 +657,63 @@ TEST(SchedulerTest, ScopeDropsAChildAsSoonAsItCompletes) {
   nrq_scheduler_shutdown();
 }
 
+struct NestedScopeChurnFrame {
+  int64_t rounds;
+};
+
+int64_t nested_scope_churn_step(void* raw) {
+  auto* frame = static_cast<NestedScopeChurnFrame*>(raw);
+  for (int64_t i = 0; i < frame->rounds; ++i) {
+    void* inner = nrq_scope_enter();
+    nrq_scope_exit(inner);
+  }
+  nrq_task_set_current_result(1);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+TEST(SchedulerTest, ScopeTreeCancellationRacesNestedScopeExits) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 1);
+
+  void* scope = nrq_scope_enter();
+  std::vector<void*> handles;
+  for (int i = 0; i < 6; ++i) {
+    NestedScopeChurnFrame frame{200};
+    handles.push_back(nrq_task_spawn(&frame, sizeof(frame),
+                                     &nested_scope_churn_step,
+                                     NRQ_TASK_POOL_CPU));
+  }
+  // Cancelling walks the child-scope list while those scopes enter and exit on
+  // the workers; each walk now holds a reference to every scope it descends
+  // into, so a scope cannot be freed underneath it.
+  for (int round = 0; round < 300; ++round) {
+    nrq_scope_cancel_current();
+    std::this_thread::yield();
+  }
+  nrq_scope_exit(scope);
+  for (void* handle : handles) nrq_task_release(handle);
+
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, ExtremeTimeoutValuesDoNotOverflowTheDeadline) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 1);
+
+  const int64_t max_ms = std::numeric_limits<int64_t>::max();
+  void* far_future = nrq_task_sleep(max_ms);
+  ASSERT_EQ(nrq_task_status(far_future), int64_t{NRQ_TASK_STATUS_ACTIVE});
+  nrq_task_cancel(far_future);
+  nrq_task_release(far_future);
+
+  // A negative delay is clamped to zero, not wrapped into a distant deadline.
+  void* immediate = nrq_task_sleep(std::numeric_limits<int64_t>::min());
+  nrq_task_await_sync(immediate);
+  ASSERT_EQ(nrq_task_status(immediate), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  nrq_task_release(immediate);
+
+  void* timeout = nrq_timeout_enter(max_ms);
+  ASSERT_EQ(nrq_timeout_exit(timeout), 0);
+
+  nrq_scheduler_shutdown();
+}

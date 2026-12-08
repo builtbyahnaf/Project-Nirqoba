@@ -123,6 +123,9 @@ struct WaitGroup {
 };
 
 struct TaskScope {
+  // The scope itself, its parent's child list and a cancellation walk each hold
+  // a reference, so a tree walk cannot reach a scope its owner already exited.
+  std::atomic<int32_t> refs{1};
   std::mutex mutex;
   std::condition_variable done_cv;
 
@@ -135,6 +138,16 @@ struct TaskScope {
   bool cancelled = false;
   bool exiting = false;
 };
+
+void retain_scope(TaskScope* scope) {
+  if (scope) scope->refs.fetch_add(1, std::memory_order_relaxed);
+}
+
+void release_scope(TaskScope* scope) {
+  if (scope && scope->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    delete scope;
+  }
+}
 
 struct TimerEntry {
   Clock::time_point deadline;
@@ -285,10 +298,17 @@ void cancel_scope_tree(TaskScope* scope, int64_t error_code) {
       retain_task(child);
       children_to_cancel.push_back(child);
     }
-    subscopes_to_cancel = scope->child_scopes;
+    // A child scope can exit and be freed as soon as it is unlocked, so the
+    // walk keeps its own reference for as long as it recurses into it.
+    subscopes_to_cancel.reserve(scope->child_scopes.size());
+    for (TaskScope* sub : scope->child_scopes) {
+      retain_scope(sub);
+      subscopes_to_cancel.push_back(sub);
+    }
   }
   for (TaskScope* sub : subscopes_to_cancel) {
     cancel_scope_tree(sub, error_code);
+    release_scope(sub);
   }
   for (Task* child : children_to_cancel) {
     nrq_task_cancel(child);
@@ -686,14 +706,22 @@ void timer_reactor_loop() {
         // armed for, which aborts every suspension point inside and leaves the
         // timeout error on the scope for the region's exit to propagate.
         Task* region_owner = nullptr;
+        TaskScope* region_scope = nullptr;
         if (timeout != nullptr) {
           {
             std::lock_guard<std::mutex> lock(timeout->mutex);
             if (timeout->scope != nullptr) {
               timeout->expired = true;
-              cancel_scope_tree(timeout->scope, NRQ_TIMEOUT_ERROR);
-              region_owner = timeout->scope->owning_task;
+              // The region's caller may exit and drop this scope as soon as it
+              // observes the expiry, so the reactor holds it while it walks.
+              region_scope = timeout->scope;
+              retain_scope(region_scope);
+              region_owner = region_scope->owning_task;
             }
+          }
+          if (region_scope != nullptr) {
+            cancel_scope_tree(region_scope, NRQ_TIMEOUT_ERROR);
+            release_scope(region_scope);
           }
           // Waking the coroutine parked in the region makes it observe the
           // cancellation at its current suspension point instead of waiting out
@@ -771,6 +799,19 @@ void attach_task_to_current_scope(Task* task) {
   }
 }
 
+// A deadline is `now + milliseconds`, and a caller may pass a value that would
+// push the time point past its maximum: the addition then overflows and the
+// timer fires immediately (or with a negative delay). Saturate instead.
+Clock::time_point deadline_after(int64_t milliseconds) {
+  if (milliseconds < 0) milliseconds = 0;
+  const Clock::time_point now = Clock::now();
+  const int64_t limit = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            Clock::time_point::max() - now)
+                            .count();
+  if (milliseconds > limit) milliseconds = limit;
+  return now + std::chrono::milliseconds(milliseconds);
+}
+
 void* spawn_timer_task(int64_t milliseconds, int64_t payload) {
   ensure_scheduler_initialized();
   if (milliseconds < 0) milliseconds = 0;
@@ -787,8 +828,7 @@ void* spawn_timer_task(int64_t milliseconds, int64_t payload) {
 
   // Retain one ref for the timer wheel entry (caller owns the initial ref).
   retain_task(task);
-  const Clock::time_point deadline =
-      Clock::now() + std::chrono::milliseconds(milliseconds);
+  const Clock::time_point deadline = deadline_after(milliseconds);
   {
     std::lock_guard<std::mutex> lock(sched.timer_mutex);
     sched.timers.push(TimerEntry{deadline, task});
@@ -815,8 +855,7 @@ void* spawn_timeout_timer(int64_t milliseconds, TimeoutState* state) {
   attach_task_to_current_scope(task);
 
   retain_task(task);
-  const Clock::time_point deadline =
-      Clock::now() + std::chrono::milliseconds(milliseconds);
+  const Clock::time_point deadline = deadline_after(milliseconds);
   {
     std::lock_guard<std::mutex> lock(sched.timer_mutex);
     sched.timers.push(TimerEntry{deadline, task});
@@ -1554,6 +1593,9 @@ void* nrq_scope_enter(void) {
   if (scope->parent) {
     std::lock_guard<std::mutex> lock(scope->parent->mutex);
     scope->parent->child_scopes.push_back(scope);
+    // The parent's list keeps the child alive: it exits and unlinks itself at a
+    // time of its own choosing.
+    retain_scope(scope);
     if (scope->parent->cancelled) scope->cancelled = true;
   }
   tls_current_scope = scope;
@@ -1594,12 +1636,17 @@ void nrq_scope_exit(void* raw_scope) {
     to_release.swap(scope->children);
   }
 
+  bool unlinked = false;
   if (scope->parent) {
     std::lock_guard<std::mutex> lock(scope->parent->mutex);
     auto& siblings = scope->parent->child_scopes;
-    siblings.erase(std::remove(siblings.begin(), siblings.end(), scope),
-                   siblings.end());
+    auto self = std::find(siblings.begin(), siblings.end(), scope);
+    if (self != siblings.end()) {
+      siblings.erase(self);
+      unlinked = true;
+    }
   }
+  if (unlinked) release_scope(scope);
 
   for (Task* child : to_release) {
     release_task(child);
@@ -1620,7 +1667,7 @@ void nrq_scope_exit(void* raw_scope) {
     }
   }
 
-  delete scope;
+  release_scope(scope);
 }
 
 void nrq_scope_cancel_current(void) {
