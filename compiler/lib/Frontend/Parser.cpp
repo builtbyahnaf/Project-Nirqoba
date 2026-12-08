@@ -131,10 +131,13 @@ const Token& Parser::expect(TokenKind kind, string_view context) {
   if (kind == TokenKind::Greater && check(TokenKind::GreaterGreater)) {
     Token first = advance();
     first.kind = TokenKind::Greater;
+    first.text = ">";
+    first.location.length = 1;
     Token second = first;
     second.location.offset += 1;
     second.location.column += 1;
     second.location.length = 1;
+    second.text = ">";
     tokens_[position_ - 1] = first;
     tokens_.insert(tokens_.begin() + static_cast<std::ptrdiff_t>(position_),
                    second);
@@ -2349,7 +2352,9 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
   // `async int function name(...)`: the keyword qualifies the declaration, while
   // the return type stays the value the body produces.
   const bool is_async = match(TokenKind::KwAsync);
-  const Token& type_token = peek();
+  // Copy the token: parsing the return type can split a `>>` and reallocate
+  // the token vector, which would leave a reference dangling.
+  const Token type_token = peek();
   bool returns_shared = false;
   bool returns_mutable_borrow = false;
   std::string return_resource_domain;
@@ -2435,7 +2440,9 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
           advance();
           out_parameter = true;
         }
-        const Token& parameter_type_token = peek();
+        // Copy the token: a nested generic parameter type can split `>>` and
+        // reallocate the token vector before this location is read.
+        const Token parameter_type_token = peek();
         bool borrowed = false;
         bool mutable_borrow = false;
         bool shared = false;
@@ -2836,7 +2843,8 @@ unique_ptr<BlockStmt> Parser::parse_block() {
 }
 
 StmtPtr Parser::parse_statement() {
-  const Token& token = peek();
+  // A copy: a nested generic in the statement can split `>>` and grow tokens_.
+  const Token token = peek();
 
   if (check(TokenKind::Identifier) && peek().text == "fallback")
     return parse_fallback();
