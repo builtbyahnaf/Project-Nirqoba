@@ -81,7 +81,9 @@ struct Ring {
 
   void push(const Record& record) {
     const size_t write = produced.load(std::memory_order_relaxed);
-    if (write - consumed.load(std::memory_order_relaxed) >= Capacity) {
+    // Acquire the consumer's release: without it the producer can reuse a slot
+    // the consumer has not finished copying out of.
+    if (write - consumed.load(std::memory_order_acquire) >= Capacity) {
       dropped.fetch_add(1, std::memory_order_relaxed);
       return;
     }
