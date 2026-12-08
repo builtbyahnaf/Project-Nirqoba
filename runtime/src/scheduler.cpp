@@ -102,13 +102,24 @@ struct Task {
 // resumption nor a cancellation of the waiting task can leave it behind.
 // `remaining` counts the handles a wait-all has not seen finish yet.
 struct WaitGroup {
-  std::atomic<int32_t> refs{0};
+  // One reference for the caller still registering, one per live registration,
+  // and one held by the parked wait itself. Starting at zero let a handle that
+  // completed during registration free the group mid-loop.
+  std::atomic<int32_t> refs{1};
   std::mutex mutex;
   Task* waiter = nullptr;
   int32_t any_mode = 0;
-  int64_t remaining = 0;
+  // Starts at one as a bias for the registration loop: a handle that finishes
+  // while the loop still runs would otherwise clear the count before the last
+  // registration adds to it, and a wait-all would never fire. The bias is
+  // dropped once registration is over.
+  std::atomic<int64_t> remaining{1};
   bool fired = false;
+  // Written only while the group is being built, before any registration can
+  // publish it; a null argument keeps its position in `handle_indices` so the
+  // index `task.select` reports is the argument index.
   std::vector<Task*> handles;
+  std::vector<int64_t> handle_indices;
 };
 
 struct TaskScope {
@@ -367,13 +378,16 @@ void notify_wait_group(WaitGroup* group, Task* source) {
         if (resume != nullptr) {
           for (std::size_t i = 0; i < group->handles.size(); ++i) {
             if (group->handles[i] == source) {
-              resume->wait_index.store(static_cast<int64_t>(i),
+              // Report the argument position, not the position in the
+              // null-handle-free list: `task.select` names its winner by the
+              // handle the source program wrote there.
+              resume->wait_index.store(group->handle_indices[i],
                                        std::memory_order_relaxed);
               break;
             }
           }
         }
-      } else if (--group->remaining == 0) {
+      } else if (group->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
         group->fired = true;
         resume = group->waiter;
         group->waiter = nullptr;
@@ -1119,20 +1133,33 @@ int32_t suspend_many(void** raw_handles, int64_t count, int32_t any_mode) {
   WaitGroup* group = new WaitGroup();
   group->any_mode = any_mode;
   group->handles.reserve(static_cast<size_t>(count));
-
-  int64_t registered = 0;
-  int64_t satisfied = -1;
+  group->handle_indices.reserve(static_cast<size_t>(count));
+  // Built before anything is published to a handle, so a completion racing the
+  // registration loop never sees the list grow underneath it.
   for (int64_t i = 0; i < count; ++i) {
     Task* handle = static_cast<Task*>(raw_handles[i]);
     if (handle == nullptr) continue;
     group->handles.push_back(handle);
+    group->handle_indices.push_back(i);
+  }
+
+  int64_t registered = 0;
+  int64_t satisfied = -1;
+  for (std::size_t index = 0; index < group->handles.size(); ++index) {
+    Task* handle = group->handles[index];
     std::lock_guard<std::mutex> lock(handle->mutex);
     if (handle->is_terminal()) {
       // A wait-any whose handle is already finished has nothing to park for:
       // the winner is this handle, in argument order.
-      if (any_mode != 0 && satisfied < 0) satisfied = i;
+      if (any_mode != 0 && satisfied < 0) {
+        satisfied = group->handle_indices[index];
+      }
       continue;
     }
+    // Count the registration before publishing it: a completion that follows
+    // the publication has to decrement a count that already includes this
+    // handle, or a wait-all could clear before the handle is even registered.
+    group->remaining.fetch_add(1, std::memory_order_relaxed);
     retain_wait_group(group);
     handle->group_waiters.push_back(group);
     ++registered;
@@ -1145,7 +1172,7 @@ int32_t suspend_many(void** raw_handles, int64_t count, int32_t any_mode) {
     for (Task* handle : group->handles) {
       if (detach_wait_group(group, handle)) release_wait_group(group);
     }
-    delete group;
+    release_wait_group(group);
     if (current != nullptr) {
       current->wait_index.store(satisfied, std::memory_order_relaxed);
     }
@@ -1153,7 +1180,10 @@ int32_t suspend_many(void** raw_handles, int64_t count, int32_t any_mode) {
   }
 
   if (registered == 0) {
-    delete group;
+    release_wait_group(group);
+    if (current != nullptr) {
+      current->wait_index.store(-1, std::memory_order_relaxed);
+    }
     return 0;
   }
 
@@ -1163,12 +1193,27 @@ int32_t suspend_many(void** raw_handles, int64_t count, int32_t any_mode) {
     for (Task* handle : group->handles) {
       if (detach_wait_group(group, handle)) release_wait_group(group);
     }
-    delete group;
+    release_wait_group(group);
     if (current != nullptr) tls_step_status = NRQ_TASK_STEP_CANCELLED;
     return 1;
   }
 
-  group->remaining = registered;
+  if (current != nullptr) {
+    current->wait_index.store(-1, std::memory_order_relaxed);
+  }
+
+  // Drop the registration bias. A wait-all whose handles all finished while the
+  // loop was running is satisfied now and must not park.
+  if (any_mode == 0 &&
+      group->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    {
+      std::lock_guard<std::mutex> lock(group->mutex);
+      group->fired = true;
+    }
+    release_wait_group(group);
+    return 0;
+  }
+
   retain_task(current);
   // The group keeps a reference of its own while a task is parked in it, so it
   // outlives registrations whose handles had all resolved before the park.
@@ -1207,12 +1252,18 @@ int32_t nrq_task_suspend_any(void** handles, int64_t count) {
 int32_t nrq_task_suspend_many_all(void* h0, void* h1, void* h2, void* h3,
                                   int64_t count) {
   void* handles[4] = {h0, h1, h2, h3};
+  // The fixed buffer holds exactly four handles; a larger count used to walk
+  // past it.
+  if (count > 4) count = 4;
+  if (count < 0) count = 0;
   return suspend_many(handles, count, 0);
 }
 
 int32_t nrq_task_suspend_many_any(void* h0, void* h1, void* h2, void* h3,
                                   int64_t count) {
   void* handles[4] = {h0, h1, h2, h3};
+  if (count > 4) count = 4;
+  if (count < 0) count = 0;
   return suspend_many(handles, count, 1);
 }
 
@@ -1253,6 +1304,10 @@ int32_t nrq_task_suspend_on(void* target_handle) {
     retain_task(current);
     target->waiters.push_back(current);
   }
+  // Registration is over: the caller's reference is no longer needed. A handle
+  // that completed during the loop has already released its own, and this is the
+  // last one that could keep the group alive without a parked wait.
+  release_wait_group(group);
   tls_step_status = NRQ_TASK_STEP_SUSPENDED;
   return 1;
 }

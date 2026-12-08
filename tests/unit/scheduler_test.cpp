@@ -482,3 +482,155 @@ TEST(SchedulerTest, FixedArityAnyWaitResumesOnTheFirstHandle) {
   nrq_task_release(second);
   nrq_scheduler_shutdown();
 }
+struct WaitManyFrame {
+  void* handles[4];
+  int64_t count;
+  int32_t any_mode;
+  int64_t state;
+  int64_t* reported_index;
+};
+
+int64_t wait_many_step(void* raw) {
+  auto* frame = static_cast<WaitManyFrame*>(raw);
+  if (frame->state == 0) {
+    const int32_t suspended =
+        frame->any_mode != 0
+            ? nrq_task_suspend_many_any(frame->handles[0], frame->handles[1],
+                                        frame->handles[2], frame->handles[3],
+                                        frame->count)
+            : nrq_task_suspend_many_all(frame->handles[0], frame->handles[1],
+                                        frame->handles[2], frame->handles[3],
+                                        frame->count);
+    if (suspended != 0) {
+      frame->state = 1;
+      return nrq_task_poll_step_status();
+    }
+    frame->state = 1;
+  }
+  if (frame->state == 1) {
+    frame->state = 2;
+    if (frame->reported_index != nullptr) {
+      *frame->reported_index = nrq_task_wait_index();
+    }
+  }
+  nrq_task_set_current_result(1);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+TEST(SchedulerTest, WaitAllCompletesWhenAHandleFinishedDuringRegistration) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 1);
+
+  // One handle is already terminal before the wait registers, the other is not:
+  // the registration count must not be clobbered by the finished one.
+  void* already_done = nrq_task_pending();
+  nrq_task_resolve(already_done, 1);
+  void* live = nrq_task_pending();
+
+  WaitManyFrame frame{{already_done, live, nullptr, nullptr}, 2, 0, 0, nullptr};
+  void* waiter = nrq_task_spawn(&frame, sizeof(frame), &wait_many_step,
+                                NRQ_TASK_POOL_CPU);
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  ASSERT_EQ(nrq_task_status(waiter), int64_t{NRQ_TASK_STATUS_ACTIVE});
+
+  nrq_task_resolve(live, 2);
+  ASSERT_EQ(nrq_task_await_sync(waiter), int64_t{1});
+  ASSERT_EQ(nrq_task_status(waiter), int64_t{NRQ_TASK_STATUS_COMPLETED});
+
+  nrq_task_release(waiter);
+  nrq_task_release(already_done);
+  nrq_task_release(live);
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, WaitAllWithEveryHandleAlreadyDoneDoesNotSuspend) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 1);
+
+  void* handles[4] = {nrq_task_pending(), nrq_task_pending(), nrq_task_pending(),
+                      nrq_task_pending()};
+  for (void* handle : handles) nrq_task_resolve(handle, 1);
+
+  WaitManyFrame frame{{handles[0], handles[1], handles[2], handles[3]}, 4, 0, 0,
+                      nullptr};
+  void* waiter = nrq_task_spawn(&frame, sizeof(frame), &wait_many_step,
+                                NRQ_TASK_POOL_CPU);
+  // Nothing to park for: the wait answers "already satisfied" on the first step.
+  ASSERT_EQ(nrq_task_await_sync(waiter), int64_t{1});
+  ASSERT_EQ(nrq_task_status(waiter), int64_t{NRQ_TASK_STATUS_COMPLETED});
+
+  nrq_task_release(waiter);
+  for (void* handle : handles) nrq_task_release(handle);
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, WaitAnyReportsTheArgumentIndexPastANullHandle) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 1);
+
+  void* ready = nrq_task_pending();
+  nrq_task_resolve(ready, 1);
+  void* live = nrq_task_pending();
+  int64_t reported = -100;
+
+  // The finished handle sits at argument 1 behind a null: the index must be the
+  // argument position, not the position in the null-free list.
+  WaitManyFrame frame{{nullptr, ready, live, nullptr}, 3, 1, 0, &reported};
+  void* waiter = nrq_task_spawn(&frame, sizeof(frame), &wait_many_step,
+                                NRQ_TASK_POOL_CPU);
+  ASSERT_EQ(nrq_task_await_sync(waiter), int64_t{1});
+  ASSERT_EQ(reported, int64_t{1});
+
+  nrq_task_release(waiter);
+  nrq_task_release(ready);
+  nrq_task_release(live);
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, WaitAnyReportsTheIndexThatResumedItBehindANull) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 1);
+
+  void* first = nrq_task_pending();
+  void* second = nrq_task_pending();
+  int64_t reported = -100;
+  WaitManyFrame frame{{nullptr, first, second, nullptr}, 3, 1, 0, &reported};
+  void* waiter = nrq_task_spawn(&frame, sizeof(frame), &wait_many_step,
+                                NRQ_TASK_POOL_CPU);
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  ASSERT_EQ(nrq_task_status(waiter), int64_t{NRQ_TASK_STATUS_ACTIVE});
+
+  nrq_task_resolve(second, 5);
+  ASSERT_EQ(nrq_task_await_sync(waiter), int64_t{1});
+  ASSERT_EQ(reported, int64_t{2});
+
+  nrq_task_release(waiter);
+  nrq_task_release(first);
+  nrq_task_release(second);
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, FixedArityWaitClampsAnOversizedCount) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 1);
+
+  void* handles[4] = {nrq_task_pending(), nrq_task_pending(), nrq_task_pending(),
+                      nrq_task_pending()};
+  // The fixed-arity form only has four slots; a larger count must not walk past
+  // the array it was given.
+  WaitManyFrame frame{{handles[0], handles[1], handles[2], handles[3]}, 8, 0, 0,
+                      nullptr};
+  void* waiter = nrq_task_spawn(&frame, sizeof(frame), &wait_many_step,
+                                NRQ_TASK_POOL_CPU);
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  ASSERT_EQ(nrq_task_status(waiter), int64_t{NRQ_TASK_STATUS_ACTIVE});
+
+  for (void* handle : handles) nrq_task_resolve(handle, 1);
+  ASSERT_EQ(nrq_task_await_sync(waiter), int64_t{1});
+  ASSERT_EQ(nrq_task_status(waiter), int64_t{NRQ_TASK_STATUS_COMPLETED});
+
+  nrq_task_release(waiter);
+  for (void* handle : handles) nrq_task_release(handle);
+  nrq_scheduler_shutdown();
+}
+
