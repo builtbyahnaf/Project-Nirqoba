@@ -1,6 +1,6 @@
 // The 0.963-beta spellings. Every width names the same value it stores, and
-// `sizeof` reports the whole bytes a lone value occupies: `int4` one byte,
-// `int12` two, `int24` three.
+// `sizeof` reports the bytes LLVM gives a lone value: `int4` one byte,
+// `int12` two, and `int24` four (an i24's alloc size and alignment round to 4).
 int function main() {
     let int8 small = 7 as int8;
     let int16 medium = small as int16;

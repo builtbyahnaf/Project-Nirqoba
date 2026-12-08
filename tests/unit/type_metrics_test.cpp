@@ -8,6 +8,7 @@
 #include "test_harness.h"
 
 #include "nirqoba/Common/Type.h"
+#include "nirqoba/Lowering/DataLayout.h"
 
 using nirq::Type;
 
@@ -47,6 +48,23 @@ TEST(TypeMetricsTest, SoaEqualityComparesTheStructItPresents) {
   const Type enemy = Type::struct_type("Enemy");
   ASSERT_TRUE(Type::soa_type(point) == Type::soa_type(point));
   ASSERT_FALSE(Type::soa_type(point) == Type::soa_type(enemy));
+}
+
+TEST(TypeMetricsTest, A24BitScalarUsesLlvmFourByteLayout) {
+  ASSERT_EQ(Type::int24_type().byte_size(), 4u);
+  ASSERT_EQ(Type::int24_type().alignment(), 4u);
+  ASSERT_EQ(Type::float24_type().byte_size(), 4u);
+  ASSERT_EQ(Type::float24_type().alignment(), 4u);
+  ASSERT_EQ(Type::int12_type().byte_size(), 2u);
+  ASSERT_EQ(Type::int12_type().alignment(), 2u);
+  ASSERT_EQ(Type::float12_type().alignment(), 2u);
+}
+
+TEST(TypeMetricsTest, DataLayoutAgreesWithTypeMetricsFor24BitScalars) {
+  ASSERT_EQ(nirq::type_size(Type::int24_type()), 4u);
+  ASSERT_EQ(nirq::type_alignment(Type::int24_type()), 4u);
+  ASSERT_EQ(nirq::type_size(Type::float24_type()), 4u);
+  ASSERT_EQ(nirq::type_alignment(Type::float24_type()), 4u);
 }
 
 TEST(TypeMetricsTest, ATypeWithoutAFixedLayoutReportsZero) {

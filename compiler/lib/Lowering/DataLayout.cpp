@@ -116,9 +116,22 @@ uint64_t type_alignment(const Type& type) {
     if (type.is_f16()) return 2;
     return 1;
   }
-  if (type.is_quantized_float() || type.is_ternary()) return 1;
-  if (type.is_integer() || type.is_char())
-    return std::max<uint64_t>(1, std::min<uint64_t>(8, (type.bit_width() + 7) / 8));
+  if (type.is_ternary()) return 1;
+  if (type.is_quantized_float()) {
+    // A minifloat is lowered to an LLVM integer of its width, so its
+    // alignment follows the same power-of-two rounding: i4/i8 -> 1, i12/i16
+    // -> 2, and i24 -> 4 even though its store size is 3.
+    const int width = type.bit_width();
+    if (width >= 24) return 4;
+    if (width >= 9) return 2;
+    return 1;
+  }
+  if (type.is_integer() || type.is_char()) {
+    const int width = type.bit_width();
+    // LLVM rounds a 24-bit scalar's alloc size and alignment up to 4 bytes.
+    if (width == 24) return 4;
+    return std::max<uint64_t>(1, std::min<uint64_t>(8, (width + 7) / 8));
+  }
   return 1;
 }
 
@@ -220,11 +233,16 @@ uint64_t type_size(const Type& type) {
     // A quantized float is a bit pattern: it occupies enough bytes for its width.
     return std::max<uint64_t>(1, (type.bit_width() + 7) / 8);
   }
-  if (type.is_quantized_float())
+  if (type.is_quantized_float()) {
+    // LLVM's alloc size for i24 is 4 bytes even though its store size is 3.
+    if (type.bit_width() == 24) return 4;
     return std::max<uint64_t>(1, (type.bit_width() + 7) / 8);
+  }
   if (type.is_bool()) return 1;
-  if (type.is_integer() || type.is_char())
+  if (type.is_integer() || type.is_char()) {
+    if (type.bit_width() == 24) return 4;
     return std::max<uint64_t>(1, (type.bit_width() + 7) / 8);
+  }
   return 0;
 }
 

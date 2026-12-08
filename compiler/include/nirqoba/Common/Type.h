@@ -290,11 +290,13 @@ class Type {
       case TypeKind::U32:
       case TypeKind::F32:
         return 4;
+      // A 24-bit scalar is an LLVM i24, whose alloc size and ABI alignment are
+      // rounded up to 4 bytes; a struct or array stride must use that, not 3.
       case TypeKind::I24:
       case TypeKind::U24:
       case TypeKind::F24:
       case TypeKind::UF24:
-        return 3;
+        return 4;
       // The quantized widths occupy a whole number of bytes on their own; an
       // array of one packs densely instead, which is a storage decision the
       // array layout makes.
