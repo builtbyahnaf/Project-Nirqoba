@@ -393,23 +393,40 @@ static int run_project_tests(const ProjectGraph& project,
     error_code relative_error;
     const string name =
         fs::relative(test, project.root, relative_error).generic_string();
-    const string stem = test.stem().string();
+
+    // Two tests can share a stem (`a/util.nrqba`, `b/util.nrqba`). Naming the
+    // artifacts after the relative path keeps them from overwriting each other.
+    string artifact = name;
+    for (char& c : artifact) {
+      if (c == '/' || c == '\\' || c == ':') c = '_';
+    }
+    if (artifact.size() > 6 &&
+        artifact.compare(artifact.size() - 6, 6, ".nrqba") == 0)
+      artifact.erase(artifact.size() - 6);
 
     PipelineOptions pipe_opts = base_pipeline_options(options);
     pipe_opts.source_paths = {test.string()};
-    pipe_opts.output_path = (out_directory / (stem + ".exe")).string();
-    pipe_opts.obj_path = (out_directory / (stem + ".obj")).string();
+    pipe_opts.output_path = (out_directory / (artifact + ".exe")).string();
+    pipe_opts.obj_path = (out_directory / (artifact + ".obj")).string();
     pipe_opts.emit = EmitKind::Exe;
 
     DiagnosticEngine diag;
-    if (run_pipeline(pipe_opts, diag) != 0) {
+    const int built = run_pipeline(pipe_opts, diag);
+    const ProcessResult run_res =
+        built == 0
+            ? run_process(pipe_opts.output_path, options.trailing_args)
+            : ProcessResult{};
+    // A test binary is scratch: remove it and its object whether it built, ran
+    // or failed, so `nirqoba test` leaves nothing behind.
+    error_code cleanup_error;
+    fs::remove(pipe_opts.output_path, cleanup_error);
+    fs::remove(pipe_opts.obj_path, cleanup_error);
+
+    if (built != 0) {
       cout << "test " << name << " ... FAILED (build)\n";
       ++failed;
       continue;
     }
-
-    const ProcessResult run_res =
-        run_process(pipe_opts.output_path, options.trailing_args);
     if (!run_res.launched) {
       cout << "test " << name << " ... FAILED (start)\n";
       ++failed;
