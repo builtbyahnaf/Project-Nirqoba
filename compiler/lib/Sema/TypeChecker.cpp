@@ -1980,6 +1980,13 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
       continue;
     }
 
+    const bool borrowed_owned_text =
+        parameter_type.is_string() && !parameter_type.is_owned_string() &&
+        argument_type.is_owned_string();
+    if (borrowed_owned_text) {
+      continue;
+    }
+
     if (argument_type != parameter_type) {
       diagnostics_.error(diag::kTypeMismatch, argument.location(),
                          "argument " + std::to_string(index + 1) + " of method '" +
@@ -7038,6 +7045,7 @@ void TypeChecker::check_return(ReturnStmt& statement) {
   // which is why this rule (and only this rule) stands aside for it.
   if (!promoted &&
       (current_return_type_.is_pointer() || current_return_type_.is_owned_array() ||
+       current_return_type_.is_owned_string() ||
        contains_owned_array(current_return_type_)) &&
       statement.value()->kind() == Expr::Kind::Name && !returns_borrowed) {
     const Symbol* source = find_root_symbol(*statement.value(), symbols_);
@@ -8257,7 +8265,10 @@ Type TypeChecker::check_static_call(CallExpr& call,
     expected_value_type_ = expected;
     const Type actual = check_expression(const_cast<Expr&>(*call.arguments()[index]));
     expected_value_type_ = outer_expected;
-    if (actual.is_valid() && actual != expected &&
+    const bool borrowed_owned_text =
+        expected.is_string() && !expected.is_owned_string() &&
+        actual.is_owned_string();
+    if (actual.is_valid() && actual != expected && !borrowed_owned_text &&
         !interface_accepts(expected, actual)) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[index]->location(),
                          "argument " + to_string(index + 1) + " of '" +
@@ -9069,6 +9080,8 @@ std::string TypeChecker::instantiate_generic_call(CallExpr& call,
   auto instance = instantiate_generic_function(*info.declaration, symbol, substitution);
   instance->set_monomorphization(info.name, type_arguments);
   instance->set_link_symbol(symbol);
+  const std::string saved_module = current_module_;
+  current_module_ = info.module_name;
   // The copy's annotations are concrete but still written as names: `Box<int>` is
   // a generic spelling until the struct catalog expands it, exactly as a declared
   // function's signature is resolved once before its body is checked.
@@ -9084,6 +9097,7 @@ std::string TypeChecker::instantiate_generic_call(CallExpr& call,
   // instantiating another function while this body is checked cannot move it.
   pending_generic_functions_.push_back(std::move(instance));
   check_function(*pending_generic_functions_.back());
+  current_module_ = saved_module;
   return symbol;
 }
 
@@ -10445,6 +10459,13 @@ Type TypeChecker::check_external_call(CallExpr& call,
       continue;
     }
 
+    const bool borrowed_owned_text =
+        parameter_type.is_string() && !parameter_type.is_owned_string() &&
+        argument_type.is_owned_string();
+    if (borrowed_owned_text) {
+      continue;
+    }
+
     if (argument_type != parameter_type) {
       diagnostics_.error(diag::kTypeMismatch, argument.location(),
                          "argument " + to_string(i + 1) + " of extern function '" +
@@ -10892,7 +10913,11 @@ Type TypeChecker::check_interface_call(CallExpr& call, const Type& receiver_type
     expected_value_type_ = expected;
     const Type actual = check_expression(const_cast<Expr&>(*call.arguments()[i]));
     expected_value_type_ = outer_expected;
-    if (actual.is_valid() && actual != expected && !interface_accepts(expected, actual)) {
+    const bool borrowed_owned_text =
+        expected.is_string() && !expected.is_owned_string() &&
+        actual.is_owned_string();
+    if (actual.is_valid() && actual != expected && !borrowed_owned_text &&
+        !interface_accepts(expected, actual)) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[i]->location(),
                          "argument " + std::to_string(i + 1) + " of '" + member_name +
                              "' must be of type '" + expected.to_string() + "', not '" +
@@ -14295,7 +14320,12 @@ Type TypeChecker::check_call(CallExpr& call) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[i]->location(),
                          "an aggregate holding borrowed references cannot escape through a call");
     }
+    const bool borrowed_owned_text =
+        sig.parameter_types[i].is_string() &&
+        !sig.parameter_types[i].is_owned_string() &&
+        arg_type.is_owned_string();
     if (arg_type.is_valid() && arg_type != sig.parameter_types[i] &&
+        !borrowed_owned_text &&
         !interface_accepts(sig.parameter_types[i], arg_type)) {
       if (sig.parameter_types[i].is_c_function_pointer() &&
           (arg_type.is_function() || arg_type.is_c_function_pointer())) {
