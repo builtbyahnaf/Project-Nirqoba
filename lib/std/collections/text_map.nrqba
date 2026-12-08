@@ -20,10 +20,9 @@ option.Option<V> function text_map_get<V>(borrow ptr hashmap.HashMap<string, V> 
 
 bool function text_map_contains<V>(borrow ptr hashmap.HashMap<string, V> map,
                                    string key) {
-    return match text_map.text_map_get<V>(map, key) {
-        option.Option.Some(found) => true,
-        option.Option.None => false
-    };
+    // Probing the bucket answers the question without copying `V` out of the
+    // table, so a value that owns storage is never duplicated and then dropped.
+    return hashmap.map_contains<string, V>(map, key, hashmap.hash_text(key));
 }
 
 V function text_map_get_or<V>(borrow ptr hashmap.HashMap<string, V> map,
