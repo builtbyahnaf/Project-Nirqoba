@@ -117,7 +117,7 @@ public struct TextBitmap {
     public list.List<uint8> rgba;
 }
 
-string_owned function take_err(ptr void raw_err) {
+string_owned function take_err(borrow ptr void raw_err) {
     let string_owned msg = "" + nrq_font_cstr_view(raw_err);
     if (raw_err != nullptr) {
         nrq_font_free_buf(raw_err);
@@ -125,7 +125,7 @@ string_owned function take_err(ptr void raw_err) {
     return msg;
 }
 
-list.List<uint8> function copy_and_free_bytes(ptr void raw, int byte_count) {
+list.List<uint8> function copy_and_free_bytes(borrow ptr void raw, int byte_count) {
     var list.List<uint8> out = list.list_new<uint8>(byte_count);
     var int i = 0;
     while (i < byte_count) {
@@ -141,11 +141,11 @@ list.List<uint8> function copy_and_free_bytes(ptr void raw, int byte_count) {
 // Looks up a printable ASCII glyph (32..127) inside a baked `FontAtlas`.
 public BakedGlyph function atlas_glyph(borrow ptr FontAtlas atlas, int32 codepoint) {
     var int idx = (codepoint - (32 as int32)) as int;
-    let int total = list.list_len<BakedGlyph>(&(*atlas).glyphs);
+    let int total = (*atlas).glyphs.len;
     if (idx < 0 || idx >= total) {
         idx = 0;
     }
-    return list.list_get<BakedGlyph>(&(*atlas).glyphs, idx);
+    return (*atlas).glyphs.items[idx];
 }
 
 // Converts a rendered `TextBitmap` RGBA8 canvas to `0xAARRGGBB` pixels
@@ -156,10 +156,10 @@ public list.List<uint32> function text_bitmap_to_argb(borrow ptr TextBitmap bmp)
     var int i = 0;
     while (i < count) {
         let int base = i * 4;
-        let uint32 r = list.list_get<uint8>(&(*bmp).rgba, base) as uint32;
-        let uint32 g = list.list_get<uint8>(&(*bmp).rgba, base + 1) as uint32;
-        let uint32 b = list.list_get<uint8>(&(*bmp).rgba, base + 2) as uint32;
-        let uint32 a = list.list_get<uint8>(&(*bmp).rgba, base + 3) as uint32;
+        let uint32 r = (*bmp).rgba.items[base] as uint32;
+        let uint32 g = (*bmp).rgba.items[base + 1] as uint32;
+        let uint32 b = (*bmp).rgba.items[base + 2] as uint32;
+        let uint32 a = (*bmp).rgba.items[base + 3] as uint32;
         list.list_push<uint32>(
             &out,
             (a << (24 as uint32)) | (r << (16 as uint32)) | (g << (8 as uint32)) | b

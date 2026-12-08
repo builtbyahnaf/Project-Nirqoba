@@ -113,7 +113,6 @@ string_owned function pad_digits(int32 value, int width) {
     }
     let string_owned raw = string.from_int(v as int);
     var sb = string_builder.new();
-    defer string_builder.free(sb);
     if (neg) {
         string_builder.append(sb, "-");
     }
@@ -130,7 +129,6 @@ string_owned function pad_digits(int32 value, int width) {
 public string_owned function format_iso8601(int64 ms) {
     let DateTime dt = from_unix_ms(ms);
     var sb = string_builder.new();
-    defer string_builder.free(sb);
     string_builder.append(sb, pad_digits(dt.year, 4));
     string_builder.append(sb, "-");
     string_builder.append(sb, pad_digits(dt.month, 2));

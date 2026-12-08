@@ -53,7 +53,7 @@ extern "C" __cdecl int32 function nrq_audio_sound_is_playing(ptr void sound);
 extern "C" __cdecl string function nrq_audio_cstr_view(ptr void err);
 extern "C" __cdecl void function nrq_audio_free_err(ptr void err);
 
-string_owned function take_err(ptr void raw_err) {
+string_owned function take_err(borrow ptr void raw_err) {
     let string_owned msg = "" + nrq_audio_cstr_view(raw_err);
     if (raw_err != nullptr) {
         nrq_audio_free_err(raw_err);

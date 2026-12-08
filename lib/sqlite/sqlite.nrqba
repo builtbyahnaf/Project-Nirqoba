@@ -121,7 +121,7 @@ public struct SqliteError {
     public string_owned message;
 }
 
-string_owned function take_cstr_owned(ptr void raw) {
+string_owned function take_cstr_owned(borrow ptr void raw) {
     let string_owned out = "" + nrq_sqlite_cstr_view(raw);
     if (raw != nullptr) {
         nrq_sqlite_free(raw);
@@ -129,7 +129,7 @@ string_owned function take_cstr_owned(ptr void raw) {
     return out;
 }
 
-SqliteError function make_error(int32 code, ptr void raw_msg) {
+SqliteError function make_error(int32 code, borrow ptr void raw_msg) {
     return SqliteError {
         code: code,
         message: take_cstr_owned(raw_msg)

@@ -29,7 +29,7 @@ extern "C" __cdecl void function nrq_image_free(ptr void rgba);
 extern "C" __cdecl string function nrq_image_cstr_view(ptr void err);
 extern "C" __cdecl void function nrq_image_free_err(ptr void err);
 
-string_owned function take_err(ptr void raw_err) {
+string_owned function take_err(borrow ptr void raw_err) {
     let string_owned msg = "" + nrq_image_cstr_view(raw_err);
     if (raw_err != nullptr) {
         nrq_image_free_err(raw_err);
@@ -37,7 +37,7 @@ string_owned function take_err(ptr void raw_err) {
     return msg;
 }
 
-list.List<uint8> function copy_and_free_rgba(ptr void raw_rgba, int32 w, int32 h) {
+list.List<uint8> function copy_and_free_rgba(borrow ptr void raw_rgba, int32 w, int32 h) {
     let int total = (w as int) * (h as int) * 4;
     var list.List<uint8> pixels = list.list_new<uint8>(total);
     var int i = 0;

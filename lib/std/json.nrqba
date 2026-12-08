@@ -322,14 +322,14 @@ const string JSON_BYTE_TABLE = "\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c
 
 const string JSON_HEX_DIGITS = "0123456789abcdef";
 
-void function append_byte(ptr byte sb, int b) {
+void function append_byte(borrow mut ptr byte sb, int b) {
     if (b >= 1 && b <= 255) {
         let string_owned one = string.slice(JSON_BYTE_TABLE, b - 1, b);
         string_builder.append(sb, one);
     }
 }
 
-void function append_utf8_codepoint(ptr byte sb, int cp) {
+void function append_utf8_codepoint(borrow mut ptr byte sb, int cp) {
     if (cp <= 0) {
         return;
     }
@@ -435,7 +435,6 @@ string_owned function parse_raw_string(string src, borrow mut ptr ParseState st)
     }
     advance_char(src, st);
     var sb = string_builder.new();
-    defer string_builder.free(sb);
 
     while ((*st).pos < (*st).len) {
         let int seg_start = (*st).pos;
@@ -762,7 +761,7 @@ public result.Result<JsonDocument, JsonError> function parse(string input) {
     return result.ok(doc);
 }
 
-void function append_escaped_string(ptr byte sb, string text) {
+void function append_escaped_string(borrow mut ptr byte sb, string text) {
     string_builder.append(sb, "\"");
     let int len = text.length;
     var int i = 0;
@@ -809,7 +808,7 @@ void function append_escaped_string(ptr byte sb, string text) {
     string_builder.append(sb, "\"");
 }
 
-void function append_indent(ptr byte sb, int32 spaces) {
+void function append_indent(borrow mut ptr byte sb, int32 spaces) {
     var int32 i = 0 as int32;
     while (i < spaces) {
         string_builder.append(sb, " ");
@@ -818,8 +817,8 @@ void function append_indent(ptr byte sb, int32 spaces) {
 }
 
 void function write_node(
-    ptr byte sb,
-    borrow ptr JsonDocument doc,
+    borrow mut ptr byte sb,
+    borrow mut ptr JsonDocument doc,
     int32 node_id,
     int32 indent,
     int32 level
@@ -911,26 +910,24 @@ void function write_node(
 }
 
 // Serializes a specific node within `doc` as compact RFC 8259 JSON.
-public string_owned function stringify_node(borrow ptr JsonDocument doc, int32 node_id) {
+public string_owned function stringify_node(borrow mut ptr JsonDocument doc, int32 node_id) {
     var sb = string_builder.new();
-    defer string_builder.free(sb);
     write_node(sb, doc, node_id, 0 as int32, 0 as int32);
     return string_builder.build(sb);
 }
 
 // Serializes the document root as compact RFC 8259 JSON.
-public string_owned function stringify(borrow ptr JsonDocument doc) {
+public string_owned function stringify(borrow mut ptr JsonDocument doc) {
     return stringify_node(doc, (*doc).root());
 }
 
 // Serializes the document root with `indent` spaces per nesting level.
-public string_owned function stringify_pretty(borrow ptr JsonDocument doc, int32 indent) {
+public string_owned function stringify_pretty(borrow mut ptr JsonDocument doc, int32 indent) {
     var int32 sp = indent;
     if (sp < (0 as int32)) {
         sp = 0 as int32;
     }
     var sb = string_builder.new();
-    defer string_builder.free(sb);
     write_node(sb, doc, (*doc).root(), sp, 0 as int32);
     return string_builder.build(sb);
 }

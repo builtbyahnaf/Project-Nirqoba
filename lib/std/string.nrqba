@@ -99,7 +99,7 @@ list.List<int> function code_points(string text) {
 }
 
 bool function is_ascii_space(char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0c' || c == '\x0b';
 }
 
 // Removes leading ASCII whitespace and returns an owned copy.
