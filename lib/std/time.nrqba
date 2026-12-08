@@ -51,3 +51,99 @@ public void function sleep_ms_u32(uint32 ms) {
     }
     nrq_time_sleep_ms(ms);
 }
+
+public struct DateTime {
+    public int32 year;
+    public int32 month;
+    public int32 day;
+    public int32 hour;
+    public int32 minute;
+    public int32 second;
+    public int32 millisecond;
+}
+
+// Converts a UTC Unix timestamp in milliseconds to a civil Gregorian `DateTime`.
+public DateTime function from_unix_ms(int64 ms) {
+    let int64 ms_per_day = 86400000 as int64;
+    var int64 days = ms / ms_per_day;
+    var int64 rem = ms % ms_per_day;
+    if (rem < (0 as int64)) {
+        rem = rem + ms_per_day;
+        days = days - (1 as int64);
+    }
+
+    let int32 millisecond = (rem % (1000 as int64)) as int32;
+    let int64 total_sec = rem / (1000 as int64);
+    let int32 second = (total_sec % (60 as int64)) as int32;
+    let int64 total_min = total_sec / (60 as int64);
+    let int32 minute = (total_min % (60 as int64)) as int32;
+    let int32 hour = (total_min / (60 as int64)) as int32;
+
+    // Howard Hinnant civil-from-days algorithm (proleptic Gregorian calendar).
+    let int64 z = days + (719468 as int64);
+    let int64 era = (z >= (0 as int64) ? z : (z - (146096 as int64))) / (146097 as int64);
+    let int64 doe = z - era * (146097 as int64);
+    let int64 yoe = (doe - doe / (1460 as int64) + doe / (36524 as int64) - doe / (146096 as int64)) / (365 as int64);
+    var int64 y = yoe + era * (400 as int64);
+    let int64 doy = doe - ((365 as int64) * yoe + yoe / (4 as int64) - yoe / (100 as int64));
+    let int64 mp = ((5 as int64) * doy + (2 as int64)) / (153 as int64);
+    let int64 d = doy - ((153 as int64) * mp + (2 as int64)) / (5 as int64) + (1 as int64);
+    let int64 m = mp + (mp < (10 as int64) ? (3 as int64) : ((0 - 9) as int64));
+    if (m <= (2 as int64)) {
+        y = y + (1 as int64);
+    }
+
+    return DateTime {
+        year: y as int32,
+        month: m as int32,
+        day: d as int32,
+        hour: hour,
+        minute: minute,
+        second: second,
+        millisecond: millisecond
+    };
+}
+
+string_owned function pad_digits(int32 value, int width) {
+    var int32 v = value;
+    var bool neg = false;
+    if (v < (0 as int32)) {
+        neg = true;
+        v = (0 as int32) - v;
+    }
+    let string_owned raw = string.from_int(v as int);
+    var sb = string_builder.new();
+    defer string_builder.free(sb);
+    if (neg) {
+        string_builder.append(sb, "-");
+    }
+    var int pad = width - raw.length;
+    while (pad > 0) {
+        string_builder.append(sb, "0");
+        pad = pad - 1;
+    }
+    string_builder.append(sb, raw);
+    return string_builder.build(sb);
+}
+
+// Formats a UTC Unix millisecond timestamp as ISO-8601 (`YYYY-MM-DDTHH:MM:SS.sssZ`).
+public string_owned function format_iso8601(int64 ms) {
+    let DateTime dt = from_unix_ms(ms);
+    var sb = string_builder.new();
+    defer string_builder.free(sb);
+    string_builder.append(sb, pad_digits(dt.year, 4));
+    string_builder.append(sb, "-");
+    string_builder.append(sb, pad_digits(dt.month, 2));
+    string_builder.append(sb, "-");
+    string_builder.append(sb, pad_digits(dt.day, 2));
+    string_builder.append(sb, "T");
+    string_builder.append(sb, pad_digits(dt.hour, 2));
+    string_builder.append(sb, ":");
+    string_builder.append(sb, pad_digits(dt.minute, 2));
+    string_builder.append(sb, ":");
+    string_builder.append(sb, pad_digits(dt.second, 2));
+    string_builder.append(sb, ".");
+    string_builder.append(sb, pad_digits(dt.millisecond, 3));
+    string_builder.append(sb, "Z");
+    return string_builder.build(sb);
+}
