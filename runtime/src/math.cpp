@@ -50,6 +50,17 @@ namespace {
 
 double minifloat_scale(int exponent) { return std::ldexp(1.0, exponent); }
 
+// All-ones exponent field. Shifting a 32-bit 1 by 32 is undefined, so the
+// full-width format is answered directly.
+uint32_t minifloat_exponent_mask(int exponent_bits) {
+    return exponent_bits >= 32 ? 0xFFFFFFFFu
+                               : (1u << exponent_bits) - 1u;
+}
+
+int minifloat_bias(int exponent_bits) {
+    return static_cast<int>((1u << (exponent_bits - 1)) - 1u);
+}
+
 }  // namespace
 
 uint32_t nrq_minifloat_encode_bits(double value, int width, int exponent_bits,
@@ -58,8 +69,8 @@ uint32_t nrq_minifloat_encode_bits(double value, int width, int exponent_bits,
     const int mantissa_bits = width - sign_bits - exponent_bits;
     if (width <= 0 || exponent_bits <= 0 || mantissa_bits < 0 || width > 32)
         return 0;
-    const int bias = (1 << (exponent_bits - 1)) - 1;
-    const uint32_t max_exponent = (1u << exponent_bits) - 1u;
+    const int bias = minifloat_bias(exponent_bits);
+    const uint32_t max_exponent = minifloat_exponent_mask(exponent_bits);
     const uint32_t sign_bit = has_sign ? (1u << (width - 1)) : 0u;
     // A NaN keeps a non-zero mantissa under the all-ones exponent.
     if (value != value)
@@ -116,12 +127,12 @@ double nrq_minifloat_decode_bits(uint32_t bits, int width, int exponent_bits,
     if (width <= 0 || exponent_bits <= 0 || mantissa_bits < 0 || width > 32)
         return 0.0;
     if (width < 32) bits &= (1u << width) - 1u;
-    const uint32_t max_exponent = (1u << exponent_bits) - 1u;
+    const uint32_t max_exponent = minifloat_exponent_mask(exponent_bits);
     const bool negative = has_sign && ((bits >> (width - 1)) & 1u) != 0u;
     const uint32_t exponent_field =
         (bits >> mantissa_bits) & max_exponent;
     const uint32_t mantissa_field = bits & ((1u << mantissa_bits) - 1u);
-    const int bias = (1 << (exponent_bits - 1)) - 1;
+    const int bias = minifloat_bias(exponent_bits);
     const double mantissa =
         (double)mantissa_field / minifloat_scale(mantissa_bits);
     double value = 0.0;
