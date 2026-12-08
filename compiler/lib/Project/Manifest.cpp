@@ -137,6 +137,13 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
   int line_number = 0;
   while (getline(file, text)) {
     ++line_number;
+    // A UTF-8 byte-order mark is part of the encoding, not the first key: left
+    // in place it makes `[package]` read as an unknown character.
+    if (line_number == 1 && text.size() >= 3 &&
+        static_cast<unsigned char>(text[0]) == 0xEF &&
+        static_cast<unsigned char>(text[1]) == 0xBB &&
+        static_cast<unsigned char>(text[2]) == 0xBF)
+      text.erase(0, 3);
     const string line = trim(strip_comment(text));
     if (line.empty()) continue;
 
