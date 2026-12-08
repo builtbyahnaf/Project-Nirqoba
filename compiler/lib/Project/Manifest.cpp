@@ -175,9 +175,11 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
         if (!is_array_value(value))
           return fail(line_number, "expected an array of strings for 'authors'");
         out.authors = split_list(value.substr(1, value.size() - 2));
-        for (const string& author : out.authors)
+        for (string& author : out.authors) {
           if (!is_string_value(author))
             return fail(line_number, "expected a quoted author name");
+          author = unquote(author);
+        }
         continue;
       }
       if (key != "name" && key != "version") continue;
@@ -277,3 +279,4 @@ string lib_module_name(const Manifest& manifest) {
 }
 
 }  // namespace nirq
+
