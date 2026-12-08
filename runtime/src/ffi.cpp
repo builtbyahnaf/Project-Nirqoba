@@ -38,11 +38,13 @@ float nrq_ffi_sample_scale(nrq_ffi_sample sample) {
 static nrq_ffi_text g_held_text = {NULL};
 
 nrq_ffi_text nrq_ffi_text_make(const char* text) {
-    const int64_t length = nrq_string_length(text);
+    const int64_t length = text == NULL ? 0 : nrq_string_length(text);
     nrq_ffi_text value;
     value.text = nrq_owned_text_allocate(length + 1);
-    if (value.text != NULL)
-        memcpy(value.text, text, (size_t)length);
+    if (value.text != NULL) {
+        if (length > 0) memcpy(value.text, text, (size_t)length);
+        value.text[length] = '\0';
+    }
     return value;
 }
 
