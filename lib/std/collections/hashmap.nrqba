@@ -13,6 +13,11 @@ import option;
 // that is half full reports the failure instead of growing.
 struct MapEntry<K, V> {
     public bool used;
+    // A removed slot keeps its place in the probe sequence. The entries after it
+    // were placed by walking over it, so a lookup that stopped at the first free
+    // slot would never see them. A tombstone is free for a later put but does not
+    // end a probe.
+    public bool tombstone;
     public int hash;
     public K key;
     public V value;
@@ -47,6 +52,7 @@ HashMap<K, V> function map_new<K, V>(int capacity) {
     var int index = 0;
     while (index < room) {
         block[index].used = false;
+        block[index].tombstone = false;
         index = index + 1;
     }
     return HashMap<K, V> { entries: block, capacity: room, count: 0 };
@@ -62,24 +68,50 @@ int function map_slot(int hash, int capacity) {
     return slot;
 }
 
+// Writes a new entry into `reusable` when a tombstone was passed, otherwise into
+// `free_slot`. Both are -1 when no tombstone was seen, in which case the free
+// slot alone is named.
+bool function map_fill<K, V>(borrow mut ptr HashMap<K, V> map, int reusable,
+                             int free_slot, K key, int hash, V value) {
+    var int target = free_slot;
+    if (reusable >= 0) {
+        target = reusable;
+    }
+    if (target < 0) {
+        return false;
+    }
+    if ((*map).count * 2 >= (*map).capacity) {
+        return false;
+    }
+    (*map).entries[target].used = true;
+    (*map).entries[target].tombstone = false;
+    (*map).entries[target].hash = hash;
+    (*map).entries[target].key = key;
+    (*map).entries[target].value = value;
+    (*map).count = (*map).count + 1;
+    return true;
+}
+
 // True when the value was stored or replaced an existing key.
 bool function map_put<K, V>(borrow mut ptr HashMap<K, V> map, K key, int hash,
                            V value) {
     var int slot = hashmap.map_slot(hash, (*map).capacity);
     var int probes = 0;
+    var int reusable = -1;
     while (probes < (*map).capacity) {
         if (!(*map).entries[slot].used) {
-            if ((*map).count * 2 >= (*map).capacity) {
-                return false;
+            // A tombstone is reusable but not the end of the chain; a slot that
+            // was never used ends it, and the new entry goes into the first
+            // tombstone passed on the way if there was one.
+            if (!(*map).entries[slot].tombstone) {
+                return hashmap.map_fill<K, V>(map, reusable, slot, key, hash, value);
             }
-            (*map).entries[slot].used = true;
-            (*map).entries[slot].hash = hash;
-            (*map).entries[slot].key = key;
-            (*map).entries[slot].value = value;
-            (*map).count = (*map).count + 1;
-            return true;
+            if (reusable < 0) {
+                reusable = slot;
+            }
         }
-        if ((*map).entries[slot].hash == hash &&
+        if ((*map).entries[slot].used &&
+            (*map).entries[slot].hash == hash &&
             (*map).entries[slot].key == key) {
             drop.in_place<V>(&(*map).entries[slot].value);
             (*map).entries[slot].value = value;
@@ -88,7 +120,9 @@ bool function map_put<K, V>(borrow mut ptr HashMap<K, V> map, K key, int hash,
         slot = (slot + 1) % (*map).capacity;
         probes = probes + 1;
     }
-    return false;
+    // Every slot was used or tombstoned, so the chain never ended. A tombstone is
+    // still an empty slot for storage purposes.
+    return hashmap.map_fill<K, V>(map, reusable, -1, key, hash, value);
 }
 
 // The value under `key`, or `None` when the key was never put. The probe stops
@@ -98,10 +132,11 @@ option.Option<V> function map_get<K, V>(borrow ptr HashMap<K, V> map, K key, int
     var int slot = hashmap.map_slot(hash, (*map).capacity);
     var int probes = 0;
     while (probes < (*map).capacity) {
-        if (!(*map).entries[slot].used) {
+        if (!(*map).entries[slot].used && !(*map).entries[slot].tombstone) {
             return option.Option<V>.None;
         }
-        if ((*map).entries[slot].hash == hash &&
+        if ((*map).entries[slot].used &&
+            (*map).entries[slot].hash == hash &&
             (*map).entries[slot].key == key) {
             return option.Option<V>.Some((*map).entries[slot].value);
         }
@@ -117,10 +152,11 @@ bool function map_contains<K, V>(borrow ptr HashMap<K, V> map, K key, int hash) 
     var int slot = hashmap.map_slot(hash, (*map).capacity);
     var int probes = 0;
     while (probes < (*map).capacity) {
-        if (!(*map).entries[slot].used) {
+        if (!(*map).entries[slot].used && !(*map).entries[slot].tombstone) {
             return false;
         }
-        if ((*map).entries[slot].hash == hash &&
+        if ((*map).entries[slot].used &&
+            (*map).entries[slot].hash == hash &&
             (*map).entries[slot].key == key) {
             return true;
         }
@@ -144,14 +180,16 @@ bool function map_remove<K, V>(borrow mut ptr HashMap<K, V> map, K key,
     var int slot = hashmap.map_slot(hash, (*map).capacity);
     var int probes = 0;
     while (probes < (*map).capacity) {
-        if (!(*map).entries[slot].used) {
+        if (!(*map).entries[slot].used && !(*map).entries[slot].tombstone) {
             return false;
         }
-        if ((*map).entries[slot].hash == hash &&
+        if ((*map).entries[slot].used &&
+            (*map).entries[slot].hash == hash &&
             (*map).entries[slot].key == key) {
             drop.in_place<K>(&(*map).entries[slot].key);
             drop.in_place<V>(&(*map).entries[slot].value);
             (*map).entries[slot].used = false;
+            (*map).entries[slot].tombstone = true;
             (*map).count = (*map).count - 1;
             return true;
         }
