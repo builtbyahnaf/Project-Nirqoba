@@ -17,7 +17,7 @@ project_context/OHR_ROADMAP.md
 .freebuff
 .freebuff/*
 .cloud-attachments/*
-.pytest_cache/*
+
 
 build/msvc-dev/compiler/nirqoba_compiler_lib.lib
 build/msvc-dev/tests/nirqoba_unit_tests.exe

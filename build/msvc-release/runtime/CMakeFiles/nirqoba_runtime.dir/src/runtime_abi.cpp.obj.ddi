@@ -1,0 +1,13 @@
+{
+    "version": 1,
+    "revision": 0,
+    "rules": [
+        {
+            "primary-output": "runtime\\CMakeFiles\\nirqoba_runtime.dir\\src\\runtime_abi.cpp.obj",
+            "outputs": [
+                "runtime\\CMakeFiles\\nirqoba_runtime.dir\\src\\runtime_abi.cpp.obj.ddi"
+            ],
+            "requires": []
+        }
+    ]
+}

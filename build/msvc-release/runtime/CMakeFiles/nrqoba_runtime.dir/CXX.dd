@@ -1,0 +1,25 @@
+ninja_dyndep_version = 1.0
+build runtime\CMakeFiles\nrqoba_runtime.dir\src\io_windows.cpp.obj: dyndep
+
+build runtime\CMakeFiles\nrqoba_runtime.dir\src\fatal_windows.cpp.obj: dyndep
+
+build runtime\CMakeFiles\nrqoba_runtime.dir\src\runtime_version.cpp.obj: dyndep
+
+build runtime\CMakeFiles\nrqoba_runtime.dir\src\math.cpp.obj: dyndep
+
+build runtime\CMakeFiles\nrqoba_runtime.dir\src\file_windows.cpp.obj: dyndep
+
+build runtime\CMakeFiles\nrqoba_runtime.dir\src\sync_windows.cpp.obj: dyndep
+
+build runtime\CMakeFiles\nrqoba_runtime.dir\src\socket_windows.cpp.obj: dyndep
+
+build runtime\CMakeFiles\nrqoba_runtime.dir\src\gc.cpp.obj: dyndep
+
+build runtime\CMakeFiles\nrqoba_runtime.dir\src\system_windows.cpp.obj: dyndep
+
+build runtime\CMakeFiles\nrqoba_runtime.dir\src\args_windows.cpp.obj: dyndep
+
+build runtime\CMakeFiles\nrqoba_runtime.dir\src\allocator_windows.cpp.obj: dyndep
+
+build runtime\CMakeFiles\nrqoba_runtime.dir\src\mapping_windows.cpp.obj: dyndep
+

@@ -1,0 +1,14 @@
+{
+	"InstallScripts" : 
+	[
+		"D:/Actual Project Files/Project Nirqoba/build/msvc-dev/cmake_install.cmake",
+		"D:/Actual Project Files/Project Nirqoba/build/msvc-dev/runtime/cmake_install.cmake",
+		"D:/Actual Project Files/Project Nirqoba/build/msvc-dev/compiler/cmake_install.cmake",
+		"D:/Actual Project Files/Project Nirqoba/build/msvc-dev/tests/cmake_install.cmake",
+		"D:/Actual Project Files/Project Nirqoba/build/msvc-dev/benchmarks/aor/phase4/cmake_install.cmake",
+		"D:/Actual Project Files/Project Nirqoba/build/msvc-dev/benchmarks/aor/phase5/cmake_install.cmake",
+		"D:/Actual Project Files/Project Nirqoba/build/msvc-dev/benchmarks/aor/phase7/cmake_install.cmake",
+		"D:/Actual Project Files/Project Nirqoba/build/msvc-dev/benchmarks/aor/phase8/cmake_install.cmake"
+	],
+	"Parallel" : false
+}
