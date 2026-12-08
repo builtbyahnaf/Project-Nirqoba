@@ -113,6 +113,16 @@ bool emit_object_file(llvm::Module& llvm_module,
 
   code_gen_pm.run(llvm_module);
   out.flush();
+  // A write that failed mid-emission (a full disk, a locked path) leaves the
+  // stream in an error state that flush does not report. Returning success there
+  // hands the linker a truncated object and the failure surfaces as unrelated
+  // link errors.
+  if (out.has_error()) {
+    diagnostics.error(diag::kInternalError, SourceLocation{},
+                      "cannot write object output file '" + output_path + "'");
+    out.clear_error();
+    return false;
+  }
   return true;
 }
 
