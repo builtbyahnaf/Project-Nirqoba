@@ -68,50 +68,28 @@ int function map_slot(int hash, int capacity) {
     return slot;
 }
 
-// Writes a new entry into `reusable` when a tombstone was passed, otherwise into
-// `free_slot`. Both are -1 when no tombstone was seen, in which case the free
-// slot alone is named.
-bool function map_fill<K, V>(borrow mut ptr HashMap<K, V> map, int reusable,
-                             int free_slot, K key, int hash, V value) {
-    var int target = free_slot;
-    if (reusable >= 0) {
-        target = reusable;
-    }
-    if (target < 0) {
-        return false;
-    }
-    if ((*map).count * 2 >= (*map).capacity) {
-        return false;
-    }
-    (*map).entries[target].used = true;
-    (*map).entries[target].tombstone = false;
-    (*map).entries[target].hash = hash;
-    (*map).entries[target].key = key;
-    (*map).entries[target].value = value;
-    (*map).count = (*map).count + 1;
-    return true;
-}
-
 // True when the value was stored or replaced an existing key.
 bool function map_put<K, V>(borrow mut ptr HashMap<K, V> map, K key, int hash,
                            V value) {
     var int slot = hashmap.map_slot(hash, (*map).capacity);
     var int probes = 0;
-    var int reusable = -1;
     while (probes < (*map).capacity) {
+        // A slot a removal vacated is free storage again, so a put may fill it.
+        // The flag is what keeps a lookup from mistaking the slot it left behind
+        // for the end of the chain.
         if (!(*map).entries[slot].used) {
-            // A tombstone is reusable but not the end of the chain; a slot that
-            // was never used ends it, and the new entry goes into the first
-            // tombstone passed on the way if there was one.
-            if (!(*map).entries[slot].tombstone) {
-                return hashmap.map_fill<K, V>(map, reusable, slot, key, hash, value);
+            if ((*map).count * 2 >= (*map).capacity) {
+                return false;
             }
-            if (reusable < 0) {
-                reusable = slot;
-            }
+            (*map).entries[slot].used = true;
+            (*map).entries[slot].tombstone = false;
+            (*map).entries[slot].hash = hash;
+            (*map).entries[slot].key = key;
+            (*map).entries[slot].value = value;
+            (*map).count = (*map).count + 1;
+            return true;
         }
-        if ((*map).entries[slot].used &&
-            (*map).entries[slot].hash == hash &&
+        if ((*map).entries[slot].hash == hash &&
             (*map).entries[slot].key == key) {
             drop.in_place<V>(&(*map).entries[slot].value);
             (*map).entries[slot].value = value;
@@ -120,9 +98,7 @@ bool function map_put<K, V>(borrow mut ptr HashMap<K, V> map, K key, int hash,
         slot = (slot + 1) % (*map).capacity;
         probes = probes + 1;
     }
-    // Every slot was used or tombstoned, so the chain never ended. A tombstone is
-    // still an empty slot for storage purposes.
-    return hashmap.map_fill<K, V>(map, reusable, -1, key, hash, value);
+    return false;
 }
 
 // The value under `key`, or `None` when the key was never put. The probe stops

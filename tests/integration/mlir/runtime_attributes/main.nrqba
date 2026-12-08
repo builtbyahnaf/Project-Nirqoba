@@ -1,9 +1,14 @@
 int function main() {
     var s = math.sqrt(25.0);
     var v = math.sin(0.0);
+    // `abs` is the pure case: it reads no memory at all, so it still carries
+    // memory(none). `sqrt` and `sin` report a domain error through errno, so they
+    // carry errnomem instead and are covered by the other two assertions.
+    var a = math.abs(-3.5);
     var t = time.now();
     print(s);
     print(v);
+    print(a);
     print(t);
     return 0;
 }
