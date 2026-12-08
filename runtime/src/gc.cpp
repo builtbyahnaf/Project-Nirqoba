@@ -8609,15 +8609,26 @@ static void validate_frame_descriptor(void* const* slots, size_t slot_count,
   }
   if (!thread_validated_descriptors.matches(descriptor)) {
     const size_t word_count = descriptor[1];
-    if (word_count < 2 || word_count < 2 + 2 * slot_count)
+    // Each root contributes an object size, a reference count and at least one
+    // offset, so a descriptor cannot be shorter than this. Comparing against a
+    // doubled slot count also avoids overflowing the bound itself.
+    if (word_count < 2 || slot_count > (word_count - 2) / 2)
       nrq_runtime_fatal(
           "GC frame root registration descriptor is shorter than its roots");
     size_t cursor = 2;
     for (size_t index = 0; index < slot_count; ++index) {
+      // The reference count is read from the descriptor, so bound it against the
+      // remaining words before indexing the offset table with it.
+      if (cursor > word_count || word_count - cursor < 2)
+        nrq_runtime_fatal(
+            "GC frame root registration descriptor is shorter than its roots");
       const size_t object_size = descriptor[cursor++];
       const size_t reference_count = descriptor[cursor++];
       if (object_size == 0 || reference_count == 0)
         nrq_runtime_fatal("GC frame root registration contains an empty root");
+      if (reference_count > word_count - cursor)
+        nrq_runtime_fatal(
+            "GC frame root registration descriptor is shorter than its roots");
       for (size_t reference = 0; reference < reference_count; ++reference) {
         const size_t offset = descriptor[cursor + reference];
         if (offset > object_size || sizeof(void*) > object_size - offset)
