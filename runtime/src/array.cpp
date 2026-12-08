@@ -31,6 +31,20 @@ void* array_allocator_handle() {
     return array_allocator;
 }
 
+// The compiler normally passes an element's real alignment. When it passes 0
+// (a caller that only knows the size), round the size up to the next power of
+// two so a 12- or 24-byte struct does not produce a non-power-of-two alignment
+// the heap rejects.
+size_t element_alignment(size_t element_size, size_t align) {
+    if (align != 0) return align;
+    size_t rounded = 1;
+    while (rounded < element_size &&
+           rounded <= (std::numeric_limits<size_t>::max() >> 1)) {
+        rounded <<= 1;
+    }
+    return rounded;
+}
+
 }  // namespace
 
 void* nrq_array_create(size_t capacity, size_t element_size, size_t align) {
@@ -43,7 +57,7 @@ void* nrq_array_create(size_t capacity, size_t element_size, size_t align) {
     }
     void* allocator = array_allocator_handle();
     if (allocator == nullptr) return nullptr;
-    const size_t alignment = align == 0 ? element_size : align;
+    const size_t alignment = element_alignment(element_size, align);
     void* buffer =
         nrq_memory_allocate_array_from(allocator, capacity, element_size, alignment);
     if (!buffer) return nullptr;
@@ -65,7 +79,7 @@ void* nrq_array_reallocate(void* old_ptr, size_t old_capacity,
     if (old_ptr == nullptr) {
         // First growth: the empty representation carries no allocator domain, so
         // the array allocator is the one to start in.
-        const size_t alignment = align == 0 ? element_size : align;
+        const size_t alignment = element_alignment(element_size, align);
         void* allocator = array_allocator_handle();
         void* buffer = nrq_memory_allocate_array_from(allocator, new_capacity,
                                                      element_size, alignment);
