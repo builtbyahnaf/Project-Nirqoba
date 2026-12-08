@@ -1,0 +1,137 @@
+module sqlite;
+
+import list;
+import result;
+
+// Built-in SQLite 3 persistence package backed by the opt-in `nirqoba_sqlite`
+// static library (`SQLITE_THREADSAFE=1`, `FTS5`, `JSON1`, `SQLITE_DQS=0`).
+
+extern "C" __cdecl int32 function nrq_sqlite_open(
+    ptr byte path,
+    ptr ptr void out_db,
+    ptr int32 out_err_code,
+    ptr ptr void out_err_msg
+);
+extern "C" __cdecl int32 function nrq_sqlite_close(ptr void db);
+extern "C" __cdecl int32 function nrq_sqlite_exec(
+    ptr void db,
+    ptr byte sql,
+    ptr int32 out_err_code,
+    ptr ptr void out_err_msg
+);
+extern "C" __cdecl int32 function nrq_sqlite_prepare(
+    ptr void db,
+    ptr byte sql,
+    ptr ptr void out_stmt,
+    ptr int32 out_err_code,
+    ptr ptr void out_err_msg
+);
+extern "C" __cdecl int32 function nrq_sqlite_finalize(ptr void stmt);
+extern "C" __cdecl int32 function nrq_sqlite_step(
+    ptr void stmt,
+    ptr int32 out_has_row,
+    ptr int32 out_err_code,
+    ptr ptr void out_err_msg
+);
+extern "C" __cdecl int32 function nrq_sqlite_reset(
+    ptr void stmt,
+    ptr int32 out_err_code,
+    ptr ptr void out_err_msg
+);
+extern "C" __cdecl int32 function nrq_sqlite_clear_bindings(
+    ptr void stmt,
+    ptr int32 out_err_code,
+    ptr ptr void out_err_msg
+);
+extern "C" __cdecl int64 function nrq_sqlite_last_insert_rowid(ptr void db);
+extern "C" __cdecl int32 function nrq_sqlite_changes(ptr void db);
+
+extern "C" __cdecl int32 function nrq_sqlite_bind_int(
+    ptr void stmt,
+    int32 index,
+    int32 value,
+    ptr int32 out_err_code,
+    ptr ptr void out_err_msg
+);
+extern "C" __cdecl int32 function nrq_sqlite_bind_int64(
+    ptr void stmt,
+    int32 index,
+    int64 value,
+    ptr int32 out_err_code,
+    ptr ptr void out_err_msg
+);
+extern "C" __cdecl int32 function nrq_sqlite_bind_double(
+    ptr void stmt,
+    int32 index,
+    double value,
+    ptr int32 out_err_code,
+    ptr ptr void out_err_msg
+);
+extern "C" __cdecl int32 function nrq_sqlite_bind_null(
+    ptr void stmt,
+    int32 index,
+    ptr int32 out_err_code,
+    ptr ptr void out_err_msg
+);
+extern "C" __cdecl int32 function nrq_sqlite_bind_text_copy(
+    ptr void stmt,
+    int32 index,
+    ptr byte text,
+    int32 byte_len,
+    ptr int32 out_err_code,
+    ptr ptr void out_err_msg
+);
+extern "C" __cdecl int32 function nrq_sqlite_bind_blob_copy(
+    ptr void stmt,
+    int32 index,
+    ptr void data,
+    int32 byte_len,
+    ptr int32 out_err_code,
+    ptr ptr void out_err_msg
+);
+
+extern "C" __cdecl int32 function nrq_sqlite_col_count(ptr void stmt);
+extern "C" __cdecl int32 function nrq_sqlite_col_is_null(ptr void stmt, int32 index);
+extern "C" __cdecl int32 function nrq_sqlite_col_int(ptr void stmt, int32 index);
+extern "C" __cdecl int64 function nrq_sqlite_col_int64(ptr void stmt, int32 index);
+extern "C" __cdecl double function nrq_sqlite_col_double(ptr void stmt, int32 index);
+extern "C" __cdecl int32 function nrq_sqlite_col_name_copy(
+    ptr void stmt,
+    int32 index,
+    ptr ptr void out_str
+);
+extern "C" __cdecl int32 function nrq_sqlite_col_text_copy(
+    ptr void stmt,
+    int32 index,
+    ptr ptr void out_str
+);
+extern "C" __cdecl int32 function nrq_sqlite_col_blob_copy(
+    ptr void stmt,
+    int32 index,
+    ptr ptr void out_data,
+    ptr int64 out_len
+);
+
+extern "C" __cdecl string function nrq_sqlite_cstr_view(ptr void buf);
+extern "C" __cdecl uint8 function nrq_sqlite_byte_at(ptr void buf, int64 index);
+extern "C" __cdecl void function nrq_sqlite_free(ptr void buf);
+
+public struct SqliteError {
+    public int32 code;
+    public string_owned message;
+}
+
+string_owned function take_cstr_owned(ptr void raw) {
+    let string_owned out = "" + nrq_sqlite_cstr_view(raw);
+    if (raw != nullptr) {
+        nrq_sqlite_free(raw);
+    }
+    return out;
+}
+
+SqliteError function make_error(int32 code, ptr void raw_msg) {
+    return SqliteError {
+        code: code,
+        message: take_cstr_owned(raw_msg)
+    };
+}
