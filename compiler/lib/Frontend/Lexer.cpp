@@ -151,10 +151,12 @@ Token Lexer::scan_token() {
     // Postfix propagation: `lookup()?` returns the payload or returns the error.
     case '?': return make_token(TokenKind::Question, start);
     case '.':
-      // `...` is one token: an extern declaration's variadic tail.
-      if (match('.')) {
-        if (match('.')) return make_token(TokenKind::DotDotDot, start);
-        return make_token(TokenKind::Dot, start);
+      // `...` is one token: an extern declaration's variadic tail. Two dots are
+      // still two `.` tokens, so `a..b` reports its error instead of silently
+      // reading as `a.b`.
+      if (peek() == '.' && peek(1) == '.') {
+        offset_ += 2;
+        return make_token(TokenKind::DotDotDot, start);
       }
       return make_token(TokenKind::Dot, start);
     case '+':

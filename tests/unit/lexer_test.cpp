@@ -140,3 +140,18 @@ TEST(LexerTest, RejectsInvalidHexEscapeSequence) {
   ASSERT_TRUE(diag.has_errors());
   ASSERT_EQ(diag.diagnostics()[0].code, diag::kUnknownEscape);
 }
+
+TEST(LexerTest, TwoDotsStayTwoTokens) {
+  DiagnosticEngine diag;
+  SourceFile src("range.nrqba", "a..b");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_EQ(tokens.size(), 5u);
+  ASSERT_EQ(tokens[0].kind, TokenKind::Identifier);
+  ASSERT_EQ(tokens[1].kind, TokenKind::Dot);
+  ASSERT_EQ(tokens[2].kind, TokenKind::Dot);
+  ASSERT_EQ(tokens[3].kind, TokenKind::Identifier);
+  ASSERT_EQ(tokens[1].location.offset + 1u, tokens[2].location.offset);
+}
