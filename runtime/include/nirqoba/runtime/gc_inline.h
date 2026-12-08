@@ -200,6 +200,15 @@ inline void* try_allocate_tlab_inline(uint32_t expected_kind, size_t header_byte
   uint8_t* end = expected_kind == NRQ_GC_INLINE_KIND_COMPACT ? tls.tlab_end
                                                              : tls.ext_end;
   uint8_t* cursor = cursor_ref;
+  // The bump only records spans against an existing range; without one the
+  // accounting has nowhere to go, so fall back to the slow path that installs
+  // it. A cursor at or past its end means the window is stale: the subtraction
+  // below would wrap and pass the capacity test.
+  NrqGcPendingRange* active_range =
+      expected_kind == NRQ_GC_INLINE_KIND_COMPACT ? tls.tlab_active_range
+                                                  : tls.ext_active_range;
+  if (active_range == nullptr || cursor == nullptr || end <= cursor)
+    return nullptr;
   if (static_cast<size_t>(end - cursor) < span) return nullptr;
   uint8_t* new_cursor = cursor + span;
   cursor_ref = new_cursor;
