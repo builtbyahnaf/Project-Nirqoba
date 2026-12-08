@@ -1799,13 +1799,15 @@ void index_span_page_locked(GcPage& page) {
 // the entire page set. Membership is a swap-remove through `tail_index`.
 std::vector<GcPage*> tail_pages;
 
-// Upper bound on the tail space of any indexed page. A page whose tail cannot
-// serve the request used to cost nothing because a reservation always charged
-// the whole page; now that a tail is left behind, a large payload can face
-// thousands of indexed pages that all hold too little. This answers "can any of
-// them serve?" in one comparison, and a full scan that finds nothing recomputes
-// it exactly, so the walk happens once per heap state rather than per refill.
-size_t max_indexed_tail_bytes = 0;
+// Upper bound on the tail space of any indexed page, per page kind. A single
+// shared bound would be recomputed while serving one kind and silently replace
+// the bound another kind relies on, so each kind keeps its own.
+constexpr size_t kPageKindCount = 5;
+size_t max_indexed_tail_bytes[kPageKindCount] = {};
+
+size_t& max_indexed_tail_bytes_for(PageKind kind) {
+  return max_indexed_tail_bytes[static_cast<size_t>(kind)];
+}
 
 size_t indexed_tail_bytes(const GcPage& page) {
   return page.capacity > page.used ? page.capacity - page.used : 0;
@@ -1838,7 +1840,8 @@ void note_page_tail_locked(GcPage& page) {
   } else {
     index_tail_page_locked(page);
     const size_t remaining = indexed_tail_bytes(page);
-    if (remaining > max_indexed_tail_bytes) max_indexed_tail_bytes = remaining;
+    size_t& max_tail = max_indexed_tail_bytes_for(page.kind);
+    if (remaining > max_tail) max_tail = remaining;
   }
 }
 
@@ -6961,7 +6964,7 @@ bool reserve_tlab_locked(MutatorState& mutator, size_t minimum_span,
     available = cached->capacity - cached->used;
     if (available >= minimum_span) page = cached;
   }
-  if (!page && max_indexed_tail_bytes >= minimum_span) {
+  if (!page && max_indexed_tail_bytes_for(kind) >= minimum_span) {
     // Newest first, as the reverse scan did: the most recently carved page is the
     // one most likely to still be resident and partly free.
     for (auto candidate = tail_pages.rbegin(); candidate != tail_pages.rend();
@@ -6978,12 +6981,12 @@ bool reserve_tlab_locked(MutatorState& mutator, size_t minimum_span,
     if (!page) {
       // Nothing indexed can serve this size. Record that exactly, so the next
       // refill of the same size skips the walk instead of repeating it.
-      max_indexed_tail_bytes = 0;
+      size_t& max_tail = max_indexed_tail_bytes_for(kind);
+      max_tail = 0;
       for (const GcPage* possible : tail_pages)
         if (possible && possible->kind == kind) {
           const size_t remaining = indexed_tail_bytes(*possible);
-          if (remaining > max_indexed_tail_bytes)
-            max_indexed_tail_bytes = remaining;
+          if (remaining > max_tail) max_tail = remaining;
         }
     }
   }
