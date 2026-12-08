@@ -119,3 +119,134 @@ public string_owned function normalize(string p) {
     }
     return joined;
 }
+
+int function trimmed_end(string p) {
+    var int end = p.length;
+    var int min_len = 1;
+    if (p.length >= 3 && has_drive_prefix(p) && is_sep(p[2])) {
+        min_len = 3;
+    }
+    while (end > min_len && is_sep(p[end - 1])) {
+        end = end - 1;
+    }
+    return end;
+}
+
+int function last_sep_before(string p, int end) {
+    var int i = end - 1;
+    while (i >= 0) {
+        if (is_sep(p[i])) {
+            return i;
+        }
+        i = i - 1;
+    }
+    return 0 - 1;
+}
+
+// Returns the parent directory of `p`, or `"."` when `p` has no directory prefix.
+public string_owned function dirname(string p) {
+    if (p.length == 0) {
+        return "" + ".";
+    }
+    let int end = trimmed_end(p);
+    let int sep = last_sep_before(p, end);
+    if (sep < 0) {
+        if (has_drive_prefix(p)) {
+            return string.slice(p, 0, 2);
+        }
+        return "" + ".";
+    }
+    if (sep == 0) {
+        return string.slice(p, 0, 1);
+    }
+    if (sep == 2 && has_drive_prefix(p)) {
+        return string.slice(p, 0, 3);
+    }
+    var int dir_end = sep;
+    while (dir_end > 1 && is_sep(p[dir_end - 1])) {
+        if (dir_end == 3 && has_drive_prefix(p)) {
+            break;
+        }
+        dir_end = dir_end - 1;
+    }
+    return string.slice(p, 0, dir_end);
+}
+
+// Returns the final path component of `p` (excluding trailing separators).
+public string_owned function basename(string p) {
+    if (p.length == 0) {
+        return "" + "";
+    }
+    let int end = trimmed_end(p);
+    if (end == 1 && is_sep(p[0])) {
+        return "" + "";
+    }
+    if (end == 3 && has_drive_prefix(p) && is_sep(p[2])) {
+        return "" + "";
+    }
+    let int sep = last_sep_before(p, end);
+    if (sep < 0) {
+        if (has_drive_prefix(p)) {
+            return string.slice(p, 2, end);
+        }
+        return string.slice(p, 0, end);
+    }
+    return string.slice(p, sep + 1, end);
+}
+
+int function extension_dot_in_base(string base) {
+    var int i = base.length - 1;
+    while (i > 0) {
+        if (base[i] == '.') {
+            return i;
+        }
+        i = i - 1;
+    }
+    return 0 - 1;
+}
+
+// Returns the file stem (basename without its final extension).
+public string_owned function stem(string p) {
+    let string_owned base = basename(p);
+    let int dot = extension_dot_in_base(base);
+    if (dot <= 0) {
+        return base;
+    }
+    return string.slice(base, 0, dot);
+}
+
+// Returns the file extension without the leading `.`, or `""` when absent.
+public string_owned function extension(string p) {
+    let string_owned base = basename(p);
+    let int dot = extension_dot_in_base(base);
+    if (dot <= 0 || dot + 1 >= base.length) {
+        return "" + "";
+    }
+    return string.slice(base, dot + 1, base.length);
+}
+
+// Returns `p` with its extension replaced by `ext` (or stripped when `ext` is empty).
+public string_owned function with_extension(string p, string ext) {
+    let string_owned dir = dirname(p);
+    let string_owned st = stem(p);
+    if (st.length == 0) {
+        return "" + p;
+    }
+    var string_owned clean_ext = "" + ext;
+    if (clean_ext.length > 0 && clean_ext[0] == '.') {
+        clean_ext = string.slice(clean_ext, 1, clean_ext.length);
+    }
+    var string_owned file_part = "" + st;
+    if (clean_ext.length > 0) {
+        file_part = (st + ".") + clean_ext;
+    }
+    let int end = trimmed_end(p);
+    let int sep = last_sep_before(p, end);
+    if (sep < 0) {
+        if (has_drive_prefix(p)) {
+            return string.slice(p, 0, 2) + file_part;
+        }
+        return file_part;
+    }
+    return join(dir, file_part);
+}
