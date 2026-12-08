@@ -160,3 +160,19 @@ target_include_directories(nirqoba_image
 set_target_properties(nirqoba_image PROPERTIES
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
 )
+
+add_library(nirqoba_audio STATIC
+  src/audio_shim.cpp
+)
+set_property(TARGET nirqoba_audio PROPERTY CXX_STANDARD 20)
+set_property(TARGET nirqoba_audio PROPERTY CXX_STANDARD_REQUIRED ON)
+target_include_directories(nirqoba_audio
+  PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  PRIVATE
+    "${CMAKE_SOURCE_DIR}/third_party/miniaudio"
+)
+target_link_libraries(nirqoba_audio PUBLIC ole32 winmm)
+set_target_properties(nirqoba_audio PROPERTIES
+  ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+)
