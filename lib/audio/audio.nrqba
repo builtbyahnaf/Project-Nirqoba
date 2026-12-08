@@ -1,0 +1,114 @@
+module audio;
+
+import list;
+import result;
+
+// Polyphonic multi-channel game audio backed by opt-in `nirqoba_audio`
+// (`miniaudio`, supporting `.wav`, `.mp3`, and `.flac`).
+
+extern "C" __cdecl int32 function nrq_audio_engine_create(
+    ptr ptr void out_engine,
+    ptr ptr void out_err
+);
+extern "C" __cdecl int32 function nrq_audio_engine_create_headless(
+    uint32 sample_rate,
+    uint32 channels,
+    ptr ptr void out_engine,
+    ptr ptr void out_err
+);
+extern "C" __cdecl void function nrq_audio_engine_destroy(ptr void engine);
+extern "C" __cdecl void function nrq_audio_engine_set_master_volume(
+    ptr void engine,
+    float volume
+);
+extern "C" __cdecl uint32 function nrq_audio_engine_channels(ptr void engine);
+extern "C" __cdecl int32 function nrq_audio_engine_play_one_shot(
+    ptr void engine,
+    ptr byte path,
+    ptr ptr void out_err
+);
+extern "C" __cdecl int32 function nrq_audio_engine_read_pcm_frames(
+    ptr void engine,
+    uint32 frame_count,
+    ptr float out_samples,
+    ptr uint64 out_frames_read
+);
+
+extern "C" __cdecl int32 function nrq_audio_sound_load(
+    ptr void engine,
+    ptr byte path,
+    ptr ptr void out_sound,
+    ptr ptr void out_err
+);
+extern "C" __cdecl void function nrq_audio_sound_destroy(ptr void sound);
+extern "C" __cdecl int32 function nrq_audio_sound_play(ptr void sound);
+extern "C" __cdecl int32 function nrq_audio_sound_stop(ptr void sound);
+extern "C" __cdecl int32 function nrq_audio_sound_seek(ptr void sound, uint64 pcm_frame);
+extern "C" __cdecl void function nrq_audio_sound_set_looping(ptr void sound, int32 looping);
+extern "C" __cdecl void function nrq_audio_sound_set_volume(ptr void sound, float volume);
+extern "C" __cdecl void function nrq_audio_sound_set_pitch(ptr void sound, float pitch);
+extern "C" __cdecl void function nrq_audio_sound_set_pan(ptr void sound, float pan);
+extern "C" __cdecl int32 function nrq_audio_sound_is_playing(ptr void sound);
+
+extern "C" __cdecl string function nrq_audio_cstr_view(ptr void err);
+extern "C" __cdecl void function nrq_audio_free_err(ptr void err);
+
+string_owned function take_err(ptr void raw_err) {
+    let string_owned msg = "" + nrq_audio_cstr_view(raw_err);
+    if (raw_err != nullptr) {
+        nrq_audio_free_err(raw_err);
+    }
+    return msg;
+}
+
+public class Sound {
+    private ptr void handle;
+
+    public bool function play() {
+        return nrq_audio_sound_play(self.handle) == (0 as int32);
+    }
+
+    public bool function stop() {
+        return nrq_audio_sound_stop(self.handle) == (0 as int32);
+    }
+
+    public bool function seek_to_pcm_frame(uint64 frame) {
+        return nrq_audio_sound_seek(self.handle, frame) == (0 as int32);
+    }
+
+    public void function set_looping(bool looping) {
+        nrq_audio_sound_set_looping(self.handle, looping ? (1 as int32) : (0 as int32));
+    }
+
+    public void function set_volume(float vol) {
+        nrq_audio_sound_set_volume(self.handle, vol);
+    }
+
+    public void function set_pitch(float pitch) {
+        nrq_audio_sound_set_pitch(self.handle, pitch);
+    }
+
+    public void function set_pan(float pan) {
+        nrq_audio_sound_set_pan(self.handle, pan);
+    }
+
+    public bool function is_playing() {
+        return nrq_audio_sound_is_playing(self.handle) != (0 as int32);
+    }
+
+    public void function destroy() {
+        if (self.handle != nullptr) {
+            nrq_audio_sound_destroy(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+impl Drop for Sound {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_audio_sound_destroy(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
