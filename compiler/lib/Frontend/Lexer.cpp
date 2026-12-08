@@ -338,6 +338,16 @@ void Lexer::scan_number(Token& token, size_t start_offset) {
   }
 
   unsigned long long raw_val = 0;
+  if ((is_hex || is_binary) && parse_digits.empty()) {
+    // `0x` or `0b` with no digits is its own mistake; reporting it as an
+    // overflow sends the reader looking for a value that was never written.
+    diagnostics_.error(
+        "NRQ1009", token.location,
+        "expected at least one digit after the '" +
+            string(token.text.substr(0, 2)) + "' prefix");
+    token.integer_value = 0;
+    return;
+  }
   auto [ptr, ec] = from_chars(parse_digits.data(), parse_digits.data() + parse_digits.size(), raw_val, base);
   if (ec != errc()) {
     diagnostics_.error("NRQ1009", token.location,

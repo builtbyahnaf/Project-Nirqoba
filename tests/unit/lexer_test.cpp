@@ -174,3 +174,15 @@ TEST(LexerTest, ATypeSuffixMustEndAtATokenBoundary) {
   ASSERT_EQ(tokens[2].integer_value, 456);
   ASSERT_EQ(tokens[2].suffix, std::string("i32"));
 }
+
+TEST(LexerTest, APrefixWithoutDigitsIsItsOwnError) {
+  DiagnosticEngine diag;
+  SourceFile src("prefix.nrqba", "let a = 0x; let b = 0b;");
+  Lexer lexer(src, diag);
+  lexer.tokenize();
+
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_EQ(diag.diagnostics().size(), 2u);
+  ASSERT_NE(diag.diagnostics()[0].message.find("at least one digit"),
+            std::string::npos);
+}
