@@ -1321,3 +1321,47 @@ TEST(AllocatorTest, RefusesToDestroyTheDefaultArena) {
   nrq_memory_set_default_allocator(previous);
   EXPECT_EQ(nrq_arena_destroy(arena), 1);
 }
+
+// --- Round 4: region accounting, reallocation serialization, tail publication --
+
+// A bulk region release frees storage no deallocation path visits. The profiler's
+// current figure describes live explicit allocations, so it has to follow the
+// reset or destroy that dropped them.
+TEST(AllocatorTest, ProfilerCurrentBytesFollowArenaResetAndDestroy) {
+  nrq_memory_profiler_start();
+  const uint64_t baseline = nrq_memory_profiler_get_current_bytes();
+  void* arena = nrq_allocator_create(NRQ_ALLOCATOR_ARENA, 64 * 1024);
+  ASSERT_NE(arena, nullptr);
+
+  ASSERT_NE(nrq_memory_allocate_from(arena, 1024, 16), nullptr);
+  ASSERT_EQ(nrq_memory_profiler_get_current_bytes(), baseline + 1024);
+  ASSERT_EQ(nrq_arena_reset(arena), int32_t{1});
+  ASSERT_EQ(nrq_memory_profiler_get_current_bytes(), baseline);
+
+  ASSERT_NE(nrq_memory_allocate_from(arena, 2048, 16), nullptr);
+  ASSERT_EQ(nrq_memory_profiler_get_current_bytes(), baseline + 2048);
+  ASSERT_EQ(nrq_arena_destroy(arena), int32_t{1});
+  ASSERT_EQ(nrq_memory_profiler_get_current_bytes(), baseline);
+  nrq_memory_profiler_stop();
+}
+
+// Shared storage is released through its reference count: the final release is
+// what unregisters the GC root and runs the teardowns. A bulk reset that erased
+// the record would free storage a live token still names.
+TEST(AllocatorTest, ArenaResetRefusesWhileASharedAllocationIsLive) {
+  void* arena = nrq_allocator_create(NRQ_ALLOCATOR_ARENA, 64 * 1024);
+  ASSERT_NE(arena, nullptr);
+  void* previous = nrq_memory_set_default_allocator(arena);
+  void* shared = nrq_memory_shared_allocate(16, alignof(uint64_t));
+  ASSERT_NE(shared, nullptr);
+
+  ASSERT_EQ(nrq_arena_reset(arena), int32_t{0});
+  ASSERT_EQ(nrq_arena_destroy(arena), int32_t{0});
+  // The refusal leaves the token usable: it still owns a live block.
+  ASSERT_EQ(nrq_memory_shared_count(shared), uint64_t{1});
+  ASSERT_EQ(nrq_memory_shared_release(shared), int32_t{1});
+  ASSERT_EQ(nrq_arena_reset(arena), int32_t{1});
+
+  nrq_memory_set_default_allocator(previous);
+  ASSERT_EQ(nrq_arena_destroy(arena), int32_t{1});
+}

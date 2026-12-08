@@ -1863,30 +1863,47 @@ void visit_all_allocations_locked(Visitor&& visitor) {
     shard.allocations.for_each(visitor);
 }
 
+// Accounts for storage a bulk region release frees without visiting objects.
+// Defined with the other profiler helpers below; the region paths above need it.
+void record_bulk_release_profile(size_t bytes);
+
 // Removes every registry record owned by `allocator` after checking that no
 // allocation operation is in flight. The caller must hold `allocator_mutex`.
 // Bulk reset/destroy deliberately invalidates the region's storage; object-level
 // cleanup is a compiler/language obligation, not something this path can infer.
-bool erase_arena_allocations_locked(Allocator* allocator) {
+//
+// Shared storage is the one exception: its lifetime belongs to the reference
+// count, and the final release is what unregisters its GC root and runs its
+// teardowns. Freeing it here would leave a live token naming storage the region
+// no longer maps, so a region that still owns one is not reset or destroyed.
+bool erase_arena_allocations_locked(Allocator* allocator,
+                                    size_t& released_bytes) {
   std::array<std::unique_lock<std::mutex>, kAllocationShardCount> locks;
   for (size_t index = 0; index < kAllocationShardCount; ++index)
     locks[index] = std::unique_lock<std::mutex>(allocation_shards[index].mutex);
   bool in_flight = false;
+  bool owns_shared = false;
   for (const AllocationShard& shard : allocation_shards) {
     shard.allocations.for_each([&](const auto& entry) {
-      if (entry.owner.allocator == allocator &&
-          entry.owner.operation_in_flight)
-        in_flight = true;
+      if (entry.owner.allocator != allocator) return;
+      if (entry.owner.operation_in_flight) in_flight = true;
+      if (entry.owner.shared) owns_shared = true;
     });
   }
-  if (in_flight) return false;
+  if (in_flight || owns_shared) return false;
   for (AllocationShard& shard : allocation_shards) {
     std::vector<void*> released;
+    size_t bytes = 0;
     shard.allocations.for_each([&](const auto& entry) {
-      if (entry.owner.allocator == allocator) released.push_back(entry.key);
+      if (entry.owner.allocator != allocator) return;
+      released.push_back(entry.key);
+      bytes += entry.owner.bytes;
     });
     for (void* pointer : released) shard.allocations.erase(pointer);
-    if (!released.empty()) shard.changed.notify_all();
+    if (!released.empty()) {
+      released_bytes += bytes;
+      shard.changed.notify_all();
+    }
   }
   return true;
 }
@@ -2074,6 +2091,19 @@ void record_deallocation_profile(size_t bytes) {
   ++memory_profile.deallocations;
 }
 
+void record_bulk_release_profile(size_t bytes) {
+  if (bytes == 0) return;
+  if (!memory_profiler_enabled.load(std::memory_order_relaxed)) return;
+  std::lock_guard<std::mutex> lock(memory_profile_mutex);
+  if (!memory_profiler_enabled.load(std::memory_order_relaxed)) return;
+  // Clamped: a profile started after the allocation never counted these bytes,
+  // and a region may be reset with allocations that predate it.
+  memory_profile.current_bytes = memory_profile.current_bytes > bytes
+                                     ? memory_profile.current_bytes - bytes
+                                     : 0;
+  ++memory_profile.deallocations;
+}
+
 std::unique_ptr<Allocator> make_allocator(NrqAllocatorKind kind, size_t capacity) {
   switch (kind) {
     case NRQ_ALLOCATOR_GENERAL: return std::make_unique<GeneralAllocator>();
@@ -2233,8 +2263,11 @@ int32_t nrq_arena_reset(void* handle) {
       allocator->kind() != NRQ_ALLOCATOR_POOL)
     return 0;
   if (allocator->in_flight_operations() != 0) return 0;
-  if (!erase_arena_allocations_locked(allocator)) return 0;
-  return allocator->reset_serialized() ? 1 : 0;
+  size_t released_bytes = 0;
+  if (!erase_arena_allocations_locked(allocator, released_bytes)) return 0;
+  if (!allocator->reset_serialized()) return 0;
+  record_bulk_release_profile(released_bytes);
+  return 1;
 }
 
 int32_t nrq_arena_destroy(void* handle) {
@@ -2253,8 +2286,10 @@ int32_t nrq_arena_destroy(void* handle) {
   if (allocator->in_flight_operations() != 0) return 0;
   auto selected = selected_counts.find(allocator);
   if (selected != selected_counts.end() && selected->second != 0) return 0;
-  if (!erase_arena_allocations_locked(allocator)) return 0;
+  size_t released_bytes = 0;
+  if (!erase_arena_allocations_locked(allocator, released_bytes)) return 0;
   allocator->reset_serialized();
+  record_bulk_release_profile(released_bytes);
   allocator_handles.erase(found);
   return 1;
 }
