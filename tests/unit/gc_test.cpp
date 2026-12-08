@@ -3027,3 +3027,29 @@ TEST(GcTest, RepeatedSharedFieldRegistrationOnOnePageStaysIdempotent) {
   nrq_gc_collect();
   nrq_gc_enable();
 }
+
+// The initial root buffer holds 256 entries; recording more reallocates it under
+// the collector's mutex. The copy has to preserve every earlier root, or objects
+// the program still points at are collected.
+TEST(GcTest, ReallocatingTheRootBufferKeepsEveryRoot) {
+  nrq_gc_disable();
+  nrq_gc_collect();
+  constexpr size_t kRoots = 600;
+  std::vector<void*> slots(kRoots, nullptr);
+  std::vector<void*> objects(kRoots, nullptr);
+  const uint64_t baseline = nrq_gc_get_live_objects();
+  for (size_t index = 0; index < kRoots; ++index) {
+    objects[index] = nrq_gc_allocate(24, nullptr);
+    ASSERT_NE(objects[index], nullptr);
+    slots[index] = objects[index];
+    nrq_gc_root_register(&slots[index]);
+  }
+  nrq_gc_collect();
+  EXPECT_EQ(nrq_gc_get_live_objects(), baseline + kRoots);
+  for (size_t index = 0; index < kRoots; ++index)
+    ASSERT_EQ(slots[index], objects[index]);
+  for (size_t index = 0; index < kRoots; ++index)
+    nrq_gc_root_unregister(&slots[index]);
+  nrq_gc_collect();
+  EXPECT_EQ(nrq_gc_get_live_objects(), baseline);
+}

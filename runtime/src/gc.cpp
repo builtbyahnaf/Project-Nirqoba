@@ -7497,6 +7497,10 @@ void sync_shadow_tls(ShadowStack& stack) {
 
 bool grow_shadow_roots(ShadowStack& stack, size_t extra) {
   if (!stack.fast) return false;
+  // The collector walks this thread's roots and frame cursors under the same
+  // mutex. Growing without it hands the collector a buffer that is being copied
+  // into and a base pointer that moves underneath it.
+  std::lock_guard<std::mutex> stack_lock(stack.mutex);
   const size_t current = shadow_root_count(stack);
   if (extra > SIZE_MAX - current) return false;
   const size_t needed = current + extra;
@@ -7530,6 +7534,7 @@ bool grow_shadow_roots(ShadowStack& stack, size_t extra) {
 
 bool grow_shadow_frames(ShadowStack& stack, size_t extra) {
   if (!stack.fast) return false;
+  std::lock_guard<std::mutex> stack_lock(stack.mutex);
   const size_t current = shadow_frame_count(stack);
   if (extra > SIZE_MAX - current) return false;
   const size_t needed = current + extra;
