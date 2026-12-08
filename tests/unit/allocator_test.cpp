@@ -1365,3 +1365,32 @@ TEST(AllocatorTest, ArenaResetRefusesWhileASharedAllocationIsLive) {
   nrq_memory_set_default_allocator(previous);
   ASSERT_EQ(nrq_arena_destroy(arena), int32_t{1});
 }
+
+// Reallocating an address owns its registry record for the duration of the
+// allocator call. A second caller used to stop with a diagnostic; it has to wait
+// for the record, exactly like an allocation that recycles an address.
+TEST(AllocatorTest, ConcurrentInPlaceReallocationOfOneAddressSerializes) {
+  void* arena = nrq_allocator_create(NRQ_ALLOCATOR_ARENA, 256 * 1024);
+  ASSERT_NE(arena, nullptr);
+  auto* block = static_cast<unsigned char*>(
+      nrq_memory_allocate_from(arena, 32, 16));
+  ASSERT_NE(block, nullptr);
+  std::memset(block, 0x5A, 32);
+  // The last allocation grows in place, so every later call keeps its record.
+  ASSERT_EQ(nrq_memory_reallocate(block, 128), block);
+
+  std::atomic<int> failures{0};
+  std::vector<std::thread> workers;
+  for (int worker = 0; worker < 8; ++worker) {
+    workers.emplace_back([&] {
+      for (int iteration = 0; iteration < 4000; ++iteration) {
+        if (nrq_memory_reallocate(block, 128) != block) ++failures;
+      }
+    });
+  }
+  for (std::thread& worker : workers) worker.join();
+  ASSERT_EQ(failures.load(), 0);
+  for (size_t index = 0; index < 32; ++index) ASSERT_EQ(block[index], 0x5A);
+  nrq_memory_deallocate_checked(block);
+  ASSERT_EQ(nrq_arena_destroy(arena), int32_t{1});
+}

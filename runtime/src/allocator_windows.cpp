@@ -2855,15 +2855,23 @@ void* nrq_memory_reallocate(void* pointer, size_t bytes) {
   size_t alignment = 0;
   AllocationShard& old_shard = shard_for(pointer);
   {
-    std::lock_guard<std::mutex> shard_lock(old_shard.mutex);
+    std::unique_lock<std::mutex> shard_lock(old_shard.mutex);
     auto* found = old_shard.allocations.find(pointer);
+    // Another operation on this address owns the record right now. An address
+    // is reusable the moment its record goes away, so a concurrent reallocate
+    // has to wait for the record instead of stopping: the allocator below may
+    // still be deciding whether the block moves, and reporting a race here
+    // turns ordinary multithreaded address reuse into a fatal error. This is
+    // the same wait the allocation path performs for a recycled address.
+    while (found != nullptr && found->owner.operation_in_flight) {
+      old_shard.changed.wait(shard_lock);
+      found = old_shard.allocations.find(pointer);
+    }
     if (!found)
       nrq_runtime_fatal(
           "memory.reallocate received an invalid or already freed pointer");
     if (found->owner.shared)
       nrq_runtime_fatal("shared allocations cannot be resized");
-    if (found->owner.operation_in_flight)
-      nrq_runtime_fatal("memory.reallocate raced with another operation on the same pointer");
     allocator = found->owner.allocator;
     old_bytes = found->owner.bytes;
     alignment = found->owner.alignment;
