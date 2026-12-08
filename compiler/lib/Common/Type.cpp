@@ -160,11 +160,13 @@ bool arena_eligible_payload(const Type& type,
   // Owned text, a dynamic container and an owned array own storage, but a release
   // can be named for them: the arena records a field teardown when it allocates,
   // so the chunk releases each field's storage before it releases the chunk.
+  // A container's element type must itself be arena-eligible: a GC or shared
+  // reference inside the buffer would outlive the chunk's teardown and dangle.
   // Array views and SoA containers still cannot be described that way and stay
   // out of the arena.
-  if (type.is_owned_string() || type.is_dynamic_array() ||
-      type.is_owned_array())
-    return true;
+  if (type.is_owned_string()) return true;
+  if (type.is_dynamic_array() || type.is_owned_array())
+    return arena_eligible_payload(type.element_type(), active);
   return false;
 }
 
