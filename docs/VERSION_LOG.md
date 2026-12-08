@@ -12,6 +12,46 @@ recorded below is made under that authority.
 
 ---
 
+## Version 0.997-prerelease
+
+### Summary of Changes (since `0.996-prerelease`)
+
+Release label `0.996-prerelease` -> `0.997-prerelease`. Delivers the final batteries-included persistence, core standard library, and media foundation before `v1.0-stable`: opt-in embedded SQLite 3 persistence (`lib/sqlite`), 256-bit Xoshiro256** PRNG and FNV-1a hashing (`lib/std/random`), cross-platform path/directory/string utilities (`lib/std/path`, `lib/std/fs`, `lib/std/string`), UTC wall-clock and monotonic time with ISO-8601 formatting (`lib/std/time`), a pure-Nirqoba RFC 8259 JSON parser and serializer (`lib/std/json`), opt-in PNG/JPEG/BMP image decoding (`lib/std/image`), opt-in polyphonic multi-channel audio mixing (`lib/audio`), and opt-in TrueType font metrics and glyph/atlas rasterization (`lib/std/font`). All four third-party C libraries (`sqlite3`, `stb_image`, `stb_truetype`, `miniaudio`) are isolated into opt-in static archives (`nirqoba_sqlite`, `nirqoba_image`, `nirqoba_audio`, `nirqoba_font`) so minimal executables incur zero binary bloat.
+
+#### Zero-Bloat Opt-In Static Libraries & Linker Wiring
+
+- **Vendored single-file C sources** (`third_party/sqlite/sqlite3.{h,c}`, `third_party/stb/stb_image.h`, `third_party/stb/stb_truetype.h`, `third_party/miniaudio/miniaudio.h`) - vendored directly for hermetic offline builds without modifying base `nirqoba_runtime` or `nirqoba_runtime_debug`.
+- **Opt-in CMake archives** (`runtime/CMakeLists.txt`) - builds `nirqoba_sqlite`, `nirqoba_image`, `nirqoba_audio`, and `nirqoba_font` into `${CMAKE_BINARY_DIR}/lib` so only projects importing the corresponding library manifest link them.
+- **Compiler & linker discovery** (`compiler/lib/Driver/CompilationPipeline.cpp`, `compiler/lib/Sema/TypeChecker.cpp`, `compiler/lib/Lowering/TirToMlir.cpp`, `lib/std/file.nrqba`) - registers `lib/sqlite`, `lib/std/image`, `lib/std/font`, and `lib/audio` search paths, passes `/LIBPATH:<runtime_lib_dir>` to the linker, and allows `lib/std/fs.nrqba`'s `fs.rename` to shadow the legacy file-rename intrinsic cleanly without conflicting with `lib/std/file.nrqba`.
+
+#### Persistence: Embedded SQLite 3
+
+- **C shim & opt-in archive** (`runtime/include/nirqoba/runtime/sqlite_shim.h`, `runtime/src/sqlite_shim.cpp`, `nirqoba_sqlite`) - compiles SQLite amalgamation with `SQLITE_THREADSAFE=1`, `SQLITE_ENABLE_FTS5`, `SQLITE_ENABLE_JSON1`, and `SQLITE_DQS=0`, using pure CRT memory management and `SQLITE_TRANSIENT` bind semantics.
+- **`lib/sqlite/sqlite.nrqba` (`import sqlite;`)** - `SqliteError`, RAII `Statement` (`bind_int`, `bind_double`, `bind_text`, `bind_blob`, `bind_null`, `step`, `reset`, `clear_bindings`, `column_count`, `column_type`, `column_int`, `column_double`, `column_text`, `column_blob`, `impl Drop`), and RAII `Database` (`open`, `open_memory`, `exec`, `prepare`, `begin`, `commit`, `rollback`, `last_insert_rowid`, `changes`, `close`, `impl Drop`).
+
+#### Standard Library: PRNG, Hashing, Path, FS, String, Time & JSON
+
+- **`lib/std/random.nrqba` (`import random;`)** - upgrades `Rng` to 256-bit Xoshiro256** seeded via SplitMix64 (`from_seed`, `from_entropy`, plus backward-compatible `new`, `with_stream`, `range`), adds unbiased `next_int`, `next_float`, `next_float_range`, `next_double`, `next_bool`, `shuffle_ints`, generic `shuffle<T>`, `splitmix64`, `fnv1a_64`, and `fnv1a_64_bytes`.
+- **`lib/std/path.nrqba` (`import path;`)** - pure-Nirqoba path manipulation (`is_absolute`, `join`, `normalize`, `dirname`, `basename`, `stem`, `extension`, `with_extension`).
+- **`lib/std/fs.nrqba` & `runtime/src/fs.cpp` (`import fs;`)** - adds `read_text`, `write_text`, `is_file`, `is_dir`, `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `rename`, and `list_dir` alongside existing binary `read_bytes`/`write_bytes`/`exists`/`file_size`.
+- **`lib/std/string.nrqba` (`import string;`)** - adds `trim_start`, `trim_end`, `index_of`, `substring`, and strict `Result`-returning `parse_int` and `parse_float`.
+- **`lib/std/time.nrqba` & `runtime/src/time.cpp` (`import time;`)** - adds UTC wall-clock `now_unix_sec`, `now_unix_ms`, `now_unix_us`, monotonic `monotonic_ms`, `monotonic_us`, `sleep_ms_u32` (preserving `sleep_ms(int32)`), `DateTime`, `from_unix_ms`, and `format_iso8601`.
+- **`lib/std/json.nrqba` (`import json;`)** - CDMM-safe arena-backed `JsonDocument` with typed node handles, builders/mutators, strict RFC 8259 recursive-descent parser (escapes, `\uXXXX` and UTF-16 surrogate pairs, line/column `JsonError`, nesting depth limit 128), and `stringify` / `stringify_pretty`.
+
+#### Media: Image Decoding, Polyphonic Audio & TrueType Font Rasterization
+
+- **`lib/std/image/image.nrqba` (`import image;`, `nirqoba_image`)** - `stb_image`-backed PNG, JPEG, and BMP decoding into CDMM-safe RGBA8 `Image` (`load_file`, `load_bytes`, `from_rgba`, `width`, `height`, `channels`, `rgba_bytes`, `byte_at`, `get_pixel_rgba`, `get_pixel_argb`, `to_argb_pixels`).
+- **`lib/audio/audio.nrqba` (`import audio;`, `nirqoba_audio`)** - `miniaudio`-backed polyphonic `AudioEngine` (`create`, `create_headless`, `set_master_volume`, `play_one_shot`, `load_sound`, `read_pcm_frames`, `impl Drop`) and `Sound` (`play`, `stop`, `set_looping`, `set_volume`, `set_pitch`, `set_pan`, `is_playing`, `impl Drop`) with offline headless PCM mixing for deterministic CI testing.
+- **`lib/std/font/font.nrqba` (`import font;`, `nirqoba_font`)** - `stb_truetype`-backed `Font` (`load_file`, `load_bytes`, `metrics`, `measure_text`, `rasterize_glyph`, `bake_ascii_atlas`, `render_text_bitmap`, `impl Drop`) with `FontMetrics`, `TextMetrics`, `GlyphBitmap`, `BakedGlyph`, `FontAtlas`, `TextBitmap`, and `text_bitmap_to_argb`.
+
+#### Tests & Hygiene
+
+- **Git hygiene** (`.gitignore`) - untracks accidentally committed local `build/` and `.codeflow/` artifacts from git index while preserving local workspace files.
+- **Unit tests** (`tests/unit/`) - adds `fs_dir_test.cpp`, `time_wallclock_test.cpp`, `sqlite_shim_test.cpp`, `image_shim_test.cpp`, `audio_shim_test.cpp`, and `font_shim_test.cpp`.
+- **Integration fixtures** (`tests/integration/`) - adds `projects/sqlite_persistence`, `positive/std_random_hashing`, `positive/std_path_fs_string`, `positive/std_time_wallclock`, `positive/std_json_roundtrip`, `projects/std_image_decode`, `projects/audio_polyphonic_mix`, and `projects/std_font_rasterize`.
+
+---
+
 ## Version 0.996-prerelease
 
 ### Summary of Changes (since `0.995-prerelease`)
