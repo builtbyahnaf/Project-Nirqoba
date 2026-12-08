@@ -1,0 +1,12 @@
+[package]
+name = "std_image_decode"
+version = "0.997.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "std_image_decode"
+path = "src/main.nrqba"
+
+[dependencies]
+image = { path = "../../../../lib/std/image" }
+win32 = { path = "../../../../lib/win32" }

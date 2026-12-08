@@ -1,0 +1,92 @@
+import image;
+import fs;
+import list;
+import result;
+import graphics;
+
+int function main() {
+    // 1. Decode PNG from disk (2x2 RGBA: Red, Green, Blue, Semi-White).
+    let result.Result<image.Image, string_owned> png_res = image.Image.load_file("assets/test.png");
+    switch (png_res) {
+        case Result.Ok(image.Image img): {
+            var image.Image png = img;
+            print(png.width());
+            print(png.height());
+            print(png.channels());
+            print(png.get_pixel_rgba(0 as int32, 0 as int32) == 0xFF0000FFuint32);
+            print(png.get_pixel_rgba(1 as int32, 0 as int32) == 0x00FF00FFuint32);
+            print(png.get_pixel_rgba(0 as int32, 1 as int32) == 0x0000FFFFuint32);
+            print(png.get_pixel_rgba(1 as int32, 1 as int32) == 0xFFFFFF80uint32);
+
+            // Bridge to Win32 PixelBuffer via to_argb_pixels().
+            var list.List<uint32> argb = png.to_argb_pixels();
+            var graphics.PixelBuffer pb = graphics.PixelBuffer.create(png.width(), png.height());
+            pb.set_pixel(0 as int32, 0 as int32, list.list_get<uint32>(&argb, 0));
+            pb.set_pixel(1 as int32, 1 as int32, list.list_get<uint32>(&argb, 3));
+            print(pb.get_pixel(0 as int32, 0 as int32) == 0xFFFF0000uint32);
+            print(pb.get_pixel(1 as int32, 1 as int32) == 0x80FFFFFFuint32);
+        }
+        case Result.Err(string_owned err): {
+            print("png_err");
+            return 1;
+        }
+    }
+
+    // 2. Decode BMP from disk.
+    let result.Result<image.Image, string_owned> bmp_res = image.Image.load_file("assets/test.bmp");
+    switch (bmp_res) {
+        case Result.Ok(image.Image img): {
+            var image.Image bmp = img;
+            print(bmp.width() == (2 as int32) && bmp.height() == (2 as int32));
+            print(bmp.get_pixel_rgba(0 as int32, 1 as int32) == 0x0000FFFFuint32);
+        }
+        case Result.Err(string_owned err): {
+            print("bmp_err");
+            return 2;
+        }
+    }
+
+    // 3. Decode JPEG from disk (8x8 solid bright red).
+    let result.Result<image.Image, string_owned> jpg_res = image.Image.load_file("assets/test.jpg");
+    switch (jpg_res) {
+        case Result.Ok(image.Image img): {
+            var image.Image jpg = img;
+            print(jpg.width() == (8 as int32) && jpg.height() == (8 as int32));
+            let uint32 px = jpg.get_pixel_rgba(4 as int32, 4 as int32);
+            let uint32 r = (px >> (24 as uint32)) & (255 as uint32);
+            let uint32 g = (px >> (16 as uint32)) & (255 as uint32);
+            let uint32 a = px & (255 as uint32);
+            print(r > (180 as uint32) && g < (80 as uint32) && a == (255 as uint32));
+        }
+        case Result.Err(string_owned err): {
+            print("jpg_err");
+            return 3;
+        }
+    }
+
+    // 4. Decode PNG from memory bytes via fs.read_bytes + Image.load_bytes.
+    let result.Result<list.List<uint8>, int> raw_res = fs.read_bytes("assets/test.png");
+    switch (raw_res) {
+        case Result.Ok(list.List<uint8> b): {
+            var list.List<uint8> buf = b;
+            let result.Result<image.Image, string_owned> mem_res = image.Image.load_bytes(&buf);
+            switch (mem_res) {
+                case Result.Ok(image.Image img): {
+                    var image.Image decoded = img;
+                    print(decoded.get_pixel_argb(1 as int32, 0 as int32) == 0xFF00FF00uint32);
+                }
+                case Result.Err(string_owned err): {
+                    print("mem_err");
+                    return 4;
+                }
+            }
+        }
+        case Result.Err(int code): {
+            print("fs_err");
+            return 5;
+        }
+    }
+
+    print("image_ok");
+    return 0;
+}
