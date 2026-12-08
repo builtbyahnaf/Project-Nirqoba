@@ -3053,3 +3053,51 @@ TEST(GcTest, ReallocatingTheRootBufferKeepsEveryRoot) {
   nrq_gc_collect();
   EXPECT_EQ(nrq_gc_get_live_objects(), baseline);
 }
+
+// --- Page-capacity boundary and externally rooted shared fields ---------------
+
+// A 64 KiB page holds an object only when the span including the
+// representation's header fits. 65,528 is the last payload an 8-byte Compact
+// header can hold once the span is aligned; every larger size must move to a
+// 16-byte Extended header on a page wide enough for the span instead of staying
+// Compact and then writing a Large header past the Compact page's capacity.
+TEST(GcTest, PageBoundaryRecordsKeepTheirHeaderAndEveryTailByte) {
+  nrq_gc_enable();
+  nrq_gc_set_threshold(1024 * 1024);
+  nrq_gc_collect();
+  const uint64_t baseline = nrq_gc_get_live_objects();
+
+  struct BoundaryCase {
+    size_t bytes;
+    int32_t representation;
+    size_t header_bytes;
+  };
+  const BoundaryCase cases[] = {
+      {65528, NRQ_GC_REPR_COMPACT, 8},
+      {65529, NRQ_GC_REPR_EXTENDED, 16},
+      {65535, NRQ_GC_REPR_EXTENDED, 16},
+      {65536, NRQ_GC_REPR_EXTENDED, 16},
+  };
+  constexpr size_t kCases = sizeof(cases) / sizeof(cases[0]);
+  void* objects[kCases] = {};
+  for (size_t index = 0; index < kCases; ++index) {
+    auto* payload = static_cast<unsigned char*>(
+        nrq_gc_allocate(cases[index].bytes, nullptr));
+    ASSERT_NE(payload, nullptr);
+    // Every payload byte, including the last: a page that cannot back the span
+    // shows up as corruption here or in the sweep that walks it.
+    std::memset(payload, static_cast<int>(0xA0 + index), cases[index].bytes);
+    ASSERT_EQ(nrq_gc_object_representation(payload),
+              cases[index].representation);
+    ASSERT_EQ(nrq_gc_object_header_size(payload), cases[index].header_bytes);
+    objects[index] = payload;
+  }
+
+  // The cycle publishes, walks and reclaims all four spans without reading past
+  // the payload the allocator actually reserved.
+  nrq_gc_collect();
+  nrq_gc_collect();
+  ASSERT_EQ(nrq_gc_get_live_objects(), baseline);
+  for (size_t index = 0; index < kCases; ++index)
+    ASSERT_EQ(nrq_gc_object_header_size(objects[index]), size_t{0});
+}
