@@ -1,8 +1,0 @@
-int function main() {
-    register let x = 5;
-    let fn() -> int closure = fn() -> int {
-        return x;
-    };
-    print(closure());
-    return 0;
-}

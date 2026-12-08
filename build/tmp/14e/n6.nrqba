@@ -1,7 +1,0 @@
-int function main() {
-    @Nullable int maybe = nullptr;
-    if (maybe == nullptr) {
-        print("empty");
-    }
-    return 0;
-}

@@ -1,8 +1,0 @@
-int function main() {
-    var slots = memory.allocate<int*>(16);
-    var inner = memory.allocate<int>(8);
-    inner[0] = 5;
-    slots[0] = inner;
-    print(inner[0]);
-    return 0;
-}

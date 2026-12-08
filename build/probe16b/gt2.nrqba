@@ -1,7 +1,0 @@
-int function main() {
-  goto skip;
-  var int x = 5;
-  skip:
-  print(1);
-  return 0;
-}

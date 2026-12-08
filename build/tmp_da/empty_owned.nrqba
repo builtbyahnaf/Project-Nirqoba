@@ -1,8 +1,0 @@
-int function main() {
-    {
-        var texts = memory.dynamic_array<string_owned>();
-        print(texts.length);
-    }
-    print(memory.array_live_count());
-    return 0;
-}

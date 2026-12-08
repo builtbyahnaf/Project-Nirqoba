@@ -1,9 +1,0 @@
-Result<int, int> function make(int value) {
-    return result.ok(value);
-}
-
-int function main() {
-    Result<int, int> r = make(3);
-    print(r.unwrap());
-    return 0;
-}

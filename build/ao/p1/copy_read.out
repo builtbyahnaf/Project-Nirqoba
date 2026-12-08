@@ -1,3 +1,0 @@
-build/ao/p1/copy_read.nrqba:6:11: error[NRQ3033]: use of 'b' after its allocation was deallocated
-    print(b.tag);
-          ^

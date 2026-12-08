@@ -1,5 +1,0 @@
-int function main() {
-    var text = file.read_text("tests/integration/positive/file_owned_annotation/data.txt");
-    file.free_text(text);
-    return 0;
-}

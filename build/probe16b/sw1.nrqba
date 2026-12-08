@@ -1,7 +1,0 @@
-int function main() {
-  var bool flag = true;
-  switch (flag) {
-    case true: { print(1); }
-  }
-  return 0;
-}

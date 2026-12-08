@@ -1,9 +1,0 @@
-async int function f() {
-    var (int, int) pair = (1, 2);
-    await task.sleep(1);
-    return pair.0;
-}
-int function main() {
-    task_scope { Task<int> t = launch f(); int r = await t; print(r); }
-    return 0;
-}

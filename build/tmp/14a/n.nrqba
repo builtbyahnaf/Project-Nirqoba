@@ -1,6 +1,0 @@
-extern i32 function abs(i32 value);
-
-int function main() {
-    print(abs(-7));
-    return 0;
-}

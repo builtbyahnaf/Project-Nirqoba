@@ -1,8 +1,0 @@
-struct Box { int value; }
-int function main() {
-    var box = memory.allocate<Box>(1);
-    box[0].value = 9;
-    let result = box[0].value;
-    print(result);
-    return 0;
-}

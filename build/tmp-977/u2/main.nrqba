@@ -1,7 +1,0 @@
-int function main() {
-    var string_owned empty = nullptr;
-    print(file.text_live_count());
-    var (int, string_owned) pair = (1, nullptr);
-    print(pair.0);
-    return 0;
-}

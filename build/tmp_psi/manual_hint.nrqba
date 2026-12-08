@@ -1,9 +1,0 @@
-int function main() {
-    var arena = memory.arena_allocator(4096);
-    var count = 4;
-    var value = memory.allocate<int>(count * 8, arena);
-    value[0] = 9;
-    print(value[0]);
-    memory.destroy_allocator(arena);
-    return 0;
-}

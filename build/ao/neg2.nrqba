@@ -1,1 +1,0 @@
-int function main() { var x = 1; print(*x); return 0; }

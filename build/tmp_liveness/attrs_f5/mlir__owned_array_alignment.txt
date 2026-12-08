@@ -1,3 +1,0 @@
-declare void @nrq_gc_root_unregister(ptr captures(none)) #0
-define i64 @main() {
-attributes #0 = { nounwind willreturn }

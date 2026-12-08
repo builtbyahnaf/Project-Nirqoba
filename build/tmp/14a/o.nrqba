@@ -1,7 +1,0 @@
-extern int function abs(int value);
-
-int function main() {
-    var x = -7;
-    print(abs(x));
-    return 0;
-}

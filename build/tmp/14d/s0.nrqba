@@ -1,5 +1,0 @@
-int function main() {
-    var s = "hello";
-    var n = s.length;
-    return n;
-}

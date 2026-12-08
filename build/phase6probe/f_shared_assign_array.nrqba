@@ -1,4 +1,0 @@
-struct Child { int value; }
-struct Node { managed<Child> child; }
-struct Holder { shared ptr Node node; int tag; }
-int function main() { var holder = Holder { node: memory.shared_allocate<Node>(16), tag: 9 }; (*holder.node).child = array.allocate<Child>(1); return 0; }

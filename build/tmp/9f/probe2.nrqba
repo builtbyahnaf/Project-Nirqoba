@@ -1,6 +1,0 @@
-struct B { shared ptr int data; }
-
-int function main() {
-    var b = memory.allocate<B>(16);
-    return 0;
-}

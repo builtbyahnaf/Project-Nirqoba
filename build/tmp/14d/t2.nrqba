@@ -1,9 +1,0 @@
-int function main() {
-    var c = 'e';
-    print(c);
-    var s = "hello";
-    var d = s[1];
-    print(d);
-    print(d == 'e');
-    return 0;
-}

@@ -1,2 +1,0 @@
-import fx27;
-int function main() { var held = fx27.File { handle: file.open("build/tmp-969/field.txt", true) }; print(file.exists("build/tmp-969/field.txt")); return 0; }

@@ -1,6 +1,0 @@
-declare void @nrq_gc_disable() #0
-declare void @nrq_gc_collect() #1
-declare void @nrq_gc_enable() #0
-define i64 @main() {
-attributes #0 = { nounwind willreturn }
-attributes #1 = { nounwind }

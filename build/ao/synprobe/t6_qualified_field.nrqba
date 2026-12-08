@@ -1,2 +1,0 @@
-struct Q { memory.owned_array<int> data; }
-int function main() { print(0); return 0; }

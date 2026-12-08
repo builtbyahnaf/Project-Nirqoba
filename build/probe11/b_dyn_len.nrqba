@@ -1,9 +1,0 @@
-int function main() {
-    var values = memory.dynamic_array<int>();
-    memory.array_append(values, 7);
-    memory.array_append(values, 8);
-    print(values.length);
-    let elem = values[1];
-    print(elem);
-    return 0;
-}

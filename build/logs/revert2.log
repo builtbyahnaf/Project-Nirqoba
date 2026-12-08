@@ -1,3 +1,0 @@
-error: revert is already in progress
-hint: try "git revert (--continue | --abort | --quit)"
-fatal: revert failed

@@ -1,7 +1,0 @@
-int function main() {
-    var texts = memory.dynamic_array<string_owned>();
-    var text: string_owned = file.read_text_owned("data.txt");
-    memory.array_append(texts, text);
-    print(text.length);
-    return 0;
-}

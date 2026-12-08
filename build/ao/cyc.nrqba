@@ -1,1 +1,0 @@
-int function main() { var a = time.cycles(); var b = time.cycles(); print(b - a); return 0; }

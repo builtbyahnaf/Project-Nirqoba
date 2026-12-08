@@ -1,3 +1,0 @@
-cdmm: 2 allocation site(s) classified
-cdmm: link.nrqba:7:16 'node' Node* -> arena (returned to bounded callers, arena handle checked at runtime)
-cdmm: link.nrqba:18:16 'root' Node* -> arena (bounded to the caller's frame, filled by build_list)

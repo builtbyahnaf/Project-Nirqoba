@@ -1,7 +1,0 @@
-async (int, int) function f() {
-    return (1, 2);
-}
-int function main() {
-    task_scope { Task<(int, int)> t = launch f(); var (int, int) r = await t; print(r.0); }
-    return 0;
-}

@@ -1,2 +1,0 @@
-struct V { borrow int* slot; }
-int function main() { print(0); return 0; }

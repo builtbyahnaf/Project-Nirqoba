@@ -1,5 +1,0 @@
-int function main() {
-    @Nullable int maybe = 5;
-    print(maybe.value);
-    return 0;
-}

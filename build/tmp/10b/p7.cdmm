@@ -1,4 +1,0 @@
-cdmm: 3 allocation site(s) classified
-cdmm: build/tmp/10b/probe7.nrqba:6:17 'first' Cell* -> arena (bounded to function)
-cdmm: build/tmp/10b/probe7.nrqba:10:18 'second' Cell* -> arena (bounded to function)
-cdmm: build/tmp/10b/probe7.nrqba:14:17 'third' Cell* -> arena (bounded to function)

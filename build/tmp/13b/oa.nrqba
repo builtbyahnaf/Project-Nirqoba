@@ -1,5 +1,0 @@
-int function main() {
-    var a = memory.owned_array<int>(4);
-    print(a.length);
-    return 0;
-}

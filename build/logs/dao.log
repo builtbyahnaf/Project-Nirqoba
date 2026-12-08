@@ -1,1 +1,0 @@
-tests/integration/negative/dynamic_array_owned_element/main.nrqba:3:19: error[NRQ2003]: dynamic arrays cannot hold owned elements yet; the element teardown loop is not implemented

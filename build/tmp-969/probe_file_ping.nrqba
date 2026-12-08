@@ -1,2 +1,0 @@
-import file;
-int function main() { print(file.ping()); return 0; }

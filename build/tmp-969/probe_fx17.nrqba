@@ -1,3 +1,0 @@
-import result;
-import fx17;
-int function main() { print(fx17.first("x").is_err()); return 0; }

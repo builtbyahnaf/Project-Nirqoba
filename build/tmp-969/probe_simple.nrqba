@@ -1,6 +1,0 @@
-import fsimple;
-
-int function main() {
-    print(fsimple.ping());
-    return 0;
-}

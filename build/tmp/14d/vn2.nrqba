@@ -1,7 +1,0 @@
-int function main() {
-    let block = memory.allocate<int>(2);
-    block[0] = 1;
-    var view = memory.array_view_mut<int>(block, 2);
-    view[0] = 5;
-    return 0;
-}

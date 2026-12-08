@@ -1,4 +1,0 @@
-int function main() {
-    var values = memory.dynamic_array<string_owned>();
-    return 0;
-}

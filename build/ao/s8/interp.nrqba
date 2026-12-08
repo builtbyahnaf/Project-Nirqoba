@@ -1,6 +1,0 @@
-int function main() {
-    var s = 41;
-    var p: ptr int = &s;
-    print("${p}");
-    return 0;
-}

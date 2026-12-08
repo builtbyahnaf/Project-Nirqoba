@@ -1,6 +1,0 @@
-extern int function abs(int value);
-
-int function main() {
-    print(abs(-7));
-    return 0;
-}

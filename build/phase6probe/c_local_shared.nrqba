@@ -1,4 +1,0 @@
-struct Child { int value; }
-struct Node { managed<Child> child; }
-managed<Child> function make_child() { var child = array.allocate<Child>(1); child[0].value = 73; return child; }
-int function main() { var holder = memory.shared_allocate<Node>(16); (*holder).child = make_child(); gc.collect(); print((*holder).child[0].value); memory.shared_release(holder); return 0; }

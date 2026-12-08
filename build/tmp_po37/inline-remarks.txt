@@ -1,9 +1,0 @@
-remark: <unknown>:0:0: 'add_one' inlined into 'twice' with (cost=-30, threshold=337)
-remark: <unknown>:0:0: 'add_one' inlined into 'twice' with (cost=-15030, threshold=337)
-remark: <unknown>:0:0: sum_to has uninlinable pattern (recursive) and cost is not fully computed
-remark: <unknown>:0:0: 'sum_to' not inlined into 'sum_to' because it should never be inlined (cost=never): recursive
-remark: <unknown>:0:0: count_down has uninlinable pattern (recursive) and cost is not fully computed
-remark: <unknown>:0:0: 'count_down' not inlined into 'count_down' because it should never be inlined (cost=never): recursive
-remark: <unknown>:0:0: 'twice' inlined into 'main' with (cost=-15030, threshold=337)
-remark: <unknown>:0:0: 'sum_to' inlined into 'main' with (cost=-15035, threshold=337)
-remark: <unknown>:0:0: 'count_down' inlined into 'main' with (cost=-15040, threshold=337)

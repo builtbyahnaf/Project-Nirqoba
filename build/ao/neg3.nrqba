@@ -1,2 +1,0 @@
-struct S { int a; }
-int function main() { var s = S { a: 1 }; var p: ptr S = &s; return 0; }

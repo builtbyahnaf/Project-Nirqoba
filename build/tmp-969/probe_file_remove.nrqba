@@ -1,3 +1,0 @@
-import result;
-import file;
-int function main() { print(file.remove("build/tmp-969/none.txt").is_err()); return 0; }

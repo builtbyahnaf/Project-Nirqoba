@@ -1,5 +1,0 @@
-enum Color { Red, Green }
-class C {
-  int x;
-}
-int function main() { return 0; }

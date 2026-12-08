@@ -1,7 +1,0 @@
-struct B { owned_array<int> data; }
-int function main() {
-    var b = B { data: memory.owned_array<int>(8) };
-    b.data[0] = 3;
-    print(b.data[0]);
-    return 0;
-}

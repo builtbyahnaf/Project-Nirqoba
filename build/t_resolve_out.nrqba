@@ -1,4 +1,0 @@
-int function main() {
-    resolve 3;
-    return 0;
-}

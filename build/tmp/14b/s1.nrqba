@@ -1,8 +1,0 @@
-extern i64 function strlen(ptr byte text);
-
-int function main() {
-    var text = "hello ffi";
-    print(strlen(text));
-    print(strlen("abc"));
-    return 0;
-}

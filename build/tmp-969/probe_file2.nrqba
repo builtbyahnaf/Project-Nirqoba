@@ -1,6 +1,0 @@
-import file;
-
-int function main() {
-    print(file.size("CMakeLists.txt"));
-    return 0;
-}

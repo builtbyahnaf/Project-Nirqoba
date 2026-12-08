@@ -1,6 +1,0 @@
-struct C { owned ptr int data; }
-
-int function main() {
-    var c = memory.allocate<C>(16);
-    return 0;
-}

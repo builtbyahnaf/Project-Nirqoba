@@ -1,2 +1,0 @@
-cdmm: 1 allocation site(s) classified
-cdmm: tests/integration/positive/hybrid_arena_selection/main.nrqba:14:17 'value' int* -> arena (bounded to function)

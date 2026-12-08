@@ -1,5 +1,0 @@
-const int LIMIT = 4;
-int function main() {
-    print(LIMIT);
-    return 0;
-}

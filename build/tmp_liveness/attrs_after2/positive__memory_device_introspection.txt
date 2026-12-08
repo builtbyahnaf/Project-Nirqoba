@@ -1,4 +1,0 @@
-declare i64 @nrq_system_device_memory_used_bytes() #0
-declare i64 @nrq_system_device_memory_total_bytes() #0
-define i64 @main() {
-attributes #0 = { nounwind willreturn }

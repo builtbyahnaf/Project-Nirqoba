@@ -1,3 +1,0 @@
-import result;
-import fx6;
-int function main() { var n = fx6.list_dir("lib/std"); print(n.is_err()); return 0; }

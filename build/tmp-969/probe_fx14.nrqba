@@ -1,3 +1,0 @@
-import result;
-import fx14;
-int function main() { print(fx14.size("CMakeLists.txt")); return 0; }

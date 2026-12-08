@@ -1,6 +1,0 @@
-extern int function puts(ptr byte text);
-
-int function main() {
-    puts("ffi ok");
-    return 0;
-}

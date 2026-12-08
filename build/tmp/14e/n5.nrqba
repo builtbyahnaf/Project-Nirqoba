@@ -1,6 +1,0 @@
-int function main() {
-    @Nullable int maybe = nullptr;
-    @Nullable int filled = 7;
-    print(filled.value);
-    return 0;
-}

@@ -1,4 +1,0 @@
-struct Leaf { int value; }
-struct Holder { owned ptr Leaf child; }
-
-Node* function dummy() { return 0; }

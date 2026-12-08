@@ -1,4 +1,0 @@
-int function main() {
-    Result<int, int> r = result.ok(5);
-    return 0;
-}

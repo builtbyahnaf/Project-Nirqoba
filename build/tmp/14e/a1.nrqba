@@ -1,5 +1,0 @@
-int function main() {
-    Result<int, int> r = result.ok(5);
-    print(r.unwrap());
-    return 0;
-}

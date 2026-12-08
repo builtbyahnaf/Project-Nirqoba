@@ -1,8 +1,0 @@
-int function main() {
-    var values = memory.dynamic_array<shared ptr int>();
-    var p = memory.shared_allocate<int>(8);
-    memory.array_append(values, p);
-    print(values.length);
-    print(memory.array_live_count());
-    return 0;
-}

@@ -1,4 +1,0 @@
-int function main() {
-    memory.array_append(memory.dynamic_array<int>(), 1);
-    return 0;
-}

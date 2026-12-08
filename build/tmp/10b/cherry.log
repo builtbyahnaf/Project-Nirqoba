@@ -1,3 +1,0 @@
-[fixdocs 7393915] test(tir): a reset runs the pool destructor for every live slot
- Date: Sun Nov 22 15:55:39 2026 +0600
- 1 file changed, 22 insertions(+)

@@ -1,9 +1,0 @@
-struct Leaf { int value; }
-
-Leaf* function identity(Leaf* p) {
-    return p;
-}
-
-int function main() {
-    return 0;
-}

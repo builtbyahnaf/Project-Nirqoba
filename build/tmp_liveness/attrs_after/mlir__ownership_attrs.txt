@@ -1,8 +1,0 @@
-declare i32 @nrq_print_int(i64) #0
-declare noalias ptr @nrq_memory_shared_allocate(i64, i64) #1
-define void @inspect(ptr readonly captures(none) %0) #2 {
-define i64 @main() #2 {
-define ptr @make_shared() {
-attributes #0 = { nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none, errnomem: none, target_mem: none) }
-attributes #1 = { nounwind }
-attributes #2 = { memory(readwrite, argmem: read, errnomem: none, target_mem: none) }

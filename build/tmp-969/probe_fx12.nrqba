@@ -1,3 +1,0 @@
-import result;
-import fx12;
-int function main() { print(fx12.inspect("CMakeLists.txt").is_err()); return 0; }

@@ -1,3 +1,0 @@
-import result;
-import fx25;
-int function main() { print(fx25.remove("build/tmp-969/none.txt").is_err()); return 0; }

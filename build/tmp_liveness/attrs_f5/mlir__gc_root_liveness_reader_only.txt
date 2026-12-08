@@ -1,6 +1,0 @@
-declare void @nrq_gc_mutator_leave() #0
-declare void @nrq_gc_mutator_enter() #0
-define i64 @read_only(ptr %0) {
-define i64 @main() #1 {
-attributes #0 = { nounwind }
-attributes #1 = { memory(none) }

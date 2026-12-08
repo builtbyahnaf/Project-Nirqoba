@@ -1,7 +1,0 @@
-int function main() {
-    var a = "abc";
-    var b = "def";
-    var c = a + b;
-    print(c);
-    return 0;
-}

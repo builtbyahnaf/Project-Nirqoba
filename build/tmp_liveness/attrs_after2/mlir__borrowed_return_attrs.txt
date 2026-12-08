@@ -1,4 +1,0 @@
-define ptr @alias(ptr readonly %0) #0 {
-define i64 @main() #1 {
-attributes #0 = { memory(inaccessiblemem: readwrite) }
-attributes #1 = { memory(none) }

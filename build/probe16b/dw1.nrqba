@@ -1,8 +1,0 @@
-int function main() {
-  var int i = 0;
-  do {
-    i = i + 1;
-    print(i);
-  } while (i < 3);
-  return 0;
-}

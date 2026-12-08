@@ -1,2 +1,0 @@
-enum Color { Red, Green }
-int function main() { return 0; }

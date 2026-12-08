@@ -1,6 +1,0 @@
-import fxfile;
-
-int function main() {
-    print(fxfile.size("CMakeLists.txt"));
-    return 0;
-}

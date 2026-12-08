@@ -1,7 +1,0 @@
-int function main() {
-    var text = file.read_text_owned("nrq_probe.txt");
-    print(text);
-    file.free_text(text);
-    print(file.text_live_count());
-    return 0;
-}

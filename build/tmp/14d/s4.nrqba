@@ -1,5 +1,0 @@
-int function main() {
-    var n = string.from_int(42);
-    print(n);
-    return 0;
-}
