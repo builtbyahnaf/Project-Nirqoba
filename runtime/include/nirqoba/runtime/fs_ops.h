@@ -26,6 +26,39 @@ int32_t nrq_fs_exists(const char* path);
 // Queries the byte length of `path` in binary mode. Returns 0 on success.
 int32_t nrq_fs_byte_size(const char* path, int64_t* out_size);
 
+// Reads `path` as a NUL-terminated UTF-8 buffer into `out_str` (freed with
+// `nrq_fs_free_bytes`). Returns 0 on success or a non-zero error code.
+int32_t nrq_fs_read_text_copy(const char* path, void** out_str);
+
+// Returns a borrowed NUL-terminated C string view of `buf` (or "" if null).
+const char* nrq_fs_cstr_view(const void* buf);
+
+// Returns 1 if `path` exists and is a regular file (not a directory), 0 otherwise.
+int32_t nrq_fs_is_file(const char* path);
+
+// Returns 1 if `path` exists and is a directory, 0 otherwise.
+int32_t nrq_fs_is_dir(const char* path);
+
+// Creates a single directory at `path`. Returns 0 on success.
+int32_t nrq_fs_create_dir(const char* path);
+
+// Recursively creates `path` and all missing parent directories. Returns 0 on success.
+int32_t nrq_fs_create_dir_all(const char* path);
+
+// Removes a file at `path`. Returns 0 on success.
+int32_t nrq_fs_remove_file(const char* path);
+
+// Removes an empty directory at `path`. Returns 0 on success.
+int32_t nrq_fs_remove_dir(const char* path);
+
+// Renames or moves `src` to `dst` (replacing an existing target file). Returns 0 on success.
+int32_t nrq_fs_rename(const char* src, const char* dst);
+
+// Lists entries in directory `path` (excluding `.` and `..`) into an opaque handle.
+int32_t nrq_fs_list_dir_open(const char* path, void** out_list, int64_t* out_count);
+const char* nrq_fs_list_dir_entry(const void* list, int64_t index);
+void nrq_fs_list_dir_free(void* list);
+
 #ifdef __cplusplus
 }
 #endif
