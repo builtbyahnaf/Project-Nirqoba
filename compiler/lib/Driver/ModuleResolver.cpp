@@ -262,7 +262,11 @@ filesystem::path ModuleResolver::find_module_file(
         rel.size() > ext.size() &&
         rel.compare(rel.size() - ext.size(), ext.size(), ext) == 0;
     filesystem::path p = base / (has_ext ? rel : (rel + ext));
-    return filesystem::exists(p) ? p : filesystem::path{};
+    // `exists` without an error_code throws on a malformed import path such as
+    // `bad*path:name`; a non-regular file (a directory named `foo.nrqba`) is
+    // not a module either.
+    std::error_code error;
+    return filesystem::is_regular_file(p, error) ? p : filesystem::path{};
   };
 
   // First, check directory of referencing file.
@@ -292,7 +296,8 @@ filesystem::path ModuleResolver::find_module_file(
     const string stem = module_name.substr(sep + 1);
     for (const auto& sp : search_paths_) {
       filesystem::path candidate = sp / sub_dir / (stem + ".nrqba");
-      if (filesystem::exists(candidate)) {
+      std::error_code error;
+      if (filesystem::is_regular_file(candidate, error)) {
         return candidate;
       }
     }
