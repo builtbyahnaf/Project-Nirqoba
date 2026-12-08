@@ -64,4 +64,110 @@ public class JsonDocument {
     public int32 function node_count() {
         return list.list_len<int32>(&self.kinds) as int32;
     }
+
+    int32 function alloc_node(int32 node_kind, bool bval, double nval, string sval) {
+        let int32 id = list.list_len<int32>(&self.kinds) as int32;
+        list.list_push<int32>(&self.kinds, node_kind);
+        list.list_push<bool>(&self.bool_vals, bval);
+        list.list_push<double>(&self.num_vals, nval);
+        list.list_push<string_owned>(&self.str_vals, "" + sval);
+        list.list_push<int32>(&self.first_child, JSON_NONE);
+        list.list_push<int32>(&self.last_child, JSON_NONE);
+        list.list_push<int32>(&self.child_count, 0 as int32);
+        list.list_push<int32>(&self.next_sibling, JSON_NONE);
+        list.list_push<string_owned>(&self.entry_keys, "" + "");
+        return id;
+    }
+
+    public int32 function make_null() {
+        return self.alloc_node(JSON_NULL, false, 0.0, "");
+    }
+
+    public int32 function make_bool(bool value) {
+        return self.alloc_node(JSON_BOOL, value, 0.0, "");
+    }
+
+    public int32 function make_number(double value) {
+        return self.alloc_node(JSON_NUMBER, false, value, "");
+    }
+
+    public int32 function make_int(int64 value) {
+        return self.alloc_node(JSON_NUMBER, false, value as double, "");
+    }
+
+    public int32 function make_string(string value) {
+        return self.alloc_node(JSON_STRING, false, 0.0, value);
+    }
+
+    public int32 function make_array() {
+        return self.alloc_node(JSON_ARRAY, false, 0.0, "");
+    }
+
+    public int32 function make_object() {
+        return self.alloc_node(JSON_OBJECT, false, 0.0, "");
+    }
+
+    public bool function array_push(int32 arr_id, int32 child_id) {
+        let int count = list.list_len<int32>(&self.kinds);
+        if (arr_id < (0 as int32) || (arr_id as int) >= count ||
+            child_id < (0 as int32) || (child_id as int) >= count) {
+            return false;
+        }
+        if (list.list_get<int32>(&self.kinds, arr_id as int) != JSON_ARRAY) {
+            return false;
+        }
+        list.list_set<int32>(&self.next_sibling, child_id as int, JSON_NONE);
+        let int32 last = list.list_get<int32>(&self.last_child, arr_id as int);
+        if (last == JSON_NONE) {
+            list.list_set<int32>(&self.first_child, arr_id as int, child_id);
+        } else {
+            list.list_set<int32>(&self.next_sibling, last as int, child_id);
+        }
+        list.list_set<int32>(&self.last_child, arr_id as int, child_id);
+        let int32 cur_len = list.list_get<int32>(&self.child_count, arr_id as int);
+        list.list_set<int32>(&self.child_count, arr_id as int, cur_len + (1 as int32));
+        return true;
+    }
+
+    public bool function object_set(int32 obj_id, string key, int32 child_id) {
+        let int count = list.list_len<int32>(&self.kinds);
+        if (obj_id < (0 as int32) || (obj_id as int) >= count ||
+            child_id < (0 as int32) || (child_id as int) >= count) {
+            return false;
+        }
+        if (list.list_get<int32>(&self.kinds, obj_id as int) != JSON_OBJECT) {
+            return false;
+        }
+        list.list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
+        var int32 prev = JSON_NONE;
+        var int32 cur = list.list_get<int32>(&self.first_child, obj_id as int);
+        while (cur != JSON_NONE) {
+            if (string.at(&self.entry_keys, cur as int) == key) {
+                let int32 next = list.list_get<int32>(&self.next_sibling, cur as int);
+                list.list_set<int32>(&self.next_sibling, child_id as int, next);
+                if (prev == JSON_NONE) {
+                    list.list_set<int32>(&self.first_child, obj_id as int, child_id);
+                } else {
+                    list.list_set<int32>(&self.next_sibling, prev as int, child_id);
+                }
+                if (list.list_get<int32>(&self.last_child, obj_id as int) == cur) {
+                    list.list_set<int32>(&self.last_child, obj_id as int, child_id);
+                }
+                return true;
+            }
+            prev = cur;
+            cur = list.list_get<int32>(&self.next_sibling, cur as int);
+        }
+        list.list_set<int32>(&self.next_sibling, child_id as int, JSON_NONE);
+        let int32 last = list.list_get<int32>(&self.last_child, obj_id as int);
+        if (last == JSON_NONE) {
+            list.list_set<int32>(&self.first_child, obj_id as int, child_id);
+        } else {
+            list.list_set<int32>(&self.next_sibling, last as int, child_id);
+        }
+        list.list_set<int32>(&self.last_child, obj_id as int, child_id);
+        let int32 cur_len = list.list_get<int32>(&self.child_count, obj_id as int);
+        list.list_set<int32>(&self.child_count, obj_id as int, cur_len + (1 as int32));
+        return true;
+    }
 }
