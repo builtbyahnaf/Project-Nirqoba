@@ -170,6 +170,12 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
     if (!split_assignment(line, key, value))
       return fail(line_number, "expected 'key = value'");
 
+    // A key outside any table has no owner. Ignoring it hides a typo in the
+    // section header, which is exactly the mistake a manifest check should name.
+    if (section.empty())
+      return fail(line_number, "expected a '[section]' header before '" + key +
+                                   "'");
+
     if (section == "package") {
       if (key == "authors") {
         if (!is_array_value(value))
