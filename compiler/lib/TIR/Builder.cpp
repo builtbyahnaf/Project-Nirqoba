@@ -5600,13 +5600,18 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
 
       // A buffer an argument built for this call is borrowed by the callee for
       // the duration of the call, so the caller still owns it and releases it
-      // afterwards - an argument is never the callee's destruction duty.
+      // afterwards - an argument is never the callee's destruction duty. A
+      // method call prepends the receiver to `arg_vals`, so the written argument
+      // at index `i` lives at `i + argument_offset`, not at `i`.
+      const std::size_t argument_offset =
+          arg_vals.size() - call.arguments().size();
       std::vector<tir::Value> released_arguments;
       for (std::size_t index = 0;
-           index < call.arguments().size() && index < arg_vals.size(); ++index) {
+           index < call.arguments().size() && index + argument_offset < arg_vals.size();
+           ++index) {
         if (builds_owned_text_temporary(*call.arguments()[index]) &&
             !call.arguments()[index]->transfers_ownership())
-          released_arguments.push_back(arg_vals[index]);
+          released_arguments.push_back(arg_vals[index + argument_offset]);
       }
 
       tir::Op op;
