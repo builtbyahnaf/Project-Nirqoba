@@ -1598,3 +1598,124 @@ int function main() {
     }
   }
 }
+// A promoted allocation's storage is uninitialized when the first collection can
+// see it, so the reference words are cleared before the storage is registered as
+// a root.
+TEST(MlirPipelineTest, ClearsPromotedStorageBeforePublishingItsRoot) {
+  constexpr const char* source = R"nrqba(
+struct Node {
+    int value;
+}
+
+struct Holder {
+    managed<Node> node;
+    int marker;
+}
+
+managed<Node> function make_node(int value) {
+    var node = array.allocate<Node>(1);
+    node[0].value = value;
+    return node;
+}
+
+int function collect_now() {
+    gc.collect();
+    return 12;
+}
+
+int function main() {
+    var holder = memory.allocate<Holder>(sizeof(Holder));
+    print(collect_now());
+    (*holder).node = make_node(3);
+    (*holder).marker = 4;
+    gc.collect();
+    print((*holder).node[0].value + (*holder).marker);
+    return 0;
+}
+)nrqba";
+
+  mlir::DialectRegistry registry;
+  nirq::register_all_dialects(registry);
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  nirq::DiagnosticEngine diagnostics;
+
+  auto module = lower_source_to_mlir(source, context, diagnostics);
+  ASSERT_FALSE(diagnostics.has_errors());
+  ASSERT_TRUE(static_cast<bool>(module));
+  ASSERT_TRUE(mlir::succeeded(mlir::verify(*module)));
+
+  std::string printed;
+  llvm::raw_string_ostream os(printed);
+  module->print(os);
+  os.flush();
+
+  const std::size_t main_start = printed.find("@main(");
+  ASSERT_TRUE(main_start != std::string::npos);
+  const std::string entry = printed.substr(main_start);
+  // The container is promoted into the frame, and its managed slot is cleared
+  // before the root that describes it is published.
+  ASSERT_TRUE(entry.find("nirqoba.stack_placed") != std::string::npos);
+  ASSERT_TRUE(entry.find("nrq_gc_root_clear_array_references") !=
+              std::string::npos);
+  ASSERT_TRUE(entry.find("nrq_gc_root_register_typed") != std::string::npos);
+}
+
+// A slot that is written again with another allocation is not the first
+// allocation's home: promoting it would store the later heap pointer into frame
+// storage and leak it, so the analysis refuses the candidate.
+TEST(MlirPipelineTest, RefusesToPromoteASlotThatIsReassigned) {
+  constexpr const char* promoted = R"nrqba(
+int function work() {
+    var slot = memory.allocate<int>(sizeof(int));
+    *slot = 7;
+    var value = *slot;
+    return value;
+}
+
+int function main() {
+    print(work());
+    return 0;
+}
+)nrqba";
+
+  constexpr const char* reassigned = R"nrqba(
+int function work() {
+    var slot = memory.allocate<int>(sizeof(int));
+    slot = memory.allocate<int>(sizeof(int));
+    *slot = 7;
+    var value = *slot;
+    memory.deallocate(slot);
+    return value;
+}
+
+int function main() {
+    print(work());
+    return 0;
+}
+)nrqba";
+
+  mlir::DialectRegistry registry;
+  nirq::register_all_dialects(registry);
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+
+  auto printed_module = [&](const char* source) {
+    nirq::DiagnosticEngine diagnostics;
+    auto module = lower_source_to_mlir(source, context, diagnostics);
+    EXPECT_FALSE(diagnostics.has_errors());
+    EXPECT_TRUE(static_cast<bool>(module));
+    if (!module) return std::string();
+    std::string printed;
+    llvm::raw_string_ostream os(printed);
+    module->print(os);
+    os.flush();
+    return printed;
+  };
+
+  const std::string single = printed_module(promoted);
+  ASSERT_TRUE(single.find("nirqoba.stack_placed") != std::string::npos);
+
+  const std::string swapped = printed_module(reassigned);
+  ASSERT_TRUE(swapped.find("nirqoba.stack_placed") == std::string::npos);
+}

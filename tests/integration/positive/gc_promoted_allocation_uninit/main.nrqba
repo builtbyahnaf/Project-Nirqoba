@@ -1,0 +1,33 @@
+// A promoted allocation's frame storage has never been written when the first
+// collection can observe it. Publishing it as a root without clearing its managed
+// slots hands the collector whatever the stack held.
+struct Node {
+    int value;
+}
+
+struct Holder {
+    managed<Node> node;
+    int marker;
+}
+
+int function collect_now() {
+    gc.collect();
+    return 12;
+}
+
+int function main() {
+    var holder = memory.allocate<Holder>(sizeof(Holder));
+
+    // Nothing has been stored through `holder` yet, so its managed field is still
+    // uninitialized storage when this collection runs.
+    print(collect_now());
+
+    (*holder).node = array.allocate<Node>(1);
+    (*holder).node[0].value = 901;
+    (*holder).marker = 902;
+
+    gc.collect();
+    print((*holder).node[0].value);
+    print((*holder).marker);
+    return 0;
+}

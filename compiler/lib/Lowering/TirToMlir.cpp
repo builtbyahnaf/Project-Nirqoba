@@ -637,6 +637,31 @@ static std::unordered_map<int, StackAllocationLayout> analyze_stack_allocations(
     return false;
   };
 
+  // A promoted slot has to be the allocation's only home. If another allocation
+  // is ever written into it, that storage would land in the frame slot and never
+  // be released by the deallocation the source performed, so the slot is not a
+  // candidate at all. Anything else a slot receives (a cleared descriptor at
+  // release, for example) does not change what the slot owns.
+  std::unordered_map<int, const tir::Op*> defining_operation;
+  for (const tir::Op& op : function.operations())
+    if (op.result.is_valid()) defining_operation.emplace(op.result.id, &op);
+  auto slot_is_only_initialized = [&](int slot, int initial_value) {
+    for (const tir::Op& op : function.operations()) {
+      if (op.kind != tir::OpKind::Store || op.lhs.id != slot) continue;
+      if (op.operand.id == initial_value) continue;
+      const auto defined = defining_operation.find(op.operand.id);
+      if (defined == defining_operation.end()) continue;
+      const tir::Op& producer = *defined->second;
+      if (producer.kind != tir::OpKind::Call || !producer.result.is_valid())
+        continue;
+      if (producer.result.type.is_pointer() ||
+          producer.result.type.is_owned_array() ||
+          producer.result.type.is_soa())
+        return false;
+    }
+    return true;
+  };
+
   std::unordered_map<int, StackAllocationLayout> candidates;
   std::size_t promoted_bytes = 0;
   constexpr std::size_t kMaxArrayBytes = 4096;
@@ -698,6 +723,7 @@ static std::unordered_map<int, StackAllocationLayout> analyze_stack_allocations(
         }
       if (initial_stores != 1 || owner_slot < 0) continue;
       if (alloca_slots.count(owner_slot) == 0) continue;
+      if (!slot_is_only_initialized(owner_slot, allocation.result.id)) continue;
 
       std::unordered_set<int> descriptors{allocation.result.id};
       const auto slot_loads = loads_by_slot.find(owner_slot);
@@ -824,6 +850,7 @@ static std::unordered_map<int, StackAllocationLayout> analyze_stack_allocations(
         }
       if (initial_stores != 1 || owner_slot < 0) continue;
       if (alloca_slots.count(owner_slot) == 0) continue;
+      if (!slot_is_only_initialized(owner_slot, allocation.result.id)) continue;
 
       std::unordered_set<int> descriptors{allocation.result.id};
       std::unordered_set<int> data_pointers{allocation.result.id};
@@ -7584,6 +7611,39 @@ class FunctionTranslator {
             mlir::Value ptr = builder_.create<mlir::LLVM::GEPOp>(
                 loc, llvm_ptr_type(ctx_), storage_type, storage,
                 mlir::ValueRange{zero, zero}).getResult();
+            // The frame storage has not been written yet, so its managed slots
+            // hold whatever the stack did. Publishing that as a root would hand the
+            // collector garbage, so the reference words are cleared first.
+            std::vector<uint64_t> promoted_offsets;
+            collect_managed_reference_offsets(op.result.type.element_type(), 0,
+                                              promoted_offsets);
+            if (has_collection_point_ && !promoted_offsets.empty()) {
+              mlir::Value offsets_slot =
+                  reference_layout_descriptor(promoted_offsets, loc);
+              if (!offsets_slot) return false;
+              auto clear_references = ensure_runtime_fn(
+                  module_, builder_, "nrq_gc_root_clear_array_references",
+                  mlir::LLVM::LLVMVoidType::get(ctx_),
+                  {llvm_ptr_type(ctx_), builder_.getI64Type(),
+                   builder_.getI64Type(), llvm_ptr_type(ctx_),
+                   builder_.getI64Type()});
+              mlir::Value one = builder_.create<mlir::LLVM::ConstantOp>(
+                  loc, builder_.getI64Type(),
+                  builder_.getI64IntegerAttr(1)).getResult();
+              mlir::Value element_bytes = builder_.create<mlir::LLVM::ConstantOp>(
+                  loc, builder_.getI64Type(),
+                  builder_.getI64IntegerAttr(static_cast<int64_t>(
+                      type_size(op.result.type.element_type())))).getResult();
+              mlir::Value reference_count =
+                  builder_.create<mlir::LLVM::ConstantOp>(
+                      loc, builder_.getI64Type(),
+                      builder_.getI64IntegerAttr(static_cast<int64_t>(
+                          promoted_offsets.size()))).getResult();
+              builder_.create<mlir::LLVM::CallOp>(
+                  loc, clear_references,
+                  mlir::ValueRange{ptr, one, element_bytes, offsets_slot,
+                                   reference_count});
+            }
             // A stack-placed raw allocation is still an explicitly owned object.
             // Publish its typed root inside this activation's root frame only when
             // this function has a point where collection can observe it; otherwise
