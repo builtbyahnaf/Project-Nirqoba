@@ -9,7 +9,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <atomic>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "nirqoba/runtime/allocator.h"
@@ -250,4 +252,57 @@ TEST(CdmmArenaTest, InvalidArgumentsAreRejectedWithoutCreatingAnything) {
   ASSERT_EQ(nrq_cdmm_arena_begin(arena, nullptr), int32_t{0});
   ASSERT_EQ(nrq_cdmm_arena_destroy(arena), int32_t{1});
   ASSERT_EQ(nrq_cdmm_arena_destroy(nullptr), int32_t{0});
+}
+
+// A scope allocates without the operation lock, so only its owning thread may
+// have one open. Lexically nested scopes on that thread stay allowed.
+TEST(CdmmArenaTest, OnlyTheOwningThreadKeepsTheArenaScopeOpen) {
+  void* arena = nrq_cdmm_arena_create(4096, 0);
+  ASSERT_NE(arena, nullptr);
+  NrqCdmmArenaScope outer{};
+  ASSERT_EQ(nrq_cdmm_arena_begin(arena, &outer), int32_t{1});
+  NrqCdmmArenaScope nested{};
+  ASSERT_EQ(nrq_cdmm_arena_begin(arena, &nested), int32_t{1});
+  nrq_cdmm_arena_end(&nested);
+
+  std::atomic<int32_t> other{1};
+  std::thread worker([&] {
+    NrqCdmmArenaScope scope{};
+    other.store(nrq_cdmm_arena_begin(arena, &scope));
+    if (other.load() == 1) nrq_cdmm_arena_end(&scope);
+  });
+  worker.join();
+  ASSERT_EQ(other.load(), int32_t{0});
+
+  nrq_cdmm_arena_end(&outer);
+  NrqCdmmArenaScope reused{};
+  ASSERT_EQ(nrq_cdmm_arena_begin(arena, &reused), int32_t{1});
+  nrq_cdmm_arena_end(&reused);
+  ASSERT_EQ(nrq_cdmm_arena_destroy(arena), int32_t{1});
+}
+
+// Chunk bookkeeping moves while another thread grows the arena. Queries read that
+// same bookkeeping, so they take the allocator's operation lock instead of
+// racing it.
+TEST(CdmmArenaTest, QueriesStayValidWhileAnotherThreadGrowsTheArena) {
+  void* arena = nrq_cdmm_arena_create(4096, 0);
+  ASSERT_NE(arena, nullptr);
+  void* stable = nrq_cdmm_arena_allocate(arena, 32, 8);
+  ASSERT_NE(stable, nullptr);
+  std::atomic<bool> stop{false};
+  std::thread grower([&] {
+    while (!stop.load(std::memory_order_acquire))
+      (void)nrq_cdmm_arena_allocate(arena, 256, 8);
+  });
+  for (int check = 0; check < 2000; ++check) {
+    NrqCdmmFacts facts{};
+    ASSERT_EQ(nrq_cdmm_object_facts(stable, &facts), int32_t{1});
+    ASSERT_EQ(facts.strategy, NRQ_CDMM_STRATEGY_ARENA);
+    ASSERT_EQ(facts.generation, nrq_cdmm_arena_generation(arena));
+    ASSERT_EQ(nrq_cdmm_arena_contains(arena, stable), int32_t{1});
+    ASSERT_TRUE(nrq_cdmm_arena_used(arena) >= uint64_t{32});
+  }
+  stop.store(true, std::memory_order_release);
+  grower.join();
+  ASSERT_EQ(nrq_cdmm_arena_destroy(arena), int32_t{1});
 }

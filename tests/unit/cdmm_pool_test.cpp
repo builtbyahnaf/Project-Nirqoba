@@ -8,8 +8,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <atomic>
 #include <cstring>
 #include <set>
+#include <thread>
 #include <vector>
 
 #include "nirqoba/runtime/array.h"
@@ -413,5 +415,57 @@ TEST(CdmmPoolTest, ResetRunsThePoolDestructorForEveryLiveSlot) {
   ASSERT_EQ(pool_destructor_calls, 2);
   ASSERT_EQ(static_cast<int>(observed_first_byte), 0x5A);
   ASSERT_EQ(nrq_cdmm_pool_live(pool), uint64_t{0});
+  ASSERT_EQ(nrq_cdmm_pool_destroy(pool), int32_t{1});
+}
+
+// A pool scope allocates without the operation lock, so a second thread must not
+// be able to open one on the same pool.
+TEST(CdmmPoolTest, OnlyTheOwningThreadKeepsThePoolScopeOpen) {
+  void* pool = nrq_cdmm_pool_create(16, 8, 0, 0, nullptr, nullptr);
+  ASSERT_NE(pool, nullptr);
+  NrqCdmmPoolScope outer{};
+  ASSERT_EQ(nrq_cdmm_pool_begin(pool, &outer), int32_t{1});
+  std::atomic<int32_t> other{1};
+  std::thread worker([&] {
+    NrqCdmmPoolScope scope{};
+    other.store(nrq_cdmm_pool_begin(pool, &scope));
+    if (other.load() == 1) nrq_cdmm_pool_end(&scope);
+  });
+  worker.join();
+  ASSERT_EQ(other.load(), int32_t{0});
+  nrq_cdmm_pool_end(&outer);
+  NrqCdmmPoolScope reused{};
+  ASSERT_EQ(nrq_cdmm_pool_begin(pool, &reused), int32_t{1});
+  nrq_cdmm_pool_end(&reused);
+  ASSERT_EQ(nrq_cdmm_pool_destroy(pool), int32_t{1});
+}
+
+// Allocation and release rewrite the chunk and slot bookkeeping the facts and
+// statistics queries read, so those queries run under the same operation lock.
+TEST(CdmmPoolTest, QueriesStayValidWhileAnotherThreadChurnsThePool) {
+  void* pool = nrq_cdmm_pool_create(32, 8, 0, NRQ_CDMM_POOL_GENERATIONS, nullptr,
+                                    nullptr);
+  ASSERT_NE(pool, nullptr);
+  void* stable = nrq_cdmm_pool_allocate(pool);
+  ASSERT_NE(stable, nullptr);
+  std::atomic<bool> stop{false};
+  std::thread churn([&] {
+    while (!stop.load(std::memory_order_acquire)) {
+      void* slot = nrq_cdmm_pool_allocate(pool);
+      if (slot) (void)nrq_cdmm_pool_release(pool, slot);
+    }
+  });
+  for (int check = 0; check < 2000; ++check) {
+    NrqCdmmFacts facts{};
+    ASSERT_EQ(nrq_cdmm_object_facts(stable, &facts), int32_t{1});
+    ASSERT_EQ(facts.strategy, NRQ_CDMM_STRATEGY_POOL);
+    ASSERT_EQ(facts.object_bytes, uint64_t{32});
+    ASSERT_EQ(nrq_cdmm_pool_generation(pool, stable), facts.generation);
+    ASSERT_EQ(nrq_cdmm_pool_contains(pool, stable), int32_t{1});
+    ASSERT_TRUE(nrq_cdmm_pool_live(pool) >= uint64_t{1});
+  }
+  stop.store(true, std::memory_order_release);
+  churn.join();
+  ASSERT_EQ(nrq_cdmm_pool_release(pool, stable), int32_t{1});
   ASSERT_EQ(nrq_cdmm_pool_destroy(pool), int32_t{1});
 }

@@ -35,6 +35,7 @@
 #include <new>
 #include <set>
 #include <shared_mutex>
+#include <thread>
 #include <iterator>
 #include <unordered_map>
 #include <utility>
@@ -199,7 +200,37 @@ class Allocator {
     std::lock_guard<std::mutex> lock(operation_mutex_);
     return function();
   }
+  // The const form a diagnostic query needs: reading chunk bookkeeping while a
+  // reset rewrites it is the same race the mutation path already excludes.
+  template <typename Function>
+  auto serialize_read(Function&& function) const -> decltype(function()) {
+    if (!requires_operation_serialization()) return function();
+    std::lock_guard<std::mutex> lock(operation_mutex_);
+    return function();
+  }
   size_t capacity() const { return capacity_; }
+
+  // A CDMM scope owns its region for the scope's lifetime and allocates without
+  // the operation lock, because the scope is supposed to be the only user. A
+  // second scope from another thread would otherwise bump the same chunk cursor
+  // concurrently. Lexically nested scopes on the owning thread stay allowed:
+  // they run one after the other and cannot race themselves.
+  bool try_begin_scope() {
+    const std::thread::id self = std::this_thread::get_id();
+    std::lock_guard<std::mutex> lock(scope_mutex_);
+    if (scope_depth_ == 0) {
+      scope_owner_ = self;
+    } else if (scope_owner_ != self) {
+      return false;
+    }
+    ++scope_depth_;
+    return true;
+  }
+  void end_scope() {
+    std::lock_guard<std::mutex> lock(scope_mutex_);
+    if (scope_depth_ == 0 || scope_owner_ != std::this_thread::get_id()) return;
+    if (--scope_depth_ == 0) scope_owner_ = std::thread::id{};
+  }
 
   bool try_pin_operation() {
     size_t current = in_flight_operations_.load(std::memory_order_relaxed);
@@ -296,6 +327,9 @@ class Allocator {
  private:
   mutable std::mutex operation_mutex_;
   std::atomic<size_t> in_flight_operations_{0};
+  std::mutex scope_mutex_;
+  std::thread::id scope_owner_{};
+  size_t scope_depth_ = 0;
 };
 
 class GeneralAllocator final : public Allocator {
@@ -3265,7 +3299,10 @@ void* nrq_cdmm_arena_create(size_t initial_bytes, size_t max_bytes) {
 
 int32_t nrq_cdmm_arena_reset(void* handle) {
   if (!handle) return 0;
-  std::shared_lock<std::shared_mutex> lock(cdmm_handle_mutex);
+  // Exclusive: the in-flight check and the reset have to be one step. A shared
+  // lock lets another thread pin the arena after the check and allocate into
+  // storage this call is about to rewind.
+  std::unique_lock<std::shared_mutex> lock(cdmm_handle_mutex);
   auto found = cdmm_handles.find(handle);
   if (found == cdmm_handles.end()) return 0;
   Allocator* allocator = found->second.get();
@@ -3488,7 +3525,10 @@ uint64_t nrq_cdmm_arena_generation(const void* handle) {
   if (found == cdmm_handles.end()) return 0;
   Allocator* allocator = found->second.get();
   if (allocator->kind() != NRQ_ALLOCATOR_ARENA) return 0;
-  return static_cast<ArenaAllocator*>(allocator)->generation();
+  // Generation moves under the operation lock (a reset advances it), so a read
+  // has to take the same lock instead of racing the write.
+  return allocator->serialize_read(
+      [&] { return static_cast<ArenaAllocator*>(allocator)->generation(); });
 }
 
 int32_t nrq_cdmm_arena_contains(const void* handle, const void* pointer) {
@@ -3498,7 +3538,11 @@ int32_t nrq_cdmm_arena_contains(const void* handle, const void* pointer) {
   if (found == cdmm_handles.end()) return 0;
   Allocator* allocator = found->second.get();
   if (allocator->kind() != NRQ_ALLOCATOR_ARENA) return 0;
-  return static_cast<ArenaAllocator*>(allocator)->contains(pointer) ? 1 : 0;
+  // The chunk list is rewritten by a reset, so the walk belongs under the same
+  // operation lock the reset takes.
+  return allocator->serialize_read([&] {
+    return static_cast<ArenaAllocator*>(allocator)->contains(pointer) ? 1 : 0;
+  });
 }
 
 int32_t nrq_cdmm_arena_begin(void* handle, NrqCdmmArenaScope* scope) {
@@ -3507,6 +3551,10 @@ int32_t nrq_cdmm_arena_begin(void* handle, NrqCdmmArenaScope* scope) {
   Allocator* allocator = pin_cdmm_handle_locked(handle);
   if (!allocator) return 0;
   if (allocator->kind() != NRQ_ALLOCATOR_ARENA) {
+    allocator->unpin_operation();
+    return 0;
+  }
+  if (!allocator->try_begin_scope()) {
     allocator->unpin_operation();
     return 0;
   }
@@ -3546,6 +3594,7 @@ size_t nrq_cdmm_arena_scope_allocate_bulk(NrqCdmmArenaScope* scope, size_t bytes
 
 void nrq_cdmm_arena_end(NrqCdmmArenaScope* scope) {
   if (!scope || !scope->state) return;
+  static_cast<Allocator*>(scope->state)->end_scope();
   static_cast<Allocator*>(scope->state)->unpin_operation();
   scope->state = nullptr;
   scope->arena = nullptr;
@@ -3771,7 +3820,10 @@ uint64_t nrq_cdmm_pool_generation(const void* handle, const void* slot) {
   auto found = cdmm_handles.find(const_cast<void*>(handle));
   if (found == cdmm_handles.end()) return 0;
   if (found->second->kind() != NRQ_ALLOCATOR_POOL) return 0;
-  return static_cast<const CdmmPool*>(found->second.get())->slot_generation(slot);
+  const Allocator* allocator = found->second.get();
+  return allocator->serialize_read([&] {
+    return static_cast<const CdmmPool*>(allocator)->slot_generation(slot);
+  });
 }
 
 static uint64_t cdmm_pool_stat(const void* handle, int which) {
@@ -3780,12 +3832,17 @@ static uint64_t cdmm_pool_stat(const void* handle, int which) {
   auto found = cdmm_handles.find(const_cast<void*>(handle));
   if (found == cdmm_handles.end()) return 0;
   if (found->second->kind() != NRQ_ALLOCATOR_POOL) return 0;
-  const auto* pool = static_cast<const CdmmPool*>(found->second.get());
-  switch (which) {
-    case 0: return pool->live_count();
-    case 1: return pool->committed_bytes();
-    default: return pool->slot_bytes();
-  }
+  const Allocator* allocator = found->second.get();
+  const auto* pool = static_cast<const CdmmPool*>(allocator);
+  // Counters and the committed figure move under the operation lock: an
+  // allocation can add a chunk while this query reads it.
+  return allocator->serialize_read([&] {
+    switch (which) {
+      case 0: return pool->live_count();
+      case 1: return pool->committed_bytes();
+      default: return pool->slot_bytes();
+    }
+  });
 }
 
 uint64_t nrq_cdmm_pool_live(const void* handle) { return cdmm_pool_stat(handle, 0); }
@@ -3802,13 +3859,17 @@ int32_t nrq_cdmm_pool_contains(const void* handle, const void* pointer) {
   auto found = cdmm_handles.find(const_cast<void*>(handle));
   if (found == cdmm_handles.end()) return 0;
   if (found->second->kind() != NRQ_ALLOCATOR_POOL) return 0;
-  return static_cast<const CdmmPool*>(found->second.get())->contains(pointer) ? 1
-                                                                             : 0;
+  const Allocator* allocator = found->second.get();
+  return allocator->serialize_read([&] {
+    return static_cast<const CdmmPool*>(allocator)->contains(pointer) ? 1 : 0;
+  });
 }
 
 int32_t nrq_cdmm_pool_reset(void* handle) {
   if (!handle) return 0;
-  std::shared_lock<std::shared_mutex> lock(cdmm_handle_mutex);
+  // Exclusive for the same reason as the arena reset: pinning and resetting
+  // must not be two separately observable steps.
+  std::unique_lock<std::shared_mutex> lock(cdmm_handle_mutex);
   auto found = cdmm_handles.find(handle);
   if (found == cdmm_handles.end()) return 0;
   Allocator* allocator = found->second.get();
@@ -3835,6 +3896,12 @@ int32_t nrq_cdmm_pool_begin(void* handle, NrqCdmmPoolScope* scope) {
   std::shared_lock<std::shared_mutex> lock(cdmm_handle_mutex);
   CdmmPool* pool = pin_cdmm_pool_locked(handle);
   if (!pool) return 0;
+  // A scope allocates without the operation lock, so only its owning thread may
+  // have one open at a time.
+  if (!pool->try_begin_scope()) {
+    pool->unpin_operation();
+    return 0;
+  }
   scope->pool = handle;
   scope->state = pool;
   return 1;
@@ -3884,6 +3951,7 @@ size_t nrq_cdmm_pool_scope_release_bulk(NrqCdmmPoolScope* scope,
 
 void nrq_cdmm_pool_end(NrqCdmmPoolScope* scope) {
   if (!scope || !scope->state) return;
+  static_cast<Allocator*>(scope->state)->end_scope();
   static_cast<Allocator*>(scope->state)->unpin_operation();
   scope->state = nullptr;
   scope->pool = nullptr;
@@ -3899,23 +3967,31 @@ NrqCdmmStrategy nrq_cdmm_strategy_of(const void* pointer) {
 
 int32_t nrq_cdmm_object_facts(const void* pointer, NrqCdmmFacts* output) {
   if (!pointer || !output) return 0;
-  std::lock_guard<std::mutex> lock(cdmm_range_mutex);
-  const uintptr_t address = reinterpret_cast<uintptr_t>(pointer);
-  auto position = std::upper_bound(
-      cdmm_ranges.begin(), cdmm_ranges.end(), address,
-      [](uintptr_t value, const CdmmRange& entry) { return value < entry.begin; });
-  if (position == cdmm_ranges.begin()) return 0;
-  --position;
-  if (address >= position->end) return 0;
-  const auto* owner = static_cast<const Allocator*>(position->owner);
-  output->strategy = position->strategy;
+  // The handle lock keeps a CDMM region alive for the whole description. The
+  // range lock only covers the lookup: an allocation registers a new range while
+  // holding the operation lock, so taking that lock underneath the range lock
+  // would invert the order and deadlock.
+  std::shared_lock<std::shared_mutex> handle_lock(cdmm_handle_mutex);
+  const Allocator* owner = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(cdmm_range_mutex);
+    const uintptr_t address = reinterpret_cast<uintptr_t>(pointer);
+    auto position = std::upper_bound(
+        cdmm_ranges.begin(), cdmm_ranges.end(), address,
+        [](uintptr_t value, const CdmmRange& entry) { return value < entry.begin; });
+    if (position == cdmm_ranges.begin()) return 0;
+    --position;
+    if (address >= position->end) return 0;
+    owner = static_cast<const Allocator*>(position->owner);
+    output->strategy = position->strategy;
+  }
   output->header_bytes = 0;
   output->object_bytes = 0;
   output->generation = 0;
   output->metadata_bytes = 0;
-  // The range lock is held across the description so a chunk cannot be released
-  // between the lookup and the call into the allocator that owns it.
-  owner->cdmm_describe(pointer, *output);
+  // Per-object metadata lives in the chunk list a reset rewrites, so the owner's
+  // own operation lock serializes the description.
+  owner->serialize_read([&] { owner->cdmm_describe(pointer, *output); });
   return 1;
 }
 
