@@ -79,7 +79,9 @@ NrqAllocPlan plan_for(uint64_t payload_bytes, uint64_t element_count,
       plan.representation = NRQ_ALLOC_REPR_EXTENDED;
       plan.header_bytes = kPlanExtendedHeaderBytes;
     }
-  } else if (payload_bytes > kPlanLargeThreshold) {
+  } else if (payload_bytes > kPlanLargeThreshold ||
+             align_up(kPlanCompactHeaderBytes + payload_bytes,
+                      kPlanSpanAlignment) > kPlanLargeThreshold) {
     plan.representation = NRQ_ALLOC_REPR_EXTENDED;
     plan.header_bytes = kPlanExtendedHeaderBytes;
   } else if (payload_bytes <= kPlanHeaderlessMaxPayload) {
