@@ -27,4 +27,15 @@ Base `nirqoba_runtime.lib` and `nirqoba_runtime_debug.lib` only include pure-CRT
 | 6 | Image Decoding | `stb_image` RGBA8 decoder (`Image.load_file`, `load_bytes`, `from_rgba`, `width`, `height`, `channels`, `rgba_bytes`, `byte_at`, `get_pixel_rgba`, `get_pixel_argb`, `to_argb_pixels`) | `third_party/stb/stb_image.h`, `runtime/src/image_shim.cpp`, `lib/std/image/` |
 | 7 | Polyphonic Game Audio | `miniaudio` polyphonic `AudioEngine` (`create`, `create_headless`, `set_master_volume`, `play_one_shot`, `load_sound`, `read_pcm_frames`, `impl Drop`) and `Sound` (`play`, `stop`, `set_looping`, `set_volume`, `set_pitch`, `set_pan`, `is_playing`, `impl Drop`) | `third_party/miniaudio/miniaudio.h`, `runtime/src/audio_shim.cpp`, `lib/audio/` |
 | 8 | TrueType Font Rasterizer | `stb_truetype` `Font` (`load_file`, `load_bytes`, `metrics`, `measure_text`, `rasterize_glyph`, `bake_ascii_atlas`, `render_text_bitmap`, `impl Drop`) and `text_bitmap_to_argb` | `third_party/stb/stb_truetype.h`, `runtime/src/font_shim.cpp`, `lib/std/font/` |
-| 9 | Compiler, Tests & Hygiene | Untracked accidentally committed `build/` and `.codeflow/` files via `.gitignore`, wired opt-in module search paths and `/LIBPATH`, guarded `fs.rename` intrinsic shadowing, added 6 C++ unit test suites and 8 integration fixtures | `.gitignore`, `compiler/lib/Driver/CompilationPipeline.cpp`, `compiler/lib/Sema/TypeChecker.cpp`, `compiler/lib/Lowering/TirToMlir.cpp`, `tests/` |
+| 9 | Compiler, Tests & Hygiene | Untracked accidentally committed `build/` and `.codeflow/` files via `.gitignore`, wired opt-in module search paths and `/LIBPATH`, guarded `fs.rename` intrinsic shadowing, fixed Sema owned-string return transfer, cross-module generic monomorphization scoping, and call-site `string_owned` borrows, added 6 C++ unit test suites and 8 integration fixtures | `.gitignore`, `compiler/lib/Driver/CompilationPipeline.cpp`, `compiler/lib/Sema/TypeChecker.cpp`, `compiler/lib/Lowering/TirToMlir.cpp`, `tests/` |
+
+## Verification & Zero-Bloat Audit
+
+- **Compiler version:** `Nirqoba compiler version 0.997-prerelease (Phase 19)` (`LLVM/MLIR 23.1.4`, `x86_64-pc-windows-msvc`).
+- **C++ unit tests (`build/msvc-dev/tests/nirqoba_unit_tests.exe`):** `620 / 620` passed (`0` failed), including `FsDirRuntimeTest`, `TimeWallClockTest`, `SqliteShimTest`, `ImageShimTest`, `AudioShimTest`, and `FontShimTest`.
+- **Integration & memory-model suite (`python tests/run_tests.py --compiler build/msvc-dev/bin/nirqoba.exe`):** `1,049 / 1,049` passed (`0` failed, `0` skipped), including all 8 new Phase 0.997 fixtures (`projects/sqlite_persistence`, `positive/std_random_hashing`, `positive/std_path_fs_string`, `positive/std_time_wallclock`, `positive/std_json_roundtrip`, `projects/std_image_decode`, `projects/audio_polyphonic_mix`, `projects/std_font_rasterize`).
+- **Zero-bloat archive & binary audit:**
+  - Opt-in static archives built under `build/msvc-dev/lib/`: `nirqoba_sqlite.lib` (6,791,746 B), `nirqoba_image.lib` (552,458 B), `nirqoba_audio.lib` (4,699,272 B), `nirqoba_font.lib` (386,788 B).
+  - Base `nirqoba_runtime.lib` and `nirqoba_runtime_debug.lib` verified to contain zero `sqlite3_open`, `stbi_load`, `ma_engine_init`, or `stbtt_InitFont` symbols.
+  - Minimal `hello.nrqba` executable linked at `103,424` bytes (`~101 KB`) with zero third-party C library symbols present.
+
