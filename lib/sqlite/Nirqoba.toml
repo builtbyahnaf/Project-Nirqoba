@@ -1,0 +1,11 @@
+[package]
+name = "sqlite"
+version = "0.997.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[lib]
+name = "sqlite"
+path = "sqlite.nrqba"
+
+[build]
+link_libs = ["nirqoba_sqlite"]
