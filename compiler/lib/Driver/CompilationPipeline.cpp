@@ -220,6 +220,18 @@ int run_pipeline(const PipelineOptions& options,
         const fs::path vulkan_directory = directory / "lib" / "vulkan";
         if (fs::is_directory(vulkan_directory))
           search_paths.push_back(vulkan_directory);
+        const fs::path sqlite_directory = directory / "lib" / "sqlite";
+        if (fs::is_directory(sqlite_directory))
+          search_paths.push_back(sqlite_directory);
+        const fs::path image_directory = std_directory / "image";
+        if (fs::is_directory(image_directory))
+          search_paths.push_back(image_directory);
+        const fs::path font_directory = std_directory / "font";
+        if (fs::is_directory(font_directory))
+          search_paths.push_back(font_directory);
+        const fs::path audio_directory = directory / "lib" / "audio";
+        if (fs::is_directory(audio_directory))
+          search_paths.push_back(audio_directory);
         search_paths.push_back(directory / "lib");
         break;
       }
@@ -249,6 +261,18 @@ int run_pipeline(const PipelineOptions& options,
         const fs::path vulkan_dir = lib_dir / "vulkan";
         if (fs::is_directory(vulkan_dir, ec))
           search_paths.push_back(vulkan_dir);
+        const fs::path sqlite_dir = lib_dir / "sqlite";
+        if (fs::is_directory(sqlite_dir, ec))
+          search_paths.push_back(sqlite_dir);
+        const fs::path image_dir = std_dir / "image";
+        if (fs::is_directory(image_dir, ec))
+          search_paths.push_back(image_dir);
+        const fs::path font_dir = std_dir / "font";
+        if (fs::is_directory(font_dir, ec))
+          search_paths.push_back(font_dir);
+        const fs::path audio_dir = lib_dir / "audio";
+        if (fs::is_directory(audio_dir, ec))
+          search_paths.push_back(audio_dir);
         search_paths.push_back(lib_dir);
         break;
       }
