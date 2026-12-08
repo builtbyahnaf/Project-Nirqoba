@@ -145,9 +145,18 @@ static void mark_fresh_allocation(mlir::LLVM::LLVMFuncOp function,
   mlir::MLIRContext* ctx = function.getContext();
   function.setResultAttr(0, mlir::LLVM::LLVMDialect::getNoAliasAttrName(),
                          mlir::UnitAttr::get(ctx));
+  // The declaration is shared by every call site, so it may only promise the
+  // smallest alignment any site requested. A call site that asks for 64 bytes
+  // must not make a 1-byte allocation elsewhere claim `align 64`.
+  std::size_t promised = alignment_bytes;
+  if (auto existing = llvm::dyn_cast_or_null<mlir::IntegerAttr>(
+          function.getResultAttr(0, mlir::LLVM::LLVMDialect::getAlignAttrName()))) {
+    if (static_cast<std::size_t>(existing.getInt()) < promised)
+      promised = static_cast<std::size_t>(existing.getInt());
+  }
   function.setResultAttr(
       0, mlir::LLVM::LLVMDialect::getAlignAttrName(),
-      mlir::IntegerAttr::get(mlir::IntegerType::get(ctx, 64), alignment_bytes));
+      mlir::IntegerAttr::get(mlir::IntegerType::get(ctx, 64), promised));
 }
 
 // Promote small, fixed-size owned arrays and raw allocations whose descriptors
