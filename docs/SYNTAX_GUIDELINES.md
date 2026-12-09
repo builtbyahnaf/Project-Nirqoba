@@ -3014,6 +3014,7 @@ For native Vulkan linking (`vulkan-1`), Nirqoba automatically appends `/LIBPATH:
 | `NRQ2001` | Parser | Unexpected token in declaration/statement/expression. | Check Nirqoba syntax: return type before `function`, type before variable name, `register` before `let`/`var`. |
 | `NRQ2002` | Parser | Expected specific token (e.g., `;`, `}`, `)`). | Add missing delimiter or condition parentheses. |
 | `NRQ2003` | Parser | Unknown type name. | Import the defining module or use canonical type spelling (`int32`, `float`, `double`). |
+| `NRQ2004` | Parser | Source nesting exceeds the parser's recursion bound. | Split the expression, statement or type into smaller pieces. |
 | `NRQ2100` | Parser | Reserved future construct. | Replace with supported `0.996-prerelease` construct. |
 | `NRQ3001` | Sema | Missing entry point `main`. | Define `int function main()` or `void function main()`. |
 | `NRQ3002` | Sema | Duplicate definition of `main`. | Keep only one `main` function across entry modules. |

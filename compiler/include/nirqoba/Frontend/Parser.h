@@ -143,6 +143,22 @@ class Parser {
   ExprPtr parse_struct_init(std::string struct_name, SourceLocation location);
   std::vector<ExprPtr> parse_argument_list();
 
+  // Recursive descent is bounded so pathologically nested source reports a
+  // diagnostic instead of exhausting the stack.
+  static constexpr std::size_t kMaxParseDepth = 256;
+  class DepthGuard {
+   public:
+    explicit DepthGuard(Parser& parser) : parser_(parser) { ++parser_.parse_depth_; }
+    ~DepthGuard() { --parser_.parse_depth_; }
+    DepthGuard(const DepthGuard&) = delete;
+    DepthGuard& operator=(const DepthGuard&) = delete;
+
+   private:
+    Parser& parser_;
+  };
+  bool at_parse_depth_limit() const { return parse_depth_ >= kMaxParseDepth; }
+  void report_parse_depth_limit();
+
   std::vector<Token> tokens_;
   std::size_t position_ = 0;
   // The delimiter nesting at each conditional true branch or `case` label whose
@@ -156,6 +172,8 @@ class Parser {
   // The first '>' produced by splitting a lexer `>>` token. The vector slot
   // holds the second '>' so no insertion (and no reallocation) is needed.
   Token split_greater_;
+  std::size_t parse_depth_ = 0;
+  bool parse_depth_reported_ = false;
   DiagnosticEngine& diagnostics_;
   bool allow_struct_init_ = true;
 };

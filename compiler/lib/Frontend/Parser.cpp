@@ -144,6 +144,16 @@ const Token& Parser::previous() const {
 
 bool Parser::check(TokenKind kind) const { return peek().kind == kind; }
 
+void Parser::report_parse_depth_limit() {
+  // Report once: the unwinding path can cross the bound again at several
+  // levels, and repeating the same diagnosis buries the source location.
+  if (parse_depth_reported_) return;
+  parse_depth_reported_ = true;
+  error_at(peek(), diag::kParseNestingLimit,
+           "source nesting is deeper than the parser supports (" +
+               to_string(kMaxParseDepth) + " levels)");
+}
+
 void Parser::account_consumed_token(TokenKind kind) {
   switch (kind) {
     case TokenKind::LParen:
@@ -2674,6 +2684,11 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
 }
 
 Type Parser::parse_type_annotation() {
+  if (at_parse_depth_limit()) {
+    report_parse_depth_limit();
+    return Type::error();
+  }
+  DepthGuard depth_guard(*this);
   Type base_type = Type::error();
   // `ptr T` is the documented pointer spelling (§8.1) and introduces exactly one
   // level of indirection, so `ptr ptr int` is `int**`. Both spellings produce the
@@ -2927,6 +2942,14 @@ Type Parser::parse_type_annotation() {
   return base_type;
 }
 unique_ptr<BlockStmt> Parser::parse_block() {
+  if (at_parse_depth_limit()) {
+    report_parse_depth_limit();
+    // Consume the opening brace so the caller's loop makes progress, and let
+    // the body's tokens be skipped by the enclosing level.
+    const Token open = advance();
+    return make_unique<BlockStmt>(open.location);
+  }
+  DepthGuard depth_guard(*this);
   const Token open = advance();
   auto block = make_unique<BlockStmt>(open.location);
   while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
@@ -2943,6 +2966,13 @@ unique_ptr<BlockStmt> Parser::parse_block() {
 }
 
 StmtPtr Parser::parse_statement() {
+  if (at_parse_depth_limit()) {
+    report_parse_depth_limit();
+    // Skip one token so a block of deeply nested statements still terminates.
+    advance();
+    return nullptr;
+  }
+  DepthGuard depth_guard(*this);
   // A copy: a nested generic in the statement can split `>>` and grow tokens_.
   const Token token = peek();
 
@@ -4116,6 +4146,13 @@ ExprPtr Parser::parse_cast() {
 }
 
 ExprPtr Parser::parse_unary() {
+  if (at_parse_depth_limit()) {
+    report_parse_depth_limit();
+    // A placeholder keeps the caller's expression construction from seeing a
+    // null operand while the recursion unwinds.
+    return make_unique<IntegerLiteralExpr>(peek().location, 0);
+  }
+  DepthGuard depth_guard(*this);
   // `await <expr>` suspends the enclosing `async` function after the expression
   // has been evaluated; it binds like the other prefix operators.
   if (check(TokenKind::KwAwait)) {

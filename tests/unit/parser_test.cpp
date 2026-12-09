@@ -488,6 +488,30 @@ TEST(ParserTest, OwnedPointerWithoutResourceDomainParsesInSignatures) {
   ASSERT_TRUE(consume.parameters()[0].resource_domain.empty());
 }
 
+TEST(ParserTest, DeeplyNestedExpressionsStopAtTheRecursionBound) {
+  string source = "int function main() {\n  return ";
+  const int depth = 2000;
+  source.append(static_cast<size_t>(depth), '(');
+  source += "1";
+  source.append(static_cast<size_t>(depth), ')');
+  source += ";\n}";
+
+  DiagnosticEngine diag;
+  SourceFile src("deep.nrqba", source);
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+  Parser parser(std::move(tokens), diag);
+  auto program = parser.parse_program();
+
+  // The bound turns what used to be a stack overflow into a diagnostic.
+  ASSERT_TRUE(diag.has_errors());
+  bool saw_limit = false;
+  for (const auto& diagnostic : diag.diagnostics()) {
+    if (diagnostic.code == diag::kParseNestingLimit) saw_limit = true;
+  }
+  ASSERT_TRUE(saw_limit);
+}
+
 TEST(ParserTest, ExternCallingConventionsParse) {
   DiagnosticEngine diag;
   SourceFile src(

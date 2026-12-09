@@ -23,6 +23,9 @@ inline constexpr const char* kUnterminatedComment = "NRQ1012";
 inline constexpr const char* kNotImplementedInPhase1 = "NRQ2100";
 inline constexpr const char* kUnexpectedToken = "NRQ2001";
 inline constexpr const char* kExpectedToken = "NRQ2002";
+// The source nests expressions, statements or types past the parser's recursion
+// bound. Reported instead of letting recursive descent exhaust the stack.
+inline constexpr const char* kParseNestingLimit = "NRQ2004";
 inline constexpr const char* kMissingMain = "NRQ3001";
 inline constexpr const char* kDuplicateMain = "NRQ3002";
 inline constexpr const char* kInvalidMainReturn = "NRQ3003";
