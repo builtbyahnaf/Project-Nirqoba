@@ -541,6 +541,12 @@ class AsyncBindingRewriter {
       case Stmt::Kind::Expression:
         rewrite_expression(static_cast<ExprStmt&>(*statement).expr_ref());
         return;
+      case Stmt::Kind::Fallback:
+        rewrite_expression(static_cast<FallbackStmt&>(*statement).value_ref());
+        return;
+      case Stmt::Kind::Resolve:
+        rewrite_expression(static_cast<ResolveStmt&>(*statement).value_ref());
+        return;
       case Stmt::Kind::Break:
       case Stmt::Kind::Continue:
       case Stmt::Kind::Goto:
@@ -553,8 +559,9 @@ class AsyncBindingRewriter {
     switch (expression->kind()) {
       case Expr::Kind::Name: {
         auto& name = static_cast<NameExpr&>(*expression);
-        if (hoisted_.find(name.name()) == hoisted_.end()) return;
-        expression = async_field(name.location(), name.name());
+        const std::string* field = hoisted_field(name.name());
+        if (field == nullptr) return;
+        expression = async_field(name.location(), *field);
         return;
       }
       case Expr::Kind::Await:
@@ -658,6 +665,34 @@ class AsyncBindingRewriter {
           rewrite_expression(element);
         }
         return;
+      case Expr::Kind::Attempt: {
+        auto& attempt = static_cast<AttemptExpr&>(*expression);
+        rewrite_expression(attempt.subject_ref());
+        if (attempt.form() == AttemptForm::Grouped) rewrite_block(attempt.body_ref());
+        for (AttemptArm& arm : attempt.arms_mut()) {
+          if (arm.body) rewrite_statement(arm.body);
+        }
+        return;
+      }
+      case Expr::Kind::Is:
+        rewrite_expression(static_cast<IsExpr&>(*expression).subject_ref());
+        return;
+      case Expr::Kind::Match: {
+        auto& match = static_cast<MatchExpr&>(*expression);
+        rewrite_expression(match.subject_ref());
+        for (MatchArm& arm : match.arms()) {
+          // An arm's payload exists only inside that arm, so it hides any machine
+          // field of the same name until the arm body ends.
+          std::unordered_map<std::string, std::string> arm_scope;
+          for (const MatchPatternBinding& binding : arm.pattern_bindings)
+            arm_scope[binding.name] = std::string();
+          scopes_.push_back(&arm_scope);
+          if (arm.guard) rewrite_expression(arm.guard);
+          rewrite_expression(arm.body);
+          scopes_.pop_back();
+        }
+        return;
+      }
       case Expr::Kind::IntegerLiteral:
       case Expr::Kind::FloatLiteral:
       case Expr::Kind::CharLiteral:

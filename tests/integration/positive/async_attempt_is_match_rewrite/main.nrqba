@@ -1,0 +1,65 @@
+// A binding that survives an await is read back from the machine frame inside
+// every construct that can name it: a fetch_error arm's fallback and resolve, an
+// `is` test, and a `match` arm. A reference the binding pass misses reads a
+// register the suspension already discarded.
+
+enum Result<T, E> { Ok(T), Err(E) }
+enum FileError { Missing, Denied }
+enum Option<T> { Some(T), None }
+
+Result<int, FileError> function step(int mode) {
+    if (mode == 0) {
+        return Result<int, FileError>.Ok(4);
+    }
+    return Result<int, FileError>.Err(FileError.Denied);
+}
+
+async int function grouped(int mode) {
+    int base = 100;
+    await task.sleep(1);
+    int value = attempt {
+        let int a = attempt step(mode);
+        resolve a + base;
+    } fetch_error {
+        error_type Denied: fallback base + 5;
+        error_type Missing: fallback base + 7;
+    };
+    return value;
+}
+
+async int function is_and_match(bool present) {
+    int base = 10;
+    await task.sleep(1);
+    Option<int> value = Option<int>.None;
+    if (present) {
+        value = Option<int>.Some(base * 2);
+    }
+    int total = 0;
+    // The payload is bound on the true edge, where the frame's `base` is read
+    // back through the machine field named in the subject test.
+    if (value is Option.Some(int payload)) {
+        total = total + payload;
+    } else {
+        total = total + 1;
+    }
+    total = total + match value {
+        Option.Some(int inner) => inner + base,
+        Option.None => base
+    };
+    return total;
+}
+
+int function main() {
+    task_scope {
+        Task<int> a = launch grouped(0);
+        print(await a);
+        Task<int> b = launch grouped(1);
+        print(await b);
+        Task<int> c = launch is_and_match(true);
+        print(await c);
+        Task<int> d = launch is_and_match(false);
+        print(await d);
+    }
+    print(task.active_count());
+    return 0;
+}
