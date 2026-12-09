@@ -844,15 +844,13 @@ int function main() {
   });
 
   // The container's slot stays rooted across the call that releases it, so the
-  // frame carries more than one root and is opened through its table entry point.
-  // What this fixture pins is the shape - one frame, the container registered, one
-  // planned allocation, the root removed - not the number of slots liveness needs.
-  ASSERT_EQ(frame_begins + frame_opens, 1u);
-  // The root is published either by a typed registration or, when the frame is
-  // opened with a table, by the slot entry that table carries.
-  ASSERT_TRUE(registrations + frame_opens >= 1u);
+  // frame carries two roots and is opened through its table entry point: no
+  // separate begin, and no typed registration beyond the table's own slots.
+  ASSERT_EQ(frame_begins, 0u);
+  ASSERT_EQ(frame_opens, 1u);
+  ASSERT_EQ(registrations, 0u);
   ASSERT_EQ(allocations, 1u);
-  ASSERT_TRUE(unregistrations >= 1u);
+  ASSERT_EQ(unregistrations, 1u);
 }
 
 constexpr const char* kConfigurationProbe = R"nrqba(
