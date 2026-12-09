@@ -1,0 +1,11 @@
+// `A` names itself, directly: resolving the field type must report a cycle,
+// not recurse until the compiler stack overflows.
+type A = A;
+
+struct Holder {
+    A value;
+}
+
+int function main() {
+    return 0;
+}

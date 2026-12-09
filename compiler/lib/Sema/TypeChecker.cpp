@@ -8704,6 +8704,10 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
       active.erase(alias_key);
       return resolved;
     }
+    // The alias is already on the stack: `type A = A;` or a longer cycle.
+    diagnostics_.error(diag::kTypeMismatch, SourceLocation{},
+                       "type alias '" + name +
+                           "' refers to itself through its target");
     return Type::error();
   }
   // An enum or ADT is spelled as a type name the way a struct is, so the catalog decides.
@@ -12466,6 +12470,7 @@ Type TypeChecker::check_call(CallExpr& call) {
   }
 
   unordered_set<string> active_structs;
+  unordered_set<string> active_aliases;
   function<Type(Type)> resolve_generic_type = [&](Type type) -> Type {
     if (type.has_type_arguments() || type.is_adt())
       return resolve_aggregate_type(move(type));
@@ -12482,10 +12487,20 @@ Type TypeChecker::check_call(CallExpr& call) {
     if (!type.is_struct() || !type.struct_fields().empty() ||
         active_structs.contains(type.struct_name())) return type;
     if (const TypeAliasInfo* alias = find_type_alias(type.struct_name())) {
+      // `type A = A;` and `type A = B; type B = A;` name each other forever. The
+      // alias being expanded stays on the stack until its target resolves, so a
+      // second sighting of the same name is a cycle, not another level.
+      if (!active_aliases.insert(type.struct_name()).second) {
+        diagnostics_.error(diag::kTypeMismatch, call.location(),
+                           "type alias '" + type.struct_name() +
+                               "' refers to itself through its target");
+        return Type::error();
+      }
       const string saved_module = current_module_;
       if (!alias->module_name.empty()) current_module_ = alias->module_name;
       Type resolved_alias = resolve_generic_type(alias->target);
       current_module_ = saved_module;
+      active_aliases.erase(type.struct_name());
       return resolved_alias;
     }
     const StructInfo* info = find_struct(type.struct_name());
