@@ -895,10 +895,14 @@ void desugar_async_function(FunctionDecl& function, Program& program,
 
     // A temporary Task<T> expression (launch ..., task.sleep(...), etc.) is
     // owned by this await point and released once resumed or cancelled.
+    // A name, a field and an element of a container all name a handle the body
+    // already owns or borrows. `await tasks[i]` waits on an element the array
+    // owns, so releasing it here would destroy storage the array still holds.
     const bool owns_temporary =
         awaited_operand != nullptr &&
         awaited_operand->kind() != Expr::Kind::Name &&
-        awaited_operand->kind() != Expr::Kind::MemberAccess;
+        awaited_operand->kind() != Expr::Kind::MemberAccess &&
+        awaited_operand->kind() != Expr::Kind::Index;
     const std::string temp_field = owns_temporary ? handle_field : std::string{};
 
     // 1. Evaluate the operand and obtain its raw handle (or 0 for plain awaits).
@@ -1161,9 +1165,26 @@ void desugar_async_function(FunctionDecl& function, Program& program,
       if (statement->kind() == Stmt::Kind::Return) {
         auto& returned = static_cast<ReturnStmt&>(*statement);
         if (returned.has_value() && has_result) {
-          out.push_back(std::make_unique<AssignmentStmt>(
-              returned.location(), async_field(returned.location(), kAsyncResultField),
-              std::move(returned.value_ref())));
+          // `return await expr;` suspends like any other await, and the value the
+          // machine publishes is the one the awaited task produced.
+          if (allow_suspend && returned.value()->kind() == Expr::Kind::Await) {
+            auto& awaited = static_cast<AwaitExpr&>(*returned.value_ref());
+            if (const CallExpr* combinator =
+                    combinator_call(awaited.operand_ref())) {
+              expand_combinator(out, awaited.location(), *combinator,
+                                async_field(returned.location(), kAsyncResultField));
+            } else {
+              ExprPtr awaited_operand = std::move(awaited.operand_ref());
+              emit_await_suspension(
+                  out, awaited.location(), std::move(awaited_operand),
+                  async_field(returned.location(), kAsyncResultField), result_type);
+            }
+          } else {
+            out.push_back(std::make_unique<AssignmentStmt>(
+                returned.location(),
+                async_field(returned.location(), kAsyncResultField),
+                std::move(returned.value_ref())));
+          }
         }
         emit_release_task_fields(out, returned.location());
         out.push_back(async_finish_machine(returned.location()));

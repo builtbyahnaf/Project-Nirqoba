@@ -1,0 +1,23 @@
+// `x = await f();` and `return await f();` both suspend. The assignment stores
+// the awaited value in its target once, and the return publishes the awaited
+// value as the machine's result.
+async int function assign_then_return() {
+    int value = 0;
+    value = await task.io_work(1, 20);
+    return value + 1;
+}
+
+async int function direct_return() {
+    return await task.io_work(1, 42);
+}
+
+int function main() {
+    task_scope {
+        Task<int> first = launch assign_then_return();
+        print(await first);
+        Task<int> second = launch direct_return();
+        print(await second);
+    }
+    print(task.active_count());
+    return 0;
+}
