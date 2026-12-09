@@ -2459,15 +2459,20 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
       error_at(peek(), diag::kExpectedToken,
                "expected the source parameter name after 'borrow'");
   } else if (check(TokenKind::Identifier) && peek().text == "owned") {
-    advance();
-    if (check(TokenKind::Identifier) &&
-        (peek().text == "file" || peek().text == "socket" ||
-         peek().text == "mutex" || peek().text == "mapping" ||
-         peek().text == "secure")) {
-      return_resource_domain = advance().text;
-    } else {
-      error_at(peek(), diag::kExpectedToken,
-               "expected file, socket, mutex, mapping, or secure after 'owned'");
+    // `owned ptr T` with no resource domain is a type in its own right, so it is
+    // left to parse_type_annotation, which builds the owned pointer. Only the
+    // resource spelling `owned file ptr T` needs the qualifier read here.
+    if (peek(1).text != "ptr") {
+      advance();
+      if (check(TokenKind::Identifier) &&
+          (peek().text == "file" || peek().text == "socket" ||
+           peek().text == "mutex" || peek().text == "mapping" ||
+           peek().text == "secure")) {
+        return_resource_domain = advance().text;
+      } else {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected file, socket, mutex, mapping, or secure after 'owned'");
+      }
     }
   }
   Type return_type = Type::void_type();
@@ -2549,15 +2554,20 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
           advance();
           shared = true;
         } else if (check(TokenKind::Identifier) && peek().text == "owned") {
-          advance();
-          if (check(TokenKind::Identifier) &&
-              (peek().text == "file" || peek().text == "socket" ||
-               peek().text == "mutex" || peek().text == "mapping" ||
-               peek().text == "secure")) {
-            resource_domain = advance().text;
-          } else {
-            error_at(peek(), diag::kExpectedToken,
-                     "expected file, socket, mutex, mapping, or secure after 'owned'");
+          // `owned ptr T` without a domain is a complete type; leaving it for
+          // parse_type_annotation keeps the owned pointer type rather than a
+          // bare pointer with a missing qualifier.
+          if (peek(1).text != "ptr") {
+            advance();
+            if (check(TokenKind::Identifier) &&
+                (peek().text == "file" || peek().text == "socket" ||
+                 peek().text == "mutex" || peek().text == "mapping" ||
+                 peek().text == "secure")) {
+              resource_domain = advance().text;
+            } else {
+              error_at(peek(), diag::kExpectedToken,
+                       "expected file, socket, mutex, mapping, or secure after 'owned'");
+            }
           }
         }
         const Type parameter_type = parse_type_annotation();

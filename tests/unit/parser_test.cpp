@@ -455,6 +455,39 @@ TEST(ParserTest, TypeFirstForLoopAndPointerDeclarationsParse) {
   ASSERT_TRUE(loop.has_step());
 }
 
+TEST(ParserTest, OwnedPointerWithoutResourceDomainParsesInSignatures) {
+  DiagnosticEngine diag;
+  SourceFile src("owned_ptr.nrqba",
+                 "owned ptr int function make() {\n"
+                 "  return null;\n"
+                 "}\n"
+                 "int function consume(owned ptr int value) {\n"
+                 "  return 0;\n"
+                 "}\n"
+                 "int function main() {\n"
+                 "  return 0;\n"
+                 "}");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+  Parser parser(std::move(tokens), diag);
+  auto program = parser.parse_program();
+
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(program != nullptr);
+  ASSERT_EQ(program->functions().size(), 3u);
+
+  // The return type keeps the owned pointer instead of degrading to a bare
+  // pointer with an empty resource domain qualifier.
+  const auto& make = *program->functions()[0];
+  ASSERT_TRUE(make.return_type().is_owned_pointer());
+  ASSERT_TRUE(make.return_resource_domain().empty());
+
+  const auto& consume = *program->functions()[1];
+  ASSERT_EQ(consume.parameters().size(), 1u);
+  ASSERT_TRUE(consume.parameters()[0].type.is_owned_pointer());
+  ASSERT_TRUE(consume.parameters()[0].resource_domain.empty());
+}
+
 TEST(ParserTest, ExternCallingConventionsParse) {
   DiagnosticEngine diag;
   SourceFile src(
