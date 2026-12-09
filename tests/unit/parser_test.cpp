@@ -203,6 +203,62 @@ TEST(ParserTest, GenericStructsAndPayloadEnumsParseCleanly) {
   ASSERT_TRUE(sw.cases()[1].label != nullptr);
 }
 
+// Nested generics close with the lexer's single `>>` token. Splitting it in the
+// parser must not reallocate the token vector: parse_function() holds references
+// into that vector across the return type and the body, so insertion would leave
+// them dangling. The closers here appear in a return type, a parameter and an
+// initializer, and the resulting types must still be read back correctly.
+TEST(ParserTest, NestedGenericClosersDoNotInvalidateParserReferences) {
+  DiagnosticEngine diag;
+  SourceFile src(
+      "nested_generics.nrqba",
+      "struct Box<T> { T value; }\n"
+      "struct Pair<A, B> { A first; B second; }\n"
+      "Box<Pair<int, Box<int>>> function wrap(Box<Pair<int, Box<int>>> x) {\n"
+      "  var nested = Box<Pair<int, Box<int>>> { value: x.value };\n"
+      "  return nested;\n"
+      "}\n"
+      "int function main() {\n"
+      "  return 0;\n"
+      "}");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+  Parser parser(std::move(tokens), diag);
+  auto program = parser.parse_program();
+
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(program != nullptr);
+  ASSERT_EQ(program->functions().size(), 2u);
+
+  const auto& wrap_fn = *program->functions()[0];
+  ASSERT_EQ(wrap_fn.name(), "wrap");
+  const Type& return_type = wrap_fn.return_type();
+  ASSERT_TRUE(return_type.has_type_arguments());
+  ASSERT_EQ(return_type.generic_base_name(), "Box");
+  ASSERT_EQ(return_type.type_arguments().size(), 1u);
+  const Type& pair_type = return_type.type_arguments()[0];
+  ASSERT_TRUE(pair_type.has_type_arguments());
+  ASSERT_EQ(pair_type.generic_base_name(), "Pair");
+  ASSERT_EQ(pair_type.type_arguments().size(), 2u);
+  ASSERT_TRUE(pair_type.type_arguments()[0].is_int());
+  ASSERT_TRUE(pair_type.type_arguments()[1].has_type_arguments());
+  ASSERT_EQ(pair_type.type_arguments()[1].generic_base_name(), "Box");
+
+  const auto& parameter = wrap_fn.parameters()[0];
+  ASSERT_EQ(parameter.name, "x");
+  ASSERT_TRUE(parameter.type.has_type_arguments());
+  ASSERT_EQ(parameter.type.generic_base_name(), "Box");
+  ASSERT_EQ(parameter.type.type_arguments()[0].generic_base_name(), "Pair");
+
+  const auto& declaration =
+      static_cast<const VariableDeclarationStmt&>(*wrap_fn.body().statements()[0]);
+  ASSERT_EQ(declaration.initializer().kind(), Expr::Kind::StructInit);
+  const auto& init = static_cast<const StructInitExpr&>(declaration.initializer());
+  ASSERT_EQ(init.struct_name(), "Box");
+  ASSERT_EQ(init.type_arguments().size(), 1u);
+  ASSERT_EQ(init.type_arguments()[0].generic_base_name(), "Pair");
+}
+
 TEST(ParserTest, ExternCallingConventionsParse) {
   DiagnosticEngine diag;
   SourceFile src(

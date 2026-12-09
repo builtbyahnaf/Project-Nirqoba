@@ -142,6 +142,9 @@ class Parser {
 
   std::vector<Token> tokens_;
   std::size_t position_ = 0;
+  // The first '>' produced by splitting a lexer `>>` token. The vector slot
+  // holds the second '>' so no insertion (and no reallocation) is needed.
+  Token split_greater_;
   DiagnosticEngine& diagnostics_;
   bool allow_struct_init_ = true;
 };

@@ -129,19 +129,21 @@ const Token& Parser::expect(TokenKind kind, string_view context) {
   // for the enclosing type. Shift expressions still use GreaterGreater as one
   // operator because they never go through expect().
   if (kind == TokenKind::Greater && check(TokenKind::GreaterGreater)) {
-    Token first = advance();
-    first.kind = TokenKind::Greater;
-    first.text = ">";
-    first.location.length = 1;
-    Token second = first;
+    // Split the lexer's single `>>` in place rather than inserting a token:
+    // insertion can reallocate tokens_ and invalidate the live `const Token&`
+    // references parse_function() holds. The slot keeps representing the
+    // second '>', which is still unconsumed, so position_ does not move.
+    split_greater_ = tokens_[position_];
+    split_greater_.kind = TokenKind::Greater;
+    split_greater_.text = ">";
+    split_greater_.location.length = 1;
+    Token& second = tokens_[position_];
+    second.kind = TokenKind::Greater;
+    second.text = ">";
     second.location.offset += 1;
     second.location.column += 1;
     second.location.length = 1;
-    second.text = ">";
-    tokens_[position_ - 1] = first;
-    tokens_.insert(tokens_.begin() + static_cast<std::ptrdiff_t>(position_),
-                   second);
-    return tokens_[position_ - 1];
+    return split_greater_;
   }
   if (check(kind)) return tokens_[position_++];
   error_at(peek(), diag::kExpectedToken,
