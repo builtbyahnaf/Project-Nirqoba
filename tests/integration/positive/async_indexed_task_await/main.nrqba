@@ -1,0 +1,22 @@
+// `await tasks[i]` waits on a handle the array owns. The array element is
+// borrowed, not a temporary of the await: releasing it would destroy a task the
+// container still holds, and the second await of the same element would read
+// freed storage.
+async int function work(int seed) {
+    await task.sleep(1);
+    return seed;
+}
+
+int function main() {
+    task_scope {
+        var tasks = memory.dynamic_array<Task<int>>();
+        memory.array_append(tasks, launch work(61));
+        memory.array_append(tasks, launch work(62));
+        memory.array_append(tasks, launch work(63));
+        print(await tasks[1]);
+        print(await tasks[0]);
+        print(await tasks[2]);
+    }
+    print(task.active_count());
+    return 0;
+}

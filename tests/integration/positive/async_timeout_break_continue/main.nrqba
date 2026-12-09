@@ -1,0 +1,31 @@
+// A `break` or `continue` leaves the loop from inside a timed region, so the
+// region's exit has to run on that edge. The guard must not stay armed after the
+// loop, and the statements after the region must not run for the exiting path.
+async int function loop_with_timeouts() {
+    int hits = 0;
+    int i = 0;
+    while (i < 4) {
+        i = i + 1;
+        with_timeout(5000) {
+            await task.sleep(1);
+            if (i == 2) {
+                continue;
+            }
+            if (i == 3) {
+                break;
+            }
+            hits = hits + 1;
+        }
+        hits = hits + 10;
+    }
+    return hits;
+}
+
+int function main() {
+    task_scope {
+        Task<int> job = launch loop_with_timeouts();
+        print(await job);
+    }
+    print(task.active_count());
+    return 0;
+}

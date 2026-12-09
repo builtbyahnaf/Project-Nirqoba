@@ -4532,9 +4532,13 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
     case Expr::Kind::Await: {
       const auto& awaited = static_cast<const AwaitExpr&>(expr);
       const tir::Value handle = lower_expression(awaited.operand(), function);
+      // A name, a field and a container element all name a handle the body
+      // already owns or borrows. `await tasks[i]` waits on an element the array
+      // owns, so releasing it here would destroy storage the array still holds.
       const bool owns_temporary =
           awaited.operand().kind() != Expr::Kind::Name &&
-          awaited.operand().kind() != Expr::Kind::MemberAccess;
+          awaited.operand().kind() != Expr::Kind::MemberAccess &&
+          awaited.operand().kind() != Expr::Kind::Index;
       tir::Value result;
       if (awaited.type().is_valid() && !awaited.type().is_void()) {
         result = function.allocate_value(awaited.type());

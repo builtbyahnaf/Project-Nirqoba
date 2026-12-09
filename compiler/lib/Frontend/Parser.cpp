@@ -736,6 +736,253 @@ StmtPtr async_finish_machine(const SourceLocation& location) {
 // with a `switch` on the saved state and one `goto` per suspension point. The
 // function the program declared stays a factory: it builds the machine, stores the
 // arguments in it and returns it by value.
+// One binding the body declares, in the field of the machine that now holds it.
+// A nested declaration can reuse a top-level name, and then the two must not
+// share one word: the inner binding gets a field name of its own.
+struct AsyncHoistedLocal {
+  const VariableDeclarationStmt* declaration = nullptr;
+  std::string field;
+};
+
+// Records, for every block of the body, which field each name it declares
+// became. Locals declared inside an `if`, a loop, a `switch` or a timed region
+// are hoisted like top-level ones: a resume jumps past their declaration, so a
+// stack local would hold uninitialized storage after the label.
+void collect_async_locals(
+    BlockStmt& body, std::unordered_set<std::string>& used_fields,
+    std::unordered_map<const BlockStmt*,
+                       std::unordered_map<std::string, std::string>>& block_bindings,
+    std::vector<AsyncHoistedLocal>& locals) {
+  std::function<void(BlockStmt&)> walk_block;
+  std::function<void(Stmt&)> walk_statement;
+  std::function<void(Expr*)> walk_expression;
+
+  const auto field_for = [&](const std::string& name) {
+    std::string field = name;
+    int suffix = 1;
+    while (!used_fields.insert(field).second) {
+      ++suffix;
+      field = name + "__" + std::to_string(suffix);
+    }
+    return field;
+  };
+
+  std::function<void(BlockStmt&, std::unordered_map<std::string, std::string>&)>
+      collect_shadowed_names;
+  collect_shadowed_names = [&](BlockStmt& block,
+                               std::unordered_map<std::string, std::string>& names) {
+    for (StmtPtr& statement : block.statements()) {
+      if (!statement) continue;
+      if (statement->kind() == Stmt::Kind::VariableDeclaration) {
+        auto& declaration = static_cast<VariableDeclarationStmt&>(*statement);
+        names[declaration.name()] = std::string();
+      }
+      BlockStmt* nested = nullptr;
+      switch (statement->kind()) {
+        case Stmt::Kind::Block:
+          nested = static_cast<BlockStmt*>(statement.get());
+          break;
+        case Stmt::Kind::While:
+          nested = static_cast<WhileStmt&>(*statement).body_ref().get();
+          break;
+        case Stmt::Kind::For:
+          nested = static_cast<ForStmt&>(*statement).body_ref().get();
+          break;
+        case Stmt::Kind::ForIn:
+          nested = static_cast<ForInStmt&>(*statement).body_ref().get();
+          break;
+        case Stmt::Kind::DoWhile:
+          nested = static_cast<DoWhileStmt&>(*statement).body_ref().get();
+          break;
+        case Stmt::Kind::Timeout:
+          nested = static_cast<TimeoutStmt&>(*statement).body_ref().get();
+          break;
+        case Stmt::Kind::If: {
+          auto& branch = static_cast<IfStmt&>(*statement);
+          collect_shadowed_names(*branch.then_branch_ref(), names);
+          if (branch.has_else() &&
+              branch.else_branch_ref()->kind() == Stmt::Kind::Block)
+            collect_shadowed_names(
+                *static_cast<BlockStmt*>(branch.else_branch_ref().get()), names);
+          break;
+        }
+        default:
+          break;
+      }
+      if (nested != nullptr) collect_shadowed_names(*nested, names);
+    }
+  };
+
+  int depth = 0;
+  walk_block = [&](BlockStmt& block) {
+    const bool top_level_block = depth == 0;
+    ++depth;
+    auto& names = block_bindings[&block];
+    for (StmtPtr& statement : block.statements()) {
+      if (!statement) continue;
+      if (statement->kind() == Stmt::Kind::VariableDeclaration) {
+        auto& declaration = static_cast<VariableDeclarationStmt&>(*statement);
+        // A binding without a type cannot be stored in the machine. At the top
+        // level that is an error, as it always was; deeper down the binding stays
+        // a stack local until the program annotates it.
+        const bool hoistable =
+            declaration.has_annotation() &&
+            async_zero_value(declaration.annotation(), declaration.location()) !=
+                nullptr;
+        if (hoistable || top_level_block) {
+          const std::string field = field_for(declaration.name());
+          names[declaration.name()] = field;
+          locals.push_back(AsyncHoistedLocal{&declaration, field});
+        }
+      }
+      walk_statement(*statement);
+    }
+    --depth;
+  };
+
+  walk_expression = [&](Expr* expression) {
+    if (expression == nullptr) return;
+    switch (expression->kind()) {
+      case Expr::Kind::Attempt: {
+        auto& attempt = static_cast<AttemptExpr&>(*expression);
+        walk_expression(attempt.subject_ref().get());
+        if (attempt.form() == AttemptForm::Grouped) {
+          // A grouped attempt is an expression, and an expression cannot suspend,
+          // so its bindings never cross an await: they stay local, and the scope
+          // keeps them from resolving to a machine field of the same name.
+          auto& shadow = block_bindings[&attempt.body_ref()];
+          collect_shadowed_names(attempt.body_ref(), shadow);
+        }
+        for (AttemptArm& arm : attempt.arms_mut()) {
+          if (arm.body) walk_statement(*arm.body);
+        }
+        return;
+      }
+      case Expr::Kind::Is:
+        walk_expression(static_cast<IsExpr&>(*expression).subject_ref().get());
+        return;
+      case Expr::Kind::Match: {
+        auto& match = static_cast<MatchExpr&>(*expression);
+        walk_expression(match.subject_ref().get());
+        for (MatchArm& arm : match.arms()) {
+          walk_expression(arm.guard.get());
+          walk_expression(arm.body.get());
+        }
+        return;
+      }
+      default:
+        return;
+    }
+  };
+
+  walk_statement = [&](Stmt& statement) {
+    switch (statement.kind()) {
+      case Stmt::Kind::Block:
+        walk_block(static_cast<BlockStmt&>(statement));
+        return;
+      case Stmt::Kind::If: {
+        auto& branch = static_cast<IfStmt&>(statement);
+        walk_expression(branch.condition_ref().get());
+        walk_block(*branch.then_branch_ref());
+        if (branch.has_else()) walk_statement(*branch.else_branch_ref());
+        return;
+      }
+      case Stmt::Kind::While: {
+        auto& loop = static_cast<WhileStmt&>(statement);
+        walk_expression(loop.condition_ref().get());
+        walk_block(*loop.body_ref());
+        return;
+      }
+      case Stmt::Kind::For: {
+        auto& loop = static_cast<ForStmt&>(statement);
+        if (loop.initializer_ref()) walk_statement(*loop.initializer_ref());
+        walk_expression(loop.condition_ref().get());
+        if (loop.step_ref()) walk_statement(*loop.step_ref());
+        walk_block(*loop.body_ref());
+        return;
+      }
+      case Stmt::Kind::ForIn: {
+        auto& loop = static_cast<ForInStmt&>(statement);
+        walk_expression(loop.container_ref().get());
+        walk_block(*loop.body_ref());
+        return;
+      }
+      case Stmt::Kind::DoWhile: {
+        auto& loop = static_cast<DoWhileStmt&>(statement);
+        walk_block(*loop.body_ref());
+        walk_expression(loop.condition_ref().get());
+        return;
+      }
+      case Stmt::Kind::Switch: {
+        auto& selector = static_cast<SwitchStmt&>(statement);
+        walk_expression(selector.subject_ref().get());
+        for (SwitchCase& arm : selector.cases()) {
+          if (arm.label) walk_expression(arm.label.get());
+          if (arm.body) walk_block(*arm.body);
+        }
+        return;
+      }
+      case Stmt::Kind::Label:
+        walk_statement(*static_cast<LabelStmt&>(statement).body_ref());
+        return;
+      case Stmt::Kind::Timeout: {
+        auto& region = static_cast<TimeoutStmt&>(statement);
+        walk_expression(region.duration_ref().get());
+        walk_block(*region.body_ref());
+        return;
+      }
+      case Stmt::Kind::TaskScope:
+        walk_block(*static_cast<TaskScopeStmt&>(statement).body_ref());
+        return;
+      case Stmt::Kind::StreamFor:
+        walk_block(*static_cast<StreamForStmt&>(statement).body_ref());
+        return;
+      case Stmt::Kind::VariableDeclaration:
+        walk_expression(
+            static_cast<VariableDeclarationStmt&>(statement).initializer_ref().get());
+        return;
+      case Stmt::Kind::Assignment: {
+        auto& assignment = static_cast<AssignmentStmt&>(statement);
+        walk_expression(assignment.target_ref().get());
+        walk_expression(assignment.value_ref().get());
+        return;
+      }
+      case Stmt::Kind::CompoundAssignment: {
+        auto& assignment = static_cast<CompoundAssignmentStmt&>(statement);
+        walk_expression(assignment.target_ref().get());
+        walk_expression(assignment.value_ref().get());
+        return;
+      }
+      case Stmt::Kind::Destructuring:
+        walk_expression(
+            static_cast<DestructuringStmt&>(statement).value_ref().get());
+        return;
+      case Stmt::Kind::Return:
+        walk_expression(static_cast<ReturnStmt&>(statement).value_ref().get());
+        return;
+      case Stmt::Kind::Expression:
+        walk_expression(static_cast<ExprStmt&>(statement).expr_ref().get());
+        return;
+      case Stmt::Kind::DeferredCleanup:
+        walk_expression(
+            static_cast<DeferredCleanupStmt&>(statement).expression_ref().get());
+        return;
+      case Stmt::Kind::Fallback:
+        walk_expression(static_cast<FallbackStmt&>(statement).value_ref().get());
+        return;
+      case Stmt::Kind::Resolve:
+        walk_expression(static_cast<ResolveStmt&>(statement).value_ref().get());
+        return;
+      case Stmt::Kind::Break:
+      case Stmt::Kind::Continue:
+      case Stmt::Kind::Goto:
+        return;
+    }
+  };
+
+  walk_block(body);
+}
+
 void desugar_async_function(FunctionDecl& function, Program& program,
                             DiagnosticEngine& diagnostics) {
   if (!function.has_body()) return;
@@ -880,6 +1127,9 @@ void desugar_async_function(FunctionDecl& function, Program& program,
   long long timeout_regions = 0;
   const auto where_of = [](const Stmt& statement) { return statement.location(); };
   std::vector<AsyncMachineField> extra_fields;
+  // Timed regions opened inside the innermost loop: a `break` or `continue`
+  // leaves the loop past the region's own exit, so the exit runs first.
+  std::vector<std::vector<std::string>> loop_timeouts;
 
   auto emit_await_suspension = [&](std::vector<StmtPtr>& out,
                                    const SourceLocation& where,
@@ -1111,15 +1361,21 @@ void desugar_async_function(FunctionDecl& function, Program& program,
                                bool allow_suspend) {
     for (StmtPtr& statement : in) {
       if (!statement) continue;
-      if (top_level && statement->kind() == Stmt::Kind::VariableDeclaration) {
+      if (statement->kind() == Stmt::Kind::VariableDeclaration) {
         auto& declaration = static_cast<VariableDeclarationStmt&>(*statement);
+        const auto discovered = declared_fields.find(&declaration);
+        if (discovered == declared_fields.end()) {
+          // A binding the desugarer emitted itself (a stream item) stays local.
+          out.push_back(std::move(statement));
+          continue;
+        }
+        const std::string& field = discovered->second;
         if (allow_suspend && declaration.initializer().kind() == Expr::Kind::Await) {
           auto& awaited = static_cast<AwaitExpr&>(*declaration.initializer_ref());
           if (const CallExpr* combinator =
                   combinator_call(awaited.operand_ref())) {
             expand_combinator(out, awaited.location(), *combinator,
-                              async_field(declaration.location(),
-                                          declaration.name()));
+                              async_field(declaration.location(), field));
             continue;
           }
           ExprPtr awaited_operand = std::move(awaited.operand_ref());
@@ -1235,9 +1491,11 @@ void desugar_async_function(FunctionDecl& function, Program& program,
       if (statement->kind() == Stmt::Kind::While) {
         auto& loop = static_cast<WhileStmt&>(*statement);
         auto new_body = std::make_unique<BlockStmt>(loop.body().location());
+        loop_timeouts.emplace_back();
         rewrite_statements(loop.body_ref()->statements(), new_body->statements(),
                            /*top_level=*/false, allow_suspend);
         loop.body_ref() = std::move(new_body);
+        loop_timeouts.pop_back();
         out.push_back(std::move(statement));
         continue;
       }
@@ -1314,8 +1572,11 @@ void desugar_async_function(FunctionDecl& function, Program& program,
             region.location(), async_field(region.location(), handle_field),
             std::make_unique<CallExpr>(region.location(), "task.__timeout_enter",
                                        std::move(enter_args))));
+        const bool in_loop = !loop_timeouts.empty();
+        if (in_loop) loop_timeouts.back().push_back(handle_field);
         rewrite_statements(region.body_ref()->statements(), out,
                            /*top_level=*/false, allow_suspend);
+        if (in_loop) loop_timeouts.back().pop_back();
         std::vector<ExprPtr> exit_args;
         exit_args.push_back(async_field(region.location(), handle_field));
         out.push_back(std::make_unique<ExprStmt>(
@@ -1331,18 +1592,57 @@ void desugar_async_function(FunctionDecl& function, Program& program,
       if (statement->kind() == Stmt::Kind::For) {
         auto& loop = static_cast<ForStmt&>(*statement);
         auto new_body = std::make_unique<BlockStmt>(loop.body().location());
+        loop_timeouts.emplace_back();
         rewrite_statements(loop.body_ref()->statements(), new_body->statements(),
                            /*top_level=*/false, /*allow_suspend=*/false);
         loop.body_ref() = std::move(new_body);
+        loop_timeouts.pop_back();
         out.push_back(std::move(statement));
         continue;
       }
       if (statement->kind() == Stmt::Kind::ForIn) {
         auto& loop = static_cast<ForInStmt&>(*statement);
         auto new_body = std::make_unique<BlockStmt>(loop.body().location());
+        loop_timeouts.emplace_back();
         rewrite_statements(loop.body_ref()->statements(), new_body->statements(),
                            /*top_level=*/false, /*allow_suspend=*/false);
+        loop_timeouts.pop_back();
         loop.body_ref() = std::move(new_body);
+        out.push_back(std::move(statement));
+        continue;
+      }
+      if (statement->kind() == Stmt::Kind::DoWhile) {
+        auto& loop = static_cast<DoWhileStmt&>(*statement);
+        auto new_body = std::make_unique<BlockStmt>(loop.body().location());
+        loop_timeouts.emplace_back();
+        rewrite_statements(loop.body_ref()->statements(), new_body->statements(),
+                           /*top_level=*/false, allow_suspend);
+        loop_timeouts.pop_back();
+        loop.body_ref() = std::move(new_body);
+        out.push_back(std::move(statement));
+        continue;
+      }
+      if (statement->kind() == Stmt::Kind::Break ||
+          statement->kind() == Stmt::Kind::Continue) {
+        // Leaving the loop leaves every timed region opened inside it: close them
+        // here, because the loop's own exit statement is not on this path.
+        if (!loop_timeouts.empty()) {
+          for (auto field = loop_timeouts.back().rbegin();
+               field != loop_timeouts.back().rend(); ++field) {
+            std::vector<ExprPtr> exit_args;
+            exit_args.push_back(async_field(statement->location(), *field));
+            out.push_back(std::make_unique<ExprStmt>(
+                statement->location(),
+                std::make_unique<CallExpr>(statement->location(),
+                                           "task.__timeout_exit",
+                                           std::move(exit_args))));
+            out.push_back(std::make_unique<AssignmentStmt>(
+                statement->location(), async_field(statement->location(), *field),
+                std::make_unique<IntegerLiteralExpr>(statement->location(), 0,
+                                                     std::string(),
+                                                     /*null_pointer=*/true)));
+          }
+        }
         out.push_back(std::move(statement));
         continue;
       }
