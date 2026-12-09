@@ -1822,29 +1822,54 @@ vector<TypeBound> Parser::parse_where_clause() {
 bool Parser::lookahead_generic_expr_args(size_t start_offset,
                                          size_t& after_greater_offset) const {
   if (peek(start_offset).kind != TokenKind::Less) return false;
+  // A generic call's '<' is attached to the name it follows. `a < b` is a
+  // comparison, so requiring adjacency is what keeps `f(a < b, c > (d))` from
+  // folding the argument list into the type arguments of `a<b, c>`.
+  const size_t open_index = position_ + start_offset;
+  if (open_index == 0) return false;
+  const Token& attached = tokens_[open_index - 1];
+  const Token& open = peek(start_offset);
+  if (attached.location.offset + attached.location.length != open.location.offset)
+    return false;
   int depth = 0;
+  int grouping = 0;
   size_t pos = start_offset;
   while (true) {
     const TokenKind kind = peek(pos).kind;
     if (kind == TokenKind::EndOfFile) return false;
-    if (kind == TokenKind::Less) {
-      ++depth;
-    } else if (kind == TokenKind::Greater) {
-      --depth;
-    } else if (kind == TokenKind::GreaterGreater) {
-      depth -= 2;
-      if (depth < 0) return false;
-    } else if (!(is_type_keyword(kind) || kind == TokenKind::Identifier ||
+    // Angle brackets inside parentheses, brackets or braces belong to a nested
+    // expression - a tuple type or an argument - and do not close this one.
+    if (grouping == 0) {
+      if (kind == TokenKind::Less) {
+        ++depth;
+      } else if (kind == TokenKind::Greater) {
+        --depth;
+      } else if (kind == TokenKind::GreaterGreater) {
+        depth -= 2;
+        if (depth < 0) return false;
+      }
+    }
+    if (!(is_type_keyword(kind) || kind == TokenKind::Identifier ||
                  kind == TokenKind::LParen || kind == TokenKind::RParen ||
                  kind == TokenKind::LBracket || kind == TokenKind::RBracket ||
                  kind == TokenKind::IntegerLiteral || kind == TokenKind::Comma ||
                  kind == TokenKind::Dot || kind == TokenKind::Star ||
                  kind == TokenKind::KwFn || kind == TokenKind::Arrow ||
-                 kind == TokenKind::KwFunction)) {
+                 kind == TokenKind::KwFunction || kind == TokenKind::Less ||
+                 kind == TokenKind::Greater ||
+                 kind == TokenKind::GreaterGreater)) {
       return false;
     }
+    if (kind == TokenKind::LParen || kind == TokenKind::LBracket ||
+        kind == TokenKind::LBrace) {
+      ++grouping;
+    } else if (kind == TokenKind::RParen || kind == TokenKind::RBracket ||
+               kind == TokenKind::RBrace) {
+      if (grouping == 0) return false;
+      --grouping;
+    }
     ++pos;
-    if (depth == 0) break;
+    if (depth == 0 && grouping == 0) break;
   }
   after_greater_offset = pos;
   if ((peek(pos).kind == TokenKind::Dot ||

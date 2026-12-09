@@ -364,6 +364,50 @@ TEST(ParserTest, QuestionDisambiguatesPropagationFromNestedConditionals) {
   ASSERT_EQ(static_cast<const CallExpr&>(label.lhs()).callee(), "result.propagate");
 }
 
+TEST(ParserTest, ComparisonArgumentsAreNotReadAsGenericCallTypeArguments) {
+  DiagnosticEngine diag;
+  SourceFile src("generic_lookahead.nrqba",
+                 "int function main() {\n"
+                 "  var a = 1;\n"
+                 "  var b = 2;\n"
+                 "  var c = 3;\n"
+                 "  var d = 4;\n"
+                 "  var compared = compare(a < b, c > (d));\n"
+                 "  var generic = identity<int>(a);\n"
+                 "  return 0;\n"
+                 "}");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+  Parser parser(std::move(tokens), diag);
+  auto program = parser.parse_program();
+
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(program != nullptr);
+  const BlockStmt& body = program->functions()[0]->body();
+
+  const auto& compared =
+      static_cast<const VariableDeclarationStmt&>(*body.statements()[4]);
+  ASSERT_EQ(compared.initializer().kind(), Expr::Kind::Call);
+  const auto& call = static_cast<const CallExpr&>(compared.initializer());
+  ASSERT_EQ(call.callee(), "compare");
+  ASSERT_EQ(call.arguments().size(), 2u);
+  ASSERT_EQ(call.arguments()[0]->kind(), Expr::Kind::Binary);
+  ASSERT_EQ(static_cast<const BinaryExpr&>(*call.arguments()[0]).op(),
+            BinaryOp::Less);
+  ASSERT_EQ(call.arguments()[1]->kind(), Expr::Kind::Binary);
+  ASSERT_EQ(static_cast<const BinaryExpr&>(*call.arguments()[1]).op(),
+            BinaryOp::Greater);
+  ASSERT_TRUE(call.type_arguments().empty());
+
+  // A name with no space keeps the type-argument reading.
+  const auto& generic =
+      static_cast<const VariableDeclarationStmt&>(*body.statements()[5]);
+  ASSERT_EQ(generic.initializer().kind(), Expr::Kind::Call);
+  const auto& generic_call = static_cast<const CallExpr&>(generic.initializer());
+  ASSERT_EQ(generic_call.callee(), "identity");
+  ASSERT_EQ(generic_call.type_arguments().size(), 1u);
+}
+
 TEST(ParserTest, ExternCallingConventionsParse) {
   DiagnosticEngine diag;
   SourceFile src(
