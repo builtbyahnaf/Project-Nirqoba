@@ -30,6 +30,9 @@ class Parser {
   bool match(TokenKind kind);
   Token advance();
   const Token& expect(TokenKind kind, std::string_view context);
+  // Maintains the delimiter nesting used to tell a conditional's `:` from one
+  // that closes an enclosing conditional or a `case` label.
+  void account_consumed_token(TokenKind kind);
 
   // Diagnostics.
   void error_at(const Token& token, std::string_view code, std::string message);
@@ -142,6 +145,11 @@ class Parser {
 
   std::vector<Token> tokens_;
   std::size_t position_ = 0;
+  // The delimiter nesting at each conditional true branch or `case` label whose
+  // terminating `:` has not been read yet. A `?` may only claim a colon once
+  // these enclosing constructs have theirs.
+  std::size_t delimiter_depth_ = 0;
+  std::vector<std::size_t> open_expression_colons_;
   // Set while a cast's target type is parsed: a trailing `*` is then a
   // multiplication operator when an operand follows it.
   bool cast_type_star_is_operator_ = false;

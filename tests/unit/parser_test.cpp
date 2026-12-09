@@ -304,6 +304,66 @@ TEST(ParserTest, CastStarIsMultiplicationAndExponentiationBindsToTheCast) {
       static_cast<const CastExpr&>(pointer.initializer()).target_type().is_pointer());
 }
 
+TEST(ParserTest, QuestionDisambiguatesPropagationFromNestedConditionals) {
+  DiagnosticEngine diag;
+  SourceFile src("question.nrqba",
+                 "int function main() {\n"
+                 "  var flag = true;\n"
+                 "  var a = 1;\n"
+                 "  var b = 2;\n"
+                 "  var c = 3;\n"
+                 "  var branch = flag ? step()? + 1 : 2;\n"
+                 "  var nested = a? ? b : c;\n"
+                 "  switch (a) {\n"
+                 "    case step()? + 1: { return 1; }\n"
+                 "    default: { return 0; }\n"
+                 "  }\n"
+                 "}");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+  Parser parser(std::move(tokens), diag);
+  auto program = parser.parse_program();
+
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(program != nullptr);
+  const BlockStmt& body = program->functions()[0]->body();
+
+  // `flag ? step()? + 1 : 2`: the inner `?` propagates and `+ 1` applies to its
+  // result, so the true branch is an addition whose left side is the
+  // propagation call.
+  const auto& branch =
+      static_cast<const VariableDeclarationStmt&>(*body.statements()[4]);
+  ASSERT_EQ(branch.initializer().kind(), Expr::Kind::Conditional);
+  const auto& conditional = static_cast<const ConditionalExpr&>(branch.initializer());
+  ASSERT_EQ(conditional.then_value().kind(), Expr::Kind::Binary);
+  const auto& sum = static_cast<const BinaryExpr&>(conditional.then_value());
+  ASSERT_EQ(sum.op(), BinaryOp::Add);
+  ASSERT_EQ(sum.lhs().kind(), Expr::Kind::Call);
+  ASSERT_EQ(static_cast<const CallExpr&>(sum.lhs()).callee(), "result.propagate");
+  ASSERT_EQ(conditional.else_value().kind(), Expr::Kind::IntegerLiteral);
+
+  // `a? ? b : c`: the first `?` propagates, the second opens the conditional.
+  const auto& nested =
+      static_cast<const VariableDeclarationStmt&>(*body.statements()[5]);
+  ASSERT_EQ(nested.initializer().kind(), Expr::Kind::Conditional);
+  const auto& inner = static_cast<const ConditionalExpr&>(nested.initializer());
+  ASSERT_EQ(inner.condition().kind(), Expr::Kind::Call);
+  ASSERT_EQ(static_cast<const CallExpr&>(inner.condition()).callee(),
+            "result.propagate");
+  ASSERT_EQ(inner.else_value().kind(), Expr::Kind::Name);
+
+  // `case step()? + 1:` keeps the case's own colon for the arm; the `?` still
+  // propagates instead of claiming it.
+  const auto& switch_stmt = static_cast<const SwitchStmt&>(*body.statements()[6]);
+  ASSERT_EQ(switch_stmt.cases().size(), 2u);
+  ASSERT_TRUE(switch_stmt.cases()[0].label != nullptr);
+  ASSERT_EQ(switch_stmt.cases()[0].label->kind(), Expr::Kind::Binary);
+  const auto& label = static_cast<const BinaryExpr&>(*switch_stmt.cases()[0].label);
+  ASSERT_EQ(label.op(), BinaryOp::Add);
+  ASSERT_EQ(label.lhs().kind(), Expr::Kind::Call);
+  ASSERT_EQ(static_cast<const CallExpr&>(label.lhs()).callee(), "result.propagate");
+}
+
 TEST(ParserTest, ExternCallingConventionsParse) {
   DiagnosticEngine diag;
   SourceFile src(

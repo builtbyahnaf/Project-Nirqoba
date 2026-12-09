@@ -144,15 +144,36 @@ const Token& Parser::previous() const {
 
 bool Parser::check(TokenKind kind) const { return peek().kind == kind; }
 
+void Parser::account_consumed_token(TokenKind kind) {
+  switch (kind) {
+    case TokenKind::LParen:
+    case TokenKind::LBracket:
+    case TokenKind::LBrace:
+      ++delimiter_depth_;
+      break;
+    case TokenKind::RParen:
+    case TokenKind::RBracket:
+    case TokenKind::RBrace:
+      if (delimiter_depth_ > 0) --delimiter_depth_;
+      break;
+    default:
+      break;
+  }
+}
+
 bool Parser::match(TokenKind kind) {
   if (!check(kind)) return false;
+  account_consumed_token(tokens_[position_].kind);
   ++position_;
   return true;
 }
 
 Token Parser::advance() {
   const Token token = peek();
-  if (position_ + 1 < tokens_.size()) ++position_;
+  if (position_ + 1 < tokens_.size()) {
+    account_consumed_token(token.kind);
+    ++position_;
+  }
   return token;
 }
 
@@ -179,7 +200,10 @@ const Token& Parser::expect(TokenKind kind, string_view context) {
     second.location.length = 1;
     return split_greater_;
   }
-  if (check(kind)) return tokens_[position_++];
+  if (check(kind)) {
+    account_consumed_token(tokens_[position_].kind);
+    return tokens_[position_++];
+  }
   error_at(peek(), diag::kExpectedToken,
            "expected '" + string(token_kind_name(kind)) + "' " + string(context) +
                ", found " + describe_token(peek()));
@@ -3692,7 +3716,11 @@ bool Parser::parse_switch_arm(SwitchCase& arm, bool& seen_default) {
       }
       expect(TokenKind::RParen, "to close 'case' pattern bindings");
     } else {
+      // The case label ends at the `:` this arm's expect reads below, so a `?`
+      // inside the label may not consume that colon as a conditional.
+      open_expression_colons_.push_back(delimiter_depth_);
       arm.label = parse_expression();
+      open_expression_colons_.pop_back();
     }
     expect(TokenKind::Colon, "after the 'case' value");
   } else {
@@ -3768,16 +3796,38 @@ bool Parser::question_opens_branch() const {
     case TokenKind::Pipe:
     case TokenKind::Caret:
     case TokenKind::KwAs:
+    // A branch value cannot start with another `?`, so the first one in
+    // `a? ? b : c` is a propagation.
+    case TokenKind::Question:
       return false;
     default:
       break;
   }
+  // A conditional needs a `:` of its own. A `case` label or an enclosing
+  // conditional at the same delimiter level has already reserved one, so this
+  // `?` may only open a branch once the scan finds more colons than those
+  // reserved. Otherwise the colon it reaches is the enclosing construct's and
+  // this `?` is a propagation: `cond ? f()? + 1 : 2` propagates `f()`.
+  std::size_t reserved = 0;
+  for (std::size_t depth : open_expression_colons_)
+    if (depth == delimiter_depth_) ++reserved;
+
   int depth = 0;
+  std::size_t colons = 0;
   for (std::size_t offset = 1; position_ + offset < tokens_.size(); ++offset) {
-    switch (peek(offset).kind) {
+    const TokenKind kind = peek(offset).kind;
+    switch (kind) {
       case TokenKind::LParen:
       case TokenKind::LBracket:
+        ++depth;
+        break;
       case TokenKind::LBrace:
+        // `{` after a `:` opens the scope a case label ends at, so the label
+        // expression cannot continue into it. Any other `{` is a struct
+        // literal and takes part in the expression.
+        if (depth == 0 && peek(offset - 1).kind == TokenKind::Colon) {
+          return false;
+        }
         ++depth;
         break;
       case TokenKind::RParen:
@@ -3787,7 +3837,7 @@ bool Parser::question_opens_branch() const {
         --depth;
         break;
       case TokenKind::Colon:
-        if (depth == 0) return true;
+        if (depth == 0 && ++colons > reserved) return true;
         break;
       case TokenKind::Semicolon:
       case TokenKind::Comma:
@@ -3806,10 +3856,11 @@ ExprPtr Parser::parse_conditional() {
   if (!condition) return condition;
   if (!check(TokenKind::Question) || !question_opens_branch()) return condition;
   const Token question = advance();
-  // The true branch runs to the `:` that belongs to this `?`, so it is parsed as
-  // a full expression; the false branch is again conditional, which makes the
-  // operator right-associative.
+  // While the true branch is parsed, the `:` that closes it is reserved: an
+  // inner `?` may not claim it unless it has a colon of its own first.
+  open_expression_colons_.push_back(delimiter_depth_);
   ExprPtr then_value = parse_expression();
+  open_expression_colons_.pop_back();
   expect(TokenKind::Colon, "before the false branch of the conditional");
   ExprPtr else_value = parse_expression();
   return make_unique<ConditionalExpr>(question.location, move(condition),
