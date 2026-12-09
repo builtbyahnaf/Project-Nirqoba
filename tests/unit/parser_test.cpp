@@ -408,6 +408,53 @@ TEST(ParserTest, ComparisonArgumentsAreNotReadAsGenericCallTypeArguments) {
   ASSERT_EQ(generic_call.type_arguments().size(), 1u);
 }
 
+TEST(ParserTest, TypeFirstForLoopAndPointerDeclarationsParse) {
+  DiagnosticEngine diag;
+  SourceFile src("type_first.nrqba",
+                 "int function main() {\n"
+                 "  var x = 2;\n"
+                 "  var y = 3;\n"
+                 "  x * y;\n"
+                 "  Node* p = null;\n"
+                 "  for (int i = 0; i < 3; i += 1) { }\n"
+                 "  return 0;\n"
+                 "}");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+  Parser parser(std::move(tokens), diag);
+  auto program = parser.parse_program();
+
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(program != nullptr);
+  const BlockStmt& body = program->functions()[0]->body();
+
+  // A multiplication expression statement stays an expression; only a
+  // following initializer makes the star part of a declared pointer type.
+  const auto& product = static_cast<const ExprStmt&>(*body.statements()[2]);
+  ASSERT_EQ(product.expr().kind(), Expr::Kind::Binary);
+  ASSERT_EQ(static_cast<const BinaryExpr&>(product.expr()).op(),
+            BinaryOp::Multiply);
+
+  const auto& pointer =
+      static_cast<const VariableDeclarationStmt&>(*body.statements()[3]);
+  ASSERT_EQ(pointer.name(), "p");
+  ASSERT_TRUE(pointer.has_annotation());
+  ASSERT_TRUE(pointer.annotation().is_pointer());
+
+  // `for (int i = 0; ...)` is the same type-first declaration a statement
+  // allows, so the loop initializer is a variable declaration rather than an
+  // expression starting with the type name.
+  const auto& loop = static_cast<const ForStmt&>(*body.statements()[4]);
+  ASSERT_TRUE(loop.has_initializer());
+  ASSERT_EQ(loop.initializer()->kind(), Stmt::Kind::VariableDeclaration);
+  const auto& counter =
+      static_cast<const VariableDeclarationStmt&>(*loop.initializer());
+  ASSERT_EQ(counter.name(), "i");
+  ASSERT_TRUE(counter.annotation().is_int());
+  ASSERT_TRUE(loop.has_condition());
+  ASSERT_TRUE(loop.has_step());
+}
+
 TEST(ParserTest, ExternCallingConventionsParse) {
   DiagnosticEngine diag;
   SourceFile src(

@@ -3232,6 +3232,15 @@ std::size_t Parser::skip_type_tokens(std::size_t offset) const {
       if (depth == 0) break;
     }
   }
+  // The legacy pointer suffix `T*` (and `T**`) belongs to the type. It is only
+  // read when a declared name and an initializer follow, so `x * y;` stays a
+  // multiplication expression statement.
+  std::size_t stars = 0;
+  while (peek(offset + stars).kind == TokenKind::Star) ++stars;
+  if (stars > 0 && peek(offset + stars).kind == TokenKind::Identifier &&
+      peek(offset + stars + 1).kind == TokenKind::Equal) {
+    offset += stars;
+  }
   return offset;
 }
 
@@ -3463,6 +3472,8 @@ StmtPtr Parser::parse_for() {
   StmtPtr initializer = nullptr;
   if (check(TokenKind::KwLet) || check(TokenKind::KwVar) || check(TokenKind::KwConst)) {
     initializer = parse_variable_declaration();
+  } else if (starts_type_first_declaration()) {
+    initializer = parse_type_first_declaration(false, BindingKind::Var);
   } else if (match(TokenKind::Semicolon)) {
     initializer = nullptr;
   } else {
