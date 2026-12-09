@@ -259,6 +259,51 @@ TEST(ParserTest, NestedGenericClosersDoNotInvalidateParserReferences) {
   ASSERT_EQ(init.type_arguments()[0].generic_base_name(), "Pair");
 }
 
+TEST(ParserTest, CastStarIsMultiplicationAndExponentiationBindsToTheCast) {
+  DiagnosticEngine diag;
+  SourceFile src("cast_star.nrqba",
+                 "int function main() {\n"
+                 "  var x = 3;\n"
+                 "  var multiplied = x as int * 2;\n"
+                 "  var squared = x as int ** 2;\n"
+                 "  var pointer = x as int*;\n"
+                 "  return 0;\n"
+                 "}");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+  Parser parser(std::move(tokens), diag);
+  auto program = parser.parse_program();
+
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(program != nullptr);
+  const BlockStmt& body = program->functions()[0]->body();
+
+  const auto& multiplied =
+      static_cast<const VariableDeclarationStmt&>(*body.statements()[1]);
+  ASSERT_EQ(multiplied.initializer().kind(), Expr::Kind::Binary);
+  const auto& product = static_cast<const BinaryExpr&>(multiplied.initializer());
+  ASSERT_EQ(product.op(), BinaryOp::Multiply);
+  ASSERT_EQ(product.lhs().kind(), Expr::Kind::Cast);
+  ASSERT_TRUE(static_cast<const CastExpr&>(product.lhs()).target_type().is_int());
+  ASSERT_EQ(product.rhs().kind(), Expr::Kind::IntegerLiteral);
+
+  const auto& squared =
+      static_cast<const VariableDeclarationStmt&>(*body.statements()[2]);
+  ASSERT_EQ(squared.initializer().kind(), Expr::Kind::Binary);
+  const auto& power = static_cast<const BinaryExpr&>(squared.initializer());
+  ASSERT_EQ(power.op(), BinaryOp::Exponentiate);
+  ASSERT_EQ(power.lhs().kind(), Expr::Kind::Cast);
+  ASSERT_TRUE(static_cast<const CastExpr&>(power.lhs()).target_type().is_int());
+
+  // With no operand after the star, the legacy `T*` suffix still names a
+  // pointer cast.
+  const auto& pointer =
+      static_cast<const VariableDeclarationStmt&>(*body.statements()[3]);
+  ASSERT_EQ(pointer.initializer().kind(), Expr::Kind::Cast);
+  ASSERT_TRUE(
+      static_cast<const CastExpr&>(pointer.initializer()).target_type().is_pointer());
+}
+
 TEST(ParserTest, ExternCallingConventionsParse) {
   DiagnosticEngine diag;
   SourceFile src(

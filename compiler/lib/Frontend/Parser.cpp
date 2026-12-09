@@ -75,6 +75,40 @@ bool is_type_keyword(TokenKind kind) {
   }
 }
 
+// A token that can begin the operand after a binary operator. Used by the cast
+// type parser to tell a pointer suffix from multiplication: `x as int * 2`
+// multiplies, while `x as Node*` names a pointer because nothing follows the
+// star that could be an operand.
+bool starts_expression_operand(TokenKind kind) {
+  switch (kind) {
+    case TokenKind::IntegerLiteral:
+    case TokenKind::FloatLiteral:
+    case TokenKind::CharLiteral:
+    case TokenKind::StringLiteral:
+    case TokenKind::Identifier:
+    case TokenKind::LParen:
+    case TokenKind::LBracket:
+    case TokenKind::Plus:
+    case TokenKind::Minus:
+    case TokenKind::Bang:
+    case TokenKind::Tilde:
+    case TokenKind::Amp:
+    case TokenKind::Star:
+    case TokenKind::StarStar:
+    case TokenKind::PlusPlus:
+    case TokenKind::MinusMinus:
+    case TokenKind::KwAwait:
+    case TokenKind::KwFn:
+    case TokenKind::KwMatch:
+    case TokenKind::KwTrue:
+    case TokenKind::KwFalse:
+    case TokenKind::KwPrint:
+      return true;
+    default:
+      return false;
+  }
+}
+
 }  // namespace
 
 string_view phase_for_keyword(TokenKind kind) {
@@ -2821,13 +2855,18 @@ Type Parser::parse_type_annotation() {
     base_type = suffix->dynamic ? Type::dynamic_array_type(base_type)
                                 : Type::array_type(base_type, suffix->length);
   }
-  while (match(TokenKind::Star)) {
+  while (check(TokenKind::Star)) {
+    // In an expression cast `x as int * 2` the star is multiplication, not a
+    // legacy `T*` suffix: only a star with no operand after it can name a
+    // pointer type there.
+    if (cast_type_star_is_operator_ && starts_expression_operand(peek(1).kind))
+      break;
+    advance();
     base_type = Type::pointer_type(base_type);
   }
 
   return base_type;
 }
-
 unique_ptr<BlockStmt> Parser::parse_block() {
   const Token open = advance();
   auto block = make_unique<BlockStmt>(open.location);
@@ -3963,8 +4002,18 @@ ExprPtr Parser::parse_cast() {
   ExprPtr lhs = parse_unary();
   while (check(TokenKind::KwAs)) {
     const Token as_tok = advance();
+    const bool previous_cast_star = cast_type_star_is_operator_;
+    cast_type_star_is_operator_ = true;
     const Type target = parse_type_annotation();
+    cast_type_star_is_operator_ = previous_cast_star;
     lhs = make_unique<CastExpr>(as_tok.location, move(lhs), target);
+  }
+  // Exponentiation binds tighter than a cast's source but looser than a cast
+  // itself, so `x as int ** 2` is `(x as int) ** 2` rather than an error.
+  if (check(TokenKind::StarStar)) {
+    const Token op_tok = advance();
+    lhs = make_unique<BinaryExpr>(op_tok.location, BinaryOp::Exponentiate,
+                                  move(lhs), parse_unary());
   }
   return lhs;
 }

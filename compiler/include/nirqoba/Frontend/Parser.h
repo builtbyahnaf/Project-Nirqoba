@@ -142,6 +142,9 @@ class Parser {
 
   std::vector<Token> tokens_;
   std::size_t position_ = 0;
+  // Set while a cast's target type is parsed: a trailing `*` is then a
+  // multiplication operator when an operand follows it.
+  bool cast_type_star_is_operator_ = false;
   // The first '>' produced by splitting a lexer `>>` token. The vector slot
   // holds the second '>' so no insertion (and no reallocation) is needed.
   Token split_greater_;
