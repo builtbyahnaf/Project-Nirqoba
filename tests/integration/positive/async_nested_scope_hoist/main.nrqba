@@ -1,0 +1,33 @@
+// A binding declared inside an `if`, a loop or a timed region is still alive
+// when the body resumes after an await. It has to live in the machine frame,
+// because the resume jumps straight past its declaration.
+async int function nested_scopes() {
+    int total = 0;
+    if (total == 0) {
+        int from_if = 7;
+        await task.sleep(1);
+        total = total + from_if;
+    }
+    int i = 0;
+    while (i < 2) {
+        int from_loop = i + 1;
+        await task.sleep(1);
+        total = total + from_loop;
+        i = i + 1;
+    }
+    with_timeout(5000) {
+        int from_timeout = 3;
+        await task.sleep(1);
+        total = total + from_timeout;
+    }
+    return total;
+}
+
+int function main() {
+    task_scope {
+        Task<int> job = launch nested_scopes();
+        print(await job);
+    }
+    print(task.active_count());
+    return 0;
+}

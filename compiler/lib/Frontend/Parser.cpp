@@ -415,11 +415,38 @@ ExprPtr async_zero_value(const Type& type, const SourceLocation& location) {
 // became, so the body keeps reading and writing the names it was written with.
 class AsyncBindingRewriter {
  public:
-  explicit AsyncBindingRewriter(std::unordered_set<std::string> hoisted)
-      : hoisted_(std::move(hoisted)) {}
+  AsyncBindingRewriter(
+      const std::unordered_map<const BlockStmt*,
+                               std::unordered_map<std::string, std::string>>& block_bindings,
+      std::unordered_set<std::string> hoisted)
+      : block_bindings_(block_bindings), hoisted_(std::move(hoisted)) {}
+
+  // Parameters are hoisted into fields of the same name, and they are in scope
+  // for the whole body, so they sit below every block scope.
+  void set_parameter_fields(std::unordered_map<std::string, std::string> fields) {
+    parameter_fields_ = std::move(fields);
+  }
 
   void rewrite_block(BlockStmt& block) {
+    const auto found = block_bindings_.find(&block);
+    scopes_.push_back(found == block_bindings_.end() ? nullptr : &found->second);
     for (StmtPtr& statement : block.statements()) rewrite_statement(statement);
+    scopes_.pop_back();
+  }
+
+  // The field a name was hoisted into, or null when this scope's name is not a
+  // machine binding here: a match arm's payload, or an inner declaration the
+  // enclosing scope cannot see.
+  const std::string* hoisted_field(const std::string& name) const {
+    for (auto scope = scopes_.rbegin(); scope != scopes_.rend(); ++scope) {
+      if (*scope == nullptr) continue;
+      const auto found = (*scope)->find(name);
+      if (found == (*scope)->end()) continue;
+      return found->second.empty() ? nullptr : &found->second;
+    }
+    const auto parameter = parameter_fields_.find(name);
+    if (parameter != parameter_fields_.end()) return &parameter->second;
+    return nullptr;
   }
 
   void rewrite_statement(StmtPtr& statement) {
@@ -642,6 +669,10 @@ class AsyncBindingRewriter {
   }
 
  private:
+  const std::unordered_map<const BlockStmt*,
+                           std::unordered_map<std::string, std::string>>& block_bindings_;
+  std::vector<const std::unordered_map<std::string, std::string>*> scopes_;
+  std::unordered_map<std::string, std::string> parameter_fields_;
   std::unordered_set<std::string> hoisted_;
 };
 
@@ -701,9 +732,18 @@ void desugar_async_function(FunctionDecl& function, Program& program,
         parameter.borrowed, parameter.mutable_borrow});
     hoisted.insert(parameter.name);
   }
-  for (const StmtPtr& statement : function.body_ref().statements()) {
-    if (!statement || statement->kind() != Stmt::Kind::VariableDeclaration) continue;
-    const auto& declaration = static_cast<const VariableDeclarationStmt&>(*statement);
+  std::unordered_map<const BlockStmt*,
+                     std::unordered_map<std::string, std::string>>
+      block_bindings;
+  std::unordered_map<const VariableDeclarationStmt*, std::string> declared_fields;
+  std::vector<AsyncHoistedLocal> locals;
+  {
+    std::unordered_set<std::string> used_fields;
+    for (const AsyncMachineField& field : fields) used_fields.insert(field.name);
+    collect_async_locals(function.body_ref(), used_fields, block_bindings, locals);
+  }
+  for (const AsyncHoistedLocal& local : locals) {
+    const VariableDeclarationStmt& declaration = *local.declaration;
     if (!declaration.has_annotation() ||
         !async_zero_value(declaration.annotation(), declaration.location())) {
       diagnostics.error(
@@ -713,10 +753,10 @@ void desugar_async_function(FunctionDecl& function, Program& program,
       supported = false;
       continue;
     }
-    fields.push_back(AsyncMachineField{declaration.name(), declaration.annotation(),
+    declared_fields.emplace(&declaration, local.field);
+    fields.push_back(AsyncMachineField{local.field, declaration.annotation(),
                                        async_zero_value(declaration.annotation(),
                                                         declaration.location())});
-    hoisted.insert(declaration.name());
   }
   if (has_result && !async_zero_value(result_type, location)) {
     diagnostics.error(diag::kAsyncUnsupported, location,
@@ -732,9 +772,16 @@ void desugar_async_function(FunctionDecl& function, Program& program,
   std::vector<std::string> hoisted_task_fields;
   for (const AsyncMachineField& field : fields) {
     hoisted_types.emplace(field.name, field.type);
+    hoisted.insert(field.name);
     if (field.type.is_task()) hoisted_task_fields.push_back(field.name);
   }
-  AsyncBindingRewriter binding_rewriter(hoisted);
+  AsyncBindingRewriter binding_rewriter(block_bindings, hoisted);
+  {
+    std::unordered_map<std::string, std::string> parameter_fields;
+    for (const Parameter& parameter : function.parameters())
+      parameter_fields.emplace(parameter.name, parameter.name);
+    binding_rewriter.set_parameter_fields(std::move(parameter_fields));
+  }
 
   BlockStmt& body = function.body_ref();
   std::vector<StmtPtr>& statements = body.statements();
@@ -1037,15 +1084,14 @@ void desugar_async_function(FunctionDecl& function, Program& program,
             continue;
           }
           ExprPtr awaited_operand = std::move(awaited.operand_ref());
-                  emit_await_suspension(
+          emit_await_suspension(
               out, awaited.location(), std::move(awaited_operand),
-              async_field(declaration.location(), declaration.name()),
+              async_field(declaration.location(), field),
               declaration.annotation());
           continue;
         }
         out.push_back(std::make_unique<AssignmentStmt>(
-            declaration.location(),
-            async_field(declaration.location(), declaration.name()),
+            declaration.location(), async_field(declaration.location(), field),
             std::move(declaration.initializer_ref())));
         continue;
       }
@@ -1069,7 +1115,6 @@ void desugar_async_function(FunctionDecl& function, Program& program,
             continue;
           }
           ExprPtr awaited_operand = std::move(awaited.operand_ref());
-          binding_rewriter.rewrite_expression(awaited_operand);
           emit_await_suspension(out, awaited.location(),
                                 std::move(awaited_operand),
                                 std::move(assignment.target_ref()), expected);

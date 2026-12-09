@@ -1,0 +1,23 @@
+// An inner declaration that reuses an outer name must not share the outer
+// binding's machine field. Both are read across an await, and each keeps its own
+// value: the outer 1 and the inner 10.
+async int function shadowed() {
+    int value = 1;
+    int total = 0;
+    {
+        int value = 10;
+        await task.sleep(1);
+        total = total + value;
+    }
+    await task.sleep(1);
+    total = total + value;
+    return total;
+}
+
+int function main() {
+    task_scope {
+        Task<int> job = launch shadowed();
+        print(await job);
+    }
+    return 0;
+}
