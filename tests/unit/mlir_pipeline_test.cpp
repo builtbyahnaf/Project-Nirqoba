@@ -1635,8 +1635,13 @@ int function main() {
 
   const std::size_t call = printed.find("nrq_memory_reallocate");
   ASSERT_TRUE(call != std::string::npos);
+  // The branch must test the returned pointer against null on the shipped code
+  // path; a constant condition would preserve the original bug's behaviour.
+  const std::size_t null_test = printed.find("llvm.icmp \"ne\"", call);
+  ASSERT_TRUE(null_test != std::string::npos);
   const std::size_t guard = printed.find("llvm.cond_br", call);
   ASSERT_TRUE(guard != std::string::npos);
+  ASSERT_TRUE(null_test < guard);
   const std::size_t unregister = printed.find("nrq_gc_root_unregister", call);
   ASSERT_TRUE(unregister != std::string::npos);
   // The unregistration is inside the branch the null test guards, never in the
