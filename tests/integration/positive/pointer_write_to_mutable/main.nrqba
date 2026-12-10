@@ -1,0 +1,23 @@
+// The mutability that matters for `*p` belongs to the storage `p` addresses,
+// not to the pointer binding: a `let` pointer into a `var` is writable, and a
+// field projected through it inherits the same permission.
+struct Point {
+    int x;
+    int y;
+}
+
+int function main() {
+    var x = 1;
+    let p = &x;
+    *p = 2;
+    *p += 3;
+    print(x);
+
+    var point = Point { x: 10, y: 20 };
+    let q = &point;
+    (*q).x = 11;
+    (*q).y = 22;
+    print(point.x);
+    print(point.y);
+    return 0;
+}

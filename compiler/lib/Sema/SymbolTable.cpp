@@ -308,6 +308,17 @@ bool SymbolTable::refine_conditional_borrow(const string& name) {
   return false;
 }
 
+void SymbolTable::set_pointee_immutable(const string& name,
+                                        bool pointee_immutable) {
+  for (auto scope = scopes_.rbegin(); scope != scopes_.rend(); ++scope) {
+    auto found = scope->find(name);
+    if (found != scope->end()) {
+      found->second.pointee_immutable = pointee_immutable;
+      return;
+    }
+  }
+}
+
 void SymbolTable::set_pointer_ownership(const string& name,
                                         bool owns_allocation, bool borrowed,
                                         bool mutable_borrow,

@@ -87,6 +87,12 @@ struct Symbol {
   std::string cleanup_callee;
   bool borrowed = false;
   bool mutable_borrow = false;
+  // True when this pointer was produced by `&` on a binding that cannot be
+  // mutated (`let`, an immutable parameter). The pointee's mutability belongs
+  // to the binding the address was taken from, not to the pointer binding, so
+  // `*p = ...` must be judged against this flag rather than against `p`'s own
+  // declaration.
+  bool pointee_immutable = false;
   // True when this binding was introduced by an explicit borrow contract
   // (`borrow` parameter, returned borrow, or borrowed field), rather than a raw
   // address-of pointer. Only explicit immutable borrows are read-only.
@@ -195,6 +201,9 @@ class SymbolTable {
   // A non-null branch can discharge a conditional borrow only when the absence
   // path is known null. Returns true when the binding became definite.
   bool refine_conditional_borrow(const std::string& name);
+  // Records whether the storage a pointer binding addresses may be mutated.
+  // Rebinding a pointer to a different address-of expression replaces it.
+  void set_pointee_immutable(const std::string& name, bool pointee_immutable);
   void set_pointer_ownership(const std::string& name, bool owns_allocation,
                              bool borrowed, bool mutable_borrow,
                              bool shared_allocation = false,

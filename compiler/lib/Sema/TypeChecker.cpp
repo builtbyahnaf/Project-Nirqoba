@@ -3412,6 +3412,17 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
                 find_borrow_paths(declaration.initializer());
             symbol.cleanup_callee = origin->cleanup_callee;
           }
+          // Writing through the new pointer mutates the object the address was
+          // taken from. `&*p` re-addresses that object, so it inherits the
+          // pointer's pointee mutability instead of p's own binding kind.
+          const auto& address_expr =
+              static_cast<const UnaryExpr&>(declaration.initializer());
+          const bool re_address =
+              address_expr.operand().kind() == Expr::Kind::Unary &&
+              static_cast<const UnaryExpr&>(address_expr.operand()).op() ==
+                  UnaryOp::Dereference;
+          symbol.pointee_immutable =
+              re_address ? origin->pointee_immutable : !origin->is_mutable();
         }
       }
     }
@@ -3547,6 +3558,8 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
                      contains_owned_array(source->type) ||
                      source->type.is_dynamic_array())) {
         symbol.allocation_id = source->allocation_id;
+        // Copying a pointer copies the mutability of the storage it addresses.
+        symbol.pointee_immutable = source->pointee_immutable;
         if (source->borrowed) {
           if (!source->borrow_targets.empty()) {
             diagnostics_.error(diag::kTypeMismatch,
@@ -3942,6 +3955,47 @@ bool TypeChecker::write_through_immutable_borrow(const Expr& target,
     return false;
   };
   return inspect(*pointer);
+}
+
+bool TypeChecker::write_through_immutable_pointer(const Expr& target,
+                                                  string& subject) const {
+  // The pointer being written through is the operand of the outermost
+  // dereference, the base of an index, or the dereferenced base of a field
+  // projection: `*p`, `p[i]`, `(*p).field` and `p[0].field`.
+  const Expr* pointer = nullptr;
+  if (target.kind() == Expr::Kind::Unary) {
+    const auto& unary = static_cast<const UnaryExpr&>(target);
+    if (unary.op() == UnaryOp::Dereference) pointer = &unary.operand();
+  } else if (target.kind() == Expr::Kind::Index) {
+    pointer = &static_cast<const IndexExpr&>(target).base();
+  } else if (target.kind() == Expr::Kind::MemberAccess) {
+    const Expr* current = &target;
+    while (current->kind() == Expr::Kind::MemberAccess) {
+      const auto& member = static_cast<const MemberAccessExpr&>(*current);
+      if (member.is_deref_access()) {
+        pointer = &member.base();
+        break;
+      }
+      current = &member.base();
+      if (current->kind() == Expr::Kind::Unary &&
+          static_cast<const UnaryExpr&>(*current).op() == UnaryOp::Dereference) {
+        pointer = &static_cast<const UnaryExpr&>(*current).operand();
+        break;
+      }
+    }
+  }
+  if (pointer == nullptr) return false;
+  // A projection through a pointer still names storage in the pointee; unwrap
+  // nested dereferences so `**pp` is judged by the pointer it finally uses.
+  while (pointer->kind() == Expr::Kind::Unary &&
+         static_cast<const UnaryExpr&>(*pointer).op() == UnaryOp::Dereference)
+    pointer = &static_cast<const UnaryExpr&>(*pointer).operand();
+  if (pointer->kind() != Expr::Kind::Name) return false;
+  const Symbol* symbol =
+      symbols_.lookup(static_cast<const NameExpr&>(*pointer).name());
+  if (symbol == nullptr || !symbol->pointee_immutable) return false;
+  subject = symbol->borrow_owner.empty() ? symbol->name : symbol->borrow_owner;
+  return true;
 }
 
 bool TypeChecker::borrowed_field_pointer(const Expr& expression,
@@ -4550,6 +4604,16 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
                   "'; declare it 'borrow mut'"
             : "cannot write through immutable borrowed pointer '" +
                   immutable_subject + "'");
+    return;
+  }
+  string immutable_pointee;
+  if (write_through_immutable_pointer(assignment.target(),
+                                      immutable_pointee)) {
+    diagnostics_.error(
+        diag::kImmutableAssignment, assignment.target().location(),
+        "cannot write through a pointer to '" + immutable_pointee +
+            "', which was declared immutable; declare it with 'var' to mutate "
+            "it");
     return;
   }
 
@@ -5259,6 +5323,21 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
                                    mutable_borrow, shared_allocation, cleanup_callee,
                                    borrow_owner, borrow_paths, explicit_borrow,
                                    manual_allocation);
+    bool pointee_immutable = false;
+    if (address_of_value && borrow_origin != nullptr) {
+      const auto& address_expr =
+          static_cast<const UnaryExpr&>(assignment.value());
+      const bool re_address =
+          address_expr.operand().kind() == Expr::Kind::Unary &&
+          static_cast<const UnaryExpr&>(address_expr.operand()).op() ==
+              UnaryOp::Dereference;
+      pointee_immutable = re_address ? borrow_origin->pointee_immutable
+                                     : !borrow_origin->is_mutable();
+    } else if (assignment.value().kind() == Expr::Kind::Name &&
+               source != nullptr) {
+      pointee_immutable = source->pointee_immutable;
+    }
+    symbols_.set_pointee_immutable(assignment.name(), pointee_immutable);
     symbols_.set_definitely_null(
         assignment.name(), is_null_pointer_literal(assignment.value()));
     assignment.set_cleanup_callee(cleanup_callee);
@@ -5291,6 +5370,16 @@ void TypeChecker::check_compound_assignment(CompoundAssignmentStmt& assignment) 
                   "'; declare it 'borrow mut'"
             : "cannot write through immutable borrowed pointer '" +
                   immutable_subject + "'");
+    return;
+  }
+  string immutable_pointee;
+  if (write_through_immutable_pointer(assignment.target(),
+                                      immutable_pointee)) {
+    diagnostics_.error(
+        diag::kImmutableAssignment, assignment.target().location(),
+        "cannot write through a pointer to '" + immutable_pointee +
+            "', which was declared immutable; declare it with 'var' to mutate "
+            "it");
     return;
   }
 
@@ -7735,6 +7824,14 @@ Type TypeChecker::check_expression(Expr& expr) {
                           immutable_subject + "'; declare it 'borrow mut'"
                     : "cannot write through immutable borrowed pointer '" +
                           immutable_subject + "'");
+            type = Type::error();
+          } else if (write_through_immutable_pointer(
+                         unary.operand(), immutable_subject)) {
+            diagnostics_.error(
+                diag::kImmutableAssignment, unary.location(),
+                "cannot write through a pointer to '" + immutable_subject +
+                    "', which was declared immutable; declare it with 'var' to "
+                    "mutate it");
             type = Type::error();
           } else if (symbol == nullptr && operand_kind == Expr::Kind::Name &&
                      static_cast<const NameExpr&>(unary.operand()).folded_constant().is_valid()) {

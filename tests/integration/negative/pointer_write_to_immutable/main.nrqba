@@ -1,0 +1,9 @@
+// `&x` borrows x's storage; it does not make that storage mutable. Writing
+// through the pointer is therefore the same mutation `x = 2` would be, and an
+// immutable `let` rejects it even when the pointer itself was bound with `let`.
+int function main() {
+    let x = 1;
+    let p = &x;
+    *p = 2;
+    return x;
+}
