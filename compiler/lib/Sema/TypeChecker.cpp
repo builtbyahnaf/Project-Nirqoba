@@ -8321,6 +8321,10 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
   canonical += ">";
 
   if (const StructInfo* existing = find_struct(canonical)) {
+    // The instance may have been built by struct field validation, before the
+    // generic impl blocks were catalogued: no clone was made then. Ask again
+    // here, so a later `let Box<int>` still finds `size()` and `drop()`.
+    instantiate_generic_impls(info.name, canonical, type_args);
     if (active.count(canonical) != 0) {
       if (!behind_pointer) {
         diagnostics_.error(diag::kTypeMismatch, location,
@@ -9124,6 +9128,20 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
                                             const std::vector<Type>& type_args) {
   // One pass per concrete target: the caller walks the instance list in order,
   // and a target is cloned once however many times the program names it.
+  //
+  // A target can be built before its impl blocks are known: a struct field
+  // (`Box<int> inner;`) instantiates it during catalog validation, before
+  // `check_impls` reads `impl<T> Sized for Box<T>`. Marking the target then
+  // would hide it from every later walk, so a target is remembered only once an
+  // impl block for it exists.
+  bool has_impl = false;
+  for (const auto& entry : generic_impls_) {
+    if (entry.second.target_name == base) {
+      has_impl = true;
+      break;
+    }
+  }
+  if (!has_impl) return;
   if (!instantiated_generic_impl_targets_.insert(canonical).second) return;
   for (const auto& entry : generic_impls_) {
     const GenericImplInfo& info = entry.second;

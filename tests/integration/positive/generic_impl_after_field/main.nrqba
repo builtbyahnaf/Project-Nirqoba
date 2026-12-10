@@ -1,0 +1,38 @@
+// `Holder`'s field instantiates `Box<int>` while the struct catalog is
+// validated, before `check_impls` reads `impl<T> Sized for Box<T>`. No clone was
+// made then, so the instance has to ask again: a later `Box<int>` in a body must
+// still find `size()` and run the destructor its `impl<T> Drop` block declares.
+interface Sized {
+    int function size();
+}
+
+struct Box<T> {
+    T value;
+    int count;
+}
+
+impl<T> Sized for Box<T> {
+    int function size() {
+        return self.count;
+    }
+}
+
+impl<T> Drop for Box<T> {
+    void function drop() {
+        print("box");
+    }
+}
+
+struct Holder {
+    Box<int> inner;
+}
+
+int function main() {
+    let Box<int> direct = Box<int> { value: 1, count: 4 };
+    print(direct.size());
+    {
+        let Box<int> second = Box<int> { value: 2, count: 5 };
+        print(second.size());
+    }
+    return 0;
+}
