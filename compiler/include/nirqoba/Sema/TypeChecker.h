@@ -748,9 +748,29 @@ class TypeChecker {
     Type expected_value_type;
     Type expected_result_type;
     std::string checked_module;
+    SymbolTable symbols;
+    std::vector<EnclosingFrame> enclosing_frames;
+    std::vector<ActiveClosure> active_closures;
+    std::string current_module;
   };
   FunctionStateSnapshot capture_function_state() const;
   void restore_function_state(FunctionStateSnapshot& state);
+
+  // Puts the enclosing function's state back on every exit path, including an
+  // early return such as a foreign declaration: an instance is checked while its
+  // caller is still being checked, and the caller must be left untouched.
+  class FunctionStateGuard {
+   public:
+    explicit FunctionStateGuard(TypeChecker& checker)
+        : checker_(checker), state_(checker.capture_function_state()) {}
+    ~FunctionStateGuard() { checker_.restore_function_state(state_); }
+    FunctionStateGuard(const FunctionStateGuard&) = delete;
+    FunctionStateGuard& operator=(const FunctionStateGuard&) = delete;
+
+   private:
+    TypeChecker& checker_;
+    FunctionStateSnapshot state_;
+  };
 
   std::unordered_map<std::string, GenericFunctionInfo> generic_functions_;
   // One entry per distinct set of type arguments already monomorphized, keyed by

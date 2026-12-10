@@ -2819,13 +2819,23 @@ void TypeChecker::check_function(FunctionDecl& function) {
   // Checking this body may check another one first: a generic call monomorphizes
   // its instance and checks it before the call itself is typed. The caller's
   // function-level state is saved here and restored on the way out.
-  FunctionStateSnapshot outer = capture_function_state();
+  FunctionStateGuard guard(*this);
   // The body is written in its own module, even when a call site in another
-  // module monomorphizes it: the members of that module stay visible here.
+  // module monomorphizes it: the members of that module stay visible here, and
+  // the caller's module does not.
   const FunctionSignature* written_in = find_function(function.name());
-  checked_module_ = written_in != nullptr && !written_in->module_name.empty()
-                        ? written_in->module_name
-                        : current_module_;
+  const std::string written_module =
+      written_in != nullptr && !written_in->module_name.empty()
+          ? written_in->module_name
+          : current_module_;
+  // The instance starts from an empty environment: the caller's scopes, frames
+  // and closures are not its own, and a name written in its body must not find
+  // them. The guard puts the caller's environment back on the way out.
+  symbols_ = SymbolTable{};
+  enclosing_frames_.clear();
+  active_closures_.clear();
+  checked_module_ = written_module;
+  current_module_ = written_module;
   labels_inside_groups_.clear();
   attempt_group_depth_ = 0;
   // A foreign declaration has no body. Its parameters are a C ABI, not a
@@ -2950,17 +2960,7 @@ void TypeChecker::check_function(FunctionDecl& function) {
   }
 
   symbols_.pop_scope();
-  current_return_type_ = Type::error();
-  current_return_shared_ = false;
-  current_return_resource_domain_.clear();
-  current_return_borrow_parameter_.clear();
-  current_return_borrow_allocation_id_ = 0;
-  current_return_mutable_borrow_ = false;
-  tracking_function_effects_ = false;
-  current_parameter_effects_.clear();
-  current_parameter_indices_.clear();
-  current_function_body_ = previous_body;
-  restore_function_state(outer);
+  // `guard` restores the caller's state here, including on an early return.
 }
 
 void TypeChecker::check_block(BlockStmt& block) {
@@ -9269,6 +9269,10 @@ TypeChecker::FunctionStateSnapshot TypeChecker::capture_function_state() const {
   state.expected_value_type = expected_value_type_;
   state.expected_result_type = expected_result_type_;
   state.checked_module = checked_module_;
+  state.symbols = symbols_;
+  state.enclosing_frames = enclosing_frames_;
+  state.active_closures = active_closures_;
+  state.current_module = current_module_;
   return state;
 }
 
@@ -9301,6 +9305,10 @@ void TypeChecker::restore_function_state(FunctionStateSnapshot& state) {
   expected_value_type_ = state.expected_value_type;
   expected_result_type_ = state.expected_result_type;
   checked_module_ = std::move(state.checked_module);
+  symbols_ = std::move(state.symbols);
+  enclosing_frames_ = std::move(state.enclosing_frames);
+  active_closures_ = std::move(state.active_closures);
+  current_module_ = std::move(state.current_module);
 }
 
 Type TypeChecker::check_array_literal(ArrayLiteralExpr& expr) {

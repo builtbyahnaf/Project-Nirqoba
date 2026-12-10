@@ -1,0 +1,10 @@
+// An instance is checked while its caller is being checked. The caller's local
+// `hidden` is not part of the instance's environment, so `peek` must not see it.
+int function peek<T>(T value) {
+    return hidden;
+}
+
+int function main() {
+    let int hidden = 5;
+    return peek<int>(3);
+}
