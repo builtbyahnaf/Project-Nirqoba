@@ -158,6 +158,24 @@ struct PendingGenericImplMethod {
   bool is_destructor = false;
 };
 
+// One synthesized closure function waiting to be appended to the program it was
+// written in. The program is captured when the closure is built, so a closure
+// discovered while a generic clone from another module is checked still lands in
+// its own module rather than the one that happened to trigger the instantiation.
+struct PendingClosureFunction {
+  Program* program = nullptr;
+  std::unique_ptr<FunctionDecl> declaration;
+};
+
+// One checked generic instance waiting to be appended to the program whose call
+// site built it. The home program is captured when the instance is checked, so
+// an instance built while a clone from another module is checked still lands in
+// the module that asked for it.
+struct PendingGenericFunction {
+  Program* program = nullptr;
+  std::unique_ptr<FunctionDecl> declaration;
+};
+
 struct AdtInfo {
   std::string name;
   std::vector<AdtVariant> variants;
@@ -356,7 +374,16 @@ class TypeChecker {
                                    const std::string& module_name) const;
   // Moves every instance produced while a program was checked into that program,
   // where lowering finds it beside the functions that were written out.
-  void flush_generic_instances(Program& program);
+  void flush_pending_generics(Program* fallback);
+  // Appends every synthesized closure to the program it was written in, then
+  // clears the queue. `fallback` is used only for a closure built with no active
+  // program, which no current pass does.
+  void flush_pending_closures(Program* fallback);
+  // Drains closures, generic instances and generic impl clones to a fixed point.
+  // Checking one generated body can queue another, so one flush is not enough;
+  // the pass count is bounded so a template that keeps asking for a new
+  // specialization of itself fails cleanly instead of looping forever.
+  void flush_generic_worklist(Program* fallback);
 
   void check_function(FunctionDecl& function);
   void check_statement(Stmt& statement);
@@ -683,7 +710,7 @@ class TypeChecker {
   const BlockStmt* current_function_body_ = nullptr;
   uint64_t next_closure_id_ = 0;
   bool inferring_closure_return_ = false;
-  std::vector<std::unique_ptr<FunctionDecl>> pending_closure_functions_;
+  std::vector<PendingClosureFunction> pending_closure_functions_;
   std::unordered_set<std::string> generated_fn_thunks_;
   std::string ensure_function_ref_thunk(const FunctionSignature& sig,
                                         const SourceLocation& location);
@@ -777,7 +804,7 @@ class TypeChecker {
   // the template's symbol and the concrete types, so two calls written for the
   // same types share one function.
   std::unordered_map<std::string, std::string> generic_instances_;
-  std::vector<std::unique_ptr<FunctionDecl>> pending_generic_functions_;
+  std::vector<PendingGenericFunction> pending_generic_functions_;
 };
 
 }  // namespace nirq

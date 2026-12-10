@@ -1,0 +1,36 @@
+// A generic impl method is checked after the ordinary functions have already
+// been flushed, when its concrete target is cloned. A closure built in that body
+// and a generic call written in it both queue new declarations, so the checker
+// has to drain those queues to a fixed point instead of dropping the work that
+// the clone produced.
+
+interface Scored {
+    int function score(int base);
+}
+
+struct Box<T> {
+    T value;
+    int count;
+}
+
+T function identity<T>(T value) {
+    return value;
+}
+
+impl<T> Scored for Box<T> {
+    int function score(int base) {
+        int bump = self.count + base;
+        let fn(int) -> int add = fn (x: int) -> int {
+            return x + bump;
+        };
+        return add(identity<int>(bump));
+    }
+}
+
+int function main() {
+    let Box<int> first = Box<int> { value: 3, count: 4 };
+    print(first.score(5));
+    let Box<int> second = Box<int> { value: 9, count: 2 };
+    print(second.score(1));
+    return 0;
+}

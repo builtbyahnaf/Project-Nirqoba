@@ -78,6 +78,10 @@ inline constexpr const char* kAsyncUnsupported = "NRQ3039";
 // not implement yet: the environment struct and the fat pointer it becomes are the
 // next phase's work, so using one is an error rather than a miscompile.
 inline constexpr const char* kClosureNotLowered = "NRQ3040";
+// A generic template asked for more specialization work than the checker's
+// bounded fixpoint allows: the program's instantiations never reach a fixed
+// point, as with polymorphic recursion that grows its own type argument forever.
+inline constexpr const char* kGenericInstantiationUnbounded = "NRQ3041";
 inline constexpr const char* kMissingSourceFile = "NRQ5001";
 inline constexpr const char* kInvalidCommandLine = "NRQ5002";
 inline constexpr const char* kToolchainUnavailable = "NRQ5003";

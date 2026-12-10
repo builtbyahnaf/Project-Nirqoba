@@ -2255,22 +2255,10 @@ bool TypeChecker::check(Program& program) {
     if (function->is_generic()) continue;
     check_function(*function);
   }
-  for (auto& generated : pending_closure_functions_) {
-    program.functions().push_back(std::move(generated));
-  }
-  pending_closure_functions_.clear();
-  flush_generic_instances(program);
-
-  // Generic impl blocks last: the struct catalog is complete, so a cloned
-  // method's receiver `ptr Container<S>` resolves while the clone is checked
-  // instead of re-entering struct instantiation. A body may ask for further
-  // generic structs, so the instance list is walked as a work queue.
-  for (size_t next = 0; next < instantiated_generic_structs_.size(); ++next) {
-    const auto entry = instantiated_generic_structs_[next];
-    instantiate_generic_impls(std::get<0>(entry), std::get<1>(entry),
-                              std::get<2>(entry));
-    flush_generic_impl_instances();
-  }
+  // Closures, generic function instances and generic impl clones can each
+  // discover more of the others - a generic impl method may build a closure and
+  // call another generic function - so the whole set is drained to a fixed point.
+  flush_generic_worklist(&program);
   current_program_ = nullptr;
 
   return !diagnostics_.has_errors();
@@ -2792,25 +2780,18 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
       if (function->is_generic()) continue;
       check_function(*function);
     }
-    for (auto& generated : pending_closure_functions_) {
-      unit->ast->functions().push_back(std::move(generated));
-    }
-    pending_closure_functions_.clear();
-    flush_generic_instances(*unit->ast);
+    flush_pending_closures(unit->ast.get());
+    flush_pending_generics(unit->ast.get());
     current_program_ = nullptr;
   }
 
   // Generic impl blocks last: the struct catalog is complete, so a clone's
   // receiver `ptr Container<S>` resolves while the clone is checked instead of
-  // re-entering struct instantiation - the re-entrancy the previous attempt
-  // crashed on. A cloned body may ask for further generic structs, so the
-  // instance list is walked as a work queue.
-  for (size_t next = 0; next < instantiated_generic_structs_.size(); ++next) {
-    const auto entry = instantiated_generic_structs_[next];
-    instantiate_generic_impls(std::get<0>(entry), std::get<1>(entry),
-                              std::get<2>(entry));
-    flush_generic_impl_instances();
-  }
+  // re-entering struct instantiation. A cloned body may ask for further generic
+  // structs, so the instance list is walked as a work queue. The queue is
+  // drained to a fixed point because a clone's body can also build a closure or
+  // call another generic function, which queue work of their own.
+  flush_generic_worklist(nullptr);
 
   return !diagnostics_.has_errors();
 }
@@ -9111,16 +9092,69 @@ std::string TypeChecker::instantiate_generic_call(CallExpr& call,
 
   // The instance is owned by its own pointer (never by the vector's storage), so
   // instantiating another function while this body is checked cannot move it.
-  pending_generic_functions_.push_back(std::move(instance));
-  check_function(*pending_generic_functions_.back());
+  pending_generic_functions_.push_back(
+      PendingGenericFunction{current_program_, std::move(instance)});
+  check_function(*pending_generic_functions_.back().declaration);
   current_module_ = saved_module;
   return symbol;
 }
 
-void TypeChecker::flush_generic_instances(Program& program) {
-  for (auto& instance : pending_generic_functions_)
-    program.functions().push_back(std::move(instance));
-  pending_generic_functions_.clear();
+void TypeChecker::flush_pending_generics(Program* fallback) {
+  if (pending_generic_functions_.empty()) return;
+  std::vector<PendingGenericFunction> queued;
+  queued.swap(pending_generic_functions_);
+  for (PendingGenericFunction& pending : queued) {
+    Program* program = pending.program != nullptr ? pending.program : fallback;
+    if (program == nullptr || pending.declaration == nullptr) continue;
+    program->functions().push_back(std::move(pending.declaration));
+  }
+}
+
+void TypeChecker::flush_pending_closures(Program* fallback) {
+  if (pending_closure_functions_.empty()) return;
+  std::vector<PendingClosureFunction> queued;
+  queued.swap(pending_closure_functions_);
+  for (PendingClosureFunction& pending : queued) {
+    Program* program = pending.program != nullptr ? pending.program : fallback;
+    if (program == nullptr || pending.declaration == nullptr) continue;
+    program->functions().push_back(std::move(pending.declaration));
+  }
+}
+
+void TypeChecker::flush_generic_worklist(Program* fallback) {
+  // A clone's body may build a closure, call another generic function, or name a
+  // generic struct that brings new impl clones with it. Those all preserve the
+  // invariant that the work is finite for a well-formed program, but one pass
+  // cannot see them, so the queues are drained until nothing is left. The bound
+  // is a safety net: polymorphic recursion that grows its own argument never
+  // converges, and the loop must stop with a diagnostic rather than run away.
+  constexpr int kMaxFlushPasses = 64;
+  std::size_t next_struct = 0;
+  for (int pass = 0; pass < kMaxFlushPasses; ++pass) {
+    flush_pending_closures(fallback);
+    flush_pending_generics(fallback);
+    while (next_struct < instantiated_generic_structs_.size()) {
+      const auto entry = instantiated_generic_structs_[next_struct++];
+      instantiate_generic_impls(std::get<0>(entry), std::get<1>(entry),
+                                std::get<2>(entry));
+      flush_generic_impl_instances();
+    }
+    if (pending_closure_functions_.empty() &&
+        pending_generic_functions_.empty() &&
+        next_struct >= instantiated_generic_structs_.size()) {
+      return;
+    }
+  }
+  SourceLocation where;
+  if (fallback != nullptr && !fallback->functions().empty() &&
+      fallback->functions().front() != nullptr) {
+    where = fallback->functions().front()->location();
+  }
+  diagnostics_.error(
+      diag::kGenericInstantiationUnbounded, where,
+      "generic instantiation did not converge after " +
+          std::to_string(kMaxFlushPasses) +
+          " passes; a template keeps asking for a new specialization of itself");
 }
 
 void TypeChecker::instantiate_generic_impls(const std::string& base,
@@ -15617,7 +15651,8 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
     auto c_decl = make_unique<FunctionDecl>(
         final_return, c_symbol, move(c_params), closure.take_body(),
         closure.location(), Visibility::Private);
-    pending_closure_functions_.push_back(move(c_decl));
+    pending_closure_functions_.push_back(
+        PendingClosureFunction{current_program_, move(c_decl)});
 
     // 2. Closure-ABI thunk taking leading `ptr void __env`.
     vector<Parameter> thunk_params;
@@ -15639,7 +15674,8 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
     auto thunk_decl = make_unique<FunctionDecl>(
         final_return, fn_symbol, move(thunk_params), move(thunk_body),
         closure.location(), Visibility::Private);
-    pending_closure_functions_.push_back(move(thunk_decl));
+    pending_closure_functions_.push_back(
+        PendingClosureFunction{current_program_, move(thunk_decl)});
   } else {
     // Capturing closure: synthesize `ClosureEnv_N` and rewrite body references.
     const string env_name = "ClosureEnv_" + prefix + to_string(closure_id);
@@ -15677,7 +15713,8 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
     auto impl_decl = make_unique<FunctionDecl>(
         final_return, fn_symbol, move(impl_params), closure.take_body(),
         closure.location(), Visibility::Private);
-    pending_closure_functions_.push_back(move(impl_decl));
+    pending_closure_functions_.push_back(
+        PendingClosureFunction{current_program_, move(impl_decl)});
     closure.set_captures(move(captures));
   }
 
@@ -15732,9 +15769,10 @@ std::string TypeChecker::ensure_function_ref_thunk(const FunctionSignature& sig,
     body->statements().push_back(make_unique<ReturnStmt>(location, move(forward)));
   }
 
-  pending_closure_functions_.push_back(make_unique<FunctionDecl>(
-      sig.return_type, thunk_sym, move(params), move(body), location,
-      Visibility::Private));
+  pending_closure_functions_.push_back(PendingClosureFunction{
+      current_program_, make_unique<FunctionDecl>(
+                           sig.return_type, thunk_sym, move(params),
+                           move(body), location, Visibility::Private)});
   return thunk_sym;
 }
 
