@@ -1,0 +1,10 @@
+// A captured `@Nullable` pointer keeps its nullability inside the closure. The
+// capture does not prove a non-null value, so the dereference is rejected even
+// though the enclosing frame never checked it either.
+int function main() {
+    @Nullable var ptr int p = nullptr;
+    let read = fn () -> int {
+        return *p;
+    };
+    return read();
+}

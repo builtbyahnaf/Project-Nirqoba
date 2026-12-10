@@ -1,0 +1,14 @@
+// The first `return` of an inferred-return closure decides its type; it must
+// still be checked as a return. The arena that owns this storage dies before
+// the closure's value could leave the body.
+fn() -> ptr int function make_reader() {
+    return fn () {
+        let arena = memory.arena(1024);
+        let buffer = memory.allocate<int>(4, arena);
+        return buffer;
+    };
+}
+
+int function main() {
+    return 0;
+}

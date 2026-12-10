@@ -1,0 +1,13 @@
+// An arena-bound capture keeps its arena lifetime inside the closure. Returning
+// it from an inferred-return closure would outlive the chunk it was allocated
+// from, so the inferred return runs the same escape rules as a spelled one.
+int function main() {
+    let arena = memory.arena(1024);
+    let buffer = memory.allocate<int>(4, arena);
+    let escape = fn () {
+        return buffer;
+    };
+    let value = escape();
+    memory.arena_destroy(arena);
+    return 0;
+}

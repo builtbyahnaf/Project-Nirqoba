@@ -1,0 +1,15 @@
+// Capture preserves a pointer's nullability, including the proof that makes a
+// dereference legal. The closure performs the null check itself, so the value
+// remains usable and the owner outlives the non-escaping closure.
+int function main() {
+    var x = 5;
+    @Nullable var ptr int p = &x;
+    let read = fn () -> int {
+        if (p is nullptr) {
+            return 0;
+        }
+        return *p;
+    };
+    print(read());
+    return 0;
+}

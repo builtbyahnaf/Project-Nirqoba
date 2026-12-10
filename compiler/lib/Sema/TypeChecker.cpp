@@ -4084,6 +4084,12 @@ bool TypeChecker::borrow_owner_is_live(const Symbol& borrow) const {
   if (!borrow.borrowed || borrow.borrow_owner.empty()) return true;
   if (borrow.borrow_owner == borrow.name) return !borrow.moved;
   const Symbol* owner = symbols_.lookup(borrow.borrow_owner);
+  // A captured borrow outlives the symbol table it was declared in: the
+  // closure body sees the mirror, while the owner lives in an enclosing
+  // frame. Resolve the owner through those frames so a non-escaping capture
+  // is not mistaken for a dangling borrow.
+  for (size_t idx = enclosing_frames_.size(); owner == nullptr && idx-- > 0;)
+    owner = enclosing_frames_[idx].symbols.lookup(borrow.borrow_owner);
   if (!owner || owner->moved || owner->allocation_id != borrow.allocation_id)
     return false;
   if (!borrow.borrow_paths.path.empty() &&
@@ -6967,15 +6973,21 @@ bool TypeChecker::promote_returned_local(ReturnStmt& statement) {
 }
 
 void TypeChecker::check_return(ReturnStmt& statement) {
+  // An inferred closure return still has to pass every escape and ownership
+  // rule a spelled return type does. Inference only decides the type; it must
+  // not short-circuit the checks that reject an arena-bound, manual, moving or
+  // borrowed value leaving the frame.
+  Type value_type;
+  bool value_prechecked = false;
   if (!current_return_type_.is_valid()) {
     if (!inferring_closure_return_) return;
     if (!statement.has_value()) {
       current_return_type_ = Type::void_type();
       return;
     }
-    const Type inferred = check_expression(const_cast<Expr&>(*statement.value()));
-    if (inferred.is_valid()) current_return_type_ = inferred;
-    return;
+    value_type = check_expression(const_cast<Expr&>(*statement.value()));
+    if (value_type.is_valid()) current_return_type_ = value_type;
+    value_prechecked = true;
   }
 
   if (!statement.has_value()) {
@@ -6992,21 +7004,23 @@ void TypeChecker::check_return(ReturnStmt& statement) {
   // escape an aggregate - is true of a stack binding and false of one whose
   // storage is an allocation the caller receives, so the decision cannot come
   // after those answers are computed.
-  const bool promoted = promote_returned_local(statement);
+  const bool promoted = !value_prechecked && promote_returned_local(statement);
   // A returned `result.err(...)` or generic ADT/struct takes T and E from the
   // function's own return type while the return expression is checked.
-  const Type outer_expected_result = expected_result_type_;
-  const Type outer_expected_value = expected_value_type_;
-  if (current_return_type_.is_valid()) expected_value_type_ = current_return_type_;
-  if (current_return_type_.is_result()) {
-    register_generated_struct(current_return_type_);
-    expected_result_type_ = current_return_type_;
+  if (!value_prechecked) {
+    const Type outer_expected_result = expected_result_type_;
+    const Type outer_expected_value = expected_value_type_;
+    if (current_return_type_.is_valid()) expected_value_type_ = current_return_type_;
+    if (current_return_type_.is_result()) {
+      register_generated_struct(current_return_type_);
+      expected_result_type_ = current_return_type_;
+    }
+    value_type = promoted
+        ? current_return_type_
+        : check_expression(const_cast<Expr&>(*statement.value()));
+    expected_result_type_ = outer_expected_result;
+    expected_value_type_ = outer_expected_value;
   }
-  const Type value_type = promoted
-      ? current_return_type_
-      : check_expression(const_cast<Expr&>(*statement.value()));
-  expected_result_type_ = outer_expected_result;
-  expected_value_type_ = outer_expected_value;
   if (statement.value()->ownership() == ValueOwnership::ArenaBound) {
     diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                        "arena-bound storage cannot escape through a return value");
@@ -7020,6 +7034,9 @@ void TypeChecker::check_return(ReturnStmt& statement) {
     consume_field_move(const_cast<Expr&>(*statement.value()),
                        current_return_type_);
   if (current_return_type_.is_void()) {
+    // Inference from a void expression is already the complete answer: the
+    // closure returns nothing, so there is no value to compare or escape.
+    if (value_prechecked && value_type.is_void()) return;
     diagnostics_.error(diag::kVoidReturnsValue, statement.location(),
                        "function returns 'void' but 'return' has a value of type '" +
                            value_type.to_string() + "'");
@@ -15589,6 +15606,44 @@ const Symbol* TypeChecker::lookup_symbol_or_capture(const string& name) {
     cap.type = outer->type;
     cap.by_cell = by_cell;
 
+    // The mirror is the binding the closure body sees. It must carry every
+    // safety qualifier the outer symbol had, or the closure would re-check a
+    // nullable pointer as non-null, a moved owner as live, or an arena-bound
+    // value as ordinary storage.
+    auto mirror_symbol = [&](Symbol& mirror) {
+      mirror.is_captured = true;
+      mirror.decl_node = outer->decl_node;
+      mirror.param_node = outer->param_node;
+      mirror.capture_free_c_symbol = outer->capture_free_c_symbol;
+      mirror.allocation_id = outer->allocation_id;
+      mirror.moved = outer->moved;
+      mirror.owns_allocation = outer->owns_allocation;
+      mirror.shared_allocation = outer->shared_allocation;
+      mirror.manual_allocation = outer->manual_allocation;
+      mirror.arena_id = outer->arena_id;
+      mirror.arena_kind = outer->arena_kind;
+      mirror.arena_bound = outer->arena_bound;
+      mirror.cleanup_callee = outer->cleanup_callee;
+      mirror.borrowed = outer->borrowed;
+      mirror.mutable_borrow = outer->mutable_borrow;
+      mirror.pointee_immutable = outer->pointee_immutable;
+      mirror.explicit_borrow = outer->explicit_borrow;
+      mirror.borrow_conditional = outer->borrow_conditional;
+      mirror.borrow_conditional_absent_null =
+          outer->borrow_conditional_absent_null;
+      mirror.borrow_owner = outer->borrow_owner;
+      mirror.borrow_paths = outer->borrow_paths;
+      mirror.borrow_targets = outer->borrow_targets;
+      mirror.field_borrows = outer->field_borrows;
+      mirror.nullable = outer->nullable;
+      mirror.definitely_null = outer->definitely_null;
+      mirror.moved_fields = outer->moved_fields;
+      mirror.definitely_moved_fields = outer->definitely_moved_fields;
+      mirror.uninitialized_fields = outer->uninitialized_fields;
+      mirror.initialized_fields = outer->initialized_fields;
+      mirror.partially_initialized_fields = outer->partially_initialized_fields;
+    };
+
     // Record the capture on every intermediate active closure from idx up to
     // the innermost closure currently being checked.
     for (size_t c = idx; c < active_closures_.size(); ++c) {
@@ -15599,19 +15654,13 @@ const Symbol* TypeChecker::lookup_symbol_or_capture(const string& name) {
       // lookups find it with identical mutability and type.
       if (c + 1 < enclosing_frames_.size()) {
         Symbol mid{name, outer->type, outer->binding, outer->location};
-        mid.is_captured = true;
-        mid.decl_node = outer->decl_node;
-        mid.param_node = outer->param_node;
-        mid.capture_free_c_symbol = outer->capture_free_c_symbol;
+        mirror_symbol(mid);
         enclosing_frames_[c + 1].symbols.declare_in_base_scope(move(mid));
       }
     }
 
     Symbol mirror{name, outer->type, outer->binding, outer->location};
-    mirror.is_captured = true;
-    mirror.decl_node = outer->decl_node;
-    mirror.param_node = outer->param_node;
-    mirror.capture_free_c_symbol = outer->capture_free_c_symbol;
+    mirror_symbol(mirror);
     return symbols_.declare_in_base_scope(move(mirror));
   }
   return nullptr;

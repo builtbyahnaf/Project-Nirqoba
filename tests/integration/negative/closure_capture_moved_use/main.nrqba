@@ -1,0 +1,17 @@
+// The closure sees the captured binding as moved. Capturing a value does not
+// revive storage the enclosing frame already handed to a callee.
+int function consume(string_owned text) {
+    print(text.length);
+    return 0;
+}
+
+int function main() {
+    var string_owned text = file.read_text_owned(
+        "tests/integration/negative/closure_capture_moved_use/data.txt");
+    consume(text);
+    let read = fn () -> int {
+        print(text.length);
+        return 0;
+    };
+    return read();
+}
