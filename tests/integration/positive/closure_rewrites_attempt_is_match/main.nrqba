@@ -1,0 +1,61 @@
+// A closure body reads its captures through the environment the rewriter
+// substitutes for every name. `attempt`, `is` and `match` each introduce their
+// own scopes, so a payload binding must shadow a capture of the same name while
+// captures outside the binding are still rewritten. Grouped attempts cover the
+// `resolve` and `fallback` statements that produce their value.
+enum Result<T, E> { Ok(T), Err(E) }
+enum FileError { Missing, Denied }
+enum Option<T> { Some(T), None }
+
+Result<int, FileError> function step(int mode) {
+    if (mode == 0) {
+        return Result<int, FileError>.Ok(4);
+    }
+    return Result<int, FileError>.Err(FileError.Denied);
+}
+
+int function main() {
+    int base = 100;
+    Option<int> maybe = Option<int>.Some(3);
+
+    let run = fn (int mode) -> int {
+        int value = attempt step(mode) fetch_error {
+            error_type Denied: fallback base + 5;
+            error_type Missing: fallback base + 7;
+        };
+        int total = value;
+        // `payload` is a new binding, so `base` here is the capture.
+        if (maybe is Option.Some(int payload)) {
+            total = total + payload + base;
+        }
+        int shadowed = 0;
+        // The payload binding shadows the captured `base` inside the branch.
+        if (maybe is Option.Some(int base)) {
+            shadowed = base;
+        }
+        total = total + shadowed;
+        // The arm's binding shadows the capture in the arm body too.
+        total = total + match maybe {
+            Option.Some(int base) => base,
+            Option.None => 0
+        };
+        return total;
+    };
+
+    let grouped = fn (int mode) -> int {
+        int value = attempt {
+            let int inner = attempt step(mode);
+            resolve inner + base;
+        } fetch_error {
+            error_type Denied: resolve base + 1;
+            error_type Missing: fallback base + 2;
+        };
+        return value;
+    };
+
+    print(run(0));
+    print(run(1));
+    print(grouped(0));
+    print(grouped(1));
+    return 0;
+}

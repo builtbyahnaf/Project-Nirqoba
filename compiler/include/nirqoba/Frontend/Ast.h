@@ -535,6 +535,7 @@ class BinaryExpr : public Expr {
   ExprPtr& rhs_ref() { return rhs_; }
   bool has_desugared() const { return desugared_ != nullptr; }
   const Expr& desugared() const { return *desugared_; }
+  ExprPtr& desugared_ref() { return desugared_; }
   void set_desugared(ExprPtr call) { desugared_ = std::move(call); }
 
  private:

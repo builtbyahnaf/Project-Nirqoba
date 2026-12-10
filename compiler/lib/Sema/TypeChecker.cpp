@@ -15333,6 +15333,21 @@ class ClosureBodyRewriter {
     scopes_.pop_back();
   }
 
+  // A block whose first scope already binds names the surrounding construct
+  // introduces: a match arm's payload, an `is` test's payload, a stream item.
+  // Those names shadow captures even though their declarations are in another
+  // statement, so the scope is seeded before the body is walked.
+  void rewrite_block_with_bindings(BlockStmt& block,
+                                   const std::vector<std::string>& bindings) {
+    scopes_.emplace_back();
+    for (const std::string& name : bindings)
+      if (!name.empty() && name != "_") scopes_.back().insert(name);
+    for (StmtPtr& stmt : block.statements()) {
+      rewrite_statement(stmt);
+    }
+    scopes_.pop_back();
+  }
+
  private:
   bool is_shadowed(const std::string& name) const {
     for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
@@ -15391,7 +15406,16 @@ class ClosureBodyRewriter {
       case Stmt::Kind::If: {
         auto& s = static_cast<IfStmt&>(*stmt);
         rewrite_expression(s.condition_ref());
-        rewrite_block(const_cast<BlockStmt&>(s.then_branch()));
+        // `if (value is Variant(payload))` declares the payload only on the
+        // true edge. It shadows an outer capture of the same name there.
+        std::vector<std::string> then_bindings;
+        if (s.condition().kind() == Expr::Kind::Is) {
+          for (const SwitchPatternBinding& binding :
+               static_cast<const IsExpr&>(s.condition()).bindings())
+            then_bindings.push_back(binding.name);
+        }
+        rewrite_block_with_bindings(
+            const_cast<BlockStmt&>(s.then_branch()), then_bindings);
         if (s.has_else()) rewrite_statement(s.else_branch_ref());
         return;
       }
@@ -15462,6 +15486,20 @@ class ClosureBodyRewriter {
         rewrite_block(*s.body_ref());
         return;
       }
+      case Stmt::Kind::StreamFor: {
+        auto& s = static_cast<StreamForStmt&>(*stmt);
+        scopes_.emplace_back();
+        scopes_.back().insert(s.item_name());
+        rewrite_block(*s.body_ref());
+        scopes_.pop_back();
+        return;
+      }
+      case Stmt::Kind::Fallback:
+        rewrite_expression(static_cast<FallbackStmt&>(*stmt).value_ref());
+        return;
+      case Stmt::Kind::Resolve:
+        rewrite_expression(static_cast<ResolveStmt&>(*stmt).value_ref());
+        return;
       default:
         return;
     }
@@ -15488,6 +15526,10 @@ class ClosureBodyRewriter {
         auto& b = static_cast<BinaryExpr&>(*expr);
         rewrite_expression(b.lhs_ref());
         rewrite_expression(b.rhs_ref());
+        // An overloaded operator was replaced by a call to its implementation
+        // during checking. The operands now live in that call, so a closure
+        // capture mentioned in the expression is reached through it.
+        if (b.has_desugared()) rewrite_expression(b.desugared_ref());
         return;
       }
       case Expr::Kind::Call: {
@@ -15509,8 +15551,15 @@ class ClosureBodyRewriter {
         rewrite_expression(match.subject_ref());
         for (MatchArm& arm : match.arms()) {
           if (arm.label) rewrite_expression(arm.label);
+          // A pattern binding is visible to the arm's guard and body and
+          // shadows a capture of the same name there.
+          scopes_.emplace_back();
+          for (const MatchPatternBinding& binding : arm.pattern_bindings)
+            if (!binding.name.empty() && binding.name != "_")
+              scopes_.back().insert(binding.name);
           if (arm.guard) rewrite_expression(arm.guard);
           if (arm.body) rewrite_expression(arm.body);
+          scopes_.pop_back();
         }
         return;
       }
@@ -15522,9 +15571,30 @@ class ClosureBodyRewriter {
         return;
       case Expr::Kind::Launch: {
         auto& l = static_cast<LaunchExpr&>(*expr);
+        if (l.call_mut().callee_expr_ref())
+          rewrite_expression(l.call_mut().callee_expr_ref());
+        if (l.call_mut().receiver_ref())
+          rewrite_expression(l.call_mut().receiver_ref());
         for (ExprPtr& arg : l.call_mut().arguments_mut()) rewrite_expression(arg);
         return;
       }
+      case Expr::Kind::Attempt: {
+        auto& attempt = static_cast<AttemptExpr&>(*expr);
+        if (attempt.subject_ref()) rewrite_expression(attempt.subject_ref());
+        if (attempt.form() == AttemptForm::Grouped)
+          rewrite_block(attempt.body_ref());
+        // Every error arm sees the implicit `error` binding.
+        for (AttemptArm& arm : attempt.arms_mut()) {
+          scopes_.emplace_back();
+          scopes_.back().insert("error");
+          rewrite_statement(arm.body);
+          scopes_.pop_back();
+        }
+        return;
+      }
+      case Expr::Kind::Is:
+        rewrite_expression(static_cast<IsExpr&>(*expr).subject_ref());
+        return;
       case Expr::Kind::Index: {
         auto& idx = static_cast<IndexExpr&>(*expr);
         rewrite_expression(idx.base_ref());
