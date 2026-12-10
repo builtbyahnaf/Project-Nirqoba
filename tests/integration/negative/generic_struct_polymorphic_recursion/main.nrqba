@@ -1,0 +1,18 @@
+// `Nest<T>` stores a `Nest<Box<T>>` field, so every instance asks for one whose
+// type argument nests one level deeper. No two spellings are equal, so the
+// repeated-name cycle check never fires; only a budget can stop this.
+struct Box<T> {
+    T value;
+}
+
+struct Nest<T> {
+    Nest<Box<T>> inner;
+}
+
+int function take(Nest<int> value) {
+    return 0;
+}
+
+int function main() {
+    return 0;
+}

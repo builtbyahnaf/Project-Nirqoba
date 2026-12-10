@@ -23,6 +23,41 @@ static bool type_is_fallible_result(const Type& type) {
   return false;
 }
 
+// One level of a synchronous instantiation chain. A front door holds one for the
+// duration of its call, so the depth falls back on every exit path, including an
+// early return after a guard or another diagnostic.
+struct SynchronousInstantiationGuard {
+  explicit SynchronousInstantiationGuard(int& depth) : depth_(depth) { ++depth_; }
+  ~SynchronousInstantiationGuard() { --depth_; }
+  SynchronousInstantiationGuard(const SynchronousInstantiationGuard&) = delete;
+  SynchronousInstantiationGuard& operator=(const SynchronousInstantiationGuard&) =
+      delete;
+
+  int& depth_;
+};
+
+// How deeply a type nests its own structure: each pointer, array, container and
+// type argument adds a level. Polymorphic recursion grows this without bound, so
+// the guards read it before any catalog or AST work. The walk stops itself at 33
+// levels, which is already past every budget: a cyclic type cannot spin it.
+static int type_nesting_depth(const Type& type, int depth = 0) {
+  constexpr int kGiveUpAt = 33;
+  if (depth >= kGiveUpAt) return depth;
+  int deepest = depth;
+  const auto visit = [&](const Type& nested) {
+    deepest = std::max(deepest, type_nesting_depth(nested, depth + 1));
+  };
+  if (type.is_pointer() || type.is_managed_pointer() || type.is_array() ||
+      type.is_dynamic_array() || type.is_owned_array() || type.is_soa() ||
+      type.is_task()) {
+    visit(type.element_type());
+  }
+  for (const Type& argument : type.type_arguments()) visit(argument);
+  for (const auto& field : type.struct_fields()) visit(field.second);
+  for (const Type& element : type.tuple_elements()) visit(element);
+  return deepest;
+}
+
 static const Symbol* find_root_symbol(const Expr& expr,
                                       const SymbolTable& symbols);
 
@@ -2048,6 +2083,9 @@ bool TypeChecker::check(Program& program) {
   generic_functions_.clear();
   generic_instances_.clear();
   pending_generic_functions_.clear();
+  instantiation_depth_ = 0;
+  template_instantiation_counts_.clear();
+  reported_unbounded_templates_.clear();
   generic_impls_.clear();
   instantiated_generic_impl_targets_.clear();
   instantiated_generic_structs_.clear();
@@ -2338,6 +2376,9 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   generic_functions_.clear();
   generic_instances_.clear();
   pending_generic_functions_.clear();
+  instantiation_depth_ = 0;
+  template_instantiation_counts_.clear();
+  reported_unbounded_templates_.clear();
   generic_impls_.clear();
   instantiated_generic_impl_targets_.clear();
   instantiated_generic_structs_.clear();
@@ -8281,11 +8322,92 @@ Type TypeChecker::check_static_call(CallExpr& call,
   return resolve_aggregate_type(declaration.return_type());
 }
 
+bool TypeChecker::admit_instantiation(const std::string& template_key,
+                                      const std::vector<Type>& type_args,
+                                      const SourceLocation& location,
+                                      bool charge) {
+  constexpr int kMaxTypeNesting = 32;
+  constexpr int kMaxSynchronousDepth = 32;
+  constexpr int kMaxTemplateInstances = 128;
+
+  // (a) A type argument has to stay shallow: each instantiation of a template
+  // that passes its own argument back in deeper grows this by one, forever.
+  for (const Type& argument : type_args) {
+    if (type_nesting_depth(argument) <= kMaxTypeNesting) continue;
+    if (reported_unbounded_templates_.insert(template_key).second) {
+      diagnostics_.error(
+          diag::kGenericInstantiationUnbounded, location,
+          "template '" + template_key + "' was asked for a type argument nested "
+          "more than " + std::to_string(kMaxTypeNesting) +
+              " levels deep; the instantiation does not converge");
+    }
+    return false;
+  }
+
+  // (b) The synchronous chain is bounded too, so a recursion that stays shallow
+  // at every single step but never reaches an already-built instance still stops.
+  if (instantiation_depth_ > kMaxSynchronousDepth) {
+    if (reported_unbounded_templates_.insert(template_key).second) {
+      diagnostics_.error(
+          diag::kGenericInstantiationUnbounded, location,
+          "instantiating '" + template_key + "' recursed more than " +
+              std::to_string(kMaxSynchronousDepth) +
+              " synchronous levels deep; the instantiation does not converge");
+    }
+    return false;
+  }
+
+  // (c) The per-template counter only ever grows. A struct or enum door charges
+  // a request made from inside another instantiation: that is the work a
+  // recursion creates by re-resolving field trees, and it can explode without
+  // ever producing a new spelling. Ordinary top-level mentions of the same
+  // template are not charged, so writing `Box<int>` in many signatures is fine.
+  // Once the budget is spent, every later request - from a worklist, a field walk
+  // or another instance - is refused rather than allowed to keep allocating. The
+  // function door only reads the counter here and charges a genuinely new
+  // instance separately, so repeated calls to one instantiation cost nothing.
+  int& count = template_instantiation_counts_[template_key];
+  if (charge) ++count;
+  if (count > kMaxTemplateInstances) {
+    if (reported_unbounded_templates_.insert(template_key).second) {
+      diagnostics_.error(
+          diag::kGenericInstantiationUnbounded, location,
+          "template '" + template_key + "' needs more than " +
+              std::to_string(kMaxTemplateInstances) +
+              " instantiations; the instantiation does not converge");
+    }
+    return false;
+  }
+  return true;
+}
+
+bool TypeChecker::reserve_generic_instance(const std::string& template_key,
+                                           const SourceLocation& location) {
+  constexpr int kMaxTemplateInstances = 128;
+  int& count = template_instantiation_counts_[template_key];
+  if (count >= kMaxTemplateInstances) {
+    if (reported_unbounded_templates_.insert(template_key).second) {
+      diagnostics_.error(
+          diag::kGenericInstantiationUnbounded, location,
+          "template '" + template_key + "' needs more than " +
+              std::to_string(kMaxTemplateInstances) +
+              " instantiations; the instantiation does not converge");
+    }
+    return false;
+  }
+  ++count;
+  return true;
+}
+
 Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
                                              const vector<Type>& type_args,
                                              const SourceLocation& location,
                                              unordered_set<string>& active,
                                              bool behind_pointer) {
+  SynchronousInstantiationGuard instantiation_guard(instantiation_depth_);
+  if (!admit_instantiation(info.name, type_args, location,
+                           /*charge=*/instantiation_depth_ > 1))
+    return Type::error();
   if (type_args.size() != info.type_parameters.size()) {
     diagnostics_.error(diag::kTypeMismatch, location,
                        "generic struct '" + info.name + "' expects " +
@@ -8395,6 +8517,7 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
       if (source == nullptr) continue;
       const std::string instance_name = info.name + "_" + source->name();
       const std::string symbol = mangle_generic_symbol(instance_name, type_args);
+      if (!reserve_generic_instance(instance_name, info.location)) continue;
       std::unique_ptr<FunctionDecl> instance =
           instantiate_generic_function(*source, symbol, subst);
       if (!instance) continue;
@@ -8449,6 +8572,10 @@ Type TypeChecker::instantiate_generic_enum(const GenericEnumInfo& info,
                                            const SourceLocation& location,
                                            unordered_set<string>& active,
                                            bool behind_pointer) {
+  SynchronousInstantiationGuard instantiation_guard(instantiation_depth_);
+  if (!admit_instantiation(info.name, type_args, location,
+                           /*charge=*/instantiation_depth_ > 1))
+    return Type::error();
   if (type_args.size() != info.type_parameters.size()) {
     diagnostics_.error(diag::kTypeMismatch, location,
                        "generic enum '" + info.name + "' expects " +
@@ -9005,6 +9132,16 @@ std::string TypeChecker::instantiate_generic_call(CallExpr& call,
       check_expression(const_cast<Expr&>(*argument));
   };
 
+  // Bounded monomorphization front door: the type arguments are read before any
+  // mangling, cloning or signature resolution, so a polymorphic recursion that
+  // grows its own argument cannot allocate its way past this point.
+  SynchronousInstantiationGuard instantiation_guard(instantiation_depth_);
+  if (!admit_instantiation(info.symbol, call.type_arguments(), call.location(),
+                           /*charge=*/false)) {
+    check_written_arguments();
+    return {};
+  }
+
   // The types this call is written for are part of the call site, not of the
   // declaration: there is no way to lay out or type the body without them.
   if (call.type_arguments().empty()) {
@@ -9071,6 +9208,10 @@ std::string TypeChecker::instantiate_generic_call(CallExpr& call,
   if (existing != generic_instances_.end()) return existing->second;
 
   const std::string symbol = mangle_generic_symbol(info.symbol, type_arguments);
+  if (!reserve_generic_instance(info.symbol, call.location())) {
+    check_written_arguments();
+    return {};
+  }
   TypeSubstitution substitution;
   for (size_t i = 0; i < parameters.size(); ++i)
     substitution.emplace(parameters[i], type_arguments[i]);
@@ -12532,6 +12673,46 @@ Type TypeChecker::check_call(CallExpr& call) {
   unordered_set<string> active_structs;
   unordered_set<string> active_aliases;
   function<Type(Type)> resolve_generic_type = [&](Type type) -> Type {
+    // Front door for type resolution, under the same three budgets as the
+    // instantiation doors. Nesting is read on the type itself, the synchronous
+    // chain counts this lambda's own recursion, and the per-template counter is
+    // consulted before expanding a template (it is raised only by the
+    // instantiation front doors this lambda delegates to).
+    if (type_nesting_depth(type) > 32) {
+      if (reported_unbounded_templates_.insert("resolve_generic_type").second) {
+        diagnostics_.error(
+            diag::kGenericInstantiationUnbounded, call.location(),
+            "a type nests more than 32 levels deep while being resolved; the "
+            "instantiation does not converge");
+      }
+      return Type::error();
+    }
+    if (instantiation_depth_ > 32) {
+      if (reported_unbounded_templates_.insert("resolve_generic_type").second) {
+        diagnostics_.error(
+            diag::kGenericInstantiationUnbounded, call.location(),
+            "resolving a type recursed more than 32 synchronous levels deep; "
+            "the instantiation does not converge");
+      }
+      return Type::error();
+    }
+    const string& template_name =
+        type.has_type_arguments() ? type.generic_base_name() : type.struct_name();
+    if (!template_name.empty()) {
+      const auto count = template_instantiation_counts_.find(template_name);
+      if (count != template_instantiation_counts_.end() &&
+          count->second > 128) {
+        if (reported_unbounded_templates_.insert("resolve_generic_type").second) {
+          diagnostics_.error(
+              diag::kGenericInstantiationUnbounded, call.location(),
+              "template '" + template_name +
+                  "' is past its instantiation budget; the instantiation does "
+                  "not converge");
+        }
+        return Type::error();
+      }
+    }
+    SynchronousInstantiationGuard resolve_guard(instantiation_depth_);
     if (type.has_type_arguments() || type.is_adt())
       return resolve_aggregate_type(move(type));
     if (type.is_array())

@@ -1,0 +1,10 @@
+// `recurse<T>` calls `recurse<ptr T>()`, so each instance names a pointer one
+// level deeper than its own. The instance keys never repeat, so the call cannot
+// resolve to an instance already being checked; a budget has to stop it.
+int function recurse<T>() {
+    return recurse<ptr T>();
+}
+
+int function main() {
+    return recurse<int>();
+}

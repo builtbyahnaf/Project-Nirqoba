@@ -529,6 +529,22 @@ class TypeChecker {
                                   const SourceLocation& location,
                                   std::unordered_set<std::string>& active,
                                   bool behind_pointer);
+  // The bounded-monomorphization front door. Every generic instantiation and
+  // every type resolution that can reach one calls this before doing any work:
+  // a type argument nested more than 32 levels, a synchronous chain more than 32
+  // steps deep, or a template already past its instantiation budget is rejected
+  // with a diagnostic instead of being allowed to grow forever. `charge` spends
+  // one unit of the template's budget as part of the admission, which the struct
+  // and enum doors use for requests made from inside another instantiation: those
+  // are re-resolutions of a field tree, and a recursion can repeat them forever
+  // without ever naming a new spelling.
+  bool admit_instantiation(const std::string& template_key,
+                           const std::vector<Type>& type_args,
+                           const SourceLocation& location, bool charge);
+  // Charges one concrete instance against the template's monotonic budget. Called
+  // only when an instance is about to be created, never per call site.
+  bool reserve_generic_instance(const std::string& template_key,
+                                const SourceLocation& location);
   // Catalogs a generic `impl` block as a template and, once the program has asked
   // for concrete targets, clones its methods for each of them.
   void register_generic_impl(const ImplDecl& impl, Program& program);
@@ -805,6 +821,12 @@ class TypeChecker {
   // same types share one function.
   std::unordered_map<std::string, std::string> generic_instances_;
   std::vector<PendingGenericFunction> pending_generic_functions_;
+  // Bounded monomorphization: the depth of the synchronous instantiation chain,
+  // the monotonic per-template count of instantiation work, and the templates
+  // already reported so one runaway template produces one diagnostic.
+  int instantiation_depth_ = 0;
+  std::unordered_map<std::string, int> template_instantiation_counts_;
+  std::unordered_set<std::string> reported_unbounded_templates_;
 };
 
 }  // namespace nirq
