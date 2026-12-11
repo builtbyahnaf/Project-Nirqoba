@@ -328,11 +328,14 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
           // keep the two closure allocations in separate families so acyclic
           // containment propagates escape without misclassifying as a cycle.
           if (op.operand.is_valid() && sets.contains(op.operand.id)) {
-            const bool is_slot_store = slot_addresses.count(op.lhs.id) != 0;
-            const bool is_closure_containment =
-                !is_slot_store && closure_values.count(op.lhs.id) != 0 &&
-                closure_values.count(op.operand.id) != 0;
-            if (!is_closure_containment) {
+            // A slot store names the pointer, so the slot joins the family. A
+            // store through a pointer puts the pointer inside another object:
+            // the two stay separate families and the containment edge records
+            // the relation. Uniting them made the destination look like the same
+            // storage, which hid `StoredOutsideActivation` for destinations this
+            // frame does not own and turned an acyclic `parent->child = child`
+            // into a false cycle.
+            if (slot_addresses.count(op.lhs.id) != 0) {
               changed |= sets.unite(op.lhs.id, op.operand.id);
               changed |= propagate_closure_tag(op.lhs.id, op.operand.id);
             }

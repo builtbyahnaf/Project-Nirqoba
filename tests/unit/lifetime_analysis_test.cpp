@@ -724,3 +724,89 @@ TEST(LifetimeAnalysisTest, ComparingThePointerWithNullDoesNotEscape) {
   // allocation still dies with the frame and an arena may hold it.
   ASSERT_EQ(describe(*site), std::string("bounded/none"));
 }
+
+namespace {
+
+// Raw TIR helpers: the front end rejects a store through a parameter pointer and
+// a pointer field that holds a second allocation, so these shapes are built by
+// hand. The classifier reads the stream, not the AST, and must answer them.
+tir::Value raw_allocate(tir::Function& function) {
+  tir::Op size;
+  size.kind = tir::OpKind::ConstantInt;
+  size.integer_value = 8;
+  size.result = function.allocate_value(Type::i64_type());
+  function.add_operation(size);
+  tir::Op call;
+  call.kind = tir::OpKind::Call;
+  call.callee = "memory.allocate";
+  call.arguments.push_back(size.result);
+  call.result = function.allocate_value(Type::pointer_type(Type::i64_type()));
+  function.add_operation(call);
+  return call.result;
+}
+
+void raw_return(tir::Function& function) {
+  tir::Op zero;
+  zero.kind = tir::OpKind::ConstantInt;
+  zero.integer_value = 0;
+  zero.result = function.allocate_value(Type::i64_type());
+  function.add_operation(zero);
+  tir::Op op;
+  op.kind = tir::OpKind::Return;
+  op.operand = zero.result;
+  function.add_operation(op);
+}
+
+void raw_store(tir::Function& function, tir::Value destination,
+               tir::Value value) {
+  tir::Op op;
+  op.kind = tir::OpKind::Store;
+  op.lhs = destination;
+  op.operand = value;
+  function.add_operation(op);
+}
+
+}  // namespace
+
+// A store through a pointer this frame does not own publishes the storage: the
+// caller can keep the address after the frame is gone.
+TEST(LifetimeAnalysisTest, StoringThroughAParameterPointerEscapes) {
+  tir::Function function("stash", Type::i64_type());
+  const Type pointer = Type::pointer_type(Type::i64_type());
+  const tir::Value out = function.allocate_value(pointer);
+  function.add_parameter("out", pointer, out);
+  const tir::Value allocation = raw_allocate(function);
+  raw_store(function, out, allocation);
+  raw_return(function);
+
+  const tir::LifetimeAnalysis analysis =
+      tir::LifetimeAnalysis::analyze(function);
+  const tir::AllocationSite* site = analysis.site(allocation.id);
+  ASSERT_TRUE(site != nullptr);
+  ASSERT_EQ(std::string(tir::escape_reason_name(site->reason)),
+            std::string("stored-outside-activation"));
+}
+
+// Storing a local allocation inside another local allocation is containment, not
+// a cycle: both die with the frame.
+TEST(LifetimeAnalysisTest, AcyclicLocalContainmentIsNotACycle) {
+  tir::Function function("nest", Type::i64_type());
+  const tir::Value parent = raw_allocate(function);
+  const tir::Value child = raw_allocate(function);
+  tir::Op field;
+  field.kind = tir::OpKind::GetElementPtr;
+  field.lhs = parent;
+  field.field_index = -1;
+  field.result = function.allocate_value(Type::pointer_type(Type::i64_type()));
+  function.add_operation(field);
+  raw_store(function, field.result, child);
+  raw_return(function);
+
+  const tir::LifetimeAnalysis analysis =
+      tir::LifetimeAnalysis::analyze(function);
+  const tir::AllocationSite* child_site = analysis.site(child.id);
+  ASSERT_TRUE(child_site != nullptr);
+  ASSERT_TRUE(child_site->reason != tir::EscapeReason::CyclicGraph);
+  ASSERT_EQ(std::string(tir::lifetime_name(child_site->lifetime)),
+            std::string("bounded"));
+}
