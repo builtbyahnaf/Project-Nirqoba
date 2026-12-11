@@ -1,0 +1,13 @@
+// Initializing a struct field from a dynamic array moves the buffer into the
+// struct, so a later read of the original binding is a use-after-move.
+struct Bag {
+    int[] items;
+}
+
+int function main() {
+    var int[] items = memory.dynamic_array<int>();
+    let Bag bag = Bag { items: items };
+    print(bag.items.length);
+    print(items.length);
+    return 0;
+}

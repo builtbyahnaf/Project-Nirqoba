@@ -1,0 +1,8 @@
+// A tuple holding an owned string owns a heap buffer and cannot be
+// destructured into untracked bindings.
+int function main() {
+    let (string_owned, int) pair = ("nirq" + "oba", 1);
+    let (text, count) = pair;
+    print(text.length + count);
+    return 0;
+}

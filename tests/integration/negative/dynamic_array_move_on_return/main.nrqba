@@ -1,0 +1,13 @@
+// Returning a local dynamic array transfers ownership to the caller, so a
+// subsequent read in the same block is rejected as use-after-move.
+int[] function build() {
+    var int[] items = memory.dynamic_array<int>();
+    return items;
+    print(items.length);
+}
+
+int function main() {
+    var int[] out = build();
+    print(out.length);
+    return 0;
+}

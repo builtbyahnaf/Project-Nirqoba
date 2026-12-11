@@ -1,0 +1,13 @@
+// Returning a local owned string transfers ownership to the caller, so a
+// subsequent read in the same block is rejected as use-after-move.
+string_owned function build() {
+    let string_owned text = "nirq" + "oba";
+    return text;
+    print(text.length);
+}
+
+int function main() {
+    let string_owned out = build();
+    print(out.length);
+    return 0;
+}

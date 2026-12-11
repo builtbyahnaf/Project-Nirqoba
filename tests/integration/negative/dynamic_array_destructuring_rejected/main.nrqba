@@ -1,0 +1,8 @@
+// A tuple holding a dynamic array owns a heap buffer and cannot be
+// destructured into untracked bindings.
+int function main() {
+    let (int[], int) pair = (memory.dynamic_array<int>(), 1);
+    let (items, count) = pair;
+    print(items.length + count);
+    return 0;
+}

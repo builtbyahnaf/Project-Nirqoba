@@ -3791,7 +3791,7 @@ void TypeChecker::check_destructuring(DestructuringStmt& statement) {
     return;
   }
 
-  if (contains_owned_array(value_type)) {
+  if (contains_owned_array(value_type) || is_owned_element_type(value_type)) {
     diagnostics_.error(diag::kTypeMismatch, statement.value().location(),
                        "resource-bearing aggregates cannot be destructured; move the whole value");
     for (const string& name : names) {
@@ -7184,7 +7184,9 @@ void TypeChecker::check_return(ReturnStmt& statement) {
   if (!promoted &&
       (current_return_type_.is_pointer() || current_return_type_.is_owned_array() ||
        current_return_type_.is_owned_string() ||
-       contains_owned_array(current_return_type_)) &&
+       current_return_type_.is_dynamic_array() ||
+       contains_owned_array(current_return_type_) ||
+       is_owned_element_type(current_return_type_)) &&
       statement.value()->kind() == Expr::Kind::Name && !returns_borrowed) {
     const Symbol* source = find_root_symbol(*statement.value(), symbols_);
     if (source && source->manual_allocation) {
@@ -10408,19 +10410,23 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
                                    *expr.positional_inits()[i], symbols_,
                                    diagnostics_);
       record_field_borrow(fields[i], *expr.positional_inits()[i]);
-      if (contains_owned_array(field_type)) {
+      if (!is_null_pointer_literal(*expr.positional_inits()[i]) &&
+          (contains_owned_array(field_type) || field_type.is_owned_string() ||
+           field_type.is_dynamic_array() || is_owned_element_type(field_type))) {
         Expr& value = const_cast<Expr&>(*expr.positional_inits()[i]);
         const Symbol* source = value.kind() == Expr::Kind::Name
                                    ? find_root_symbol(value, symbols_) : nullptr;
         if (source && source->owns_allocation && !source->moved) {
-          if (symbols_.has_live_borrow(source->allocation_id))
+          if (reject_move_after_defer(*source, value.location(), "move")) {
+          } else if (symbols_.has_live_borrow(source->allocation_id))
             diagnostics_.error(diag::kTypeMismatch, value.location(),
                                "cannot move an owner while an array view is live");
           else {
             value.set_transfers_ownership();
             symbols_.mark_allocation_moved(source->allocation_id);
           }
-        } else if (value.ownership() != ValueOwnership::Owned) {
+        } else if (init_type == field_type &&
+                   value.ownership() != ValueOwnership::Owned) {
           diagnostics_.error(diag::kTypeMismatch, value.location(),
                              "resource-bearing struct fields require an owned value");
         }
@@ -10512,19 +10518,24 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
                                    *kv.second, symbols_, diagnostics_);
       if (field_def) record_field_borrow(*field_def, *kv.second);
       if (field_def && !is_null_pointer_literal(*kv.second) &&
-          contains_owned_array(expected_field_type)) {
+          (contains_owned_array(expected_field_type) ||
+           expected_field_type.is_owned_string() ||
+           expected_field_type.is_dynamic_array() ||
+           is_owned_element_type(expected_field_type))) {
         Expr& value = const_cast<Expr&>(*kv.second);
         const Symbol* source = value.kind() == Expr::Kind::Name
                                    ? find_root_symbol(value, symbols_) : nullptr;
         if (source && source->owns_allocation && !source->moved) {
-          if (symbols_.has_live_borrow(source->allocation_id))
+          if (reject_move_after_defer(*source, value.location(), "move")) {
+          } else if (symbols_.has_live_borrow(source->allocation_id))
             diagnostics_.error(diag::kTypeMismatch, value.location(),
                                "cannot move an owner while an array view is live");
           else {
             value.set_transfers_ownership();
             symbols_.mark_allocation_moved(source->allocation_id);
           }
-        } else if (value.ownership() != ValueOwnership::Owned) {
+        } else if (init_type == expected_field_type &&
+                   value.ownership() != ValueOwnership::Owned) {
           diagnostics_.error(diag::kTypeMismatch, value.location(),
                              "resource-bearing struct fields require an owned value");
         }

@@ -1,0 +1,13 @@
+// Initializing a struct field from an owned string moves the buffer into the
+// struct, so a later read of the original binding is a use-after-move.
+struct Holder {
+    string_owned text;
+}
+
+int function main() {
+    let string_owned text = "nirq" + "oba";
+    let Holder h = Holder { text: text };
+    print(h.text.length);
+    print(text.length);
+    return 0;
+}
