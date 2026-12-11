@@ -700,3 +700,27 @@ TEST(LifetimeAnalysisTest, EscapingClosureEnvAndCellEscape) {
     ASSERT_TRUE(entry.second.lifetime == tir::AllocationLifetime::Escaping);
   }
 }
+
+TEST(LifetimeAnalysisTest, ComparingThePointerWithNullDoesNotEscape) {
+  DiagnosticEngine diag;
+  auto module = build_tir(
+      "int function main() {\n"
+      "  var value = memory.allocate<int>(8);\n"
+      "  if (value != nullptr) {\n"
+      "    value[0] = 1;\n"
+      "  }\n"
+      "  return value[0];\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  const tir::Function* function = find_function(*module, "main");
+  ASSERT_TRUE(function != nullptr);
+
+  const tir::LifetimeAnalysis analysis =
+      tir::LifetimeAnalysis::analyze(*function);
+  const tir::AllocationSite* site = analysis.site(allocation_result(*function));
+  ASSERT_TRUE(site != nullptr);
+  // A null check reads the address. It does not publish the storage, so the
+  // allocation still dies with the frame and an arena may hold it.
+  ASSERT_EQ(describe(*site), std::string("bounded/none"));
+}

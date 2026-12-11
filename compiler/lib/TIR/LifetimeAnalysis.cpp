@@ -477,6 +477,20 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
         }
         break;
       }
+      case OpKind::Binary: {
+        // A comparison only reads its operands. `if (p != nullptr)` must not
+        // publish the allocation, or every null check would defeat promotion.
+        const bool comparison = op.binary_op == BinaryOp::Equal ||
+                                op.binary_op == BinaryOp::NotEqual;
+        if (comparison &&
+            (op.lhs.type.is_pointer() || op.rhs.type.is_pointer()))
+          break;
+        for (const Value& value : {op.lhs, op.rhs})
+          if (root_of(value) >= 0)
+            record_escape(state_for(root_of(value)),
+                          EscapeReason::StoredOutsideActivation);
+        break;
+      }
       case OpKind::Print:
       case OpKind::PrintString:
         // Printing reads a value; it never retains it. An address on stdout is
