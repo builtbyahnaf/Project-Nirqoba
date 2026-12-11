@@ -77,7 +77,18 @@ struct FamilyState {
 };
 
 void record_escape(FamilyState& state, EscapeReason reason) {
-  if (state.reason == EscapeReason::None) state.reason = reason;
+  if (state.reason == EscapeReason::None) {
+    state.reason = reason;
+    return;
+  }
+  // The reasons are recorded over the operation stream, not once per control
+  // path, so a site that returns its storage on one path and publishes it on
+  // another records both. Only the return path is one the caller can reclaim;
+  // the published copy outlives any arena the caller would release, so any other
+  // reason wins over `Returned`.
+  if (state.reason == EscapeReason::Returned &&
+      reason != EscapeReason::Returned)
+    state.reason = reason;
 }
 
 }  // namespace
@@ -803,6 +814,13 @@ CallSiteArenaPlan analyze_call_site_arenas(const Module& module) {
       if ((op.kind == OpKind::ClosureNew || op.kind == OpKind::FunctionRef) &&
           !op.callee.empty()) {
         address_taken.insert(op.callee);
+      } else if (op.kind == OpKind::VtableRef) {
+        // A method the table names is reached through the table, which was built
+        // for a fixed signature: slot 0 is the drop entry and the rest are the
+        // interface's methods. An indirect caller cannot supply a hidden arena
+        // handle, so these entries keep the signature the table was built for.
+        for (const std::string& entry : op.release_callees)
+          if (!entry.empty()) address_taken.insert(entry);
       }
     }
   }

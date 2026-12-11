@@ -810,3 +810,76 @@ TEST(LifetimeAnalysisTest, AcyclicLocalContainmentIsNotACycle) {
   ASSERT_EQ(std::string(tir::lifetime_name(child_site->lifetime)),
             std::string("bounded"));
 }
+
+// The escape reason is recorded over the operation stream, not once per control
+// path, so a site that returns its storage on one path and hands it to a callee
+// on another records both. Only the return path is one the caller can reclaim:
+// the callee may keep the copy it was given, so the call wins.
+TEST(LifetimeAnalysisTest, ACalleeOnAnotherPathOutranksTheReturn) {
+  DiagnosticEngine diag;
+  auto module = build_tir(
+      "void function sink(int* pointer) {\n"
+      "  print(pointer[0]);\n"
+      "  return;\n"
+      "}\n"
+      "int* function pick(bool flag) {\n"
+      "  var value = memory.allocate<int>(8);\n"
+      "  value[0] = 4;\n"
+      "  if (flag) {\n"
+      "    return value;\n"
+      "  }\n"
+      "  var other = memory.allocate<int>(8);\n"
+      "  other[0] = 5;\n"
+      "  sink(value);\n"
+      "  return other;\n"
+      "}\n"
+      "int function main() { return 0; }",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  const tir::Function* function = find_function(*module, "pick");
+  ASSERT_TRUE(function != nullptr);
+
+  const tir::LifetimeAnalysis analysis =
+      tir::LifetimeAnalysis::analyze(*function);
+  const tir::AllocationSite* site = analysis.site(allocation_result(*function));
+  ASSERT_TRUE(site != nullptr);
+  ASSERT_EQ(describe(*site), std::string("escaping/passed-to-callee"));
+}
+
+// A method whose address sits in a vtable is called through the table's fixed
+// ABI, so the hidden arena handle must not be added to its signature. The method
+// is promoted when a caller keeps its result in the frame; the table entry takes
+// that away.
+TEST(LifetimeAnalysisTest, AMethodInsideAVtableKeepsItsFixedSignature) {
+  DiagnosticEngine diag;
+  auto module = build_tir(
+      "int* function alloc_and_return() {\n"
+      "  var node = memory.allocate<int>(8);\n"
+      "  node[0] = 42;\n"
+      "  return node;\n"
+      "}\n"
+      "int function main() {\n"
+      "  var n = alloc_and_return();\n"
+      "  print(n[0]);\n"
+      "  return 0;\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(
+      tir::analyze_call_site_arenas(*module).promoted("alloc_and_return"));
+
+  tir::Function* main_function = nullptr;
+  for (const auto& function : module->functions())
+    if (function->name() == "main") main_function = function.get();
+  ASSERT_TRUE(main_function != nullptr);
+  tir::Op table;
+  table.kind = tir::OpKind::VtableRef;
+  table.callee = "__nrq_vtable_I";
+  table.release_callees = {"alloc_and_return"};
+  table.result =
+      main_function->allocate_value(Type::pointer_type(Type::i64_type()));
+  main_function->add_operation(std::move(table));
+
+  const tir::CallSiteArenaPlan plan = tir::analyze_call_site_arenas(*module);
+  ASSERT_FALSE(plan.promoted("alloc_and_return"));
+}
