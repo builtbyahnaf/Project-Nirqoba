@@ -13,6 +13,36 @@ public uint32 function clamp_u32(uint32 v, uint32 lo, uint32 hi) {
     return v;
 }
 
+public bool function is_extent_minimized(vulkan_types.VkExtent2D extent) {
+    return extent.width == (0 as uint32) || extent.height == (0 as uint32);
+}
+
+public vulkan_types.VkExtent2D function resolve_swapchain_extent(
+    vulkan_types.VkSurfaceCapabilitiesKHR caps,
+    uint32 desired_width,
+    uint32 desired_height
+) {
+    let uint32 zero = 0 as uint32;
+    let uint32 special = 0xFFFFFFFF as uint32;
+    if (caps.currentExtent.width == zero || caps.currentExtent.height == zero ||
+        caps.maxImageExtent.width == zero || caps.maxImageExtent.height == zero) {
+        return vulkan_types.VkExtent2D { width: zero, height: zero };
+    }
+    if (caps.currentExtent.width == special || caps.currentExtent.height == special) {
+        if (desired_width == zero || desired_height == zero) {
+            return vulkan_types.VkExtent2D { width: zero, height: zero };
+        }
+        return vulkan_types.VkExtent2D {
+            width: clamp_u32(desired_width, caps.minImageExtent.width, caps.maxImageExtent.width),
+            height: clamp_u32(desired_height, caps.minImageExtent.height, caps.maxImageExtent.height)
+        };
+    }
+    return vulkan_types.VkExtent2D {
+        width: clamp_u32(caps.currentExtent.width, caps.minImageExtent.width, caps.maxImageExtent.width),
+        height: clamp_u32(caps.currentExtent.height, caps.minImageExtent.height, caps.maxImageExtent.height)
+    };
+}
+
 public vulkan_types.VkSurfaceFormatKHR function choose_surface_format(
     borrow ptr vulkan.VulkanInstance inst,
     vulkan_types.VkPhysicalDevice phys,
@@ -55,6 +85,7 @@ public class Swapchain {
     private int32 sc_format;
     private uint32 sc_width;
     private uint32 sc_height;
+    private bool sc_minimized;
     private list.List<vulkan_types.VkImageView> views;
 
     public static function create(
@@ -65,8 +96,31 @@ public class Swapchain {
         uint32 desired_width,
         uint32 desired_height
     ) -> Swapchain {
-        var list.List<vulkan_types.VkImageView> empty_views =
-            list.list_new<vulkan_types.VkImageView>(4);
+        var Swapchain sc = Swapchain {
+            sc_handle: nullptr,
+            sc_format: vulkan_types.VK_FORMAT_B8G8R8A8_UNORM,
+            sc_width: 0 as uint32,
+            sc_height: 0 as uint32,
+            sc_minimized: false,
+            views: list.list_new<vulkan_types.VkImageView>(4)
+        };
+        sc.recreate(inst, dev, phys, surface, desired_width, desired_height);
+        return sc;
+    }
+
+    public function recreate(
+        borrow ptr vulkan.VulkanInstance inst,
+        borrow ptr vulkan.VulkanDevice dev,
+        vulkan_types.VkPhysicalDevice phys,
+        vulkan_types.VkSurfaceKHR surface,
+        uint32 desired_width,
+        uint32 desired_height
+    ) -> bool {
+        let vulkan.PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR fn_caps = (*inst).pfn_get_surface_caps;
+        if (fn_caps == nullptr) {
+            self.sc_minimized = false;
+            return false;
+        }
         var vulkan_types.VkSurfaceCapabilitiesKHR caps = vulkan_types.VkSurfaceCapabilitiesKHR {
             minImageCount: 2 as uint32,
             maxImageCount: 0 as uint32,
@@ -79,16 +133,25 @@ public class Swapchain {
             supportedCompositeAlpha: 1 as uint32,
             supportedUsageFlags: vulkan_types.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
         };
-        let vulkan.PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR fn_caps = (*inst).pfn_get_surface_caps;
         let vulkan_types.VkResult cap_res = fn_caps(phys, surface, &caps);
         if (cap_res != vulkan_types.VK_SUCCESS) {
-            return Swapchain {
-                sc_handle: nullptr,
-                sc_format: vulkan_types.VK_FORMAT_B8G8R8A8_UNORM,
-                sc_width: 0 as uint32,
-                sc_height: 0 as uint32,
-                views: empty_views
-            };
+            self.sc_minimized = false;
+            return false;
+        }
+
+        let vulkan_types.VkExtent2D ext = resolve_swapchain_extent(caps, desired_width, desired_height);
+        if (is_extent_minimized(ext)) {
+            if (self.sc_handle != nullptr) {
+                if ((*dev).pfn_device_wait_idle != nullptr) {
+                    let vulkan.PFN_vkDeviceWaitIdle fn_idle = (*dev).pfn_device_wait_idle;
+                    fn_idle((*dev).handle);
+                }
+                self.destroy(dev);
+            }
+            self.sc_width = 0 as uint32;
+            self.sc_height = 0 as uint32;
+            self.sc_minimized = true;
+            return false;
         }
 
         let vulkan_types.VkSurfaceFormatKHR fmt = choose_surface_format(inst, phys, surface);
@@ -96,11 +159,22 @@ public class Swapchain {
         if (caps.maxImageCount > (0 as uint32) && img_count > caps.maxImageCount) {
             img_count = caps.maxImageCount;
         }
-        var uint32 extent_w = caps.currentExtent.width;
-        var uint32 extent_h = caps.currentExtent.height;
-        if (extent_w == (0xFFFFFFFF as uint32) || extent_w == (0 as uint32)) {
-            extent_w = clamp_u32(desired_width, caps.minImageExtent.width, caps.maxImageExtent.width);
-            extent_h = clamp_u32(desired_height, caps.minImageExtent.height, caps.maxImageExtent.height);
+
+        if (self.sc_handle != nullptr) {
+            if ((*dev).pfn_device_wait_idle != nullptr) {
+                let vulkan.PFN_vkDeviceWaitIdle fn_idle = (*dev).pfn_device_wait_idle;
+                fn_idle((*dev).handle);
+            }
+            self.destroy(dev);
+        }
+        self.sc_format = fmt.format;
+        self.sc_width = 0 as uint32;
+        self.sc_height = 0 as uint32;
+        self.sc_minimized = false;
+
+        let vulkan.PFN_vkCreateSwapchainKHR fn_sc = (*dev).pfn_create_swapchain;
+        if (fn_sc == nullptr) {
+            return false;
         }
 
         var vulkan_types.VkSwapchainCreateInfoKHR create_info = vulkan_types.VkSwapchainCreateInfoKHR {
@@ -111,7 +185,7 @@ public class Swapchain {
             minImageCount: img_count,
             imageFormat: fmt.format,
             imageColorSpace: fmt.colorSpace,
-            imageExtent: vulkan_types.VkExtent2D { width: extent_w, height: extent_h },
+            imageExtent: ext,
             imageArrayLayers: 1 as uint32,
             imageUsage: vulkan_types.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
             imageSharingMode: vulkan_types.VK_SHARING_MODE_EXCLUSIVE,
@@ -125,101 +199,96 @@ public class Swapchain {
         };
 
         @Nullable var vulkan_types.VkSwapchainKHR sc_out = nullptr;
-        let vulkan.PFN_vkCreateSwapchainKHR fn_sc = (*dev).pfn_create_swapchain;
         let vulkan_types.VkResult sc_res = fn_sc((*dev).handle, &create_info, nullptr, &sc_out);
         if (sc_res != vulkan_types.VK_SUCCESS || sc_out == nullptr) {
-            return Swapchain {
-                sc_handle: nullptr,
-                sc_format: fmt.format,
-                sc_width: 0 as uint32,
-                sc_height: 0 as uint32,
-                views: empty_views
-            };
+            return false;
         }
+
         var uint32 actual_count = 0 as uint32;
         let vulkan.PFN_vkGetSwapchainImagesKHR fn_imgs = (*dev).pfn_get_swapchain_images;
-        let vulkan_types.VkResult ic1 = fn_imgs((*dev).handle, sc_out, &actual_count, nullptr);
         var bool views_ok = false;
-        if (ic1 == vulkan_types.VK_SUCCESS && actual_count > (0 as uint32)) {
-            var ptr vulkan_types.VkImage imgs =
-                memory.allocate<vulkan_types.VkImage>(
-                    sizeof(vulkan_types.VkImage) * (actual_count as int)
-                );
-            let vulkan_types.VkResult ic2 = fn_imgs((*dev).handle, sc_out, &actual_count, imgs);
-            if (ic2 == vulkan_types.VK_SUCCESS && actual_count > (0 as uint32)) {
-                let vulkan.PFN_vkCreateImageView fn_view = (*dev).pfn_create_image_view;
-                views_ok = true;
-                var uint32 idx = 0 as uint32;
-                while (idx < actual_count) {
-                    var vulkan_types.VkImageViewCreateInfo view_info = vulkan_types.VkImageViewCreateInfo {
-                        sType: vulkan_types.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                        pNext: nullptr,
-                        flags: 0 as uint32,
-                        image: imgs[idx as int],
-                        viewType: vulkan_types.VK_IMAGE_VIEW_TYPE_2D,
-                        format: fmt.format,
-                        components: vulkan_types.VkComponentMapping {
-                            r: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY,
-                            g: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY,
-                            b: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY,
-                            a: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY
-                        },
-                        subresourceRange: vulkan_types.VkImageSubresourceRange {
-                            aspectMask: vulkan_types.VK_IMAGE_ASPECT_COLOR_BIT,
-                            baseMipLevel: 0 as uint32,
-                            levelCount: 1 as uint32,
-                            baseArrayLayer: 0 as uint32,
-                            layerCount: 1 as uint32
+        if (fn_imgs != nullptr && (*dev).pfn_create_image_view != nullptr) {
+            let vulkan_types.VkResult ic1 = fn_imgs((*dev).handle, sc_out, &actual_count, nullptr);
+            if (ic1 == vulkan_types.VK_SUCCESS && actual_count > (0 as uint32)) {
+                var ptr vulkan_types.VkImage imgs =
+                    memory.allocate<vulkan_types.VkImage>(
+                        sizeof(vulkan_types.VkImage) * (actual_count as int)
+                    );
+                let vulkan_types.VkResult ic2 = fn_imgs((*dev).handle, sc_out, &actual_count, imgs);
+                if (ic2 == vulkan_types.VK_SUCCESS && actual_count > (0 as uint32)) {
+                    let vulkan.PFN_vkCreateImageView fn_view = (*dev).pfn_create_image_view;
+                    views_ok = true;
+                    var uint32 idx = 0 as uint32;
+                    while (idx < actual_count) {
+                        var vulkan_types.VkImageViewCreateInfo view_info = vulkan_types.VkImageViewCreateInfo {
+                            sType: vulkan_types.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                            pNext: nullptr,
+                            flags: 0 as uint32,
+                            image: imgs[idx as int],
+                            viewType: vulkan_types.VK_IMAGE_VIEW_TYPE_2D,
+                            format: fmt.format,
+                            components: vulkan_types.VkComponentMapping {
+                                r: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY,
+                                g: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY,
+                                b: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY,
+                                a: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY
+                            },
+                            subresourceRange: vulkan_types.VkImageSubresourceRange {
+                                aspectMask: vulkan_types.VK_IMAGE_ASPECT_COLOR_BIT,
+                                baseMipLevel: 0 as uint32,
+                                levelCount: 1 as uint32,
+                                baseArrayLayer: 0 as uint32,
+                                layerCount: 1 as uint32
+                            }
+                        };
+                        @Nullable var vulkan_types.VkImageView iv = nullptr;
+                        let vulkan_types.VkResult vres = fn_view((*dev).handle, &view_info, nullptr, &iv);
+                        if (vres != vulkan_types.VK_SUCCESS || iv == nullptr) {
+                            views_ok = false;
+                            break;
                         }
-                    };
-                    @Nullable var vulkan_types.VkImageView iv = nullptr;
-                    let vulkan_types.VkResult vres = fn_view((*dev).handle, &view_info, nullptr, &iv);
-                    if (vres != vulkan_types.VK_SUCCESS || iv == nullptr) {
-                        views_ok = false;
-                        break;
+                        list.list_push<vulkan_types.VkImageView>(&self.views, iv);
+                        idx = idx + (1 as uint32);
                     }
-                    list.list_push<vulkan_types.VkImageView>(&empty_views, iv);
-                    idx = idx + (1 as uint32);
                 }
+                memory.deallocate(imgs);
             }
-            memory.deallocate(imgs);
         }
 
         if (!views_ok) {
-            let int created_views = list.list_len<vulkan_types.VkImageView>(&empty_views);
+            let int created_views = list.list_len<vulkan_types.VkImageView>(&self.views);
             let vulkan.PFN_vkDestroyImageView fn_dv = (*dev).pfn_destroy_image_view;
             var int vi = 0;
             while (vi < created_views) {
-                let vulkan_types.VkImageView old_iv = list.list_get<vulkan_types.VkImageView>(&empty_views, vi);
+                let vulkan_types.VkImageView old_iv = list.list_get<vulkan_types.VkImageView>(&self.views, vi);
                 if (old_iv != nullptr && fn_dv != nullptr) {
                     fn_dv((*dev).handle, old_iv, nullptr);
                 }
                 vi = vi + 1;
             }
-            list.list_clear<vulkan_types.VkImageView>(&empty_views);
+            list.list_clear<vulkan_types.VkImageView>(&self.views);
             let vulkan.PFN_vkDestroySwapchainKHR fn_dsc = (*dev).pfn_destroy_swapchain;
             if (fn_dsc != nullptr) {
                 fn_dsc((*dev).handle, sc_out, nullptr);
             }
-            return Swapchain {
-                sc_handle: nullptr,
-                sc_format: fmt.format,
-                sc_width: 0 as uint32,
-                sc_height: 0 as uint32,
-                views: empty_views
-            };
+            return false;
         }
 
-        return Swapchain {
-            sc_handle: sc_out,
-            sc_format: fmt.format,
-            sc_width: extent_w,
-            sc_height: extent_h,
-            views: empty_views
-        };
+        self.sc_handle = sc_out;
+        self.sc_width = ext.width;
+        self.sc_height = ext.height;
+        self.sc_minimized = false;
+        return true;
     }
+
+    public function is_minimized() -> bool {
+        return self.sc_minimized;
+    }
+
     public function is_valid() -> bool {
         return self.sc_handle != nullptr &&
+               self.sc_width > (0 as uint32) &&
+               self.sc_height > (0 as uint32) &&
                list.list_len<vulkan_types.VkImageView>(&self.views) > 0;
     }
 
@@ -253,7 +322,7 @@ public class Swapchain {
         var int i = 0;
         while (i < count) {
             let vulkan_types.VkImageView iv = list.list_get<vulkan_types.VkImageView>(&self.views, i);
-            if (iv != nullptr) {
+            if (iv != nullptr && fn_dv != nullptr) {
                 fn_dv((*dev).handle, iv, nullptr);
             }
             i = i + 1;
@@ -261,8 +330,13 @@ public class Swapchain {
         list.list_clear<vulkan_types.VkImageView>(&self.views);
         if (self.sc_handle != nullptr) {
             let vulkan.PFN_vkDestroySwapchainKHR fn_dsc = (*dev).pfn_destroy_swapchain;
-            fn_dsc((*dev).handle, self.sc_handle, nullptr);
+            if (fn_dsc != nullptr) {
+                fn_dsc((*dev).handle, self.sc_handle, nullptr);
+            }
             self.sc_handle = nullptr;
         }
+        self.sc_width = 0 as uint32;
+        self.sc_height = 0 as uint32;
+        self.sc_minimized = false;
     }
 }

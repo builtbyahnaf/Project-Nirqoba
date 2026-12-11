@@ -1,0 +1,11 @@
+[package]
+name = "vulkan_swapchain_extent_and_loader"
+version = "0.998.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "vulkan_swapchain_extent_and_loader"
+path = "src/main.nrqba"
+
+[dependencies]
+vulkan = { path = "../../../../lib/vulkan" }

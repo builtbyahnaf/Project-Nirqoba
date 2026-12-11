@@ -1,0 +1,346 @@
+module main;
+
+import vulkan_types;
+import vulkan;
+import swapchain;
+
+// Headless verification of Vulkan swapchain 0x0 minimized handling, restore/recreate
+// lifecycle, partial image-view creation rollback, and VulkanDevice.is_complete().
+
+struct MockState {
+    uint32 surface_w;
+    uint32 surface_h;
+    int create_sc_calls;
+    int destroy_sc_calls;
+    int create_view_calls;
+    int destroy_view_calls;
+    int wait_idle_calls;
+    int fail_view_on_call;
+    int dummy_inst;
+    int dummy_surf;
+    int dummy_sc;
+    int dummy_img0;
+    int dummy_img1;
+    int dummy_view0;
+    int dummy_view1;
+}
+
+vulkan_types.VkResult function mock_get_surface_caps(
+    vulkan_types.VkPhysicalDevice phys,
+    vulkan_types.VkSurfaceKHR surface,
+    borrow mut ptr vulkan_types.VkSurfaceCapabilitiesKHR out_caps
+) {
+    let ptr MockState st = phys as ptr MockState;
+    (*out_caps).minImageCount = 2 as uint32;
+    (*out_caps).maxImageCount = 4 as uint32;
+    (*out_caps).currentExtent = vulkan_types.VkExtent2D {
+        width: (*st).surface_w,
+        height: (*st).surface_h
+    };
+    (*out_caps).minImageExtent = vulkan_types.VkExtent2D {
+        width: (*st).surface_w,
+        height: (*st).surface_h
+    };
+    (*out_caps).maxImageExtent = vulkan_types.VkExtent2D {
+        width: (*st).surface_w,
+        height: (*st).surface_h
+    };
+    (*out_caps).maxImageArrayLayers = 1 as uint32;
+    (*out_caps).supportedTransforms = 1 as uint32;
+    (*out_caps).currentTransform = 1 as uint32;
+    (*out_caps).supportedCompositeAlpha = 1 as uint32;
+    (*out_caps).supportedUsageFlags = vulkan_types.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    return vulkan_types.VK_SUCCESS;
+}
+
+vulkan_types.VkResult function mock_get_surface_formats(
+    vulkan_types.VkPhysicalDevice phys,
+    vulkan_types.VkSurfaceKHR surface,
+    borrow mut ptr uint32 out_count,
+    borrow mut ptr vulkan_types.VkSurfaceFormatKHR out_formats
+) {
+    if (out_formats == nullptr) {
+        *out_count = 1 as uint32;
+        return vulkan_types.VK_SUCCESS;
+    }
+    *out_count = 1 as uint32;
+    out_formats[0] = vulkan_types.VkSurfaceFormatKHR {
+        format: vulkan_types.VK_FORMAT_B8G8R8A8_SRGB,
+        colorSpace: vulkan_types.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+    };
+    return vulkan_types.VK_SUCCESS;
+}
+
+vulkan_types.VkResult function mock_device_wait_idle(vulkan_types.VkDevice dev) {
+    let ptr MockState st = dev as ptr MockState;
+    (*st).wait_idle_calls = (*st).wait_idle_calls + 1;
+    return vulkan_types.VK_SUCCESS;
+}
+
+vulkan_types.VkResult function mock_create_swapchain(
+    vulkan_types.VkDevice dev,
+    borrow ptr vulkan_types.VkSwapchainCreateInfoKHR info,
+    ptr void alloc,
+    borrow mut ptr vulkan_types.VkSwapchainKHR out_sc
+) {
+    let ptr MockState st = dev as ptr MockState;
+    (*st).create_sc_calls = (*st).create_sc_calls + 1;
+    if ((*info).imageExtent.width == (0 as uint32) || (*info).imageExtent.height == (0 as uint32)) {
+        return (0 - 3) as vulkan_types.VkResult;
+    }
+    *out_sc = (&((*st).dummy_sc)) as vulkan_types.VkSwapchainKHR;
+    return vulkan_types.VK_SUCCESS;
+}
+
+void function mock_destroy_swapchain(
+    vulkan_types.VkDevice dev,
+    vulkan_types.VkSwapchainKHR sc,
+    ptr void alloc
+) {
+    let ptr MockState st = dev as ptr MockState;
+    if (sc != nullptr) {
+        (*st).destroy_sc_calls = (*st).destroy_sc_calls + 1;
+    }
+}
+
+vulkan_types.VkResult function mock_get_swapchain_images(
+    vulkan_types.VkDevice dev,
+    vulkan_types.VkSwapchainKHR sc,
+    borrow mut ptr uint32 out_count,
+    borrow mut ptr vulkan_types.VkImage out_imgs
+) {
+    let ptr MockState st = dev as ptr MockState;
+    if (out_imgs == nullptr) {
+        *out_count = 2 as uint32;
+        return vulkan_types.VK_SUCCESS;
+    }
+    *out_count = 2 as uint32;
+    out_imgs[0] = (&((*st).dummy_img0)) as vulkan_types.VkImage;
+    out_imgs[1] = (&((*st).dummy_img1)) as vulkan_types.VkImage;
+    return vulkan_types.VK_SUCCESS;
+}
+
+vulkan_types.VkResult function mock_create_image_view(
+    vulkan_types.VkDevice dev,
+    borrow ptr vulkan_types.VkImageViewCreateInfo info,
+    ptr void alloc,
+    borrow mut ptr vulkan_types.VkImageView out_view
+) {
+    let ptr MockState st = dev as ptr MockState;
+    (*st).create_view_calls = (*st).create_view_calls + 1;
+    if ((*st).fail_view_on_call > 0 && (*st).create_view_calls == (*st).fail_view_on_call) {
+        *out_view = nullptr;
+        return (0 - 2) as vulkan_types.VkResult;
+    }
+    if (((*st).create_view_calls % 2) == 1) {
+        *out_view = (&((*st).dummy_view0)) as vulkan_types.VkImageView;
+    } else {
+        *out_view = (&((*st).dummy_view1)) as vulkan_types.VkImageView;
+    }
+    return vulkan_types.VK_SUCCESS;
+}
+
+void function mock_destroy_image_view(
+    vulkan_types.VkDevice dev,
+    vulkan_types.VkImageView iv,
+    ptr void alloc
+) {
+    let ptr MockState st = dev as ptr MockState;
+    if (iv != nullptr) {
+        (*st).destroy_view_calls = (*st).destroy_view_calls + 1;
+    }
+}
+
+vulkan_types.VkSurfaceCapabilitiesKHR function make_caps(
+    uint32 cur_w, uint32 cur_h,
+    uint32 min_w, uint32 min_h,
+    uint32 max_w, uint32 max_h
+) {
+    return vulkan_types.VkSurfaceCapabilitiesKHR {
+        minImageCount: 2 as uint32,
+        maxImageCount: 4 as uint32,
+        currentExtent: vulkan_types.VkExtent2D { width: cur_w, height: cur_h },
+        minImageExtent: vulkan_types.VkExtent2D { width: min_w, height: min_h },
+        maxImageExtent: vulkan_types.VkExtent2D { width: max_w, height: max_h },
+        maxImageArrayLayers: 1 as uint32,
+        supportedTransforms: 1 as uint32,
+        currentTransform: 1 as uint32,
+        supportedCompositeAlpha: 1 as uint32,
+        supportedUsageFlags: vulkan_types.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+    };
+}
+
+int function main() {
+    // 1. Pure extent resolution tests (minimized, quirky driver, half-zero, special, restored).
+    let vulkan_types.VkExtent2D e_min = swapchain.resolve_swapchain_extent(
+        make_caps(0 as uint32, 0 as uint32, 0 as uint32, 0 as uint32, 0 as uint32, 0 as uint32),
+        800 as uint32, 600 as uint32
+    );
+    let vulkan_types.VkExtent2D e_quirky = swapchain.resolve_swapchain_extent(
+        make_caps(0 as uint32, 0 as uint32, 1 as uint32, 1 as uint32, 4096 as uint32, 4096 as uint32),
+        800 as uint32, 600 as uint32
+    );
+    let vulkan_types.VkExtent2D e_half = swapchain.resolve_swapchain_extent(
+        make_caps(800 as uint32, 0 as uint32, 1 as uint32, 0 as uint32, 4096 as uint32, 4096 as uint32),
+        800 as uint32, 600 as uint32
+    );
+    let vulkan_types.VkExtent2D e_spec_zero = swapchain.resolve_swapchain_extent(
+        make_caps(0xFFFFFFFF as uint32, 0xFFFFFFFF as uint32, 16 as uint32, 16 as uint32, 1920 as uint32, 1080 as uint32),
+        0 as uint32, 600 as uint32
+    );
+    let vulkan_types.VkExtent2D e_spec_clamp = swapchain.resolve_swapchain_extent(
+        make_caps(0xFFFFFFFF as uint32, 0xFFFFFFFF as uint32, 16 as uint32, 16 as uint32, 1920 as uint32, 1080 as uint32),
+        4096 as uint32, 4 as uint32
+    );
+    let vulkan_types.VkExtent2D e_restored = swapchain.resolve_swapchain_extent(
+        make_caps(1280 as uint32, 720 as uint32, 1280 as uint32, 720 as uint32, 1280 as uint32, 720 as uint32),
+        800 as uint32, 600 as uint32
+    );
+
+    if (!swapchain.is_extent_minimized(e_min) ||
+        !swapchain.is_extent_minimized(e_quirky) ||
+        !swapchain.is_extent_minimized(e_half) ||
+        !swapchain.is_extent_minimized(e_spec_zero) ||
+        swapchain.is_extent_minimized(e_spec_clamp) ||
+        e_spec_clamp.width != (1920 as uint32) || e_spec_clamp.height != (16 as uint32) ||
+        swapchain.is_extent_minimized(e_restored) ||
+        e_restored.width != (1280 as uint32) || e_restored.height != (720 as uint32)) {
+        return 1;
+    }
+    print("extent_ok");
+
+    var MockState st = MockState {
+        surface_w: 0 as uint32,
+        surface_h: 0 as uint32,
+        create_sc_calls: 0,
+        destroy_sc_calls: 0,
+        create_view_calls: 0,
+        destroy_view_calls: 0,
+        wait_idle_calls: 0,
+        fail_view_on_call: 0,
+        dummy_inst: 1,
+        dummy_surf: 2,
+        dummy_sc: 3,
+        dummy_img0: 4,
+        dummy_img1: 5,
+        dummy_view0: 6,
+        dummy_view1: 7
+    };
+    let ptr void st_ptr = (&st) as ptr void;
+
+    var vulkan.VulkanInstance inst = vulkan.VulkanInstance {
+        handle: (&st.dummy_inst) as vulkan_types.VkInstance,
+        pfn_destroy_instance: nullptr,
+        pfn_enumerate_physical_devices: nullptr,
+        pfn_get_queue_family_props: nullptr,
+        pfn_create_device: nullptr,
+        pfn_destroy_surface: nullptr,
+        pfn_get_surface_support: nullptr,
+        pfn_get_surface_caps: mock_get_surface_caps,
+        pfn_get_surface_formats: mock_get_surface_formats,
+        pfn_get_surface_present_modes: nullptr
+    };
+
+    var vulkan.VulkanDevice dev = vulkan.VulkanDevice {
+        handle: st_ptr as vulkan_types.VkDevice,
+        pfn_destroy_device: nullptr,
+        pfn_device_wait_idle: mock_device_wait_idle,
+        pfn_get_device_queue: nullptr,
+        pfn_create_swapchain: mock_create_swapchain,
+        pfn_destroy_swapchain: mock_destroy_swapchain,
+        pfn_get_swapchain_images: mock_get_swapchain_images,
+        pfn_acquire_next_image: nullptr,
+        pfn_queue_present: nullptr,
+        pfn_create_image_view: mock_create_image_view,
+        pfn_destroy_image_view: mock_destroy_image_view,
+        pfn_create_shader_module: nullptr,
+        pfn_destroy_shader_module: nullptr,
+        pfn_create_pipeline_layout: nullptr,
+        pfn_destroy_pipeline_layout: nullptr,
+        pfn_create_render_pass: nullptr,
+        pfn_destroy_render_pass: nullptr,
+        pfn_create_graphics_pipelines: nullptr,
+        pfn_destroy_pipeline: nullptr,
+        pfn_create_framebuffer: nullptr,
+        pfn_destroy_framebuffer: nullptr,
+        pfn_create_command_pool: nullptr,
+        pfn_destroy_command_pool: nullptr,
+        pfn_allocate_command_buffers: nullptr,
+        pfn_reset_command_buffer: nullptr,
+        pfn_begin_command_buffer: nullptr,
+        pfn_end_command_buffer: nullptr,
+        pfn_cmd_begin_render_pass: nullptr,
+        pfn_cmd_end_render_pass: nullptr,
+        pfn_cmd_bind_pipeline: nullptr,
+        pfn_cmd_set_viewport: nullptr,
+        pfn_cmd_set_scissor: nullptr,
+        pfn_cmd_push_constants: nullptr,
+        pfn_cmd_draw: nullptr,
+        pfn_create_semaphore: nullptr,
+        pfn_destroy_semaphore: nullptr,
+        pfn_create_fence: nullptr,
+        pfn_destroy_fence: nullptr,
+        pfn_wait_for_fences: nullptr,
+        pfn_reset_fences: nullptr,
+        pfn_queue_submit: nullptr
+    };
+
+    let vulkan_types.VkPhysicalDevice phys = st_ptr as vulkan_types.VkPhysicalDevice;
+    let vulkan_types.VkSurfaceKHR surf = (&st.dummy_surf) as vulkan_types.VkSurfaceKHR;
+
+    // 2. Creating a swapchain while minimized (0x0) must skip vkCreateSwapchainKHR.
+    st.surface_w = 0 as uint32;
+    st.surface_h = 0 as uint32;
+    var swapchain.Swapchain sc = swapchain.Swapchain.create(
+        &inst, &dev, phys, surf, 800 as uint32, 600 as uint32
+    );
+    if (sc.is_valid() || !sc.is_minimized() || st.create_sc_calls != 0 ||
+        sc.width() != (0 as uint32) || sc.height() != (0 as uint32)) {
+        return 2;
+    }
+    print("minimized_skip_ok");
+
+    // 3. Restoring the window recovers cleanly via recreate().
+    st.surface_w = 1280 as uint32;
+    st.surface_h = 720 as uint32;
+    let bool restored = sc.recreate(&inst, &dev, phys, surf, 1280 as uint32, 720 as uint32);
+    if (!restored || !sc.is_valid() || sc.is_minimized() ||
+        st.create_sc_calls != 1 || sc.width() != (1280 as uint32) ||
+        sc.height() != (720 as uint32) || sc.image_count() != 2) {
+        return 3;
+    }
+    print("restore_ok");
+
+    // 4. Re-minimizing destroys existing views/swapchain and skips vkCreateSwapchainKHR.
+    st.surface_w = 0 as uint32;
+    st.surface_h = 0 as uint32;
+    let bool remin = sc.recreate(&inst, &dev, phys, surf, 0 as uint32, 0 as uint32);
+    if (remin || sc.is_valid() || !sc.is_minimized() ||
+        st.create_sc_calls != 1 || st.destroy_sc_calls != 1 ||
+        st.destroy_view_calls != 2 || st.wait_idle_calls != 1 || sc.image_count() != 0) {
+        return 4;
+    }
+    print("reminimize_ok");
+
+    // 5. Partial image-view failure rolls back created views AND destroys swapchain handle.
+    st.surface_w = 640 as uint32;
+    st.surface_h = 480 as uint32;
+    st.fail_view_on_call = st.create_view_calls + 2;
+    var swapchain.Swapchain partial_sc = swapchain.Swapchain.create(
+        &inst, &dev, phys, surf, 640 as uint32, 480 as uint32
+    );
+    if (partial_sc.is_valid() || partial_sc.is_minimized() ||
+        partial_sc.image_count() != 0 ||
+        st.create_sc_calls != 2 || st.destroy_sc_calls != 2 || st.destroy_view_calls != 3) {
+        return 5;
+    }
+    print("partial_rollback_ok");
+
+    // 6. VulkanDevice.is_complete() must reject devices missing any of the 40 function pointers.
+    if (dev.is_complete()) {
+        return 6;
+    }
+    print("loader_incomplete_ok");
+
+    return 0;
+}
