@@ -1679,6 +1679,14 @@ class ClosureExpr : public Expr {
     // True when the captured outer binding is a mutable `var` stored in a
     // CDMM-allocated cell pointer (`ptr T`) so mutations are shared.
     bool by_cell = false;
+    // True when capturing by value transfers ownership of an owned resource,
+    // owned allocation, or `Drop`-bearing value into the closure environment.
+    bool transfers_ownership = false;
+    // True when capturing by value retains a shared handle (or aggregate
+    // containing shared handles) rather than moving ownership.
+    bool retains_shared = false;
+    // Release callee for owned/shared captures when tearing down `ClosureEnv`.
+    std::string cleanup_callee;
   };
 
   ClosureExpr(SourceLocation location, std::vector<Parameter> parameters,

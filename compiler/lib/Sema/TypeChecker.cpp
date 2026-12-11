@@ -181,6 +181,78 @@ static bool type_needs_deterministic_drop(const Type& type) {
   return type_needs_deterministic_drop(type, active);
 }
 
+static bool type_has_non_shared_owned_resource(const Type& type,
+                                               unordered_set<string>& active) {
+  if (!type.is_valid()) return false;
+  if (type.is_owned_string() || type.is_dynamic_array() ||
+      type.is_owned_array() || type.is_owned_pointer() || type.is_soa())
+    return true;
+  if (type.is_adt()) return adt_owns_resources(type, active);
+  if (type.is_array())
+    return type_has_non_shared_owned_resource(type.element_type(), active);
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (type_has_non_shared_owned_resource(element, active)) return true;
+    return false;
+  }
+  if (type.is_struct() && !type.struct_fields().empty() &&
+      active.insert(type.struct_name()).second) {
+    bool found = false;
+    for (const auto& field : type.struct_fields()) {
+      if (type_has_non_shared_owned_resource(field.second, active)) {
+        found = true;
+        break;
+      }
+    }
+    active.erase(type.struct_name());
+    return found;
+  }
+  return false;
+}
+
+static bool type_has_non_shared_owned_resource(const Type& type) {
+  unordered_set<string> active;
+  return type_has_non_shared_owned_resource(type, active);
+}
+
+static bool type_has_shared_pointer_capture(const Type& type,
+                                            unordered_set<string>& active) {
+  if (!type.is_valid()) return false;
+  if (type.is_shared_pointer()) return true;
+  if (type.is_array())
+    return type_has_shared_pointer_capture(type.element_type(), active);
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (type_has_shared_pointer_capture(element, active)) return true;
+    return false;
+  }
+  if (type.is_struct() && !type.struct_fields().empty() &&
+      active.insert(type.struct_name()).second) {
+    bool found = false;
+    for (const auto& field : type.struct_fields()) {
+      if (type_has_shared_pointer_capture(field.second, active)) {
+        found = true;
+        break;
+      }
+    }
+    active.erase(type.struct_name());
+    return found;
+  }
+  if (type.is_adt()) {
+    for (const auto& variant : type.adt_variants()) {
+      for (const Type& payload : variant.payload_types) {
+        if (type_has_shared_pointer_capture(payload, active)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+static bool type_has_shared_pointer_capture(const Type& type) {
+  unordered_set<string> active;
+  return type_has_shared_pointer_capture(type, active);
+}
+
 static bool unify_generic_type(const Type& pattern, const Type& actual,
                                const unordered_set<string>& params,
                                unordered_map<string, Type>& inferred) {
@@ -15709,6 +15781,51 @@ const Symbol* TypeChecker::lookup_symbol_or_capture(const string& name) {
     cap.field_name = by_cell ? ("__cell_" + name) : name;
     cap.type = outer->type;
     cap.by_cell = by_cell;
+    if (!by_cell && !outer->borrowed && !outer->arena_bound &&
+        !outer->manual_allocation) {
+      auto type_has_destructor = [&](auto&& self, const Type& t,
+                                     unordered_set<string>& active) -> bool {
+        if (!t.is_valid()) return false;
+        if (t.is_array()) return self(self, t.element_type(), active);
+        if (t.is_tuple()) {
+          for (const Type& el : t.tuple_elements())
+            if (self(self, el, active)) return true;
+          return false;
+        }
+        if (t.is_struct()) {
+          if (find_destructor(t.struct_name()) != nullptr) return true;
+          if (!t.struct_fields().empty() &&
+              active.insert(t.struct_name()).second) {
+            bool found = false;
+            for (const auto& field : t.struct_fields()) {
+              if (self(self, field.second, active)) {
+                found = true;
+                break;
+              }
+            }
+            active.erase(t.struct_name());
+            return found;
+          }
+        }
+        return false;
+      };
+      unordered_set<string> drop_active;
+      const bool has_drop =
+          type_has_destructor(type_has_destructor, outer->type, drop_active);
+      if (outer->shared_allocation || outer->type.is_shared_pointer()) {
+        cap.retains_shared = true;
+        cap.cleanup_callee = "memory.shared_release";
+      } else if ((outer->owns_allocation && !outer->shared_allocation) ||
+                 has_drop || type_has_non_shared_owned_resource(outer->type)) {
+        cap.transfers_ownership = true;
+        cap.cleanup_callee = !outer->cleanup_callee.empty()
+                                 ? outer->cleanup_callee
+                                 : cleanup_for_type(outer->type);
+      } else if (type_has_shared_pointer_capture(outer->type)) {
+        cap.retains_shared = true;
+        cap.cleanup_callee = "aggregate.owned_drop";
+      }
+    }
 
     // The mirror is the binding the closure body sees. It must carry every
     // safety qualifier the outer symbol had, or the closure would re-check a
@@ -16033,6 +16150,19 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
   current_parameter_effects_ = move(restored.parameter_effects);
   current_parameter_indices_ = move(restored.parameter_indices);
   nonnull_proven_ = move(restored.nonnull_proven);
+
+  // Moving an owned or `Drop`-bearing binding into a closure by value consumes
+  // the outer binding so subsequent uses in the enclosing frame are rejected.
+  for (const ClosureExpr::Capture& cap : captures) {
+    if (cap.by_cell || !cap.transfers_ownership) continue;
+    if (const Symbol* outer_sym = symbols_.lookup(cap.name)) {
+      if (!outer_sym->moved) {
+        if (outer_sym->allocation_id != 0)
+          symbols_.mark_allocation_moved(outer_sym->allocation_id);
+        symbols_.mark_name_moved(cap.name);
+      }
+    }
+  }
 
   // Synthesize the closure's implicit function(s) and ClosureEnv_N struct.
   const uint64_t closure_id = next_closure_id_++;

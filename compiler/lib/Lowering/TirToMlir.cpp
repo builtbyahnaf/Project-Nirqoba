@@ -7853,36 +7853,59 @@ class FunctionTranslator {
             mlir::Value allocated = emit_inline_h0_planned_allocation(
                 loc, root_slot, root_type, bytes, offsets_pointer,
                 reference_count, plan, site);
-            // A reference count inside collector storage has no deterministic
-            // owner left once the object is swept, so the runtime is told which
-            // words hold one and drops them when it reclaims the object.
-            std::vector<uint64_t> shared_offsets;
-            if (struct_types_ != nullptr)
-              collect_catalog_shared_offsets(payload, *struct_types_, 0,
-                                             shared_offsets);
-            else
-              collect_shared_reference_offsets(payload, 0, shared_offsets);
-            if (!shared_offsets.empty()) {
-              mlir::Value shared_descriptor =
-                  reference_layout_descriptor(shared_offsets, loc);
-              if (!shared_descriptor) {
-                diag_.error("NRQ4005", op.location,
-                            "internal: no descriptor for the shared fields");
-                return false;
+            // A closure environment that captured owned, `Drop`, or shared values
+            // by value carries a synthesized destructor (`__nrq_drop_ClosureEnv_*`).
+            // Register it as a GC finalizer so sweeping the env tears down all
+            // captured values cleanly without double-releasing shared fields.
+            const auto env_drop =
+                payload.is_struct() &&
+                        payload.struct_name().rfind("ClosureEnv_", 0) == 0
+                    ? payload_drops_.find(payload.struct_name())
+                    : payload_drops_.end();
+            if (env_drop != payload_drops_.end() && !env_drop->second.empty()) {
+              mlir::Value drop_address = function_pointer(env_drop->second, loc);
+              if (drop_address) {
+                auto register_fn = ensure_runtime_fn(
+                    module_, builder_, "nrq_gc_register_finalizer",
+                    mlir::LLVM::LLVMVoidType::get(ctx_),
+                    {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_),
+                     builder_.getI64Type()});
+                builder_.create<mlir::LLVM::CallOp>(
+                    loc, register_fn,
+                    mlir::ValueRange{allocated, drop_address, bytes});
               }
-              mlir::Value shared_count = builder_.create<mlir::LLVM::ConstantOp>(
-                  loc, builder_.getI64Type(),
-                  builder_.getI64IntegerAttr(
-                      static_cast<int64_t>(shared_offsets.size()))).getResult();
-              auto register_fn = ensure_runtime_fn(
-                  module_, builder_, "nrq_gc_register_shared_fields",
-                  mlir::LLVM::LLVMVoidType::get(ctx_),
-                  {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_),
-                   builder_.getI64Type()});
-              builder_.create<mlir::LLVM::CallOp>(
-                  loc, register_fn,
-                  mlir::ValueRange{allocated, shared_descriptor,
-                                   shared_count});
+            } else {
+              // A reference count inside collector storage has no deterministic
+              // owner left once the object is swept, so the runtime is told which
+              // words hold one and drops them when it reclaims the object.
+              std::vector<uint64_t> shared_offsets;
+              if (struct_types_ != nullptr)
+                collect_catalog_shared_offsets(payload, *struct_types_, 0,
+                                               shared_offsets);
+              else
+                collect_shared_reference_offsets(payload, 0, shared_offsets);
+              if (!shared_offsets.empty()) {
+                mlir::Value shared_descriptor =
+                    reference_layout_descriptor(shared_offsets, loc);
+                if (!shared_descriptor) {
+                  diag_.error("NRQ4005", op.location,
+                              "internal: no descriptor for the shared fields");
+                  return false;
+                }
+                mlir::Value shared_count = builder_.create<mlir::LLVM::ConstantOp>(
+                    loc, builder_.getI64Type(),
+                    builder_.getI64IntegerAttr(
+                        static_cast<int64_t>(shared_offsets.size()))).getResult();
+                auto register_fn = ensure_runtime_fn(
+                    module_, builder_, "nrq_gc_register_shared_fields",
+                    mlir::LLVM::LLVMVoidType::get(ctx_),
+                    {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_),
+                     builder_.getI64Type()});
+                builder_.create<mlir::LLVM::CallOp>(
+                    loc, register_fn,
+                    mlir::ValueRange{allocated, shared_descriptor,
+                                     shared_count});
+              }
             }
             set(op.result, allocated);
             return true;

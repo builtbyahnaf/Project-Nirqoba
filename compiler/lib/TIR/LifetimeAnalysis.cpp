@@ -515,8 +515,17 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
         const int source = root_of(op.operand);
         if (destination >= 0) {
           if (source >= 0 && source != destination) {
-            state_for(source).containers.insert(destination);
-            state_for(destination).contained.insert(source);
+            if (closure_values.count(destination) != 0 &&
+                closure_values.count(source) == 0) {
+              // An owned heap pointer moved into a closure environment is
+              // released by the closure env's synthesized destructor via
+              // `memory.deallocate`, so it must stay on the checked heap
+              // rather than being absorbed into a frame arena/pool.
+              record_escape(state_for(source), EscapeReason::PassedToCallee);
+            } else {
+              state_for(source).containers.insert(destination);
+              state_for(destination).contained.insert(source);
+            }
           } else if (source >= 0) {
             record_escape(state_for(destination), EscapeReason::CyclicGraph);
           }

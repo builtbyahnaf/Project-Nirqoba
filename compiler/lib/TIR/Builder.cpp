@@ -6397,15 +6397,24 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       }
 
       const auto& captures = closure.captures();
+      bool needs_env_drop = false;
       for (std::size_t i = 0; i < captures.size(); ++i) {
         const auto& cap = captures[i];
         const Type stored_type = cap.by_cell ? Type::pointer_type(cap.type) : cap.type;
         tir::Value captured_val;
+        tir::Value source_slot;
         const tir::Value local_slot = lookup_slot(cap.name);
+        const ValueOwnership cap_ownership =
+            (!cap.by_cell && cap.retains_shared)
+                ? ValueOwnership::Shared
+                : (!cap.by_cell && cap.transfers_ownership)
+                      ? ValueOwnership::Owned
+                      : ValueOwnership::Trivial;
         if (local_slot.is_valid()) {
+          source_slot = local_slot;
           // If cap.by_cell, local_slot holds `ptr T` (in boxed_slots_) so loading
           // it directly yields the shared cell pointer; otherwise it holds `T`.
-          captured_val = function.allocate_value(stored_type);
+          captured_val = function.allocate_value(stored_type, cap_ownership);
           tir::Op load;
           load.kind = tir::OpKind::Load;
           load.location = closure.location();
@@ -6447,7 +6456,8 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
                 gep.result = outer_field_ptr;
                 function.add_operation(std::move(gep));
               }
-              captured_val = function.allocate_value(stored_type);
+              source_slot = outer_field_ptr;
+              captured_val = function.allocate_value(stored_type, cap_ownership);
               {
                 tir::Op load_val;
                 load_val.kind = tir::OpKind::Load;
@@ -6460,6 +6470,50 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
           }
         }
         if (!captured_val.is_valid()) continue;
+
+        if (!cap.by_cell && cap.retains_shared) {
+          needs_env_drop = true;
+          tir::Op retain;
+          retain.kind = tir::OpKind::Call;
+          retain.location = closure.location();
+          retain.arguments.push_back(captured_val);
+          if (cap.type.is_pointer()) {
+            retain.callee = "memory.shared_retain";
+            tir::Value retained =
+                function.allocate_value(stored_type, ValueOwnership::Shared);
+            retain.result = retained;
+            function.add_operation(std::move(retain));
+            captured_val = retained;
+          } else {
+            retain.callee = "aggregate.shared_retain";
+            function.add_operation(std::move(retain));
+          }
+        } else if (!cap.by_cell && cap.transfers_ownership) {
+          needs_env_drop = true;
+          if (source_slot.is_valid()) {
+            tir::Value null_val = function.allocate_value(stored_type);
+            {
+              tir::Op null_op;
+              null_op.kind = tir::OpKind::ConstantNull;
+              null_op.location = closure.location();
+              null_op.result = null_val;
+              function.add_operation(std::move(null_op));
+            }
+            {
+              tir::Op clear_op;
+              clear_op.kind = tir::OpKind::Store;
+              clear_op.location = closure.location();
+              clear_op.lhs = source_slot;
+              clear_op.operand = null_val;
+              clear_op.result = source_slot;
+              function.add_operation(std::move(clear_op));
+            }
+          }
+          if (local_slot.is_valid()) {
+            set_drop_live_flag(local_slot, false, function, closure.location());
+            if (conditional_depth_ == 0) suppress_automatic_cleanup(local_slot);
+          }
+        }
 
         tir::Value field_ptr = function.allocate_value(stored_type);
         {
@@ -6480,6 +6534,141 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
           store.operand = captured_val;
           store.result = field_ptr;
           function.add_operation(std::move(store));
+        }
+      }
+
+      if (needs_env_drop && current_module_ != nullptr) {
+        const std::string env_drop_sym =
+            qualified_symbol("__nrq_drop_" + env_struct.struct_name());
+        if (drop_functions_.insert(env_drop_sym).second) {
+          auto drop_fn =
+              std::make_unique<tir::Function>(env_drop_sym, Type::void_type());
+          drop_fn->set_compiler_generated(true);
+          if (current_function_ != nullptr &&
+              current_function_->location().is_valid()) {
+            drop_fn->set_location(current_function_->location());
+          }
+          tir::Value self = drop_fn->allocate_value(env_ptr_type);
+          drop_fn->add_parameter("self", env_ptr_type, self);
+          for (std::size_t idx = captures.size(); idx-- > 0;) {
+            const auto& cap = captures[idx];
+            if (cap.by_cell ||
+                (!cap.transfers_ownership && !cap.retains_shared)) {
+              continue;
+            }
+            tir::Value fptr = drop_fn->allocate_value(cap.type);
+            {
+              tir::Op gep;
+              gep.kind = tir::OpKind::GetElementPtr;
+              gep.location = closure.location();
+              gep.lhs = self;
+              gep.field_index = static_cast<int>(idx);
+              gep.string_value = cap.field_name;
+              gep.result = fptr;
+              drop_fn->add_operation(std::move(gep));
+            }
+            const ValueOwnership field_ownership =
+                cap.retains_shared ? ValueOwnership::Shared
+                                   : ValueOwnership::Owned;
+            tir::Value fval = drop_fn->allocate_value(cap.type, field_ownership);
+            {
+              tir::Op ld;
+              ld.kind = tir::OpKind::Load;
+              ld.location = closure.location();
+              ld.lhs = fptr;
+              ld.result = fval;
+              drop_fn->add_operation(std::move(ld));
+            }
+            if (cap.retains_shared) {
+              tir::Op rel;
+              rel.kind = tir::OpKind::Call;
+              rel.location = closure.location();
+              rel.callee = cap.type.is_pointer() ? "memory.shared_release"
+                                                 : "aggregate.owned_drop";
+              rel.arguments.push_back(fval);
+              drop_fn->add_operation(std::move(rel));
+              continue;
+            }
+            const std::string user_drop = destructor_symbol_for(cap.type);
+            if (!user_drop.empty()) {
+              tir::Value tmp = drop_fn->allocate_value(cap.type);
+              {
+                tir::Op alloca_op;
+                alloca_op.kind = tir::OpKind::Alloca;
+                alloca_op.location = closure.location();
+                alloca_op.result = tmp;
+                alloca_op.slot_name = "$env_drop_" + cap.field_name;
+                drop_fn->add_operation(std::move(alloca_op));
+              }
+              {
+                tir::Op st;
+                st.kind = tir::OpKind::Store;
+                st.location = closure.location();
+                st.lhs = tmp;
+                st.operand = fval;
+                st.result = tmp;
+                drop_fn->add_operation(std::move(st));
+              }
+              tir::Value addr =
+                  drop_fn->allocate_value(Type::pointer_type(cap.type));
+              {
+                tir::Op addr_op;
+                addr_op.kind = tir::OpKind::AddressOf;
+                addr_op.location = closure.location();
+                addr_op.operand = tmp;
+                addr_op.result = addr;
+                drop_fn->add_operation(std::move(addr_op));
+              }
+              {
+                tir::Op dcall;
+                dcall.kind = tir::OpKind::Call;
+                dcall.location = closure.location();
+                dcall.callee = user_drop;
+                dcall.arguments.push_back(addr);
+                drop_fn->add_operation(std::move(dcall));
+              }
+              if (contains_owned_resource_tir(cap.type) ||
+                  has_nested_destructor(cap.type)) {
+                tir::Value after = drop_fn->allocate_value(cap.type);
+                {
+                  tir::Op ld_after;
+                  ld_after.kind = tir::OpKind::Load;
+                  ld_after.location = closure.location();
+                  ld_after.lhs = tmp;
+                  ld_after.result = after;
+                  drop_fn->add_operation(std::move(ld_after));
+                }
+                tir::Op drop_fields;
+                drop_fields.kind = tir::OpKind::Call;
+                drop_fields.location = closure.location();
+                drop_fields.callee = "aggregate.owned_drop";
+                drop_fields.arguments.push_back(after);
+                drop_fn->add_operation(std::move(drop_fields));
+              }
+            } else if (!cap.cleanup_callee.empty()) {
+              tir::Op rel;
+              rel.kind = tir::OpKind::Call;
+              rel.location = closure.location();
+              rel.callee = cap.cleanup_callee;
+              rel.arguments.push_back(fval);
+              drop_fn->add_operation(std::move(rel));
+            } else if (contains_owned_resource_tir(cap.type) ||
+                       has_nested_destructor(cap.type)) {
+              tir::Op drop_fields;
+              drop_fields.kind = tir::OpKind::Call;
+              drop_fields.location = closure.location();
+              drop_fields.callee = "aggregate.owned_drop";
+              drop_fields.arguments.push_back(fval);
+              drop_fn->add_operation(std::move(drop_fields));
+            }
+          }
+          tir::Op ret;
+          ret.kind = tir::OpKind::Return;
+          ret.location = closure.location();
+          drop_fn->add_operation(std::move(ret));
+          current_module_->add_function(std::move(drop_fn));
+          current_module_->register_destructor(env_struct.struct_name(),
+                                               env_drop_sym);
         }
       }
 

@@ -15,5 +15,6 @@ void release_file_resources(bool wait) noexcept;
 void release_mapping_resources(bool wait) noexcept;
 void release_mutex_resources(bool wait) noexcept;
 void shutdown_scheduler(bool wait) noexcept;
+void drain_gc_finalizers(bool wait) noexcept;
 
 }  // namespace nirq::runtime

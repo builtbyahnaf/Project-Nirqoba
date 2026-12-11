@@ -87,6 +87,50 @@ SharedFieldRegistrations& shared_field_registrations() {
   static SharedFieldRegistrations registry;
   return registry;
 }
+
+struct RegisteredFinalizer {
+  nrq_gc_finalizer_fn fn = nullptr;
+  size_t bytes = 0;
+};
+
+struct PendingFinalizer {
+  nrq_gc_finalizer_fn fn = nullptr;
+  std::vector<unsigned char> storage;
+};
+
+struct FinalizerRegistrations {
+  std::mutex mutex;
+  std::unordered_map<void*, RegisteredFinalizer> entries;
+  std::atomic<size_t> entry_count{0};
+};
+
+FinalizerRegistrations& finalizer_registrations() {
+  static FinalizerRegistrations registry;
+  return registry;
+}
+
+void collect_object_finalizer(void* payload,
+                              std::vector<PendingFinalizer>& out) {
+  if (payload == nullptr) return;
+  FinalizerRegistrations& registry = finalizer_registrations();
+  if (registry.entry_count.load(std::memory_order_acquire) == 0) return;
+  RegisteredFinalizer entry;
+  {
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    const auto found = registry.entries.find(payload);
+    if (found == registry.entries.end()) return;
+    entry = found->second;
+    registry.entries.erase(found);
+    registry.entry_count.store(registry.entries.size(),
+                               std::memory_order_release);
+  }
+  if (entry.fn == nullptr || entry.bytes == 0) return;
+  PendingFinalizer pending;
+  pending.fn = entry.fn;
+  pending.storage.resize(entry.bytes);
+  std::memcpy(pending.storage.data(), payload, entry.bytes);
+  out.push_back(std::move(pending));
+}
 }  // namespace
 
 // Public entry points live outside the file's anonymous namespace: they are part
@@ -4144,7 +4188,23 @@ SweepCursor sweep_cursor;
 // True when any object inside this page's bump area has an individual entry in
 // the fallback per-address shared-field registry (as opposed to using only the
 // page-wide `page.shared_table`).
+bool page_has_finalizers(const GcPage& page) {
+  FinalizerRegistrations& registry = finalizer_registrations();
+  if (registry.entry_count.load(std::memory_order_acquire) == 0)
+    return false;
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  if (registry.entries.empty()) return false;
+  const unsigned char* const begin = page.storage;
+  const unsigned char* const end = page.storage + page.used;
+  for (const auto& entry : registry.entries) {
+    const auto* address = static_cast<const unsigned char*>(entry.first);
+    if (address >= begin && address < end) return true;
+  }
+  return false;
+}
+
 bool page_has_per_object_shared_entries(const GcPage& page) {
+  if (page_has_finalizers(page)) return true;
   SharedFieldRegistrations& registry = shared_field_registrations();
   if (registry.field_entry_count.load(std::memory_order_acquire) == 0)
     return false;
@@ -4274,7 +4334,8 @@ void release_h0_page_shared_fields_locked(const GcPage& page,
 }
 
 bool sweep_chunk_locked(size_t budget_bytes,
-                        std::vector<void*>& pending_releases) {
+                        std::vector<void*>& pending_releases,
+                        std::vector<PendingFinalizer>& pending_finalizers) {
   size_t steps = 0;
   size_t touched = 0;
   size_t bitmap_words = 0;
@@ -4332,6 +4393,7 @@ bool sweep_chunk_locked(size_t budget_bytes,
       } else {
         clear_object_start(*page, object_offset);
       }
+      collect_object_finalizer(object_payload(object), pending_finalizers);
       // The object's storage becomes reusable space in its own page instead of
       // being lost to the bump cursor.
       release_span_locked(*page, object_offset, span);
@@ -6464,6 +6526,7 @@ void run_collection(bool young_only) {
   // are drained after the lock is gone: a final release drops reference counts
   // and unregisters a root, which needs gc_mutex and the shared-control locks.
   std::vector<void*> pending_releases;
+  std::vector<PendingFinalizer> pending_finalizers;
   for (;;) {
     bool finished = false;
     bool made_progress = false;
@@ -6513,8 +6576,8 @@ void run_collection(bool young_only) {
         made_progress = true;
         if (drained) {
           const CycleClock::time_point sweep_start = CycleClock::now();
-          const bool chunk_done =
-              sweep_chunk_locked(kSweepSliceBytes, pending_releases);
+          const bool chunk_done = sweep_chunk_locked(
+              kSweepSliceBytes, pending_releases, pending_finalizers);
           cycle_timing.sweep_ns += cycle_ns(sweep_start);
           if (chunk_done) {
             const CycleClock::time_point finish_start = CycleClock::now();
@@ -6531,6 +6594,10 @@ void run_collection(bool young_only) {
     // already accounted for, so nothing here reads collector storage.
     for (void* value : pending_releases) nrq_memory_shared_release(value);
     pending_releases.clear();
+    for (PendingFinalizer& pf : pending_finalizers) {
+      if (pf.fn != nullptr && !pf.storage.empty()) pf.fn(pf.storage.data());
+    }
+    pending_finalizers.clear();
     if (finished) return;
     if (!made_progress) std::this_thread::yield();
   }
@@ -7991,6 +8058,48 @@ size_t nrq_gc_shared_field_registrations(void) {
   std::lock_guard<std::mutex> lock(registry.mutex);
   return registry.table_count + registry.fields.size();
 }
+
+void nrq_gc_register_finalizer(void* object, nrq_gc_finalizer_fn finalizer,
+                               size_t payload_bytes) {
+  if (object == nullptr || finalizer == nullptr || payload_bytes == 0) return;
+  FinalizerRegistrations& registry = finalizer_registrations();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  registry.entries[object] = RegisteredFinalizer{finalizer, payload_bytes};
+  registry.entry_count.store(registry.entries.size(),
+                             std::memory_order_release);
+}
+
+namespace nirq::runtime {
+void drain_gc_finalizers(bool wait) noexcept {
+  FinalizerRegistrations& registry = finalizer_registrations();
+  if (registry.entry_count.load(std::memory_order_acquire) == 0) return;
+  std::vector<PendingFinalizer> pending;
+  {
+    std::unique_lock<std::mutex> lock(registry.mutex, std::defer_lock);
+    if (wait) {
+      lock.lock();
+    } else if (!lock.try_lock()) {
+      return;
+    }
+    pending.reserve(registry.entries.size());
+    for (const auto& kv : registry.entries) {
+      if (kv.first != nullptr && kv.second.fn != nullptr &&
+          kv.second.bytes != 0) {
+        PendingFinalizer pf;
+        pf.fn = kv.second.fn;
+        pf.storage.resize(kv.second.bytes);
+        std::memcpy(pf.storage.data(), kv.first, kv.second.bytes);
+        pending.push_back(std::move(pf));
+      }
+    }
+    registry.entries.clear();
+    registry.entry_count.store(0, std::memory_order_release);
+  }
+  for (PendingFinalizer& pf : pending) {
+    if (pf.fn != nullptr && !pf.storage.empty()) pf.fn(pf.storage.data());
+  }
+}
+}  // namespace nirq::runtime
 
 extern "C" {
 

@@ -1,0 +1,11 @@
+// Capturing an owned value by value moves ownership into the closure
+// environment; using the outer binding afterwards is rejected as use-after-move.
+int function main() {
+    var string_owned text = file.read_text_owned(
+        "tests/integration/negative/closure_capture_owned_use_after_move/data.txt");
+    let read = fn () -> int {
+        return text.length;
+    };
+    print(text.length);
+    return read();
+}

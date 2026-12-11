@@ -186,6 +186,13 @@ void* nrq_gc_allocate(size_t bytes, nrq_gc_trace_fn trace);
 // object twice replaces its table.
 void nrq_gc_register_shared_fields(void* object, const size_t* offsets,
                                    size_t count);
+typedef void (*nrq_gc_finalizer_fn)(void* object);
+// Registers a per-object finalizer invoked when the collector reclaims `object`
+// (or at runtime shutdown if the object is still registered when the process
+// exits). `payload_bytes` bytes are snapshotted before the object's span is
+// returned to the page so the finalizer runs safely outside the heap lock.
+void nrq_gc_register_finalizer(void* object, nrq_gc_finalizer_fn finalizer,
+                               size_t payload_bytes);
 // Number of live registrations: one per distinct offset table plus one for every
 // object that had to keep its own entry. A headerless page carries its table, so
 // the objects on it are not counted individually; a per-object entry is dropped

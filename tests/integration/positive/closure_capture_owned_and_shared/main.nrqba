@@ -1,0 +1,56 @@
+// Closure by-value capture must transfer ownership for owned/`Drop` values
+// (moving and nulling the source slot so the outer scope does not double-free)
+// and retain shared handles so escaping closures outlive their defining scope.
+struct Guard {
+    int id;
+}
+
+impl Drop for Guard {
+    void function drop() {
+        print("drop");
+        print(self.id);
+    }
+}
+
+fn() -> int function make_shared_reader(int v) {
+    var ptr int sp = memory.shared_allocate<int>(8);
+    *sp = v;
+    return fn () -> int {
+        return *sp;
+    };
+}
+
+fn() -> int function make_escaping_guard(int id) {
+    var Guard g = Guard { id: id };
+    return fn () -> int {
+        return g.id;
+    };
+}
+
+int function test_local_owned_captures() {
+    var string_owned text = file.read_text_owned(
+        "tests/integration/positive/closure_capture_owned_and_shared/data.txt");
+    var ptr int p = memory.allocate<int>(8);
+    *p = 77;
+    var Guard local_g = Guard { id: 1 };
+    let read = fn () -> int {
+        return text.length + *p + local_g.id;
+    };
+    print(read());
+    print(read());
+    return 0;
+}
+
+int function main() {
+    test_local_owned_captures();
+    print(file.text_live_count());
+
+    let shared_reader = make_shared_reader(42);
+    gc.collect();
+    print(shared_reader());
+
+    let guard_reader = make_escaping_guard(2);
+    gc.collect();
+    print(guard_reader());
+    return 0;
+}
