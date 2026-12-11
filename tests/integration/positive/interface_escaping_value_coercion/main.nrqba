@@ -1,0 +1,104 @@
+// Coercing a local value into an interface must not capture a dangling stack
+// Alloca pointer: returning an interface, returning a struct containing an
+// interface, storing interfaces in an array, and reassigning across inner
+// scopes must all remain valid across stack reuse and GC cycles.
+interface Shape {
+    int function area();
+    string function label();
+}
+
+struct Rect {
+    int width;
+    int height;
+}
+
+struct Square {
+    int side;
+}
+
+impl Shape for Rect {
+    int function area() {
+        return self.width * self.height;
+    }
+
+    string function label() {
+        return "rect";
+    }
+}
+
+impl Shape for Square {
+    int function area() {
+        return self.side * self.side;
+    }
+
+    string function label() {
+        return "square";
+    }
+}
+
+struct Holder {
+    Shape shape;
+}
+
+int function clobber_stack(int n) {
+    var int[16] scratch = [
+        n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7,
+        n + 8, n + 9, n + 10, n + 11, n + 12, n + 13, n + 14, n + 15
+    ];
+    return scratch[0] + scratch[15];
+}
+
+Shape function make_rect(int w, int h) {
+    let Rect r = Rect { width: w, height: h };
+    let Shape s = r;
+    return s;
+}
+
+Holder function make_holder(int side) {
+    let Square q = Square { side: side };
+    let Shape s = q;
+    return Holder { shape: s };
+}
+
+int function main() {
+    // 1. Returned interface coerced from a local struct survives stack clobber & GC.
+    let Shape s = make_rect(6, 7);
+    let _c1 = clobber_stack(999);
+    gc.collect();
+    print(s.label());
+    print(s.area());
+
+    // 2. Returned struct containing an interface coerced from a local struct.
+    let Holder h = make_holder(9);
+    let _c2 = clobber_stack(777);
+    gc.collect();
+    let Shape hs = h.shape;
+    print(hs.label());
+    print(hs.area());
+
+    // 3. Reassignment across an inner scope survives scope exit & GC.
+    let Rect initial_r = Rect { width: 2, height: 3 };
+    var Shape dynamic = initial_r;
+    {
+        let Square inner = Square { side: 11 };
+        let Shape inner_shape = inner;
+        dynamic = inner_shape;
+    }
+    let _c3 = clobber_stack(555);
+    gc.collect();
+    print(dynamic.label());
+    print(dynamic.area());
+
+    // 4. Array of interfaces coerced from local structs.
+    let Rect ar = Rect { width: 3, height: 5 };
+    let Square aq = Square { side: 4 };
+    let Shape sr = ar;
+    let Shape sq = aq;
+    var Shape[2] list = [sr, sq];
+    gc.collect();
+    let Shape first = list[0];
+    let Shape second = list[1];
+    print(first.area());
+    print(second.area());
+    return 0;
+}

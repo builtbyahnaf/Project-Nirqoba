@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "rect\n42\nsquare\n81\nsquare\n121\n15\n16\n"
+}

@@ -971,6 +971,14 @@ static void collect_managed_reference_offsets(const Type& type, uint64_t base,
                                         base + index * stride, offsets);
     return;
   }
+  if (type.is_struct() && type.struct_name().rfind("__iface_", 0) == 0) {
+    // Interface fat pointer `{ data_ptr, vtable_ptr }`: field 0 (offset 0) is
+    // the boxed object pointer. Value-coerced objects are GC-allocated via
+    // `interface.box`; null or explicitly heap-allocated pointers are safely
+    // ignored by the collector.
+    offsets.push_back(base);
+    return;
+  }
   if (type.is_struct() || type.is_tuple()) {
     uint64_t field_offset = 0;
     for_each_field_in_layout_order(type, [&](const Type& field_type) {
@@ -1101,7 +1109,9 @@ static bool function_uses_gc(const tir::Function& function) {
   for (const tir::Op& op : function.operations()) {
     if (op.kind == tir::OpKind::Call && op.result.is_valid() &&
         op.result.type.is_pointer() &&
-        (op.callee == "closure.alloc_env" || op.callee == "closure.alloc_cell"))
+        (op.callee == "closure.alloc_env" ||
+         op.callee == "closure.alloc_cell" ||
+         op.callee == "interface.box"))
       return true;
     if (op.kind == tir::OpKind::CallIndirect) return true;
     // Explicit storage can sit outside the GC heap while containing managed
@@ -7584,7 +7594,8 @@ class FunctionTranslator {
         }
         if ((op.callee == "memory.allocate" ||
              op.callee == "closure.alloc_env" ||
-             op.callee == "closure.alloc_cell") &&
+             op.callee == "closure.alloc_cell" ||
+             op.callee == "interface.box") &&
             op.result.is_valid() && op.result.type.is_pointer()) {
           const auto stack_alloc = stack_allocations_.find(op.result.id);
           if (stack_alloc != stack_allocations_.end() &&
@@ -12001,7 +12012,8 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
       for (const tir::Op& op : lowered_fn.operations()) {
         if (op.kind == tir::OpKind::Call && op.result.is_valid() &&
             (op.callee == "closure.alloc_env" ||
-             op.callee == "closure.alloc_cell") &&
+             op.callee == "closure.alloc_cell" ||
+             op.callee == "interface.box") &&
             selection.region_aliases.count(op.result.id) == 0 &&
             selection.pool_aliases.count(op.result.id) == 0) {
           collector_sites.insert(op.result.id);

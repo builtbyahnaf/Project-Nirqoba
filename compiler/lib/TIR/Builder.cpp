@@ -1582,7 +1582,8 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
     }
     case Stmt::Kind::Assignment: {
       const auto& assignment = static_cast<const AssignmentStmt&>(statement);
-      tir::Value value = lower_expression(assignment.value(), function);
+      tir::Value value = lower_coerced(assignment.value(),
+                                       assignment.target().type(), function);
       // `array[i] = value` for a sub-byte element writes the bit field inside
       // the byte: there is no whole-byte address to store through.
       if (assignment.target().kind() == Expr::Kind::Index) {
@@ -1653,7 +1654,11 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
               break;
             }
             if (!pending.automatic) continue;
-            emit_destruction(pending, function);
+            if (pending.callee == "__iface_drop") {
+              emit_interface_drop(pending, function);
+            } else {
+              emit_destruction(pending, function);
+            }
             destroys_before_store = true;
             break;
           }
@@ -2825,7 +2830,8 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         const tir::Value returned = lookup_slot(
             static_cast<const NameExpr&>(*return_statement.value()).name());
         if (returned.is_valid() &&
-            !destructor_symbol_for(returned.type).empty())
+            (!destructor_symbol_for(returned.type).empty() ||
+             is_interface_object(returned.type)))
           returned_owner_slot = returned.id;
       }
       // A suspension return leaves the machine's hoisted bindings in place for
@@ -5760,8 +5766,12 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       }
 
       // For each element, compute a GEP and store.
+      const Type elem_target = arr_type.is_array() ? arr_type.element_type() : Type{};
       for (std::size_t i = 0; i < arr.elements().size(); ++i) {
-        const tir::Value elem_val = lower_expression(*arr.elements()[i], function);
+        const tir::Value elem_val =
+            elem_target.is_valid()
+                ? lower_coerced(*arr.elements()[i], elem_target, function)
+                : lower_expression(*arr.elements()[i], function);
 
         // Index constant for GEP.
         tir::Value idx_val = function.allocate_value(Type::int_type());
@@ -6304,15 +6314,20 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       // position. `field_exprs` mirrors the placement so release collection
       // reads the expression that produced each slot.
       std::vector<const Expr*> field_exprs;
+      const std::vector<std::pair<std::string, Type>> declared_fields =
+          struct_type.struct_fields();
       if (si.is_positional()) {
         field_vals.reserve(si.positional_inits().size());
-        for (const ExprPtr& e : si.positional_inits()) {
-          field_vals.push_back(lower_expression(*e, function));
+        for (std::size_t i = 0; i < si.positional_inits().size(); ++i) {
+          const ExprPtr& e = si.positional_inits()[i];
+          const tir::Value lowered =
+              i < declared_fields.size()
+                  ? lower_coerced(*e, declared_fields[i].second, function)
+                  : lower_expression(*e, function);
+          field_vals.push_back(lowered);
           field_exprs.push_back(e.get());
         }
       } else {
-        const std::vector<std::pair<std::string, Type>> declared_fields =
-            struct_type.struct_fields();
         const std::vector<std::pair<std::string, ExprPtr>>& inits =
             si.field_inits();
         // Only reorder when every written name names a declared field; if the
@@ -6340,8 +6355,9 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
           field_vals.resize(declared_fields.size());
           field_exprs.assign(declared_fields.size(), nullptr);
           for (std::size_t i = 0; i < inits.size(); ++i) {
-            field_vals[target_positions[i]] =
-                lower_expression(*inits[i].second, function);
+            field_vals[target_positions[i]] = lower_coerced(
+                *inits[i].second, declared_fields[target_positions[i]].second,
+                function);
             field_exprs[target_positions[i]] = inits[i].second.get();
           }
         } else {
@@ -6371,8 +6387,6 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       // whose type names only the struct still records every managed field in the
       // slot the lowering will address. The element's own type decides whether it
       // owns anything.
-      const std::vector<std::pair<std::string, Type>> declared_fields =
-          struct_type.struct_fields();
       auto collect_release = [&](std::size_t position, const Expr& element,
                                  const tir::Value& value) {
         if (!value.is_valid()) return;
@@ -7074,37 +7088,53 @@ tir::Value TirBuilder::lower_interface_value(const tir::Value& concrete,
 
   const Type object_pointer = Type::pointer_type(Type::void_type());
 
-  // The object's address. A pointer already is that address; a value is stored in
-  // a slot of its own so the interface can hold its address.
+  // The object's address. A pointer already is that address; a value is boxed
+  // in collector-managed storage (`interface.box`) rather than a stack Alloca
+  // so an interface fat pointer that escapes its defining scope or function
+  // never dangles.
   tir::Value data_pointer;
   if (concrete_type.is_pointer()) {
     data_pointer = concrete;
   } else {
-    tir::Value slot = function.allocate_value(concrete_type);
+    const Type boxed_ptr_type = Type::pointer_type(concrete_type);
+    tir::Value sz_val = function.allocate_value(Type::u64_type());
     {
-      // The object needs storage of its own, so the interface can keep its
-      // address after the expression that produced it is gone.
-      tir::Op alloca;
-      alloca.kind = tir::OpKind::Alloca;
-      alloca.location = location;
-      alloca.result = slot;
-      alloca.slot_name = "$iface_object";
-      function.add_operation(std::move(alloca));
+      tir::Op sz_op;
+      sz_op.kind = tir::OpKind::ConstantInt;
+      sz_op.location = location;
+      sz_op.result = sz_val;
+      sz_op.integer_value = static_cast<long long>(
+          std::max<uint64_t>(1, nirq::type_size(concrete_type)));
+      function.add_operation(std::move(sz_op));
     }
-    tir::Op store;
-    store.kind = tir::OpKind::Store;
-    store.location = location;
-    store.lhs = slot;
-    store.operand = concrete;
-    store.result = slot;
-    function.add_operation(std::move(store));
+    tir::Value boxed = function.allocate_value(boxed_ptr_type);
+    {
+      tir::Op alloc_op;
+      alloc_op.kind = tir::OpKind::Call;
+      alloc_op.location = location;
+      alloc_op.callee = "interface.box";
+      alloc_op.arguments.push_back(sz_val);
+      alloc_op.result = boxed;
+      function.add_operation(std::move(alloc_op));
+    }
+    {
+      tir::Op store;
+      store.kind = tir::OpKind::Store;
+      store.location = location;
+      store.lhs = boxed;
+      store.operand = concrete;
+      store.result = boxed;
+      function.add_operation(std::move(store));
+    }
     data_pointer = function.allocate_value(object_pointer);
-    tir::Op address;
-    address.kind = tir::OpKind::AddressOf;
-    address.location = location;
-    address.operand = slot;
-    address.result = data_pointer;
-    function.add_operation(std::move(address));
+    {
+      tir::Op cast;
+      cast.kind = tir::OpKind::Cast;
+      cast.location = location;
+      cast.operand = boxed;
+      cast.result = data_pointer;
+      function.add_operation(std::move(cast));
+    }
   }
 
   // The table is a compile-time global: slot 0 is the concrete type's drop entry

@@ -120,7 +120,8 @@ bool is_allocation_site(const Op& op) {
          (op.callee == "memory.allocate" ||
           op.callee == "memory.manual_allocate" ||
           op.callee == "closure.alloc_env" ||
-          op.callee == "closure.alloc_cell");
+          op.callee == "closure.alloc_cell" ||
+          op.callee == "interface.box");
 }
 
 // The rule lives with the type so every stage that has to ask - the call-site
@@ -290,7 +291,9 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
     if (!is_allocation_site(op)) continue;
     allocation_results.push_back(op.result.id);
     sets.add(op.result.id);
-    if (op.callee == "closure.alloc_env" || op.callee == "closure.alloc_cell")
+    if (op.callee == "closure.alloc_env" ||
+        op.callee == "closure.alloc_cell" ||
+        op.callee == "interface.box")
       closure_values.insert(op.result.id);
   }
   if (allocation_results.empty()) return analysis;
