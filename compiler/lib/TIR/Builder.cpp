@@ -760,9 +760,10 @@ void TirBuilder::emit_end_borrows(tir::Function& function) {
 }
 
 void TirBuilder::emit_all_end_borrows(tir::Function& function) {
-  // A terminator closes every lexical scope at once, innermost first. The
-  // vectors stay in place because the corresponding lower_block calls still pop
-  // one entry each on the way out.
+  // A terminator closes every lexical scope at once, innermost first. Do not
+  // clear the outer vectors: this return may sit inside a conditional branch,
+  // and the fallthrough path still needs those outer borrows intact when their
+  // enclosing blocks exit normally.
   for (size_t depth = borrow_scopes_.size(); depth > 0; --depth) {
     for (tir::Value borrow : borrow_scopes_[depth - 1]) {
       if (escaping_borrows_.count(borrow.id) != 0) continue;
@@ -771,7 +772,6 @@ void TirBuilder::emit_all_end_borrows(tir::Function& function) {
       end.operand = borrow;
       function.add_operation(std::move(end));
     }
-    borrow_scopes_[depth - 1].clear();
   }
 }
 
@@ -1152,25 +1152,46 @@ void TirBuilder::emit_deferred_from(size_t scope_depth, tir::Function& function,
       call.kind = tir::OpKind::Call;
       call.location = deferred->location;
       call.callee = deferred->callee;
-      call.arguments = deferred->arguments;
+      call.arguments.reserve(deferred->arguments.size());
+      for (std::size_t idx = 0; idx < deferred->arguments.size(); ++idx) {
+        tir::Value arg = deferred->arguments[idx];
+        const bool move_on_exit =
+            idx < deferred->move_arguments_on_exit.size() &&
+            deferred->move_arguments_on_exit[idx];
+        if (move_on_exit &&
+            (arg.ownership == ValueOwnership::Owned ||
+             arg.ownership == ValueOwnership::Shared)) {
+          TransferContextGuard transfer_guard(transfer_context_,
+                                              tir::TransferKind::Argument);
+          tir::Value moved;
+          emit_move(arg, function, deferred->location, moved);
+          arg = moved;
+        }
+        call.arguments.push_back(arg);
+      }
       if (deferred->result_type.is_valid() && !deferred->result_type.is_void())
         call.result = function.allocate_value(deferred->result_type);
       function.add_operation(move(call));
       if (deferred->clear_owner_slot_after_call &&
           deferred->owner_slot.is_valid()) {
-        tir::Value null_value = function.allocate_value(deferred->owner_slot.type);
-        tir::Op null_op;
-        null_op.kind = tir::OpKind::ConstantNull;
-        null_op.location = deferred->location;
-        null_op.result = null_value;
-        function.add_operation(std::move(null_op));
-        tir::Op clear;
-        clear.kind = tir::OpKind::Store;
-        clear.location = deferred->location;
-        clear.lhs = deferred->owner_slot;
-        clear.operand = null_value;
-        clear.result = deferred->owner_slot;
-        function.add_operation(std::move(clear));
+        if (deferred->owner_slot.type.is_pointer() ||
+            deferred->owner_slot.type.is_owned_string()) {
+          tir::Value null_value = function.allocate_value(deferred->owner_slot.type);
+          tir::Op null_op;
+          null_op.kind = tir::OpKind::ConstantNull;
+          null_op.location = deferred->location;
+          null_op.result = null_value;
+          function.add_operation(std::move(null_op));
+          tir::Op clear;
+          clear.kind = tir::OpKind::Store;
+          clear.location = deferred->location;
+          clear.lhs = deferred->owner_slot;
+          clear.operand = null_value;
+          clear.result = deferred->owner_slot;
+          function.add_operation(std::move(clear));
+        }
+        set_drop_live_flag(deferred->owner_slot, false, function,
+                           deferred->location);
       }
     }
   }
@@ -2806,7 +2827,9 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       lowered.location = call.location();
       lowered.result_type = call.type();
       lowered.arguments.reserve(call.arguments().size());
+      lowered.move_arguments_on_exit.reserve(call.arguments().size());
       for (const ExprPtr& argument : call.arguments()) {
+        const bool transfers = argument->transfers_ownership();
         if (argument->kind() == Expr::Kind::Name) {
           const tir::Value slot = lookup_slot(
               static_cast<const NameExpr&>(*argument).name());
@@ -2822,7 +2845,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
                 if (pending.automatic && pending.active &&
                     pending.owner_slot.is_valid() &&
                     pending.owner_slot.id == slot.id &&
-                    pending.callee == lowered.callee) {
+                    (pending.callee == lowered.callee || transfers)) {
                   lowered.owner_slot = slot;
                   lowered.clear_owner_slot_after_call = true;
                   pending.active = false;
@@ -2845,14 +2868,18 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
                   if (pending.automatic && pending.active &&
                       pending.owner_slot.is_valid() &&
                       pending.owner_slot.id == slot.id &&
-                      pending.callee == lowered.callee) {
+                      (pending.callee == lowered.callee || transfers)) {
                     lowered.owner_slot = slot;
                     lowered.clear_owner_slot_after_call = true;
                   }
             }
           }
         }
+        const bool saved_deferred = lowering_deferred_argument_;
+        lowering_deferred_argument_ = true;
         lowered.arguments.push_back(lower_expression(*argument, function));
+        lowering_deferred_argument_ = saved_deferred;
+        lowered.move_arguments_on_exit.push_back(transfers);
       }
       deferred_expressions_.back().push_back(std::move(lowered));
       return;
@@ -4432,7 +4459,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       op.result = result;
       op.lhs = slot;
       function.add_operation(std::move(op));
-      if (expr.transfers_ownership()) {
+      if (expr.transfers_ownership() && !lowering_deferred_argument_) {
         // First make the ownership transfer explicit for owned/shared values,
         // then invalidate the source slot and clear any user-Drop liveness flag
         // so the source's teardown cannot run on moved storage.
@@ -6102,7 +6129,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       extract.string_value = mem.member();  // carry field name for struct lowering
       extract.result = result;
       function.add_operation(std::move(extract));
-      if (expr.transfers_ownership()) {
+      if (expr.transfers_ownership() && !lowering_deferred_argument_) {
         const tir::Value field_ptr = resolve_lvalue_ptr(mem, function);
         if (field_ptr.is_valid()) {
           tir::Value empty = function.allocate_value(result_type);

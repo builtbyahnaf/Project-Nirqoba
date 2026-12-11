@@ -362,6 +362,52 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
     std::unordered_map<int, const tir::Op*> borrows;
     std::unordered_set<int> ended_borrows;
     std::unordered_map<int, SourceLocation> ended_at;
+    // Track basic-block CFG reachability for EndBorrow so mutually exclusive
+    // exit paths (e.g., an early return inside an `if` vs. the outer
+    // fallthrough path) may each end the same outer borrow, while any path
+    // that ends a borrow twice still fails verification.
+    struct CfgBlock {
+      std::size_t begin = 0;
+      std::size_t end = 0;
+      std::vector<std::size_t> preds;
+    };
+    std::vector<CfgBlock> cfg_blocks;
+    std::unordered_map<int, std::size_t> label_to_block;
+    if (!operations.empty()) {
+      cfg_blocks.push_back(CfgBlock{0, 0, {}});
+      for (std::size_t idx = 0; idx < operations.size(); ++idx) {
+        if (operations[idx].kind == tir::OpKind::Label) {
+          if (idx > cfg_blocks.back().begin) {
+            cfg_blocks.back().end = idx;
+            cfg_blocks.push_back(CfgBlock{idx, idx, {}});
+          }
+          label_to_block[operations[idx].label_id] = cfg_blocks.size() - 1;
+        }
+      }
+      cfg_blocks.back().end = operations.size();
+      for (std::size_t b = 0; b < cfg_blocks.size(); ++b) {
+        if (cfg_blocks[b].begin >= cfg_blocks[b].end) continue;
+        const tir::Op& tail = operations[cfg_blocks[b].end - 1];
+        if (tail.kind == tir::OpKind::Branch) {
+          if (const auto it = label_to_block.find(tail.label_id);
+              it != label_to_block.end())
+            cfg_blocks[it->second].preds.push_back(b);
+        } else if (tail.kind == tir::OpKind::BranchCond) {
+          if (const auto it = label_to_block.find(tail.true_label);
+              it != label_to_block.end())
+            cfg_blocks[it->second].preds.push_back(b);
+          if (const auto it = label_to_block.find(tail.false_label);
+              it != label_to_block.end())
+            cfg_blocks[it->second].preds.push_back(b);
+        } else if (tail.kind != tir::OpKind::Return &&
+                   tail.kind != tir::OpKind::Unreachable &&
+                   b + 1 < cfg_blocks.size()) {
+          cfg_blocks[b + 1].preds.push_back(b);
+        }
+      }
+    }
+    std::vector<std::unordered_set<int>> block_ended_out(cfg_blocks.size());
+    std::size_t current_cfg_block = 0;
     std::unordered_set<int> discharged_obligations;
     std::unordered_map<int, SourceLocation> discharged_at;
     std::unordered_set<int> address_of_results;
@@ -432,7 +478,20 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
       }
     };
 
-    for (const tir::Op& op : operations) {
+    for (std::size_t op_index = 0; op_index < operations.size(); ++op_index) {
+      const tir::Op& op = operations[op_index];
+      while (current_cfg_block + 1 < cfg_blocks.size() &&
+             op_index >= cfg_blocks[current_cfg_block].end) {
+        block_ended_out[current_cfg_block] = ended_borrows;
+        ++current_cfg_block;
+        ended_borrows.clear();
+        for (std::size_t pred : cfg_blocks[current_cfg_block].preds) {
+          if (pred < current_cfg_block) {
+            ended_borrows.insert(block_ended_out[pred].begin(),
+                                 block_ended_out[pred].end());
+          }
+        }
+      }
       // Operand numbering: every referenced value must exist in this function.
       for (const tir::Value value : {op.result, op.operand, op.lhs, op.rhs}) {
         if (value.is_valid() && !value_in_range(*function, value)) {

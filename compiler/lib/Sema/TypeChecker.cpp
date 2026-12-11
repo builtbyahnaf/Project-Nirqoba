@@ -3167,7 +3167,16 @@ void TypeChecker::check_deferred_cleanup(DeferredCleanupStmt& statement) {
     if (pointer && (pointer->type.is_pointer() || pointer->type.is_owned_array()))
       allocation_id = pointer->allocation_id;
   }
-  deferred_calls_.back().push_back(DeferredCleanup{call, allocation_id});
+  deferred_calls_.back().push_back(DeferredCleanup{call, allocation_id, false});
+  for (const ExprPtr& argument : call->arguments()) {
+    if (!argument->transfers_ownership()) continue;
+    const Symbol* owner = find_root_symbol(*argument, symbols_);
+    if (owner && owner->allocation_id != 0 &&
+        owner->allocation_id != allocation_id) {
+      deferred_calls_.back().push_back(
+          DeferredCleanup{call, owner->allocation_id, /*transfers_owner=*/true});
+    }
+  }
 }
 
 bool TypeChecker::has_pending_deferred_release(uint64_t allocation_id) const {
@@ -3175,6 +3184,7 @@ bool TypeChecker::has_pending_deferred_release(uint64_t allocation_id) const {
   for (const auto& scope : deferred_calls_)
     for (const DeferredCleanup& cleanup : scope) {
       if (cleanup.allocation_id != allocation_id || !cleanup.call) continue;
+      if (cleanup.transfers_owner) return true;
       const std::string& callee = cleanup.call->callee();
       if (callee == "memory.deallocate" || callee == "memory.shared_release" ||
           callee == "array.owned_release" || callee == "file.close" ||
@@ -15092,8 +15102,10 @@ Type TypeChecker::check_call(CallExpr& call) {
 
   active_call_borrows_.resize(active_borrow_base);
 
-  for (uint64_t allocation_id : ownership_transfers)
-    symbols_.mark_allocation_moved(allocation_id);
+  if (!checking_deferred_cleanup_) {
+    for (uint64_t allocation_id : ownership_transfers)
+      symbols_.mark_allocation_moved(allocation_id);
+  }
 
   return sig.return_type;
 }

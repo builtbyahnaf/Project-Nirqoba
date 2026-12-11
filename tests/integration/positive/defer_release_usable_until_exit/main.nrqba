@@ -1,0 +1,28 @@
+// `defer release(p)` must keep `p` live and usable until scope exit, then call
+// `release(p)` once without double-freeing or nulling `p` early. An inner early
+// return inside an `if` must also keep outer borrows intact on the fallthrough
+// path.
+void function release(ptr int p) {
+    print(p[0]);
+    memory.deallocate(p);
+}
+
+int function read_with_early_return(bool early) {
+    var int value = 10;
+    let p = &value;
+    if (early) {
+        return *p;
+    }
+    return *p + 5;
+}
+
+int function main() {
+    var p = memory.allocate<int>(8);
+    p[0] = 42;
+    defer release(p);
+    print(p[0]);
+    p[0] = 99;
+    print(read_with_early_return(true));
+    print(read_with_early_return(false));
+    return 0;
+}

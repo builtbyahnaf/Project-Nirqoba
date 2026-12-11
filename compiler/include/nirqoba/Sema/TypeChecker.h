@@ -340,6 +340,7 @@ class TypeChecker {
   struct DeferredCleanup {
     const CallExpr* call = nullptr;
     uint64_t allocation_id = 0;
+    bool transfers_owner = false;
   };
   struct ActiveBorrow {
     uint64_t allocation_id = 0;

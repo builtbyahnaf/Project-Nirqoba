@@ -46,6 +46,7 @@ class TirBuilder {
     std::string callee;
     SourceLocation location;
     std::vector<tir::Value> arguments;
+    std::vector<bool> move_arguments_on_exit;
     Type result_type;
     bool automatic = false;
     bool release_slot_on_exit = false;
@@ -233,6 +234,10 @@ class TirBuilder {
   // True while lowering the argument of an explicit release call, where a
   // transfer discharges the obligation instead of handing it to a new owner.
   bool lowering_release_argument_ = false;
+  // True while lowering an argument of a `defer` call: the slot is read to
+  // capture the handle, while the actual move and null-clear happen at scope
+  // exit so the owner stays usable until then.
+  bool lowering_deferred_argument_ = false;
   // Borrowed values created in each lexical scope, ended when that scope exits.
   std::vector<std::vector<tir::Value>> borrow_scopes_;
   // Borrow value whose EndBorrow must not be emitted: it is being returned to

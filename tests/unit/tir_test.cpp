@@ -691,3 +691,100 @@ TEST(TirTest, PropagatesAstSourceLocationsAndMarksGeneratedOps) {
   ASSERT_TRUE(debug_tir.find("loc(\"src/loc_sample.nrqba\":") != std::string::npos);
   ASSERT_TRUE(debug_tir.find("@generated") != std::string::npos);
 }
+
+TEST(TirTest, InnerEarlyReturnPreservesOuterFallthroughEndBorrow) {
+  DiagnosticEngine diag;
+  SourceFile src("src/early_return_borrow.nrqba",
+                 "int function check_flag(bool flag) {\n"
+                 "  var int x = 10;\n"
+                 "  let p = &x;\n"
+                 "  if (flag) {\n"
+                 "    return *p;\n"
+                 "  }\n"
+                 "  return *p + 1;\n"
+                 "}\n"
+                 "int function main() {\n"
+                 "  return check_flag(false);\n"
+                 "}\n");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+
+  const tir::Function* fn = find_function(*module, "check_flag");
+  ASSERT_TRUE(fn != nullptr);
+
+  int borrow_id = -1;
+  int end_borrow_count = 0;
+  for (const tir::Op& op : fn->operations()) {
+    if (op.kind == tir::OpKind::Borrow && borrow_id < 0)
+      borrow_id = op.operand.id;
+    if (op.kind == tir::OpKind::EndBorrow && borrow_id >= 0 &&
+        op.operand.id == borrow_id) {
+      ++end_borrow_count;
+    }
+  }
+  ASSERT_TRUE(borrow_id >= 0);
+  // Both the early return inside `if (flag)` and the outer fallthrough return
+  // must end the outer borrow `p`.
+  ASSERT_TRUE(end_borrow_count >= 2);
+}
+
+TEST(TirTest, DeferReleaseDoesNotNullOwnerBeforeScopeExit) {
+  DiagnosticEngine diag;
+  SourceFile src("src/defer_release.nrqba",
+                 "void function release(ptr int p) {\n"
+                 "  memory.deallocate(p);\n"
+                 "}\n"
+                 "int function main() {\n"
+                 "  var p = memory.allocate<int>(8);\n"
+                 "  p[0] = 42;\n"
+                 "  defer release(p);\n"
+                 "  print(p[0]);\n"
+                 "  return 0;\n"
+                 "}\n");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+
+  const tir::Function* main_fn = find_function(*module, "main");
+  ASSERT_TRUE(main_fn != nullptr);
+
+  int p_slot = -1;
+  int print_idx = -1;
+  int first_null_clear_idx = -1;
+  int release_call_idx = -1;
+  std::unordered_set<int> null_values;
+  const auto& ops = main_fn->operations();
+  for (std::size_t i = 0; i < ops.size(); ++i) {
+    if (ops[i].kind == tir::OpKind::Alloca && ops[i].slot_name == "p")
+      p_slot = ops[i].result.id;
+    if (ops[i].kind == tir::OpKind::ConstantNull && ops[i].result.is_valid())
+      null_values.insert(ops[i].result.id);
+    if (ops[i].kind == tir::OpKind::Print) print_idx = static_cast<int>(i);
+    if (ops[i].kind == tir::OpKind::Call && ops[i].callee == "release")
+      release_call_idx = static_cast<int>(i);
+    if (ops[i].kind == tir::OpKind::Store && p_slot >= 0 &&
+        ops[i].lhs.id == p_slot && null_values.count(ops[i].operand.id) != 0 &&
+        first_null_clear_idx < 0) {
+      first_null_clear_idx = static_cast<int>(i);
+    }
+  }
+  ASSERT_TRUE(p_slot >= 0);
+  ASSERT_TRUE(print_idx >= 0);
+  ASSERT_TRUE(release_call_idx > print_idx);
+  ASSERT_TRUE(first_null_clear_idx > print_idx);
+}
