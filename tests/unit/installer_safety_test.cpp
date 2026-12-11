@@ -162,4 +162,195 @@ TEST(InstallerSafetyTest, RemoveDirectoryIfEmptyAndSafeSelfDelete) {
   ASSERT_FALSE(fs::exists(dummyExe));
 }
 
+std::vector<BYTE> build_payload(
+    const std::vector<std::pair<std::string, std::string>>& entries) {
+  std::vector<BYTE> out;
+  out.insert(out.end(), {'N', 'R', 'Q', 'B'});
+  const uint32_t count = static_cast<uint32_t>(entries.size());
+  const BYTE* countBytes = reinterpret_cast<const BYTE*>(&count);
+  out.insert(out.end(), countBytes, countBytes + sizeof(count));
+  for (const auto& kv : entries) {
+    const uint16_t pathLen = static_cast<uint16_t>(kv.first.size());
+    const BYTE* plenBytes = reinterpret_cast<const BYTE*>(&pathLen);
+    out.insert(out.end(), plenBytes, plenBytes + sizeof(pathLen));
+    out.insert(out.end(), kv.first.begin(), kv.first.end());
+    const uint32_t fileSize = static_cast<uint32_t>(kv.second.size());
+    const BYTE* fszBytes = reinterpret_cast<const BYTE*>(&fileSize);
+    out.insert(out.end(), fszBytes, fszBytes + sizeof(fileSize));
+    out.insert(out.end(), kv.second.begin(), kv.second.end());
+  }
+  return out;
+}
+
+TEST(InstallerSafetyTest, PayloadRejectsZipSlipTraversalAndMalformedBuffers) {
+  ScopedTempDir tmp(L"nrq_zipslip");
+  const fs::path installDir = tmp.path / L"install_root";
+  std::wstring err;
+
+  // Zip-slip and forbidden path variants.
+  const std::vector<std::string> badPaths = {
+      "../escaped.txt",
+      "bin\\..\\..\\escaped.txt",
+      "C:\\Windows\\evil.dll",
+      "\\\\server\\share\\evil.txt",
+      "\\leading_backslash.txt",
+      "/leading_slash.txt",
+      "bin\\nirqoba.exe:evil_ads",
+      "bin\\..\\bin\\nirqoba.exe",
+      "bin\\\\double_sep.txt",
+      "bin\\",
+  };
+  for (const std::string& bad : badPaths) {
+    const std::vector<BYTE> payload = build_payload({{bad, "bad"}});
+    ASSERT_FALSE(nirq::installer::ExtractPayloadToDirectory(
+        payload.data(), payload.size(), installDir.wstring(), {}, err));
+    ASSERT_FALSE(fs::exists(tmp.path / L"escaped.txt"));
+  }
+
+  // Truncated / OOB payloads.
+  const std::vector<BYTE> shortHeader = {'N', 'R', 'Q'};
+  ASSERT_FALSE(nirq::installer::ExtractPayloadToDirectory(
+      shortHeader.data(), shortHeader.size(), installDir.wstring(), {}, err));
+  ASSERT_FALSE(nirq::installer::ExtractPayloadToDirectory(
+      nullptr, 16, installDir.wstring(), {}, err));
+
+  std::vector<BYTE> valid = build_payload({{"bin\\hello.txt", "hello world"}});
+  // Truncating any tail byte must fail cleanly without OOB read.
+  for (size_t cut = 1; cut < valid.size() - 8; ++cut) {
+    ASSERT_FALSE(nirq::installer::ExtractPayloadToDirectory(
+        valid.data(), valid.size() - cut, installDir.wstring(), {}, err));
+  }
+  // Trailing garbage must also be rejected.
+  valid.push_back(0xFF);
+  ASSERT_FALSE(nirq::installer::ExtractPayloadToDirectory(
+      valid.data(), valid.size(), installDir.wstring(), {}, err));
+}
+
+TEST(InstallerSafetyTest, PayloadExtractsValidAndLongPathsAndBlocksJunctions) {
+  ScopedTempDir tmp(L"nrq_extract");
+  const fs::path installDir = tmp.path / L"install_root";
+  std::wstring err;
+
+  // Build a nested path well past MAX_PATH (260) to verify no swprintf_s/wcscpy_s crash.
+  std::string deepRel = "docs";
+  for (int i = 0; i < 8; ++i) {
+    deepRel += "\\segment_0123456789_abcdefghij_012345";
+  }
+  deepRel += "\\deep_file.txt";
+  ASSERT_TRUE((installDir.wstring().size() + deepRel.size()) > 270);
+
+  const std::vector<BYTE> payload = build_payload({
+      {"bin\\nirqoba.exe", "MZ-fake-compiler"},
+      {deepRel, "deep-content-ok"},
+  });
+  int progressCallbacks = 0;
+  ASSERT_TRUE(nirq::installer::ExtractPayloadToDirectory(
+      payload.data(), payload.size(), installDir.wstring(),
+      [&](uint32_t, uint32_t, const std::wstring&) { ++progressCallbacks; },
+      err));
+  ASSERT_EQ(progressCallbacks, 2);
+
+  // Verify extracted file contents.
+  std::ifstream in(installDir / L"bin" / L"nirqoba.exe", std::ios::binary);
+  std::string content((std::istreambuf_iterator<char>(in)),
+                      std::istreambuf_iterator<char>());
+  ASSERT_EQ(content, "MZ-fake-compiler");
+
+  // Junction inside target root must block extraction without writing to target.
+  const fs::path outsideDir = tmp.path / L"outside";
+  fs::create_directories(outsideDir);
+  const fs::path linkSubdir = installDir / L"linked";
+  ASSERT_TRUE(create_ntfs_junction(linkSubdir.wstring(), outsideDir.wstring()));
+  const std::vector<BYTE> junctionPayload =
+      build_payload({{"linked\\pwn.txt", "should-not-write"}});
+  ASSERT_FALSE(nirq::installer::ExtractPayloadToDirectory(
+      junctionPayload.data(), junctionPayload.size(), installDir.wstring(), {},
+      err));
+  ASSERT_FALSE(fs::exists(outsideDir / L"pwn.txt"));
+}
+
+TEST(InstallerSafetyTest, RegistryPathManipulationAndErrorMoreDataSafety) {
+  // Pure PATH add/remove invariants.
+  bool changed = false;
+  std::wstring added = nirq::installer::ComputeAddedPath(
+      L"C:\\Windows\\System32;C:\\Tools\\", L"C:\\Nirqoba\\bin\\", changed);
+  ASSERT_TRUE(changed);
+  ASSERT_TRUE(added == L"C:\\Windows\\System32;C:\\Tools\\;C:\\Nirqoba\\bin");
+
+  // Case-insensitive + trailing-slash dedup.
+  std::wstring dup = nirq::installer::ComputeAddedPath(
+      added, L"c:\\nirqoba\\bin\\", changed);
+  ASSERT_FALSE(changed);
+  ASSERT_TRUE(dup == added);
+
+  // Removal preserves all other entries cleanly.
+  std::wstring removed = nirq::installer::ComputeRemovedPath(
+      added, L"c:\\nirqoba\\bin", changed);
+  ASSERT_TRUE(changed);
+  ASSERT_TRUE(removed == L"C:\\Windows\\System32;C:\\Tools\\");
+
+  // Removing absent entry is a no-op (`changed == false`).
+  std::wstring noop = nirq::installer::ComputeRemovedPath(
+      removed, L"C:\\Other\\bin", changed);
+  ASSERT_FALSE(changed);
+  ASSERT_TRUE(noop == removed);
+
+  // Mocked registry query: ERROR_MORE_DATA on 2nd call -> retries and succeeds.
+  int callNum = 0;
+  const std::wstring grownPath = L"C:\\Windows\\System32;D:\\VeryLongExistingEntry\\bin";
+  auto growingQuery = [&](const wchar_t* name, DWORD* type, LPBYTE data,
+                          DWORD* cb) -> LSTATUS {
+    ++callNum;
+    if (wcscmp(name, L"PATH") != 0) return ERROR_FILE_NOT_FOUND;
+    if (type) *type = REG_EXPAND_SZ;
+    if (data == nullptr) {
+      *cb = 16;  // Initially reports small size before concurrent growth.
+      return ERROR_SUCCESS;
+    }
+    const DWORD needed = static_cast<DWORD>((grownPath.size() + 1) * sizeof(wchar_t));
+    if (*cb < needed) {
+      *cb = needed;
+      return ERROR_MORE_DATA;
+    }
+    std::memcpy(data, grownPath.c_str(), needed);
+    *cb = needed;
+    return ERROR_SUCCESS;
+  };
+  std::wstring matchedName;
+  DWORD outType = 0;
+  std::wstring outVal;
+  bool found = false;
+  ASSERT_TRUE(nirq::installer::ReadRegistryStringValueChecked(
+      growingQuery, {L"Path", L"PATH"}, matchedName, outType, outVal, found));
+  ASSERT_TRUE(found);
+  ASSERT_TRUE(matchedName == L"PATH");
+  ASSERT_EQ(outType, static_cast<DWORD>(REG_EXPAND_SZ));
+  ASSERT_TRUE(outVal == grownPath);
+
+  // Persistent ERROR_MORE_DATA must return false so PATH is NEVER wiped.
+  auto alwaysMoreData = [](const wchar_t*, DWORD* type, LPBYTE data,
+                           DWORD* cb) -> LSTATUS {
+    if (type) *type = REG_EXPAND_SZ;
+    *cb = 64;
+    return data == nullptr ? ERROR_SUCCESS : ERROR_MORE_DATA;
+  };
+  ASSERT_FALSE(nirq::installer::ReadRegistryStringValueChecked(
+      alwaysMoreData, {L"Path", L"PATH"}, matchedName, outType, outVal, found));
+
+  // Access denied must return false so PATH is NEVER wiped.
+  auto accessDenied = [](const wchar_t*, DWORD*, LPBYTE, DWORD*) -> LSTATUS {
+    return ERROR_ACCESS_DENIED;
+  };
+  ASSERT_FALSE(nirq::installer::ReadRegistryStringValueChecked(
+      accessDenied, {L"Path", L"PATH"}, matchedName, outType, outVal, found));
+
+  // Missing value returns ok with found == false.
+  auto notFound = [](const wchar_t*, DWORD*, LPBYTE, DWORD*) -> LSTATUS {
+    return ERROR_FILE_NOT_FOUND;
+  };
+  ASSERT_TRUE(nirq::installer::ReadRegistryStringValueChecked(
+      notFound, {L"Path", L"PATH"}, matchedName, outType, outVal, found));
+  ASSERT_FALSE(found);
+}
+
 }  // namespace
