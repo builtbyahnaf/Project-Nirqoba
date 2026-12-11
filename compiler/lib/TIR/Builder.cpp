@@ -1023,11 +1023,15 @@ void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
     // drops it, when the storage belongs to an arena or a pool and the registry
     // destroys the fields instead - so the decision is made where the ownership
     // of the storage is known, not here.
+    tir::Value target = deferred.owner_slot;
+    if (deferred.deref_owner_slot_for_field_destroy) {
+      target = load_value(function, deferred.location, deferred.owner_slot);
+    }
     tir::Op teardown;
     teardown.kind = tir::OpKind::AggregateFieldDestroy;
     teardown.location = deferred.location;
-    teardown.lhs = deferred.owner_slot;
-    teardown.operand = deferred.owner_slot;
+    teardown.lhs = target;
+    teardown.operand = target;
     for (const std::pair<int, std::string>& field : deferred.field_releases) {
       teardown.release_fields.push_back(field.first);
       teardown.release_callees.push_back(field.second);
@@ -1036,7 +1040,8 @@ void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
     // An aggregate the code still holds is emptied like any other owner. A
     // pointer already names storage that some other owner releases, so clearing it
     // would only detach the program from a value it may still read.
-    if (!deferred.owner_slot.type.is_pointer()) {
+    if (!deferred.deref_owner_slot_for_field_destroy &&
+        !deferred.owner_slot.type.is_pointer()) {
       tir::Value null_value = function.allocate_value(deferred.owner_slot.type);
       tir::Op null_op;
       null_op.kind = tir::OpKind::ConstantNull;
@@ -1216,6 +1221,32 @@ void TirBuilder::suppress_automatic_cleanup(const tir::Value& slot) {
         obligation->transferred = true;
     }
   }
+}
+
+void TirBuilder::consume_adt_slot(const Expr& subject_expr,
+                                  const SourceLocation& location,
+                                  tir::Function& function) {
+  if (subject_expr.kind() != Expr::Kind::Name) return;
+  const tir::Value slot =
+      lookup_slot(static_cast<const NameExpr&>(subject_expr).name());
+  if (!slot.is_valid()) return;
+  if (conditional_depth_ == 0) suppress_automatic_cleanup(slot);
+  if (!subject_expr.transfers_ownership()) {
+    tir::Value null_value = function.allocate_value(slot.type);
+    tir::Op null_op;
+    null_op.kind = tir::OpKind::ConstantNull;
+    null_op.location = location;
+    null_op.result = null_value;
+    function.add_operation(std::move(null_op));
+    tir::Op clear;
+    clear.kind = tir::OpKind::Store;
+    clear.location = location;
+    clear.lhs = slot;
+    clear.operand = null_value;
+    clear.result = slot;
+    function.add_operation(std::move(clear));
+  }
+  set_drop_live_flag(slot, false, function, location);
 }
 
 void TirBuilder::track_assignment_cleanup(const tir::Value& slot,
@@ -1718,17 +1749,69 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           break;
         }
         if (machine_field) return;
+        // Attach field teardown to the owner variable's declaring scope rather
+        // than the current inner block, so an assignment inside `if`/loop does
+        // not destroy the outer variable's fields when the inner block exits.
+        std::size_t owner_scope =
+            deferred_expressions_.empty() ? 0 : deferred_expressions_.size() - 1;
+        tir::Value tracked_owner = destination;
+        bool deref_owner = false;
+        auto find_slot_scope = [&](int slot_id, std::size_t& out_scope) -> bool {
+          for (std::size_t depth = scopes_.size(); depth > 0; --depth) {
+            for (const auto& binding : scopes_[depth - 1]) {
+              if (binding.second.id == slot_id) {
+                out_scope = depth - 1;
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+        if (!find_slot_scope(destination.id, owner_scope)) {
+          // For `*p = StructInit`, `destination` is the loaded pointer value;
+          // trace back to `p`'s declaring slot so teardown lives in `p`'s
+          // declaring scope and dominates scope exit.
+          if (const tir::Op* dest_op = defining_operation(function, destination);
+              dest_op != nullptr && dest_op->kind == tir::OpKind::Load &&
+              dest_op->lhs.is_valid()) {
+            std::size_t ptr_scope = owner_scope;
+            if (find_slot_scope(dest_op->lhs.id, ptr_scope)) {
+              owner_scope = ptr_scope;
+              tracked_owner = dest_op->lhs;
+              deref_owner = true;
+            }
+          }
+        }
+        std::vector<std::pair<int, std::string>> releases;
+        for (std::size_t i = 0; i < origin->release_fields.size() &&
+                                i < origin->release_callees.size();
+             ++i)
+          releases.emplace_back(origin->release_fields[i],
+                                origin->release_callees[i]);
+        if (owner_scope < deferred_expressions_.size()) {
+          for (auto& pending : deferred_expressions_[owner_scope]) {
+            if (pending.automatic && pending.owner_slot.is_valid() &&
+                pending.owner_slot.id == tracked_owner.id &&
+                pending.deref_owner_slot_for_field_destroy == deref_owner &&
+                (!pending.field_releases.empty() ||
+                 pending.callee == "aggregate.field_destroy")) {
+              pending.field_releases = std::move(releases);
+              pending.active = true;
+              return;
+            }
+          }
+        }
         DeferredCall teardown;
         teardown.callee = "aggregate.field_destroy";
         teardown.location = assignment.location();
         teardown.automatic = true;
-        teardown.owner_slot = destination;
-        for (std::size_t i = 0; i < origin->release_fields.size() &&
-                                i < origin->release_callees.size();
-             ++i)
-          teardown.field_releases.emplace_back(origin->release_fields[i],
-                                               origin->release_callees[i]);
-        deferred_expressions_.back().push_back(std::move(teardown));
+        teardown.owner_slot = tracked_owner;
+        teardown.deref_owner_slot_for_field_destroy = deref_owner;
+        teardown.field_releases = std::move(releases);
+        if (owner_scope < deferred_expressions_.size())
+          deferred_expressions_[owner_scope].push_back(std::move(teardown));
+        else
+          deferred_expressions_.back().push_back(std::move(teardown));
         return;
       }
       track_assignment_cleanup(slot, assignment.cleanup_callee(),
@@ -3167,28 +3250,8 @@ tir::Value TirBuilder::lower_adt_method_call(const CallExpr& call,
   const std::string& method = call.adt_builtin_method();
 
   if ((method == "unwrap" || method == "unwrap_err" || method == "unwrap_or") &&
-      contains_owned_array(box.type) &&
-      call.receiver()->kind() == Expr::Kind::Name) {
-    const tir::Value slot =
-        lookup_slot(static_cast<const NameExpr&>(*call.receiver()).name());
-    if (slot.is_valid()) {
-      if (conditional_depth_ == 0) suppress_automatic_cleanup(slot);
-      if (!call.receiver()->transfers_ownership()) {
-        tir::Value null_value = function.allocate_value(slot.type);
-        tir::Op null_op;
-        null_op.kind = tir::OpKind::ConstantNull;
-        null_op.location = call.location();
-        null_op.result = null_value;
-        function.add_operation(std::move(null_op));
-        tir::Op clear;
-        clear.kind = tir::OpKind::Store;
-        clear.location = call.location();
-        clear.lhs = slot;
-        clear.operand = null_value;
-        clear.result = slot;
-        function.add_operation(std::move(clear));
-      }
-    }
+      contains_owned_array(box.type)) {
+    consume_adt_slot(*call.receiver(), call.location(), function);
   }
 
   auto resolve_variant_tag = [&](const char* primary,
@@ -3571,6 +3634,10 @@ tir::Value TirBuilder::lower_attempt_bubble(const AttemptExpr& attempt,
   const Type value_type = attempt.type();
   tir::Value subject = lower_expression(attempt.subject(), function);
   if (!subject.is_valid()) return tir::Value{};
+  if (attempt.subject().type().is_adt() &&
+      contains_owned_array(attempt.subject().type())) {
+    consume_adt_slot(attempt.subject(), attempt.location(), function);
+  }
 
   tir::Value slot = function.allocate_value(value_type);
   tir::Op alloca;
@@ -3774,12 +3841,8 @@ tir::Value TirBuilder::lower_match(const MatchExpr& match,
 
   // A consumed subject is moved out of its binding here: its payload belongs to
   // the arm that binds it, and the binding it came from must not free it too.
-  if (adt_subject && match.consumes_adt_subject() &&
-      match.subject().kind() == Expr::Kind::Name) {
-    const tir::Value slot =
-        lookup_slot(static_cast<const NameExpr&>(match.subject()).name());
-    if (slot.is_valid() && conditional_depth_ == 0)
-      suppress_automatic_cleanup(slot);
+  if (adt_subject && match.consumes_adt_subject()) {
+    consume_adt_slot(match.subject(), match.location(), function);
   }
 
   tir::Value subject_tag;
@@ -3960,6 +4023,8 @@ tir::Value TirBuilder::lower_match(const MatchExpr& match,
       // frees it.
       const bool binds_payload = adt_subject && arm.is_variant_pattern &&
                                  !arm.pattern_bindings.empty();
+      std::vector<std::pair<const MatchPatternBinding*, tir::Value>>
+          deferred_payload_bindings;
       if (binds_payload) {
         for (std::size_t payload_index = 0;
              payload_index < arm.pattern_bindings.size(); ++payload_index) {
@@ -4003,21 +4068,14 @@ tir::Value TirBuilder::lower_match(const MatchExpr& match,
             scopes_.back().emplace(binding.name, binding_slot);
           }
           if (!binding.cleanup_callee.empty()) {
-            DeferredCall cleanup;
-            cleanup.callee = binding.cleanup_callee;
-            cleanup.location = binding.location;
-            cleanup.automatic = true;
-            cleanup.owner_slot = binding_slot;
-            register_obligation(binding_slot, cleanup.callee, binding.location,
-                                function);
-            deferred_expressions_.back().push_back(std::move(cleanup));
+            deferred_payload_bindings.emplace_back(&binding, binding_slot);
           }
         }
       }
 
-      // A guard sees the bindings the pattern made. A guard that fails unwinds
-      // this arm's cleanups and continues the search at the next arm: the pattern
-      // matched, but the arm still does not select.
+      // A guard sees the bindings the pattern made without taking ownership yet.
+      // If the guard fails, control moves to the next arm while the subject's
+      // payload stays alive for whichever arm actually selects.
       if (arm.guard) {
         const tir::Value guard_value = lower_expression(*arm.guard, function);
         const int guard_pass = function.allocate_label();
@@ -4034,7 +4092,6 @@ tir::Value TirBuilder::lower_match(const MatchExpr& match,
         failed.kind = tir::OpKind::Label;
         failed.label_id = guard_fail;
         function.add_operation(std::move(failed));
-        if (!block_terminated(function)) emit_deferred_from(arm_scope, function);
         tir::Op retry;
         retry.kind = tir::OpKind::Branch;
         retry.location = arm.guard->location();
@@ -4045,6 +4102,21 @@ tir::Value TirBuilder::lower_match(const MatchExpr& match,
         passed.kind = tir::OpKind::Label;
         passed.label_id = guard_pass;
         function.add_operation(std::move(passed));
+      }
+
+      // Once the arm is selected (past any guard), register teardown for its
+      // projected owned bindings so they are destroyed when this arm finishes.
+      for (const auto& entry : deferred_payload_bindings) {
+        const MatchPatternBinding& binding = *entry.first;
+        const tir::Value binding_slot = entry.second;
+        DeferredCall cleanup;
+        cleanup.callee = binding.cleanup_callee;
+        cleanup.location = binding.location;
+        cleanup.automatic = true;
+        cleanup.owner_slot = binding_slot;
+        register_obligation(binding_slot, cleanup.callee, binding.location,
+                            function);
+        deferred_expressions_.back().push_back(std::move(cleanup));
       }
 
       // No binding reads the payload of a consumed subject, so the arm that
@@ -4124,6 +4196,10 @@ tir::Value TirBuilder::lower_attempt(const AttemptExpr& attempt,
   const Type value_type = attempt.type();
   tir::Value subject = lower_expression(attempt.subject(), function);
   if (!subject.is_valid()) return tir::Value{};
+  if (attempt.subject().type().is_adt() &&
+      contains_owned_array(attempt.subject().type())) {
+    consume_adt_slot(attempt.subject(), attempt.location(), function);
+  }
 
   tir::Value slot = function.allocate_value(value_type);
   tir::Op alloca;

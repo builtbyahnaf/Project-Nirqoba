@@ -1,0 +1,34 @@
+// Reassigning an outer struct (directly or through an outer pointer) with a
+// `StructInit` inside an `if` or loop must attach field teardown to the owner
+// variable's declaring scope, not the inner block, so fields remain valid after
+// the block exits and are freed cleanly once at the owner's scope exit.
+struct Holder {
+    string_owned label;
+}
+
+void function run_cases() {
+    var Holder h = Holder { label: "initial" + "" };
+    if (true) {
+        h = Holder { label: "updated" + "-in-if" };
+    }
+    print(h.label);
+
+    var int i = 0;
+    while (i < 2) {
+        h = Holder { label: "loop" + "-value" };
+        i = i + 1;
+    }
+    print(h.label);
+
+    var p = memory.allocate<Holder>(8);
+    if (true) {
+        *p = Holder { label: "ptr" + "-in-if" };
+    }
+    print((*p).label);
+}
+
+int function main() {
+    run_cases();
+    print(file.text_live_count());
+    return 0;
+}

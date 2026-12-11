@@ -53,6 +53,10 @@ class TirBuilder {
     bool active = true;
     tir::Value owner_slot;
     bool clear_owner_slot_after_call = false;
+    // When true, `owner_slot` holds a pointer to the aggregate (e.g. an outer
+    // pointer binding assigned `*p = StructInit`), so teardown loads the
+    // pointer at the owner's scope exit before destroying its managed fields.
+    bool deref_owner_slot_for_field_destroy = false;
     // The fields of the owner that own storage of their own, with the release
     // each one calls. An owner that has any is destroyed field by field, which is
     // what makes an aggregate a container of owners rather than one opaque value.
@@ -177,6 +181,11 @@ class TirBuilder {
   // the runtime slot is nulled on the transferring path, so the fallback still
   // destroys a value that remains live on the other path.
   void suppress_automatic_cleanup(const tir::Value& slot);
+  // Suppresses or zeroes an owning ADT binding slot when `match`, `unwrap*`,
+  // or `attempt` consumes its payload so outer scope teardown cannot double-drop.
+  void consume_adt_slot(const Expr& subject_expr,
+                        const SourceLocation& location,
+                        tir::Function& function);
   // Restores or adds the automatic cleanup for a slot that receives a new owner
   // after a move, explicit release, or an uninitialized declaration.
   void track_assignment_cleanup(const tir::Value& slot, const std::string& callee,

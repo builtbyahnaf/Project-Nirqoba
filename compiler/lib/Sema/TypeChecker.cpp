@@ -8273,7 +8273,8 @@ Type TypeChecker::check_expression(Expr& expr) {
   }
   if ((contains_owned_array(type) || is_owned_element_type(type)) &&
       (expr.kind() == Expr::Kind::StructInit || expr.kind() == Expr::Kind::TupleLiteral ||
-       expr.kind() == Expr::Kind::Call || expr.kind() == Expr::Kind::Name))
+       expr.kind() == Expr::Kind::Call || expr.kind() == Expr::Kind::Name ||
+       expr.kind() == Expr::Kind::Attempt || expr.kind() == Expr::Kind::Match))
     expr.set_ownership(ValueOwnership::Owned);
   expr.set_type(type);
   return type;

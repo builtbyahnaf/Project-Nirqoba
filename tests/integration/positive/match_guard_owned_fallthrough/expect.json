@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "11\n10\nunwrapped-ok\nattempt-ok\n0\n"
+}

@@ -1,0 +1,64 @@
+// Verify:
+// 1. A failed `match` guard over an owning ADT falls through to the next arm
+//    without prematurely freeing or double-freeing the projected payload.
+// 2. Conditional `match` and `unwrap()` inside an `if` do not double-drop the
+//    outer ADT slot when the branch executes, and still drop when not taken.
+// 3. `attempt` on a local owning `Result` suppresses duplicate drop on the
+//    subject binding.
+enum Boxed {
+    Text(string_owned),
+    Empty
+}
+
+enum Res<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+void function exercise_match_guard() {
+    let Boxed b = Boxed.Text("hello" + "-world");
+    let int len = match b {
+        Boxed.Text(s) if s.length > 100 => 999,
+        Boxed.Text(s) => s.length,
+        Boxed.Empty => 0
+    };
+    print(len);
+}
+
+void function exercise_conditional_match(bool take) {
+    let Boxed b = Boxed.Text("cond" + "-match");
+    if (take) {
+        let int len = match b {
+            Boxed.Text(s) => s.length,
+            Boxed.Empty => 0
+        };
+        print(len);
+    }
+}
+
+void function exercise_conditional_unwrap(bool take) {
+    let Res<string_owned, int> r = Res<string_owned, int>.Ok("unwrapped" + "-ok");
+    if (take) {
+        let string_owned s = r.unwrap();
+        print(s);
+    }
+}
+
+void function exercise_local_attempt() {
+    let Res<string_owned, int> ok_res = Res<string_owned, int>.Ok("attempt" + "-ok");
+    let string_owned out = attempt ok_res fetch_error {
+        error_type default: fallback "fallback" + "";
+    };
+    print(out);
+}
+
+int function main() {
+    exercise_match_guard();
+    exercise_conditional_match(true);
+    exercise_conditional_match(false);
+    exercise_conditional_unwrap(true);
+    exercise_conditional_unwrap(false);
+    exercise_local_attempt();
+    print(file.text_live_count());
+    return 0;
+}
