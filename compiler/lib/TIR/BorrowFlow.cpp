@@ -68,8 +68,17 @@ bool same_state(const State& left, const State& right) {
 
 void merge_state(State& destination, const State& source) {
   destination.invalid.insert(source.invalid.begin(), source.invalid.end());
-  for (const auto& entry : source.active)
-    destination.active.emplace(entry.first, entry.second);
+  for (const auto& entry : source.active) {
+    auto found = destination.active.find(entry.first);
+    if (found == destination.active.end()) {
+      destination.active.emplace(entry.first, entry.second);
+      continue;
+    }
+    // One path reads through the borrow and another writes through it, so the
+    // merged state keeps the stronger restriction. `emplace` used to keep
+    // whichever path arrived first and drop the mutable access.
+    if (entry.second.mutable_access) found->second.mutable_access = true;
+  }
 }
 
 struct Block {
@@ -285,6 +294,13 @@ vector<Block> build_cfg(const tir::Function& function,
       const auto false_target = label_block.find(terminator.false_label);
       if (false_target != label_block.end())
         block.successors.push_back(false_target->second);
+    } else if (terminator.kind != tir::OpKind::Return &&
+               terminator.kind != tir::OpKind::Unreachable) {
+      // The block has no terminator, so control falls into the block that
+      // follows it. Without this edge the state never reached that block and
+      // every check inside it was skipped.
+      if (block.id + 1 < static_cast<int>(blocks.size()))
+        block.successors.push_back(block.id + 1);
     }
   }
   return blocks;
@@ -466,23 +482,33 @@ void verify_return(const tir::Function& function, const FunctionMaps& maps,
   if (operand_borrowed && declares_borrow) {
     const int root = root_of(maps, op.operand.id);
     const auto parameter = maps.parameter_slot.find(root);
-    if (parameter == maps.parameter_slot.end()) {
-      const auto value_parameter = maps.parameter_value.find(root);
-      if (value_parameter != maps.parameter_value.end() &&
-          value_parameter->second != function.return_borrow_parameter()) {
-        diagnostics.error(kBorrow, op.location,
-                          function_value(function, op.operand.id) +
-                              "returns a borrow of parameter '" +
-                              value_parameter->second +
-                              "' but declares '" +
-                              function.return_borrow_parameter() + "'");
-        ok = false;
-      }
-    } else if (parameter->second != function.return_borrow_parameter()) {
+    const auto value_parameter = maps.parameter_value.find(root);
+    if (parameter == maps.parameter_slot.end() &&
+        value_parameter == maps.parameter_value.end()) {
+      // The declared source is the only storage a returned borrow may name. A
+      // borrow of a local slot (or of a value this pass cannot trace back to a
+      // parameter) would outlive the frame that owns it.
+      diagnostics.error(kBorrow, op.location,
+                        function_value(function, op.operand.id) +
+                            "returned borrow is derived from local storage, "
+                            "not from the declared source parameter '" +
+                            function.return_borrow_parameter() + "'");
+      ok = false;
+    } else if (parameter != maps.parameter_slot.end() &&
+               parameter->second != function.return_borrow_parameter()) {
       diagnostics.error(kBorrow, op.location,
                         function_value(function, op.operand.id) +
                             "returns a borrow of parameter '" +
                             parameter->second + "' but declares '" +
+                            function.return_borrow_parameter() + "'");
+      ok = false;
+    } else if (parameter == maps.parameter_slot.end() &&
+               value_parameter->second !=
+                   function.return_borrow_parameter()) {
+      diagnostics.error(kBorrow, op.location,
+                        function_value(function, op.operand.id) +
+                            "returns a borrow of parameter '" +
+                            value_parameter->second + "' but declares '" +
                             function.return_borrow_parameter() + "'");
       ok = false;
     }
