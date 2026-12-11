@@ -1,0 +1,119 @@
+// Struct teardown and `ensure_drop_function` must recursively drop owned and
+// `Drop`-implementing fields (including generic `Box<T>` fields) in both plain
+// structs and `Drop` structs, as well as heap-boxed interface objects, without
+// leaks or double-free.
+interface Describable {
+    int function tag();
+}
+
+struct Box<T> {
+    T value;
+    int id;
+}
+
+impl<T> Drop for Box<T> {
+    void function drop() {
+        print("drop_box");
+        print(self.id);
+    }
+}
+
+struct PlainHolder {
+    Box<int> first;
+    Box<int> second;
+}
+
+struct DropHolder {
+    string_owned label;
+    Box<int> inner;
+    int code;
+}
+
+impl Drop for DropHolder {
+    void function drop() {
+        print("drop_holder");
+        print(self.code);
+        print(self.label);
+    }
+}
+
+impl Describable for DropHolder {
+    int function tag() {
+        return self.code;
+    }
+}
+
+struct PlainInterfacePayload {
+    string_owned text;
+    Box<int> boxed;
+}
+
+impl Describable for PlainInterfacePayload {
+    int function tag() {
+        return self.boxed.id;
+    }
+}
+
+PlainHolder function make_plain_holder() {
+    let PlainHolder h = PlainHolder {
+        first: Box<int> { value: 10, id: 1 },
+        second: Box<int> { value: 20, id: 2 }
+    };
+    return h;
+}
+
+ptr DropHolder function make_heap_drop_holder() {
+    var ptr DropHolder p = memory.allocate<DropHolder>(sizeof(DropHolder));
+    *p = DropHolder {
+        label: "iface" + "-drop",
+        inner: Box<int> { value: 30, id: 5 },
+        code: 55
+    };
+    return p;
+}
+
+ptr PlainInterfacePayload function make_heap_plain_payload() {
+    var ptr PlainInterfacePayload p =
+        memory.allocate<PlainInterfacePayload>(sizeof(PlainInterfacePayload));
+    *p = PlainInterfacePayload {
+        text: "plain" + "-iface",
+        boxed: Box<int> { value: 40, id: 6 }
+    };
+    return p;
+}
+
+int function main() {
+    // 1. Plain struct holding generic Drop fields (and returned across call).
+    {
+        let PlainHolder h = make_plain_holder();
+        print(h.first.value + h.second.value);
+    }
+
+    // 2. Drop struct holding both string_owned and a generic Drop field.
+    {
+        let DropHolder d = DropHolder {
+            label: "local" + "-drop",
+            inner: Box<int> { value: 99, id: 3 },
+            code: 33
+        };
+        print(d.inner.value);
+    }
+    print(file.text_live_count());
+
+    // 3. Interface-owned heap DropHolder -> ensure_drop_function runs DropHolder::drop,
+    //    then drops inner Box<int> and frees label, then frees the heap block.
+    {
+        let Describable obj = make_heap_drop_holder();
+        print(obj.tag());
+    }
+    print(file.text_live_count());
+
+    // 4. Interface-owned heap PlainInterfacePayload -> ensure_drop_function drops
+    //    inner Box<int> and frees text, then frees the heap block.
+    {
+        let Describable obj = make_heap_plain_payload();
+        print(obj.tag());
+    }
+    print(file.text_live_count());
+    return 0;
+}

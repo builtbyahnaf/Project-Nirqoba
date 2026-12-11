@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "30\ndrop_box\n2\ndrop_box\n1\n99\ndrop_holder\n33\nlocal-drop\ndrop_box\n3\n0\n55\ndrop_holder\n55\niface-drop\ndrop_box\n5\n0\n6\ndrop_box\n6\n0\n"
+}

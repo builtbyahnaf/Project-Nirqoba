@@ -853,14 +853,23 @@ bool storage_stays_in_frame(const Function& function,
       if (op.operand.is_valid() && aliases.count(op.operand.id) != 0) return false;
       continue;
     }
-    if (op.kind == OpKind::Call) {
-      // A callee that receives the pointer may keep it; nothing here can prove it
-      // does not.
+    if (op.kind == OpKind::Call || op.kind == OpKind::CallIndirect) {
+      // A callee that receives the pointer may keep or free it; nothing here
+      // can prove it does not.
       for (const Value& argument : op.arguments)
         if (argument.is_valid() && aliases.count(argument.id) != 0) return false;
       if ((op.lhs.is_valid() && aliases.count(op.lhs.id) != 0) ||
           (op.operand.is_valid() && aliases.count(op.operand.id) != 0))
         return false;
+      continue;
+    }
+    if (op.kind == OpKind::AggregatePack && op.result.type.is_struct() &&
+        op.result.type.struct_name().rfind("__iface_", 0) == 0) {
+      // Packing a returned heap pointer into an interface fat pointer hands it
+      // to the interface's vtable drop (`memory.deallocate`), so it cannot live
+      // in a caller-frame arena.
+      for (const Value& element : op.aggregate_elements)
+        if (element.is_valid() && aliases.count(element.id) != 0) return false;
       continue;
     }
     if (op.kind == OpKind::Store) {
@@ -899,7 +908,7 @@ bool storage_leaves_only_through_return(
         returned = true;
       continue;
     }
-    if (op.kind == OpKind::Call) {
+    if (op.kind == OpKind::Call || op.kind == OpKind::CallIndirect) {
       // A callee may keep the pointer or free it. Either takes the storage out of
       // the arena's control, so this is not a chain the handle may travel down.
       for (const Value& argument : op.arguments)
@@ -907,6 +916,15 @@ bool storage_leaves_only_through_return(
       if ((op.lhs.is_valid() && aliases.count(op.lhs.id) != 0) ||
           (op.operand.is_valid() && aliases.count(op.operand.id) != 0))
         return false;
+      continue;
+    }
+    if (op.kind == OpKind::AggregatePack && op.result.type.is_struct() &&
+        op.result.type.struct_name().rfind("__iface_", 0) == 0) {
+      // Packing a returned heap pointer into an interface fat pointer hands it
+      // to the interface's vtable drop (`memory.deallocate`), so it cannot live
+      // in a caller-frame arena.
+      for (const Value& element : op.aggregate_elements)
+        if (element.is_valid() && aliases.count(element.id) != 0) return false;
       continue;
     }
     if (op.kind == OpKind::Store) {

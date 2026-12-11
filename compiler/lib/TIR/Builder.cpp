@@ -594,9 +594,11 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
           parameter.type.is_owned_string() ||
           parameter.type.is_dynamic_array() ||
           contains_owned_resource_tir(parameter.type);
+      const bool needs_nested_drop = has_nested_destructor(parameter.type);
       const std::string parameter_drop =
           destructor_symbol_for(parameter.type);
-      if (needs_resource_release || !parameter_drop.empty()) {
+      if (needs_resource_release || !parameter_drop.empty() ||
+          needs_nested_drop) {
         DeferredCall cleanup;
         if (needs_resource_release) {
           // A dynamic array parameter owns its buffer, so the callee releases it at
@@ -614,6 +616,8 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
               : !parameter.resource_domain.empty()
                     ? cleanup_for_resource_domain(parameter.resource_domain)
                     : "memory.deallocate";
+        } else if (needs_nested_drop) {
+          cleanup.callee = "aggregate.owned_drop";
         } else {
           cleanup.callee = "aggregate.user_drop";
         }
@@ -621,7 +625,7 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
         cleanup.automatic = true;
         cleanup.owner_slot = slot;
         cleanup.drop_callee = parameter_drop;
-        if (!parameter_drop.empty()) {
+        if (!parameter_drop.empty() || needs_nested_drop) {
           cleanup.drop_live_slot = allocate_drop_live_flag(
               *function_ir, parameter.location, parameter.name);
         }
@@ -1042,6 +1046,107 @@ void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
     // would only detach the program from a value it may still read.
     if (!deferred.deref_owner_slot_for_field_destroy &&
         !deferred.owner_slot.type.is_pointer()) {
+      // Tear down any remaining owned or `Drop`-implementing struct fields that
+      // were not covered by `field_releases` (such as nested `Drop` structs or
+      // owned pointer fields) in reverse declaration order without double-dropping
+      // fields already handled by `AggregateFieldDestroy`.
+      if (deferred.owner_slot.type.is_struct() &&
+          !deferred.owner_slot.type.struct_fields().empty()) {
+        std::unordered_set<int> covered;
+        for (const auto& field : deferred.field_releases)
+          covered.insert(field.first);
+        const auto& fields = deferred.owner_slot.type.struct_fields();
+        for (std::size_t idx = fields.size(); idx-- > 0;) {
+          if (covered.count(static_cast<int>(idx)) != 0) continue;
+          const Type& field_type = fields[idx].second;
+          const std::string fdrop = destructor_symbol_for(field_type);
+          const bool fowned = contains_owned_resource_tir(field_type) ||
+                              has_nested_destructor(field_type);
+          if (fdrop.empty() && !fowned) continue;
+          tir::Value fptr = function.allocate_value(field_type);
+          {
+            tir::Op gep;
+            gep.kind = tir::OpKind::GetElementPtr;
+            gep.location = deferred.location;
+            gep.lhs = deferred.owner_slot;
+            gep.field_index = static_cast<int>(idx);
+            gep.string_value = fields[idx].first;
+            gep.result = fptr;
+            function.add_operation(std::move(gep));
+          }
+          tir::Value fval = function.allocate_value(field_type);
+          {
+            tir::Op ld;
+            ld.kind = tir::OpKind::Load;
+            ld.location = deferred.location;
+            ld.lhs = fptr;
+            ld.result = fval;
+            function.add_operation(std::move(ld));
+          }
+          if (!fdrop.empty()) {
+            tir::Value tmp = function.allocate_value(field_type);
+            {
+              tir::Op alloca_op;
+              alloca_op.kind = tir::OpKind::Alloca;
+              alloca_op.location = deferred.location;
+              alloca_op.result = tmp;
+              alloca_op.slot_name = "$field_drop_" + fields[idx].first;
+              function.add_operation(std::move(alloca_op));
+            }
+            {
+              tir::Op st;
+              st.kind = tir::OpKind::Store;
+              st.location = deferred.location;
+              st.lhs = tmp;
+              st.operand = fval;
+              st.result = tmp;
+              function.add_operation(std::move(st));
+            }
+            tir::Value addr =
+                function.allocate_value(Type::pointer_type(field_type));
+            {
+              tir::Op addr_op;
+              addr_op.kind = tir::OpKind::AddressOf;
+              addr_op.location = deferred.location;
+              addr_op.operand = tmp;
+              addr_op.result = addr;
+              function.add_operation(std::move(addr_op));
+            }
+            {
+              tir::Op dcall;
+              dcall.kind = tir::OpKind::Call;
+              dcall.location = deferred.location;
+              dcall.callee = fdrop;
+              dcall.arguments.push_back(addr);
+              function.add_operation(std::move(dcall));
+            }
+            if (fowned) {
+              tir::Value after = function.allocate_value(field_type);
+              {
+                tir::Op ld_after;
+                ld_after.kind = tir::OpKind::Load;
+                ld_after.location = deferred.location;
+                ld_after.lhs = tmp;
+                ld_after.result = after;
+                function.add_operation(std::move(ld_after));
+              }
+              tir::Op drop_sub;
+              drop_sub.kind = tir::OpKind::Call;
+              drop_sub.location = deferred.location;
+              drop_sub.callee = "aggregate.owned_drop";
+              drop_sub.arguments.push_back(after);
+              function.add_operation(std::move(drop_sub));
+            }
+          } else {
+            tir::Op drop_sub;
+            drop_sub.kind = tir::OpKind::Call;
+            drop_sub.location = deferred.location;
+            drop_sub.callee = "aggregate.owned_drop";
+            drop_sub.arguments.push_back(fval);
+            function.add_operation(std::move(drop_sub));
+          }
+        }
+      }
       tir::Value null_value = function.allocate_value(deferred.owner_slot.type);
       tir::Op null_op;
       null_op.kind = tir::OpKind::ConstantNull;
@@ -1511,6 +1616,17 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       // binding, so every path that destroys the binding - scope exit, an early
       // return, a failed `attempt` - runs the program's teardown first.
       const std::string drop_callee = destructor_symbol_for(slot_type);
+      const bool nested_drop = has_nested_destructor(slot_type);
+      if (declaration.initializer().kind() == Expr::Kind::Name &&
+          !declaration.initializer().transfers_ownership() &&
+          (!drop_callee.empty() || nested_drop)) {
+        const tir::Value src_slot = lookup_slot(
+            static_cast<const NameExpr&>(declaration.initializer()).name());
+        if (src_slot.is_valid() && src_slot.id != slot.id) {
+          set_drop_live_flag(src_slot, false, function, declaration.location());
+          if (conditional_depth_ == 0) suppress_automatic_cleanup(src_slot);
+        }
+      }
       if (!field_releases.empty()) {
         DeferredCall cleanup;
         cleanup.callee = "aggregate.field_destroy";
@@ -1519,7 +1635,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         cleanup.owner_slot = slot;
         cleanup.field_releases = std::move(field_releases);
         cleanup.drop_callee = drop_callee;
-        if (!drop_callee.empty()) {
+        if (!drop_callee.empty() || nested_drop) {
           cleanup.drop_live_slot = allocate_drop_live_flag(
               function, declaration.location(), declaration.name());
         }
@@ -1528,12 +1644,16 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       }
       if (!drop_callee.empty()) {
         DeferredCall cleanup;
+        const bool owns_resources =
+            initial.ownership != ValueOwnership::ArenaBound &&
+            (!declaration.cleanup_callee().empty() ||
+             contains_owned_resource_tir(slot_type));
         const std::string resource_cleanup =
             initial.ownership == ValueOwnership::ArenaBound
                 ? std::string{}
                 : !declaration.cleanup_callee().empty()
                       ? declaration.cleanup_callee()
-                      : contains_owned_resource_tir(slot_type)
+                      : (contains_owned_resource_tir(slot_type) || nested_drop)
                             ? std::string("aggregate.owned_drop")
                             : std::string{};
         cleanup.callee = resource_cleanup.empty() ? "aggregate.user_drop"
@@ -1544,7 +1664,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         cleanup.drop_callee = drop_callee;
         cleanup.drop_live_slot = allocate_drop_live_flag(
             function, declaration.location(), declaration.name());
-        if (!resource_cleanup.empty()) {
+        if (owns_resources) {
           register_obligation(slot, cleanup.callee, declaration.location(),
                               function);
         }
@@ -1562,8 +1682,22 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         cleanup.location = declaration.location();
         cleanup.automatic = true;
         cleanup.owner_slot = slot;
+        if (nested_drop) {
+          cleanup.drop_live_slot = allocate_drop_live_flag(
+              function, declaration.location(), declaration.name());
+        }
         register_obligation(slot, cleanup.callee, declaration.location(),
                             function);
+        deferred_expressions_.back().push_back(std::move(cleanup));
+      } else if (nested_drop &&
+                 initial.ownership != ValueOwnership::ArenaBound) {
+        DeferredCall cleanup;
+        cleanup.callee = "aggregate.owned_drop";
+        cleanup.location = declaration.location();
+        cleanup.automatic = true;
+        cleanup.owner_slot = slot;
+        cleanup.drop_live_slot = allocate_drop_live_flag(
+            function, declaration.location(), declaration.name());
         deferred_expressions_.back().push_back(std::move(cleanup));
       } else if (slot.type.is_task() &&
                  (declaration.initializer().kind() == Expr::Kind::Launch ||
@@ -2831,6 +2965,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
             static_cast<const NameExpr&>(*return_statement.value()).name());
         if (returned.is_valid() &&
             (!destructor_symbol_for(returned.type).empty() ||
+             has_nested_destructor(returned.type) ||
              is_interface_object(returned.type)))
           returned_owner_slot = returned.id;
       }
@@ -6397,7 +6532,21 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
             position < declared_fields.size() ? declared_fields[position].second
                                               : value.type;
         std::string release;
-        if (!managed_field_release(field_type, function, value, release)) return;
+        if (!managed_field_release(field_type, function, value, release)) {
+          // A named `Drop` or nested-`Drop` value moved into a struct field
+          // transfers its destructor responsibility to the enclosing struct.
+          if (element.kind() == Expr::Kind::Name &&
+              (!destructor_symbol_for(field_type).empty() ||
+               has_nested_destructor(field_type))) {
+            const tir::Value source =
+                lookup_slot(static_cast<const NameExpr&>(element).name());
+            if (source.is_valid()) {
+              set_drop_live_flag(source, false, function, si.location());
+              if (conditional_depth_ == 0) suppress_automatic_cleanup(source);
+            }
+          }
+          return;
+        }
         // A named owner moves into the field: the binding it left no longer owns
         // it, so its own cleanup stands down and the field's takes over.
         if (element.kind() == Expr::Kind::Name) {
@@ -7368,6 +7517,48 @@ std::string TirBuilder::ensure_drop_function(const Type& entity_type) {
     call.callee = object_drop;
     call.arguments.push_back(self);
     body->add_operation(std::move(call));
+  }
+  // Recursively drop owned and `Drop`-implementing fields of the concrete
+  // struct after its own `Drop::drop` (if any) and before freeing its block.
+  if (entity_type.is_struct() &&
+      (contains_owned_resource_tir(entity_type) ||
+       has_nested_destructor(entity_type))) {
+    tir::Value zero = body->allocate_value(Type::u64_type());
+    {
+      tir::Op z;
+      z.kind = tir::OpKind::ConstantInt;
+      z.location = SourceLocation{};
+      z.result = zero;
+      z.integer_value = 0;
+      body->add_operation(std::move(z));
+    }
+    tir::Value elem_ptr = body->allocate_value(entity_type);
+    {
+      tir::Op gep;
+      gep.kind = tir::OpKind::GetElementPtr;
+      gep.location = SourceLocation{};
+      gep.lhs = self;
+      gep.operand = zero;
+      gep.field_index = -1;
+      gep.result = elem_ptr;
+      body->add_operation(std::move(gep));
+    }
+    tir::Value payload =
+        body->allocate_value(entity_type, ValueOwnership::Owned);
+    {
+      tir::Op load;
+      load.kind = tir::OpKind::Load;
+      load.location = SourceLocation{};
+      load.lhs = elem_ptr;
+      load.result = payload;
+      body->add_operation(std::move(load));
+    }
+    tir::Op drop_fields;
+    drop_fields.kind = tir::OpKind::Call;
+    drop_fields.location = SourceLocation{};
+    drop_fields.callee = "aggregate.owned_drop";
+    drop_fields.arguments.push_back(payload);
+    body->add_operation(std::move(drop_fields));
   }
   // The object's storage is what the interface owns; the type's own field walk
   // runs wherever the object has a binding, and the table entry releases the block.
