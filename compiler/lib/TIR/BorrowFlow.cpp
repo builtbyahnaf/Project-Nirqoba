@@ -68,8 +68,17 @@ bool same_state(const State& left, const State& right) {
 
 void merge_state(State& destination, const State& source) {
   destination.invalid.insert(source.invalid.begin(), source.invalid.end());
-  for (const auto& entry : source.active)
-    destination.active.emplace(entry.first, entry.second);
+  for (const auto& entry : source.active) {
+    auto found = destination.active.find(entry.first);
+    if (found == destination.active.end()) {
+      destination.active.emplace(entry.first, entry.second);
+      continue;
+    }
+    // One path reads through the borrow and another writes through it, so the
+    // merged state keeps the stronger restriction. `emplace` used to keep
+    // whichever path arrived first and drop the mutable access.
+    if (entry.second.mutable_access) found->second.mutable_access = true;
+  }
 }
 
 struct Block {
@@ -285,6 +294,13 @@ vector<Block> build_cfg(const tir::Function& function,
       const auto false_target = label_block.find(terminator.false_label);
       if (false_target != label_block.end())
         block.successors.push_back(false_target->second);
+    } else if (terminator.kind != tir::OpKind::Return &&
+               terminator.kind != tir::OpKind::Unreachable) {
+      // The block has no terminator, so control falls into the block that
+      // follows it. Without this edge the state never reached that block and
+      // every check inside it was skipped.
+      if (block.id + 1 < static_cast<int>(blocks.size()))
+        block.successors.push_back(block.id + 1);
     }
   }
   return blocks;
