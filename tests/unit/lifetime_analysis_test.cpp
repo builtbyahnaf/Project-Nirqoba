@@ -883,3 +883,165 @@ TEST(LifetimeAnalysisTest, AMethodInsideAVtableKeepsItsFixedSignature) {
   const tir::CallSiteArenaPlan plan = tir::analyze_call_site_arenas(*module);
   ASSERT_FALSE(plan.promoted("alloc_and_return"));
 }
+
+// A field this frame wrote holds that storage: reading the field back names the
+// same object, so passing the read value out is the stored object escaping
+// while the container stays bounded and non-cyclic.
+TEST(LifetimeAnalysisTest, AFieldReadBackNamesTheStoredStorage) {
+  DiagnosticEngine diag;
+  auto module = build_tir(
+      "struct Node {\n"
+      "  int value;\n"
+      "  owned ptr Node next;\n"
+      "}\n"
+      "void function sink(owned ptr Node node) {\n"
+      "  print((*node).value);\n"
+      "  return;\n"
+      "}\n"
+      "int function build() {\n"
+      "  var parent = memory.allocate<Node>(16);\n"
+      "  (*parent).value = 0;\n"
+      "  var child = memory.allocate<Node>(16);\n"
+      "  (*child).value = 1;\n"
+      "  (*child).next = nullptr;\n"
+      "  (*parent).next = child;\n"
+      "  var back = (*parent).next;\n"
+      "  sink(back);\n"
+      "  return 0;\n"
+      "}\n"
+      "int function main() { return build(); }",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  const tir::Function* function = find_function(*module, "build");
+  ASSERT_TRUE(function != nullptr);
+
+  const tir::LifetimeAnalysis analysis =
+      tir::LifetimeAnalysis::analyze(*function);
+  ASSERT_EQ(analysis.sites().size(), static_cast<std::size_t>(2));
+  int bounded_count = 0;
+  int passed_count = 0;
+  for (const auto& entry : analysis.sites()) {
+    const tir::AllocationSite& site = entry.second;
+    ASSERT_NE(site.reason, tir::EscapeReason::CyclicGraph);
+    if (site.reason == tir::EscapeReason::None) ++bounded_count;
+    if (site.reason == tir::EscapeReason::PassedToCallee) ++passed_count;
+  }
+  ASSERT_EQ(bounded_count, 1);
+  ASSERT_EQ(passed_count, 1);
+}
+
+// Descending an acyclic owned chain (`second = (*head).next`,
+// `third = (*second).next`) keeps every node bounded and records the
+// extracted bindings in the stored node's alias set so lowering elides the
+// heap deallocations cleanly instead of double-freeing arena storage.
+TEST(LifetimeAnalysisTest, AcyclicChainFieldExtractionKeepsNodesBoundedAndAliased) {
+  DiagnosticEngine diag;
+  auto module = build_tir(
+      "struct Node {\n"
+      "  int value;\n"
+      "  owned ptr Node next;\n"
+      "}\n"
+      "int function main() {\n"
+      "  var tail = memory.allocate<Node>(16);\n"
+      "  (*tail).value = 3;\n"
+      "  (*tail).next = nullptr;\n"
+      "  var mid = memory.allocate<Node>(16);\n"
+      "  (*mid).value = 2;\n"
+      "  (*mid).next = tail;\n"
+      "  var head = memory.allocate<Node>(16);\n"
+      "  (*head).value = 1;\n"
+      "  (*head).next = mid;\n"
+      "  var second = (*head).next;\n"
+      "  var third = (*second).next;\n"
+      "  print((*head).value + (*second).value + (*third).value);\n"
+      "  return 0;\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  const tir::Function* function = find_function(*module, "main");
+  ASSERT_TRUE(function != nullptr);
+
+  int second_slot = -1;
+  int third_slot = -1;
+  for (const tir::Op& op : function->operations()) {
+    if (op.kind == tir::OpKind::Alloca && op.slot_name == "second")
+      second_slot = op.result.id;
+    if (op.kind == tir::OpKind::Alloca && op.slot_name == "third")
+      third_slot = op.result.id;
+  }
+  ASSERT_TRUE(second_slot >= 0);
+  ASSERT_TRUE(third_slot >= 0);
+
+  const tir::LifetimeAnalysis analysis =
+      tir::LifetimeAnalysis::analyze(*function);
+  ASSERT_EQ(analysis.sites().size(), static_cast<std::size_t>(3));
+  bool second_tracked = false;
+  bool third_tracked = false;
+  for (const auto& entry : analysis.sites()) {
+    const tir::AllocationSite& site = entry.second;
+    ASSERT_EQ(site.reason, tir::EscapeReason::None);
+    ASSERT_EQ(site.lifetime, tir::AllocationLifetime::Bounded);
+    if (site.aliases.count(second_slot) != 0) second_tracked = true;
+    if (site.aliases.count(third_slot) != 0) third_tracked = true;
+  }
+  ASSERT_TRUE(second_tracked);
+  ASSERT_TRUE(third_tracked);
+}
+
+// A child allocated inside a loop and stored into a container living outside
+// the loop must not be narrowed to the inner loop's scope.
+TEST(LifetimeAnalysisTest, LoopChildStoredInOuterContainerIsNotLoopScoped) {
+  tir::Function function("loop_contain", Type::i64_type());
+  const tir::Value parent = raw_allocate(function);
+
+  tir::Op header;
+  header.kind = tir::OpKind::Label;
+  header.label_id = 1;
+  function.add_operation(header);
+
+  const tir::Value child = raw_allocate(function);
+  tir::Op field;
+  field.kind = tir::OpKind::GetElementPtr;
+  field.lhs = parent;
+  field.field_index = 1;
+  field.result = function.allocate_value(Type::pointer_type(Type::i64_type()));
+  function.add_operation(field);
+  raw_store(function, field.result, child);
+
+  tir::Op cond;
+  cond.kind = tir::OpKind::ConstantInt;
+  cond.integer_value = 0;
+  cond.result = function.allocate_value(Type::bool_type());
+  function.add_operation(cond);
+
+  tir::Op back_edge;
+  back_edge.kind = tir::OpKind::BranchCond;
+  back_edge.operand = cond.result;
+  back_edge.true_label = 1;
+  back_edge.false_label = 2;
+  function.add_operation(back_edge);
+
+  tir::Op after;
+  after.kind = tir::OpKind::Label;
+  after.label_id = 2;
+  function.add_operation(after);
+
+  // Use `parent` after the loop so `parent` spans outside the loop.
+  tir::Op after_use;
+  after_use.kind = tir::OpKind::Load;
+  after_use.lhs = parent;
+  after_use.result = function.allocate_value(Type::i64_type());
+  function.add_operation(after_use);
+  raw_return(function);
+
+  const tir::LifetimeAnalysis analysis =
+      tir::LifetimeAnalysis::analyze(function);
+  const tir::AllocationSite* parent_site = analysis.site(parent.id);
+  const tir::AllocationSite* child_site = analysis.site(child.id);
+  ASSERT_TRUE(parent_site != nullptr);
+  ASSERT_TRUE(child_site != nullptr);
+  ASSERT_EQ(parent_site->reason, tir::EscapeReason::None);
+  ASSERT_EQ(child_site->reason, tir::EscapeReason::None);
+  ASSERT_TRUE(child_site->in_loop);
+  ASSERT_FALSE(child_site->loop_scoped);
+}

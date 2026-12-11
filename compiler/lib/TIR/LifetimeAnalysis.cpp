@@ -1,6 +1,8 @@
 #include "nirqoba/TIR/LifetimeAnalysis.h"
 
 #include <algorithm>
+#include <map>
+#include <utility>
 #include <vector>
 
 namespace nirq {
@@ -308,6 +310,55 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
     }
     return false;
   };
+  // Directed field-storage map so reading a field back (`(*parent).next`) joins
+  // the stored child's family without merging `parent` and `child` into one
+  // family (which would falsely classify acyclic `parent->child = child` as a
+  // cycle or hide `StoredOutsideActivation` on external destinations).
+  std::unordered_map<int, std::pair<int, int>> gep_source;
+  for (const Op& op : function.operations())
+    if (op.kind == OpKind::GetElementPtr && op.result.is_valid() &&
+        op.lhs.is_valid())
+      gep_source.emplace(op.result.id, std::make_pair(op.lhs.id, op.field_index));
+  auto field_slot = [&](int value) -> std::pair<int, int> {
+    const auto found = gep_source.find(value);
+    if (found == gep_source.end() || found->second.second < 0)
+      return std::make_pair(-1, -1);
+    int base = found->second.first;
+    const auto inner = gep_source.find(base);
+    if (inner != gep_source.end() && inner->second.second < 0)
+      base = inner->second.first;
+    if (!sets.contains(base)) return std::make_pair(-1, -1);
+    return std::make_pair(sets.find(base), found->second.second);
+  };
+  auto object_base = [&](int value) -> int {
+    int base = value;
+    const auto found = gep_source.find(value);
+    if (found != gep_source.end() && found->second.second < 0)
+      base = found->second.first;
+    return sets.contains(base) ? base : -1;
+  };
+  std::map<std::pair<int, int>, std::unordered_set<int>> field_storage;
+  std::unordered_map<int, int> loaded_aggregate_source;
+  auto record_field_store = [&](int container_root, int field_index,
+                                int stored_id) {
+    return field_storage[std::make_pair(container_root, field_index)]
+        .insert(stored_id)
+        .second;
+  };
+  auto unite_field_reads = [&](int container_root, int field_index,
+                               int result_id) {
+    bool updated = false;
+    const auto stored =
+        field_storage.find(std::make_pair(container_root, field_index));
+    if (stored == field_storage.end()) return false;
+    for (int stored_id : stored->second) {
+      if (!sets.contains(stored_id)) continue;
+      updated |= sets.unite(stored_id, result_id);
+      updated |= propagate_closure_tag(stored_id, result_id);
+    }
+    return updated;
+  };
+
   for (bool changed = true; changed;) {
     changed = false;
     for (const Op& op : function.operations()) {
@@ -324,15 +375,45 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
           break;
         }
         case OpKind::Load:
-          // A load through a frame slot reads a name back. A load through the
-          // storage itself (an element pointer) reads data, which is not a
-          // pointer to the same allocation and must never join the family.
+          // A load through a frame slot reads a name back. A load through a
+          // field GEP (or whole aggregate + AggregateExtract) reads back the
+          // stored child family without merging the container into it.
           if (sets.contains(op.lhs.id) && op.result.is_valid() &&
               slot_addresses.count(op.lhs.id) != 0) {
             changed |= sets.unite(op.lhs.id, op.result.id);
             changed |= propagate_closure_tag(op.lhs.id, op.result.id);
+          } else if (op.result.is_valid()) {
+            const auto slot = field_slot(op.lhs.id);
+            if (slot.first >= 0) {
+              changed |=
+                  unite_field_reads(slot.first, slot.second, op.result.id);
+            } else if (const int base = object_base(op.lhs.id); base >= 0) {
+              if (op.result.type.is_struct() || op.result.type.is_tuple() ||
+                  op.result.type.is_adt()) {
+                // Keep the loaded aggregate value outside `sets` so extracting
+                // fields from it does not falsely mark the container pointer as
+                // escaping, while still resolving extracted pointer fields.
+                auto [it, inserted] =
+                    loaded_aggregate_source.emplace(op.result.id, base);
+                if (inserted) changed = true;
+              } else if (op.result.type.is_pointer()) {
+                changed |=
+                    unite_field_reads(sets.find(base), -1, op.result.id);
+              }
+            }
           }
           break;
+        case OpKind::AggregateExtract:
+        case OpKind::AdtProject: {
+          if (!op.operand.is_valid() || !op.result.is_valid()) break;
+          const auto src = loaded_aggregate_source.find(op.operand.id);
+          if (src != loaded_aggregate_source.end() &&
+              sets.contains(src->second)) {
+            changed |= unite_field_reads(sets.find(src->second), op.field_index,
+                                         op.result.id);
+          }
+          break;
+        }
         case OpKind::Store:
           // A store of a pointer into a slot binds that name to the storage.
           // For closure environments storing captured cells or inner closures,
@@ -349,6 +430,13 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
             if (slot_addresses.count(op.lhs.id) != 0) {
               changed |= sets.unite(op.lhs.id, op.operand.id);
               changed |= propagate_closure_tag(op.lhs.id, op.operand.id);
+            } else if (const auto slot = field_slot(op.lhs.id);
+                       slot.first >= 0) {
+              changed |=
+                  record_field_store(slot.first, slot.second, op.operand.id);
+            } else if (const int base = object_base(op.lhs.id); base >= 0) {
+              changed |=
+                  record_field_store(sets.find(base), -1, op.operand.id);
             }
           }
           break;
@@ -532,28 +620,11 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
     }
   }
 
-  // Containment propagates: a pointer stored inside an object that escapes
-  // leaves with it. The relation is monotone, so a fixed point over the edges is
-  // both sound and enough - a cycle of containers stays unmarked until one of
-  // them escapes on its own.
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (auto& entry : families) {
-      if (entry.second.reason != EscapeReason::None) continue;
-      for (int container : entry.second.containers) {
-        const auto found = families.find(container);
-        if (found == families.end()) continue;
-        if (found->second.reason == EscapeReason::None) continue;
-        entry.second.reason = EscapeReason::ContainedInEscapingObject;
-        changed = true;
-        break;
-      }
-    }
-  }
-
   // A self-referential object graph is a cycle. Arena storage would hold it
   // happily, but a cycle means the storage is in the program's object graph
   // rather than being a private scratch object, so it is treated as escaping.
+  // Detect cycles before propagating containment so any non-cyclic child stored
+  // inside a cyclic container also inherits escape.
   for (auto& entry : families) {
     std::unordered_set<int> visited;
     std::vector<int> pending(entry.second.contained.begin(),
@@ -572,6 +643,24 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
       for (int next : found->second.contained) pending.push_back(next);
     }
     if (cyclic) record_escape(entry.second, EscapeReason::CyclicGraph);
+  }
+
+  // Containment propagates: a pointer stored inside an object that escapes
+  // leaves with it. The relation is monotone, so a fixed point over the edges is
+  // both sound and enough.
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (auto& entry : families) {
+      if (entry.second.reason != EscapeReason::None) continue;
+      for (int container : entry.second.containers) {
+        const auto found = families.find(container);
+        if (found == families.end()) continue;
+        if (found->second.reason == EscapeReason::None) continue;
+        entry.second.reason = EscapeReason::ContainedInEscapingObject;
+        changed = true;
+        break;
+      }
+    }
   }
 
   // Repeated work. A site runs once per call unless a back edge encloses it, and
@@ -623,10 +712,32 @@ LifetimeAnalysis LifetimeAnalysis::analyze(const Function& function,
     if (position != operation_index.end()) {
       allocation = &function.operations()[position->second];
       site.in_loop = nesting.under_back_edge(position->second);
-      // Loop scope: the narrowest loop whose span contains the site and every
-      // use of its storage. A wider loop would hold the storage past its last
-      // use, and no loop at all means the frame owns the region.
-      const LoopScope scope = nesting.scope_of(position->second, site.aliases);
+      // Loop scope: the narrowest loop whose span contains the site, every use
+      // of its storage, and every use of any container holding it. A child
+      // stored inside an outer-scope container must outlive that container
+      // rather than being reset at the inner loop boundary.
+      std::unordered_set<int> lifetime_uses = site.aliases;
+      {
+        std::unordered_set<int> visited_containers;
+        std::vector<int> pending_containers;
+        if (found != families.end())
+          pending_containers.assign(found->second.containers.begin(),
+                                    found->second.containers.end());
+        while (!pending_containers.empty()) {
+          const int container = pending_containers.back();
+          pending_containers.pop_back();
+          if (!visited_containers.insert(container).second) continue;
+          const auto container_members = members.find(container);
+          if (container_members != members.end())
+            lifetime_uses.insert(container_members->second.begin(),
+                                 container_members->second.end());
+          const auto container_state = families.find(container);
+          if (container_state != families.end())
+            for (int outer : container_state->second.containers)
+              pending_containers.push_back(outer);
+        }
+      }
+      const LoopScope scope = nesting.scope_of(position->second, lifetime_uses);
       site.loop_scoped = scope.scoped;
       site.scope_begin = scope.begin;
       site.scope_end = scope.end;
