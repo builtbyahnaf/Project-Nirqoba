@@ -6108,6 +6108,55 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
           return loaded;
         }
       }
+      const Type result_type = expr.type().is_valid() ? expr.type() : Type::error();
+      const bool is_builtin_length_query =
+          (mem.member() == "length" || mem.member() == "capacity") &&
+          (mem.base().type().is_dynamic_array() || mem.base().type().is_string() ||
+           mem.base().type().is_owned_array() || mem.base().type().is_array_view());
+      // When moving an owned field out of a non-pointer lvalue (such as
+      // `s.field`, `(*get_ptr()).field`, or `arr[next_idx()].field`), resolve
+      // the field address once and load+null through it directly rather than
+      // lowering `mem.base()` twice (once for AggregateExtract and a second
+      // time inside `resolve_lvalue_ptr`).
+      if (expr.transfers_ownership() && !lowering_deferred_argument_ &&
+          !mem.base().type().is_pointer() && !is_builtin_length_query) {
+        const tir::Value field_ptr = resolve_lvalue_ptr(mem, function);
+        if (field_ptr.is_valid()) {
+          tir::Value result =
+              function.allocate_value(result_type, expr.ownership());
+          {
+            tir::Op load;
+            load.kind = tir::OpKind::Load;
+            load.location = mem.location();
+            load.lhs = field_ptr;
+            load.result = result;
+            function.add_operation(std::move(load));
+          }
+          {
+            tir::Value empty = function.allocate_value(result_type);
+            tir::Op clear_value;
+            clear_value.kind = tir::OpKind::ConstantNull;
+            clear_value.location = mem.location();
+            clear_value.result = empty;
+            function.add_operation(std::move(clear_value));
+            tir::Op clear_field;
+            clear_field.kind = tir::OpKind::Store;
+            clear_field.location = mem.location();
+            clear_field.lhs = field_ptr;
+            clear_field.operand = empty;
+            clear_field.result = field_ptr;
+            function.add_operation(std::move(clear_field));
+          }
+          if (result.ownership == ValueOwnership::Owned ||
+              result.ownership == ValueOwnership::Shared) {
+            tir::Value moved;
+            TransferContextGuard guard(transfer_context_, tir::TransferKind::Field);
+            emit_move(result, function, mem.location(), moved);
+            result = moved;
+          }
+          return result;
+        }
+      }
       tir::Value base_val = lower_expression(mem.base(), function);
       // A field read through a pointer - `self.x` inside a method - addresses the
       // field inside the pointee and loads it: the one dereference the source did
@@ -6132,16 +6181,39 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         gep.string_value = mem.member();
         gep.result = field_ptr;
         function.add_operation(std::move(gep));
-        tir::Value loaded = function.allocate_value(field_type);
+        tir::Value loaded = function.allocate_value(
+            field_type, expr.transfers_ownership() ? expr.ownership()
+                                                   : ValueOwnership::Trivial);
         tir::Op load;
         load.kind = tir::OpKind::Load;
         load.location = mem.location();
         load.lhs = field_ptr;
         load.result = loaded;
         function.add_operation(std::move(load));
+        if (expr.transfers_ownership() && !lowering_deferred_argument_) {
+          tir::Value empty = function.allocate_value(field_type);
+          tir::Op clear_value;
+          clear_value.kind = tir::OpKind::ConstantNull;
+          clear_value.location = mem.location();
+          clear_value.result = empty;
+          function.add_operation(std::move(clear_value));
+          tir::Op clear_field;
+          clear_field.kind = tir::OpKind::Store;
+          clear_field.location = mem.location();
+          clear_field.lhs = field_ptr;
+          clear_field.operand = empty;
+          clear_field.result = field_ptr;
+          function.add_operation(std::move(clear_field));
+          if (loaded.ownership == ValueOwnership::Owned ||
+              loaded.ownership == ValueOwnership::Shared) {
+            tir::Value moved;
+            TransferContextGuard guard(transfer_context_, tir::TransferKind::Field);
+            emit_move(loaded, function, mem.location(), moved);
+            loaded = moved;
+          }
+        }
         return loaded;
       }
-      const Type result_type = expr.type().is_valid() ? expr.type() : Type::error();
       const int field_idx = mem.is_tuple_access() ? mem.tuple_index() : -1;
 
       // A dynamic array's length and capacity are its second and third words, so
@@ -6193,7 +6265,9 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
 
       // A transferred field is itself an owner after extraction. Recording the
       // ownership on the extracted value is what makes the following move
-      // verifiable; a plain read keeps the trivial category.
+      // verifiable; a plain read keeps the trivial category. (Lvalue bases with
+      // transfers_ownership were already handled above via a single base
+      // evaluation; reaching here means the base is a non-lvalue rvalue.)
       tir::Value result = function.allocate_value(
           result_type, expr.transfers_ownership() ? expr.ownership()
                                                   : ValueOwnership::Trivial);
@@ -6205,28 +6279,6 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       extract.string_value = mem.member();  // carry field name for struct lowering
       extract.result = result;
       function.add_operation(std::move(extract));
-      if (expr.transfers_ownership() && !lowering_deferred_argument_) {
-        const tir::Value field_ptr = resolve_lvalue_ptr(mem, function);
-        if (field_ptr.is_valid()) {
-          tir::Value empty = function.allocate_value(result_type);
-          tir::Op clear_value;
-          clear_value.kind = tir::OpKind::ConstantNull;
-          clear_value.location = mem.location();
-          clear_value.result = empty;
-          function.add_operation(std::move(clear_value));
-          tir::Op clear_field;
-          clear_field.kind = tir::OpKind::Store;
-          clear_field.location = mem.location();
-          clear_field.lhs = field_ptr;
-          clear_field.operand = empty;
-          clear_field.result = field_ptr;
-          function.add_operation(std::move(clear_field));
-          tir::Value moved;
-          TransferContextGuard guard(transfer_context_, tir::TransferKind::Field);
-          emit_move(result, function, mem.location(), moved);
-          result = moved;
-        }
-      }
       return result;
     }
     case Expr::Kind::StructInit: {

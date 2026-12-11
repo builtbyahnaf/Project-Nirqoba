@@ -1,0 +1,44 @@
+// Non-pointer MemberAccess must evaluate its base expression strictly once,
+// and moving an owned field through a struct pointer must transfer ownership
+// and null the source field so tearing down the pointee does not double-free.
+struct CounterBox {
+    int value;
+}
+
+struct OwnedHolder {
+    owned_array<int> data;
+    int tag;
+}
+
+CounterBox function get_box(borrow mut ptr int calls, int v) {
+    *calls = *calls + 1;
+    return CounterBox { value: v };
+}
+
+int function main() {
+    // 1. Side-effecting rvalue base evaluated strictly once.
+    var int calls = 0;
+    let v = get_box(&calls, 19).value;
+    print(calls);
+    print(v);
+
+    // 2. Field move through pointer (`p.data`) nulls `p->data` and avoids double-free.
+    var arr1 = memory.owned_array<int>(2);
+    arr1[0] = 11;
+    arr1[1] = 22;
+    var ptr OwnedHolder p = memory.allocate<OwnedHolder>(24);
+    p.data = arr1;
+    p.tag = 5;
+    let moved_from_ptr = p.data;
+    print(moved_from_ptr[0] + moved_from_ptr[1] + p.tag);
+
+    // 3. Field move through explicit dereference `(*q).data`.
+    var arr2 = memory.owned_array<int>(1);
+    arr2[0] = 44;
+    var ptr OwnedHolder q = memory.allocate<OwnedHolder>(24);
+    q.data = arr2;
+    q.tag = 6;
+    let moved_from_deref = (*q).data;
+    print(moved_from_deref[0] + q.tag);
+    return 0;
+}
