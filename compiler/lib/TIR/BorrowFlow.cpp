@@ -103,6 +103,8 @@ struct FunctionMaps {
   unordered_map<int, string> storage_path;
   // Values that carry a borrowed reference, directly or inside an aggregate.
   unordered_set<int> contains_borrow;
+  // The same, restricted to borrows of storage this frame owns.
+  std::unordered_set<int> local_borrow;
   // Pointer values derived from each borrow: the address-of result, copies,
   // loads from bindings that hold it, and borrowed call results forwarded from
   // it. A borrow is only a restriction while one of these aliases is live.
@@ -260,6 +262,71 @@ void collect_maps(const tir::Function& function, FunctionMaps& maps) {
                op.kind == tir::OpKind::Cast) {
       if (maps.contains_borrow.count(op.operand.id) != 0)
         maps.contains_borrow.insert(op.result.id);
+    }
+  }
+
+  // The same relation for the borrows that matter at a return: one of storage
+  // this frame owns. That is the only kind that cannot leave the frame inside an
+  // aggregate. A borrow of a parameter's pointee names storage in the caller's
+  // frame, and a coroutine state machine hands such a struct back to the code
+  // that resumes it, so it is not an escape.
+  const auto is_local_borrow = [&maps](const tir::Value& value) {
+    if (!value.is_valid()) return false;
+    const int root = root_of(maps, value.id);
+    return root >= 0 && maps.storage_path.count(root) != 0 &&
+           maps.parameter_slot.count(root) == 0;
+  };
+  for (const tir::Op& op : function.operations())
+    if (is_borrowed(op.result.ownership) && is_local_borrow(op.result))
+      maps.local_borrow.insert(op.result.id);
+
+  // A store puts the aggregate into a slot and a load takes it back out, so the
+  // mark follows both. The set is closed to a fixed point because a slot can be
+  // stored to before the aggregate it receives is built. Only an aggregate
+  // carries the borrow inside its own value: a load through a borrowed pointer
+  // gives back the pointee, which is a different value.
+  const auto is_aggregate_value = [](const Type& type) {
+    return type.is_struct() || type.is_tuple() || type.is_adt() ||
+           type.is_soa();
+  };
+  bool carried = true;
+  while (carried) {
+    carried = false;
+    const auto holds = [&maps](const tir::Value& value) {
+      return value.is_valid() && maps.local_borrow.count(value.id) != 0;
+    };
+    const auto mark = [&maps, &carried](int id) {
+      if (maps.local_borrow.insert(id).second) carried = true;
+    };
+    for (const tir::Op& op : function.operations()) {
+      if (!op.result.is_valid()) continue;
+      switch (op.kind) {
+        case tir::OpKind::AggregatePack:
+        case tir::OpKind::AdtConstruct:
+          for (const tir::Value element : op.aggregate_elements)
+            if (holds(element)) {
+              mark(op.result.id);
+              break;
+            }
+          break;
+        case tir::OpKind::Move:
+        case tir::OpKind::Cast:
+          if (holds(op.operand)) mark(op.result.id);
+          break;
+        case tir::OpKind::Store:
+          // The slot that receives the aggregate holds the borrow too.
+          if (op.lhs.is_valid() && holds(op.operand) &&
+              is_aggregate_value(op.lhs.type))
+            mark(op.lhs.id);
+          break;
+        case tir::OpKind::Load:
+          if (op.lhs.is_valid() && holds(op.lhs) &&
+              is_aggregate_value(op.result.type))
+            mark(op.result.id);
+          break;
+        default:
+          break;
+      }
     }
   }
 }
@@ -504,7 +571,8 @@ void verify_return(const tir::Function& function, const FunctionMaps& maps,
     }
   }
   if (!operand_borrowed &&
-      maps.contains_borrow.count(op.operand.id) != 0) {
+      (maps.contains_borrow.count(op.operand.id) != 0 ||
+       maps.local_borrow.count(op.operand.id) != 0)) {
     diagnostics.error(kBorrow, op.location,
                       function_value(function, op.operand.id) +
                           "aggregate containing a borrow escapes through a "

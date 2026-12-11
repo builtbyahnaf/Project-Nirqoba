@@ -236,3 +236,54 @@ TEST(BorrowFlowTest, MergedMutableBorrowIsNotDowngraded) {
   ASSERT_FALSE(verify_borrow_flow(function, module, diagnostics));
   ASSERT_TRUE(diagnostics.has_errors());
 }
+
+// A borrow that sits inside an aggregate is still inside it after the aggregate
+// goes into a slot and is loaded back out. Returning the loaded aggregate
+// escapes the borrow, even though the aggregate's own ownership is plain.
+TEST(BorrowFlowTest, ReturningLoadedAggregateHoldingABorrowIsRejected) {
+  tir::Function function("returns_loaded", Type::i64_type());
+  const tir::Value owner = alloca_slot(function, "x", Type::i64_type());
+  const tir::Value borrowed =
+      address_of(function, owner, ValueOwnership::Borrowed);
+  const Type pair = Type::struct_type(
+      "Pair", {{"pointer", pointer_type()}, {"count", Type::i64_type()}});
+  tir::Op pack;
+  pack.kind = tir::OpKind::AggregatePack;
+  pack.result = function.allocate_value(pair);
+  pack.aggregate_elements.push_back(borrowed);
+  pack.aggregate_elements.push_back(constant_int(function, Type::i64_type()));
+  function.add_operation(pack);
+
+  const tir::Value slot = alloca_slot(function, "stored", pair);
+  store(function, slot, pack.result);
+  tir::Op reload;
+  reload.kind = tir::OpKind::Load;
+  reload.lhs = slot;
+  reload.result = function.allocate_value(pair);
+  function.add_operation(reload);
+  return_value(function, reload.result);
+
+  tir::Module module;
+  DiagnosticEngine diagnostics;
+  ASSERT_FALSE(verify_borrow_flow(function, module, diagnostics));
+  ASSERT_TRUE(diagnostics.has_errors());
+}
+
+// The guard on the load: a slot that holds a borrowed pointer gives back the
+// pointee when it is loaded, not the borrow. Marking the loaded value would
+// reject an ordinary read through a pointer kept in a slot.
+TEST(BorrowFlowTest, ReadingThroughASlotHeldBorrowedPointerIsNotABorrow) {
+  tir::Function function("reads_pointer_slot", Type::i64_type());
+  const tir::Value owner = alloca_slot(function, "x", Type::i64_type());
+  const tir::Value borrowed =
+      address_of(function, owner, ValueOwnership::Borrowed);
+  const tir::Value slot = alloca_slot(function, "view", pointer_type());
+  store(function, slot, borrowed);
+  const tir::Value read = load(function, slot);
+  return_value(function, read);
+
+  tir::Module module;
+  DiagnosticEngine diagnostics;
+  ASSERT_TRUE(verify_borrow_flow(function, module, diagnostics));
+  ASSERT_FALSE(diagnostics.has_errors());
+}
