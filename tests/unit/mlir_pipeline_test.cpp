@@ -1768,3 +1768,25 @@ int function main() {
   const std::string swapped = printed_module(reassigned);
   ASSERT_TRUE(swapped.find("nirqoba.stack_placed") == std::string::npos);
 }
+
+// A printed allocation is not dead. `elide_dead_allocations` used to delete the
+// print and the allocation together because a print did not count as a use of
+// the storage, so a program that printed a pointer printed nothing.
+TEST(MlirPipelineTest, KeepsAPrintedAllocation) {
+  mlir::DialectRegistry registry;
+  nirq::register_all_dialects(registry);
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  nirq::DiagnosticEngine diagnostics;
+  auto module = lower_source_to_mlir(
+      "int function main() {\n"
+      "  var p = memory.allocate<int>(1);\n"
+      "  print(p);\n"
+      "  return 0;\n"
+      "}\n",
+      context, diagnostics);
+  ASSERT_FALSE(diagnostics.has_errors());
+  ASSERT_TRUE(static_cast<bool>(module));
+
+  ASSERT_TRUE(module_calls_symbol(*module, "nrq_print_pointer"));
+}

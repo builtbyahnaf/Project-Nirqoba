@@ -11345,6 +11345,15 @@ void elide_dead_allocations(tir::Function& function) {
   const tir::LifetimeAnalysis lifetimes = tir::LifetimeAnalysis::analyze(function);
   if (lifetimes.empty()) return;
 
+  // A print reaches the runtime and reads the value it names. Deleting it would
+  // change what the program writes, so a site a print names is not dead.
+  std::unordered_set<int> printed;
+  for (const tir::Op& op : function.operations())
+    if ((op.kind == tir::OpKind::Print ||
+         op.kind == tir::OpKind::PrintString) &&
+        op.operand.is_valid())
+      printed.insert(op.operand.id);
+
   std::unordered_set<int> aliases;
   for (const tir::Op& op : function.operations()) {
     if (!tir::is_allocation_site(op)) continue;
@@ -11352,6 +11361,13 @@ void elide_dead_allocations(tir::Function& function) {
     if (site == nullptr) continue;
     if (site->lifetime != tir::AllocationLifetime::Bounded) continue;
     if (site->used_locally || site->manually_released) continue;
+    bool printed_alias = printed.count(op.result.id) != 0;
+    for (const int alias : site->aliases)
+      if (printed.count(alias) != 0) {
+        printed_alias = true;
+        break;
+      }
+    if (printed_alias) continue;
     if (!op.result.type.is_pointer()) continue;
     if (!tir::is_arena_eligible_payload(op.result.type.element_type())) continue;
     aliases.insert(site->aliases.begin(), site->aliases.end());
