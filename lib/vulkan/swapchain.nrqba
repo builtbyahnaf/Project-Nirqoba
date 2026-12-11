@@ -33,19 +33,22 @@ public vulkan_types.VkSurfaceFormatKHR function choose_surface_format(
             sizeof(vulkan_types.VkSurfaceFormatKHR) * (count as int)
         );
     let vulkan_types.VkResult r2 = fn_fmt(phys, surface, &count, formats);
-    if (r2 != vulkan_types.VK_SUCCESS) {
-        return fallback;
-    }
-    var uint32 i = 0 as uint32;
-    while (i < count) {
-        let vulkan_types.VkSurfaceFormatKHR f = formats[i as int];
-        if (f.format == vulkan_types.VK_FORMAT_B8G8R8A8_SRGB &&
-            f.colorSpace == vulkan_types.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
-            return f;
+    var vulkan_types.VkSurfaceFormatKHR chosen = fallback;
+    if (r2 == vulkan_types.VK_SUCCESS && count > (0 as uint32)) {
+        chosen = formats[0];
+        var uint32 i = 0 as uint32;
+        while (i < count) {
+            let vulkan_types.VkSurfaceFormatKHR f = formats[i as int];
+            if (f.format == vulkan_types.VK_FORMAT_B8G8R8A8_SRGB &&
+                f.colorSpace == vulkan_types.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+                chosen = f;
+                break;
+            }
+            i = i + (1 as uint32);
         }
-        i = i + (1 as uint32);
     }
-    return formats[0];
+    memory.deallocate(formats);
+    return chosen;
 }
 public class Swapchain {
     private vulkan_types.VkSwapchainKHR sc_handle;
@@ -136,14 +139,16 @@ public class Swapchain {
         var uint32 actual_count = 0 as uint32;
         let vulkan.PFN_vkGetSwapchainImagesKHR fn_imgs = (*dev).pfn_get_swapchain_images;
         let vulkan_types.VkResult ic1 = fn_imgs((*dev).handle, sc_out, &actual_count, nullptr);
+        var bool views_ok = false;
         if (ic1 == vulkan_types.VK_SUCCESS && actual_count > (0 as uint32)) {
             var ptr vulkan_types.VkImage imgs =
                 memory.allocate<vulkan_types.VkImage>(
                     sizeof(vulkan_types.VkImage) * (actual_count as int)
                 );
             let vulkan_types.VkResult ic2 = fn_imgs((*dev).handle, sc_out, &actual_count, imgs);
-            if (ic2 == vulkan_types.VK_SUCCESS) {
+            if (ic2 == vulkan_types.VK_SUCCESS && actual_count > (0 as uint32)) {
                 let vulkan.PFN_vkCreateImageView fn_view = (*dev).pfn_create_image_view;
+                views_ok = true;
                 var uint32 idx = 0 as uint32;
                 while (idx < actual_count) {
                     var vulkan_types.VkImageViewCreateInfo view_info = vulkan_types.VkImageViewCreateInfo {
@@ -169,12 +174,40 @@ public class Swapchain {
                     };
                     @Nullable var vulkan_types.VkImageView iv = nullptr;
                     let vulkan_types.VkResult vres = fn_view((*dev).handle, &view_info, nullptr, &iv);
-                    if (vres == vulkan_types.VK_SUCCESS && iv != nullptr) {
-                        list.list_push<vulkan_types.VkImageView>(&empty_views, iv);
+                    if (vres != vulkan_types.VK_SUCCESS || iv == nullptr) {
+                        views_ok = false;
+                        break;
                     }
+                    list.list_push<vulkan_types.VkImageView>(&empty_views, iv);
                     idx = idx + (1 as uint32);
                 }
             }
+            memory.deallocate(imgs);
+        }
+
+        if (!views_ok) {
+            let int created_views = list.list_len<vulkan_types.VkImageView>(&empty_views);
+            let vulkan.PFN_vkDestroyImageView fn_dv = (*dev).pfn_destroy_image_view;
+            var int vi = 0;
+            while (vi < created_views) {
+                let vulkan_types.VkImageView old_iv = list.list_get<vulkan_types.VkImageView>(&empty_views, vi);
+                if (old_iv != nullptr && fn_dv != nullptr) {
+                    fn_dv((*dev).handle, old_iv, nullptr);
+                }
+                vi = vi + 1;
+            }
+            list.list_clear<vulkan_types.VkImageView>(&empty_views);
+            let vulkan.PFN_vkDestroySwapchainKHR fn_dsc = (*dev).pfn_destroy_swapchain;
+            if (fn_dsc != nullptr) {
+                fn_dsc((*dev).handle, sc_out, nullptr);
+            }
+            return Swapchain {
+                sc_handle: nullptr,
+                sc_format: fmt.format,
+                sc_width: 0 as uint32,
+                sc_height: 0 as uint32,
+                views: empty_views
+            };
         }
 
         return Swapchain {

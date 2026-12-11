@@ -414,6 +414,7 @@ public class VulkanInstance {
         if (res2 == vulkan_types.VK_SUCCESS && count > (0 as uint32)) {
             chosen = devs[0];
         }
+        memory.deallocate(devs);
         return chosen;
     }
 
@@ -433,6 +434,7 @@ public class VulkanInstance {
             );
         fn_props(phys, &count, props);
         let PFN_vkGetPhysicalDeviceSurfaceSupportKHR fn_sup = self.pfn_get_surface_support;
+        var int32 found_index = (0 - 1) as int32;
         var uint32 i = 0 as uint32;
         while (i < count) {
             let vulkan_types.VkQueueFamilyProperties p = props[i as int];
@@ -440,11 +442,13 @@ public class VulkanInstance {
             var vulkan_types.VkBool32 present_ok = 0 as uint32;
             let vulkan_types.VkResult sres = fn_sup(phys, i, surface, &present_ok);
             if (has_gfx && sres == vulkan_types.VK_SUCCESS && present_ok != (0 as uint32)) {
-                return i as int32;
+                found_index = i as int32;
+                break;
             }
             i = i + (1 as uint32);
         }
-        return (0 - 1) as int32;
+        memory.deallocate(props);
+        return found_index;
     }
 
     public function create_device(
@@ -566,9 +570,41 @@ public class VulkanDevice {
                self.pfn_device_wait_idle != nullptr &&
                self.pfn_get_device_queue != nullptr &&
                self.pfn_create_swapchain != nullptr &&
+               self.pfn_destroy_swapchain != nullptr &&
+               self.pfn_get_swapchain_images != nullptr &&
                self.pfn_acquire_next_image != nullptr &&
                self.pfn_queue_present != nullptr &&
+               self.pfn_create_image_view != nullptr &&
+               self.pfn_destroy_image_view != nullptr &&
+               self.pfn_create_shader_module != nullptr &&
+               self.pfn_destroy_shader_module != nullptr &&
+               self.pfn_create_pipeline_layout != nullptr &&
+               self.pfn_destroy_pipeline_layout != nullptr &&
+               self.pfn_create_render_pass != nullptr &&
+               self.pfn_destroy_render_pass != nullptr &&
                self.pfn_create_graphics_pipelines != nullptr &&
+               self.pfn_destroy_pipeline != nullptr &&
+               self.pfn_create_framebuffer != nullptr &&
+               self.pfn_destroy_framebuffer != nullptr &&
+               self.pfn_create_command_pool != nullptr &&
+               self.pfn_destroy_command_pool != nullptr &&
+               self.pfn_allocate_command_buffers != nullptr &&
+               self.pfn_reset_command_buffer != nullptr &&
+               self.pfn_begin_command_buffer != nullptr &&
+               self.pfn_end_command_buffer != nullptr &&
+               self.pfn_cmd_begin_render_pass != nullptr &&
+               self.pfn_cmd_end_render_pass != nullptr &&
+               self.pfn_cmd_bind_pipeline != nullptr &&
+               self.pfn_cmd_set_viewport != nullptr &&
+               self.pfn_cmd_set_scissor != nullptr &&
+               self.pfn_cmd_push_constants != nullptr &&
+               self.pfn_cmd_draw != nullptr &&
+               self.pfn_create_semaphore != nullptr &&
+               self.pfn_destroy_semaphore != nullptr &&
+               self.pfn_create_fence != nullptr &&
+               self.pfn_destroy_fence != nullptr &&
+               self.pfn_wait_for_fences != nullptr &&
+               self.pfn_reset_fences != nullptr &&
                self.pfn_queue_submit != nullptr;
     }
 

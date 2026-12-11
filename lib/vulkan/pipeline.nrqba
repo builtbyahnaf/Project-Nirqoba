@@ -50,6 +50,7 @@ public vulkan_types.VkShaderModule function load_shader_module(
             @Nullable var vulkan_types.VkShaderModule shader = nullptr;
             let vulkan.PFN_vkCreateShaderModule fn_sm = (*dev).pfn_create_shader_module;
             let vulkan_types.VkResult res = fn_sm((*dev).handle, &info, nullptr, &shader);
+            memory.deallocate(words);
             if (res != vulkan_types.VK_SUCCESS) {
                 return nullptr;
             }
@@ -348,7 +349,10 @@ public list.List<vulkan_types.VkFramebuffer> function create_framebuffers(
 ) {
     let int count = (*sc).image_count();
     var list.List<vulkan_types.VkFramebuffer> fbs =
-        list.list_new<vulkan_types.VkFramebuffer>(count);
+        list.list_new<vulkan_types.VkFramebuffer>(count > 0 ? count : 1);
+    if (count <= 0 || (*sc).width() == (0 as uint32) || (*sc).height() == (0 as uint32)) {
+        return fbs;
+    }
     let vulkan.PFN_vkCreateFramebuffer fn_fb = (*dev).pfn_create_framebuffer;
     var int i = 0;
     while (i < count) {
@@ -366,9 +370,11 @@ public list.List<vulkan_types.VkFramebuffer> function create_framebuffers(
         };
         @Nullable var vulkan_types.VkFramebuffer fb = nullptr;
         let vulkan_types.VkResult res = fn_fb((*dev).handle, &info, nullptr, &fb);
-        if (res == vulkan_types.VK_SUCCESS && fb != nullptr) {
-            list.list_push<vulkan_types.VkFramebuffer>(&fbs, fb);
+        if (res != vulkan_types.VK_SUCCESS || fb == nullptr) {
+            destroy_framebuffers(dev, &fbs);
+            return fbs;
         }
+        list.list_push<vulkan_types.VkFramebuffer>(&fbs, fb);
         i = i + 1;
     }
     return fbs;
