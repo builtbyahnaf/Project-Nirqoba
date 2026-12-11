@@ -1,0 +1,9 @@
+// A name initializer moves the owned string: the new binding is the only owner
+// from then on, so reading the source is a use-after-move.
+int function main() {
+    var string_owned text = file.read_text_owned("tests/integration/negative/owned_string_move_on_binding/data.txt");
+    let string_owned copy = text;
+    print(copy.length);
+    print(text.length);
+    return 0;
+}

@@ -1,0 +1,7 @@
+// The move is legal: the new binding prints the text and releases the buffer.
+int function main() {
+    var string_owned text = file.read_text_owned("tests/integration/positive/owned_string_move_on_binding/data.txt");
+    let string_owned copy = text;
+    print(copy.length);
+    return 0;
+}

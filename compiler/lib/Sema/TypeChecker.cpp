@@ -3554,8 +3554,13 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
     if (declaration.initializer().kind() == Expr::Kind::Name) {
       const auto& source_name = static_cast<const NameExpr&>(declaration.initializer());
       const Symbol* source = symbols_.lookup(source_name.name());
+      // An owned string and a dynamic array own a buffer exactly as an owned
+      // pointer does, so a name initializer has to move them here too. Without
+      // them the source stayed an owner that was never marked moved, so both
+      // bindings released the same buffer.
       if (source && (source->type.is_pointer() || source->type.is_owned_array() ||
                      contains_owned_array(source->type) ||
+                     source->type.is_owned_string() ||
                      source->type.is_dynamic_array())) {
         symbol.allocation_id = source->allocation_id;
         // Copying a pointer copies the mutability of the storage it addresses.
