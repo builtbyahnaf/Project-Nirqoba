@@ -78,6 +78,11 @@ add_executable(nirqoba_unit_tests
   unit/font_shim_test.cpp
 )
 
+if(EXISTS "${CMAKE_SOURCE_DIR}/windows_installer/src/installer_safety.h")
+  target_sources(nirqoba_unit_tests PRIVATE unit/installer_safety_test.cpp)
+  target_include_directories(nirqoba_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}/windows_installer/src")
+endif()
+
 set_property(TARGET nirqoba_unit_tests PROPERTY CXX_STANDARD 20)
 set_property(TARGET nirqoba_unit_tests PROPERTY CXX_STANDARD_REQUIRED ON)
 nirqoba_set_target_warnings(nirqoba_unit_tests)
