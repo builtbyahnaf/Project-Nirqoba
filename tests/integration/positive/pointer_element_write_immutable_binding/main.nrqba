@@ -1,0 +1,14 @@
+// `&values[0]` addresses an element of the storage the pointer owns, not the
+// binding itself, so the write is legal even though `values` is a `let`.
+int function main() {
+    let arena = memory.arena(64);
+    {
+        let values = memory.allocate<int>(4, arena);
+        let view = &values[0];
+        *view = 7;
+        print(*values);
+    }
+    memory.arena_reset(arena);
+    memory.arena_destroy(arena);
+    return 0;
+}

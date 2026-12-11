@@ -3421,8 +3421,13 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
               address_expr.operand().kind() == Expr::Kind::Unary &&
               static_cast<const UnaryExpr&>(address_expr.operand()).op() ==
                   UnaryOp::Dereference;
-          symbol.pointee_immutable =
-              re_address ? origin->pointee_immutable : !origin->is_mutable();
+          // `&value[0]` addresses an element of the storage the pointer owns, so
+          // it inherits the pointee's mutability exactly as `&*p` does. The
+          // binding kind of `value` says nothing about that storage.
+          const bool element_address =
+              address_expr.operand().kind() == Expr::Kind::Index;
+          symbol.pointee_immutable = (re_address || element_address)
+              ? origin->pointee_immutable : !origin->is_mutable();
         }
       }
     }
