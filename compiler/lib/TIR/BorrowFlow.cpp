@@ -774,17 +774,26 @@ bool verify_borrow_flow(const tir::Function& function, const tir::Module& module
           state.active.erase(found);
           break;
         }
-        case tir::OpKind::Store: {
+        case tir::OpKind::Store:
+        case tir::OpKind::PackedArrayStore:
+        case tir::OpKind::AggregateFieldDestroy:
+        case tir::OpKind::ArrayAppend: {
           if (!op.lhs.is_valid()) break;
           const int root = root_of(maps, op.lhs.id);
           const auto target = maps.storage_path.find(op.lhs.id);
-          if (target == maps.storage_path.end()) break;
+          // A write through a loaded pointer, a parameter or a cast result has no
+          // storage path of its own: it names the whole root, so every borrow of
+          // that root overlaps it. Skipping the check here let a write through a
+          // parameter pointer go through while a borrow of the same storage was
+          // live.
+          const string written =
+              target == maps.storage_path.end() ? string() : target->second;
           for (const auto& active : state.active) {
             if (active.second.owner_root != root) continue;
             if (!borrow_is_live(maps, liveness.before[index],
                                 active.second.value))
               continue;
-            if (!paths_overlap(active.second.path, target->second)) continue;
+            if (!paths_overlap(active.second.path, written)) continue;
             diagnostics.error(kBorrow, op.location,
                               "storage is written while a borrow of it is "
                               "active");

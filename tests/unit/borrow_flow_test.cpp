@@ -287,3 +287,50 @@ TEST(BorrowFlowTest, ReadingThroughASlotHeldBorrowedPointerIsNotABorrow) {
   ASSERT_TRUE(verify_borrow_flow(function, module, diagnostics));
   ASSERT_FALSE(diagnostics.has_errors());
 }
+
+// A write through a parameter pointer names the whole storage. It has no dotted
+// path of its own, and the pass used to skip the conflict check for exactly that
+// reason, so a write through `out` went through while a borrow of the same
+// storage was live.
+TEST(BorrowFlowTest, WritingThroughAParameterConflictsWithItsBorrow) {
+  tir::Function function("write_parameter", Type::i64_type());
+  const tir::Value out = function.allocate_value(pointer_type());
+  function.add_parameter("out", pointer_type(), out);
+  const tir::Value borrowed =
+      address_of(function, out, ValueOwnership::Borrowed);
+  borrow(function, borrowed, out, /*mutable_access=*/false);
+  store(function, out, constant_int(function, Type::i64_type()));
+  // The borrow is still in use, so it restricts the write.
+  store(function, alloca_slot(function, "keep", pointer_type()), borrowed);
+  return_value(function, constant_int(function, Type::i64_type()));
+
+  tir::Module module;
+  DiagnosticEngine diagnostics;
+  ASSERT_FALSE(verify_borrow_flow(function, module, diagnostics));
+  ASSERT_TRUE(diagnostics.has_errors());
+}
+
+// Appending to the array a borrow names writes its header. The append was not a
+// store, so it never reached the conflict check.
+TEST(BorrowFlowTest, AppendingToABorrowedArrayConflicts) {
+  tir::Function function("append_borrowed", Type::i64_type());
+  const tir::Value array = function.allocate_value(pointer_type());
+  function.add_parameter("array", pointer_type(), array);
+  const tir::Value borrowed =
+      address_of(function, array, ValueOwnership::Borrowed);
+  borrow(function, borrowed, array, /*mutable_access=*/false);
+  tir::Op append;
+  append.kind = tir::OpKind::ArrayAppend;
+  append.lhs = array;
+  append.operand = constant_int(function, Type::i64_type());
+  append.result = function.allocate_value(Type::i64_type());
+  function.add_operation(append);
+  // The borrow is still in use, so it restricts the append.
+  store(function, alloca_slot(function, "keep", pointer_type()), borrowed);
+  return_value(function, constant_int(function, Type::i64_type()));
+
+  tir::Module module;
+  DiagnosticEngine diagnostics;
+  ASSERT_FALSE(verify_borrow_flow(function, module, diagnostics));
+  ASSERT_TRUE(diagnostics.has_errors());
+}
