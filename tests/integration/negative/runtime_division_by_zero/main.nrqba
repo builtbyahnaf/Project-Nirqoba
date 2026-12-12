@@ -1,0 +1,7 @@
+// Division by zero is undefined behaviour in LLVM, so the compiler traps before
+// the operation instead of letting the optimizer assume it cannot happen.
+int function main() {
+    let int zero = 0;
+    print(10 / zero);
+    return 0;
+}

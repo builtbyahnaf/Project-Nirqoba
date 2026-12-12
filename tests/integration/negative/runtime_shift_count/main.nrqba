@@ -1,0 +1,8 @@
+// A shift count at or past the value's width is undefined in LLVM. A negative
+// signed count reads as a huge unsigned one, so a single unsigned compare covers
+// both cases and traps before the shift.
+int function main() {
+    let int count = 64;
+    print(1 << count);
+    return 0;
+}

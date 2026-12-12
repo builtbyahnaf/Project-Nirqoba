@@ -2595,10 +2595,46 @@ class FunctionTranslator {
     return block;
   }
 
+  // A cold block that reports an undefined integer operation. LLVM treats
+  // division/remainder by zero and an out-of-range shift count as undefined
+  // behaviour; without a guard the optimizer may assume the operands can never
+  // produce one and delete the surrounding code. The runtime reports the
+  // violation and terminates instead of executing the undefined operation.
+  mlir::Block* arithmetic_fail_block(mlir::Block*& cache, const char* message,
+                                     mlir::Location loc) {
+    if (cache) return cache;
+    mlir::Block* block = new mlir::Block();
+    cache = block;
+    mlir::OpBuilder::InsertionGuard guard(builder_);
+    builder_.setInsertionPointToStart(block);
+    mlir::Value text = materialize_string(message, loc);
+    auto fail_fn = ensure_runtime_fn(
+        module_, builder_, "nrq_runtime_fatal",
+        mlir::LLVM::LLVMVoidType::get(ctx_), {llvm_ptr_type(ctx_)});
+    fail_fn.setNoreturn(true);
+    fail_fn.setCold(true);
+    fail_fn.setNoUnwind(true);
+    builder_.create<mlir::LLVM::CallOp>(loc, fail_fn, mlir::ValueRange{text});
+    builder_.create<mlir::LLVM::UnreachableOp>(loc);
+    return block;
+  }
+
+  // Branches to `fail` unless `valid` holds, and continues in a fresh block.
+  void emit_arithmetic_guard(mlir::Value valid, mlir::Block* fail,
+                             mlir::Location loc) {
+    mlir::Block* continue_block = func_op_.addBlock();
+    builder_.create<mlir::LLVM::CondBrOp>(loc, valid, continue_block, fail);
+    builder_.setInsertionPointToStart(continue_block);
+  }
+
   // Cold blocks are built detached so they can be appended once the whole body
   // exists; a block has to live in the function's region to be a branch target.
   void attach_cold_blocks() {
     if (bounds_fail_block_) func_op_.getBody().push_back(bounds_fail_block_);
+    if (divide_fail_block_) func_op_.getBody().push_back(divide_fail_block_);
+    if (divide_overflow_fail_block_)
+      func_op_.getBody().push_back(divide_overflow_fail_block_);
+    if (shift_fail_block_) func_op_.getBody().push_back(shift_fail_block_);
     for (mlir::Block* block : cold_alloc_blocks_) {
       func_op_.getBody().push_back(block);
     }
@@ -6605,21 +6641,86 @@ class FunctionTranslator {
             case tir::BinaryOp::Subtract: result = builder_.create<mlir::LLVM::SubOp>(loc, lhs, rhs).getResult(); break;
             case tir::BinaryOp::Multiply: result = builder_.create<mlir::LLVM::MulOp>(loc, lhs, rhs).getResult(); break;
             case tir::BinaryOp::Divide:
-              result = is_signed ? builder_.create<mlir::LLVM::SDivOp>(loc, lhs, rhs).getResult()
-                                 : builder_.create<mlir::LLVM::UDivOp>(loc, lhs, rhs).getResult();
+            case tir::BinaryOp::Remainder: {
+              mlir::Type int_ty = lhs.getType();
+              mlir::Value zero = builder_.create<mlir::LLVM::ConstantOp>(
+                  loc, int_ty, builder_.getIntegerAttr(int_ty, 0)).getResult();
+              mlir::Value nonzero = builder_.create<mlir::LLVM::ICmpOp>(
+                  loc, mlir::LLVM::ICmpPredicate::ne, rhs, zero).getResult();
+              emit_arithmetic_guard(
+                  nonzero,
+                  arithmetic_fail_block(divide_fail_block_,
+                                        "integer division by zero", loc),
+                  loc);
+              if (is_signed && op.binary_op == tir::BinaryOp::Divide) {
+                // INT_MIN / -1 is the one signed quotient that has no
+                // representation; LLVM calls it undefined, so the optimizer is
+                // entitled to assume the operands never reach it. Trap instead.
+                const unsigned width = int_ty.getIntOrFloatBitWidth();
+                const int64_t min_value =
+                    width >= 64 ? std::numeric_limits<int64_t>::min()
+                                : -(int64_t{1} << (width - 1));
+                mlir::Value minimum = builder_.create<mlir::LLVM::ConstantOp>(
+                    loc, int_ty,
+                    builder_.getIntegerAttr(int_ty, min_value)).getResult();
+                mlir::Value neg_one = builder_.create<mlir::LLVM::ConstantOp>(
+                    loc, int_ty, builder_.getIntegerAttr(int_ty, -1)).getResult();
+                mlir::Value lhs_is_min = builder_.create<mlir::LLVM::ICmpOp>(
+                    loc, mlir::LLVM::ICmpPredicate::eq, lhs, minimum).getResult();
+                mlir::Value rhs_is_neg_one = builder_.create<mlir::LLVM::ICmpOp>(
+                    loc, mlir::LLVM::ICmpPredicate::eq, rhs, neg_one).getResult();
+                mlir::Value overflows = builder_.create<mlir::LLVM::AndOp>(
+                    loc, lhs_is_min, rhs_is_neg_one).getResult();
+                mlir::Value fits = builder_.create<mlir::LLVM::XOrOp>(
+                    loc, overflows,
+                    builder_.create<mlir::LLVM::ConstantOp>(
+                        loc, builder_.getI1Type(),
+                        builder_.getIntegerAttr(builder_.getI1Type(), 1))
+                        .getResult()).getResult();
+                emit_arithmetic_guard(
+                    fits,
+                    arithmetic_fail_block(divide_overflow_fail_block_,
+                                          "signed integer division overflow",
+                                          loc),
+                    loc);
+              }
+              result = op.binary_op == tir::BinaryOp::Divide
+                  ? (is_signed
+                         ? builder_.create<mlir::LLVM::SDivOp>(loc, lhs, rhs).getResult()
+                         : builder_.create<mlir::LLVM::UDivOp>(loc, lhs, rhs).getResult())
+                  : (is_signed
+                         ? builder_.create<mlir::LLVM::SRemOp>(loc, lhs, rhs).getResult()
+                         : builder_.create<mlir::LLVM::URemOp>(loc, lhs, rhs).getResult());
               break;
-            case tir::BinaryOp::Remainder:
-              result = is_signed ? builder_.create<mlir::LLVM::SRemOp>(loc, lhs, rhs).getResult()
-                                 : builder_.create<mlir::LLVM::URemOp>(loc, lhs, rhs).getResult();
-              break;
+            }
             case tir::BinaryOp::BitwiseAnd: result = builder_.create<mlir::LLVM::AndOp>(loc, lhs, rhs).getResult(); break;
             case tir::BinaryOp::BitwiseOr: result = builder_.create<mlir::LLVM::OrOp>(loc, lhs, rhs).getResult(); break;
             case tir::BinaryOp::BitwiseXor: result = builder_.create<mlir::LLVM::XOrOp>(loc, lhs, rhs).getResult(); break;
-            case tir::BinaryOp::ShiftLeft: result = builder_.create<mlir::LLVM::ShlOp>(loc, lhs, rhs).getResult(); break;
-            case tir::BinaryOp::ShiftRight:
-              result = is_signed ? builder_.create<mlir::LLVM::AShrOp>(loc, lhs, rhs).getResult()
-                                 : builder_.create<mlir::LLVM::LShrOp>(loc, lhs, rhs).getResult();
+            case tir::BinaryOp::ShiftLeft:
+            case tir::BinaryOp::ShiftRight: {
+              mlir::Type int_ty = lhs.getType();
+              const unsigned width = int_ty.getIntOrFloatBitWidth();
+              mlir::Value limit = builder_.create<mlir::LLVM::ConstantOp>(
+                  loc, rhs.getType(),
+                  builder_.getIntegerAttr(rhs.getType(),
+                                          static_cast<int64_t>(width))).getResult();
+              // A negative signed count is a huge unsigned count, so the one
+              // unsigned compare rejects it as well.
+              mlir::Value in_range = builder_.create<mlir::LLVM::ICmpOp>(
+                  loc, mlir::LLVM::ICmpPredicate::ult, rhs, limit).getResult();
+              emit_arithmetic_guard(
+                  in_range,
+                  arithmetic_fail_block(shift_fail_block_,
+                                        "shift count is outside the value width",
+                                        loc),
+                  loc);
+              result = op.binary_op == tir::BinaryOp::ShiftLeft
+                  ? builder_.create<mlir::LLVM::ShlOp>(loc, lhs, rhs).getResult()
+                  : (is_signed
+                         ? builder_.create<mlir::LLVM::AShrOp>(loc, lhs, rhs).getResult()
+                         : builder_.create<mlir::LLVM::LShrOp>(loc, lhs, rhs).getResult());
               break;
+            }
             case tir::BinaryOp::Equal:
               result = builder_.create<mlir::LLVM::ICmpOp>(loc, mlir::LLVM::ICmpPredicate::eq, lhs, rhs).getResult(); break;
             case tir::BinaryOp::NotEqual:
@@ -11058,6 +11159,9 @@ class FunctionTranslator {
   mlir::Block* cached_cfg_block_ = nullptr;
   mlir::Value cached_cfg64_;
   mlir::Block* bounds_fail_block_ = nullptr;
+  mlir::Block* divide_fail_block_ = nullptr;
+  mlir::Block* divide_overflow_fail_block_ = nullptr;
+  mlir::Block* shift_fail_block_ = nullptr;
   std::vector<mlir::Block*> cold_alloc_blocks_;
   mlir::Value safepoint_counter_;
   SlotPromotion promoted_slots_;

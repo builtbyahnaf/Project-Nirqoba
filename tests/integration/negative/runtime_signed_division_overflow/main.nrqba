@@ -1,0 +1,8 @@
+// INT_MIN / -1 has no representable quotient, so the lowering traps rather than
+// executing the signed division LLVM treats as undefined.
+int function main() {
+    let int lowest = 0 - 9223372036854775807 - 1;
+    let int minus_one = -1;
+    print(lowest / minus_one);
+    return 0;
+}
