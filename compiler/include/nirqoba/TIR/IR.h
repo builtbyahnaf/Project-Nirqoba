@@ -522,14 +522,26 @@ class Function {
   }
 
   std::size_t value_count() const { return types_.size(); }
-  Type value_type(int id) const { return types_[static_cast<std::size_t>(id)]; }
+  // A caller that reports a malformed operation still asks about the value that
+  // operation names. An id outside the records is a diagnostic, not a reason to
+  // read past the vectors, so an absent record answers with a default.
+  bool has_value(int id) const {
+    return id >= 0 && static_cast<std::size_t>(id) < types_.size();
+  }
+  Type value_type(int id) const {
+    if (!has_value(id)) return Type();
+    return types_[static_cast<std::size_t>(id)];
+  }
   ValueOwnership value_ownership(int id) const {
+    if (!has_value(id)) return ValueOwnership::Trivial;
     return ownerships_[static_cast<std::size_t>(id)];
   }
   int value_arena_id(int id) const {
+    if (!has_value(id)) return 0;
     return arena_ids_[static_cast<std::size_t>(id)];
   }
   int value_arena_kind(int id) const {
+    if (!has_value(id)) return 0;
     return arena_kinds_[static_cast<std::size_t>(id)];
   }
 

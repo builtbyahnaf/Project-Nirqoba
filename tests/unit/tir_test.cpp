@@ -788,3 +788,54 @@ TEST(TirTest, DeferReleaseDoesNotNullOwnerBeforeScopeExit) {
   ASSERT_TRUE(release_call_idx > print_idx);
   ASSERT_TRUE(first_null_clear_idx > print_idx);
 }
+
+// A malformed operation can name a value this function never allocated. The
+// verifier must report it and keep going: the per-kind checks below read the
+// value records, and reading one that is not there used to go past the vectors.
+TEST(TirTest, ReportsAnOperationThatReferencesAnUndefinedValue) {
+  tir::Module module;
+  auto owned = unique_ptr<tir::Function>(
+      new tir::Function("malformed", Type::i64_type()));
+  tir::Function* function = module.add_function(std::move(owned));
+  tir::Op load;
+  load.kind = tir::OpKind::Load;
+  load.lhs.id = 99;
+  load.result = function->allocate_value(Type::i64_type());
+  function->add_operation(load);
+  tir::Op ret;
+  ret.kind = tir::OpKind::Return;
+  ret.operand = function->allocate_value(Type::i64_type());
+  function->add_operation(ret);
+
+  DiagnosticEngine diag;
+  ASSERT_FALSE(verify_tir_module(module, diag));
+  ASSERT_TRUE(diag.has_errors());
+}
+
+// Aggregate elements are operands too: a packed or constructed value that names
+// an element the function never allocated is as malformed as a direct operand.
+TEST(TirTest, ReportsAnAggregateElementThatReferencesAnUndefinedValue) {
+  tir::Module module;
+  auto owned = unique_ptr<tir::Function>(
+      new tir::Function("malformed_pack", Type::i64_type()));
+  tir::Function* function = module.add_function(std::move(owned));
+  const Type pair = Type::struct_type(
+      "Pair", {{"pointer", Type::pointer_type(Type::i64_type())},
+               {"count", Type::i64_type()}});
+  tir::Op pack;
+  pack.kind = tir::OpKind::AggregatePack;
+  pack.result = function->allocate_value(pair);
+  tir::Value undefined;
+  undefined.id = 12345;
+  undefined.type = Type::pointer_type(Type::i64_type());
+  pack.aggregate_elements.push_back(undefined);
+  function->add_operation(pack);
+  tir::Op ret;
+  ret.kind = tir::OpKind::Return;
+  ret.operand = function->allocate_value(Type::i64_type());
+  function->add_operation(ret);
+
+  DiagnosticEngine diag;
+  ASSERT_FALSE(verify_tir_module(module, diag));
+  ASSERT_TRUE(diag.has_errors());
+}

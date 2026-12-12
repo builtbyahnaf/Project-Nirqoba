@@ -493,12 +493,17 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
         }
       }
       // Operand numbering: every referenced value must exist in this function.
+      // An operation that names a value this function never allocated has no
+      // meaning to check further, so the per-kind checks below are skipped for
+      // it: those checks read the value records and would index past them.
+      bool references_undefined = false;
       for (const tir::Value value : {op.result, op.operand, op.lhs, op.rhs}) {
         if (value.is_valid() && !value_in_range(*function, value)) {
           diagnostics.error(kStructure, op.location,
                             "internal: operation references undefined value %" +
                                 to_string(value.id));
           ok = false;
+          references_undefined = true;
         }
       }
       for (const tir::Value arg : op.arguments) {
@@ -507,8 +512,19 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
                             "internal: call operation references undefined argument value %" +
                                 to_string(arg.id));
           ok = false;
+          references_undefined = true;
         }
       }
+      for (const tir::Value element : op.aggregate_elements) {
+        if (element.is_valid() && !value_in_range(*function, element)) {
+          diagnostics.error(kStructure, op.location,
+                            "internal: aggregate operation references undefined element value %" +
+                                to_string(element.id));
+          ok = false;
+          references_undefined = true;
+        }
+      }
+      if (references_undefined) continue;
 
       if (op.result.is_valid() && value_in_range(*function, op.result) &&
           op.result.ownership != function->value_ownership(op.result.id)) {
