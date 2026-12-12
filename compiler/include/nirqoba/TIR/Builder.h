@@ -37,6 +37,9 @@ class TirBuilder {
     int break_label = -1;
     int continue_label = -1;
     std::size_t deferred_scope_depth = 0;
+    // Borrow scopes opened inside the loop body end when the iteration is left
+    // by `break` or `continue`, just as the deferred cleanups do.
+    std::size_t borrow_scope_depth = 0;
     // A `switch` arm can be left with `break`, but `continue` belongs to the loop
     // around it, so the two kinds share this stack and disagree only about which
     // entry `continue` may target.
@@ -274,6 +277,9 @@ class TirBuilder {
                          const SourceLocation& location,
                          tir::Function& function);
   void emit_end_borrows(tir::Function& function);
+  // Ends every borrow opened at or below `depth` without clearing the scopes,
+  // because a `break` or `continue` only leaves them on the branch it emits.
+  void emit_end_borrows_from(std::size_t depth, tir::Function& function);
   void emit_all_end_borrows(tir::Function& function);
   void register_obligation(const tir::Value& slot, const std::string& callee,
                            const SourceLocation& location,

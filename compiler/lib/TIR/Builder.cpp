@@ -768,8 +768,16 @@ void TirBuilder::emit_all_end_borrows(tir::Function& function) {
   // clear the outer vectors: this return may sit inside a conditional branch,
   // and the fallthrough path still needs those outer borrows intact when their
   // enclosing blocks exit normally.
-  for (size_t depth = borrow_scopes_.size(); depth > 0; --depth) {
-    for (tir::Value borrow : borrow_scopes_[depth - 1]) {
+  emit_end_borrows_from(0, function);
+}
+
+void TirBuilder::emit_end_borrows_from(std::size_t depth,
+                                       tir::Function& function) {
+  // Innermost first, so a borrow of a borrow is ended before its source. The
+  // scopes stay in place: `break` and `continue` end them only on the branch
+  // they emit, and the enclosing block's own exit still has to close them.
+  for (std::size_t level = borrow_scopes_.size(); level > depth; --level) {
+    for (tir::Value borrow : borrow_scopes_[level - 1]) {
       if (escaping_borrows_.count(borrow.id) != 0) continue;
       tir::Op end;
       end.kind = tir::OpKind::EndBorrow;
@@ -2257,7 +2265,8 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       int exit_label = function.allocate_label();
 
       loop_stack_.push_back(LoopContext{exit_label, header_label,
-                                        deferred_expressions_.size()});
+                                        deferred_expressions_.size(),
+                                        borrow_scopes_.size()});
 
       tir::Op br_head;
       br_head.kind = tir::OpKind::Branch;
@@ -2325,7 +2334,8 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       int exit_label = function.allocate_label();
 
       loop_stack_.push_back(LoopContext{exit_label, step_label,
-                                        deferred_expressions_.size()});
+                                        deferred_expressions_.size(),
+                                        borrow_scopes_.size()});
 
       tir::Op br_head;
       br_head.kind = tir::OpKind::Branch;
@@ -2493,7 +2503,8 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
 
       // `break` exits the loop and `continue` routes to the index-increment block.
       loop_stack_.push_back(
-          LoopContext{exit_label, step_label, deferred_expressions_.size()});
+          LoopContext{exit_label, step_label, deferred_expressions_.size(),
+                      borrow_scopes_.size()});
 
       tir::Op br_head;
       br_head.kind = tir::OpKind::Branch;
@@ -2835,7 +2846,9 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         start.label_id = body_labels[index];
         function.add_operation(std::move(start));
         loop_stack_.push_back(LoopContext{exit_label, enclosing_continue,
-                                          switch_cleanup_scope, /*is_loop=*/false});
+                                          switch_cleanup_scope,
+                                          borrow_scopes_.size(),
+                                          /*is_loop=*/false});
         {
           ConditionalRegion arm_region(conditional_depth_);
           if (adt_subject) {
@@ -2933,11 +2946,15 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       return;
     }
     case Stmt::Kind::Break: {
-      emit_deferred_from(loop_stack_.back().deferred_scope_depth, function);
+      const LoopContext& context = loop_stack_.back();
+      // The branch leaves every scope the loop body opened, so its borrows end
+      // here, before the deferred cleanup releases the owners they point into.
+      emit_end_borrows_from(context.borrow_scope_depth, function);
+      emit_deferred_from(context.deferred_scope_depth, function);
       tir::Op br;
       br.kind = tir::OpKind::Branch;
       br.location = statement.location();
-      br.label_id = loop_stack_.back().break_label;
+      br.label_id = context.break_label;
       function.add_operation(std::move(br));
       return;
     }
@@ -2956,6 +2973,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
                            "internal: 'continue' has no enclosing loop");
         return;
       }
+      emit_end_borrows_from(target->borrow_scope_depth, function);
       emit_deferred_from(target->deferred_scope_depth, function);
       tir::Op br;
       br.kind = tir::OpKind::Branch;
@@ -3220,7 +3238,8 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       // the condition, since that is where the next iteration is decided, and
       // `break` leaves through the exit block like any other loop.
       loop_stack_.push_back(
-          LoopContext{exit_label, condition_label, deferred_expressions_.size()});
+          LoopContext{exit_label, condition_label, deferred_expressions_.size(),
+                      borrow_scopes_.size()});
 
       tir::Op branch_to_body;
       branch_to_body.kind = tir::OpKind::Branch;

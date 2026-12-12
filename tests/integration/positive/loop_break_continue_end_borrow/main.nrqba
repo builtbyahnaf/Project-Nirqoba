@@ -1,0 +1,24 @@
+// A borrow opened inside a loop body must end on `break` and `continue`, not
+// only when the body falls through to its own scope exit. Otherwise the borrow
+// stays live past the branch that left the scope.
+struct Counter {
+    int value;
+}
+
+int function main() {
+    var Counter counter = Counter { value: 0 };
+    var index = 0;
+    while (index < 5) {
+        var view = &counter;
+        view.value = view.value + 1;
+        if (index == 1) {
+            index += 1;
+            continue;
+        }
+        if (index == 3) {
+            break;
+        }
+        index += 1;
+    }
+    return counter.value;
+}
