@@ -334,3 +334,56 @@ TEST(BorrowFlowTest, AppendingToABorrowedArrayConflicts) {
   ASSERT_FALSE(verify_borrow_flow(function, module, diagnostics));
   ASSERT_TRUE(diagnostics.has_errors());
 }
+
+// An element pointer addresses storage inside the object its base names, so the
+// borrow of the object is still in use while the element pointer is, and a write
+// to the object conflicts even though the borrow value is not named again.
+TEST(BorrowFlowTest, AnElementPointerKeepsItsBorrowLive) {
+  tir::Function function("element_pointer", Type::i64_type());
+  const tir::Value owner = alloca_slot(function, "x", Type::i64_type());
+  const tir::Value borrowed =
+      address_of(function, owner, ValueOwnership::Borrowed);
+  borrow(function, borrowed, owner, /*mutable_access=*/false);
+  tir::Op element;
+  element.kind = tir::OpKind::GetElementPtr;
+  element.lhs = borrowed;
+  element.string_value = "field";
+  element.result = function.allocate_value(pointer_type());
+  function.add_operation(element);
+  // The write comes while the element pointer still names the storage.
+  store(function, owner, constant_int(function, Type::i64_type()));
+  store(function, alloca_slot(function, "keep", pointer_type()), element.result);
+  return_value(function, constant_int(function, Type::i64_type()));
+
+  tir::Module module;
+  DiagnosticEngine diagnostics;
+  ASSERT_FALSE(verify_borrow_flow(function, module, diagnostics));
+  ASSERT_TRUE(diagnostics.has_errors());
+}
+
+// A struct that packs a borrowed value holds that borrow wherever the struct
+// goes, so packing it does not end the borrow's use.
+TEST(BorrowFlowTest, APackedBorrowStaysLiveThroughTheAggregate) {
+  tir::Function function("packed_borrow", Type::i64_type());
+  const tir::Value owner = alloca_slot(function, "x", Type::i64_type());
+  const tir::Value borrowed =
+      address_of(function, owner, ValueOwnership::Borrowed);
+  borrow(function, borrowed, owner, /*mutable_access=*/false);
+  const Type pair = Type::struct_type(
+      "Pair", {{"pointer", pointer_type()}, {"count", Type::i64_type()}});
+  tir::Op pack;
+  pack.kind = tir::OpKind::AggregatePack;
+  pack.result = function.allocate_value(pair);
+  pack.aggregate_elements.push_back(borrowed);
+  pack.aggregate_elements.push_back(constant_int(function, Type::i64_type()));
+  function.add_operation(pack);
+  // The write comes while the aggregate still holds the borrow.
+  store(function, owner, constant_int(function, Type::i64_type()));
+  store(function, alloca_slot(function, "keep", pair), pack.result);
+  return_value(function, constant_int(function, Type::i64_type()));
+
+  tir::Module module;
+  DiagnosticEngine diagnostics;
+  ASSERT_FALSE(verify_borrow_flow(function, module, diagnostics));
+  ASSERT_TRUE(diagnostics.has_errors());
+}

@@ -157,12 +157,36 @@ void collect_aliases(const tir::Function& function, const tir::Module& module,
           break;
         case tir::OpKind::Move:
         case tir::OpKind::Cast:
+        case tir::OpKind::ClosureNew:
           if (op.result.is_valid()) {
             const auto found = value_borrows.find(op.operand.id);
             if (found != value_borrows.end())
               add(value_borrows, op.result.id, found->second);
           }
           break;
+        case tir::OpKind::GetElementPtr:
+        case tir::OpKind::SoaColumnPtr: {
+          // An element pointer addresses storage inside the object its base
+          // names, so every borrow of that storage is a borrow of the element.
+          if (op.result.is_valid()) {
+            const auto found = value_borrows.find(op.lhs.id);
+            if (found != value_borrows.end())
+              add(value_borrows, op.result.id, found->second);
+          }
+          break;
+        }
+        case tir::OpKind::AggregatePack:
+        case tir::OpKind::AdtConstruct: {
+          // A struct, tuple or enum that packs a borrowed value holds it, so the
+          // aggregate carries the borrow wherever it goes.
+          if (!op.result.is_valid()) break;
+          for (const tir::Value element : op.aggregate_elements) {
+            const auto found = value_borrows.find(element.id);
+            if (found != value_borrows.end())
+              add(value_borrows, op.result.id, found->second);
+          }
+          break;
+        }
         case tir::OpKind::Call:
           if (!op.result.is_valid()) break;
           for (const auto& callee : module.functions()) {
@@ -790,6 +814,14 @@ bool verify_borrow_flow(const tir::Function& function, const tir::Module& module
               target == maps.storage_path.end() ? string() : target->second;
           for (const auto& active : state.active) {
             if (active.second.owner_root != root) continue;
+            // A write through the borrowed storage itself - the borrow
+            // value, or a pointer derived from it - is the borrow in use, not
+            // a second name for that storage: `drop.in_place(&x[i])` writes
+            // the element it was handed.
+            const auto borrowed_aliases = maps.aliases.find(active.second.value);
+            if (borrowed_aliases != maps.aliases.end() &&
+                borrowed_aliases->second.count(op.lhs.id) != 0)
+              continue;
             if (!borrow_is_live(maps, liveness.before[index],
                                 active.second.value))
               continue;
