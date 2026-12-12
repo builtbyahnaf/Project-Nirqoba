@@ -1,0 +1,8 @@
+// A `main` that takes the process arguments is emitted under an internal name
+// and reached through a wrapper, so the return inside the user function is not
+// an entry return. The runtime buffers must still be retired before the process
+// leaves: the wrapper performs the shutdown after the user function returns.
+int function main(string[] args) {
+    print(args.length);
+    return 0;
+}

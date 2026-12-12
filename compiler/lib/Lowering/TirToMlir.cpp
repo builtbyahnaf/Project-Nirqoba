@@ -11358,6 +11358,16 @@ static bool emit_entry_wrapper(mlir::ModuleOp module, mlir::OpBuilder& builder,
     builder.create<mlir::LLVM::CallOp>(loc, leave, mlir::ValueRange{});
   }
 
+  // A wrapped entry point is emitted under an internal name, so the return
+  // statement inside it does not carry the per-entry shutdown: only a symbol
+  // named `main` gets that treatment. Retiring the process-owned runtime
+  // buffers here closes the same gap for `main(string[] args)` and for a
+  // parameterless `main` that reads `env.args()`.
+  auto shutdown = ensure_runtime_fn(
+      module, builder, "nrq_runtime_shutdown",
+      mlir::LLVM::LLVMVoidType::get(ctx), {});
+  builder.create<mlir::LLVM::CallOp>(loc, shutdown, mlir::ValueRange{});
+
   builder.create<mlir::func::ReturnOp>(loc, mlir::ValueRange{exit_code});
   return true;
 }
