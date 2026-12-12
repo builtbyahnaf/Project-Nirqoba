@@ -40,6 +40,87 @@ def run_command(cmd, cwd=None, stdin_text=None, env_overrides=None):
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def vulkan_driver_available():
+    """True when this machine can create a Vulkan instance with a device.
+
+    The loader alone is not enough: it also needs at least one installed
+    driver. CI runners ship the loader but no GPU, so the Vulkan fixture skips
+    there instead of reporting the missing driver as a language failure. The
+    probe asks the loader for an instance and counts the physical devices,
+    which is exactly what the fixture needs before it can continue.
+    """
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    VK_STRUCTURE_TYPE_APPLICATION_INFO = 0
+    VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO = 1
+    VK_SUCCESS = 0
+
+    class VkApplicationInfo(ctypes.Structure):
+        _fields_ = [
+            ("sType", ctypes.c_int),
+            ("pNext", ctypes.c_void_p),
+            ("pApplicationName", ctypes.c_char_p),
+            ("applicationVersion", ctypes.c_uint32),
+            ("pEngineName", ctypes.c_char_p),
+            ("engineVersion", ctypes.c_uint32),
+            ("apiVersion", ctypes.c_uint32),
+        ]
+
+    class VkInstanceCreateInfo(ctypes.Structure):
+        _fields_ = [
+            ("sType", ctypes.c_int),
+            ("pNext", ctypes.c_void_p),
+            ("flags", ctypes.c_uint32),
+            ("pApplicationInfo", ctypes.POINTER(VkApplicationInfo)),
+            ("enabledLayerCount", ctypes.c_uint32),
+            ("ppEnabledLayerNames", ctypes.c_void_p),
+            ("enabledExtensionCount", ctypes.c_uint32),
+            ("ppEnabledExtensionNames", ctypes.c_void_p),
+        ]
+
+    try:
+        loader = ctypes.WinDLL("vulkan-1.dll")
+    except OSError:
+        return False
+    create_instance = loader.vkCreateInstance
+    create_instance.argtypes = [ctypes.POINTER(VkInstanceCreateInfo),
+                                ctypes.c_void_p,
+                                ctypes.POINTER(ctypes.c_void_p)]
+    create_instance.restype = ctypes.c_int
+    destroy_instance = loader.vkDestroyInstance
+    destroy_instance.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    destroy_instance.restype = None
+
+    application = VkApplicationInfo(
+        VK_STRUCTURE_TYPE_APPLICATION_INFO, None, b"nirqoba-test-probe", 1,
+        b"nirqoba", 1, 0)
+    create_info = VkInstanceCreateInfo(
+        VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, None, 0,
+        ctypes.pointer(application), 0, None, 0, None)
+    instance = ctypes.c_void_p()
+    if create_instance(ctypes.byref(create_info), None,
+                       ctypes.byref(instance)) != VK_SUCCESS:
+        return False
+    try:
+        get_proc = loader.vkGetInstanceProcAddr
+        get_proc.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        get_proc.restype = ctypes.c_void_p
+        address = get_proc(instance, b"vkEnumeratePhysicalDevices")
+        if not address:
+            return False
+        enumerate_devices = ctypes.CFUNCTYPE(
+            ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_void_p)(address)
+        count = ctypes.c_uint32(0)
+        if enumerate_devices(instance, ctypes.byref(count), None) != VK_SUCCESS:
+            return False
+        return count.value > 0
+    finally:
+        destroy_instance(instance, None)
+
+
 def find_llvm_profdata(compiler_exe):
     """Locates llvm-profdata next to the compiler or in the packaged toolchain."""
     candidates = [
@@ -355,6 +436,11 @@ def run_case(case_dir, compiler_exe, temp_dir):
         return run_pgo_roundtrip(case_dir, source_file, compiler_exe, temp_dir, spec)
     if mode == "pgo_sample":
         return run_pgo_sample(case_dir, source_file, compiler_exe, temp_dir, spec)
+
+    if spec.get("requires_vulkan") and not vulkan_driver_available():
+        return None, (
+            "skipped: no Vulkan ICD is installed on this machine, so the "
+            "fixture cannot create an instance or a device")
 
     for pre_cmd in spec.get("pre_run", []):
         resolved_cmd = [sys.executable if tok == "{python}" else tok for tok in pre_cmd]
