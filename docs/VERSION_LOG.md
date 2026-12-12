@@ -12,6 +12,34 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.0-stable
+
+### Summary of Changes (since `0.998-prerelease`)
+
+Release label `0.998-prerelease` -> `1.0-stable`. The audit closure pass: the
+remaining Critical findings of `reports/nirqoba_audit_report.md` are either
+fixed or shown to be closed at this revision.
+
+#### TIR: Borrow Flow
+
+- **`BorrowFlow.cpp`** - a borrow now survives an element pointer
+  (`GetElementPtr`, `SoaColumnPtr`), a packed struct or tuple (`AggregatePack`),
+  an enum value (`AdtConstruct`) and a closure environment (`ClosureNew`), so a
+  write to the borrowed object is reported while the borrow is still in use
+  behind any of them. A write through the borrowed storage itself stays
+  accepted, because that write is the borrow in use and not a second name for
+  the storage - `drop.in_place(&x[i])` hands its own element to the drop.
+
+#### TIR: Verifier
+
+- **`IR.h`, `Verifier.cpp`** - the value record accessors answer with a default
+  for an id that was never allocated, `aggregate_elements` join the operand
+  range check, and an operation that names an undefined value is not checked
+  further, so a malformed module is diagnosed instead of indexing past the
+  value records.
+
+---
+
 ## Version 0.998-prerelease
 
 ### Summary of Changes (since `0.997-prerelease`)
