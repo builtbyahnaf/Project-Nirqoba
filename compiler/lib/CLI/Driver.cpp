@@ -22,11 +22,12 @@ namespace {
 namespace fs = filesystem;
 
 static void print_version() {
-  cout << "Nirqoba compiler version " << NIRQOBA_VERSION_LABEL
-            << " (Phase " << NIRQOBA_PHASE << ")\n"
-            << "LLVM/MLIR: " << NIRQOBA_LLVM_VERSION << "\n"
-            << "Target: " << NIRQOBA_DEFAULT_TARGET_TRIPLE << "\n"
-            << "Build: " << NIRQOBA_BUILD_TYPE << "\n";
+  cout << "Nirqoba version " << NIRQOBA_VERSION_LABEL << "\n\n"
+            << "Copyright (c) Muhammad Tahmid Ahnaf\n\n"
+            << "This project is dual-licensed under both the MIT License and the "
+               "Apache License, Version 2.0 with LLVM Exceptions.\n\n"
+            << "Using LLVM/MLIR: version " << NIRQOBA_LLVM_VERSION << "\n"
+            << "Variant target: " << NIRQOBA_DEFAULT_TARGET_TRIPLE << "\n";
 }
 
 static void print_general_help() {
