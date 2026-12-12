@@ -157,6 +157,14 @@ string print_tir(const tir::Module& module, bool include_locations) {
           out << " " << value_name(op.lhs) << "[" << value_name(op.operand)
               << "] field=" << op.field_index;
           break;
+        case tir::OpKind::PackedArrayLoad:
+          out << " " << value_name(op.lhs) << "[" << value_name(op.operand)
+              << "] width=" << op.packed_bit_width << " : " << op.result.type.mangle();
+          break;
+        case tir::OpKind::PackedArrayStore:
+          out << " " << value_name(op.lhs) << "[" << value_name(op.operand)
+              << "] = " << value_name(op.rhs) << " width=" << op.packed_bit_width;
+          break;
         case tir::OpKind::SoaColumnPtr:
           out << " " << value_name(op.lhs) << "[" << value_name(op.operand)
               << "] field=" << op.field_index;

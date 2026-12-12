@@ -348,6 +348,18 @@ class Printer {
         out_ << "defer " << expression(deferred.expression()) << "\n";
         return;
       }
+      case Stmt::Kind::Resolve: {
+        const auto& resolve = static_cast<const ResolveStmt&>(statement);
+        indent();
+        out_ << "resolve " << expression(resolve.value()) << "\n";
+        return;
+      }
+      case Stmt::Kind::Fallback: {
+        const auto& fallback = static_cast<const FallbackStmt&>(statement);
+        indent();
+        out_ << "fallback " << expression(fallback.value()) << "\n";
+        return;
+      }
       case Stmt::Kind::TaskScope: {
         const auto& scope = static_cast<const TaskScopeStmt&>(statement);
         indent();

@@ -814,6 +814,17 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
         case tir::OpKind::AdtConstruct:
         case tir::OpKind::AdtTag:
         case tir::OpKind::AdtProject:
+        case tir::OpKind::PackedArrayLoad:
+        case tir::OpKind::PackedArrayStore:
+          // A packed element lives in the byte a plain load or store of the same
+          // array would touch, so the operation names storage the array
+          // operations already cover and needs no contract of its own.
+          break;
+        case tir::OpKind::VtableRef:
+          // The table is built at compile time, so the operation produces a
+          // pointer to immutable globals and moves no value across an ownership
+          // boundary.
+          break;
         case tir::OpKind::AggregateFieldDestroy:
           break;
         case tir::OpKind::ArrayAppend: {

@@ -3130,6 +3130,14 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       pop_scope();
       return;
     }
+    case Stmt::Kind::StreamFor: {
+      // The parser expands `await for` inside an async function, and semantic
+      // analysis rejects one that survives outside it, so a node that reaches
+      // lowering means the pipeline skipped that diagnostic.
+      diagnostics_.error(kUnresolvedSymbol, statement.location(),
+                         "internal: 'await for' reached TIR lowering unexpanded");
+      return;
+    }
     case Stmt::Kind::TaskScope: {
       const auto& scope = static_cast<const TaskScopeStmt&>(statement);
       tir::Op enter;

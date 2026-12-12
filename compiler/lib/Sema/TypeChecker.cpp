@@ -2935,7 +2935,6 @@ void TypeChecker::check_function(FunctionDecl& function) {
   // A foreign declaration has no body. Its parameters are a C ABI, not a
   // Nirqoba scope, so there is no scope to open and no cleanup to prove.
   if (function.is_external()) return;
-  const BlockStmt* previous_body = current_function_body_;
   current_function_body_ = &function.body();
   // Labels are function-scoped, so they are collected before the body is checked
   // rather than when their statement is reached.

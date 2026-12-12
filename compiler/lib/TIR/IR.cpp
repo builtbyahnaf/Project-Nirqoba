@@ -38,6 +38,8 @@ std::string_view op_name(OpKind kind) {
     case OpKind::Return: return "return";
     case OpKind::ArrayAlloca: return "array_alloca";
     case OpKind::GetElementPtr: return "gep";
+    case OpKind::PackedArrayLoad: return "packed_array_load";
+    case OpKind::PackedArrayStore: return "packed_array_store";
     case OpKind::AddressOf: return "address_of";
     case OpKind::SoaColumnPtr: return "soa_column_ptr";
     case OpKind::AggregatePack: return "aggregate_pack";
@@ -104,6 +106,8 @@ std::string_view cast_kind_name(CastKind kind) {
     case CastKind::ZExt: return "zext";
     case CastKind::SIToFP: return "sitofp";
     case CastKind::UIToFP: return "uitofp";
+    case CastKind::MinifloatEncode: return "minifloat_encode";
+    case CastKind::MinifloatDecode: return "minifloat_decode";
     case CastKind::FPToSI: return "fptosi";
     case CastKind::FPToUI: return "fptoui";
     case CastKind::FPExt: return "fpext";
