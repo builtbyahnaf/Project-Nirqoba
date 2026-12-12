@@ -1,0 +1,8 @@
+{
+  "mode": "build",
+  "args": ["--emit=llvm-raw"],
+  "expect_exit": 0,
+  "expect_ir_counts": {
+    "call i32 @nrq_file_text_release(ptr": 1
+  }
+}

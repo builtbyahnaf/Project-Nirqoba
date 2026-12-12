@@ -779,6 +779,108 @@ void TirBuilder::emit_all_end_borrows(tir::Function& function) {
   }
 }
 
+void TirBuilder::discard_temporary(const Expr& expression,
+                                   const tir::Value& value,
+                                   const SourceLocation& location,
+                                   tir::Function& function) {
+  if (!value.is_valid() || value.type.is_void()) return;
+  // A name, a field or an element denotes storage the enclosing binding still
+  // owns; only a produced value has no other owner to release it.
+  switch (expression.kind()) {
+    case Expr::Kind::Name:
+    case Expr::Kind::MemberAccess:
+    case Expr::Kind::Index:
+      return;
+    default:
+      break;
+  }
+  // Sema records what the expression produces; the TIR value record is only a
+  // fallback because an aggregate literal is packed with a plain value record.
+  // A non-owning category keeps its source alive, so there is nothing to end
+  // here. A trivially owned value may still carry a `Drop` type, which Sema
+  // classifies as Trivial because the value owns no buffer.
+  ValueOwnership ownership = expression.ownership();
+  if (ownership == ValueOwnership::Trivial) ownership = value.ownership;
+  if (ownership == ValueOwnership::Borrowed ||
+      ownership == ValueOwnership::MutableBorrowed ||
+      ownership == ValueOwnership::Weak || ownership == ValueOwnership::Raw ||
+      ownership == ValueOwnership::GcManaged ||
+      ownership == ValueOwnership::ArenaBound)
+    return;
+  const Type type = expression.type().is_valid() ? expression.type()
+                                                 : value.type;
+  const std::string user_drop = destructor_symbol_for(type);
+  const bool owns_resources = contains_owned_resource_tir(type);
+  const bool nested_drop = has_nested_destructor(type);
+  if (user_drop.empty() && !owns_resources && !nested_drop) return;
+
+  std::string release;
+  if (type.is_owned_string()) {
+    release = "file.free_text";
+  } else if (type.is_dynamic_array()) {
+    release = "nrq_array_free";
+  } else if (type.is_owned_array()) {
+    release = "array.owned_release";
+  } else if (type.is_soa()) {
+    release = "soa.owned_release";
+  } else if (type.is_shared_pointer()) {
+    release = "memory.shared_release";
+  } else if (type.is_owned_pointer()) {
+    release = type.is_resource_pointer()
+                  ? cleanup_for_resource_domain(type.resource_domain())
+                  : "memory.deallocate";
+  } else if (type.is_struct() || type.is_tuple() || type.is_adt() ||
+             type.is_array() || owns_resources || nested_drop) {
+    release = "aggregate.owned_drop";
+  }
+
+  // A user destructor takes the address of the value, so the temporary is
+  // spilled to a slot first. The slot is dead after this statement, and the
+  // destructor sees the same object its owner would have destroyed.
+  tir::Value target = value;
+  if (!user_drop.empty()) {
+    tir::Value slot = function.allocate_value(type);
+    tir::Op alloca_op;
+    alloca_op.kind = tir::OpKind::Alloca;
+    alloca_op.location = location;
+    alloca_op.result = slot;
+    alloca_op.slot_name = "$discard";
+    function.add_operation(std::move(alloca_op));
+    tir::Op store;
+    store.kind = tir::OpKind::Store;
+    store.location = location;
+    store.lhs = slot;
+    store.operand = value;
+    store.result = slot;
+    function.add_operation(std::move(store));
+    tir::Value address = function.allocate_value(Type::pointer_type(type));
+    tir::Op address_op;
+    address_op.kind = tir::OpKind::AddressOf;
+    address_op.location = location;
+    address_op.operand = slot;
+    address_op.result = address;
+    function.add_operation(std::move(address_op));
+    tir::Op call;
+    call.kind = tir::OpKind::Call;
+    call.location = location;
+    call.callee = user_drop;
+    call.arguments = {address};
+    function.add_operation(std::move(call));
+    // The destructor ran first, as it does for a binding; the field walk then
+    // releases whatever the value still owns.
+    if (release.empty()) return;
+    target = load_value(function, location, slot);
+  }
+  if (!release.empty()) {
+    tir::Op call;
+    call.kind = tir::OpKind::Call;
+    call.location = location;
+    call.callee = release;
+    call.arguments = {target};
+    function.add_operation(std::move(call));
+  }
+}
+
 void TirBuilder::register_obligation(const tir::Value& slot,
                                      const std::string& callee,
                                      const SourceLocation& location,
@@ -3200,16 +3302,8 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
     case Stmt::Kind::Expression: {
       const auto& expression_statement = static_cast<const ExprStmt&>(statement);
       const tir::Value value = lower_expression(expression_statement.expr(), function);
-      if (value.is_valid() && value.type.is_adt() &&
-          contains_owned_array(value.type) &&
-          expression_statement.expr().kind() != Expr::Kind::Name) {
-        tir::Op drop;
-        drop.kind = tir::OpKind::Call;
-        drop.location = expression_statement.location();
-        drop.callee = "aggregate.owned_drop";
-        drop.arguments = {value};
-        function.add_operation(std::move(drop));
-      }
+      discard_temporary(expression_statement.expr(), value,
+                        expression_statement.location(), function);
       return;
     }
   }

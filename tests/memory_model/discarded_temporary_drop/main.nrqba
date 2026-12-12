@@ -1,0 +1,22 @@
+// A discarded temporary still owns what it built. The expression statement that
+// throws away the value must run its `Drop` implementation before the next
+// statement, exactly like a named binding leaving its scope.
+struct Widget {
+    int size;
+}
+
+impl Drop for Widget {
+    void function drop() {
+        print(self.size);
+    }
+}
+
+Widget function make_widget(int size) {
+    return Widget { size: size };
+}
+
+int function main() {
+    make_widget(7);
+    let Widget kept = make_widget(9);
+    return 0;
+}

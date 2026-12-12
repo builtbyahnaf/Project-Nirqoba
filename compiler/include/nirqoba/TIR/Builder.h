@@ -267,6 +267,12 @@ class TirBuilder {
   };
   void emit_move(const tir::Value& source, tir::Function& function,
                  const SourceLocation& location, tir::Value& result);
+  // Releases the value an expression statement discards. A temporary is an
+  // owner like any binding: its `Drop`, owned buffer or managed field walk has
+  // to run before the next statement, because no binding will run it later.
+  void discard_temporary(const Expr& expression, const tir::Value& value,
+                         const SourceLocation& location,
+                         tir::Function& function);
   void emit_end_borrows(tir::Function& function);
   void emit_all_end_borrows(tir::Function& function);
   void register_obligation(const tir::Value& slot, const std::string& callee,
