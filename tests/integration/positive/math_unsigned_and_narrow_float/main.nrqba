@@ -1,0 +1,19 @@
+// Integer minimum/maximum follow the operand's signedness, an unsigned
+// absolute value is already non-negative, and a narrow float is widened before
+// it reaches a double-precision runtime entry point or the printer.
+int function main() {
+    let uint big = 4000000000 as uint;
+    let uint small = 5 as uint;
+    print(math.min(big, small));
+    print(math.max(big, small));
+    print(math.min(small, big));
+    print(math.max(small, big));
+    print(math.abs(-7));
+    print(math.abs(9 as uint));
+
+    let float16 half = 2.0 as float16;
+    print(half);
+    print(math.pow(half, 2.0));
+    print(math.pow(big, 1.0) as int64);
+    return 0;
+}

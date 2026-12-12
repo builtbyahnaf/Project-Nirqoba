@@ -8545,6 +8545,12 @@ class FunctionTranslator {
                     .getResult();
             return builder_.create<mlir::LLVM::ZExtOp>(loc, i64, bits32).getResult();
           }
+          if (val.getType().isF16()) {
+            mlir::Value bits16 =
+                builder_.create<mlir::LLVM::BitcastOp>(loc, builder_.getI16Type(), val)
+                    .getResult();
+            return builder_.create<mlir::LLVM::ZExtOp>(loc, i64, bits16).getResult();
+          }
           if (mlir::isa<mlir::IntegerType>(val.getType())) {
             const unsigned bits = val.getType().getIntOrFloatBitWidth();
             if (bits == 64) return val;
@@ -8576,6 +8582,12 @@ class FunctionTranslator {
                 builder_.create<mlir::LLVM::TruncOp>(loc, builder_.getI32Type(), bits)
                     .getResult();
             return builder_.create<mlir::LLVM::BitcastOp>(loc, dst_mlir, lo32).getResult();
+          }
+          if (dst_mlir.isF16()) {
+            mlir::Value lo16 =
+                builder_.create<mlir::LLVM::TruncOp>(loc, builder_.getI16Type(), bits)
+                    .getResult();
+            return builder_.create<mlir::LLVM::BitcastOp>(loc, dst_mlir, lo16).getResult();
           }
           if (dst_mlir.isInteger(1)) {
             mlir::Value zero = builder_.create<mlir::LLVM::ConstantOp>(
@@ -9627,6 +9639,14 @@ class FunctionTranslator {
           if (op.result.is_valid() && op.result.type.is_integer() && !args.empty()) {
             mlir::Type int_ty = args[0].getType();
             if (mlir::isa<mlir::IntegerType>(int_ty)) {
+              const bool signed_integer = op.arguments[0].type.is_signed_integer();
+              if (!signed_integer) {
+                // An unsigned value is already non-negative, so `abs` is the
+                // value itself. Comparing it signed would say "never negative"
+                // for the wrong reason and break for the high half of the range.
+                set(op.result, args[0]);
+                return true;
+              }
               mlir::Value zero = builder_.create<mlir::LLVM::ConstantOp>(
                   loc, int_ty, builder_.getIntegerAttr(int_ty, 0)).getResult();
               mlir::Value negative = builder_.create<mlir::LLVM::SubOp>(
@@ -9669,8 +9689,16 @@ class FunctionTranslator {
               args.size() == 2 &&
               mlir::isa<mlir::IntegerType>(args[0].getType()) &&
               args[0].getType() == args[1].getType()) {
-            const auto predicate = wants_minimum ? mlir::LLVM::ICmpPredicate::slt
-                                                 : mlir::LLVM::ICmpPredicate::sgt;
+            // `uint` values in the high half of their range are negative when
+            // read as signed, so the predicate has to follow the operand type.
+            const bool unsigned_operands =
+                op.arguments[0].type.is_unsigned_integer();
+            const auto predicate =
+                wants_minimum
+                    ? (unsigned_operands ? mlir::LLVM::ICmpPredicate::ult
+                                         : mlir::LLVM::ICmpPredicate::slt)
+                    : (unsigned_operands ? mlir::LLVM::ICmpPredicate::ugt
+                                         : mlir::LLVM::ICmpPredicate::sgt);
             mlir::Value chosen = builder_
                                      .create<mlir::LLVM::ICmpOp>(loc, predicate, args[0],
                                                                  args[1])
@@ -9701,21 +9729,45 @@ class FunctionTranslator {
             mlir::Value value = args[index];
             if (index < runtime_arg_tys.size() && value.getType() != runtime_arg_tys[index]) {
               mlir::Type target = runtime_arg_tys[index];
+              // The language operand type is the only place signedness survives;
+              // the MLIR integer type is signless. Every widening and every
+              // integer-to-float conversion has to consult it, or a negative
+              // value is zero-extended and an unsigned value is sign-extended.
+              const Type* source_type =
+                  index < op.arguments.size() ? &op.arguments[index].type : nullptr;
+              const bool signed_source =
+                  source_type != nullptr && source_type->is_signed_integer();
               if (value.getType().isInteger(1) && target.isInteger()) {
                 value = builder_.create<mlir::LLVM::ZExtOp>(loc, target, value).getResult();
               } else if (target.isInteger() &&
                          mlir::isa<mlir::IntegerType>(value.getType())) {
                 const unsigned source_width = value.getType().getIntOrFloatBitWidth();
                 const unsigned target_width = target.getIntOrFloatBitWidth();
-                if (source_width < target_width)
-                  value = builder_.create<mlir::LLVM::ZExtOp>(loc, target, value).getResult();
-                else
+                if (source_width < target_width) {
+                  value = signed_source
+                      ? builder_.create<mlir::LLVM::SExtOp>(loc, target, value).getResult()
+                      : builder_.create<mlir::LLVM::ZExtOp>(loc, target, value).getResult();
+                } else {
                   value = builder_.create<mlir::LLVM::TruncOp>(loc, target, value).getResult();
+                }
+              } else if (llvm::isa<mlir::FloatType>(target) &&
+                         llvm::isa<mlir::FloatType>(value.getType())) {
+                // A narrower float (f16/f32) passed to a double runtime entry
+                // point is a widening conversion, not an integer conversion.
+                const unsigned source_width = value.getType().getIntOrFloatBitWidth();
+                const unsigned target_width = target.getIntOrFloatBitWidth();
+                if (source_width < target_width) {
+                  value = builder_.create<mlir::LLVM::FPExtOp>(loc, target, value).getResult();
+                } else {
+                  value = builder_.create<mlir::LLVM::FPTruncOp>(loc, target, value).getResult();
+                }
               } else if (llvm::isa<mlir::FloatType>(target)) {
                 // The runtime's math entry points are double-precision, so an
                 // integer argument is converted here; passing i64 unchanged was
                 // an ABI violation at the call verifier.
-                value = builder_.create<mlir::LLVM::SIToFPOp>(loc, target, value).getResult();
+                value = signed_source
+                    ? builder_.create<mlir::LLVM::SIToFPOp>(loc, target, value).getResult()
+                    : builder_.create<mlir::LLVM::UIToFPOp>(loc, target, value).getResult();
               } else if (llvm::isa<mlir::FloatType>(value.getType()) &&
                          target.isInteger()) {
                 value = builder_.create<mlir::LLVM::FPToSIOp>(loc, target, value).getResult();
@@ -9810,9 +9862,16 @@ class FunctionTranslator {
         } else if (ty.is_char()) {
           builder_.create<nrq::PrintCharOp>(loc, val);
         } else if (ty.is_float()) {
-          mlir::Value f64_val = ty.is_f32()
-              ? builder_.create<mlir::LLVM::FPExtOp>(loc, builder_.getF64Type(), val).getResult()
-              : val;
+          // `float16` and `float` are narrower than the double the runtime
+          // printer takes. Only widening the f32 spelling left f16 reaching the
+          // op with the wrong operand type.
+          mlir::Value f64_val = val;
+          if (val.getType() != builder_.getF64Type()) {
+            f64_val = builder_
+                          .create<mlir::LLVM::FPExtOp>(
+                              loc, builder_.getF64Type(), val)
+                          .getResult();
+          }
           builder_.create<nrq::PrintF64Op>(loc, f64_val);
         } else if (ty.is_pointer()) {
           // §8.6: print the address and never dereference. The runtime prints NULL
@@ -9983,7 +10042,9 @@ class FunctionTranslator {
             loc, i64, count_words).getResult();
         mlir::Value row64 = row.getType().isInteger(64)
             ? row
-            : builder_.create<mlir::LLVM::SExtOp>(loc, i64, row).getResult();
+            : (op.operand.type.is_signed_integer()
+                   ? builder_.create<mlir::LLVM::SExtOp>(loc, i64, row).getResult()
+                   : builder_.create<mlir::LLVM::ZExtOp>(loc, i64, row).getResult());
         // Check the row against the container's own element count before any address
         // is formed. An out-of-range row would land inside another column, so this has
         // to fail ahead of the offset arithmetic rather than after it. The same guard
@@ -10028,7 +10089,9 @@ class FunctionTranslator {
         };
         mlir::Value index64 = index.getType().isInteger(64)
             ? index
-            : builder_.create<mlir::LLVM::SExtOp>(loc, i64, index).getResult();
+            : (op.operand.type.is_signed_integer()
+                   ? builder_.create<mlir::LLVM::SExtOp>(loc, i64, index).getResult()
+                   : builder_.create<mlir::LLVM::ZExtOp>(loc, i64, index).getResult());
         mlir::Value eight = constant(i64, 8);
         mlir::Value bit_offset = builder_.create<mlir::LLVM::MulOp>(
             loc, i64, index64, constant(i64, bits)).getResult();
@@ -10086,7 +10149,9 @@ class FunctionTranslator {
         };
         mlir::Value index64 = index.getType().isInteger(64)
             ? index
-            : builder_.create<mlir::LLVM::SExtOp>(loc, i64, index).getResult();
+            : (op.operand.type.is_signed_integer()
+                   ? builder_.create<mlir::LLVM::SExtOp>(loc, i64, index).getResult()
+                   : builder_.create<mlir::LLVM::ZExtOp>(loc, i64, index).getResult());
         mlir::Value eight = constant(i64, 8);
         mlir::Value bit_offset = builder_.create<mlir::LLVM::MulOp>(
             loc, i64, index64, constant(i64, bits)).getResult();
