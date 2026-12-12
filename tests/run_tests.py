@@ -81,10 +81,25 @@ def compiler_runtime_version(compiler_exe):
     code, out, _ = run_command([str(compiler_exe), "--version"])
     if code != 0:
         return None
-    match = re.search(r"version\s+(\S+)\s*\(Phase\s*(\d+)\)", out)
+    match = re.search(r"Nirqoba version\s+(\S+)", out)
     if not match:
         return None
-    return f"{match.group(1)}-phase{match.group(2)}"
+    label = match.group(1)
+    phase_match = re.search(r"\(Phase\s*(\d+)\)", out)
+    if phase_match:
+        return f"{label}-phase{phase_match.group(1)}"
+    # Recent `--version` output no longer prints the phase. Read it from the
+    # generated header next to the build output instead, so `{version}` keeps
+    # tracking the runtime's `<label>-phase<N>` string.
+    header = compiler_exe.resolve().parents[1] / "include" / "nirqoba" / "Version.h"
+    if header.exists():
+        header_match = re.search(
+            r'#define\s+NIRQOBA_PHASE\s+"(\d+)"',
+            header.read_text(encoding="utf-8", errors="replace"),
+        )
+        if header_match:
+            return f"{label}-phase{header_match.group(1)}"
+    return label
 
 
 def expand_version_tokens(value, version):
