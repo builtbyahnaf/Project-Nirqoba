@@ -1,6 +1,6 @@
 # 05: Backend and Linker Architecture
 
-**Current Release:** `0.991-prerelease` (LLVM/MLIR 23.1.4)
+**Current Release:** `1.0-stable` (LLVM/MLIR 23.1.4)
 
 ## 1. LLVM IR Emission & Debug Translation (`LLVMEmitter`)
 
@@ -9,7 +9,8 @@
 - **Production / Release Path (default, `--debug` omitted):** Calls `mlir::translateModuleToLLVMIR` directly without instantiating `llvm::DIBuilder` or creating debug metadata nodes (`!DICompileUnit`, `!DISubprogram`, `!dbg`), ensuring zero compile-time or runtime overhead on release builds.
 - **Debug Path (`--debug`):**
   - Captures per-function and per-instruction line/column locations preserved from MLIR (`createDIScopeForLLVMFuncOpPass(LineTablesOnly)`).
-  - Instantiates `llvm::DIBuilder` and creates a single canonical, relocatable `DICompileUnit` mapped to the primary `.nrqba` source file (`producer = "Nirqoba 0.991-prerelease"`).
+  - Instantiates `llvm::DIBuilder` and creates a single canonical, relocatable `DICompileUnit` mapped to the primary `.nrqba` source file (`producer = "Nirqoba <NIRQOBA_VERSION_LABEL>"`, taken from the build's version label).
+  - On a Windows target, adds the `CodeView` module flag (unless already present) so debug information is emitted as CodeView and Windows debuggers can obtain a `.pdb`.
   - Generates and attaches a `DISubprogram` to every defined `llvm::Function` and attaches scoped `!dbg` `DILocation` metadata to instructions (including synthetic instructions to satisfy LLVM's inlining/call-site verifier invariants).
   - Finalizes `DIBuilder` and validates the resulting module with `llvm::verifyModule`.
 
@@ -36,6 +37,7 @@
 - Discovers the MSVC toolset libraries (`VC\Tools\MSVC\<version>\lib\x64`) and Windows 10/11 SDK libraries (`ucrt\x64`, `um\x64`).
 - Links against `nirqoba_runtime.lib` on release builds, or `nirqoba_runtime_debug.lib` when `--debug-enabled` is specified, plus Windows CRT libraries (`msvcrt.lib`, `ucrt.lib`, `vcruntime.lib`, `kernel32.lib`).
 - Invokes the linker through `ProcessRunner` via Windows `CreateProcessW` with MSVC argument quoting for paths containing spaces.
+- Adds the runtime library directory to the linker search path, so opt-in static libraries (`nirqoba_sqlite`, `nirqoba_image`, `nirqoba_audio`, `nirqoba_font`) resolve by name when requested through `[build] link_libs` in `Nirqoba.toml` or `--link-lib`. They are never part of `nirqoba_runtime.lib`.
 
 ## 5. Artifact Lifetime
 

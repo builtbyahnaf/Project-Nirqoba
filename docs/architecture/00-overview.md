@@ -1,6 +1,6 @@
 # 00: Architecture Overview
 
-**Current Release:** `0.991-prerelease` (LLVM/MLIR 23.1.4, Windows x64 MSVC)
+**Current Release:** `1.0-stable` (LLVM/MLIR 23.1.4, Windows x64 MSVC)
 
 ## 1. Compiler Pipeline
 
@@ -46,6 +46,8 @@ ObjectEmitter (TargetMachine: portable / native / explicit)
 Native COFF Object (.obj)
       |
 Linker (lld-link / link.exe) + nirqoba_runtime.lib (or nirqoba_runtime_debug.lib)
+  + opt-in static libraries requested via `[build] link_libs` / `--link-lib`
+    (nirqoba_sqlite, nirqoba_image, nirqoba_audio, nirqoba_font)
       |
 Native Executable (.exe)
 ```
@@ -59,4 +61,4 @@ Each compiler stage has strict ownership and knowledge boundaries:
 - **Sema (`compiler/lib/Sema/`):** Resolves modules and symbols, monomorphizes generic types/functions/impls lazily, enforces OOP visibility (`public`/`private`), validates `register` non-escaping constraints, checks ownership/moves/borrows, and annotates AST types.
 - **TIR (`compiler/lib/TIR/`):** Target-independent typed IR carrying ownership categories, resource domains, lifetime relations, destruction obligations (`Drop` walks), borrow flow, escape analysis, and CDMM placement decisions.
 - **MLIR (`nrq` dialect & `compiler/lib/Lowering/`):** Encapsulates high-level Nirqoba semantics before lowering to the MLIR LLVM dialect. Preserves relocatable source locations strictly on debug builds.
-- **Backend & Linker (`compiler/lib/Backend/`, `compiler/lib/Driver/`):** `LLVMEmitter` translates MLIR to LLVM IR (attaching verified `DIBuilder` metadata under `--debug`), `Optimization` runs the LLVM PassBuilder pipeline, `ObjectEmitter` emits COFF objects, and `LinkerEnvironment` links against `nirqoba_runtime.lib` (or `nirqoba_runtime_debug.lib` under `--debug-enabled`) and Windows CRT libraries.
+- **Backend & Linker (`compiler/lib/Backend/`, `compiler/lib/Driver/`):** `LLVMEmitter` translates MLIR to LLVM IR (attaching verified `DIBuilder` metadata under `--debug`), `Optimization` runs the LLVM PassBuilder pipeline, `ObjectEmitter` emits COFF objects, and `LinkerEnvironment` links against `nirqoba_runtime.lib` (or `nirqoba_runtime_debug.lib` under `--debug-enabled`) and Windows CRT libraries. Opt-in third-party static libraries (`nirqoba_sqlite`, `nirqoba_image`, `nirqoba_audio`, `nirqoba_font`) live beside the runtime libraries and are linked only when a project or the command line asks for them, so a minimal program links none of them.
