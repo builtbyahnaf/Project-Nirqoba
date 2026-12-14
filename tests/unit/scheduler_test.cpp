@@ -433,11 +433,13 @@ int64_t multi_wait_fixed_step(void* raw) {
   return NRQ_TASK_STEP_COMPLETED;
 }
 
-static int g_frame_drops = 0;
+static std::atomic<int> g_frame_drops{0};
 
 void count_frame_drop(void* raw) {
   (void)raw;
-  ++g_frame_drops;
+  // The walk can run on a worker thread, not just the one that released the last
+  // reference, so the count is published atomically.
+  g_frame_drops.fetch_add(1, std::memory_order_release);
 }
 
 int64_t count_drop_step(void* raw) {
@@ -450,16 +452,27 @@ TEST(SchedulerTest, FrameDropWalkRunsWhenTheTaskIsDestroyed) {
   nrq_scheduler_shutdown();
   nrq_scheduler_configure(1, 0);
 
-  g_frame_drops = 0;
+  g_frame_drops.store(0, std::memory_order_relaxed);
   int64_t state = 7;
   void* handle = nrq_task_spawn_owning(&state, sizeof(state), &count_drop_step,
                                       &count_frame_drop, NRQ_TASK_POOL_CPU);
   ASSERT_EQ(nrq_task_await_sync(handle), int64_t{7});
   // Completion does not destroy the frame: the owner still holds the handle.
-  ASSERT_EQ(g_frame_drops, 0);
+  ASSERT_EQ(g_frame_drops.load(std::memory_order_acquire), 0);
 
+  // The step that completes the task publishes the terminal state before it
+  // drops the worker's own reference. Waking on that publication can therefore
+  // beat the worker to the reference count: this release then drops the owner's
+  // reference and the worker frees the frame a moment later. Wait for the walk
+  // instead of assuming the releasing thread is the one that runs it.
   nrq_task_release(handle);
-  ASSERT_EQ(g_frame_drops, 1);
+  int drops = 0;
+  for (int waited = 0; waited < 2000; ++waited) {
+    drops = g_frame_drops.load(std::memory_order_acquire);
+    if (drops != 0) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_EQ(drops, 1);
   nrq_scheduler_shutdown();
 }
 
