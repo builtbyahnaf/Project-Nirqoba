@@ -1,6 +1,6 @@
-# AGENTS.md: Writing Correct Nirqoba Code (`0.996-prerelease`)
+# CODING_AGENTS.md: Writing Correct Nirqoba Code (`1.0-stable`)
 
-> **Drop-In Companion:** Pair this file with [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md) (complete 15,000+ line reference with EBNF grammar, stdlib, Win32 & Vulkan APIs, diagnostics, and compiler-verified examples). For graphics APIs, see [win32-api-reference.md](win32-api-reference.md) and [vulkan-reference.md](vulkan-reference.md). Together with `SYNTAX_GUIDELINES.md`, these docs are self-contained for generating 100% valid Nirqoba `0.996-prerelease` code.
+> **Drop-In Companion:** Pair this file with [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md) (complete 15,000+ line reference with EBNF grammar, stdlib, Win32 & Vulkan APIs, diagnostics, and compiler-verified examples). For graphics APIs, see [win32-api-reference.md](win32-api-reference.md) and [vulkan-reference.md](vulkan-reference.md). Together with `SYNTAX_GUIDELINES.md`, these docs are self-contained for generating 100% valid Nirqoba `1.0-stable` code.
 
 ---
 

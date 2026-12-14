@@ -3,7 +3,7 @@
 
 > **Release:** `1.0-stable` (Phase 19, LLVM/MLIR 23.1.4)  
 > **Audience:** Human Developers & AI Coding Agents  
-> **Companion Drop-In File:** [docs/AGENTS.md](AGENTS.md)  
+> **Companion Drop-In File:** [docs/CODING_AGENTS.md](CODING_AGENTS.md)  
 > **Graphics References:** [docs/win32-api-reference.md](win32-api-reference.md) | [docs/vulkan-reference.md](vulkan-reference.md)  
 > **Verification Status:** Every grammar rule, standard library signature, Win32 & Vulkan binding, diagnostic code, and reference program in this document is verified against the `1.0-stable` compiler (`704/704` unit tests, `1,102/1,102` integration & memory-model tests).
 

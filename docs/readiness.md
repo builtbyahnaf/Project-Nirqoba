@@ -13,7 +13,7 @@
 >   - **Reference/borrow parameters & methods:** `borrow T`, `borrow mut T`, `impl` methods, traits, generics, and OOP encapsulation (`public`/`private`) are implemented.
 >   - **Multi-file projects, module aliasing, graphics & native FFI:** `Nirqoba.toml` projects (`nirqoba new`, `nirqoba test`, `[build] link_libs`), path import aliasing (`import "path/to/mod" as alias;`), `lib/std/env.nrqba`, `math` / `math3d`, `fs`, `random`, `terminal`, C FFI (`extern "C" __stdcall`/`__cdecl`, `@repr(C)`, opaque `ptr void` handles), `lib/win32/` 2D game engine, `lib/vulkan/` Vulkan 1.x 3D foundation, structured `async`/`await` concurrency, and `--debug` LLVM `DIBuilder` metadata (`DICompileUnit`, `DISubprogram`, `!dbg`) are implemented.
 > - **Runtime Hardening:** `KD-001` (headerless mark-loss race) and `KD-002` (H0 TLAB performance inversion) are resolved and gate-verified in `0.957-beta` (see [KNOWN_DEFECTS.md](KNOWN_DEFECTS.md)).
-> - **Authoritative Syntax & API References:** See [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md), [AGENTS.md](AGENTS.md), [win32-api-reference.md](win32-api-reference.md), and [vulkan-reference.md](vulkan-reference.md).
+> - **Authoritative Syntax & API References:** See [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md), [CODING_AGENTS.md](CODING_AGENTS.md), [win32-api-reference.md](win32-api-reference.md), and [vulkan-reference.md](vulkan-reference.md).
 >
 > **Historical Baseline Below:** Sections 1–9 preserve the original Phase 6
 > (`0.266-beta` / `0.571-beta`) readiness corpus and microbenchmarks as a

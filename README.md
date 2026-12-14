@@ -27,7 +27,7 @@ Rather than forcing developers to compromise between productive high-level synta
 
 > **Writing Nirqoba code (Humans & AI Agents):**
 > - Complete Language & Syntax Reference: [docs/SYNTAX_GUIDELINES.md](docs/SYNTAX_GUIDELINES.md)
-> - Drop-in AI Coding Agent Rules: [docs/AGENTS.md](docs/AGENTS.md)
+> - Drop-in AI Coding Agent Rules: [docs/CODING_AGENTS.md](docs/CODING_AGENTS.md)
 > - Native Win32 & 2D Game Engine Guide: [docs/win32-game-engine.md](docs/win32-game-engine.md)
 > - Win32 API Reference: [docs/win32-api-reference.md](docs/win32-api-reference.md)
 > - Vulkan 1.x 3D API Reference: [docs/vulkan-reference.md](docs/vulkan-reference.md)
@@ -228,7 +228,7 @@ Project-Nirqoba/
 ├── benchmarks/              # Comparative stress test suites (vs C, C++, Rust, Java, Python, JS)
 ├── docs/                    # Language reference, AI agent guide, Win32/Vulkan API refs, VERSION_LOG
 │   ├── SYNTAX_GUIDELINES.md # Comprehensive human & AI language/syntax reference (15,000+ lines)
-│   ├── AGENTS.md            # Drop-in coding guide for AI agents writing Nirqoba
+│   ├── CODING_AGENTS.md     # Drop-in coding guide for AI agents writing Nirqoba
 │   ├── win32-game-engine.md # Native Win32 & 2D game engine walkthrough
 │   ├── win32-api-reference.md # Complete lib/win32 FFI, types & PixelBuffer API reference
 │   ├── vulkan-reference.md  # Complete lib/vulkan & math3d hardware 3D API reference
@@ -322,7 +322,7 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 ## Documentation Index
 
 - **[docs/SYNTAX_GUIDELINES.md](docs/SYNTAX_GUIDELINES.md)**: Complete Nirqoba syntax, type system, memory model, stdlib, concurrency, FFI, and idioms reference for humans and AI agents.
-- **[docs/AGENTS.md](docs/AGENTS.md)**: Concise drop-in instruction guide for AI coding agents generating Nirqoba code.
+- **[docs/CODING_AGENTS.md](docs/CODING_AGENTS.md)**: Concise drop-in instruction guide for AI coding agents generating Nirqoba code.
 - **[docs/win32-game-engine.md](docs/win32-game-engine.md)**: Native Win32 application & 2D game engine walkthrough.
 - **[docs/win32-api-reference.md](docs/win32-api-reference.md)**: Complete Win32 FFI bindings, `@repr(C)` structs, `NativeWindow`, `Timer`, and `PixelBuffer` API reference.
 - **[docs/vulkan-reference.md](docs/vulkan-reference.md)**: Hardware-accelerated Vulkan 1.x 3D foundation, dynamic loader, swapchain, SPIR-V pipeline, and `math3d` API reference.
