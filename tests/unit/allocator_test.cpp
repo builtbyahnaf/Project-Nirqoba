@@ -128,6 +128,44 @@ void custom_destroy(void* context) {
   static_cast<CustomAllocatorState*>(context)->destroyed = true;
 }
 
+// Hands out one fixed buffer for two request sizes, so a reallocation and a
+// concurrent release can name the same address without a real heap reusing it.
+struct RecycledAddressState {
+  std::mutex mutex;
+  std::condition_variable condition;
+  void* shared = nullptr;
+  bool retire_entered = false;
+  bool retire_release = false;
+  bool grow_deallocated = false;
+};
+
+void* recycled_address_allocate(void* context, size_t bytes,
+                                size_t alignment) {
+  auto* state = static_cast<RecycledAddressState*>(context);
+  if (bytes == 64 || bytes == 256) return state->shared;
+  return _aligned_malloc(bytes, std::max(alignment, sizeof(void*)));
+}
+
+void recycled_address_deallocate(void* context, void* pointer, size_t,
+                                 size_t) {
+  auto* state = static_cast<RecycledAddressState*>(context);
+  if (pointer != state->shared) {
+    _aligned_free(pointer);
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      state->grow_deallocated = true;
+    }
+    state->condition.notify_all();
+    return;
+  }
+  std::unique_lock<std::mutex> lock(state->mutex);
+  if (!state->retire_entered) {
+    state->retire_entered = true;
+    state->condition.notify_all();
+    state->condition.wait(lock, [&] { return state->retire_release; });
+  }
+}
+
 }  // namespace
 
 TEST(AllocatorTest, StrategiesHonorAlignmentAndLifecycle) {
@@ -353,6 +391,55 @@ TEST(AllocatorTest, ReallocationDoesNotHoldTheGlobalAllocatorRegistryLock) {
   nrq_memory_deallocate_checked(new_pointer);
   ASSERT_EQ(nrq_allocator_destroy(allocator), int32_t{1});
   ASSERT_EQ(nrq_allocator_destroy(unrelated), int32_t{1});
+}
+
+TEST(AllocatorTest, ReallocationWaitsForARecycledAddressThatIsStillRetiring) {
+  RecycledAddressState state;
+  void* shared = _aligned_malloc(4096, 64);
+  ASSERT_NE(shared, nullptr);
+  state.shared = shared;
+  const NrqCustomAllocatorVTable callbacks{
+      &state, recycled_address_allocate, recycled_address_deallocate, nullptr};
+  // Two allocator instances share the callbacks but keep separate live sets, so
+  // each can legitimately name `shared`: the retiring block of one is the
+  // reallocation result of the other.
+  void* retiring_allocator = nrq_allocator_create_custom(&callbacks);
+  void* growing_allocator = nrq_allocator_create_custom(&callbacks);
+  ASSERT_NE(retiring_allocator, nullptr);
+  ASSERT_NE(growing_allocator, nullptr);
+
+  void* retiring = nrq_memory_allocate_from(retiring_allocator, 64, 64);
+  ASSERT_EQ(retiring, shared);
+  void* growing = nrq_memory_allocate_from(growing_allocator, 128, 64);
+  ASSERT_NE(growing, nullptr);
+  ASSERT_NE(growing, shared);
+
+  std::thread release_thread([&] { nrq_memory_deallocate_checked(retiring); });
+  {
+    std::unique_lock<std::mutex> lock(state.mutex);
+    state.condition.wait(lock, [&] { return state.retire_entered; });
+  }
+
+  std::atomic<void*> replacement = nullptr;
+  std::thread grow_thread(
+      [&] { replacement = nrq_memory_reallocate(growing, 256); });
+  // The reallocation has now released its source block and is about to claim
+  // `shared` in the registry. `retiring` still owns the record there, so the
+  // claim has to wait for the release below instead of reporting a conflict.
+  {
+    std::unique_lock<std::mutex> lock(state.mutex);
+    state.condition.wait(lock, [&] { return state.grow_deallocated; });
+    state.retire_release = true;
+  }
+  state.condition.notify_all();
+  release_thread.join();
+  grow_thread.join();
+
+  ASSERT_EQ(replacement.load(), shared);
+  nrq_memory_deallocate_checked(shared);
+  ASSERT_EQ(nrq_allocator_destroy(retiring_allocator), int32_t{1});
+  ASSERT_EQ(nrq_allocator_destroy(growing_allocator), int32_t{1});
+  _aligned_free(shared);
 }
 
 TEST(AllocatorTest, AllocatorStatisticsDoNotHoldTheGlobalRegistryLock) {
