@@ -1893,6 +1893,26 @@ AllocationShard& shard_for(const void* pointer) {
   return allocation_shards[value & (kAllocationShardCount - 1)];
 }
 
+// Claims `pointer` for `owner`, waiting while a retiring record still names it.
+//
+// A release hands the storage back to its allocator first and erases the
+// ownership record afterwards, both while serialized by the shard lock. Between
+// those two steps another thread can legitimately be handed the same address,
+// so the record it finds is not a live allocation: it is a record whose release
+// is in flight. Waiting for that release keeps ordinary address reuse from
+// looking like a conflict. A record that is *not* retiring means the address
+// really is still owned by someone else, and insertion fails.
+bool claim_allocation_locked(AllocationShard& shard,
+                             std::unique_lock<std::mutex>& lock, void* pointer,
+                             AllocationOwner owner) {
+  for (;;) {
+    auto* existing = shard.allocations.find(pointer);
+    if (!existing) return shard.allocations.insert(pointer, owner);
+    if (!existing->owner.operation_in_flight) return false;
+    shard.changed.wait(lock);
+  }
+}
+
 template <typename Visitor>
 void visit_all_allocations_locked(Visitor&& visitor) {
   std::array<std::unique_lock<std::mutex>, kAllocationShardCount> locks;
@@ -2408,13 +2428,8 @@ static void* allocate_with_allocator(Allocator* allocator, size_t bytes,
   AllocationShard& shard = shard_for(pointer);
   try {
     std::unique_lock<std::mutex> lock(shard.mutex);
-    auto* existing = shard.allocations.find(pointer);
-    while (existing && existing->owner.operation_in_flight) {
-      shard.changed.wait(lock);
-      existing = shard.allocations.find(pointer);
-    }
-    if (!shard.allocations.insert(
-            pointer, AllocationOwner{allocator, bytes, alignment}))
+    if (!claim_allocation_locked(
+            shard, lock, pointer, AllocationOwner{allocator, bytes, alignment}))
       nrq_runtime_fatal("allocator returned an address that is already live");
     record_allocation_profile(bytes);
   } catch (...) {
@@ -2444,9 +2459,10 @@ void* nrq_memory_allocate(size_t bytes, size_t alignment) {
             thread_default_allocation_cache.take(bytes, alignment)) {
       AllocationShard& shard = shard_for(cached);
       try {
-        std::lock_guard<std::mutex> lock(shard.mutex);
-        if (!shard.allocations.insert(
-                cached, AllocationOwner{&default_allocator, bytes, alignment}))
+        std::unique_lock<std::mutex> lock(shard.mutex);
+        if (!claim_allocation_locked(
+                shard, lock, cached,
+                AllocationOwner{&default_allocator, bytes, alignment}))
           nrq_runtime_fatal("allocator cache returned an already-live address");
         record_allocation_profile(bytes);
         return cached;
@@ -2940,28 +2956,36 @@ void* nrq_memory_reallocate(void* pointer, size_t bytes) {
   }
 
   AllocationShard& new_shard = shard_for(replacement);
-  std::unique_lock<std::mutex> first(old_shard.mutex, std::defer_lock);
-  std::unique_lock<std::mutex> second(new_shard.mutex, std::defer_lock);
-  if (&old_shard == &new_shard) {
-    first.lock();
-  } else if (&old_shard < &new_shard) {
-    first.lock();
-    second.lock();
-  } else {
-    second.lock();
-    first.lock();
-  }
-
-  auto* found = old_shard.allocations.find(pointer);
-  if (!found || !found->owner.operation_in_flight)
-    nrq_runtime_fatal("allocator ownership changed during reallocation");
   if (replacement == pointer) {
+    // The allocator resized the block in place, so only the recorded size and
+    // alignment change; the in-flight record already names the right address.
+    std::lock_guard<std::mutex> lock(old_shard.mutex);
+    auto* found = old_shard.allocations.find(pointer);
+    if (!found || !found->owner.operation_in_flight)
+      nrq_runtime_fatal("allocator ownership changed during reallocation");
     found->owner = AllocationOwner{allocator, bytes, alignment};
+    old_shard.changed.notify_all();
   } else {
-    old_shard.allocations.erase(pointer);
-    if (!new_shard.allocations.insert(
-            replacement, AllocationOwner{allocator, bytes, alignment}))
-      nrq_runtime_fatal("allocator reallocation returned an already-live address");
+    {
+      std::lock_guard<std::mutex> lock(old_shard.mutex);
+      auto* found = old_shard.allocations.find(pointer);
+      if (!found || !found->owner.operation_in_flight)
+        nrq_runtime_fatal("allocator ownership changed during reallocation");
+      old_shard.allocations.erase(pointer);
+      old_shard.changed.notify_all();
+    }
+    // The allocator released the source block before returning, so the
+    // replacement address may still carry the retiring record of the release
+    // that freed it. Shards are claimed one at a time: the source record is
+    // already gone, and holding two shard locks across a wait would only
+    // serialize unrelated release traffic.
+    std::unique_lock<std::mutex> claim(new_shard.mutex);
+    if (!claim_allocation_locked(
+            new_shard, claim, replacement,
+            AllocationOwner{allocator, bytes, alignment}))
+      nrq_runtime_fatal(
+          "allocator reallocation returned an already-live address");
+    new_shard.changed.notify_all();
   }
   if (memory_profiler_enabled.load(std::memory_order_relaxed)) {
     std::lock_guard<std::mutex> profile_lock(memory_profile_mutex);
@@ -2982,10 +3006,6 @@ void* nrq_memory_reallocate(void* pointer, size_t bytes) {
           memory_profile.largest_allocation, static_cast<uint64_t>(bytes));
     }
   }
-  old_shard.changed.notify_all();
-  if (&old_shard != &new_shard) new_shard.changed.notify_all();
-  if (second.owns_lock()) second.unlock();
-  first.unlock();
 
   return replacement;
 }
