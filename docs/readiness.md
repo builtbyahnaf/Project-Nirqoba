@@ -1,10 +1,10 @@
 # Language Readiness Audit and Benchmark
 
-> **Prerelease Status (`0.996-prerelease`, 2026-12-07):** Nirqoba has advanced
-> past the historical Phase 6 readiness audit recorded below and is now a
-> feature-complete prerelease entering Factory QA ahead of `v1.0-stable`.
+> **Release Status (`1.0-stable`, 2026-12-12):** Nirqoba has advanced
+> past the historical Phase 6 readiness audit recorded below and is now the
+> audited stable release cut on 2026-12-12.
 >
-> - **Verification Gates:** **613 / 613** C++ unit tests passing; **1,041 / 1,041**
+> - **Verification Gates:** **704 / 704** C++ unit tests passing; **1,102 / 1,102**
 >   end-to-end integration and memory-model tests passing (0 failed, 0 skipped).
 > - **All Historical Gap Probes Resolved:**
 >   - **Error handling:** `Result<T, E>`, `Option<T>`, and `attempt` blocks are implemented (`lib/std/result.nrqba`, `lib/std/option.nrqba`).
@@ -19,8 +19,8 @@
 > (`0.266-beta` / `0.571-beta`) readiness corpus and microbenchmarks as a
 > historical record of early bring-up.
 
-**Prerelease date:** 2026-12-07
-**Current Compiler:** Nirqoba `0.996-prerelease` (Phase 19), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
+**Release date:** 2026-12-12
+**Current Compiler:** Nirqoba `1.0-stable` (Phase 19), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
 **Historical Audit Compiler:** Nirqoba `0.266-beta` -> `0.571-beta` (MMM Phase 5)
 **Build:** RelWithDebInfo (`build/msvc-dev`)
 **Host:** Windows x64, Intel Family 6 Model 154, 8+ logical cores

@@ -14,7 +14,7 @@
 <p align="center">
   <strong>Current Release:</strong> <code>1.0-stable</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
-  <strong>Verification:</strong> 699/699 Unit Tests &middot; 1,094/1,094 Integration &amp; Memory-Model Tests
+  <strong>Verification:</strong> 704/704 Unit Tests &middot; 1,102/1,102 Integration &amp; Memory-Model Tests
 </p>
 
 ---
@@ -198,7 +198,7 @@ Current active release: **`1.0-stable`** (First stable release: the language, ru
 | **0.996-prerelease** | `lib/vulkan/` Vulkan 1.x 3D foundation, `math3d`, `win32_vulkan` surface bridge, `PixelBuffer.present_scaled`/`data_mut`, module import aliasing (`as alias`) | Completed |
 | **0.997-prerelease** | SQLite, JSON, image decoding, polyphonic audio, TrueType fonts, path/fs/string/time/random stdlib, opt-in static libraries | Completed |
 | **0.998-prerelease** | Whole-codebase audit correctness pass across parser, Sema, TIR, lowering, runtime, stdlib, installer, and Vulkan (hardened uninstaller/installer, Vulkan handle rollback and minimized-window swapchain recovery) | Completed |
-| **1.0-stable** | Audit closure pass (borrow flow, verifier), 699 unit + 1,094 integration tests, Windows installer | **Released** |
+| **1.0-stable** | Audit closure pass (borrow flow, verifier), 704 unit + 1,102 integration tests, Windows installer | **Released** |
 | **Post-v1.0** | Native CodeView/PDB emission, tensors & autodiff graphs, GPU compute runtime, Linux/macOS targets | Planned |
 
 ---
@@ -220,7 +220,7 @@ Project-Nirqoba/
 │   ├── audio/               # Opt-in polyphonic game audio (AudioEngine, Sound)
 │   ├── win32/               # Native Win32 windowing, GDI PixelBuffer, QPC Timer, audio, win32_vulkan bridge
 │   └── vulkan/              # Vulkan 1.x types, dynamic loader, swapchain, SPIR-V pipeline, vulkan-1.lib
-├── tests/                   # Test suites (699 C++ unit tests + 1,094 integration & memory-model cases)
+├── tests/                   # Test suites (704 C++ unit tests + 1,102 integration & memory-model cases)
 │   ├── unit/                # GoogleTest unit test suite
 │   ├── integration/         # End-to-end positive, negative, MLIR, CLI, PGO, and project tests
 │   ├── memory_model/        # Ownership, borrow, arena, pool, shared, manual, and GC contract tests
@@ -258,7 +258,7 @@ Project-Nirqoba/
 # Build compiler and runtime in RelWithDebInfo
 .\scripts\build.ps1 -Configuration RelWithDebInfo
 
-# Run all 699 C++ unit tests and 1,094 integration & memory-model tests
+# Run all 704 C++ unit tests and 1,102 integration & memory-model tests
 .\scripts\test.ps1 -Configuration RelWithDebInfo
 ```
 
