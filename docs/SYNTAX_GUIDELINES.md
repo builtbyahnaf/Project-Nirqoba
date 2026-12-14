@@ -1,11 +1,11 @@
 <a id="nirqoba-syntax-guidelines--complete-language-reference"></a>
 # Nirqoba Syntax Guidelines: Complete Language Reference
 
-> **Release:** `0.996-prerelease` (Phase 19, LLVM/MLIR 23.1.4)  
+> **Release:** `1.0-stable` (Phase 19, LLVM/MLIR 23.1.4)  
 > **Audience:** Human Developers & AI Coding Agents  
 > **Companion Drop-In File:** [docs/AGENTS.md](AGENTS.md)  
 > **Graphics References:** [docs/win32-api-reference.md](win32-api-reference.md) | [docs/vulkan-reference.md](vulkan-reference.md)  
-> **Verification Status:** Every grammar rule, standard library signature, Win32 & Vulkan binding, diagnostic code, and reference program in this document is verified against the `0.996-prerelease` compiler (`613/613` unit tests, `1,041/1,041` integration & memory-model tests).
+> **Verification Status:** Every grammar rule, standard library signature, Win32 & Vulkan binding, diagnostic code, and reference program in this document is verified against the `1.0-stable` compiler (`704/704` unit tests, `1,102/1,102` integration & memory-model tests).
 
 ---
 
@@ -162,7 +162,7 @@
 
 > **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Next: Part 1: Lexical Structure](#part-1)
 
-This cheat sheet gives humans and AI coding agents an instant 60-second overview of Nirqoba `0.991-prerelease` syntax. Every construct below is valid in the `0.991-prerelease` compiler.
+This cheat sheet gives humans and AI coding agents an instant 60-second overview of Nirqoba `1.0-stable` syntax. Every construct below is valid in the `1.0-stable` compiler.
 
 <a id="s0-1"></a>
 ### 0.1 Core Syntax at a Glance
@@ -571,7 +571,7 @@ int function main() {
 
 > **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 2](#part-2) | [Next: Part 4: Variables, Mutability & `register`](#part-4)
 
-Nirqoba `0.991-prerelease` features a strictly typed numeric hierarchy with **zero implicit numeric conversions**, arbitrary bit-width integers, IEEE floats, quantized ML floats, and 1.58-bit ternary values.
+Nirqoba `1.0-stable` features a strictly typed numeric hierarchy with **zero implicit numeric conversions**, arbitrary bit-width integers, IEEE floats, quantized ML floats, and 1.58-bit ternary values.
 
 <a id="s3-1"></a>
 ### 3.1 Standard & Machine-Word Integer Types
@@ -1984,7 +1984,7 @@ int function main() {
 
 Growable owned dynamic array `List<T>` with `Drop` element teardown.
 
-**Authoritative Standard Library Source (`0.991-prerelease`):**
+**Authoritative Standard Library Source (`1.0-stable`):**
 
 ```nirqoba
 module list;
@@ -2119,7 +2119,7 @@ option.Option<int> function list_index_of<T>(borrow ptr List<T> list, T value) {
 
 Open-addressed generic hash map `HashMap<K, V>` with `Drop` key/value teardown and hash helpers.
 
-**Authoritative Standard Library Source (`0.991-prerelease`):**
+**Authoritative Standard Library Source (`1.0-stable`):**
 
 ```nirqoba
 module hashmap;
@@ -2337,7 +2337,7 @@ int function hash_owned_text(borrow ptr string_owned value) {
 
 Generic hash set `Set<T>` with `Drop` element teardown.
 
-**Authoritative Standard Library Source (`0.991-prerelease`):**
+**Authoritative Standard Library Source (`1.0-stable`):**
 
 ```nirqoba
 module set;
@@ -2472,7 +2472,7 @@ int function set_capacity<T>(borrow ptr Set<T> set) {
 
 Convenience string-keyed wrapper over `hashmap.HashMap<string, V>`.
 
-**Authoritative Standard Library Source (`0.991-prerelease`):**
+**Authoritative Standard Library Source (`1.0-stable`):**
 
 ```nirqoba
 module text_map;
@@ -2521,7 +2521,7 @@ int function text_map_len<V>(borrow ptr hashmap.HashMap<string, V> map) {
 
 Owned/borrowed UTF-8 string utilities (`split`, `join`, `to_lower`, `to_upper`, `starts_with`, `ends_with`, `replace`, `code_points`).
 
-**Authoritative Standard Library Source (`0.991-prerelease`):**
+**Authoritative Standard Library Source (`1.0-stable`):**
 
 ```nirqoba
 module string;
@@ -2629,7 +2629,7 @@ list.List<int> function code_points(string text) {
 
 RAII `File` handle with `Drop` + `Result`-returning filesystem operations (`remove`, `rename`, `mkdir`, `list_dir`, `metadata`).
 
-**Authoritative Standard Library Source (`0.991-prerelease`):**
+**Authoritative Standard Library Source (`1.0-stable`):**
 
 ```nirqoba
 module file;
@@ -2767,7 +2767,7 @@ result.Result<Metadata, int> function metadata(string path) {
 
 Process environment: `env.args() -> List<string_owned>`, `env.var(name) -> Result<string_owned, int>`, `env.exit(code)`.
 
-**Authoritative Standard Library Source (`0.991-prerelease`):**
+**Authoritative Standard Library Source (`1.0-stable`):**
 
 ```nirqoba
 module env;
@@ -2820,7 +2820,7 @@ public result.Result<string_owned, int> function var(string name) {
 
 Canonical `Option<T>` (`Some(T)`, `None`) and `option_unwrap_or<T>`.
 
-**Authoritative Standard Library Source (`0.991-prerelease`):**
+**Authoritative Standard Library Source (`1.0-stable`):**
 
 ```nirqoba
 // A value that may be absent. The collections answer lookups with this enum, so a
@@ -2845,7 +2845,7 @@ T function option_unwrap_or<T>(Option<T> value, T fallback) {
 
 Canonical `Result<T, E>` (`Ok(T)`, `Err(E)`) and `result_unwrap_or<T, E>`.
 
-**Authoritative Standard Library Source (`0.991-prerelease`):**
+**Authoritative Standard Library Source (`1.0-stable`):**
 
 ```nirqoba
 // The canonical fallible result.
@@ -2947,7 +2947,7 @@ See [docs/vulkan-reference.md](vulkan-reference.md) for the complete Vulkan 3D A
 ### 20.1 Subcommands & Common Workflows
 
 ```powershell
-# Version & target info (outputs: Nirqoba compiler version 0.996-prerelease ...)
+# Version & target info (outputs: Nirqoba version 1.0-stable ...)
 nirqoba --version
 
 # Scaffold a new multi-module project
@@ -3015,7 +3015,7 @@ For native Vulkan linking (`vulkan-1`), Nirqoba automatically appends `/LIBPATH:
 | `NRQ2002` | Parser | Expected specific token (e.g., `;`, `}`, `)`). | Add missing delimiter or condition parentheses. |
 | `NRQ2003` | Parser | Unknown type name. | Import the defining module or use canonical type spelling (`int32`, `float`, `double`). |
 | `NRQ2004` | Parser | Source nesting exceeds the parser's recursion bound. | Split the expression, statement or type into smaller pieces. |
-| `NRQ2100` | Parser | Reserved future construct. | Replace with supported `0.996-prerelease` construct. |
+| `NRQ2100` | Parser | Reserved future construct. | Replace with supported `1.0-stable` construct. |
 | `NRQ3001` | Sema | Missing entry point `main`. | Define `int function main()` or `void function main()`. |
 | `NRQ3002` | Sema | Duplicate definition of `main`. | Keep only one `main` function across entry modules. |
 | `NRQ3003` | Sema | Invalid return type for `main`. | Return `int` or `void` from `main`. |
@@ -4726,12 +4726,12 @@ int function main() {
 
 > **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 21](#part-21) | [Next: Part 23: Cross-Language Migration & Anti-Patterns](#part-23)
 
-Every single `.nrqba` program in Part 22 is drawn directly from Nirqoba `0.991-prerelease`'s passing integration and memory-model verification suites (`1,011/1,011` green). Humans and AI agents can treat every pattern here as 100% compiler-verified ground truth.
+Every single `.nrqba` program in Part 22 is drawn directly from Nirqoba `1.0-stable`'s passing integration and memory-model verification suites (`1,102/1,102` green). Humans and AI agents can treat every pattern here as 100% compiler-verified ground truth.
 
 <a id="s22-1"></a>
 ### 22.1 Numerics, Custom Bit-Widths, Quantization & `register`
 
-Verified passing Nirqoba `0.991-prerelease` examples (7 compiler-tested programs):
+Verified passing Nirqoba `1.0-stable` examples (7 compiler-tested programs):
 
 #### Example: `numeric_widths`
 
@@ -5084,7 +5084,7 @@ false branch
 <a id="s22-2"></a>
 ### 22.2 Control Flow, `switch`, `match`, `defer` & `goto`
 
-Verified passing Nirqoba `0.991-prerelease` examples (29 compiler-tested programs):
+Verified passing Nirqoba `1.0-stable` examples (29 compiler-tested programs):
 
 #### Example: `defer_owner_supersedes_cleanup`
 
@@ -6253,7 +6253,7 @@ yes
 <a id="s22-3"></a>
 ### 22.3 Structs, Layout, Classes & OOP Encapsulation
 
-Verified passing Nirqoba `0.991-prerelease` examples (11 compiler-tested programs):
+Verified passing Nirqoba `1.0-stable` examples (11 compiler-tested programs):
 
 #### Example: `class_method_call`
 
@@ -6748,7 +6748,7 @@ int function main() {
 <a id="s22-4"></a>
 ### 22.4 Generics, Interfaces, `impl`, Operator Traits & `Drop`
 
-Verified passing Nirqoba `0.991-prerelease` examples (35 compiler-tested programs):
+Verified passing Nirqoba `1.0-stable` examples (35 compiler-tested programs):
 
 #### Example: `adt_cdmm_drop_walk`
 
@@ -8348,7 +8348,7 @@ false
 <a id="s22-5"></a>
 ### 22.5 Error Handling (`Result`, `Option`, `?`, `attempt`)
 
-Verified passing Nirqoba `0.991-prerelease` examples (13 compiler-tested programs):
+Verified passing Nirqoba `1.0-stable` examples (13 compiler-tested programs):
 
 #### Example: `attempt_block_drop_walk`
 
@@ -9040,7 +9040,7 @@ negative input
 <a id="s22-6"></a>
 ### 22.6 Standard Library: Collections, Strings, Files & Environment
 
-Verified passing Nirqoba `0.991-prerelease` examples (35 compiler-tested programs):
+Verified passing Nirqoba `1.0-stable` examples (35 compiler-tested programs):
 
 #### Example: `collections_hashmap`
 
@@ -10471,7 +10471,7 @@ no-delimiter
 <a id="s22-7"></a>
 ### 22.7 Closures & First-Class Functions
 
-Verified passing Nirqoba `0.991-prerelease` examples (5 compiler-tested programs):
+Verified passing Nirqoba `1.0-stable` examples (5 compiler-tested programs):
 
 #### Example: `closure_capture_mutation`
 
@@ -10682,7 +10682,7 @@ int function main() {
 <a id="s22-8"></a>
 ### 22.8 Asynchronous Concurrency, Channels, Streams, Mutex & Timeouts
 
-Verified passing Nirqoba `0.991-prerelease` examples (21 compiler-tested programs):
+Verified passing Nirqoba `1.0-stable` examples (21 compiler-tested programs):
 
 #### Example: `async_cancel_drops_owned`
 
@@ -11923,7 +11923,7 @@ int function main() {
 <a id="s22-9"></a>
 ### 22.9 C Foreign Function Interface (FFI), `@repr(C)` & Variadics
 
-Verified passing Nirqoba `0.991-prerelease` examples (11 compiler-tested programs):
+Verified passing Nirqoba `1.0-stable` examples (11 compiler-tested programs):
 
 #### Example: `extern_c_string_return`
 
@@ -12232,7 +12232,7 @@ int function main() {
 <a id="s22-10"></a>
 ### 22.10 Hybrid Memory Model, Arenas, Pools & CDMM Ownership
 
-Verified passing Nirqoba `0.991-prerelease` examples (54 compiler-tested programs):
+Verified passing Nirqoba `1.0-stable` examples (54 compiler-tested programs):
 
 #### Example: `arena_array_field_ast`
 
@@ -14000,7 +14000,7 @@ made-text
 <a id="s22-11"></a>
 ### 22.11 Memory-Model Contract Suite (`tests/memory_model/`)
 
-Verified passing Nirqoba `0.991-prerelease` examples (17 compiler-tested programs):
+Verified passing Nirqoba `1.0-stable` examples (17 compiler-tested programs):
 
 #### Example: `arena_cleanup_payload`
 
