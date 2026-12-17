@@ -116,6 +116,43 @@ int32_t nrq_fs_create_temp_file(const char* prefix, const char* suffix,
 // the same naming rules as nrq_fs_create_temp_file.
 int32_t nrq_fs_create_temp_dir(const char* prefix, void** out_path);
 
+// Streaming file handles. Open mode is a bit mask:
+//   1 READ, 2 WRITE, 4 APPEND, 8 CREATE, 16 TRUNCATE, 32 EXCLUSIVE.
+// At least READ, WRITE or APPEND is required. EXCLUSIVE requires CREATE and
+// fails with ERROR_FILE_EXISTS when the path already exists. CREATE without
+// TRUNCATE opens an existing file without discarding its contents; TRUNCATE
+// requires WRITE or APPEND. APPEND positions writes at the current end of file
+// even after a seek. Returns 0 or a Win32 error code.
+int32_t nrq_fs_open(const char* path, int32_t mode, void** out_file);
+
+// Reads up to min(max_bytes, 2^31-1) bytes from the current position into a
+// newly allocated buffer (`out_data`, freed with nrq_fs_free_bytes). `out_len`
+// is 0 at end of file, where `out_data` stays null. Returns 0 or a Win32 error.
+int32_t nrq_fs_file_read_chunk(void* file, int64_t max_bytes, void** out_data,
+                               int64_t* out_len);
+
+// Writes all `len` bytes at the current position (or at the end when opened
+// with APPEND). Returns 0 or a Win32 error; a failed write may be partial.
+int32_t nrq_fs_file_write(void* file, const void* data, int64_t len);
+
+// Moves the file pointer. Origin: 0 begin, 1 current, 2 end. Returns the new
+// absolute offset in `out_pos` (which may be null).
+int32_t nrq_fs_file_seek(void* file, int64_t offset, int32_t origin,
+                         int64_t* out_pos);
+
+// Retrieves the current absolute file offset.
+int32_t nrq_fs_file_tell(void* file, int64_t* out_pos);
+
+// Retrieves the current byte size of an open file.
+int32_t nrq_fs_file_size(void* file, int64_t* out_size);
+
+// Flushes buffered OS data to the underlying device.
+int32_t nrq_fs_file_flush(void* file);
+
+// Closes and frees a handle returned by nrq_fs_open. The pointer is invalid
+// after this call, whether it succeeds or fails. Returns 0 or a Win32 error.
+int32_t nrq_fs_file_close(void* file);
+
 #ifdef __cplusplus
 }
 #endif

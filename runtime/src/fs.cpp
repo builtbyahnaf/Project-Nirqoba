@@ -140,6 +140,20 @@ struct NrqDirList {
     std::vector<std::string> entries;
 };
 
+constexpr int32_t kOpenRead = 1;
+constexpr int32_t kOpenWrite = 2;
+constexpr int32_t kOpenAppend = 4;
+constexpr int32_t kOpenCreate = 8;
+constexpr int32_t kOpenTruncate = 16;
+constexpr int32_t kOpenExclusive = 32;
+
+struct NrqFile {
+    HANDLE handle;
+    bool readable;
+    bool writable;
+    bool append;
+};
+
 std::atomic<uint64_t> g_temp_counter{0};
 
 bool valid_temp_fragment(const char* fragment, std::wstring* out) {
@@ -819,6 +833,179 @@ int32_t nrq_fs_create_temp_file(const char* prefix, const char* suffix,
 
 int32_t nrq_fs_create_temp_dir(const char* prefix, void** out_path) {
     return create_temp_entry(prefix, "", true, out_path);
+}
+
+int32_t nrq_fs_open(const char* path, int32_t mode, void** out_file) {
+    if (out_file == nullptr) return ERROR_INVALID_PARAMETER;
+    *out_file = nullptr;
+    if (path == nullptr || path[0] == '\0') return ERROR_INVALID_PARAMETER;
+
+    const bool read = (mode & kOpenRead) != 0;
+    const bool write = (mode & kOpenWrite) != 0;
+    const bool append = (mode & kOpenAppend) != 0;
+    const bool create = (mode & kOpenCreate) != 0;
+    const bool truncate = (mode & kOpenTruncate) != 0;
+    const bool exclusive = (mode & kOpenExclusive) != 0;
+    const bool write_intent = write || append;
+    if (!read && !write_intent) return ERROR_INVALID_PARAMETER;
+    if (exclusive && !create) return ERROR_INVALID_PARAMETER;
+    if (truncate && !write_intent) return ERROR_INVALID_PARAMETER;
+
+    const std::wstring wide = utf8_path_to_wide(path);
+    if (wide.empty()) return ERROR_INVALID_PARAMETER;
+    DWORD access = 0;
+    if (read) access |= GENERIC_READ;
+    if (write_intent) access |= GENERIC_WRITE;
+
+    DWORD disposition = OPEN_EXISTING;
+    if (exclusive) {
+        disposition = CREATE_NEW;
+    } else if (create) {
+        disposition = truncate ? CREATE_ALWAYS : OPEN_ALWAYS;
+    } else if (truncate) {
+        disposition = TRUNCATE_EXISTING;
+    }
+
+    HANDLE handle = CreateFileW(
+        wide.c_str(), access,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return status_from(GetLastError());
+    }
+    if (append) {
+        LARGE_INTEGER zero{};
+        if (!SetFilePointerEx(handle, zero, nullptr, FILE_END)) {
+            const DWORD error = nonzero_error(GetLastError());
+            CloseHandle(handle);
+            return status_from(error);
+        }
+    }
+    auto* file = new (std::nothrow) NrqFile{handle, read, write_intent, append};
+    if (file == nullptr) {
+        CloseHandle(handle);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    *out_file = file;
+    return 0;
+}
+
+int32_t nrq_fs_file_read_chunk(void* file_ptr, int64_t max_bytes,
+                               void** out_data, int64_t* out_len) {
+    if (out_data != nullptr) *out_data = nullptr;
+    if (out_len != nullptr) *out_len = 0;
+    if (file_ptr == nullptr || out_data == nullptr || out_len == nullptr) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if (max_bytes <= 0) return ERROR_INVALID_PARAMETER;
+    const auto* file = static_cast<const NrqFile*>(file_ptr);
+    if (!file->readable) return ERROR_ACCESS_DENIED;
+
+    const uint64_t wanted = std::min<uint64_t>(
+        static_cast<uint64_t>(max_bytes), 0x7fffffffu);
+    const size_t request = static_cast<size_t>(wanted);
+    auto* buffer = static_cast<uint8_t*>(std::malloc(request));
+    if (buffer == nullptr) return ERROR_NOT_ENOUGH_MEMORY;
+    DWORD got = 0;
+    if (!ReadFile(file->handle, buffer, static_cast<DWORD>(request), &got,
+                  nullptr)) {
+        const DWORD error = nonzero_error(GetLastError());
+        std::free(buffer);
+        return status_from(error);
+    }
+    if (got == 0) {
+        std::free(buffer);
+        return 0;
+    }
+    *out_data = buffer;
+    *out_len = static_cast<int64_t>(got);
+    return 0;
+}
+
+int32_t nrq_fs_file_write(void* file_ptr, const void* data, int64_t len) {
+    if (file_ptr == nullptr || len < 0 || (len > 0 && data == nullptr)) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    auto* file = static_cast<NrqFile*>(file_ptr);
+    if (!file->writable) return ERROR_ACCESS_DENIED;
+    if (file->append) {
+        LARGE_INTEGER zero{};
+        if (!SetFilePointerEx(file->handle, zero, nullptr, FILE_END)) {
+            return status_from(GetLastError());
+        }
+    }
+    return write_all_bytes(file->handle, data, len);
+}
+
+int32_t nrq_fs_file_seek(void* file_ptr, int64_t offset, int32_t origin,
+                         int64_t* out_pos) {
+    if (out_pos != nullptr) *out_pos = 0;
+    if (file_ptr == nullptr) return ERROR_INVALID_PARAMETER;
+    DWORD method = FILE_BEGIN;
+    if (origin == 1) {
+        method = FILE_CURRENT;
+    } else if (origin == 2) {
+        method = FILE_END;
+    } else if (origin != 0) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    auto* file = static_cast<NrqFile*>(file_ptr);
+    LARGE_INTEGER distance{};
+    distance.QuadPart = offset;
+    LARGE_INTEGER position{};
+    if (!SetFilePointerEx(file->handle, distance, &position, method)) {
+        return status_from(GetLastError());
+    }
+    if (position.QuadPart < 0) return ERROR_NEGATIVE_SEEK;
+    if (out_pos != nullptr) *out_pos = position.QuadPart;
+    return 0;
+}
+
+int32_t nrq_fs_file_tell(void* file_ptr, int64_t* out_pos) {
+    if (out_pos != nullptr) *out_pos = 0;
+    if (file_ptr == nullptr || out_pos == nullptr) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    auto* file = static_cast<NrqFile*>(file_ptr);
+    LARGE_INTEGER zero{};
+    LARGE_INTEGER position{};
+    if (!SetFilePointerEx(file->handle, zero, &position, FILE_CURRENT)) {
+        return status_from(GetLastError());
+    }
+    *out_pos = position.QuadPart;
+    return 0;
+}
+
+int32_t nrq_fs_file_size(void* file_ptr, int64_t* out_size) {
+    if (out_size != nullptr) *out_size = 0;
+    if (file_ptr == nullptr || out_size == nullptr) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    auto* file = static_cast<NrqFile*>(file_ptr);
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file->handle, &size)) {
+        return status_from(GetLastError());
+    }
+    *out_size = size.QuadPart;
+    return 0;
+}
+
+int32_t nrq_fs_file_flush(void* file_ptr) {
+    if (file_ptr == nullptr) return ERROR_INVALID_PARAMETER;
+    auto* file = static_cast<NrqFile*>(file_ptr);
+    if (!FlushFileBuffers(file->handle)) {
+        return status_from(GetLastError());
+    }
+    return 0;
+}
+
+int32_t nrq_fs_file_close(void* file_ptr) {
+    if (file_ptr == nullptr) return ERROR_INVALID_PARAMETER;
+    auto* file = static_cast<NrqFile*>(file_ptr);
+    const BOOL closed = CloseHandle(file->handle);
+    const DWORD error = closed ? ERROR_SUCCESS : nonzero_error(GetLastError());
+    delete file;
+    return error == ERROR_SUCCESS ? 0 : status_from(error);
 }
 
 }  // extern "C"
