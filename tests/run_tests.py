@@ -36,6 +36,8 @@ def run_command(cmd, cwd=None, stdin_text=None, env_overrides=None):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     return proc.returncode, proc.stdout, proc.stderr
 
