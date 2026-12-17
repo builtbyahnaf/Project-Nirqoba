@@ -1,0 +1,293 @@
+import fs;
+import glob;
+import list;
+import path;
+import result;
+import string;
+import time;
+
+// System-foundations benchmark for filesystem, path and glob APIs.
+// Emits name/value pairs on separate lines so run_benchmark.py can record them.
+// Sizes are chosen so each measured phase spans several milliseconds on a
+// normal Windows machine; warm-up work and tree creation happen before timing.
+
+void function emit(string name, int64 value) {
+    print(name);
+    print(value);
+}
+
+int function chunk_len(result.Result<list.List<uint8>, int> piece) {
+    switch (piece) {
+        case Result.Ok(list.List<uint8> bytes): {
+            return list.list_len<uint8>(&bytes);
+        }
+        case Result.Err(int code): {
+            return 0 - code;
+        }
+    }
+}
+
+int function glob_single_count(string pattern) {
+    let result.Result<list.List<string_owned>, int> found = glob.glob(pattern);
+    switch (found) {
+        case Result.Ok(list.List<string_owned> entries): {
+            return list.list_len<string_owned>(&entries);
+        }
+        case Result.Err(int code): {
+            return 0 - 1;
+        }
+    }
+}
+
+int function glob_many_count(
+    borrow ptr list.List<string_owned> patterns,
+    borrow ptr list.List<string_owned> excludes
+) {
+    let result.Result<list.List<string_owned>, int> found = glob.glob_many(
+        patterns,
+        excludes,
+        false
+    );
+    switch (found) {
+        case Result.Ok(list.List<string_owned> entries): {
+            return list.list_len<string_owned>(&entries);
+        }
+        case Result.Err(int code): {
+            return 0 - 1;
+        }
+    }
+}
+
+int function seed_package(string directory, int index) {
+    let string_owned dir = path.join(directory, "pkg" + string.from_int(index));
+    let result.Result<bool, int> made = fs.create_dir(dir);
+    switch (made) {
+        case Result.Ok(bool ok): { }
+        case Result.Err(int code): { return 0 - 1; }
+    }
+    var int created = 0;
+    var int file_index = 0;
+    while (file_index < 8) {
+        var name_builder = string_builder.new();
+        string_builder.append(name_builder, "file_");
+        string_builder.append(name_builder, string.from_int(file_index));
+        string_builder.append(name_builder, ".nrqba");
+        let string_owned nrqba_name = string_builder.build(name_builder);
+        let result.Result<bool, int> nrqba_written = fs.write_text(
+            path.join(dir, nrqba_name),
+            "x"
+        );
+        switch (nrqba_written) {
+            case Result.Ok(bool ok): { created = created + 1; }
+            case Result.Err(int code): { return 0 - 1; }
+        }
+        if (file_index < 4) {
+            var txt_builder = string_builder.new();
+            string_builder.append(txt_builder, "note_");
+            string_builder.append(txt_builder, string.from_int(file_index));
+            string_builder.append(txt_builder, ".txt");
+            let string_owned txt_name = string_builder.build(txt_builder);
+            let result.Result<bool, int> txt_written = fs.write_text(
+                path.join(dir, txt_name),
+                "y"
+            );
+            switch (txt_written) {
+                case Result.Ok(bool ok): { created = created + 1; }
+                case Result.Err(int code): { return 0 - 1; }
+            }
+        }
+        file_index = file_index + 1;
+    }
+    return created;
+}
+
+int function main() {
+    var string_owned root = "" + "";
+    let result.Result<string_owned, int> temp_result = fs.create_temp_dir("nrqbench-");
+    switch (temp_result) {
+        case Result.Ok(string_owned path_value): {
+            root = "" + path_value;
+        }
+        case Result.Err(int code): {
+            print("temp_dir_error");
+            print(code);
+            return 1;
+        }
+    }
+    emit("temp_create_ok", 1);
+
+    // 8 MiB file: streaming write, streaming read, and whole-file read baseline.
+    let string_owned data_path = path.join(root, "large.bin");
+    let int block_size = 65536;
+    let int chunks = 128;
+    var list.List<uint8> block = list.list_new<uint8>(block_size);
+    var int bi = 0;
+    while (bi < block_size) {
+        list.list_push<uint8>(&block, (bi % 251) as uint8);
+        bi = bi + 1;
+    }
+
+    let int64 stream_write_start = time.monotonic_ms();
+    var bool stream_write_ok = false;
+    let result.Result<fs.File, int> writer = fs.File.open(
+        data_path,
+        fs.open_write() | fs.open_create() | fs.open_truncate()
+    );
+    switch (writer) {
+        case Result.Ok(fs.File file): {
+            var bool write_failed = false;
+            var int wi = 0;
+            while (wi < chunks) {
+                let result.Result<int, int> wrote = file.write_bytes(&block);
+                switch (wrote) {
+                    case Result.Ok(int count): { }
+                    case Result.Err(int code): { write_failed = true; }
+                }
+                wi = wi + 1;
+            }
+            let result.Result<bool, int> closed = file.close();
+            stream_write_ok = !write_failed;
+        }
+        case Result.Err(int code): { stream_write_ok = false; }
+    }
+    let int64 stream_write_ms = time.monotonic_ms() - stream_write_start;
+    emit("fs_stream_write_ms", stream_write_ms);
+    emit("fs_stream_write_ok", stream_write_ok ? (1 as int64) : (0 as int64));
+
+    let int64 stream_read_start = time.monotonic_ms();
+    var int64 stream_bytes = 0 as int64;
+    var int stream_chunks = 0;
+    var bool stream_failed = false;
+    let result.Result<fs.File, int> reader = fs.File.open(data_path, fs.open_read());
+    switch (reader) {
+        case Result.Ok(fs.File file): {
+            var bool eof = false;
+            while (!eof) {
+                let int n = chunk_len(file.read_chunk(65536));
+                if (n == 0) {
+                    eof = true;
+                } else if (n < 0) {
+                    stream_failed = true;
+                    eof = true;
+                } else {
+                    stream_bytes = stream_bytes + (n as int64);
+                    stream_chunks = stream_chunks + 1;
+                }
+            }
+            let result.Result<bool, int> closed = file.close();
+        }
+        case Result.Err(int code): { stream_failed = true; }
+    }
+    let int64 stream_read_ms = time.monotonic_ms() - stream_read_start;
+    emit("fs_stream_read_ms", stream_read_ms);
+    emit("fs_stream_read_bytes", stream_bytes);
+    emit("fs_stream_read_chunks", stream_chunks as int64);
+    emit("fs_stream_read_ok", (!stream_failed && stream_bytes == ((block_size * chunks) as int64)) ? (1 as int64) : (0 as int64));
+
+    let int64 whole_read_start = time.monotonic_ms();
+    var int64 whole_bytes = 0 as int64;
+    let result.Result<list.List<uint8>, int> whole = fs.read_bytes(data_path);
+    switch (whole) {
+        case Result.Ok(list.List<uint8> bytes): {
+            whole_bytes = list.list_len<uint8>(&bytes) as int64;
+        }
+        case Result.Err(int code): { whole_bytes = 0 - 1; }
+    }
+    let int64 whole_read_ms = time.monotonic_ms() - whole_read_start;
+    emit("fs_whole_read_ms", whole_read_ms);
+    emit("fs_whole_read_bytes", whole_bytes);
+
+    // Directory tree: 25 packages, 12 files each (300 entries).
+    let string_owned tree = path.join(root, "tree");
+    let result.Result<bool, int> tree_made = fs.create_dir(tree);
+    var int tree_files = 0;
+    var int pi = 0;
+    while (pi < 25) {
+        let int seeded = seed_package(tree, pi);
+        if (seeded > 0) {
+            tree_files = tree_files + seeded;
+        }
+        pi = pi + 1;
+    }
+    emit("tree_seed_files", tree_files as int64);
+
+    let int64 walk_start = time.monotonic_ms();
+    var int walk_entries = 0;
+    let result.Result<list.List<fs.WalkEntry>, int> walked = fs.walk(tree);
+    switch (walked) {
+        case Result.Ok(list.List<fs.WalkEntry> entries): {
+            walk_entries = list.list_len<fs.WalkEntry>(&entries);
+        }
+        case Result.Err(int code): { walk_entries = 0 - 1; }
+    }
+    emit("tree_walk_ms", time.monotonic_ms() - walk_start);
+    emit("tree_walk_entries", walk_entries as int64);
+
+    // Single-pattern recursive glob.
+    let string_owned glob_nrqba = path.join(tree, "**/*.nrqba");
+    let int64 single_start = time.monotonic_ms();
+    let int single_count = glob_single_count(glob_nrqba);
+    let int64 single_ms = time.monotonic_ms() - single_start;
+    emit("glob_single_ms", single_ms);
+    emit("glob_single_count", single_count as int64);
+
+    // Multiple patterns sharing one traversal cache.
+    var list.List<string_owned> patterns = list.list_new<string_owned>(3);
+    list.list_push<string_owned>(&patterns, "" + glob_nrqba);
+    list.list_push<string_owned>(&patterns, "" + path.join(tree, "**/*.txt"));
+    list.list_push<string_owned>(&patterns, "" + path.join(tree, "**/file_0.nrqba"));
+    var list.List<string_owned> excludes = list.list_new<string_owned>(0);
+
+    let int64 multi_start = time.monotonic_ms();
+    let int multi_count = glob_many_count(&patterns, &excludes);
+    let int64 multi_ms = time.monotonic_ms() - multi_start;
+    emit("glob_multi_ms", multi_ms);
+    emit("glob_multi_count", multi_count as int64);
+
+    // Repeated many-pattern rounds versus separate single-pattern calls.
+    let int64 many_rounds_start = time.monotonic_ms();
+    var int many_round_total = 0;
+    var int round = 0;
+    while (round < 20) {
+        many_round_total = many_round_total + glob_many_count(&patterns, &excludes);
+        round = round + 1;
+    }
+    let int64 many_rounds_ms = time.monotonic_ms() - many_rounds_start;
+    let int64 separate_rounds_start = time.monotonic_ms();
+    var int separate_total = 0;
+    var int sround = 0;
+    while (sround < 20) {
+        separate_total = separate_total + glob_single_count(glob_nrqba);
+        separate_total = separate_total + glob_single_count(path.join(tree, "**/*.txt"));
+        separate_total = separate_total + glob_single_count(path.join(tree, "**/file_0.nrqba"));
+        sround = sround + 1;
+    }
+    let int64 separate_rounds_ms = time.monotonic_ms() - separate_rounds_start;
+    emit("glob_many_rounds_ms", many_rounds_ms);
+    emit("glob_separate_rounds_ms", separate_rounds_ms);
+    emit("glob_many_rounds_count", many_round_total as int64);
+    emit("glob_separate_rounds_count", separate_total as int64);
+
+    // Pure path normalization throughput.
+    let string_owned raw_path = "" + "C:\\Very Long Path With Spaces/./src/../src/pkg/../../src//main.nrqba";
+    var int64 checksum = 0 as int64;
+    let int64 path_start = time.monotonic_ms();
+    var int ni = 0;
+    while (ni < 20000) {
+        let string_owned normalized = path.normalize(raw_path);
+        checksum = checksum + (normalized.length as int64);
+        ni = ni + 1;
+    }
+    emit("path_normalize_ms", time.monotonic_ms() - path_start);
+    emit("path_normalize_checksum", checksum);
+
+    let result.Result<bool, int> cleaned = fs.remove_dir_all(root);
+    var int64 cleanup_ok = 0 as int64;
+    switch (cleaned) {
+        case Result.Ok(bool ok): { cleanup_ok = 1; }
+        case Result.Err(int code): { cleanup_ok = 0; }
+    }
+    emit("cleanup_ok", cleanup_ok);
+    print("benchmark_done");
+    return 0;
+}

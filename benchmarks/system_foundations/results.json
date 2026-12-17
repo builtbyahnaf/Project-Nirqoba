@@ -1,0 +1,31 @@
+{
+  "name": "system_foundations",
+  "generated_at_utc": "2026-12-17T17:35:55.001224+00:00",
+  "compiler": "build/msvc-dev/bin/nirqoba.exe",
+  "platform": "win32",
+  "metrics": {
+    "temp_create_ok": 1,
+    "fs_stream_write_ms": 3,
+    "fs_stream_write_ok": 1,
+    "fs_stream_read_ms": 23,
+    "fs_stream_read_bytes": 8388608,
+    "fs_stream_read_chunks": 128,
+    "fs_stream_read_ok": 1,
+    "fs_whole_read_ms": 11,
+    "fs_whole_read_bytes": 8388608,
+    "tree_seed_files": 300,
+    "tree_walk_ms": 6,
+    "tree_walk_entries": 325,
+    "glob_single_ms": 3,
+    "glob_single_count": 200,
+    "glob_multi_ms": 3,
+    "glob_multi_count": 300,
+    "glob_many_rounds_ms": 47,
+    "glob_separate_rounds_ms": 133,
+    "glob_many_rounds_count": 6000,
+    "glob_separate_rounds_count": 6500,
+    "path_normalize_ms": 29,
+    "path_normalize_checksum": 880000,
+    "cleanup_ok": 1
+  }
+}
