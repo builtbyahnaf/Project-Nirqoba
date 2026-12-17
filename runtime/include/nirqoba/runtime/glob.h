@@ -12,13 +12,16 @@ extern "C" {
 // directory components. `/` and `\` are equivalent separators. Matching is
 // ASCII case-insensitive for letters; non-ASCII text compares exactly.
 // Dot-prefixed components are treated as hidden and are not consumed by `*`,
-// `?` or `**` unless the pattern component itself starts with `.`. Returns 1
-// on match, 0 otherwise or for an invalid pattern.
+// `?` or `**` unless the pattern component itself starts with `.`. Explicit
+// literal components always compare normally. Returns 1 on match, 0 otherwise
+// or for an invalid pattern.
 int32_t nrq_glob_match(const char* pattern, const char* path);
 
 // Opaque multi-pattern glob request with a shared directory-listing cache.
-// Returns null on allocation failure. include_hidden non-zero includes
-// dot-prefixed entries and entries carrying the Windows hidden attribute.
+// Returns null on allocation failure. Hidden entries (dot-prefixed or carrying
+// the Windows hidden attribute) are skipped by wildcard components and by `**`
+// unless include_hidden is non-zero or the wildcard component starts with `.`;
+// literal components still match explicitly named hidden entries.
 void* nrq_glob_request_create(int32_t include_hidden);
 
 // Adds a match pattern or an exclusion pattern. Patterns must be non-empty,

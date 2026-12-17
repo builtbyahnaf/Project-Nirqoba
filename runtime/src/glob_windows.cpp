@@ -39,6 +39,7 @@ using nirq::win32::wide_to_utf8;
 struct Component {
     std::string text;
     bool recursive = false;
+    bool wildcard = false;
     bool explicit_dot = false;
 };
 
@@ -160,6 +161,7 @@ bool parse_pattern(const std::string& input, CompiledPattern& out) {
         Component comp;
         comp.text = token;
         comp.recursive = (token == "**");
+        comp.wildcard = has_wildcard(token) && !comp.recursive;
         comp.explicit_dot = !comp.text.empty() && comp.text[0] == '.';
         out.comps.push_back(std::move(comp));
     }
@@ -262,7 +264,7 @@ bool match_component_sequence(const std::vector<Component>& comps, size_t pi,
     } else if (ci < path.size()) {
         const Component& comp = comps[pi];
         const bool hidden = hidden_dot_component(path[ci]);
-        if ((!hidden || comp.explicit_dot) &&
+        if ((!hidden || comp.explicit_dot || !comp.wildcard) &&
             wildcard_component_match(comp.text, path[ci])) {
             result = match_component_sequence(comps, pi + 1, path, ci + 1,
                                               memo);
@@ -382,7 +384,8 @@ void traverse(GlobRequest& request, const CompiledPattern& pattern, size_t pi,
 
     const bool is_last = (pi + 1 == pattern.comps.size());
     for (const DirEntry& entry : entries) {
-        if (!request.include_hidden && entry.hidden && !comp.explicit_dot) {
+        if (!request.include_hidden && entry.hidden && comp.wildcard &&
+            !comp.explicit_dot) {
             continue;
         }
         if (!wildcard_component_match(comp.text, entry.name)) continue;

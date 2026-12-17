@@ -241,8 +241,9 @@ TEST(GlobRuntimeTest, HiddenEntriesExclusionsAndDuplicateElimination) {
   ASSERT_TRUE(SetCurrentDirectoryW(root.wstring().c_str()) != 0);
 
   expect_entries(run_request({".hidden.txt"}, {}), {".hidden.txt"});
-  expect_entries(run_request({"hidden_attr.txt"}, {}), {});
-  expect_entries(run_request({"hidden_attr.txt"}, {}, true),
+  expect_entries(run_request({"hidden_attr.txt"}, {}), {"hidden_attr.txt"});
+  expect_entries(run_request({"hidden_*.txt"}, {}), {});
+  expect_entries(run_request({"hidden_*.txt"}, {}, true),
                  {"hidden_attr.txt"});
   expect_entries(run_request({".*"}, {}),
                  {".hidden.txt", ".hiddendir"});
