@@ -19,6 +19,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -138,6 +139,115 @@ int32_t create_directory_tree(const std::wstring& raw_path) {
 struct NrqDirList {
     std::vector<std::string> entries;
 };
+
+std::atomic<uint64_t> g_temp_counter{0};
+
+bool valid_temp_fragment(const char* fragment, std::wstring* out) {
+    out->clear();
+    if (fragment == nullptr || fragment[0] == '\0') return true;
+    const std::wstring wide = nirq::win32::utf8_to_wide(fragment);
+    if (wide.empty()) return false;
+    for (wchar_t ch : wide) {
+        if (ch < 0x20) return false;
+        switch (ch) {
+            case L'<': case L'>': case L':': case L'"': case L'/':
+            case L'\\': case L'|': case L'?': case L'*':
+                return false;
+            default: break;
+        }
+    }
+    *out = wide;
+    return true;
+}
+
+int32_t temp_directory_wide(std::wstring* out) {
+    DWORD size = GetTempPathW(0, nullptr);
+    if (size == 0) return status_from(GetLastError());
+    std::wstring buffer;
+    for (;;) {
+        buffer.resize(size + 1);
+        const DWORD length = GetTempPathW(size + 1, buffer.data());
+        if (length == 0) return status_from(GetLastError());
+        if (length <= size) {
+            buffer.resize(length);
+            break;
+        }
+        if (size > 32768) return ERROR_INSUFFICIENT_BUFFER;
+        size = length;
+    }
+    while (buffer.size() > 1 && buffer.back() == L'\\') {
+        if (buffer.size() == 3 && buffer[1] == L':') break;
+        buffer.pop_back();
+    }
+    if (buffer.empty()) return ERROR_PATH_NOT_FOUND;
+    *out = buffer;
+    return 0;
+}
+
+int32_t create_temp_entry(const char* prefix, const char* suffix,
+                          bool directory, void** out_path) {
+    if (out_path == nullptr) return ERROR_INVALID_PARAMETER;
+    *out_path = nullptr;
+    std::wstring wide_prefix;
+    std::wstring wide_suffix;
+    if (!valid_temp_fragment(prefix, &wide_prefix) ||
+        !valid_temp_fragment(suffix, &wide_suffix)) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if (wide_prefix.size() + wide_suffix.size() > 180) {
+        return ERROR_FILENAME_EXCED_RANGE;
+    }
+    std::wstring temp_root;
+    const int32_t root_status = temp_directory_wide(&temp_root);
+    if (root_status != 0) return root_status;
+
+    const unsigned long process_id = GetCurrentProcessId();
+    for (int attempt = 0; attempt < 256; ++attempt) {
+        const uint64_t counter = g_temp_counter.fetch_add(1);
+        std::wstring name = wide_prefix;
+        name += L"nrq";
+        name += std::to_wstring(process_id);
+        name += L"-";
+        name += std::to_wstring(counter);
+        name += wide_suffix;
+        const std::wstring candidate = join_child_path(temp_root, name.c_str());
+        DWORD error = ERROR_SUCCESS;
+        if (directory) {
+            if (CreateDirectoryW(candidate.c_str(), nullptr)) {
+                char* copy = duplicate_utf8(wide_to_utf8(candidate));
+                if (copy == nullptr) {
+                    RemoveDirectoryW(candidate.c_str());
+                    return ERROR_NOT_ENOUGH_MEMORY;
+                }
+                *out_path = copy;
+                return 0;
+            }
+            error = nonzero_error(GetLastError());
+            if (error == ERROR_ALREADY_EXISTS) continue;
+            return status_from(error);
+        }
+        HANDLE handle = CreateFileW(
+            candidate.c_str(), GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle);
+            char* copy = duplicate_utf8(wide_to_utf8(candidate));
+            if (copy == nullptr) {
+                DeleteFileW(candidate.c_str());
+                return ERROR_NOT_ENOUGH_MEMORY;
+            }
+            *out_path = copy;
+            return 0;
+        }
+        error = nonzero_error(GetLastError());
+        if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS) {
+            continue;
+        }
+        return status_from(error);
+    }
+    return ERROR_ALREADY_EXISTS;
+}
 
 int32_t write_all_bytes(HANDLE handle, const void* data, int64_t len) {
     const auto* bytes = static_cast<const uint8_t*>(data);
@@ -688,6 +798,27 @@ int32_t nrq_fs_error_message(int32_t code, void** out_str) {
     if (copy == nullptr) return ERROR_NOT_ENOUGH_MEMORY;
     *out_str = copy;
     return 0;
+}
+
+int32_t nrq_fs_temp_dir(void** out_path) {
+    if (out_path == nullptr) return ERROR_INVALID_PARAMETER;
+    *out_path = nullptr;
+    std::wstring temp_root;
+    const int32_t root_status = temp_directory_wide(&temp_root);
+    if (root_status != 0) return root_status;
+    char* copy = duplicate_utf8(wide_to_utf8(temp_root));
+    if (copy == nullptr) return ERROR_NOT_ENOUGH_MEMORY;
+    *out_path = copy;
+    return 0;
+}
+
+int32_t nrq_fs_create_temp_file(const char* prefix, const char* suffix,
+                                void** out_path) {
+    return create_temp_entry(prefix, suffix, false, out_path);
+}
+
+int32_t nrq_fs_create_temp_dir(const char* prefix, void** out_path) {
+    return create_temp_entry(prefix, "", true, out_path);
 }
 
 }  // extern "C"

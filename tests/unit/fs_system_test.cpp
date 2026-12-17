@@ -303,3 +303,56 @@ TEST(FsSystemRuntimeTest, ErrorMessagesAreHumanReadable) {
   ASSERT_EQ(nrq_fs_error_message(2, nullptr),
             static_cast<int32_t>(ERROR_INVALID_PARAMETER));
 }
+
+TEST(FsSystemRuntimeTest, TemporaryFilesAndDirectoriesAreUniqueAndClean) {
+  namespace fs = std::filesystem;
+  void* root_raw = nullptr;
+  ASSERT_EQ(nrq_fs_temp_dir(&root_raw), int32_t{0});
+  ASSERT_NE(root_raw, nullptr);
+  const string temp_root = nrq_fs_cstr_view(root_raw);
+  nrq_fs_free_bytes(root_raw);
+  ASSERT_EQ(nrq_fs_is_dir(temp_root.c_str()), int32_t{1});
+  ASSERT_TRUE(temp_root.back() != '\\');
+
+  void* first_raw = nullptr;
+  void* second_raw = nullptr;
+  ASSERT_EQ(nrq_fs_create_temp_file("nrqtest-", ".tmp", &first_raw),
+            int32_t{0});
+  ASSERT_EQ(nrq_fs_create_temp_file("nrqtest-", ".tmp", &second_raw),
+            int32_t{0});
+  ASSERT_NE(first_raw, nullptr);
+  ASSERT_NE(second_raw, nullptr);
+  const string first = nrq_fs_cstr_view(first_raw);
+  const string second = nrq_fs_cstr_view(second_raw);
+  ASSERT_NE(first, second);
+  ASSERT_EQ(nrq_fs_is_file(first.c_str()), int32_t{1});
+  ASSERT_EQ(nrq_fs_is_file(second.c_str()), int32_t{1});
+  ASSERT_TRUE(first.rfind(temp_root, 0) == 0);
+  int64_t created_size = -1;
+  ASSERT_EQ(nrq_fs_byte_size(first.c_str(), &created_size), int32_t{0});
+  ASSERT_EQ(created_size, int64_t{0});
+  ASSERT_EQ(nrq_fs_remove_file(first.c_str()), int32_t{0});
+  ASSERT_EQ(nrq_fs_remove_file(second.c_str()), int32_t{0});
+  nrq_fs_free_bytes(first_raw);
+  nrq_fs_free_bytes(second_raw);
+
+  void* dir_raw = nullptr;
+  ASSERT_EQ(nrq_fs_create_temp_dir("nrqtestdir-", &dir_raw), int32_t{0});
+  ASSERT_NE(dir_raw, nullptr);
+  const string directory = nrq_fs_cstr_view(dir_raw);
+  ASSERT_EQ(nrq_fs_is_dir(directory.c_str()), int32_t{1});
+  const string nested = (fs::path(directory) / "nested.txt").string();
+  ASSERT_EQ(nrq_fs_write_bytes(nested.c_str(), "x", 1), int32_t{0});
+  ASSERT_EQ(nrq_fs_remove_dir_all(directory.c_str()), int32_t{0});
+  ASSERT_EQ(nrq_fs_exists(directory.c_str()), int32_t{0});
+  nrq_fs_free_bytes(dir_raw);
+
+  void* bad_raw = nullptr;
+  ASSERT_EQ(nrq_fs_create_temp_file("bad/prefix", "", &bad_raw),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(bad_raw, nullptr);
+  ASSERT_EQ(nrq_fs_create_temp_dir("bad\\prefix", &bad_raw),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_fs_create_temp_file("ok-", "bad*suffix", &bad_raw),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+}

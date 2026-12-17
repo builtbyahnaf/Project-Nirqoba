@@ -101,6 +101,21 @@ int32_t nrq_fs_set_readonly(const char* path, int32_t readonly);
 // `out_str` (freed with nrq_fs_free_bytes). Returns 0 or ERROR_NOT_ENOUGH_MEMORY.
 int32_t nrq_fs_error_message(int32_t code, void** out_str);
 
+// Retrieves the system temporary directory as a UTF-8 path without a trailing
+// separator (freed with nrq_fs_free_bytes).
+int32_t nrq_fs_temp_dir(void** out_path);
+
+// Creates a uniquely named empty file in the system temporary directory.
+// `prefix` and `suffix` may be empty and must not contain path separators or
+// reserved filename characters. The new path is returned in `out_path` (freed
+// with nrq_fs_free_bytes). Returns 0, ERROR_INVALID_PARAMETER or a Win32 error.
+int32_t nrq_fs_create_temp_file(const char* prefix, const char* suffix,
+                                void** out_path);
+
+// Creates a uniquely named directory in the system temporary directory with
+// the same naming rules as nrq_fs_create_temp_file.
+int32_t nrq_fs_create_temp_dir(const char* prefix, void** out_path);
+
 #ifdef __cplusplus
 }
 #endif
