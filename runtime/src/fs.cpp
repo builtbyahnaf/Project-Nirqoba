@@ -46,6 +46,7 @@ int32_t portable_attributes(DWORD attrs) {
     if (attrs & FILE_ATTRIBUTE_SYSTEM) out |= 4;
     if (attrs & FILE_ATTRIBUTE_DIRECTORY) out |= 8;
     if (attrs & FILE_ATTRIBUTE_ARCHIVE) out |= 16;
+    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) out |= 32;
     return out;
 }
 

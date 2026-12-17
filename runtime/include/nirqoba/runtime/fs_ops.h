@@ -84,9 +84,9 @@ int32_t nrq_fs_append_text(const char* path, const char* text, int64_t len);
 int32_t nrq_fs_remove_dir_all(const char* path);
 
 // Retrieves metadata for `path`. Any output pointer may be null. Attribute
-// bits are portable: 1 read-only, 2 hidden, 4 system, 8 directory, 16 archive.
-// Timestamps are Unix milliseconds. Directories report size 0. Returns 0 or a
-// Win32 error code.
+// bits are portable: 1 read-only, 2 hidden, 4 system, 8 directory, 16 archive,
+// 32 reparse point (symlink or junction). Timestamps are Unix milliseconds.
+// Directories report size 0. Returns 0 or a Win32 error code.
 int32_t nrq_fs_stats(const char* path, int64_t* out_size,
                      int64_t* out_modified_ms, int64_t* out_created_ms,
                      int32_t* out_attributes);

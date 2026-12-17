@@ -264,6 +264,7 @@ TEST(FsSystemRuntimeTest, MetadataReportsSizeTimesTypesAndReadOnlyState) {
             int32_t{0});
   ASSERT_EQ(dir_size, int64_t{0});
   ASSERT_TRUE((dir_attrs & 8) != 0);
+  ASSERT_EQ(attrs & 32, int32_t{0});
 
   ASSERT_EQ(nrq_fs_set_readonly(path.c_str(), 1), int32_t{0});
   ASSERT_EQ(nrq_fs_stats(path.c_str(), nullptr, nullptr, nullptr, &attrs),
