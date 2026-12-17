@@ -9,7 +9,7 @@
 > - **All Historical Gap Probes Resolved:**
 >   - **Error handling:** `Result<T, E>`, `Option<T>`, and `attempt` blocks are implemented (`lib/std/result.nrqba`, `lib/std/option.nrqba`).
 >   - **Text & strings:** Owned mutable strings (`string_owned`), slicing, concatenation, search, and conversion live in `lib/std/string.nrqba`.
->   - **Dynamic collections:** Generic `List<T>`, `HashMap<K, V>`, `Set<T>`, and `TextMap` with dynamic growth and owning-element `Drop` destructors live in `lib/std/collections/`.
+>   - **Collections:** Growable `List<T>`, fixed-capacity open-addressed `HashMap<K, V>` and `Set<T>` (all with owning-element `Drop` destructors), and `text_map` string-key helpers live in `lib/std/collections/`.
 >   - **Reference/borrow parameters & methods:** `borrow T`, `borrow mut T`, `impl` methods, traits, generics, and OOP encapsulation (`public`/`private`) are implemented.
 >   - **Multi-file projects, module aliasing, graphics & native FFI:** `Nirqoba.toml` projects (`nirqoba new`, `nirqoba test`, `[build] link_libs`), path import aliasing (`import "path/to/mod" as alias;`), `lib/std/env.nrqba`, `math` / `math3d`, `fs`, `random`, `terminal`, C FFI (`extern "C" __stdcall`/`__cdecl`, `@repr(C)`, opaque `ptr void` handles), `lib/win32/` 2D game engine, `lib/vulkan/` Vulkan 1.x 3D foundation, structured `async`/`await` concurrency, and `--debug` LLVM `DIBuilder` metadata (`DICompileUnit`, `DISubprogram`, `!dbg`) are implemented.
 > - **Runtime Hardening:** `KD-001` (headerless mark-loss race) and `KD-002` (H0 TLAB performance inversion) are resolved and gate-verified in `0.957-beta` (see [KNOWN_DEFECTS.md](KNOWN_DEFECTS.md)).

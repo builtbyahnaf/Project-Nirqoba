@@ -17,6 +17,13 @@
   <strong>Verification:</strong> 704/704 Unit Tests &middot; 1,102/1,102 Integration &amp; Memory-Model Tests
 </p>
 
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=XoM8OK_03I0">Official Reveal Trailer</a> &nbsp;|&nbsp;
+  <a href="https://youtu.be/YZkSTKLfK98">What landed in Version 1.0-stable</a> &nbsp;|&nbsp;
+  <a href="https://github.com/builtbyahnaf/Nirqoba-Project-Examples">Example Projects</a> &nbsp;|&nbsp;
+  <strong>VS Code Extensions:</strong> (In Development)
+</p>
+
 ---
 
 ## Overview
@@ -31,6 +38,11 @@ Rather than forcing developers to compromise between productive high-level synta
 > - Native Win32 & 2D Game Engine Guide: [docs/win32-game-engine.md](docs/win32-game-engine.md)
 > - Win32 API Reference: [docs/win32-api-reference.md](docs/win32-api-reference.md)
 > - Vulkan 1.x 3D API Reference: [docs/vulkan-reference.md](docs/vulkan-reference.md)
+>
+> **Coding-agent quick start:** To start coding with Nirqoba using coding agents,
+> download the `FOR_AGENTS.zip` from
+> [Releases](https://github.com/builtbyahnaf/Project-Nirqoba/releases), extract it in
+> your project folder, and prompt your agent to follow the files.
 
 The long-term goal is simple:
 
@@ -56,7 +68,7 @@ Nirqoba is developed around five fundamental principles:
 |---|---|
 | **Language Surface** | Feature-complete stable release: generics, interfaces, `impl` blocks, OOP encapsulation (`public`/`private`), cross-module structs/classes/type aliases, path import aliasing (`import "path/to/module" as alias;`) with same-stem disambiguation, algebraic data types (`enum` with payloads + exhaustive `switch`/`match`), closures, `attempt` error handling, `Result<T, E>`, `Option<T>`, `Drop` destructors, modules & multi-file projects (`Nirqoba.toml` with `[build] link_libs`). |
 | **Numerics & HPC** | Full signed/unsigned integers (`int4`..`int64`, `uint4`..`uint64`), floating-point widths (`float4`, `float8`, `float12`, `float16`, `float24`, `float`, `double`), native 1.58-bit ternary and 4/8/16-bit quantization, and pure-SSA `register` bindings. |
-| **Standard Library (`lib/std/`)** | `List<T>`, `HashMap<K, V>`, `Set<T>`, `TextMap` (with dynamic growth and owning-element `Drop`), `string_owned` (`string.nrqba`), `file` I/O (`file.nrqba`), binary asset I/O (`fs.nrqba` / `nrq_fs_read_bytes`), 2D game math & `Vec2` (`math.nrqba`), 3D Vulkan linear algebra & camera math (`Vec3`, `Vec4`, `Mat4`, `perspective_vk`, `look_at_vk` in `math3d.nrqba`), `env` (`args`, `var`, `exit`), `path` (join/normalize/stem/extension), directory & text filesystem ops (`fs`), string utilities (split/join/trim/replace/parse), wall-clock UTC & monotonic `time` (`DateTime`, ISO-8601), seedable Xoshiro256** `random.Rng` with FNV-1a/SplitMix64 hashing, RFC 8259 `json` parser & serializer, ANSI/TrueColor `terminal.Terminal`, `Option<T>`, `Result<T, E>`. |
+| **Standard Library (`lib/std/`)** | `List<T>` (growable, with owning-element `Drop`), fixed-capacity open-addressed `HashMap<K, V>` and `Set<T>` (owning-element `Drop`) with `text_map` string-key helpers, `string_owned` (`string.nrqba`), `file` I/O (`file.nrqba`), binary asset I/O (`fs.nrqba` / `nrq_fs_read_bytes`), 2D game math & `Vec2` (`math.nrqba`), 3D Vulkan linear algebra & camera math (`Vec3`, `Vec4`, `Mat4`, `perspective_vk`, `look_at_vk` in `math3d.nrqba`), `env` (`args`, `var`, `exit`), `path` (join/normalize/stem/extension), directory & text filesystem ops (`fs`), string utilities (split/join/trim/replace/parse), wall-clock UTC & monotonic `time` (`DateTime`, ISO-8601), seedable Xoshiro256** `random.Rng` with FNV-1a/SplitMix64 hashing, RFC 8259 `json` parser & serializer, ANSI/TrueColor `terminal.Terminal`, `Option<T>`, `Result<T, E>`. |
 | **Opt-In Media & Persistence Libraries** | Linked only when imported via `[build] link_libs`, never into the base runtime: `lib/sqlite` (SQLite with FTS5/JSON1, `Database`/`Statement`), `lib/std/image` (PNG/JPEG/BMP decoding via `stb_image`), `lib/audio` (polyphonic `miniaudio` mixing, headless mode for CI), and `lib/std/font` (TrueType metrics, glyph rasterization, atlas baking via `stb_truetype`). |
 | **Win32 & 2D Game Engine (`lib/win32/`)** | Native Windows x64 application & game engine foundation: `NativeWindow` & `window_proc` (`user32`), keyboard & mouse input (`WM_MOUSEMOVE`/`WM_LBUTTONDOWN`/`WM_LBUTTONUP`, `GetAsyncKeyState`), high-resolution QPC/QPF `Timer` (`kernel32`), CDMM-safe `PixelBuffer` with clipped ARGB `blit_alpha`, GDI `present`/`present_scaled`/`present_rect` (`SetDIBitsToDevice` / `StretchDIBits`), raw `data`/`data_mut` accessors (`gdi32`), async WAV playback (`audio` / `winmm`), and `VK_KHR_win32_surface` bridging (`win32/vulkan.nrqba`). |
 | **Vulkan 3D Foundation (`lib/vulkan/`)** | Hardware-accelerated Vulkan 1.x bindings (`x86_64-pc-windows-msvc`): 46 exact x64 `@repr(C)` core structs, dynamic entry/instance/device dispatch tables (`VulkanGlobal`, `VulkanInstance`, `VulkanDevice` via `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`), `Swapchain` + image views (with `recreate` and minimized-window `0x0` handling, and rollback of partially created handles), SPIR-V `.spv` loader (`fs.read_bytes`), color render pass, `GraphicsPipeline` (64-byte `Mat4` push constants), framebuffers, and bundled `vulkan-1.lib` import library with automatic `VULKAN_SDK`/`lib/vulkan` discovery. |
@@ -227,7 +239,7 @@ Project-Nirqoba/
 │   └── readiness/           # Historical Phase 6 readiness corpus and microbenchmarks
 ├── benchmarks/              # Comparative stress test suites (vs C, C++, Rust, Java, Python, JS)
 ├── docs/                    # Language reference, AI agent guide, Win32/Vulkan API refs, VERSION_LOG
-│   ├── SYNTAX_GUIDELINES.md # Comprehensive human & AI language/syntax reference (15,000+ lines)
+│   ├── SYNTAX_GUIDELINES.md # Comprehensive human & AI language/syntax reference (~15,000 lines)
 │   ├── CODING_AGENTS.md     # Drop-in coding guide for AI agents writing Nirqoba
 │   ├── win32-game-engine.md # Native Win32 & 2D game engine walkthrough
 │   ├── win32-api-reference.md # Complete lib/win32 FFI, types & PixelBuffer API reference
