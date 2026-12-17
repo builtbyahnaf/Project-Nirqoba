@@ -1,10 +1,25 @@
 module path;
 
 import list;
+import result;
 import string;
 
-// Pure-Nirqoba filesystem path manipulation supporting both `/` and `\`
-// separators and Windows drive prefixes (`C:\`, `C:/`).
+// Pure lexical path manipulation for Windows paths. Both `/` and `\` are
+// accepted as separators on input; functions preserve the separator style of
+// the input where they return slices, while `normalize` emits `/` separators.
+// Text is UTF-8 and never interpreted as a byte encoding, so spaces and
+// Unicode names pass through unchanged.
+//
+// Normalization is lexical only. It resolves `.` and `..`, collapses
+// redundant separators, and preserves drive/UNC roots without touching the
+// filesystem. It does not resolve links, junctions, 8.3 short names, case, or
+// whether a path exists; those require filesystem operations (see `fs`).
+// `absolute` additionally queries the process working directory, but it still
+// does not canonicalize links or check existence.
+
+extern "C" __cdecl int32 function nrq_fs_current_dir(ptr ptr void out_path);
+extern "C" __cdecl string function nrq_fs_cstr_view(ptr void buf);
+extern "C" __cdecl void function nrq_fs_free_bytes(ptr void data);
 
 bool function is_sep(char c) {
     return c == '/' || c == '\\';
@@ -19,7 +34,45 @@ bool function has_drive_prefix(string p) {
     return p.length >= 2 && is_ascii_alpha(p[0]) && p[1] == ':';
 }
 
-// Returns true when `p` starts with `/`, `\`, or a Windows drive root (`C:\` / `C:/`).
+// Returns the index just past the UNC server/share root (`\\server\share` or
+// `\\server`), or -1 when `p` is not a UNC path. Accepts `/` and `\`.
+int function unc_root_end(string p) {
+    if (p.length < 2 || !is_sep(p[0]) || !is_sep(p[1])) {
+        return 0 - 1;
+    }
+    var int i = 2;
+    while (i < p.length && is_sep(p[i])) {
+        i = i + 1;
+    }
+    let int server_start = i;
+    while (i < p.length && !is_sep(p[i])) {
+        i = i + 1;
+    }
+    if (i == server_start) {
+        return 0 - 1;
+    }
+    let int server_end = i;
+    while (i < p.length && is_sep(p[i])) {
+        i = i + 1;
+    }
+    let int share_start = i;
+    while (i < p.length && !is_sep(p[i])) {
+        i = i + 1;
+    }
+    if (i > share_start) {
+        return i;
+    }
+    return server_end;
+}
+
+// Returns true when `p` starts with a UNC prefix (`\\server\share`).
+public bool function is_unc(string p) {
+    return unc_root_end(p) >= 0;
+}
+
+// Returns true when `p` is rooted: a UNC path, a drive-absolute path
+// (`C:\` or `C:/`), or a path starting with a separator (`\foo`, `/foo`).
+// Drive-relative paths such as `C:foo` return false.
 public bool function is_absolute(string p) {
     if (p.length == 0) {
         return false;
@@ -33,7 +86,18 @@ public bool function is_absolute(string p) {
     return false;
 }
 
-// Joins two path segments. If `b` is absolute, returns a copy of `b`.
+// Returns the drive prefix (`C:`) for a drive-lettered path, or an empty
+// string for UNC, root-relative and plain relative paths. The letter keeps its
+// original case.
+public string_owned function drive(string p) {
+    if (has_drive_prefix(p)) {
+        return string.slice(p, 0, 2);
+    }
+    return "" + "";
+}
+
+// Joins two path segments with `/`. If `b` is rooted, returns a copy of `b`;
+// an empty `a` or `b` is handled without adding a separator.
 public string_owned function join(string a, string b) {
     if (b.length == 0) {
         return "" + a;
@@ -47,15 +111,60 @@ public string_owned function join(string a, string b) {
     return (a + "/") + b;
 }
 
-// Normalizes separators to `/`, collapses redundant separators, and resolves `.` and `..`.
+// Joins every component from left to right using `join`; each rooted
+// component resets the accumulated path, matching Windows path-combine rules.
+public string_owned function join_all(borrow ptr list.List<string_owned> parts) {
+    var string_owned out = "" + "";
+    let int n = list.list_len<string_owned>(parts);
+    var int i = 0;
+    while (i < n) {
+        let string part = string.at(parts, i);
+        out = path.join(out, part);
+        i = i + 1;
+    }
+    return out;
+}
+
+// Normalizes a path lexically: maps separators to `/`, collapses repeated
+// separators, resolves `.` and `..` without escaping a drive or UNC share
+// root, and keeps leading `..` segments on relative paths. Empty input yields
+// `.`. Drive roots normalize to `C:/`; UNC roots keep `//server/share`.
 public string_owned function normalize(string p) {
     if (p.length == 0) {
         return "" + ".";
     }
     var int start = 0;
     var bool rooted = false;
+    var bool unc = false;
     var string_owned prefix = "" + "";
-    if (has_drive_prefix(p)) {
+    let int unc_end = unc_root_end(p);
+    if (unc_end >= 0) {
+        unc = true;
+        rooted = true;
+        var int i = 2;
+        while (i < p.length && is_sep(p[i])) {
+            i = i + 1;
+        }
+        let int server_start = i;
+        while (i < p.length && !is_sep(p[i])) {
+            i = i + 1;
+        }
+        let string_owned server = string.slice(p, server_start, i);
+        while (i < p.length && is_sep(p[i])) {
+            i = i + 1;
+        }
+        let int share_start = i;
+        while (i < p.length && !is_sep(p[i])) {
+            i = i + 1;
+        }
+        if (i > share_start) {
+            let string_owned share = string.slice(p, share_start, i);
+            prefix = (("//" + server) + "/") + share;
+        } else {
+            prefix = "//" + server;
+        }
+        start = unc_end;
+    } else if (has_drive_prefix(p)) {
         prefix = string.slice(p, 0, 2);
         start = 2;
         if (p.length > 2 && is_sep(p[2])) {
@@ -129,6 +238,12 @@ public string_owned function normalize(string p) {
 
     let string_owned joined = string.join(&stack, "/");
     if (rooted) {
+        if (unc) {
+            if (joined.length == 0) {
+                return "" + prefix;
+            }
+            return (prefix + "/") + joined;
+        }
         if (prefix.length > 0) {
             return (prefix + "/") + joined;
         }
@@ -144,6 +259,149 @@ public string_owned function normalize(string p) {
         return prefix + joined;
     }
     return joined;
+}
+
+// Returns the length of the root prefix of a normalized path, including a
+// trailing separator for drive and root-relative paths.
+int function normalized_root_len(string normalized) {
+    if (normalized.length >= 3 && has_drive_prefix(normalized) && is_sep(normalized[2])) {
+        return 3;
+    }
+    let int unc_end = unc_root_end(normalized);
+    if (unc_end >= 0) {
+        return unc_end;
+    }
+    if (normalized.length > 0 && is_sep(normalized[0])) {
+        return 1;
+    }
+    return 0;
+}
+
+// Returns the canonical root portion of an absolute-looking path without a
+// trailing separator (`C:` for drive paths, `//server/share` for UNC). Used
+// only by `absolute` to combine root-relative input with the current root.
+string_owned function root_prefix(string p) {
+    if (p.length >= 3 && has_drive_prefix(p) && is_sep(p[2])) {
+        return string.slice(p, 0, 2);
+    }
+    let int unc_end = unc_root_end(p);
+    if (unc_end >= 0) {
+        return string.slice(p, 0, unc_end);
+    }
+    return "" + "";
+}
+
+bool function ascii_ieq(string a, string b) {
+    if (a.length != b.length) {
+        return false;
+    }
+    var int i = 0;
+    while (i < a.length) {
+        var int ca = a[i] as int;
+        var int cb = b[i] as int;
+        if (ca >= 65 && ca <= 90) {
+            ca = ca + 32;
+        }
+        if (cb >= 65 && cb <= 90) {
+            cb = cb + 32;
+        }
+        if (ca != cb) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+list.List<string_owned> function path_components(string normalized, int start) {
+    var list.List<string_owned> parts = list.list_new<string_owned>(8);
+    var int i = start;
+    let int len = normalized.length;
+    while (i < len) {
+        while (i < len && is_sep(normalized[i])) {
+            i = i + 1;
+        }
+        let int seg_start = i;
+        while (i < len && !is_sep(normalized[i])) {
+            i = i + 1;
+        }
+        if (i > seg_start) {
+            list.list_push<string_owned>(&parts, string.slice(normalized, seg_start, i));
+        }
+    }
+    return parts;
+}
+
+result.Result<string_owned, int> function current_directory() {
+    @Nullable var ptr void raw = nullptr;
+    let int32 status = nrq_fs_current_dir(&raw);
+    if (status != (0 as int32) || raw == nullptr) {
+        return result.err(status as int);
+    }
+    let string_owned out = "" + nrq_fs_cstr_view(raw);
+    nrq_fs_free_bytes(raw);
+    return result.ok(out);
+}
+
+// Resolves `p` against the current working directory and normalizes it
+// lexically. Rooted inputs are normalized without touching the filesystem;
+// root-relative inputs (`\foo`, `/foo`) attach the current drive or UNC share
+// root; drive-relative inputs (`C:foo`) attach the current directory when its
+// drive matches, otherwise return `Err(87)`. The result is not canonicalized:
+// links, junctions and `..` through links are not resolved. Returns
+// `Err(code)` only when the current directory cannot be queried or a
+// drive-relative path names another drive.
+public result.Result<string_owned, int> function absolute(string p) {
+    let bool unc_path = unc_root_end(p) >= 0;
+    let bool drive_abs = p.length >= 3 && has_drive_prefix(p) && is_sep(p[2]);
+    let bool root_relative = p.length > 0 && is_sep(p[0]) && !unc_path;
+
+    if (unc_path || drive_abs) {
+        return result.ok(normalize(p));
+    }
+
+    let result.Result<string_owned, int> cwd_res = current_directory();
+    var string_owned cwd = "" + "";
+    var bool cwd_ok = false;
+    var int cwd_error = 0;
+    switch (cwd_res) {
+        case Result.Ok(string_owned value): {
+            cwd = "" + value;
+            cwd_ok = true;
+        }
+        case Result.Err(int code): {
+            cwd_error = code;
+        }
+    }
+    if (!cwd_ok) {
+        return result.err(cwd_error);
+    }
+
+    if (root_relative) {
+        let string_owned prefix = root_prefix(cwd);
+        if (prefix.length == 0) {
+            return result.ok(normalize(p));
+        }
+        let string_owned rest = string.slice(p, 1, p.length);
+        return result.ok(normalize((prefix + "/") + rest));
+    }
+
+    if (has_drive_prefix(p)) {
+        let string_owned p_drive = drive(p);
+        let string_owned c_drive = drive(cwd);
+        if (!ascii_ieq(p_drive, c_drive)) {
+            return result.err(87);
+        }
+        let string_owned rest = string.slice(p, 2, p.length);
+        if (rest.length == 0) {
+            return result.ok(normalize(cwd));
+        }
+        let string_owned combined = join(cwd, rest);
+        return result.ok(normalize(combined));
+    }
+
+    let string_owned combined = join(cwd, p);
+    return result.ok(normalize(combined));
 }
 
 int function trimmed_end(string p) {
@@ -169,12 +427,29 @@ int function last_sep_before(string p, int end) {
     return 0 - 1;
 }
 
-// Returns the parent directory of `p`, or `"."` when `p` has no directory prefix.
+// Returns the parent directory of `p`, or `.` when `p` has no directory
+// prefix. Drive roots and UNC share roots return themselves; a trailing
+// separator is removed from ordinary results.
 public string_owned function dirname(string p) {
     if (p.length == 0) {
         return "" + ".";
     }
     let int end = trimmed_end(p);
+    let int unc_end = unc_root_end(p);
+    if (unc_end >= 0) {
+        if (end <= unc_end) {
+            return string.slice(p, 0, unc_end);
+        }
+        let int sep = last_sep_before(p, end);
+        if (sep < unc_end) {
+            return string.slice(p, 0, unc_end);
+        }
+        var int dir_end = sep;
+        while (dir_end > unc_end && is_sep(p[dir_end - 1])) {
+            dir_end = dir_end - 1;
+        }
+        return string.slice(p, 0, dir_end);
+    }
     let int sep = last_sep_before(p, end);
     if (sep < 0) {
         if (has_drive_prefix(p)) {
@@ -199,11 +474,16 @@ public string_owned function dirname(string p) {
 }
 
 // Returns the final path component of `p` (excluding trailing separators).
+// Roots such as `C:/` and `//server/share` have no basename and return `""`.
 public string_owned function basename(string p) {
     if (p.length == 0) {
         return "" + "";
     }
     let int end = trimmed_end(p);
+    let int unc_end = unc_root_end(p);
+    if (unc_end >= 0 && end <= unc_end) {
+        return "" + "";
+    }
     if (end == 1 && is_sep(p[0])) {
         return "" + "";
     }
@@ -249,6 +529,10 @@ int function basename_start(string p, int end) {
 // Returns the file stem (basename without its final extension).
 public string_owned function stem(string p) {
     let int end = trimmed_end(p);
+    let int unc_end = unc_root_end(p);
+    if (unc_end >= 0 && end <= unc_end) {
+        return "" + "";
+    }
     let int start = basename_start(p, end);
     if (start >= end) {
         return "" + "";
@@ -263,6 +547,10 @@ public string_owned function stem(string p) {
 // Returns the file extension without the leading `.`, or `""` when absent.
 public string_owned function extension(string p) {
     let int end = trimmed_end(p);
+    let int unc_end = unc_root_end(p);
+    if (unc_end >= 0 && end <= unc_end) {
+        return "" + "";
+    }
     let int start = basename_start(p, end);
     if (start >= end) {
         return "" + "";
@@ -274,7 +562,8 @@ public string_owned function extension(string p) {
     return string.slice(p, start + dot + 1, end);
 }
 
-// Returns `p` with its extension replaced by `ext` (or stripped when `ext` is empty).
+// Returns `p` with its extension replaced by `ext` (or stripped when `ext` is
+// empty). A leading `.` in `ext` is accepted and removed.
 public string_owned function with_extension(string p, string ext) {
     let string_owned dir = dirname(p);
     let string_owned st = stem(p);
@@ -301,4 +590,89 @@ public string_owned function with_extension(string p, string ext) {
         return dir + file_part;
     }
     return (dir + "/") + file_part;
+}
+
+// Computes a lexical relative path from directory `base` to `path`. Both
+// arguments must be rooted (drive-absolute, UNC or root-relative) and share
+// the same drive or UNC root; otherwise returns `Err(87)`. Components are
+// compared ASCII case-insensitively (matching common Windows spelling
+// differences) without Unicode case folding. The result uses `/` separators
+// and is `.` when the paths are equal. `base` is always treated as a
+// directory. No filesystem or link resolution is performed.
+public result.Result<string_owned, int> function relative(string path_value, string base) {
+    if (!is_absolute(path_value) || !is_absolute(base)) {
+        return result.err(87);
+    }
+    let string_owned np = normalize(path_value);
+    let string_owned nb = normalize(base);
+
+    let bool np_unc = unc_root_end(np) >= 0;
+    let bool nb_unc = unc_root_end(nb) >= 0;
+    let bool np_drive = np.length >= 3 && has_drive_prefix(np) && is_sep(np[2]);
+    let bool nb_drive = nb.length >= 3 && has_drive_prefix(nb) && is_sep(nb[2]);
+    if (np_unc != nb_unc || np_drive != nb_drive) {
+        return result.err(87);
+    }
+    if (np_unc) {
+        let int pe = unc_root_end(np);
+        let int be = unc_root_end(nb);
+        let string_owned np_root = string.slice(np, 0, pe);
+        let string_owned nb_root = string.slice(nb, 0, be);
+        if (!ascii_ieq(np_root, nb_root)) {
+            return result.err(87);
+        }
+    } else if (np_drive) {
+        let string_owned np_drive_name = drive(np);
+        let string_owned nb_drive_name = drive(nb);
+        if (!ascii_ieq(np_drive_name, nb_drive_name)) {
+            return result.err(87);
+        }
+    }
+
+    let int p_start = normalized_root_len(np);
+    let int b_start = normalized_root_len(nb);
+    var list.List<string_owned> p_parts = path_components(np, p_start);
+    var list.List<string_owned> b_parts = path_components(nb, b_start);
+    let int p_count = list.list_len<string_owned>(&p_parts);
+    let int b_count = list.list_len<string_owned>(&b_parts);
+
+    var int common = 0;
+    let int limit = p_count < b_count ? p_count : b_count;
+    var bool matching = true;
+    while (common < limit && matching) {
+        let string pc = string.at(&p_parts, common);
+        let string bc = string.at(&b_parts, common);
+        if (ascii_ieq(pc, bc)) {
+            common = common + 1;
+        } else {
+            matching = false;
+        }
+    }
+
+    var sb = string_builder.new();
+    var bool wrote = false;
+    var int up = b_count - common;
+    var int u = 0;
+    while (u < up) {
+        if (wrote) {
+            string_builder.append(sb, "/");
+        }
+        string_builder.append(sb, "..");
+        wrote = true;
+        u = u + 1;
+    }
+    var int i = common;
+    while (i < p_count) {
+        if (wrote) {
+            string_builder.append(sb, "/");
+        }
+        string_builder.append(sb, string.at(&p_parts, i));
+        wrote = true;
+        i = i + 1;
+    }
+    let string_owned out = string_builder.build(sb);
+    if (out.length == 0) {
+        return result.ok("" + ".");
+    }
+    return result.ok(out);
 }

@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "assets/sprites/hero.png\nC:/proj/src/main.nrqba\nD:/b/c\nC:/games/assets/hero.png\nC:/\nC:/\nc/d\n../b\n.\n//server/share/b/c\n//server/share/x\n//server/share\n/root/file.txt\nC:\nc:\n\n\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\nfalse\nassets/sprites\nhero.png\nhero\npng\nassets/sprites/hero.webp\narchive.tar.zip\nREADME.txt\nC:/\n\nC:/a\n//server/share/src\na.nrqba\n//server/share\n\nfile\nnrqba\n.\nplain.txt\n.hidden\n\nC:/My Folder/日本語.txt\nC:/My Folder\n日本語.txt\n日本語\ntxt\nC:/My Folder/日本語.cpp\nMy Folder/日本語 file.txt\ntrue\nfile.txt\ntrue\ntrue\ntrue\nfile.txt\ntrue\n//server/share/b.txt\ntrue\nrelative.txt\nsrc/main.nrqba\nsrc\n../..\nsrc\n.\n.\nb\n../a/b\n87\n87\n87\npath_api_ok\n"
+}

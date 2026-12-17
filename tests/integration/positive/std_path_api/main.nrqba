@@ -1,0 +1,176 @@
+import path;
+import fs;
+import list;
+import result;
+import string;
+
+int function main() {
+    // Join and join_all.
+    print(path.join("assets", "sprites/hero.png"));
+    let list.List<string_owned> parts = string.split("C:/proj|src|main.nrqba", "|");
+    print(path.join_all(&parts));
+    let list.List<string_owned> reset_parts = string.split("C:/a|D:/b|c", "|");
+    print(path.join_all(&reset_parts));
+
+    // Normalization including dot segments, drive roots and UNC paths.
+    print(path.normalize("C:\\games\\demo\\..\\assets\\.\\hero.png"));
+    print(path.normalize("C:/"));
+    print(path.normalize("C:\\"));
+    print(path.normalize("a/b/../../c/./d"));
+    print(path.normalize("a/../../b"));
+    print(path.normalize(""));
+    print(path.normalize("\\\\server\\share\\a\\..\\b\\.\\c"));
+    print(path.normalize("//server/share/../../x"));
+    print(path.normalize("\\\\server\\share"));
+    print(path.normalize("/root//dir/../file.txt"));
+
+    // Drive, UNC and absolute classification.
+    print(path.drive("C:\\Windows\\System32"));
+    print(path.drive("c:/lower"));
+    print(path.drive("relative/path"));
+    print(path.drive("\\\\server\\share\\file"));
+    print(path.is_unc("\\\\server\\share\\file"));
+    print(path.is_unc("C:/not/unc"));
+    print(path.is_absolute("C:\\Windows\\System32"));
+    print(path.is_absolute("/usr/local/bin"));
+    print(path.is_absolute("\\\\server\\share\\x"));
+    print(path.is_absolute("relative/path.nrqba"));
+    print(path.is_absolute("C:relative"));
+
+    // Parent, basename, stem, extension and replacement.
+    print(path.dirname("assets/sprites/hero.png"));
+    print(path.basename("assets/sprites/hero.png"));
+    print(path.stem("assets/sprites/hero.png"));
+    print(path.extension("assets/sprites/hero.png"));
+    print(path.with_extension("assets/sprites/hero.png", "webp"));
+    print(path.with_extension("archive.tar.gz", ".zip"));
+    print(path.with_extension("README", "txt"));
+    print(path.dirname("C:/"));
+    print(path.basename("C:/"));
+    print(path.dirname("C:/a/b"));
+    print(path.dirname("//server/share/src/a.nrqba"));
+    print(path.basename("//server/share/src/a.nrqba"));
+    print(path.dirname("//server/share"));
+    print(path.basename("//server/share"));
+    print(path.stem("//server/share/src/file.nrqba"));
+    print(path.extension("//server/share/src/file.nrqba"));
+    print(path.dirname("plain.txt"));
+    print(path.basename("plain.txt"));
+    print(path.stem(".hidden"));
+    print(path.extension(".hidden"));
+
+    // Spaces and Unicode.
+    let string_owned spaced = path.normalize("C:/My Folder/café/../日本語.txt");
+    print(spaced);
+    print(path.dirname(spaced));
+    print(path.basename(spaced));
+    print(path.stem(spaced));
+    print(path.extension(spaced));
+    print(path.with_extension(spaced, ".cpp"));
+    print(path.join("My Folder", "日本語 file.txt"));
+
+    // Absolute resolution uses the process working directory.
+    let result.Result<string_owned, int> abs_rel = path.absolute("alpha/../beta/./file.txt");
+    switch (abs_rel) {
+        case Result.Ok(string_owned p): {
+            print(path.is_absolute(p));
+            print(path.basename(p));
+            print(string.ends_with(p, "/beta/file.txt"));
+            let result.Result<string_owned, int> again = path.absolute(p);
+            switch (again) {
+                case Result.Ok(string_owned q): { print(q == p); }
+                case Result.Err(int code): { print("abs_again_err"); }
+            }
+        }
+        case Result.Err(int code): { print("abs_err"); }
+    }
+    let result.Result<string_owned, int> abs_root_rel = path.absolute("\\rooted\\file.txt");
+    switch (abs_root_rel) {
+        case Result.Ok(string_owned p): {
+            print(path.is_absolute(p));
+            print(path.basename(p));
+            print(string.ends_with(p, "/rooted/file.txt"));
+        }
+        case Result.Err(int code): { print("abs_root_err"); }
+    }
+    let result.Result<string_owned, int> abs_unc = path.absolute("//server/share/a/../b.txt");
+    switch (abs_unc) {
+        case Result.Ok(string_owned p): { print(p); }
+        case Result.Err(int code): { print("abs_unc_err"); }
+    }
+    let result.Result<string_owned, int> cwd_result = fs.current_dir();
+    switch (cwd_result) {
+        case Result.Ok(string_owned cwd): {
+            let string_owned current_drive = path.drive(cwd);
+            let string_owned drive_relative = current_drive + "relative.txt";
+            let result.Result<string_owned, int> dr = path.absolute(drive_relative);
+            switch (dr) {
+                case Result.Ok(string_owned p): {
+                    print(path.is_absolute(p));
+                    print(path.basename(p));
+                }
+                case Result.Err(int code): { print("drive_relative_err"); }
+            }
+        }
+        case Result.Err(int code): { print("cwd_err"); }
+    }
+
+    // Relative path computation.
+    let result.Result<string_owned, int> r1 = path.relative("C:/proj/src/main.nrqba", "C:/proj");
+    switch (r1) {
+        case Result.Ok(string_owned r): { print(r); }
+        case Result.Err(int code): { print("rel_err"); }
+    }
+    let result.Result<string_owned, int> r2 = path.relative("C:/proj/src", "C:/proj");
+    switch (r2) {
+        case Result.Ok(string_owned r): { print(r); }
+        case Result.Err(int code): { print("rel_err"); }
+    }
+    let result.Result<string_owned, int> r3 = path.relative("C:/proj", "C:/proj/src/a");
+    switch (r3) {
+        case Result.Ok(string_owned r): { print(r); }
+        case Result.Err(int code): { print("rel_err"); }
+    }
+    let result.Result<string_owned, int> r4 = path.relative("c:/proj/src", "C:/PROJ");
+    switch (r4) {
+        case Result.Ok(string_owned r): { print(r); }
+        case Result.Err(int code): { print("rel_err"); }
+    }
+    let result.Result<string_owned, int> r5 = path.relative("C:/same", "C:/same");
+    switch (r5) {
+        case Result.Ok(string_owned r): { print(r); }
+        case Result.Err(int code): { print("rel_err"); }
+    }
+    let result.Result<string_owned, int> r6 = path.relative("C:/proj", "C:/proj");
+    switch (r6) {
+        case Result.Ok(string_owned r): { print(r); }
+        case Result.Err(int code): { print("rel_err"); }
+    }
+    let result.Result<string_owned, int> r7 = path.relative("//server/share/a/b", "//server/share/a");
+    switch (r7) {
+        case Result.Ok(string_owned r): { print(r); }
+        case Result.Err(int code): { print("rel_err"); }
+    }
+    let result.Result<string_owned, int> r8 = path.relative("/root/a/b", "/root/c");
+    switch (r8) {
+        case Result.Ok(string_owned r): { print(r); }
+        case Result.Err(int code): { print("rel_err"); }
+    }
+    let result.Result<string_owned, int> r9 = path.relative("D:/other/x", "C:/proj");
+    switch (r9) {
+        case Result.Ok(string_owned r): { print("unexpected_rel"); }
+        case Result.Err(int code): { print(code); }
+    }
+    let result.Result<string_owned, int> r10 = path.relative("//server/share/a", "//server/other/a");
+    switch (r10) {
+        case Result.Ok(string_owned r): { print("unexpected_rel"); }
+        case Result.Err(int code): { print(code); }
+    }
+    let result.Result<string_owned, int> r11 = path.relative("relative/path", "C:/proj");
+    switch (r11) {
+        case Result.Ok(string_owned r): { print("unexpected_rel"); }
+        case Result.Err(int code): { print(code); }
+    }
+    print("path_api_ok");
+    return 0;
+}
