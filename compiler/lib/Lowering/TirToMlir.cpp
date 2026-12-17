@@ -11396,10 +11396,10 @@ static bool emit_entry_wrapper(mlir::ModuleOp module, mlir::OpBuilder& builder,
       mlir::LLVM::LLVMVoidType::get(ctx), {});
   builder.create<mlir::LLVM::CallOp>(loc, abi_check, mlir::ValueRange{});
 
-  auto args_build = ensure_runtime_fn(module, builder, "nrq_args_build", ptr, {i32, ptr});
+  auto args_build =
+      ensure_runtime_fn(module, builder, "nrq_args_build_unicode", ptr, {});
   mlir::Value array = builder.create<mlir::LLVM::CallOp>(
-      loc, args_build,
-      mlir::ValueRange{entry->getArgument(0), entry->getArgument(1)}).getResult();
+      loc, args_build, mlir::ValueRange{}).getResult();
 
   // `string[] args` is an ordinary dynamic array value, while the runtime
   // descriptor is {length, items}. Marshalling it here is what keeps the

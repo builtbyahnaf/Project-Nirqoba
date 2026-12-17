@@ -22,8 +22,15 @@ typedef struct NrqStringArray {
 
 // Builds the argument array from the CRT's `argc`/`argv`. Returns nullptr only
 // if the runtime cannot allocate the descriptor; every accessor accepts
-// nullptr and behaves as an empty array.
+// nullptr and behaves as an empty array. Kept for ABI compatibility and tests;
+// the compiler entry wrapper uses `nrq_args_build_unicode` so Unicode survives.
 NrqStringArray* nrq_args_build(int32_t argc, const char* const* argv);
+
+// Builds the argument array from the running process's native Unicode command
+// line (`GetCommandLineW` on Windows). The compiler entry wrapper calls this so
+// the CRT's narrow ANSI argv conversion cannot lose non-ASCII arguments. The
+// returned strings are process-lifetime owned storage refreshed on rebuild.
+NrqStringArray* nrq_args_build_unicode(void);
 
 // The process argument descriptor built at startup, for code that wants the
 // arguments without receiving them as a parameter. It is never null: before the

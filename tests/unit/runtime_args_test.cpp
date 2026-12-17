@@ -9,6 +9,10 @@
 using namespace nirq;
 using namespace std;
 
+// Windows-only test hook implemented in runtime/src/args_windows.cpp:
+// parses an explicit UTF-16 command line with the same rules as startup.
+extern "C" NrqStringArray* nrq_args_build_wide(const wchar_t* command_line);
+
 TEST(RuntimeArgsTest, EmptyArgumentsUseTheProcessDescriptor) {
   NrqStringArray* array = nrq_args_build(0, nullptr);
   ASSERT_NE(array, nullptr);
@@ -40,6 +44,34 @@ TEST(RuntimeArgsTest, RebuildingRefreshesTheSameDescriptor) {
   ASSERT_EQ(nrq_args_length(second_array), int64_t{2});
   ASSERT_EQ(string(nrq_args_get(second_array, 0)), string("two"));
   ASSERT_EQ(string(nrq_args_get(second_array, 1)), string("three"));
+}
+
+TEST(RuntimeArgsTest, UnicodeCommandLinePreservesQuotingAndText) {
+  const wchar_t* line =
+      L"\"C:\\Program Files\\app.exe\" \"two words\" \"quote\\\"inside\" "
+      L"\"back\\\\slash\" \"caf\u00E9 \u65E5\u672C\u8A9E \U0001F680\" \"\" "
+      L"\"tail\\\\\"";
+  NrqStringArray* array = nrq_args_build_wide(line);
+  ASSERT_NE(array, nullptr);
+  ASSERT_EQ(nrq_args_length(array), int64_t{6});
+  ASSERT_EQ(string(nrq_args_get(array, 0)), string("two words"));
+  ASSERT_EQ(string(nrq_args_get(array, 1)), string("quote\"inside"));
+  ASSERT_EQ(string(nrq_args_get(array, 2)), string("back\\\\slash"));
+  ASSERT_EQ(string(nrq_args_get(array, 3)),
+            string("caf\xC3\xA9 \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E \xF0\x9F\x9A\x80"));
+  ASSERT_EQ(string(nrq_args_get(array, 4)), string(""));
+  ASSERT_EQ(string(nrq_args_get(array, 5)), string("tail\\"));
+  ASSERT_EQ(string(nrq_args_get(array, 6)), string(""));
+}
+
+TEST(RuntimeArgsTest, CommandLineWithoutArgumentsReportsEmptyArray) {
+  NrqStringArray* array = nrq_args_build_wide(L"\"C:\\tool.exe\"");
+  ASSERT_NE(array, nullptr);
+  ASSERT_EQ(nrq_args_length(array), int64_t{0});
+  ASSERT_EQ(string(nrq_args_get(array, 0)), string(""));
+
+  NrqStringArray* empty = nrq_args_build_wide(L"");
+  ASSERT_EQ(nrq_args_length(empty), int64_t{0});
 }
 
 TEST(RuntimeArgsTest, StringLengthHandlesNullAndText) {
