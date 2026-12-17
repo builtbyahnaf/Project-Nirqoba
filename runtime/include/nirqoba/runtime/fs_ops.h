@@ -54,10 +54,15 @@ int32_t nrq_fs_remove_dir(const char* path);
 // Renames or moves `src` to `dst` (replacing an existing target file). Returns 0 on success.
 int32_t nrq_fs_rename(const char* src, const char* dst);
 
-// Lists entries in directory `path` (excluding `.` and `..`) into an opaque handle.
+// Lists entries in directory `path` (excluding `.` and `..`) into an opaque
+// handle, sorted by UTF-8 byte order for deterministic iteration.
 int32_t nrq_fs_list_dir_open(const char* path, void** out_list, int64_t* out_count);
 const char* nrq_fs_list_dir_entry(const void* list, int64_t index);
 void nrq_fs_list_dir_free(void* list);
+
+// Queries the process working directory as a newly allocated UTF-8 path (freed
+// with nrq_fs_free_bytes). Returns 0 or a Win32 error code.
+int32_t nrq_fs_current_dir(void** out_path);
 
 #ifdef __cplusplus
 }
