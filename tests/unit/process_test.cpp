@@ -1,0 +1,523 @@
+#include "test_harness.h"
+
+#include <windows.h>
+
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "nirqoba/runtime/env.h"
+#include "nirqoba/runtime/process.h"
+
+using namespace std;
+
+namespace {
+
+string wide_to_utf8(const wstring& text) {
+  if (text.empty()) return string();
+  const int needed = WideCharToMultiByte(CP_UTF8, 0, text.data(),
+                                         static_cast<int>(text.size()), nullptr,
+                                         0, nullptr, nullptr);
+  if (needed <= 0) return string();
+  string out(static_cast<size_t>(needed), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                      out.data(), needed, nullptr, nullptr);
+  return out;
+}
+
+wstring utf8_to_wide(const string& text) {
+  if (text.empty()) return wstring();
+  const int needed = MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                                         static_cast<int>(text.size()), nullptr,
+                                         0);
+  if (needed <= 0) return wstring();
+  wstring out(static_cast<size_t>(needed), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                      out.data(), needed);
+  return out;
+}
+
+string trim_crlf(string text) {
+  while (!text.empty() &&
+         (text.back() == '\r' || text.back() == '\n' || text.back() == ' ')) {
+    text.pop_back();
+  }
+  return text;
+}
+
+string read_process_text(void* process, bool stderr_stream) {
+  void* raw = nullptr;
+  const int32_t status =
+      stderr_stream ? nrq_process_stderr_text(process, &raw)
+                    : nrq_process_stdout_text(process, &raw);
+  if (status != 0) return string();
+  string out = raw != nullptr ? string(static_cast<const char*>(raw)) : "";
+  nrq_process_free_bytes(raw);
+  return out;
+}
+
+void* create_command(const string& program) {
+  void* command = nullptr;
+  const int32_t status = nrq_process_command_create(program.c_str(), &command);
+  ASSERT_EQ(status, int32_t{0});
+  ASSERT_NE(command, nullptr);
+  return command;
+}
+
+void add_arg(void* command, const string& arg) {
+  ASSERT_EQ(nrq_process_command_add_arg(command, arg.c_str()), int32_t{0});
+}
+
+void set_stdio(void* command, int32_t stream, int32_t mode) {
+  ASSERT_EQ(nrq_process_command_set_stdio(command, stream, mode), int32_t{0});
+}
+
+void* spawn_or_fail(void* command) {
+  void* process = nullptr;
+  const int32_t status = nrq_process_spawn(command, &process);
+  ASSERT_EQ(status, int32_t{0});
+  ASSERT_NE(process, nullptr);
+  return process;
+}
+
+struct ProcessStatus {
+  int32_t running = 0;
+  int64_t code = 0;
+  int32_t abnormal = 0;
+};
+
+ProcessStatus query_status(void* process) {
+  ProcessStatus status;
+  ASSERT_EQ(nrq_process_status(process, &status.running, &status.code,
+                               &status.abnormal),
+            int32_t{0});
+  return status;
+}
+
+}  // namespace
+
+TEST(ProcessRuntimeTest, CommandValidationAndCreationFailures) {
+  void* command = nullptr;
+  ASSERT_EQ(nrq_process_command_create(nullptr, &command),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_create("", &command),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_create("cmd.exe", nullptr),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_add_arg(nullptr, "x"),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_set_env(nullptr, "A", "B"),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_set_stdio(nullptr, 0, 0),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_spawn(nullptr, &command),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_wait(nullptr),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_close_stdin(nullptr),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+
+  command = create_command("cmd.exe");
+  ASSERT_EQ(nrq_process_command_add_arg(command, nullptr),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_set_env(command, "BAD=NAME", "v"),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_set_env(command, "", "v"),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_set_env(command, "GOOD", nullptr),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_remove_env(command, "BAD=NAME"),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_set_stdio(command, 3, 0),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_set_stdio(command, 0, 3),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  nrq_process_command_free(command);
+  nrq_process_command_free(nullptr);
+
+  void* missing_cmd = create_command("nrq_definitely_missing_program_12345.exe");
+  void* process = reinterpret_cast<void*>(static_cast<uintptr_t>(1));
+  const int32_t missing_status = nrq_process_spawn(missing_cmd, &process);
+  ASSERT_TRUE(missing_status != 0);
+  ASSERT_EQ(process, nullptr);
+  nrq_process_command_free(missing_cmd);
+
+  namespace fs = std::filesystem;
+  const fs::path probe_dir =
+      fs::current_path() /
+      ("nrq_process_missing_cwd_" + std::to_string(GetCurrentProcessId()));
+  std::error_code ec;
+  fs::remove_all(probe_dir, ec);
+  void* cwd_cmd = create_command("cmd.exe");
+  const string bad_dir = wide_to_utf8(probe_dir.wstring());
+  ASSERT_EQ(nrq_process_command_set_working_directory(cwd_cmd, bad_dir.c_str()),
+            int32_t{0});
+  process = nullptr;
+  const int32_t cwd_status = nrq_process_spawn(cwd_cmd, &process);
+  ASSERT_TRUE(cwd_status != 0);
+  ASSERT_EQ(process, nullptr);
+  nrq_process_command_free(cwd_cmd);
+}
+
+TEST(ProcessRuntimeTest, RunsExecutableCapturesOutputAndWorkingDirectory) {
+  void* command = create_command("cmd.exe");
+  add_arg(command, "/d");
+  add_arg(command, "/c");
+  add_arg(command, "echo hello world");
+  set_stdio(command, 0, 2);
+  set_stdio(command, 1, 1);
+  set_stdio(command, 2, 1);
+  void* process = spawn_or_fail(command);
+  nrq_process_command_free(command);
+
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  const ProcessStatus status = query_status(process);
+  ASSERT_EQ(status.running, int32_t{0});
+  ASSERT_EQ(status.code, int64_t{0});
+  ASSERT_EQ(status.abnormal, int32_t{0});
+  const string out = read_process_text(process, false);
+  ASSERT_TRUE(out.find("hello world") != string::npos);
+  ASSERT_TRUE(read_process_text(process, true).empty());
+  void* bytes = nullptr;
+  int64_t byte_count = 0;
+  ASSERT_EQ(nrq_process_stdout_bytes(process, &bytes, &byte_count), int32_t{0});
+  ASSERT_EQ(byte_count, static_cast<int64_t>(out.size()));
+  if (byte_count > 0) {
+    ASSERT_EQ(nrq_process_byte_at(bytes, 0),
+              static_cast<uint8_t>(out[0]));
+    ASSERT_EQ(nrq_process_byte_at(bytes, byte_count - 1),
+              static_cast<uint8_t>(out[out.size() - 1]));
+  }
+  ASSERT_EQ(nrq_process_byte_at(bytes, -1), uint8_t{0});
+  nrq_process_free_bytes(bytes);
+  nrq_process_free_bytes(nullptr);
+
+  namespace fs = std::filesystem;
+  const fs::path cwd_dir =
+      fs::current_path() /
+      ("nrq_process cwd spaces " + std::to_string(GetCurrentProcessId()));
+  const fs::path unicode_dir = cwd_dir / L"\x6D4B\x8BD5";
+  std::error_code ec;
+  fs::remove_all(cwd_dir, ec);
+  ASSERT_TRUE(fs::create_directories(unicode_dir, ec));
+  const string cwd_utf8 = wide_to_utf8(cwd_dir.wstring());
+
+  void* cwd_cmd = create_command("cmd.exe");
+  add_arg(cwd_cmd, "/d");
+  add_arg(cwd_cmd, "/c");
+  add_arg(cwd_cmd, "cd");
+  ASSERT_EQ(nrq_process_command_set_working_directory(cwd_cmd, cwd_utf8.c_str()),
+            int32_t{0});
+  set_stdio(cwd_cmd, 0, 2);
+  set_stdio(cwd_cmd, 1, 1);
+  set_stdio(cwd_cmd, 2, 1);
+  void* cwd_process = spawn_or_fail(cwd_cmd);
+  nrq_process_command_free(cwd_cmd);
+  ASSERT_EQ(nrq_process_wait(cwd_process), int32_t{0});
+  const string printed = trim_crlf(read_process_text(cwd_process, false));
+  const wstring printed_wide = utf8_to_wide(printed);
+  ASSERT_TRUE(CompareStringOrdinal(printed_wide.c_str(), -1,
+                                   cwd_dir.c_str(), -1, TRUE) ==
+              CSTR_EQUAL);
+  nrq_process_free(cwd_process);
+
+  const string unicode_utf8 = wide_to_utf8(unicode_dir.wstring());
+  void* unicode_cmd = create_command("cmd.exe");
+  add_arg(unicode_cmd, "/d");
+  add_arg(unicode_cmd, "/c");
+  add_arg(unicode_cmd, "exit 0");
+  ASSERT_EQ(nrq_process_command_set_working_directory(unicode_cmd,
+                                                      unicode_utf8.c_str()),
+            int32_t{0});
+  set_stdio(unicode_cmd, 0, 2);
+  set_stdio(unicode_cmd, 1, 2);
+  set_stdio(unicode_cmd, 2, 2);
+  void* unicode_process = spawn_or_fail(unicode_cmd);
+  nrq_process_command_free(unicode_cmd);
+  ASSERT_EQ(nrq_process_wait(unicode_process), int32_t{0});
+  ASSERT_EQ(query_status(unicode_process).code, int64_t{0});
+  nrq_process_free(unicode_process);
+  fs::remove_all(cwd_dir, ec);
+
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  nrq_process_free(process);
+}
+
+TEST(ProcessRuntimeTest, SeparatesStreamsAndHandlesLargePipedIo) {
+  void* err_cmd = create_command("cmd.exe");
+  add_arg(err_cmd, "/d");
+  add_arg(err_cmd, "/c");
+  add_arg(err_cmd, "echo err-marker 1>&2");
+  set_stdio(err_cmd, 0, 2);
+  set_stdio(err_cmd, 1, 1);
+  set_stdio(err_cmd, 2, 1);
+  void* err_process = spawn_or_fail(err_cmd);
+  nrq_process_command_free(err_cmd);
+  ASSERT_EQ(nrq_process_wait(err_process), int32_t{0});
+  ASSERT_TRUE(read_process_text(err_process, false).empty());
+  const string err_text = read_process_text(err_process, true);
+  ASSERT_TRUE(err_text.find("err-marker") != string::npos);
+  nrq_process_free(err_process);
+
+  const int input_lines = 400;
+  const string payload(300, 'x');
+  string input;
+  input.reserve(static_cast<size_t>(input_lines) *
+                (payload.size() + 1));
+  for (int i = 0; i < input_lines; ++i) {
+    input += payload;
+    input.push_back('\n');
+  }
+
+  void* echo_cmd = create_command("findstr.exe");
+  add_arg(echo_cmd, "/n");
+  add_arg(echo_cmd, ".*");
+  set_stdio(echo_cmd, 0, 1);
+  set_stdio(echo_cmd, 1, 1);
+  set_stdio(echo_cmd, 2, 1);
+  void* echo_process = spawn_or_fail(echo_cmd);
+  nrq_process_command_free(echo_cmd);
+  ASSERT_EQ(nrq_process_write_stdin(echo_process, input.data(),
+                                    static_cast<int64_t>(input.size())),
+            int32_t{0});
+  ASSERT_EQ(nrq_process_close_stdin(echo_process), int32_t{0});
+  ASSERT_EQ(nrq_process_close_stdin(echo_process), int32_t{0});
+  ASSERT_EQ(nrq_process_wait(echo_process), int32_t{0});
+  const ProcessStatus echo_status = query_status(echo_process);
+  ASSERT_EQ(echo_status.code, int64_t{0});
+  const string echoed = read_process_text(echo_process, false);
+  ASSERT_TRUE(echoed.size() > input.size());
+  size_t line_count = 0;
+  for (char ch : echoed) {
+    if (ch == '\n') ++line_count;
+  }
+  ASSERT_TRUE(line_count >= static_cast<size_t>(input_lines));
+  nrq_process_free(echo_process);
+
+  void* null_cmd = create_command("cmd.exe");
+  add_arg(null_cmd, "/d");
+  add_arg(null_cmd, "/c");
+  add_arg(null_cmd, "exit 0");
+  set_stdio(null_cmd, 0, 2);
+  set_stdio(null_cmd, 1, 2);
+  set_stdio(null_cmd, 2, 2);
+  void* null_process = spawn_or_fail(null_cmd);
+  nrq_process_command_free(null_cmd);
+  ASSERT_EQ(nrq_process_write_stdin(null_process, "x", int64_t{1}),
+            static_cast<int32_t>(ERROR_INVALID_HANDLE));
+  ASSERT_EQ(nrq_process_close_stdin(null_process), int32_t{0});
+  ASSERT_EQ(nrq_process_wait(null_process), int32_t{0});
+  ASSERT_TRUE(read_process_text(null_process, false).empty());
+  ASSERT_TRUE(read_process_text(null_process, true).empty());
+  nrq_process_free(null_process);
+}
+
+TEST(ProcessRuntimeTest, AppliesEnvironmentInheritanceOverridesAndReplacement) {
+  const string base = string("NRQ_PROC_ENV_") +
+                      std::to_string(GetCurrentProcessId());
+  const string var_a = base + "_A";
+  const string var_b = base + "_B";
+  ASSERT_EQ(nrq_env_set(var_a.c_str(), "parent-a"), int32_t{0});
+  ASSERT_EQ(nrq_env_set(var_b.c_str(), "parent-b"), int32_t{0});
+
+  auto run_echo = [&](void* command) {
+    add_arg(command, "/d");
+    add_arg(command, "/c");
+    add_arg(command, "echo %" + base + "_A%_%" + base + "_B%");
+    set_stdio(command, 0, 2);
+    set_stdio(command, 1, 1);
+    set_stdio(command, 2, 1);
+    void* process = spawn_or_fail(command);
+    nrq_process_command_free(command);
+    ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+    return process;
+  };
+
+  void* inherited_cmd = create_command("cmd.exe");
+  void* inherited_process = run_echo(inherited_cmd);
+  const string inherited_out = read_process_text(inherited_process, false);
+  ASSERT_TRUE(inherited_out.find("parent-a_parent-b") != string::npos);
+  nrq_process_free(inherited_process);
+
+  void* override_cmd = create_command("cmd.exe");
+  ASSERT_EQ(nrq_process_command_set_env(override_cmd, var_a.c_str(), "child-a"),
+            int32_t{0});
+  ASSERT_EQ(nrq_process_command_remove_env(override_cmd, var_b.c_str()),
+            int32_t{0});
+  void* override_process = run_echo(override_cmd);
+  const string override_out = read_process_text(override_process, false);
+  ASSERT_TRUE(override_out.find("child-a_%" + base + "_B%") != string::npos);
+  ASSERT_TRUE(override_out.find("parent-b") == string::npos);
+  nrq_process_free(override_process);
+
+  void* replaced_cmd = create_command("cmd.exe");
+  nrq_process_command_set_inherit_environment(replaced_cmd, 0);
+  ASSERT_EQ(nrq_process_command_set_env(replaced_cmd, var_a.c_str(),
+                                        "solo-child"),
+            int32_t{0});
+  add_arg(replaced_cmd, "/d");
+  add_arg(replaced_cmd, "/c");
+  add_arg(replaced_cmd, "set");
+  set_stdio(replaced_cmd, 0, 2);
+  set_stdio(replaced_cmd, 1, 1);
+  set_stdio(replaced_cmd, 2, 1);
+  void* replaced_process = spawn_or_fail(replaced_cmd);
+  nrq_process_command_free(replaced_cmd);
+  ASSERT_EQ(nrq_process_wait(replaced_process), int32_t{0});
+  const string replaced_out = read_process_text(replaced_process, false);
+  ASSERT_TRUE(replaced_out.find("solo-child") != string::npos);
+  ASSERT_TRUE(replaced_out.find("parent-b") == string::npos);
+  nrq_process_free(replaced_process);
+
+  ASSERT_EQ(nrq_env_remove(var_a.c_str()), int32_t{0});
+  ASSERT_EQ(nrq_env_remove(var_b.c_str()), int32_t{0});
+}
+
+TEST(ProcessRuntimeTest, ReportsExitCodesAbnormalExitAndTermination) {
+  void* exit_cmd = create_command("cmd.exe");
+  add_arg(exit_cmd, "/d");
+  add_arg(exit_cmd, "/c");
+  add_arg(exit_cmd, "exit 7");
+  set_stdio(exit_cmd, 0, 2);
+  set_stdio(exit_cmd, 1, 2);
+  set_stdio(exit_cmd, 2, 2);
+  void* exit_process = spawn_or_fail(exit_cmd);
+  nrq_process_command_free(exit_cmd);
+  ASSERT_EQ(nrq_process_wait(exit_process), int32_t{0});
+  ProcessStatus status = query_status(exit_process);
+  ASSERT_EQ(status.code, int64_t{7});
+  ASSERT_EQ(status.abnormal, int32_t{0});
+  ASSERT_EQ(nrq_process_wait(exit_process), int32_t{0});
+  status = query_status(exit_process);
+  ASSERT_EQ(status.code, int64_t{7});
+  nrq_process_free(exit_process);
+
+  void* crash_cmd = create_command("cmd.exe");
+  add_arg(crash_cmd, "/d");
+  add_arg(crash_cmd, "/c");
+  add_arg(crash_cmd, "exit 3221225477");
+  set_stdio(crash_cmd, 0, 2);
+  set_stdio(crash_cmd, 1, 2);
+  set_stdio(crash_cmd, 2, 2);
+  void* crash_process = spawn_or_fail(crash_cmd);
+  nrq_process_command_free(crash_cmd);
+  ASSERT_EQ(nrq_process_wait(crash_process), int32_t{0});
+  status = query_status(crash_process);
+  ASSERT_EQ(status.code, int64_t{0xC0000005});
+  ASSERT_EQ(status.abnormal, int32_t{1});
+  nrq_process_free(crash_process);
+
+  void* long_cmd = create_command("ping.exe");
+  add_arg(long_cmd, "-n");
+  add_arg(long_cmd, "20");
+  add_arg(long_cmd, "127.0.0.1");
+  set_stdio(long_cmd, 0, 2);
+  set_stdio(long_cmd, 1, 1);
+  set_stdio(long_cmd, 2, 1);
+  void* long_process = spawn_or_fail(long_cmd);
+  nrq_process_command_free(long_cmd);
+
+  ASSERT_EQ(nrq_process_is_running(long_process), int32_t{1});
+  status = query_status(long_process);
+  ASSERT_EQ(status.running, int32_t{1});
+  ASSERT_EQ(status.code, int64_t{0});
+  ASSERT_EQ(status.abnormal, int32_t{0});
+
+  int32_t requested = 0;
+  ASSERT_EQ(nrq_process_terminate(long_process, &requested), int32_t{0});
+  ASSERT_EQ(requested, int32_t{1});
+  ASSERT_EQ(nrq_process_wait(long_process), int32_t{0});
+  status = query_status(long_process);
+  ASSERT_EQ(status.running, int32_t{0});
+  ASSERT_EQ(status.code, int64_t{1});
+  ASSERT_EQ(status.abnormal, int32_t{0});
+  requested = 1;
+  ASSERT_EQ(nrq_process_terminate(long_process, &requested), int32_t{0});
+  ASSERT_EQ(requested, int32_t{0});
+  ASSERT_EQ(nrq_process_is_running(long_process), int32_t{0});
+  ASSERT_EQ(nrq_process_wait(long_process), int32_t{0});
+  status = query_status(long_process);
+  ASSERT_EQ(status.code, int64_t{1});
+
+  int32_t running = 0;
+  void* closed = nullptr;
+  ASSERT_EQ(nrq_process_close(long_process), int32_t{0});
+  ASSERT_EQ(nrq_process_close(long_process), int32_t{0});
+  ASSERT_EQ(nrq_process_status(long_process, &running, nullptr, nullptr),
+            int32_t{0});
+  ASSERT_EQ(running, int32_t{0});
+  nrq_process_free(long_process);
+
+  void* drop_cmd = create_command("ping.exe");
+  add_arg(drop_cmd, "-n");
+  add_arg(drop_cmd, "20");
+  add_arg(drop_cmd, "127.0.0.1");
+  set_stdio(drop_cmd, 0, 2);
+  set_stdio(drop_cmd, 1, 1);
+  set_stdio(drop_cmd, 2, 1);
+  closed = spawn_or_fail(drop_cmd);
+  nrq_process_command_free(drop_cmd);
+  ASSERT_EQ(nrq_process_is_running(closed), int32_t{1});
+  ASSERT_EQ(nrq_process_close(closed), int32_t{0});
+  ASSERT_EQ(nrq_process_is_running(closed), int32_t{0});
+  status = query_status(closed);
+  ASSERT_EQ(status.code, int64_t{1});
+  nrq_process_free(closed);
+}
+
+TEST(ProcessRuntimeTest, ReleasesResourcesAndQueriesHostHelpers) {
+  void* warmup_cmd = create_command("cmd.exe");
+  add_arg(warmup_cmd, "/d");
+  add_arg(warmup_cmd, "/c");
+  add_arg(warmup_cmd, "exit 0");
+  set_stdio(warmup_cmd, 0, 2);
+  set_stdio(warmup_cmd, 1, 2);
+  set_stdio(warmup_cmd, 2, 2);
+  void* warmup = spawn_or_fail(warmup_cmd);
+  nrq_process_command_free(warmup_cmd);
+  ASSERT_EQ(nrq_process_wait(warmup), int32_t{0});
+  nrq_process_free(warmup);
+
+  DWORD handle_count_before = 0;
+  ASSERT_TRUE(GetProcessHandleCount(GetCurrentProcess(), &handle_count_before));
+
+  for (int i = 0; i < 15; ++i) {
+    void* command = create_command("cmd.exe");
+    add_arg(command, "/d");
+    add_arg(command, "/c");
+    add_arg(command, "exit 3");
+    set_stdio(command, 0, 2);
+    set_stdio(command, 1, 1);
+    set_stdio(command, 2, 1);
+    void* process = spawn_or_fail(command);
+    nrq_process_command_free(command);
+    ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+    const ProcessStatus status = query_status(process);
+    ASSERT_EQ(status.code, int64_t{3});
+    nrq_process_free(process);
+  }
+
+  DWORD handle_count_after = 0;
+  ASSERT_TRUE(GetProcessHandleCount(GetCurrentProcess(), &handle_count_after));
+  ASSERT_TRUE(handle_count_after <= handle_count_before + 2);
+
+  void* executable = nullptr;
+  ASSERT_EQ(nrq_process_current_executable(&executable), int32_t{0});
+  ASSERT_NE(executable, nullptr);
+  const string exe_path(nrq_process_cstr_view(executable));
+  ASSERT_TRUE(exe_path.size() > 4);
+  const wstring exe_wide = utf8_to_wide(exe_path);
+  ASSERT_TRUE(GetFileAttributesW(exe_wide.c_str()) != INVALID_FILE_ATTRIBUTES);
+  ASSERT_EQ(nrq_process_current_executable(nullptr),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  nrq_process_free_bytes(executable);
+
+  void* message = nullptr;
+  ASSERT_EQ(nrq_process_error_message(2, &message), int32_t{0});
+  ASSERT_NE(message, nullptr);
+  ASSERT_TRUE(string(nrq_process_cstr_view(message)).size() > 0);
+  nrq_process_free_bytes(message);
+  ASSERT_EQ(nrq_process_error_message(2, nullptr),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+}
