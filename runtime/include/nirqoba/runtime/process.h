@@ -1,0 +1,98 @@
+#pragma once
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Process execution runtime behind `lib/std/process.nrqba`.
+//
+// Commands are built explicitly and launched with CreateProcessW; there is no
+// shell in the default path. Arguments are passed as a quoted argv-style command
+// line so whitespace, Unicode and shell metacharacters reach the child
+// unchanged. Paths and environment names/values cross the boundary as UTF-8.
+//
+// Stdio modes: 0 = inherit parent stream, 1 = pipe captured by the runtime,
+// 2 = NUL device. Stream selectors: 0 = stdin, 1 = stdout, 2 = stderr.
+
+// Creates a command builder with `program` (UTF-8). Returns 0 on success,
+// ERROR_INVALID_PARAMETER (87) for a null/empty program, or
+// ERROR_NOT_ENOUGH_MEMORY (8). Release with nrq_process_command_free.
+int32_t nrq_process_command_create(const char* program, void** out_command);
+int32_t nrq_process_command_add_arg(void* command, const char* arg);
+// Passing null or "" clears the working directory (inherit the parent's).
+int32_t nrq_process_command_set_working_directory(void* command,
+                                                  const char* directory);
+// Non-zero keeps the parent environment as the base (default); zero starts
+// from an empty environment. Later set_env/remove_env operations apply in call
+// order on top of that base.
+void nrq_process_command_set_inherit_environment(void* command, int32_t inherit);
+// Validates that the name is non-empty and has no `=`; value may be empty.
+int32_t nrq_process_command_set_env(void* command, const char* name,
+                                    const char* value);
+int32_t nrq_process_command_remove_env(void* command, const char* name);
+int32_t nrq_process_command_set_stdio(void* command, int32_t stream,
+                                      int32_t mode);
+void nrq_process_command_free(void* command);
+
+// Launches the configured command. Returns 0 and a new Process handle, or a
+// Win32 error code (for example 2 when the executable is not found, 3 for a
+// missing directory, 267 for an invalid directory). Release the returned
+// handle with nrq_process_free.
+int32_t nrq_process_spawn(void* command, void** out_process);
+
+// Waits for process exit, reaping the process and draining captured streams.
+// Returns 0 or a Win32 error code. Safe to call repeatedly after exit.
+int32_t nrq_process_wait(void* process);
+
+// Reports whether the process is still running. If out_running is non-null it
+// receives 1 while running or 0 after exit; out_code and out_abnormal are set
+// only after exit (0 and 0 while running). Non-blocking. Returns 0 or a Win32
+// error code.
+int32_t nrq_process_status(void* process, int32_t* out_running,
+                           int64_t* out_code, int32_t* out_abnormal);
+int32_t nrq_process_is_running(void* process);
+
+// Requests termination of a running process (TerminateProcess code 1). If the
+// process already ended, out_requested receives 0 and the call succeeds.
+int32_t nrq_process_terminate(void* process, int32_t* out_requested);
+
+// Writes all `len` bytes to the child's stdin pipe. Fails with
+// ERROR_INVALID_HANDLE (6) when stdin was not configured as a pipe.
+int32_t nrq_process_write_stdin(void* process, const void* data, int64_t len);
+// Closes the child's stdin pipe so a child reading to EOF can finish.
+// Succeeds as a no-op when no stdin pipe is open.
+int32_t nrq_process_close_stdin(void* process);
+
+// Copies captured stdout/stderr bytes into a newly allocated buffer
+// (`out_data`, `out_len`; free with nrq_process_free_bytes) or a newly
+// allocated NUL-terminated UTF-8 copy (`out_str`). Can be called while the
+// process is still running to snapshot output read so far, or after exit.
+int32_t nrq_process_stdout_bytes(void* process, void** out_data,
+                                 int64_t* out_len);
+int32_t nrq_process_stderr_bytes(void* process, void** out_data,
+                                 int64_t* out_len);
+int32_t nrq_process_stdout_text(void* process, void** out_str);
+int32_t nrq_process_stderr_text(void* process, void** out_str);
+uint8_t nrq_process_byte_at(const void* data, int64_t index);
+const char* nrq_process_cstr_view(const void* buf);
+void nrq_process_free_bytes(void* data);
+
+// Releases OS handles. If the process is still running it is terminated and
+// reaped first. Captured output and the exit status remain queryable until
+// nrq_process_free. Idempotent; returns 0 or a Win32 error code.
+int32_t nrq_process_close(void* process);
+// Releases all resources (closing first if needed) and deletes the handle.
+void nrq_process_free(void* process);
+
+// Queries the current executable image path as allocated UTF-8
+// (nrq_process_free_bytes). Returns 0 or a Win32 error code.
+int32_t nrq_process_current_executable(void** out_path);
+// Allocates a UTF-8 human-readable message for a Win32 code
+// (nrq_process_free_bytes). Returns 0 or ERROR_NOT_ENOUGH_MEMORY.
+int32_t nrq_process_error_message(int32_t code, void** out_str);
+
+#ifdef __cplusplus
+}
+#endif
