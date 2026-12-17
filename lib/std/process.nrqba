@@ -1,0 +1,474 @@
+module process;
+
+import list;
+import result;
+import string;
+
+// Process execution backed by the Windows runtime.
+//
+// A `Command` describes an executable, its arguments, working directory,
+// environment and standard-stream modes. `spawn` launches it directly with
+// CreateProcessW; no shell is involved unless the program itself is a shell.
+// Arguments reach the child as one quoted argv-style command line, so spaces,
+// Unicode and shell metacharacters in an argument are not interpreted.
+//
+// Stdio is configured per stream with `stream_stdin()`, `stream_stdout()` or
+// `stream_stderr()` and one of `stdio_inherit()` (default), `stdio_pipe()` or
+// `stdio_null()`. Piped stdout and stderr are drained by runtime reader threads
+// into independent buffers, so capturing both streams or writing large amounts
+// of output does not deadlock. Piped stdin must be fed with `write_stdin` /
+// `write_stdin_text` and ended with `close_stdin` so a child reading to EOF can
+// finish.
+//
+// Ownership: `Command` and `Process` own one runtime handle each. `Drop`
+// releases them; dropping a `Process` still running terminates and reaps it
+// first. Captured output and the exit status stay readable after `close` until
+// the `Process` value itself is dropped. Errors are Win32 error codes, or 259
+// (still active) when `exit_status` is called on a running process.
+//
+// Platform contract: future non-Windows backends must preserve direct
+// execution without a shell, argv quoting, independent stream capture, a
+// case-insensitive environment contract where the platform uses one, explicit
+// working-directory and stdin redirection, wait/status/terminate, and cleanup
+// on drop. Error codes are platform codes documented per backend.
+
+extern "C" __cdecl int32 function nrq_process_command_create(ptr byte program, ptr ptr void out_command);
+extern "C" __cdecl int32 function nrq_process_command_add_arg(ptr void command, ptr byte arg);
+extern "C" __cdecl int32 function nrq_process_command_set_working_directory(
+    ptr void command,
+    ptr byte directory
+);
+extern "C" __cdecl void function nrq_process_command_set_inherit_environment(
+    ptr void command,
+    int32 inherit
+);
+extern "C" __cdecl int32 function nrq_process_command_set_env(
+    ptr void command,
+    ptr byte name,
+    ptr byte value
+);
+extern "C" __cdecl int32 function nrq_process_command_remove_env(
+    ptr void command,
+    ptr byte name
+);
+extern "C" __cdecl int32 function nrq_process_command_set_stdio(
+    ptr void command,
+    int32 stream,
+    int32 mode
+);
+extern "C" __cdecl void function nrq_process_command_free(ptr void command);
+extern "C" __cdecl int32 function nrq_process_spawn(ptr void command, ptr ptr void out_process);
+extern "C" __cdecl int32 function nrq_process_wait(ptr void process);
+extern "C" __cdecl int32 function nrq_process_status(
+    ptr void process,
+    ptr int32 out_running,
+    ptr int64 out_code,
+    ptr int32 out_abnormal
+);
+extern "C" __cdecl int32 function nrq_process_is_running(ptr void process);
+extern "C" __cdecl int32 function nrq_process_terminate(
+    ptr void process,
+    ptr int32 out_requested
+);
+extern "C" __cdecl int32 function nrq_process_write_stdin(
+    ptr void process,
+    ptr byte data,
+    int64 len
+);
+extern "C" __cdecl int32 function nrq_process_close_stdin(ptr void process);
+extern "C" __cdecl int32 function nrq_process_stdout_bytes(
+    ptr void process,
+    ptr ptr void out_data,
+    ptr int64 out_len
+);
+extern "C" __cdecl int32 function nrq_process_stderr_bytes(
+    ptr void process,
+    ptr ptr void out_data,
+    ptr int64 out_len
+);
+extern "C" __cdecl int32 function nrq_process_stdout_text(
+    ptr void process,
+    ptr ptr void out_str
+);
+extern "C" __cdecl int32 function nrq_process_stderr_text(
+    ptr void process,
+    ptr ptr void out_str
+);
+extern "C" __cdecl uint8 function nrq_process_byte_at(ptr void data, int64 index);
+extern "C" __cdecl string function nrq_process_cstr_view(ptr void buf);
+extern "C" __cdecl void function nrq_process_free_bytes(ptr void data);
+extern "C" __cdecl int32 function nrq_process_close(ptr void process);
+extern "C" __cdecl void function nrq_process_free(ptr void process);
+extern "C" __cdecl int32 function nrq_process_current_executable(ptr ptr void out_path);
+extern "C" __cdecl int32 function nrq_process_error_message(
+    int32 code,
+    ptr ptr void out_str
+);
+
+// Final status of an exited process. `code` is the OS exit code widened to 64
+// bits; `success` is true only when `code` is 0; `abnormal` is true when the
+// code has the high bit set (for example 0xC0000005 for an access violation).
+public struct ExitStatus {
+    public int64 code;
+    public bool success;
+    public bool abnormal;
+}
+
+// Stdio mode values for `Command.set_stdio`.
+public int function stdio_inherit() {
+    return 0;
+}
+
+public int function stdio_pipe() {
+    return 1;
+}
+
+public int function stdio_null() {
+    return 2;
+}
+
+// Stream selector values for `Command.set_stdio`.
+public int function stream_stdin() {
+    return 0;
+}
+
+public int function stream_stdout() {
+    return 1;
+}
+
+public int function stream_stderr() {
+    return 2;
+}
+
+// Builder for one executable invocation. A command can be spawned more than
+// once; the builder itself does not own any spawned process.
+public class Command {
+    private ptr void handle;
+
+    // Creates a command for executable `program`. `program` can be an absolute
+    // path, a relative path with a separator, or a bare executable name that
+    // Windows resolves through its standard search order. Returns `Err(87)` for
+    // an empty program and `Err(8)` when allocation fails.
+    public static function new(string program) -> result.Result<Command, int> {
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_process_command_create(program, &raw);
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(status as int);
+        }
+        return result.ok(Command { handle: raw });
+    }
+
+    // Appends one argument. Empty strings, spaces, quotes and backslashes are
+    // preserved by the runtime's quoting rules.
+    public result.Result<bool, int> function arg(string argument) {
+        let int32 status = nrq_process_command_add_arg(self.handle, argument);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Appends every argument in `values` in list order. On the first failure
+    // the arguments added so far stay in the builder.
+    public result.Result<bool, int> function args(borrow ptr list.List<string_owned> values) {
+        let int count = list.list_len<string_owned>(values);
+        var int i = 0;
+        while (i < count) {
+            let string value = string.at(values, i);
+            let int32 status = nrq_process_command_add_arg(self.handle, value);
+            if (status != (0 as int32)) {
+                return result.err(status as int);
+            }
+            i = i + 1;
+        }
+        return result.ok(true);
+    }
+
+    // Sets the child's working directory. An empty string clears the setting,
+    // so the child inherits the parent's current directory. The runtime maps
+    // `/` to `\` and accepts Unicode paths.
+    public result.Result<bool, int> function working_directory(string directory) {
+        let int32 status = nrq_process_command_set_working_directory(self.handle, directory);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Chooses whether the child starts from a copy of the current process
+    // environment (true, the default) or from an empty environment (false).
+    // Set/remove operations are applied in call order on top of this base.
+    public void function inherit_environment(bool inherit) {
+        nrq_process_command_set_inherit_environment(self.handle, inherit ? (1 as int32) : (0 as int32));
+    }
+
+    // Sets `name` to `value` in the child environment only. The parent process
+    // environment is not changed. Names must be non-empty and contain no `=`;
+    // values may be empty or Unicode. Returns `Err(87)` for an invalid name.
+    public result.Result<bool, int> function set_env(string name, string value) {
+        let int32 status = nrq_process_command_set_env(self.handle, name, value);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Removes `name` from the child environment. Removing a name that the
+    // child would not otherwise have is harmless and succeeds.
+    public result.Result<bool, int> function remove_env(string name) {
+        let int32 status = nrq_process_command_remove_env(self.handle, name);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Sets one standard stream to `stdio_inherit()`, `stdio_pipe()` or
+    // `stdio_null()`. `stream` is `stream_stdin()`, `stream_stdout()` or
+    // `stream_stderr()`. Returns `Err(87)` for an out-of-range value.
+    public result.Result<bool, int> function set_stdio(int stream, int mode) {
+        let int32 status = nrq_process_command_set_stdio(
+            self.handle,
+            stream as int32,
+            mode as int32
+        );
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Launches the configured executable. Returns `Err(code)` when Windows
+    // cannot create the process, for example 2 (file not found), 3 (path not
+    // found), 267 or 193. This call does not wait for exit.
+    public result.Result<Process, int> function spawn() {
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_process_spawn(self.handle, &raw);
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(status as int);
+        }
+        return result.ok(Process { handle: raw, released: false });
+    }
+}
+
+impl Drop for Command {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_process_command_free(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+// Handle to one spawned child process and its captured output.
+public class Process {
+    private ptr void handle;
+    private bool released;
+
+    // Blocks until the child exits, then reaps it, closes its pipes and joins
+    // the reader threads. Returns `Ok(true)` on success or `Err(code)`. Safe
+    // to call again after the child exited.
+    public result.Result<bool, int> function wait() {
+        let int32 status = nrq_process_wait(self.handle);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Returns true while the child is still running, without blocking. A
+    // finished or closed process answers false.
+    public bool function is_running() {
+        return nrq_process_is_running(self.handle) != (0 as int32);
+    }
+
+    // Non-blocking snapshot of the child status. Returns `Err(259)` (still
+    // active) while the process runs; after exit returns `Ok(ExitStatus)` with
+    // the final code, success flag and abnormal flag. An explicit terminate
+    // reports code 1 with `success` and `abnormal` both false.
+    public result.Result<ExitStatus, int> function exit_status() {
+        var int32 running = 0 as int32;
+        var int64 code = 0 as int64;
+        var int32 abnormal = 0 as int32;
+        let int32 status = nrq_process_status(self.handle, &running, &code, &abnormal);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        if (running != (0 as int32)) {
+            return result.err(259);
+        }
+        return result.ok(ExitStatus {
+            code: code,
+            success: code == (0 as int64),
+            abnormal: abnormal != (0 as int32)
+        });
+    }
+
+    // Requests termination of a running child with exit code 1. Returns
+    // `Ok(true)` when the request was sent and `Ok(false)` when the process had
+    // already ended. The call does not wait; use `wait` to reap.
+    public result.Result<bool, int> function terminate() {
+        var int32 requested = 0 as int32;
+        let int32 status = nrq_process_terminate(self.handle, &requested);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(requested != (0 as int32));
+    }
+
+    // Sends all bytes of `data` to the child's stdin pipe. Returns the number
+    // written, or `Err(code)`; an unconfigured stdin answers `Err(6)`. A child
+    // that never reads can fill the pipe and block this call: close stdin or
+    // terminate the child when that can happen.
+    public result.Result<int, int> function write_stdin(borrow ptr list.List<uint8> data) {
+        let int count = (*data).len;
+        var int32 status = 0 as int32;
+        if (count <= 0) {
+            status = nrq_process_write_stdin(self.handle, nullptr, 0 as int64);
+        } else {
+            status = nrq_process_write_stdin(self.handle, &(*data).items[0], count as int64);
+        }
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(count);
+    }
+
+    // Sends all UTF-8 bytes of `text` to the child's stdin pipe. Returns the
+    // number of bytes written or `Err(code)`.
+    public result.Result<int, int> function write_stdin_text(string text) {
+        let int count = text.length;
+        let int32 status = nrq_process_write_stdin(self.handle, text, count as int64);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(count);
+    }
+
+    // Closes the child's stdin pipe so a reader reaches end of file. Calling
+    // it when stdin is not piped or already closed succeeds.
+    public result.Result<bool, int> function close_stdin() {
+        let int32 status = nrq_process_close_stdin(self.handle);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Captured stdout as an owned UTF-8 string, including all bytes read so
+    // far while the child still runs. Empty when there is no piped output or
+    // the snapshot cannot be allocated.
+    public string_owned function stdout_text() {
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_process_stdout_text(self.handle, &raw);
+        if (status != (0 as int32) || raw == nullptr) {
+            return "" + "";
+        }
+        let string_owned out = "" + nrq_process_cstr_view(raw);
+        nrq_process_free_bytes(raw);
+        return out;
+    }
+
+    // Captured stderr as an owned UTF-8 string; same rules as `stdout_text`.
+    public string_owned function stderr_text() {
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_process_stderr_text(self.handle, &raw);
+        if (status != (0 as int32) || raw == nullptr) {
+            return "" + "";
+        }
+        let string_owned out = "" + nrq_process_cstr_view(raw);
+        nrq_process_free_bytes(raw);
+        return out;
+    }
+
+    // Captured stdout bytes as an owned copy. Returns `Ok` with an empty list
+    // when no output was captured, or `Err(code)` on failure.
+    public result.Result<list.List<uint8>, int> function stdout_bytes() {
+        @Nullable var ptr void raw = nullptr;
+        var int64 len = 0 as int64;
+        let int32 status = nrq_process_stdout_bytes(self.handle, &raw, &len);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        let int count = len as int;
+        var list.List<uint8> out = list.list_new<uint8>(count);
+        var int i = 0;
+        while (i < count) {
+            list.list_push<uint8>(&out, nrq_process_byte_at(raw, i as int64));
+            i = i + 1;
+        }
+        nrq_process_free_bytes(raw);
+        return result.ok(out);
+    }
+
+    // Captured stderr bytes as an owned copy; same rules as `stdout_bytes`.
+    public result.Result<list.List<uint8>, int> function stderr_bytes() {
+        @Nullable var ptr void raw = nullptr;
+        var int64 len = 0 as int64;
+        let int32 status = nrq_process_stderr_bytes(self.handle, &raw, &len);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        let int count = len as int;
+        var list.List<uint8> out = list.list_new<uint8>(count);
+        var int i = 0;
+        while (i < count) {
+            list.list_push<uint8>(&out, nrq_process_byte_at(raw, i as int64));
+            i = i + 1;
+        }
+        nrq_process_free_bytes(raw);
+        return result.ok(out);
+    }
+
+    // Releases the OS process, pipe and thread resources. If the child still
+    // runs it is terminated and reaped first. Status and captured output stay
+    // readable until the Process is dropped. Idempotent.
+    public result.Result<bool, int> function close() {
+        if (self.released) {
+            return result.ok(true);
+        }
+        let int32 status = nrq_process_close(self.handle);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        self.released = true;
+        return result.ok(true);
+    }
+}
+
+impl Drop for Process {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_process_close(self.handle);
+            nrq_process_free(self.handle);
+            self.handle = nullptr;
+            self.released = true;
+        }
+    }
+}
+
+// Returns the absolute path of the running executable as an owned UTF-8
+// string, or `Err(code)` on failure.
+public result.Result<string_owned, int> function current_executable() {
+    @Nullable var ptr void raw = nullptr;
+    let int32 status = nrq_process_current_executable(&raw);
+    if (status != (0 as int32) || raw == nullptr) {
+        return result.err(status as int);
+    }
+    let string_owned out = "" + nrq_process_cstr_view(raw);
+    nrq_process_free_bytes(raw);
+    return result.ok(out);
+}
+
+// Returns a human-readable message for a Windows process error code as an
+// owned string; falls back to a generic message when allocation fails.
+public string_owned function error_message(int code) {
+    @Nullable var ptr void raw = nullptr;
+    let int32 status = nrq_process_error_message(code as int32, &raw);
+    if (status != (0 as int32) || raw == nullptr) {
+        return "" + "Unknown process error";
+    }
+    let string_owned out = "" + nrq_process_cstr_view(raw);
+    nrq_process_free_bytes(raw);
+    return out;
+}
