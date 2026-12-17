@@ -1,0 +1,83 @@
+import env;
+import list;
+import result;
+
+int function main() {
+    // Missing variables are reported predictably.
+    print(env.exists("__NRQ_STD_ENV_MISSING__"));
+    let result.Result<string_owned, int> missing = env.var("__NRQ_STD_ENV_MISSING__");
+    switch (missing) {
+        case Result.Ok(string_owned value): { print("unexpected_ok"); }
+        case Result.Err(int code): { print(code); }
+    }
+
+    // Set, read, and remove round trip.
+    print(env.set("NRQ_STD_ENV_A", "alpha").is_ok());
+    print(env.exists("NRQ_STD_ENV_A"));
+    let result.Result<string_owned, int> alpha = env.var("NRQ_STD_ENV_A");
+    switch (alpha) {
+        case Result.Ok(string_owned value): { print(value); }
+        case Result.Err(int code): { print("read_err"); }
+    }
+
+    // Unicode values survive unchanged.
+    print(env.set("NRQ_STD_ENV_UTF8", "café-日本-🚀").is_ok());
+    let result.Result<string_owned, int> uni = env.var("NRQ_STD_ENV_UTF8");
+    switch (uni) {
+        case Result.Ok(string_owned value): { print(value); }
+        case Result.Err(int code): { print("unicode_err"); }
+    }
+
+    // Empty values remain defined and distinct from missing ones.
+    print(env.set("NRQ_STD_ENV_EMPTY", "").is_ok());
+    print(env.exists("NRQ_STD_ENV_EMPTY"));
+    let result.Result<string_owned, int> empty = env.var("NRQ_STD_ENV_EMPTY");
+    switch (empty) {
+        case Result.Ok(string_owned value): { print(value.length); }
+        case Result.Err(int code): { print("empty_err"); }
+    }
+
+    // Enumeration returns sorted owned entries and sees the live values.
+    let result.Result<list.List<env.Entry>, int> all = env.entries();
+    switch (all) {
+        case Result.Ok(list.List<env.Entry> entries): {
+            var list.List<env.Entry> items = entries;
+            let int n = list.list_len<env.Entry>(&items);
+            print(n > 0);
+            var bool found = false;
+            var int i = 0;
+            while (i < n) {
+                let env.Entry e = list.list_get<env.Entry>(&items, i);
+                if (e.name == "NRQ_STD_ENV_A") {
+                    if (e.value == "alpha") {
+                        found = true;
+                    }
+                }
+                i = i + 1;
+            }
+            print(found);
+        }
+        case Result.Err(int code): { print("entries_err"); }
+    }
+
+    // Removing a defined variable succeeds; removing it again reports 203.
+    print(env.remove("NRQ_STD_ENV_A").is_ok());
+    print(env.exists("NRQ_STD_ENV_A"));
+    let result.Result<bool, int> again = env.remove("NRQ_STD_ENV_A");
+    switch (again) {
+        case Result.Ok(bool removed): { print("unexpected_remove"); }
+        case Result.Err(int code): { print(code); }
+    }
+
+    // Invalid names are rejected.
+    let result.Result<bool, int> bad = env.set("BAD=NAME", "x");
+    switch (bad) {
+        case Result.Ok(bool ok): { print("unexpected_bad"); }
+        case Result.Err(int code): { print(code); }
+    }
+
+    env.remove("NRQ_STD_ENV_UTF8");
+    env.remove("NRQ_STD_ENV_EMPTY");
+    print("env_api_ok");
+    return 0;
+}

@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "false\n203\ntrue\ntrue\nalpha\ntrue\ncafé-日本-🚀\ntrue\ntrue\n0\ntrue\ntrue\ntrue\nfalse\n203\n87\nenv_api_ok\n"
+}
