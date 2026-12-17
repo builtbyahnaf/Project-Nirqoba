@@ -1,0 +1,34 @@
+// A `switch` consumes its ADT subject. The payload binding owns the consumed
+// value and must run the value's `Drop` implementation when the arm leaves, even
+// when the payload type is a struct with a user destructor rather than an owned
+// resource such as an owned string.
+enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+struct Tracker {
+    int id;
+}
+
+impl Drop for Tracker {
+    void function drop() {
+        print("drop");
+        print(self.id);
+    }
+}
+
+int function main() {
+    let Result<Tracker, int> value = Result.Ok(Tracker { id: 3 });
+    switch (value) {
+        case Result.Ok(Tracker item): {
+            print("arm");
+            print(item.id);
+        }
+        case Result.Err(int code): {
+            print("err");
+        }
+    }
+    print("after");
+    return 0;
+}

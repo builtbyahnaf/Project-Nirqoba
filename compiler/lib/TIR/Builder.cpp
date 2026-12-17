@@ -2859,8 +2859,17 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
               for (std::size_t p_idx = 0; p_idx < arm.pattern_bindings.size();
                    ++p_idx) {
                 const SwitchPatternBinding& binding = arm.pattern_bindings[p_idx];
+                // The arm consumes the matched subject, so the payload binding
+                // takes ownership of it. Besides resource-producing types, a
+                // type with its own `Drop` implementation (or one that nests
+                // such a type) must run destruction when the binding dies.
+                const std::string drop_callee =
+                    destructor_symbol_for(binding.type);
+                const bool nested_drop = has_nested_destructor(binding.type);
+                const bool needs_cleanup = !binding.cleanup_callee.empty() ||
+                                          !drop_callee.empty() || nested_drop;
                 ValueOwnership proj_own = ValueOwnership::Trivial;
-                if (!binding.cleanup_callee.empty()) {
+                if (needs_cleanup) {
                   proj_own = binding.type.is_shared_pointer()
                                  ? ValueOwnership::Shared
                                  : ValueOwnership::Owned;
@@ -2896,14 +2905,33 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
                 if (binding.name != "_") {
                   scopes_.back().emplace(binding.name, b_slot);
                 }
-                if (!binding.cleanup_callee.empty()) {
+                if (needs_cleanup) {
                   DeferredCall cleanup;
-                  cleanup.callee = binding.cleanup_callee;
+                  const bool owns_resources =
+                      !binding.cleanup_callee.empty() ||
+                      contains_owned_resource_tir(binding.type);
+                  const std::string resource_cleanup =
+                      !binding.cleanup_callee.empty()
+                          ? binding.cleanup_callee
+                          : (contains_owned_resource_tir(binding.type) ||
+                             nested_drop)
+                                ? std::string("aggregate.owned_drop")
+                                : std::string{};
+                  cleanup.callee = resource_cleanup.empty()
+                                       ? std::string("aggregate.user_drop")
+                                       : resource_cleanup;
                   cleanup.location = binding.location;
                   cleanup.automatic = true;
                   cleanup.owner_slot = b_slot;
-                  register_obligation(b_slot, cleanup.callee, binding.location,
-                                      function);
+                  cleanup.drop_callee = drop_callee;
+                  if (!drop_callee.empty() || nested_drop) {
+                    cleanup.drop_live_slot = allocate_drop_live_flag(
+                        function, binding.location, binding.name);
+                  }
+                  if (owns_resources) {
+                    register_obligation(b_slot, cleanup.callee,
+                                        binding.location, function);
+                  }
                   deferred_expressions_.back().push_back(std::move(cleanup));
                 }
               }
