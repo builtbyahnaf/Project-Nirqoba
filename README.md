@@ -21,6 +21,7 @@
   <a href="https://www.youtube.com/watch?v=XoM8OK_03I0">Official Reveal Trailer</a> &nbsp;|&nbsp;
   <a href="https://youtu.be/YZkSTKLfK98">What landed in Version 1.0-stable</a> &nbsp;|&nbsp;
   <a href="https://github.com/builtbyahnaf/Nirqoba-Project-Examples">Example Projects</a> &nbsp;|&nbsp;
+  <a href="https://github.com/builtbyahnaf/altair">Altair: Official Build System for Nirqoba (In Development)</a> &nbsp;|&nbsp;
   <strong>VS Code Extensions:</strong> (In Development)
 </p>
 
