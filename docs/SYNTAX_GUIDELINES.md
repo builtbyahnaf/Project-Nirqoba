@@ -5,7 +5,7 @@
 > **Audience:** Human Developers & AI Coding Agents  
 > **Companion Drop-In File:** [docs/CODING_AGENTS.md](CODING_AGENTS.md)  
 > **Graphics References:** [docs/win32-api-reference.md](win32-api-reference.md) | [docs/vulkan-reference.md](vulkan-reference.md)  
-> **Verification Status:** Every grammar rule, standard library signature, Win32 & Vulkan binding, diagnostic code, and reference program in this document is verified against the `1.0-stable` compiler (`704/704` unit tests, `1,102/1,102` integration & memory-model tests).
+> **Verification Status:** Every grammar rule, standard library signature, Win32 & Vulkan binding, diagnostic code, and reference program in this document is verified against the `1.003-beta` compiler (`739/739` unit tests, `1,108/1,108` integration & memory-model tests).
 
 ---
 
@@ -4731,7 +4731,7 @@ int function main() {
 
 > **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 21](#part-21) | [Next: Part 23: Cross-Language Migration & Anti-Patterns](#part-23)
 
-Every single `.nrqba` program in Part 22 is drawn directly from Nirqoba `1.0-stable`'s passing integration and memory-model verification suites (`1,102/1,102` green). Humans and AI agents can treat every pattern here as 100% compiler-verified ground truth.
+Every single `.nrqba` program in Part 22 is drawn directly from Nirqoba `1.003-beta`'s passing integration and memory-model verification suites (`1,108/1,108` green). Humans and AI agents can treat every pattern here as 100% compiler-verified ground truth.
 
 <a id="s22-1"></a>
 ### 22.1 Numerics, Custom Bit-Widths, Quantization & `register`
