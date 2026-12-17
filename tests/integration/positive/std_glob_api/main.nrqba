@@ -1,0 +1,113 @@
+import fs;
+import glob;
+import list;
+import result;
+import string;
+
+void function print_entries(borrow ptr list.List<string_owned> entries, string root) {
+    let int n = list.list_len<string_owned>(entries);
+    print(n);
+    var int i = 0;
+    while (i < n) {
+        let string full = string.at(entries, i);
+        let string_owned rel = string.substring(full, root.length + 1, full.length);
+        print(rel);
+        i = i + 1;
+    }
+}
+
+void function show_glob(result.Result<list.List<string_owned>, int> outcome, string root) {
+    switch (outcome) {
+        case Result.Ok(list.List<string_owned> entries): {
+            var list.List<string_owned> items = entries;
+            print_entries(&items, root);
+        }
+        case Result.Err(int code): {
+            print("glob_err");
+            print(code);
+        }
+    }
+}
+
+int function main() {
+    // Pure lexical matching, including separators and Unicode.
+    print(glob.matches("*.nrqba", "main.nrqba"));
+    print(glob.matches("*.nrqba", "src/main.nrqba"));
+    print(glob.matches("src/*.nrqba", "src\\app.nrqba"));
+    print(glob.matches("src/**/*.nrqba", "src/sub/deep/leaf.nrqba"));
+    print(glob.matches("**/*.txt", "a.txt"));
+    print(glob.matches("**/*.txt", ".hidden/a.txt"));
+    print(glob.matches("assets/*", "assets/icons/arrow.png"));
+    print(glob.matches("caf?.txt", "café.txt"));
+
+    let result.Result<string_owned, int> temporary = fs.create_temp_dir("nrqglob-");
+    switch (temporary) {
+        case Result.Ok(string_owned root): {
+            print(fs.create_dir_all(root + "/src/sub/deep").is_ok());
+            print(fs.create_dir_all(root + "/assets/icons").is_ok());
+            print(fs.create_dir_all(root + "/docs").is_ok());
+            print(fs.create_dir_all(root + "/unicode").is_ok());
+            print(fs.create_dir_all(root + "/.hiddendir").is_ok());
+            print(fs.write_text(root + "/main.nrqba", "x").is_ok());
+            print(fs.write_text(root + "/core.cpp", "x").is_ok());
+            print(fs.write_text(root + "/notes.txt", "x").is_ok());
+            print(fs.write_text(root + "/.hidden.txt", "x").is_ok());
+            print(fs.write_text(root + "/src/app.nrqba", "x").is_ok());
+            print(fs.write_text(root + "/src/sub/nested.nrqba", "x").is_ok());
+            print(fs.write_text(root + "/src/sub/deep/leaf.nrqba", "x").is_ok());
+            print(fs.write_text(root + "/assets/font.ttf", "x").is_ok());
+            print(fs.write_text(root + "/assets/logo.png", "x").is_ok());
+            print(fs.write_text(root + "/assets/icons/arrow.png", "x").is_ok());
+            print(fs.write_text(root + "/docs/readme.txt", "x").is_ok());
+            print(fs.write_text(root + "/unicode/日本語.nrqba", "x").is_ok());
+            print(fs.write_text(root + "/.hiddendir/secret.txt", "x").is_ok());
+
+            show_glob(glob.glob(root + "/*.nrqba"), root);
+            show_glob(glob.glob(root + "/*.cpp"), root);
+            show_glob(glob.glob(root + "/src/*.nrqba"), root);
+            show_glob(glob.glob(root + "/src/**/*.nrqba"), root);
+            show_glob(glob.glob(root + "/assets/*"), root);
+            show_glob(glob.glob(root + "/**/*.txt"), root);
+            show_glob(glob.glob(root + "/unicode/*"), root);
+
+            // Hidden inclusion.
+            let list.List<string_owned> hidden_patterns = string.split(root + "/**/*.txt", "|");
+            var list.List<string_owned> no_excludes = list.list_new<string_owned>(1);
+            show_glob(glob.glob_many(&hidden_patterns, &no_excludes, true), root);
+
+            // Exclusions remove nested matches.
+            let list.List<string_owned> deep_excludes = string.split("**/deep/*.nrqba", "|");
+            show_glob(glob.glob_excluding(root + "/src/**/*.nrqba", &deep_excludes), root);
+
+            // Overlapping patterns are deduplicated and sorted.
+            let string_owned joined_patterns = (root + "/src/*.nrqba|")
+                + ((root + "/src/**/*.nrqba|") + (root + "/**/*.nrqba"));
+            let list.List<string_owned> patterns = string.split(joined_patterns, "|");
+            show_glob(glob.glob_many(&patterns, &no_excludes, false), root);
+
+            // Missing roots are an empty result, not an error.
+            show_glob(glob.glob(root + "/missing/**/*.nrqba"), root);
+
+            // Invalid patterns report 87.
+            let result.Result<list.List<string_owned>, int> invalid = glob.glob("");
+            switch (invalid) {
+                case Result.Ok(list.List<string_owned> entries): { print("unexpected_glob"); }
+                case Result.Err(int code): { print(code); }
+            }
+            let result.Result<list.List<string_owned>, int> invalid_dotdot = glob.glob(root + "/../*.nrqba");
+            switch (invalid_dotdot) {
+                case Result.Ok(list.List<string_owned> entries): { print("unexpected_glob"); }
+                case Result.Err(int code): { print(code); }
+            }
+
+            print(fs.remove_dir_all(root).is_ok());
+        }
+        case Result.Err(int code): {
+            print("temp_dir_failed");
+            print(code);
+            return 1;
+        }
+    }
+    print("glob_api_ok");
+    return 0;
+}

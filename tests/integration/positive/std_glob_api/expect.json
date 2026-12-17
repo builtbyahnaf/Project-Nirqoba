@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "true\nfalse\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n1\nmain.nrqba\n1\ncore.cpp\n1\nsrc/app.nrqba\n3\nsrc/app.nrqba\nsrc/sub/deep/leaf.nrqba\nsrc/sub/nested.nrqba\n3\nassets/font.ttf\nassets/icons\nassets/logo.png\n2\ndocs/readme.txt\nnotes.txt\n1\nunicode/日本語.nrqba\n4\n.hidden.txt\n.hiddendir/secret.txt\ndocs/readme.txt\nnotes.txt\n2\nsrc/app.nrqba\nsrc/sub/nested.nrqba\n5\nmain.nrqba\nsrc/app.nrqba\nsrc/sub/deep/leaf.nrqba\nsrc/sub/nested.nrqba\nunicode/日本語.nrqba\n0\n87\n87\ntrue\nglob_api_ok\n"
+}

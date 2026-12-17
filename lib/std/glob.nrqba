@@ -1,0 +1,158 @@
+module glob;
+
+import list;
+import result;
+import string;
+
+// Wildcard matching and filesystem globbing for Windows paths.
+//
+// Patterns accept `/` and `\` as equivalent separators. Inside one path
+// component, `*` matches zero or more characters and `?` matches exactly one
+// Unicode code point. A component that is exactly `**` matches zero or more
+// complete directory components, so `src/**/*.nrqba` matches both
+// `src/app.nrqba` and `src/sub/deep/leaf.nrqba`. Matching literals is ASCII
+// case-insensitive; non-ASCII text compares exactly. Character classes such as
+// `[a-z]` are not special and are matched literally.
+//
+// Hidden entries - names beginning with `.` or carrying the Windows hidden
+// attribute - are skipped by wildcard components (`*`, `?`) and by `**`
+// unless `include_hidden` is true or a wildcard component itself begins with
+// `.`. A literal component that names an entry explicitly still matches hidden
+// entries, so absolute paths through directories such as `AppData` work.
+// Glob results use `/` separators, are sorted by UTF-8 byte order, are free of
+// duplicates across overlapping patterns, and keep the relative or absolute
+// form of the pattern. Missing roots and unreadable directories produce no
+// entries rather than an error. Traversal is pattern-driven and shares one
+// directory-listing cache across all patterns in a request.
+//
+// Errors are `Err(87)` for an empty or invalid pattern (including `..`
+// components, drive-relative patterns and wildcards in a UNC server/share
+// root) and `Err(8)` when a request cannot be allocated.
+
+extern "C" __cdecl int32 function nrq_glob_match(ptr byte pattern, ptr byte path);
+extern "C" __cdecl ptr void function nrq_glob_request_create(int32 include_hidden);
+extern "C" __cdecl int32 function nrq_glob_request_add_pattern(
+    ptr void request,
+    ptr byte pattern
+);
+extern "C" __cdecl int32 function nrq_glob_request_add_exclude(
+    ptr void request,
+    ptr byte pattern
+);
+extern "C" __cdecl int32 function nrq_glob_request_run(ptr void request);
+extern "C" __cdecl int64 function nrq_glob_request_count(ptr void request);
+extern "C" __cdecl string function nrq_glob_request_entry(
+    ptr void request,
+    int64 index
+);
+extern "C" __cdecl void function nrq_glob_request_free(ptr void request);
+
+// Lexical match of `path` against `pattern` without touching the filesystem.
+// Follows the wildcard, `**`, separator and dot-prefix hidden rules described
+// above; the Windows hidden attribute is not visible to a pure path match.
+public bool function matches(string pattern, string path) {
+    return nrq_glob_match(pattern, path) != (0 as int32);
+}
+
+result.Result<list.List<string_owned>, int> function finish_request(ptr void request) {
+    let int32 run_status = nrq_glob_request_run(request);
+    if (run_status != (0 as int32)) {
+        nrq_glob_request_free(request);
+        return result.err(run_status as int);
+    }
+    let int count = nrq_glob_request_count(request) as int;
+    var list.List<string_owned> out = list.list_new<string_owned>(count);
+    var int i = 0;
+    while (i < count) {
+        let string entry = nrq_glob_request_entry(request, i as int64);
+        list.list_push<string_owned>(&out, "" + entry);
+        i = i + 1;
+    }
+    nrq_glob_request_free(request);
+    return result.ok(out);
+}
+
+// Finds entries matching one pattern. Returns owned result paths or `Err(code)`
+// for an invalid pattern or allocation failure.
+public result.Result<list.List<string_owned>, int> function glob(string pattern) {
+    @Nullable var ptr void request = nrq_glob_request_create(0 as int32);
+    if (request == nullptr) {
+        return result.err(8);
+    }
+    let int32 add_status = nrq_glob_request_add_pattern(request, pattern);
+    if (add_status != (0 as int32)) {
+        nrq_glob_request_free(request);
+        return result.err(add_status as int);
+    }
+    return finish_request(request);
+}
+
+// Finds entries matching one pattern while rejecting results matched by any
+// pattern in `excludes`. Exclusions use the same wildcard grammar; relative
+// exclusions match relative results directly and match a suffix of absolute
+// results.
+public result.Result<list.List<string_owned>, int> function glob_excluding(
+    string pattern,
+    borrow ptr list.List<string_owned> excludes
+) {
+    @Nullable var ptr void request = nrq_glob_request_create(0 as int32);
+    if (request == nullptr) {
+        return result.err(8);
+    }
+    let int32 add_status = nrq_glob_request_add_pattern(request, pattern);
+    if (add_status != (0 as int32)) {
+        nrq_glob_request_free(request);
+        return result.err(add_status as int);
+    }
+    let int exclude_count = list.list_len<string_owned>(excludes);
+    var int i = 0;
+    while (i < exclude_count) {
+        let string exclude = string.at(excludes, i);
+        let int32 exclude_status = nrq_glob_request_add_exclude(request, exclude);
+        if (exclude_status != (0 as int32)) {
+            nrq_glob_request_free(request);
+            return result.err(exclude_status as int);
+        }
+        i = i + 1;
+    }
+    return finish_request(request);
+}
+
+// Finds entries matching any pattern in `patterns`, excludes results matched by
+// `excludes`, and optionally includes hidden entries. All patterns share one
+// traversal cache and the combined result is sorted and duplicate-free.
+public result.Result<list.List<string_owned>, int> function glob_many(
+    borrow ptr list.List<string_owned> patterns,
+    borrow ptr list.List<string_owned> excludes,
+    bool include_hidden
+) {
+    @Nullable var ptr void request = nrq_glob_request_create(
+        include_hidden ? (1 as int32) : (0 as int32)
+    );
+    if (request == nullptr) {
+        return result.err(8);
+    }
+    let int pattern_count = list.list_len<string_owned>(patterns);
+    var int i = 0;
+    while (i < pattern_count) {
+        let string pattern = string.at(patterns, i);
+        let int32 add_status = nrq_glob_request_add_pattern(request, pattern);
+        if (add_status != (0 as int32)) {
+            nrq_glob_request_free(request);
+            return result.err(add_status as int);
+        }
+        i = i + 1;
+    }
+    let int exclude_count = list.list_len<string_owned>(excludes);
+    var int j = 0;
+    while (j < exclude_count) {
+        let string exclude = string.at(excludes, j);
+        let int32 exclude_status = nrq_glob_request_add_exclude(request, exclude);
+        if (exclude_status != (0 as int32)) {
+            nrq_glob_request_free(request);
+            return result.err(exclude_status as int);
+        }
+        j = j + 1;
+    }
+    return finish_request(request);
+}
