@@ -64,6 +64,25 @@ void nrq_fs_list_dir_free(void* list);
 // with nrq_fs_free_bytes). Returns 0 or a Win32 error code.
 int32_t nrq_fs_current_dir(void** out_path);
 
+// Copies `src` to `dst`. When `overwrite` is 0 an existing destination is an
+// error (ERROR_FILE_EXISTS); when non-zero it is replaced. Returns 0 or a
+// Win32 error code.
+int32_t nrq_fs_copy_file(const char* src, const char* dst, int32_t overwrite);
+
+// Moves or renames `src` to `dst`, with the same overwrite contract as copy.
+int32_t nrq_fs_move_file(const char* src, const char* dst, int32_t overwrite);
+
+// Opens `path` for appending (creating it when absent) and writes `len` bytes.
+int32_t nrq_fs_append_bytes(const char* path, const void* data, int64_t len);
+
+// Appends `len` bytes of UTF-8 text to `path`.
+int32_t nrq_fs_append_text(const char* path, const char* text, int64_t len);
+
+// Recursively removes directory `path` and all of its contents. Read-only
+// entries are made writable for removal. Symlink/reparse directories are
+// removed as links and never traversed. Returns 0 or a Win32 error code.
+int32_t nrq_fs_remove_dir_all(const char* path);
+
 #ifdef __cplusplus
 }
 #endif

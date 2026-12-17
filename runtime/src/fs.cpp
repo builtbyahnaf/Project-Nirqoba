@@ -127,6 +127,107 @@ struct NrqDirList {
     std::vector<std::string> entries;
 };
 
+int32_t write_all_bytes(HANDLE handle, const void* data, int64_t len) {
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    int64_t total = 0;
+    while (total < len) {
+        const size_t remaining = static_cast<size_t>(len - total);
+        const DWORD request = static_cast<DWORD>(
+            std::min<size_t>(remaining, 0x7fffffffu));
+        DWORD written = 0;
+        if (!WriteFile(handle, bytes + total, request, &written, nullptr)) {
+            return status_from(GetLastError());
+        }
+        if (written == 0) return ERROR_WRITE_FAULT;
+        total += static_cast<int64_t>(written);
+    }
+    return 0;
+}
+
+int32_t remove_tree_wide(const std::wstring& directory) {
+    const DWORD root_attrs = GetFileAttributesW(directory.c_str());
+    if (root_attrs == INVALID_FILE_ATTRIBUTES) {
+        return status_from(GetLastError());
+    }
+    if ((root_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        return ERROR_DIRECTORY;
+    }
+
+    struct Child {
+        std::wstring path;
+        DWORD attrs;
+    };
+    std::vector<Child> children;
+    const std::wstring pattern = join_child_path(directory, L"*");
+    WIN32_FIND_DATAW data{};
+    HANDLE search = FindFirstFileW(pattern.c_str(), &data);
+    if (search != INVALID_HANDLE_VALUE) {
+        do {
+            if (std::wcscmp(data.cFileName, L".") == 0 ||
+                std::wcscmp(data.cFileName, L"..") == 0) {
+                continue;
+            }
+            children.push_back(Child{
+                join_child_path(directory, data.cFileName),
+                data.dwFileAttributes});
+        } while (FindNextFileW(search, &data));
+        const DWORD enum_error = GetLastError();
+        FindClose(search);
+        if (enum_error != ERROR_NO_MORE_FILES) {
+            return status_from(enum_error);
+        }
+    } else {
+        const DWORD error = GetLastError();
+        if (error != ERROR_FILE_NOT_FOUND) return status_from(error);
+    }
+
+    for (const Child& child : children) {
+        const bool is_directory =
+            (child.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        const bool is_link =
+            (child.attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        if (is_directory && !is_link) {
+            const int32_t nested = remove_tree_wide(child.path);
+            if (nested != 0) return nested;
+            continue;
+        }
+        if (is_directory) {
+            if (RemoveDirectoryW(child.path.c_str())) continue;
+            DWORD error = nonzero_error(GetLastError());
+            if (error == ERROR_ACCESS_DENIED) {
+                SetFileAttributesW(
+                    child.path.c_str(),
+                    child.attrs & ~FILE_ATTRIBUTE_READONLY);
+                if (RemoveDirectoryW(child.path.c_str())) continue;
+                error = nonzero_error(GetLastError());
+            }
+            return status_from(error);
+        }
+        if (DeleteFileW(child.path.c_str())) continue;
+        DWORD error = nonzero_error(GetLastError());
+        if (error == ERROR_ACCESS_DENIED) {
+            SetFileAttributesW(
+                child.path.c_str(),
+                child.attrs & ~(FILE_ATTRIBUTE_READONLY |
+                                FILE_ATTRIBUTE_HIDDEN |
+                                FILE_ATTRIBUTE_SYSTEM));
+            if (DeleteFileW(child.path.c_str())) continue;
+            error = nonzero_error(GetLastError());
+        }
+        return status_from(error);
+    }
+
+    if (RemoveDirectoryW(directory.c_str())) return 0;
+    DWORD error = nonzero_error(GetLastError());
+    if (error == ERROR_ACCESS_DENIED) {
+        SetFileAttributesW(directory.c_str(),
+                           root_attrs & ~FILE_ATTRIBUTE_READONLY);
+        if (RemoveDirectoryW(directory.c_str())) return 0;
+        error = nonzero_error(GetLastError());
+    }
+    return status_from(error);
+}
+
 }  // namespace
 
 extern "C" {
@@ -220,23 +321,10 @@ int32_t nrq_fs_write_bytes(const char* path, const void* data, int64_t len) {
     if (handle == INVALID_HANDLE_VALUE) {
         return status_from(GetLastError());
     }
-    const auto* bytes = static_cast<const uint8_t*>(data);
-    int64_t total = 0;
-    while (total < len) {
-        const size_t remaining = static_cast<size_t>(len - total);
-        const DWORD request = static_cast<DWORD>(
-            std::min<size_t>(remaining, 0x7fffffffu));
-        DWORD written = 0;
-        if (!WriteFile(handle, bytes + total, request, &written, nullptr)) {
-            const DWORD error = nonzero_error(GetLastError());
-            CloseHandle(handle);
-            return status_from(error);
-        }
-        if (written == 0) {
-            CloseHandle(handle);
-            return ERROR_WRITE_FAULT;
-        }
-        total += static_cast<int64_t>(written);
+    const int32_t write_status = write_all_bytes(handle, data, len);
+    if (write_status != 0) {
+        CloseHandle(handle);
+        return write_status;
     }
     if (!CloseHandle(handle)) {
         return status_from(GetLastError());
@@ -443,6 +531,81 @@ int32_t nrq_fs_current_dir(void** out_path) {
     if (copy == nullptr) return ERROR_NOT_ENOUGH_MEMORY;
     *out_path = copy;
     return 0;
+}
+
+int32_t nrq_fs_copy_file(const char* src, const char* dst, int32_t overwrite) {
+    if (src == nullptr || dst == nullptr || src[0] == '\0' ||
+        dst[0] == '\0') {
+        return ERROR_INVALID_PARAMETER;
+    }
+    const std::wstring wide_src = utf8_path_to_wide(src);
+    const std::wstring wide_dst = utf8_path_to_wide(dst);
+    if (wide_src.empty() || wide_dst.empty()) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if (!CopyFileW(wide_src.c_str(), wide_dst.c_str(),
+                   overwrite != 0 ? FALSE : TRUE)) {
+        return status_from(GetLastError());
+    }
+    return 0;
+}
+
+int32_t nrq_fs_move_file(const char* src, const char* dst, int32_t overwrite) {
+    if (src == nullptr || dst == nullptr || src[0] == '\0' ||
+        dst[0] == '\0') {
+        return ERROR_INVALID_PARAMETER;
+    }
+    const std::wstring wide_src = utf8_path_to_wide(src);
+    const std::wstring wide_dst = utf8_path_to_wide(dst);
+    if (wide_src.empty() || wide_dst.empty()) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    const DWORD flags = overwrite != 0 ? MOVEFILE_REPLACE_EXISTING : 0;
+    if (!MoveFileExW(wide_src.c_str(), wide_dst.c_str(), flags)) {
+        return status_from(GetLastError());
+    }
+    return 0;
+}
+
+int32_t nrq_fs_append_bytes(const char* path, const void* data, int64_t len) {
+    if (path == nullptr || len < 0 || (len > 0 && data == nullptr)) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    const std::wstring wide = utf8_path_to_wide(path);
+    if (wide.empty()) return ERROR_INVALID_PARAMETER;
+    HANDLE handle = CreateFileW(wide.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                                nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                                nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return status_from(GetLastError());
+    }
+    LARGE_INTEGER zero{};
+    if (!SetFilePointerEx(handle, zero, nullptr, FILE_END)) {
+        const DWORD error = nonzero_error(GetLastError());
+        CloseHandle(handle);
+        return status_from(error);
+    }
+    const int32_t write_status = write_all_bytes(handle, data, len);
+    if (write_status != 0) {
+        CloseHandle(handle);
+        return write_status;
+    }
+    if (!CloseHandle(handle)) {
+        return status_from(GetLastError());
+    }
+    return 0;
+}
+
+int32_t nrq_fs_append_text(const char* path, const char* text, int64_t len) {
+    if (text == nullptr && len > 0) return ERROR_INVALID_PARAMETER;
+    return nrq_fs_append_bytes(path, text, len);
+}
+
+int32_t nrq_fs_remove_dir_all(const char* path) {
+    if (path == nullptr || path[0] == '\0') return ERROR_INVALID_PARAMETER;
+    const std::wstring wide = utf8_path_to_wide(path);
+    if (wide.empty()) return ERROR_INVALID_PARAMETER;
+    return remove_tree_wide(wide);
 }
 
 }  // extern "C"

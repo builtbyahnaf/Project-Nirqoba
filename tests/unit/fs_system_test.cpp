@@ -123,3 +123,111 @@ TEST(FsSystemRuntimeTest, CurrentDirectoryQueryReturnsExistingDirectory) {
   ASSERT_EQ(current, expected);
   nrq_fs_free_bytes(raw);
 }
+
+TEST(FsSystemRuntimeTest, CopyAndMoveHonorOverwritePolicies) {
+  namespace fs = std::filesystem;
+  const fs::path root = fs::current_path() / "nrq_fs_copy_move";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  ASSERT_EQ(nrq_fs_create_dir_all(root.string().c_str()), int32_t{0});
+
+  const fs::path src = root / "src.txt";
+  const fs::path dst = root / "dst.txt";
+  const string src_str = src.string();
+  const string dst_str = dst.string();
+  ASSERT_EQ(nrq_fs_write_bytes(src_str.c_str(), "source", 6), int32_t{0});
+
+  ASSERT_EQ(nrq_fs_copy_file(src_str.c_str(), dst_str.c_str(), 0), int32_t{0});
+  void* text = nullptr;
+  ASSERT_EQ(nrq_fs_read_text_copy(dst_str.c_str(), &text), int32_t{0});
+  ASSERT_EQ(string(nrq_fs_cstr_view(text)), string("source"));
+  nrq_fs_free_bytes(text);
+
+  ASSERT_EQ(nrq_fs_write_bytes(dst_str.c_str(), "existing", 8), int32_t{0});
+  ASSERT_NE(nrq_fs_copy_file(src_str.c_str(), dst_str.c_str(), 0), int32_t{0});
+  text = nullptr;
+  ASSERT_EQ(nrq_fs_read_text_copy(dst_str.c_str(), &text), int32_t{0});
+  ASSERT_EQ(string(nrq_fs_cstr_view(text)), string("existing"));
+  nrq_fs_free_bytes(text);
+
+  ASSERT_EQ(nrq_fs_copy_file(src_str.c_str(), dst_str.c_str(), 1), int32_t{0});
+  text = nullptr;
+  ASSERT_EQ(nrq_fs_read_text_copy(dst_str.c_str(), &text), int32_t{0});
+  ASSERT_EQ(string(nrq_fs_cstr_view(text)), string("source"));
+  nrq_fs_free_bytes(text);
+
+  ASSERT_NE(nrq_fs_move_file(src_str.c_str(), dst_str.c_str(), 0), int32_t{0});
+  ASSERT_EQ(nrq_fs_exists(src_str.c_str()), int32_t{1});
+  ASSERT_EQ(nrq_fs_move_file(src_str.c_str(), dst_str.c_str(), 1), int32_t{0});
+  ASSERT_EQ(nrq_fs_exists(src_str.c_str()), int32_t{0});
+  ASSERT_EQ(nrq_fs_is_file(dst_str.c_str()), int32_t{1});
+
+  ASSERT_NE(nrq_fs_copy_file(src_str.c_str(), dst_str.c_str(), 1), int32_t{0});
+  fs::remove_all(root, ec);
+}
+
+TEST(FsSystemRuntimeTest, AppendTextAndBytesExtendAnExistingFile) {
+  namespace fs = std::filesystem;
+  const fs::path root = fs::current_path() / "nrq_fs_append_test";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  ASSERT_EQ(nrq_fs_create_dir_all(root.string().c_str()), int32_t{0});
+  const string path = (root / "log.txt").string();
+
+  ASSERT_EQ(nrq_fs_write_bytes(path.c_str(), "head", 4), int32_t{0});
+  ASSERT_EQ(nrq_fs_append_text(path.c_str(), "-tail", 5), int32_t{0});
+  const uint8_t extra[3] = {0x00, 0x2D, 0xFF};
+  ASSERT_EQ(nrq_fs_append_bytes(path.c_str(), extra, 3), int32_t{0});
+
+  int64_t size = 0;
+  ASSERT_EQ(nrq_fs_byte_size(path.c_str(), &size), int32_t{0});
+  ASSERT_EQ(size, int64_t{12});
+  void* raw = nullptr;
+  int64_t len = 0;
+  ASSERT_EQ(nrq_fs_read_bytes(path.c_str(), &raw, &len), int32_t{0});
+  ASSERT_EQ(len, int64_t{12});
+  ASSERT_EQ(nrq_fs_byte_at(raw, 0), uint8_t{'h'});
+  ASSERT_EQ(nrq_fs_byte_at(raw, 4), uint8_t{'-'});
+  ASSERT_EQ(nrq_fs_byte_at(raw, 9), uint8_t{0x00});
+  ASSERT_EQ(nrq_fs_byte_at(raw, 11), uint8_t{0xFF});
+  nrq_fs_free_bytes(raw);
+
+  const string created = (root / "created.txt").string();
+  ASSERT_EQ(nrq_fs_append_text(created.c_str(), "new", 3), int32_t{0});
+  raw = nullptr;
+  ASSERT_EQ(nrq_fs_read_bytes(created.c_str(), &raw, &len), int32_t{0});
+  ASSERT_EQ(len, int64_t{3});
+  ASSERT_EQ(nrq_fs_byte_at(raw, 1), uint8_t{'e'});
+  nrq_fs_free_bytes(raw);
+
+  fs::remove_all(root, ec);
+}
+
+TEST(FsSystemRuntimeTest, RecursiveRemovalDeletesReadOnlyAndNestedEntries) {
+  namespace fs = std::filesystem;
+  const fs::path root = fs::current_path() / "nrq_fs_remove_tree";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  const fs::path deep = root / "a" / "b";
+  ASSERT_EQ(nrq_fs_create_dir_all(deep.string().c_str()), int32_t{0});
+
+  const fs::path read_only = deep / "locked.txt";
+  ASSERT_EQ(nrq_fs_write_bytes(read_only.string().c_str(), "x", 1), int32_t{0});
+  SetFileAttributesW(read_only.wstring().c_str(),
+                     FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_NORMAL);
+
+  const fs::path plain = root / "plain.txt";
+  ASSERT_EQ(nrq_fs_write_bytes(plain.string().c_str(), "y", 1), int32_t{0});
+
+  ASSERT_EQ(nrq_fs_remove_dir_all(root.string().c_str()), int32_t{0});
+  ASSERT_EQ(nrq_fs_exists(root.string().c_str()), int32_t{0});
+  ASSERT_NE(nrq_fs_remove_dir_all(root.string().c_str()), int32_t{0});
+
+  ASSERT_EQ(nrq_fs_create_dir_all(root.string().c_str()), int32_t{0});
+  const fs::path file = root / "only.txt";
+  ASSERT_EQ(nrq_fs_write_bytes(file.string().c_str(), "z", 1), int32_t{0});
+  ASSERT_EQ(nrq_fs_remove_dir_all(file.string().c_str()),
+            static_cast<int32_t>(ERROR_DIRECTORY));
+  ASSERT_EQ(nrq_fs_exists(file.string().c_str()), int32_t{1});
+  fs::remove_all(root, ec);
+}
