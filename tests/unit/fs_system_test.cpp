@@ -231,3 +231,75 @@ TEST(FsSystemRuntimeTest, RecursiveRemovalDeletesReadOnlyAndNestedEntries) {
   ASSERT_EQ(nrq_fs_exists(file.string().c_str()), int32_t{1});
   fs::remove_all(root, ec);
 }
+
+TEST(FsSystemRuntimeTest, MetadataReportsSizeTimesTypesAndReadOnlyState) {
+  namespace fs = std::filesystem;
+  const fs::path root = fs::current_path() / "nrq_fs_metadata";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  ASSERT_EQ(nrq_fs_create_dir_all(root.string().c_str()), int32_t{0});
+  const string path = (root / "data.bin").string();
+  ASSERT_EQ(nrq_fs_write_bytes(path.c_str(), "abc", 3), int32_t{0});
+
+  int64_t size = -1;
+  int64_t modified = -1;
+  int64_t created = -1;
+  int32_t attrs = -1;
+  ASSERT_EQ(nrq_fs_stats(path.c_str(), &size, &modified, &created, &attrs),
+            int32_t{0});
+  ASSERT_EQ(size, int64_t{3});
+  ASSERT_TRUE(modified > 0);
+  ASSERT_TRUE(created > 0);
+  ASSERT_EQ(attrs & 8, int32_t{0});
+  ASSERT_EQ(attrs & 1, int32_t{0});
+
+  int64_t stamp = 0;
+  ASSERT_EQ(nrq_fs_modified_time(path.c_str(), &stamp), int32_t{0});
+  ASSERT_EQ(stamp, modified);
+
+  int64_t dir_size = -1;
+  int32_t dir_attrs = 0;
+  ASSERT_EQ(nrq_fs_stats(root.string().c_str(), &dir_size, nullptr, nullptr,
+                         &dir_attrs),
+            int32_t{0});
+  ASSERT_EQ(dir_size, int64_t{0});
+  ASSERT_TRUE((dir_attrs & 8) != 0);
+
+  ASSERT_EQ(nrq_fs_set_readonly(path.c_str(), 1), int32_t{0});
+  ASSERT_EQ(nrq_fs_stats(path.c_str(), nullptr, nullptr, nullptr, &attrs),
+            int32_t{0});
+  ASSERT_TRUE((attrs & 1) != 0);
+  ASSERT_NE(nrq_fs_remove_file(path.c_str()), int32_t{0});
+  ASSERT_EQ(nrq_fs_exists(path.c_str()), int32_t{1});
+  ASSERT_EQ(nrq_fs_set_readonly(path.c_str(), 0), int32_t{0});
+  ASSERT_EQ(nrq_fs_stats(path.c_str(), nullptr, nullptr, nullptr, &attrs),
+            int32_t{0});
+  ASSERT_EQ(attrs & 1, int32_t{0});
+  ASSERT_EQ(nrq_fs_remove_file(path.c_str()), int32_t{0});
+
+  ASSERT_NE(nrq_fs_stats(path.c_str(), &size, nullptr, nullptr, nullptr),
+            int32_t{0});
+  ASSERT_NE(nrq_fs_modified_time(path.c_str(), &stamp), int32_t{0});
+  ASSERT_NE(nrq_fs_set_readonly(path.c_str(), 1), int32_t{0});
+  fs::remove_all(root, ec);
+}
+
+TEST(FsSystemRuntimeTest, ErrorMessagesAreHumanReadable) {
+  void* raw = nullptr;
+  ASSERT_EQ(nrq_fs_error_message(0, &raw), int32_t{0});
+  ASSERT_NE(raw, nullptr);
+  const string success = nrq_fs_cstr_view(raw);
+  ASSERT_EQ(success, string("Success"));
+  nrq_fs_free_bytes(raw);
+
+  raw = nullptr;
+  ASSERT_EQ(nrq_fs_error_message(2, &raw), int32_t{0});
+  ASSERT_NE(raw, nullptr);
+  const string missing = nrq_fs_cstr_view(raw);
+  ASSERT_TRUE(!missing.empty());
+  ASSERT_NE(missing, success);
+  nrq_fs_free_bytes(raw);
+
+  ASSERT_EQ(nrq_fs_error_message(2, nullptr),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+}

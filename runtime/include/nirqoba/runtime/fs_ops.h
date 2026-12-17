@@ -83,6 +83,24 @@ int32_t nrq_fs_append_text(const char* path, const char* text, int64_t len);
 // removed as links and never traversed. Returns 0 or a Win32 error code.
 int32_t nrq_fs_remove_dir_all(const char* path);
 
+// Retrieves metadata for `path`. Any output pointer may be null. Attribute
+// bits are portable: 1 read-only, 2 hidden, 4 system, 8 directory, 16 archive.
+// Timestamps are Unix milliseconds. Directories report size 0. Returns 0 or a
+// Win32 error code.
+int32_t nrq_fs_stats(const char* path, int64_t* out_size,
+                     int64_t* out_modified_ms, int64_t* out_created_ms,
+                     int32_t* out_attributes);
+
+// Retrieves only the last-write time of `path` in Unix milliseconds.
+int32_t nrq_fs_modified_time(const char* path, int64_t* out_ms);
+
+// Sets or clears the read-only attribute of `path`.
+int32_t nrq_fs_set_readonly(const char* path, int32_t readonly);
+
+// Allocates a UTF-8 human-readable message for a Win32 error code into
+// `out_str` (freed with nrq_fs_free_bytes). Returns 0 or ERROR_NOT_ENOUGH_MEMORY.
+int32_t nrq_fs_error_message(int32_t code, void** out_str);
+
 #ifdef __cplusplus
 }
 #endif

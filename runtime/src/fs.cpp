@@ -33,8 +33,20 @@
 namespace {
 
 using nirq::win32::duplicate_utf8;
+using nirq::win32::filetime_to_unix_ms;
 using nirq::win32::utf8_path_to_wide;
 using nirq::win32::wide_to_utf8;
+using nirq::win32::win32_error_text;
+
+int32_t portable_attributes(DWORD attrs) {
+    int32_t out = 0;
+    if (attrs & FILE_ATTRIBUTE_READONLY) out |= 1;
+    if (attrs & FILE_ATTRIBUTE_HIDDEN) out |= 2;
+    if (attrs & FILE_ATTRIBUTE_SYSTEM) out |= 4;
+    if (attrs & FILE_ATTRIBUTE_DIRECTORY) out |= 8;
+    if (attrs & FILE_ATTRIBUTE_ARCHIVE) out |= 16;
+    return out;
+}
 
 DWORD nonzero_error(DWORD error) {
     return error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE;
@@ -606,6 +618,76 @@ int32_t nrq_fs_remove_dir_all(const char* path) {
     const std::wstring wide = utf8_path_to_wide(path);
     if (wide.empty()) return ERROR_INVALID_PARAMETER;
     return remove_tree_wide(wide);
+}
+
+int32_t nrq_fs_stats(const char* path, int64_t* out_size,
+                     int64_t* out_modified_ms, int64_t* out_created_ms,
+                     int32_t* out_attributes) {
+    if (out_size != nullptr) *out_size = 0;
+    if (out_modified_ms != nullptr) *out_modified_ms = 0;
+    if (out_created_ms != nullptr) *out_created_ms = 0;
+    if (out_attributes != nullptr) *out_attributes = 0;
+    if (path == nullptr || path[0] == '\0') return ERROR_INVALID_PARAMETER;
+    const std::wstring wide = utf8_path_to_wide(path);
+    if (wide.empty()) return ERROR_INVALID_PARAMETER;
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(wide.c_str(), GetFileExInfoStandard, &data)) {
+        return status_from(GetLastError());
+    }
+    if (out_size != nullptr) {
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            *out_size = 0;
+        } else {
+            *out_size = (static_cast<int64_t>(data.nFileSizeHigh) << 32) |
+                        static_cast<int64_t>(data.nFileSizeLow);
+        }
+    }
+    if (out_modified_ms != nullptr) {
+        *out_modified_ms = filetime_to_unix_ms(data.ftLastWriteTime);
+    }
+    if (out_created_ms != nullptr) {
+        *out_created_ms = filetime_to_unix_ms(data.ftCreationTime);
+    }
+    if (out_attributes != nullptr) {
+        *out_attributes = portable_attributes(data.dwFileAttributes);
+    }
+    return 0;
+}
+
+int32_t nrq_fs_modified_time(const char* path, int64_t* out_ms) {
+    if (out_ms == nullptr) return ERROR_INVALID_PARAMETER;
+    *out_ms = 0;
+    return nrq_fs_stats(path, nullptr, out_ms, nullptr, nullptr);
+}
+
+int32_t nrq_fs_set_readonly(const char* path, int32_t readonly) {
+    if (path == nullptr || path[0] == '\0') return ERROR_INVALID_PARAMETER;
+    const std::wstring wide = utf8_path_to_wide(path);
+    if (wide.empty()) return ERROR_INVALID_PARAMETER;
+    const DWORD attrs = GetFileAttributesW(wide.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        return status_from(GetLastError());
+    }
+    DWORD updated = attrs;
+    if (readonly != 0) {
+        updated |= FILE_ATTRIBUTE_READONLY;
+    } else {
+        updated &= ~FILE_ATTRIBUTE_READONLY;
+    }
+    if (!SetFileAttributesW(wide.c_str(), updated)) {
+        return status_from(GetLastError());
+    }
+    return 0;
+}
+
+int32_t nrq_fs_error_message(int32_t code, void** out_str) {
+    if (out_str == nullptr) return ERROR_INVALID_PARAMETER;
+    *out_str = nullptr;
+    const std::string text = win32_error_text(static_cast<DWORD>(code));
+    char* copy = duplicate_utf8(text);
+    if (copy == nullptr) return ERROR_NOT_ENOUGH_MEMORY;
+    *out_str = copy;
+    return 0;
 }
 
 }  // extern "C"
