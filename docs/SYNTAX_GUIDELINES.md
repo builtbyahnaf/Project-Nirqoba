@@ -124,7 +124,7 @@
   - [19.11 `lib/std/random.nrqba` (`import random;`)](#s19-11)
   - [19.12 `lib/std/terminal.nrqba` (`import terminal;`)](#s19-12)
   - [19.13 `lib/std/math.nrqba` (`import math;`)](#s19-13)
-  - [19.14 `lib/std/fs.nrqba` (`import fs;`)](#s19-14)
+  - [19.14 `lib/std/fs.nrqba`, `env`, `path`, `glob`, `process` — System Programming (`import fs;`)](#s19-14)
   - [19.15 `lib/win32/` Native Windows App & 2D Game Engine Foundation](#s19-15)
   - [19.16 `lib/std/math3d.nrqba` (`import math3d;`)](#s19-16)
   - [19.17 `lib/vulkan/` Hardware-Accelerated 3D Foundation](#s19-17)
@@ -2896,12 +2896,17 @@ C math library (`ucrt`/`libm`) bindings and 2D physics primitives:
 - 2D vectors: `struct Vec2 { public double x; public double y; }` with `vec2_new`, `vec2_add`, `vec2_sub`, `vec2_scale`, `vec2_dot`, `vec2_length_sq`, `vec2_length`, `vec2_normalize`.
 
 <a id="s19-14"></a>
-### 19.14 `lib/std/fs.nrqba` (`import fs;`)
+### 19.14 `lib/std/fs.nrqba`, `env`, `path`, `glob`, `process` — System Programming (`import fs;`)
 
-Binary asset I/O backed by `runtime/src/fs.cpp` (`nrq_fs_read_bytes`, `nrq_fs_write_bytes`, `nrq_fs_exists`, `nrq_fs_byte_size`):
-- `fs.read_bytes(string path) -> result.Result<list.List<uint8>, int>`: opens in `"rb"` mode, copies into a CDMM-owned `List<uint8>`, and releases the temporary C buffer cleanly.
-- `fs.write_bytes(string path, borrow ptr list.List<uint8> data) -> result.Result<int, int>`: writes raw bytes in `"wb"` mode.
-- `fs.exists(string path) -> bool` and `fs.file_size(string path) -> result.Result<int64, int>`.
+Windows system-programming foundation backed by UTF-16 Win32 runtime APIs; all public paths, environment values, argv, and captured output are UTF-8 and every fallible operation returns a Win32 error code in `Result<T, int>`.
+
+- **`fs`** (`lib/std/fs.nrqba`): whole-file `read_bytes`, `write_bytes`, `read_text`, `write_text`, `append_text`, `append_bytes`; existence/type `exists`, `is_file`, `is_dir`, `file_size`, `file_type`; directories `create_dir`, `create_dir_all`, `remove_dir`, `remove_dir_all`, `list_dir`, `walk`; file ops `remove_file`, `rename`, `copy_file`, `move_file` with overwrite policies; metadata `FileMetadata`, `WalkEntry`, `metadata`, `modified_time_ms`, `set_readonly`, attribute/open/seek constants; temp helpers `temp_dir`, `create_temp_file`, `create_temp_dir`; `current_dir`, `error_message`; and streaming `fs.File` (`open`, `open_existing`, `read_chunk`, `write_bytes`, `write_text`, `flush`, `seek`, `tell`, `size`, `close`, `Drop`).
+- **`env`** (`lib/std/env.nrqba`): `Entry`, `args`, `exists`, `var` (missing = `Err(203)`), `set`, `remove`, `entries`, `exit`. Process-scoped mutation; child isolation through `process.Command`.
+- **`path`** (`lib/std/path.nrqba`): lexical `is_unc`, `is_absolute`, `drive`, `join`, `join_all`, `normalize` (emits `/`, preserves UNC roots), `absolute`, `dirname`, `basename`, `stem`, `extension`, `with_extension`, `relative`. Normalization is lexical, not filesystem canonicalization.
+- **`glob`** (`lib/std/glob.nrqba`): `matches`, `glob`, `glob_excluding`, `glob_many` with `*`, `?`, whole-component `**`, exclusions, hidden policy, deterministic sorted duplicate-free results, Unicode-aware `?`, and one shared directory-listing cache per request.
+- **`process`** (`lib/std/process.nrqba`): `Command` (`new`, `arg`, `args`, `working_directory`, `inherit_environment`, `set_env`, `remove_env`, `set_stdio`, `spawn`, `Drop`), `Process` (`wait`, `is_running`, `exit_status`, `terminate`, `write_stdin`, `write_stdin_text`, `close_stdin`, `stdout_text`, `stderr_text`, `stdout_bytes`, `stderr_bytes`, `close`, `Drop`), `ExitStatus`, `current_executable`, `error_message`, and stdio/stream constants. Launches directly through `CreateProcessW` without a shell; stdout/stderr pipes are drained by reader threads so concurrent large output does not deadlock.
+
+See [docs/system-programming.md](system-programming.md) for complete signatures, parameters, error behavior, ownership rules, examples, Windows limitations, and future cross-platform contracts.
 
 <a id="s19-15"></a>
 ### 19.15 `lib/win32/` Native Windows App & 2D Game Engine Foundation
