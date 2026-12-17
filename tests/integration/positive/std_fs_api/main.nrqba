@@ -1,0 +1,359 @@
+import fs;
+import list;
+import path;
+import result;
+import string;
+
+int function chunk_size(result.Result<list.List<uint8>, int> piece) {
+    switch (piece) {
+        case Result.Ok(list.List<uint8> bytes): {
+            return list.list_len<uint8>(&bytes);
+        }
+        case Result.Err(int code): {
+            return 0 - code;
+        }
+    }
+}
+
+int function main() {
+    let result.Result<string_owned, int> temporary = fs.create_temp_dir("nrqfsapi-");
+    switch (temporary) {
+        case Result.Ok(string_owned root): {
+            print(fs.exists(root));
+            print(fs.is_dir(root));
+
+            let string_owned nested = path.join(root, "level1/level2");
+            print(fs.create_dir_all(nested).is_ok());
+            print(fs.is_dir(nested));
+
+            // Text write, append and read.
+            let string_owned a_path = path.join(root, "a.txt");
+            print(fs.write_text(a_path, "alpha").is_ok());
+            print(fs.append_text(a_path, "-beta").is_ok());
+            let result.Result<string_owned, int> a_text = fs.read_text(a_path);
+            switch (a_text) {
+                case Result.Ok(string_owned value): { print(value); }
+                case Result.Err(int code): { print("read_err"); }
+            }
+            print(fs.is_file(a_path));
+            let result.Result<int64, int> a_size = fs.file_size(a_path);
+            switch (a_size) {
+                case Result.Ok(int64 size): { print(size); }
+                case Result.Err(int code): { print("size_err"); }
+            }
+
+            // Unicode names and contents.
+            let string_owned unicode_path = path.join(nested, "日本語_αβ.txt");
+            print(fs.write_text(unicode_path, "café-🚀").is_ok());
+            print(fs.append_text(unicode_path, "!").is_ok());
+            let result.Result<string_owned, int> unicode_text = fs.read_text(unicode_path);
+            switch (unicode_text) {
+                case Result.Ok(string_owned value): { print(value); }
+                case Result.Err(int code): { print("unicode_err"); }
+            }
+
+            // Sorted directory listing includes Unicode names.
+            let string_owned sort_dir = path.join(root, "sortdir");
+            print(fs.create_dir(sort_dir).is_ok());
+            print(fs.write_text(path.join(sort_dir, "z.txt"), "z").is_ok());
+            print(fs.write_text(path.join(sort_dir, "a.txt"), "a").is_ok());
+            print(fs.write_text(path.join(sort_dir, "m.txt"), "m").is_ok());
+            print(fs.write_text(path.join(sort_dir, "日本語.txt"), "u").is_ok());
+            let result.Result<list.List<string_owned>, int> listing = fs.list_dir(sort_dir);
+            switch (listing) {
+                case Result.Ok(list.List<string_owned> names): {
+                    let int n = list.list_len<string_owned>(&names);
+                    print(n);
+                    var int i = 0;
+                    while (i < n) {
+                        print(string.at(&names, i));
+                        i = i + 1;
+                    }
+                }
+                case Result.Err(int code): { print("list_err"); }
+            }
+
+            // Metadata, type and timestamps.
+            let result.Result<fs.FileMetadata, int> meta = fs.metadata(a_path);
+            switch (meta) {
+                case Result.Ok(fs.FileMetadata data): {
+                    print(data.size);
+                    print((data.attributes & fs.attribute_directory()) != 0);
+                    print((data.attributes & fs.attribute_readonly()) != 0);
+                    print(data.modified_time_ms > 0);
+                    print(data.created_time_ms > 0);
+                }
+                case Result.Err(int code): { print("meta_err"); }
+            }
+            let result.Result<int64, int> stamp = fs.modified_time_ms(a_path);
+            switch (stamp) {
+                case Result.Ok(int64 value): { print(value > 0); }
+                case Result.Err(int code): { print("stamp_err"); }
+            }
+            let result.Result<int, int> file_kind = fs.file_type(a_path);
+            switch (file_kind) {
+                case Result.Ok(int kind): { print(kind == fs.type_file()); }
+                case Result.Err(int code): { print("kind_err"); }
+            }
+            let result.Result<int, int> dir_kind = fs.file_type(root);
+            switch (dir_kind) {
+                case Result.Ok(int kind): { print(kind == fs.type_directory()); }
+                case Result.Err(int code): { print("kind_err"); }
+            }
+            let result.Result<int, int> missing_kind = fs.file_type(path.join(root, "absent"));
+            switch (missing_kind) {
+                case Result.Ok(int kind): { print("unexpected_kind"); }
+                case Result.Err(int code): { print(code); }
+            }
+
+            // Read-only attribute blocks removal until cleared.
+            print(fs.set_readonly(a_path, true).is_ok());
+            print(fs.remove_file(a_path).is_ok());
+            print(fs.exists(a_path));
+            print(fs.set_readonly(a_path, false).is_ok());
+            let result.Result<fs.FileMetadata, int> meta2 = fs.metadata(a_path);
+            switch (meta2) {
+                case Result.Ok(fs.FileMetadata data): {
+                    print((data.attributes & fs.attribute_readonly()) != 0);
+                }
+                case Result.Err(int code): { print("meta2_err"); }
+            }
+
+            // Copy and move overwrite policies.
+            let string_owned copy_src = path.join(root, "copy_src.txt");
+            let string_owned copy_dst = path.join(root, "copy_dst.txt");
+            print(fs.write_text(copy_src, "source").is_ok());
+            print(fs.copy_file(copy_src, copy_dst, false).is_ok());
+            print(fs.copy_file(copy_src, copy_dst, false).is_ok());
+            print(fs.write_text(copy_src, "changed").is_ok());
+            print(fs.copy_file(copy_src, copy_dst, true).is_ok());
+            let result.Result<string_owned, int> copied = fs.read_text(copy_dst);
+            switch (copied) {
+                case Result.Ok(string_owned value): { print(value); }
+                case Result.Err(int code): { print("copy_err"); }
+            }
+            print(fs.move_file(copy_src, copy_dst, false).is_ok());
+            print(fs.move_file(copy_src, copy_dst, true).is_ok());
+            print(fs.exists(copy_src));
+            let result.Result<string_owned, int> moved = fs.read_text(copy_dst);
+            switch (moved) {
+                case Result.Ok(string_owned value): { print(value); }
+                case Result.Err(int code): { print("move_err"); }
+            }
+            print(fs.rename(copy_dst, path.join(root, "renamed.txt")).is_ok());
+            print(fs.exists(copy_dst));
+            print(fs.exists(path.join(root, "renamed.txt")));
+
+            // remove_dir rejects non-empty directories; remove_dir_all clears.
+            let string_owned rm_dir = path.join(root, "rmdir");
+            print(fs.create_dir(rm_dir).is_ok());
+            print(fs.write_text(path.join(rm_dir, "inside.txt"), "x").is_ok());
+            print(fs.remove_dir(rm_dir).is_ok());
+            print(fs.remove_file(path.join(rm_dir, "inside.txt")).is_ok());
+            print(fs.remove_dir(rm_dir).is_ok());
+            print(fs.exists(rm_dir));
+
+            // Temporary files are created and removed by the caller.
+            let result.Result<string_owned, int> temp_file = fs.create_temp_file("nrqpre-", ".tmp");
+            switch (temp_file) {
+                case Result.Ok(string_owned tf_path): {
+                    print(fs.is_file(tf_path));
+                    print(fs.write_text(tf_path, "temp").is_ok());
+                    print(fs.remove_file(tf_path).is_ok());
+                }
+                case Result.Err(int code): { print("temp_file_err"); }
+            }
+            let result.Result<string_owned, int> temp_root = fs.temp_dir();
+            switch (temp_root) {
+                case Result.Ok(string_owned p): { print(p.length > 0); }
+                case Result.Err(int code): { print("temp_root_err"); }
+            }
+            let result.Result<string_owned, int> cwd = fs.current_dir();
+            switch (cwd) {
+                case Result.Ok(string_owned p): { print(p.length > 0); }
+                case Result.Err(int code): { print("cwd_err"); }
+            }
+            print(fs.error_message(2).length > 0);
+
+            // Streaming handles: write, seek, chunked read and close.
+            let string_owned stream_path = path.join(root, "stream.bin");
+            let result.Result<fs.File, int> opened = fs.File.open(
+                stream_path,
+                fs.open_read() | fs.open_write() | fs.open_create() | fs.open_truncate()
+            );
+            switch (opened) {
+                case Result.Ok(fs.File file): {
+                    let result.Result<int, int> wrote = file.write_text("hello");
+                    switch (wrote) {
+                        case Result.Ok(int count): { print(count); }
+                        case Result.Err(int code): { print("write_err"); }
+                    }
+                    print(file.flush().is_ok());
+                    let result.Result<int64, int> stream_size = file.size();
+                    switch (stream_size) {
+                        case Result.Ok(int64 s): { print(s); }
+                        case Result.Err(int code): { print("stream_size_err"); }
+                    }
+                    let result.Result<int64, int> end_pos = file.seek(0, fs.seek_begin());
+                    switch (end_pos) {
+                        case Result.Ok(int64 p): { print(p); }
+                        case Result.Err(int code): { print("seek_err"); }
+                    }
+                    let result.Result<list.List<uint8>, int> chunk1 = file.read_chunk(3);
+                    switch (chunk1) {
+                        case Result.Ok(list.List<uint8> bytes): { print(list.list_len<uint8>(&bytes)); }
+                        case Result.Err(int code): { print("chunk1_err"); }
+                    }
+                    let result.Result<list.List<uint8>, int> chunk2 = file.read_chunk(3);
+                    switch (chunk2) {
+                        case Result.Ok(list.List<uint8> bytes): { print(list.list_len<uint8>(&bytes)); }
+                        case Result.Err(int code): { print("chunk2_err"); }
+                    }
+                    let result.Result<list.List<uint8>, int> chunk3 = file.read_chunk(3);
+                    switch (chunk3) {
+                        case Result.Ok(list.List<uint8> bytes): { print(list.list_len<uint8>(&bytes)); }
+                        case Result.Err(int code): { print("chunk3_err"); }
+                    }
+                    print(file.close().is_ok());
+                    print(file.close().is_ok());
+                    print(file.is_open());
+                    let result.Result<list.List<uint8>, int> after_close = file.read_chunk(1);
+                    switch (after_close) {
+                        case Result.Ok(list.List<uint8> bytes): { print("unexpected_read"); }
+                        case Result.Err(int code): { print(code); }
+                    }
+                }
+                case Result.Err(int code): { print("stream_open_err"); }
+            }
+
+            // Binary write_bytes and append handles.
+            let string_owned binary_path = path.join(root, "binary.bin");
+            var list.List<uint8> bytes_in = list.list_new<uint8>(4);
+            list.list_push<uint8>(&bytes_in, 65 as uint8);
+            list.list_push<uint8>(&bytes_in, 66 as uint8);
+            list.list_push<uint8>(&bytes_in, 67 as uint8);
+            let result.Result<fs.File, int> bin_open = fs.File.open(
+                binary_path,
+                fs.open_write() | fs.open_create() | fs.open_truncate()
+            );
+            switch (bin_open) {
+                case Result.Ok(fs.File file): {
+                    let result.Result<int, int> wr = file.write_bytes(&bytes_in);
+                    switch (wr) {
+                        case Result.Ok(int count): { print(count); }
+                        case Result.Err(int code): { print("bin_write_err"); }
+                    }
+                    print(file.close().is_ok());
+                }
+                case Result.Err(int code): { print("bin_open_err"); }
+            }
+            let result.Result<fs.File, int> append_open = fs.File.open(
+                binary_path,
+                fs.open_append() | fs.open_create()
+            );
+            switch (append_open) {
+                case Result.Ok(fs.File file): {
+                    print(file.write_text("D").is_ok());
+                    print(file.close().is_ok());
+                }
+                case Result.Err(int code): { print("append_open_err"); }
+            }
+            let result.Result<string_owned, int> binary_text = fs.read_text(binary_path);
+            switch (binary_text) {
+                case Result.Ok(string_owned value): { print(value); }
+                case Result.Err(int code): { print("binary_read_err"); }
+            }
+            let result.Result<fs.File, int> missing_open = fs.File.open(
+                path.join(root, "missing_stream.bin"),
+                fs.open_read()
+            );
+            switch (missing_open) {
+                case Result.Ok(fs.File file): { print("unexpected_open"); }
+                case Result.Err(int code): { print(code); }
+            }
+
+            // Large chunked copy: write 16 x 64-byte blocks, read in 100-byte chunks.
+            let string_owned large_path = path.join(root, "large.bin");
+            var list.List<uint8> block = list.list_new<uint8>(64);
+            var int b = 0;
+            while (b < 64) {
+                list.list_push<uint8>(&block, (b % 251) as uint8);
+                b = b + 1;
+            }
+            let result.Result<fs.File, int> large_open = fs.File.open(
+                large_path,
+                fs.open_write() | fs.open_create() | fs.open_truncate()
+            );
+            switch (large_open) {
+                case Result.Ok(fs.File file): {
+                    var int written_blocks = 0;
+                    while (written_blocks < 16) {
+                        let result.Result<int, int> wr = file.write_bytes(&block);
+                        switch (wr) {
+                            case Result.Ok(int count): { }
+                            case Result.Err(int code): { print("large_write_err"); }
+                        }
+                        written_blocks = written_blocks + 1;
+                    }
+                    print(file.close().is_ok());
+                }
+                case Result.Err(int code): { print("large_open_err"); }
+            }
+            let result.Result<fs.File, int> large_read = fs.File.open(large_path, fs.open_read());
+            switch (large_read) {
+                case Result.Ok(fs.File file): {
+                    var int64 total = 0 as int64;
+                    var int chunks = 0;
+                    var bool done = false;
+                    while (!done) {
+                        let int count = chunk_size(file.read_chunk(100));
+                        if (count <= 0) {
+                            done = true;
+                        } else {
+                            total = total + (count as int64);
+                            chunks = chunks + 1;
+                        }
+                    }
+                    print(total);
+                    print(chunks);
+                    print(file.close().is_ok());
+                }
+                case Result.Err(int code): { print("large_read_err"); }
+            }
+
+            // Recursive walk in sorted depth-first order.
+            let string_owned walk_root = path.join(root, "walkdir");
+            print(fs.create_dir_all(path.join(walk_root, "sub/deep")).is_ok());
+            print(fs.write_text(path.join(walk_root, "b.txt"), "b").is_ok());
+            print(fs.write_text(path.join(walk_root, "sub/a.txt"), "a").is_ok());
+            print(fs.write_text(path.join(walk_root, "sub/deep/c.txt"), "c").is_ok());
+            let result.Result<list.List<fs.WalkEntry>, int> walked = fs.walk(walk_root);
+            switch (walked) {
+                case Result.Ok(list.List<fs.WalkEntry> items): {
+                    var list.List<fs.WalkEntry> entries = items;
+                    let int n = list.list_len<fs.WalkEntry>(&entries);
+                    print(n);
+                    var int i = 0;
+                    while (i < n) {
+                        let fs.WalkEntry entry = list.list_get<fs.WalkEntry>(&entries, i);
+                        let string_owned rel = string.substring(entry.path, walk_root.length + 1, entry.path.length);
+                        print(entry.kind);
+                        print(rel);
+                        i = i + 1;
+                    }
+                }
+                case Result.Err(int code): { print("walk_err"); }
+            }
+
+            print(fs.remove_dir_all(root).is_ok());
+            print(fs.exists(root));
+        }
+        case Result.Err(int code): {
+            print("temp_dir_failed");
+            print(code);
+            return 1;
+        }
+    }
+    print("fs_api_ok");
+    return 0;
+}

@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "true\ntrue\ntrue\ntrue\ntrue\ntrue\nalpha-beta\ntrue\n10\ntrue\ntrue\ncafé-🚀!\ntrue\ntrue\ntrue\ntrue\ntrue\n4\na.txt\nm.txt\nz.txt\n日本語.txt\n10\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\n2\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\nchanged\nfalse\ntrue\nfalse\nchanged\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n5\ntrue\n5\n0\n3\n2\n0\ntrue\ntrue\nfalse\n6\n3\ntrue\ntrue\ntrue\nABCD\n2\ntrue\n1024\n11\ntrue\ntrue\ntrue\ntrue\ntrue\n5\n1\nb.txt\n2\nsub\n1\nsub/a.txt\n2\nsub/deep\n1\nsub/deep/c.txt\ntrue\nfalse\nfs_api_ok\n"
+}

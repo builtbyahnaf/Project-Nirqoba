@@ -2,9 +2,20 @@ module fs;
 
 import list;
 import result;
+import string;
+import path;
 
-// Binary filesystem I/O for loading game assets (sprites, levels, waveforms)
-// into CDMM-owned byte lists.
+// Filesystem APIs backed by the Windows runtime.
+//
+// Paths are UTF-8 strings; the runtime converts them to UTF-16, so Unicode
+// names work losslessly. Every fallible operation returns a `Result` whose
+// error value is a Win32 error code (0 means success); use `error_message` to
+// turn a code into readable text. Directory listings and recursive walks are
+// sorted by UTF-8 byte order, so callers observe deterministic order.
+//
+// Ownership: values returned in `string_owned` or `list.List<...>` are owned
+// by the caller and released when their scope ends. The `File` class owns one
+// OS handle; `Drop` closes it if `close` was not called explicitly.
 
 extern "C" __cdecl int32 function nrq_fs_read_bytes(
     ptr byte path,
@@ -35,7 +46,28 @@ extern "C" __cdecl int32 function nrq_fs_create_dir(ptr byte path);
 extern "C" __cdecl int32 function nrq_fs_create_dir_all(ptr byte path);
 extern "C" __cdecl int32 function nrq_fs_remove_file(ptr byte path);
 extern "C" __cdecl int32 function nrq_fs_remove_dir(ptr byte path);
+extern "C" __cdecl int32 function nrq_fs_remove_dir_all(ptr byte path);
 extern "C" __cdecl int32 function nrq_fs_rename(ptr byte src, ptr byte dst);
+extern "C" __cdecl int32 function nrq_fs_copy_file(
+    ptr byte src,
+    ptr byte dst,
+    int32 overwrite
+);
+extern "C" __cdecl int32 function nrq_fs_move_file(
+    ptr byte src,
+    ptr byte dst,
+    int32 overwrite
+);
+extern "C" __cdecl int32 function nrq_fs_append_bytes(
+    ptr byte path,
+    ptr void data,
+    int64 len
+);
+extern "C" __cdecl int32 function nrq_fs_append_text(
+    ptr byte path,
+    ptr byte text,
+    int64 len
+);
 extern "C" __cdecl int32 function nrq_fs_list_dir_open(
     ptr byte path,
     ptr ptr void out_list,
@@ -43,9 +75,165 @@ extern "C" __cdecl int32 function nrq_fs_list_dir_open(
 );
 extern "C" __cdecl string function nrq_fs_list_dir_entry(ptr void list_handle, int64 index);
 extern "C" __cdecl void function nrq_fs_list_dir_free(ptr void list_handle);
-// Opens path in binary mode ("rb"), reads all bytes, and returns a CDMM-owned
-// List<uint8> wrapped in Result. The temporary C read buffer is always
-// released before returning.
+extern "C" __cdecl int32 function nrq_fs_current_dir(ptr ptr void out_path);
+extern "C" __cdecl int32 function nrq_fs_stats(
+    ptr byte path,
+    ptr int64 out_size,
+    ptr int64 out_modified_ms,
+    ptr int64 out_created_ms,
+    ptr int32 out_attributes
+);
+extern "C" __cdecl int32 function nrq_fs_modified_time(
+    ptr byte path,
+    ptr int64 out_ms
+);
+extern "C" __cdecl int32 function nrq_fs_set_readonly(
+    ptr byte path,
+    int32 readonly
+);
+extern "C" __cdecl int32 function nrq_fs_error_message(
+    int32 code,
+    ptr ptr void out_str
+);
+extern "C" __cdecl int32 function nrq_fs_temp_dir(ptr ptr void out_path);
+extern "C" __cdecl int32 function nrq_fs_create_temp_file(
+    ptr byte prefix,
+    ptr byte suffix,
+    ptr ptr void out_path
+);
+extern "C" __cdecl int32 function nrq_fs_create_temp_dir(
+    ptr byte prefix,
+    ptr ptr void out_path
+);
+extern "C" __cdecl int32 function nrq_fs_open(
+    ptr byte path,
+    int32 mode,
+    ptr ptr void out_file
+);
+extern "C" __cdecl int32 function nrq_fs_file_read_chunk(
+    ptr void file,
+    int64 max_bytes,
+    ptr ptr void out_data,
+    ptr int64 out_len
+);
+extern "C" __cdecl int32 function nrq_fs_file_write(
+    ptr void file,
+    ptr byte data,
+    int64 len
+);
+extern "C" __cdecl int32 function nrq_fs_file_seek(
+    ptr void file,
+    int64 offset,
+    int32 origin,
+    ptr int64 out_pos
+);
+extern "C" __cdecl int32 function nrq_fs_file_tell(
+    ptr void file,
+    ptr int64 out_pos
+);
+extern "C" __cdecl int32 function nrq_fs_file_size(
+    ptr void file,
+    ptr int64 out_size
+);
+extern "C" __cdecl int32 function nrq_fs_file_flush(ptr void file);
+extern "C" __cdecl int32 function nrq_fs_file_close(ptr void file);
+
+// Metadata for one filesystem entry. `attributes` is a portable bit mask:
+// 1 read-only, 2 hidden, 4 system, 8 directory, 16 archive, 32 reparse point
+// (symlink or junction). Times are Unix milliseconds; directories report 0
+// for `size`.
+public struct FileMetadata {
+    public int64 size;
+    public int64 modified_time_ms;
+    public int64 created_time_ms;
+    public int attributes;
+}
+
+// One entry returned by `walk`. `path` is the joined path under the walk root;
+// `kind` is `type_file()` (1) or `type_directory()` (2). Directory reparse
+// points are reported but not descended into.
+public struct WalkEntry {
+    public string_owned path;
+    public int kind;
+}
+
+// File type values returned by `file_type` and stored in `WalkEntry.kind`.
+public int function type_file() {
+    return 1;
+}
+
+public int function type_directory() {
+    return 2;
+}
+
+// Portable metadata attribute bits.
+public int function attribute_readonly() {
+    return 1;
+}
+
+public int function attribute_hidden() {
+    return 2;
+}
+
+public int function attribute_system() {
+    return 4;
+}
+
+public int function attribute_directory() {
+    return 8;
+}
+
+public int function attribute_archive() {
+    return 16;
+}
+
+public int function attribute_reparse_point() {
+    return 32;
+}
+
+// Streaming open-mode flags for `File.open` and `File.create`.
+// READ, WRITE and APPEND grant access (at least one is required). CREATE opens
+// an existing file without truncating it or makes a new one. TRUNCATE discards
+// existing contents. EXCLUSIVE combined with CREATE fails when the path exists.
+public int function open_read() {
+    return 1;
+}
+
+public int function open_write() {
+    return 2;
+}
+
+public int function open_append() {
+    return 4;
+}
+
+public int function open_create() {
+    return 8;
+}
+
+public int function open_truncate() {
+    return 16;
+}
+
+public int function open_exclusive() {
+    return 32;
+}
+
+// Seek origins for `File.seek`.
+public int function seek_begin() {
+    return 0;
+}
+
+public int function seek_current() {
+    return 1;
+}
+
+public int function seek_end() {
+    return 2;
+}
+
+// Reads all bytes of `path` into a CDMM-owned `List<uint8>`. This loads the
+// whole file; use `File.read_chunk` when the file may be large.
 public result.Result<list.List<uint8>, int> function read_bytes(string path) {
     @Nullable var ptr void raw = nullptr;
     var int64 byte_len = 0 as int64;
@@ -64,7 +252,9 @@ public result.Result<list.List<uint8>, int> function read_bytes(string path) {
     nrq_fs_free_bytes(raw);
     return result.ok(bytes);
 }
-// Writes all bytes from data to path in binary mode ("wb").
+
+// Writes all bytes from `data` to `path`, creating or truncating the file.
+// Returns the number of bytes written.
 public result.Result<int, int> function write_bytes(
     string path,
     borrow ptr list.List<uint8> data
@@ -83,12 +273,13 @@ public result.Result<int, int> function write_bytes(
     }
     return result.ok(count);
 }
-// Returns true when path exists and can be opened for binary reading.
+
+// Returns true when `path` exists.
 public bool function exists(string path) {
     return nrq_fs_exists(path) != (0 as int32);
 }
 
-// Queries the exact byte size of path in binary mode.
+// Queries the exact byte size of `path`.
 public result.Result<int64, int> function file_size(string path) {
     var int64 size = 0 as int64;
     let int32 status = nrq_fs_byte_size(path, &size);
@@ -119,6 +310,34 @@ public result.Result<bool, int> function write_text(string path, string content)
     return result.ok(true);
 }
 
+// Appends UTF-8 text to `path`, creating the file when it does not exist.
+public result.Result<bool, int> function append_text(string path, string content) {
+    let int32 status = nrq_fs_append_text(path, content, content.length as int64);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}
+
+// Appends all bytes from `data` to `path`, creating the file when absent.
+// Returns the number of bytes appended.
+public result.Result<int, int> function append_bytes(
+    string path,
+    borrow ptr list.List<uint8> data
+) {
+    let int count = (*data).len;
+    var int32 status = 0 as int32;
+    if (count <= 0) {
+        status = nrq_fs_append_bytes(path, nullptr, 0 as int64);
+    } else {
+        status = nrq_fs_append_bytes(path, &(*data).items[0], count as int64);
+    }
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(count);
+}
+
 // Returns true when `path` exists and is a regular file (not a directory).
 public bool function is_file(string path) {
     return nrq_fs_is_file(path) != (0 as int32);
@@ -129,7 +348,6 @@ public bool function is_dir(string path) {
     return nrq_fs_is_dir(path) != (0 as int32);
 }
 
-
 // Creates a single directory at `path`.
 public result.Result<bool, int> function create_dir(string path) {
     let int32 status = nrq_fs_create_dir(path);
@@ -139,7 +357,8 @@ public result.Result<bool, int> function create_dir(string path) {
     return result.ok(true);
 }
 
-// Recursively creates `path` and all missing parent directories.
+// Recursively creates `path` and all missing parent directories. Existing
+// directories along the path are accepted; a file in the path is an error.
 public result.Result<bool, int> function create_dir_all(string path) {
     let int32 status = nrq_fs_create_dir_all(path);
     if (status != (0 as int32)) {
@@ -148,7 +367,8 @@ public result.Result<bool, int> function create_dir_all(string path) {
     return result.ok(true);
 }
 
-// Removes a file at `path`.
+// Removes a file at `path`. A read-only file is not removed; clear the
+// attribute first with `set_readonly(path, false)`.
 public result.Result<bool, int> function remove_file(string path) {
     let int32 status = nrq_fs_remove_file(path);
     if (status != (0 as int32)) {
@@ -166,6 +386,17 @@ public result.Result<bool, int> function remove_dir(string path) {
     return result.ok(true);
 }
 
+// Recursively removes directory `path` and all of its contents. Read-only
+// entries are made writable for removal; directory reparse points are removed
+// as links and never traversed.
+public result.Result<bool, int> function remove_dir_all(string path) {
+    let int32 status = nrq_fs_remove_dir_all(path);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}
+
 // Renames or moves `src` to `dst`, replacing an existing target file.
 public result.Result<bool, int> function rename(string src, string dst) {
     let int32 status = nrq_fs_rename(src, dst);
@@ -175,7 +406,105 @@ public result.Result<bool, int> function rename(string src, string dst) {
     return result.ok(true);
 }
 
-// Lists directory entry names in `path` (excluding `.` and `..`).
+// Copies file `src` to `dst`. When `overwrite` is false an existing destination
+// is an error; when true it is replaced.
+public result.Result<bool, int> function copy_file(
+    string src,
+    string dst,
+    bool overwrite
+) {
+    let int32 status = nrq_fs_copy_file(src, dst, overwrite ? (1 as int32) : (0 as int32));
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}
+
+// Moves or renames file `src` to `dst` with an explicit overwrite policy.
+public result.Result<bool, int> function move_file(
+    string src,
+    string dst,
+    bool overwrite
+) {
+    let int32 status = nrq_fs_move_file(src, dst, overwrite ? (1 as int32) : (0 as int32));
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}
+
+// Retrieves metadata for `path` (size, timestamps, attributes).
+public result.Result<FileMetadata, int> function metadata(string path) {
+    var int64 size = 0 as int64;
+    var int64 modified = 0 as int64;
+    var int64 created = 0 as int64;
+    var int32 attributes = 0 as int32;
+    let int32 status = nrq_fs_stats(path, &size, &modified, &created, &attributes);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(FileMetadata {
+        size: size,
+        modified_time_ms: modified,
+        created_time_ms: created,
+        attributes: attributes as int
+    });
+}
+
+// Retrieves only the last-write time of `path` as Unix milliseconds. The
+// legacy compiler intrinsic `fs.modified_time` returns a raw int64 for older
+// code; this Result-based wrapper is named `modified_time_ms` so both can
+// coexist.
+public result.Result<int64, int> function modified_time_ms(string path) {
+    var int64 stamp = 0 as int64;
+    let int32 status = nrq_fs_modified_time(path, &stamp);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(stamp);
+}
+
+// Sets or clears the read-only attribute of `path`.
+public result.Result<bool, int> function set_readonly(string path, bool readonly) {
+    let int32 status = nrq_fs_set_readonly(path, readonly ? (1 as int32) : (0 as int32));
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}
+
+// Identifies the entry type at `path`: `type_file()` (1) or `type_directory()`
+// (2). A missing path or an error returns `Err(Win32 code)`.
+public result.Result<int, int> function file_type(string path) {
+    let result.Result<FileMetadata, int> info = metadata(path);
+    switch (info) {
+        case Result.Ok(FileMetadata data): {
+            let bool directory = (data.attributes & attribute_directory()) != 0;
+            if (directory) {
+                return result.ok(type_directory());
+            }
+            return result.ok(type_file());
+        }
+        case Result.Err(int code): {
+            return result.err(code);
+        }
+    }
+}
+
+// Returns a human-readable message for a Win32 error code.
+public string_owned function error_message(int code) {
+    @Nullable var ptr void raw = nullptr;
+    let int32 status = nrq_fs_error_message(code as int32, &raw);
+    if (status != (0 as int32) || raw == nullptr) {
+        return "" + "Unknown filesystem error";
+    }
+    let string_owned text = "" + nrq_fs_cstr_view(raw);
+    nrq_fs_free_bytes(raw);
+    return text;
+}
+
+// Lists directory entry names in `path` (excluding `.` and `..`), sorted by
+// UTF-8 byte order.
 public result.Result<list.List<string_owned>, int> function list_dir(string path) {
     @Nullable var ptr void raw_list = nullptr;
     var int64 count = 0 as int64;
@@ -192,5 +521,309 @@ public result.Result<list.List<string_owned>, int> function list_dir(string path
         i = i + 1;
     }
     nrq_fs_list_dir_free(raw_list);
+    return result.ok(out);
+}
+
+// Returns the process working directory.
+public result.Result<string_owned, int> function current_dir() {
+    @Nullable var ptr void raw = nullptr;
+    let int32 status = nrq_fs_current_dir(&raw);
+    if (status != (0 as int32) || raw == nullptr) {
+        return result.err(status as int);
+    }
+    let string_owned out = "" + nrq_fs_cstr_view(raw);
+    nrq_fs_free_bytes(raw);
+    return result.ok(out);
+}
+
+// Returns the system temporary directory without a trailing separator.
+public result.Result<string_owned, int> function temp_dir() {
+    @Nullable var ptr void raw = nullptr;
+    let int32 status = nrq_fs_temp_dir(&raw);
+    if (status != (0 as int32) || raw == nullptr) {
+        return result.err(status as int);
+    }
+    let string_owned out = "" + nrq_fs_cstr_view(raw);
+    nrq_fs_free_bytes(raw);
+    return result.ok(out);
+}
+
+// Creates a uniquely named empty file under the system temporary directory.
+// `prefix` and `suffix` must not contain path separators or characters that
+// are reserved in Windows filenames. The caller owns and must remove the file.
+public result.Result<string_owned, int> function create_temp_file(
+    string prefix,
+    string suffix
+) {
+    @Nullable var ptr void raw = nullptr;
+    let int32 status = nrq_fs_create_temp_file(prefix, suffix, &raw);
+    if (status != (0 as int32) || raw == nullptr) {
+        return result.err(status as int);
+    }
+    let string_owned out = "" + nrq_fs_cstr_view(raw);
+    nrq_fs_free_bytes(raw);
+    return result.ok(out);
+}
+
+// Creates a uniquely named empty directory under the system temporary
+// directory. The caller owns it and must remove it.
+public result.Result<string_owned, int> function create_temp_dir(string prefix) {
+    @Nullable var ptr void raw = nullptr;
+    let int32 status = nrq_fs_create_temp_dir(prefix, &raw);
+    if (status != (0 as int32) || raw == nullptr) {
+        return result.err(status as int);
+    }
+    let string_owned out = "" + nrq_fs_cstr_view(raw);
+    nrq_fs_free_bytes(raw);
+    return result.ok(out);
+}
+
+// Owned streaming handle for one open file. `Drop` closes an unclosed handle.
+// `read_chunk` returns an empty list at end of file; `write_text` and
+// `write_bytes` write all bytes at the current position (at the end for
+// handles opened with `open_append`). After `close`, other operations return
+// `Err(6)` (invalid handle).
+public class File {
+    private ptr void handle;
+
+    // Opens `path` with the bitwise OR of the `open_*` mode flags.
+    public static function open(string path, int mode) -> result.Result<File, int> {
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_fs_open(path, mode as int32, &raw);
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(status as int);
+        }
+        return result.ok(File { handle: raw });
+    }
+
+    // Convenience opener for reading an existing file.
+    public static function open_existing(string path) -> result.Result<File, int> {
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_fs_open(path, open_read() as int32, &raw);
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(status as int);
+        }
+        return result.ok(File { handle: raw });
+    }
+
+    public bool function is_open() {
+        return self.handle != nullptr;
+    }
+
+    // Reads up to `max_bytes` bytes from the current position. An empty list
+    // means end of file; `Err(code)` reports a failure.
+    public result.Result<list.List<uint8>, int> function read_chunk(int max_bytes) {
+        if (self.handle == nullptr) {
+            return result.err(6);
+        }
+        @Nullable var ptr void raw = nullptr;
+        var int64 len = 0 as int64;
+        let int32 status = nrq_fs_file_read_chunk(
+            self.handle,
+            max_bytes as int64,
+            &raw,
+            &len
+        );
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        let int count = len as int;
+        var list.List<uint8> out = list.list_new<uint8>(count);
+        var int i = 0;
+        while (i < count) {
+            let uint8 b = nrq_fs_byte_at(raw, i as int64);
+            list.list_push<uint8>(&out, b);
+            i = i + 1;
+        }
+        nrq_fs_free_bytes(raw);
+        return result.ok(out);
+    }
+
+    // Writes every byte of `data` at the current position (or at the end for
+    // append handles). Returns the number of bytes written.
+    public result.Result<int, int> function write_bytes(
+        borrow ptr list.List<uint8> data
+    ) {
+        if (self.handle == nullptr) {
+            return result.err(6);
+        }
+        let int count = (*data).len;
+        var int32 status = 0 as int32;
+        if (count <= 0) {
+            status = nrq_fs_file_write(self.handle, nullptr, 0 as int64);
+        } else {
+            status = nrq_fs_file_write(self.handle, &(*data).items[0], count as int64);
+        }
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(count);
+    }
+
+    // Writes all UTF-8 bytes of `text` at the current position.
+    public result.Result<int, int> function write_text(string text) {
+        if (self.handle == nullptr) {
+            return result.err(6);
+        }
+        let int count = text.length;
+        let int32 status = nrq_fs_file_write(self.handle, text, count as int64);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(count);
+    }
+
+    // Flushes OS buffers for the handle.
+    public result.Result<bool, int> function flush() {
+        if (self.handle == nullptr) {
+            return result.err(6);
+        }
+        let int32 status = nrq_fs_file_flush(self.handle);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Moves the file pointer and returns the new absolute offset. `origin` is
+    // one of `seek_begin()`, `seek_current()` or `seek_end()`.
+    public result.Result<int64, int> function seek(int64 offset, int origin) {
+        if (self.handle == nullptr) {
+            return result.err(6);
+        }
+        var int64 position = 0 as int64;
+        let int32 status = nrq_fs_file_seek(
+            self.handle,
+            offset,
+            origin as int32,
+            &position
+        );
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(position);
+    }
+
+    // Returns the current absolute file offset.
+    public result.Result<int64, int> function tell() {
+        if (self.handle == nullptr) {
+            return result.err(6);
+        }
+        var int64 position = 0 as int64;
+        let int32 status = nrq_fs_file_tell(self.handle, &position);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(position);
+    }
+
+    // Returns the current byte size of the open file.
+    public result.Result<int64, int> function size() {
+        if (self.handle == nullptr) {
+            return result.err(6);
+        }
+        var int64 length = 0 as int64;
+        let int32 status = nrq_fs_file_size(self.handle, &length);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(length);
+    }
+
+    // Closes the handle. Calling `close` again is harmless and returns
+    // `Ok(true)`. `Drop` calls the runtime close if the handle is still open.
+    public result.Result<bool, int> function close() {
+        if (self.handle == nullptr) {
+            return result.ok(true);
+        }
+        let ptr void raw = self.handle;
+        self.handle = nullptr;
+        let int32 status = nrq_fs_file_close(raw);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+}
+
+impl Drop for File {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_fs_file_close(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+// Recursive walk helper. Appends entries in sorted depth-first order.
+result.Result<bool, int> function walk_visit(
+    string directory,
+    borrow mut ptr list.List<WalkEntry> out
+) {
+    let result.Result<list.List<string_owned>, int> listing = list_dir(directory);
+    switch (listing) {
+        case Result.Ok(list.List<string_owned> names): {
+            let int n = list.list_len<string_owned>(&names);
+            var int i = 0;
+            while (i < n) {
+                let string entry_name = string.at(&names, i);
+                let string_owned child = path.join(directory, entry_name);
+                let result.Result<FileMetadata, int> info = metadata(child);
+                switch (info) {
+                    case Result.Ok(FileMetadata data): {
+                        let bool directory_entry = (data.attributes & attribute_directory()) != 0;
+                        let bool link_entry = (data.attributes & attribute_reparse_point()) != 0;
+                        var int kind = type_file();
+                        if (directory_entry) {
+                            kind = type_directory();
+                        }
+                        list.list_push<WalkEntry>(out, WalkEntry {
+                            path: "" + child,
+                            kind: kind
+                        });
+                        if (directory_entry && !link_entry) {
+                            let result.Result<bool, int> nested = walk_visit(child, out);
+                            switch (nested) {
+                                case Result.Ok(bool visited): { }
+                                case Result.Err(int code): {
+                                    return result.err(code);
+                                }
+                            }
+                        }
+                    }
+                    case Result.Err(int code): {
+                        return result.err(code);
+                    }
+                }
+                i = i + 1;
+            }
+        }
+        case Result.Err(int code): {
+            return result.err(code);
+        }
+    }
+    return result.ok(true);
+}
+
+// Recursively lists every entry below `root` in deterministic sorted
+// depth-first order. `root` itself is not included. Directory reparse points
+// (symlinks and junctions) are reported as entries but are not descended into,
+// which prevents cycles. Returns `Err(code)` on the first listing or metadata
+// failure.
+public result.Result<list.List<WalkEntry>, int> function walk(string root) {
+    var list.List<WalkEntry> out = list.list_new<WalkEntry>(32);
+    let result.Result<bool, int> status = walk_visit(root, &out);
+    var int error_code = 0;
+    var bool failed = false;
+    switch (status) {
+        case Result.Ok(bool visited): { }
+        case Result.Err(int code): {
+            error_code = code;
+            failed = true;
+        }
+    }
+    if (failed) {
+        return result.err(error_code);
+    }
     return result.ok(out);
 }
