@@ -1,0 +1,653 @@
+import env;
+import fs;
+import list;
+import path;
+import process;
+import result;
+import string;
+import time;
+
+extern "C" __stdcall void function ExitProcess(uint32 code);
+extern "C" __stdcall ptr byte function GetStdHandle(int32 std_handle);
+extern "C" __stdcall int32 function WriteFile(
+    ptr byte handle,
+    ptr byte buffer,
+    uint32 length,
+    ptr uint32 written,
+    ptr void overlapped
+);
+
+void function write_raw(int32 which, string text) {
+    let ptr byte handle = GetStdHandle(which);
+    var uint32 written = 0 as uint32;
+    let int32 ok = WriteFile(handle, text, text.length as uint32, &written, nullptr);
+}
+
+int function child_mode(string mode, borrow ptr list.List<string_owned> arguments) {
+    if (mode == "child-args") {
+        var sb = string_builder.new();
+        var int i = 1;
+        while (i < list.list_len<string_owned>(arguments)) {
+            string_builder.append(sb, "[");
+            string_builder.append(sb, string.at(arguments, i));
+            string_builder.append(sb, "]");
+            i = i + 1;
+        }
+        write_raw((0 - 11) as int32, string_builder.build(sb));
+        return 0;
+    }
+    if (mode == "child-streams") {
+        write_raw((0 - 11) as int32, "out-data");
+        write_raw((0 - 12) as int32, "err-data");
+        return 0;
+    }
+    if (mode == "child-big") {
+        var line_sb = string_builder.new();
+        var int k = 0;
+        while (k < 32) {
+            string_builder.append(line_sb, "0123456789abcdef");
+            k = k + 1;
+        }
+        let string_owned line = string_builder.build(line_sb);
+        var int i = 0;
+        while (i < 300) {
+            write_raw((0 - 11) as int32, line);
+            write_raw((0 - 12) as int32, line);
+            i = i + 1;
+        }
+        return 0;
+    }
+    if (mode == "child-cwd") {
+        let result.Result<string_owned, int> here = fs.current_dir();
+        switch (here) {
+            case Result.Ok(string_owned value): {
+                write_raw((0 - 11) as int32, value);
+                return 0;
+            }
+            case Result.Err(int code): {
+                write_raw((0 - 11) as int32, "cwd-error");
+                return 3;
+            }
+        }
+    }
+    if (mode == "child-env") {
+        var sb = string_builder.new();
+        switch (env.var("NRQ_PROC_PARENT")) {
+            case Result.Ok(string_owned value): { string_builder.append(sb, value); }
+            case Result.Err(int code): { string_builder.append(sb, "missing"); }
+        }
+        string_builder.append(sb, "\n");
+        switch (env.var("NRQ_PROC_CHILD")) {
+            case Result.Ok(string_owned value): { string_builder.append(sb, value); }
+            case Result.Err(int code): { string_builder.append(sb, "missing"); }
+        }
+        string_builder.append(sb, "\n");
+        switch (env.var("NRQ_PROC_REMOVE")) {
+            case Result.Ok(string_owned value): { string_builder.append(sb, value); }
+            case Result.Err(int code): { string_builder.append(sb, "missing"); }
+        }
+        string_builder.append(sb, "\n");
+        switch (env.var("NRQ_PROC_UNICODE")) {
+            case Result.Ok(string_owned value): { string_builder.append(sb, value); }
+            case Result.Err(int code): { string_builder.append(sb, "missing"); }
+        }
+        string_builder.append(sb, "\n");
+        switch (env.var("NRQ_PROC_EMPTY")) {
+            case Result.Ok(string_owned value): { string_builder.append(sb, value); }
+            case Result.Err(int code): { string_builder.append(sb, "missing"); }
+        }
+        write_raw((0 - 11) as int32, string_builder.build(sb));
+        return 0;
+    }
+    if (mode == "child-exit-7") {
+        return 7;
+    }
+    if (mode == "child-crash") {
+        ExitProcess(3221225477 as uint32);
+        return 0;
+    }
+    if (mode == "child-sleep") {
+        time.sleep_ms(30000 as int32);
+        return 0;
+    }
+    return 2;
+}
+
+void function check_drop_cleanup(string exe) {
+    let result.Result<process.Command, int> made = process.Command.new(exe);
+    switch (made) {
+        case Result.Ok(process.Command command): {
+            let list.List<string_owned> sleep_args = string.split("child-sleep", "|");
+            command.args(&sleep_args);
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_null());
+            command.set_stdio(process.stream_stderr(), process.stdio_null());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    print(child.is_running());
+                    // Dropping `child` here must terminate and reap it.
+                }
+                case Result.Err(int code): { print("drop_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("drop_cmd_err"); }
+    }
+}
+
+int function main() {
+    // Child dispatch happens before any parent output so captured streams stay
+    // pure.
+    let list.List<string_owned> arguments = env.args();
+    if (list.list_len<string_owned>(&arguments) > 0) {
+        return child_mode(string.at(&arguments, 0), &arguments);
+    }
+
+    var string_owned exe = "" + "";
+    let result.Result<string_owned, int> exe_result = process.current_executable();
+    switch (exe_result) {
+        case Result.Ok(string_owned path_value): {
+            exe = "" + path_value;
+        }
+        case Result.Err(int code): {
+            print("current_executable_err");
+            print(code);
+            return 1;
+        }
+    }
+    print(exe.length > 0);
+    print(process.error_message(2).length > 0);
+
+    // Invalid programs and commands.
+    let result.Result<process.Command, int> bad_command = process.Command.new("");
+    switch (bad_command) {
+        case Result.Ok(process.Command command): { print("unexpected_command"); }
+        case Result.Err(int code): { print(code); }
+    }
+    let result.Result<process.Command, int> missing_command = process.Command.new(
+        "nrq_missing_program_abcdef.exe"
+    );
+    switch (missing_command) {
+        case Result.Ok(process.Command command): {
+            let result.Result<process.Process, int> missing_spawn = command.spawn();
+            switch (missing_spawn) {
+                case Result.Ok(process.Process child): { print("unexpected_spawn"); }
+                case Result.Err(int code): { print(code != 0); }
+            }
+        }
+        case Result.Err(int code): { print("missing_cmd_err"); }
+    }
+
+    // Argument passing: spaces, quotes, backslashes, Unicode, shell
+    // metacharacters, an empty argument and a trailing space.
+    let result.Result<process.Command, int> arg_command = process.Command.new(exe);
+    switch (arg_command) {
+        case Result.Ok(process.Command command): {
+            print(command.arg("child-args").is_ok());
+            var list.List<string_owned> values = list.list_new<string_owned>(8);
+            list.list_push<string_owned>(&values, "" + "two words");
+            list.list_push<string_owned>(&values, "" + "quote\"inside");
+            list.list_push<string_owned>(&values, "" + "backslash\\end\\");
+            list.list_push<string_owned>(&values, "" + "日本語 café 🚀");
+            list.list_push<string_owned>(&values, "" + "semi;colon&amp|pipe>redir");
+            list.list_push<string_owned>(&values, "" + "%PATH%");
+            list.list_push<string_owned>(&values, "" + "");
+            list.list_push<string_owned>(&values, "" + "trailing ");
+            print(command.args(&values).is_ok());
+            print(command.set_stdio(process.stream_stdin(), process.stdio_null()).is_ok());
+            print(command.set_stdio(process.stream_stdout(), process.stdio_pipe()).is_ok());
+            print(command.set_stdio(process.stream_stderr(), process.stdio_pipe()).is_ok());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    print(child.wait().is_ok());
+                    let string_owned out = child.stdout_text();
+                    print(string.contains(out, "[two words]"));
+                    print(string.contains(out, "[quote\"inside]"));
+                    print(string.contains(out, "[backslash\\end\\]"));
+                    print(string.contains(out, "[日本語 café 🚀]"));
+                    print(string.contains(out, "[semi;colon&amp|pipe>redir]"));
+                    print(string.contains(out, "[%PATH%]"));
+                    print(string.contains(out, "[]"));
+                    print(string.contains(out, "[trailing ]"));
+                    print(child.stderr_text().length == 0);
+                    let result.Result<process.ExitStatus, int> finished = child.exit_status();
+                    switch (finished) {
+                        case Result.Ok(process.ExitStatus status): {
+                            print(status.success);
+                            print(status.abnormal);
+                            print(status.code == (0 as int64));
+                        }
+                        case Result.Err(int code): { print("arg_status_err"); }
+                    }
+                }
+                case Result.Err(int code): { print("arg_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("arg_cmd_err"); }
+    }
+
+    // Independent stream capture and default inherited stdio configuration.
+    let result.Result<process.Command, int> stream_command = process.Command.new(exe);
+    switch (stream_command) {
+        case Result.Ok(process.Command command): {
+            print(command.arg("child-streams").is_ok());
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+            command.set_stdio(process.stream_stderr(), process.stdio_pipe());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    print(child.wait().is_ok());
+                    let string_owned out = child.stdout_text();
+                    let string_owned err = child.stderr_text();
+                    print(out == "out-data");
+                    print(err == "err-data");
+                    print(!string.contains(out, "err-data"));
+                    print(!string.contains(err, "out-data"));
+                }
+                case Result.Err(int code): { print("stream_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("stream_cmd_err"); }
+    }
+
+    // Large output on both streams simultaneously: no pipe deadlock.
+    let result.Result<process.Command, int> big_command = process.Command.new(exe);
+    switch (big_command) {
+        case Result.Ok(process.Command command): {
+            print(command.arg("child-big").is_ok());
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+            command.set_stdio(process.stream_stderr(), process.stdio_pipe());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    print(child.wait().is_ok());
+                    print(child.stdout_text().length == 153600);
+                    print(child.stderr_text().length == 153600);
+                    print(child.is_running() == false);
+                }
+                case Result.Err(int code): { print("big_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("big_cmd_err"); }
+    }
+
+    // Working directory with spaces and Unicode.
+    let result.Result<string_owned, int> temp_result = fs.create_temp_dir("nrqproc-");
+    switch (temp_result) {
+        case Result.Ok(string_owned root): {
+            let string_owned unicode_dir = path.join(root, "日本語 dir");
+            print(fs.create_dir(unicode_dir).is_ok());
+            let result.Result<process.Command, int> cwd_command = process.Command.new(exe);
+            switch (cwd_command) {
+                case Result.Ok(process.Command command): {
+                    command.arg("child-cwd");
+                    command.working_directory(unicode_dir);
+                    command.set_stdio(process.stream_stdin(), process.stdio_null());
+                    command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+                    command.set_stdio(process.stream_stderr(), process.stdio_pipe());
+                    let result.Result<process.Process, int> spawned = command.spawn();
+                    switch (spawned) {
+                        case Result.Ok(process.Process child): {
+                            print(child.wait().is_ok());
+                            let string_owned out = child.stdout_text();
+                            let string_owned normalized_out = path.normalize(out);
+                            let string_owned normalized_dir = path.normalize(unicode_dir);
+                            print(normalized_out == normalized_dir);
+                        }
+                        case Result.Err(int code): { print("cwd_spawn_err"); }
+                    }
+                }
+                case Result.Err(int code): { print("cwd_cmd_err"); }
+            }
+            let result.Result<process.Command, int> bad_cwd_command = process.Command.new(exe);
+            switch (bad_cwd_command) {
+                case Result.Ok(process.Command command): {
+                    command.working_directory(path.join(root, "missing dir"));
+                    command.set_stdio(process.stream_stdin(), process.stdio_null());
+                    command.set_stdio(process.stream_stdout(), process.stdio_null());
+                    command.set_stdio(process.stream_stderr(), process.stdio_null());
+                    let result.Result<process.Process, int> spawned = command.spawn();
+                    switch (spawned) {
+                        case Result.Ok(process.Process child): { print("unexpected_cwd_spawn"); }
+                        case Result.Err(int code): { print(code != 0); }
+                    }
+                }
+                case Result.Err(int code): { print("bad_cwd_cmd_err"); }
+            }
+            print(fs.remove_dir_all(root).is_ok());
+        }
+        case Result.Err(int code): {
+            print("temp_dir_err");
+            print(code);
+            return 1;
+        }
+    }
+
+    // Environment inheritance, overrides, removal, Unicode, empty values and
+    // child-process isolation from parent state.
+    print(env.set("NRQ_PROC_PARENT", "parent-α").is_ok());
+    print(env.set("NRQ_PROC_REMOVE", "remove-me").is_ok());
+    let result.Result<process.Command, int> env_inherit = process.Command.new(exe);
+    switch (env_inherit) {
+        case Result.Ok(process.Command command): {
+            print(command.arg("child-env").is_ok());
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+            command.set_stdio(process.stream_stderr(), process.stdio_pipe());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    print(child.wait().is_ok());
+                    let string_owned out = child.stdout_text();
+                    print(string.contains(out, "parent-α\n"));
+                    print(string.contains(out, "missing\n"));
+                    print(string.contains(out, "remove-me\n"));
+                }
+                case Result.Err(int code): { print("env_inherit_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("env_inherit_cmd_err"); }
+    }
+    let result.Result<process.Command, int> env_override = process.Command.new(exe);
+    switch (env_override) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-env");
+            print(command.set_env("NRQ_PROC_PARENT", "override-γ").is_ok());
+            print(command.set_env("NRQ_PROC_CHILD", "child-β").is_ok());
+            print(command.remove_env("NRQ_PROC_REMOVE").is_ok());
+            print(command.set_env("NRQ_PROC_UNICODE", "日本語-🚀").is_ok());
+            print(command.set_env("NRQ_PROC_EMPTY", "").is_ok());
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+            command.set_stdio(process.stream_stderr(), process.stdio_pipe());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    print(child.wait().is_ok());
+                    let string_owned out = child.stdout_text();
+                    print(string.contains(out, "override-γ\n"));
+                    print(string.contains(out, "child-β\n"));
+                    print(string.contains(out, "missing\n"));
+                    print(string.contains(out, "日本語-🚀\n"));
+                    print(string.contains(out, "missing\n"));
+                }
+                case Result.Err(int code): { print("env_override_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("env_override_cmd_err"); }
+    }
+    let result.Result<process.Command, int> env_replace = process.Command.new(exe);
+    switch (env_replace) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-env");
+            command.inherit_environment(false);
+            print(command.set_env("NRQ_PROC_CHILD", "solo-δ").is_ok());
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+            command.set_stdio(process.stream_stderr(), process.stdio_pipe());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    print(child.wait().is_ok());
+                    let string_owned out = child.stdout_text();
+                    print(string.contains(out, "missing\n"));
+                    print(string.contains(out, "solo-δ\n"));
+                    print(!string.contains(out, "parent-α"));
+                    print(!string.contains(out, "remove-me"));
+                }
+                case Result.Err(int code): { print("env_replace_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("env_replace_cmd_err"); }
+    }
+    let result.Result<string_owned, int> parent_after = env.var("NRQ_PROC_PARENT");
+    switch (parent_after) {
+        case Result.Ok(string_owned value): { print(value == "parent-α"); }
+        case Result.Err(int code): { print("parent_env_err"); }
+    }
+    print(env.remove("NRQ_PROC_PARENT").is_ok());
+    print(env.remove("NRQ_PROC_REMOVE").is_ok());
+
+    // Stdin redirection through pipes using a Windows system tool.
+    let result.Result<process.Command, int> stdin_command = process.Command.new("findstr.exe");
+    switch (stdin_command) {
+        case Result.Ok(process.Command command): {
+            print(command.arg("/n").is_ok());
+            print(command.arg(".*").is_ok());
+            command.set_stdio(process.stream_stdin(), process.stdio_pipe());
+            command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+            command.set_stdio(process.stream_stderr(), process.stdio_pipe());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    let result.Result<int, int> wrote = child.write_stdin_text("alpha\nbeta\n");
+                    switch (wrote) {
+                        case Result.Ok(int count): { print(count == 11); }
+                        case Result.Err(int code): { print("stdin_write_err"); }
+                    }
+                    print(child.close_stdin().is_ok());
+                    print(child.wait().is_ok());
+                    let string_owned out = child.stdout_text();
+                    print(string.contains(out, "1:alpha"));
+                    print(string.contains(out, "2:beta"));
+                    print(child.stderr_text().length == 0);
+                }
+                case Result.Err(int code): { print("stdin_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("stdin_cmd_err"); }
+    }
+    let result.Result<process.Command, int> stdin_bytes_command = process.Command.new("findstr.exe");
+    switch (stdin_bytes_command) {
+        case Result.Ok(process.Command command): {
+            let list.List<string_owned> find_args = string.split("/n|.*", "|");
+            command.args(&find_args);
+            command.set_stdio(process.stream_stdin(), process.stdio_pipe());
+            command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+            command.set_stdio(process.stream_stderr(), process.stdio_null());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    var list.List<uint8> bytes = list.list_new<uint8>(6);
+                    list.list_push<uint8>(&bytes, 103 as uint8);
+                    list.list_push<uint8>(&bytes, 97 as uint8);
+                    list.list_push<uint8>(&bytes, 109 as uint8);
+                    list.list_push<uint8>(&bytes, 109 as uint8);
+                    list.list_push<uint8>(&bytes, 97 as uint8);
+                    list.list_push<uint8>(&bytes, 10 as uint8);
+                    let result.Result<int, int> wrote = child.write_stdin(&bytes);
+                    switch (wrote) {
+                        case Result.Ok(int count): { print(count == 6); }
+                        case Result.Err(int code): { print("stdin_bytes_err"); }
+                    }
+                    print(child.close_stdin().is_ok());
+                    print(child.wait().is_ok());
+                    print(string.contains(child.stdout_text(), "1:gamma"));
+                }
+                case Result.Err(int code): { print("stdin_bytes_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("stdin_bytes_cmd_err"); }
+    }
+    let result.Result<process.Command, int> no_pipe_stdin = process.Command.new("cmd.exe");
+    switch (no_pipe_stdin) {
+        case Result.Ok(process.Command command): {
+            let list.List<string_owned> exit_args = string.split("/d|/c|exit 0", "|");
+            command.args(&exit_args);
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_null());
+            command.set_stdio(process.stream_stderr(), process.stdio_null());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    let result.Result<int, int> wrote = child.write_stdin_text("x");
+                    switch (wrote) {
+                        case Result.Ok(int count): { print("unexpected_stdin_write"); }
+                        case Result.Err(int code): { print(code == 6); }
+                    }
+                    print(child.close_stdin().is_ok());
+                    print(child.wait().is_ok());
+                    print(child.stdout_text().length == 0);
+                    print(child.stderr_text().length == 0);
+                    let result.Result<process.ExitStatus, int> finished = child.exit_status();
+                    switch (finished) {
+                        case Result.Ok(process.ExitStatus status): {
+                            print(status.success);
+                            print(!status.abnormal);
+                        }
+                        case Result.Err(int code): { print("no_pipe_status_err"); }
+                    }
+                }
+                case Result.Err(int code): { print("no_pipe_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("no_pipe_cmd_err"); }
+    }
+
+    // Nonzero exit, abnormal termination, running check, status and terminate.
+    let result.Result<process.Command, int> exit_command = process.Command.new(exe);
+    switch (exit_command) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-exit-7");
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_null());
+            command.set_stdio(process.stream_stderr(), process.stdio_null());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    print(child.wait().is_ok());
+                    print(child.wait().is_ok());
+                    let result.Result<process.ExitStatus, int> finished = child.exit_status();
+                    switch (finished) {
+                        case Result.Ok(process.ExitStatus status): {
+                            print(status.code == (7 as int64));
+                            print(!status.success);
+                            print(!status.abnormal);
+                        }
+                        case Result.Err(int code): { print("exit_status_err"); }
+                    }
+                }
+                case Result.Err(int code): { print("exit_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("exit_cmd_err"); }
+    }
+    let result.Result<process.Command, int> crash_command = process.Command.new(exe);
+    switch (crash_command) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-crash");
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+            command.set_stdio(process.stream_stderr(), process.stdio_pipe());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    print(child.wait().is_ok());
+                    let result.Result<process.ExitStatus, int> finished = child.exit_status();
+                    switch (finished) {
+                        case Result.Ok(process.ExitStatus status): {
+                            print(status.code == (3221225477 as int64));
+                            print(!status.success);
+                            print(status.abnormal);
+                        }
+                        case Result.Err(int code): { print("crash_status_err"); }
+                    }
+                }
+                case Result.Err(int code): { print("crash_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("crash_cmd_err"); }
+    }
+    let result.Result<process.Command, int> sleep_command = process.Command.new(exe);
+    switch (sleep_command) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-sleep");
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+            command.set_stdio(process.stream_stderr(), process.stdio_pipe());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    print(child.is_running());
+                    let result.Result<process.ExitStatus, int> while_running = child.exit_status();
+                    switch (while_running) {
+                        case Result.Ok(process.ExitStatus status): { print("unexpected_running_status"); }
+                        case Result.Err(int code): { print(code == 259); }
+                    }
+                    let result.Result<bool, int> terminated = child.terminate();
+                    switch (terminated) {
+                        case Result.Ok(bool requested): { print(requested); }
+                        case Result.Err(int code): { print("terminate_err"); }
+                    }
+                    print(child.wait().is_ok());
+                    print(!child.is_running());
+                    let result.Result<process.ExitStatus, int> after = child.exit_status();
+                    switch (after) {
+                        case Result.Ok(process.ExitStatus status): {
+                            print(status.code == (1 as int64));
+                            print(!status.success);
+                            print(!status.abnormal);
+                        }
+                        case Result.Err(int code): { print("after_terminate_status_err"); }
+                    }
+                    let result.Result<bool, int> again = child.terminate();
+                    switch (again) {
+                        case Result.Ok(bool requested): { print(!requested); }
+                        case Result.Err(int code): { print("terminate_again_err"); }
+                    }
+                    print(child.close().is_ok());
+                    print(child.close().is_ok());
+                    let result.Result<process.ExitStatus, int> after_close = child.exit_status();
+                    switch (after_close) {
+                        case Result.Ok(process.ExitStatus status): { print(status.code == (1 as int64)); }
+                        case Result.Err(int code): { print("after_close_status_err"); }
+                    }
+                }
+                case Result.Err(int code): { print("sleep_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("sleep_cmd_err"); }
+    }
+
+    // Drop of a still-running Process terminates and reaps it.
+    check_drop_cleanup(exe);
+    print("drop_ok");
+
+    // Repeated spawn/wait cycles release resources cleanly.
+    var int cycle = 0;
+    var bool cycles_ok = true;
+    while (cycle < 5) {
+        let result.Result<process.Command, int> cycle_command = process.Command.new(exe);
+        switch (cycle_command) {
+            case Result.Ok(process.Command command): {
+                command.arg("child-exit-7");
+                command.set_stdio(process.stream_stdin(), process.stdio_null());
+                command.set_stdio(process.stream_stdout(), process.stdio_null());
+                command.set_stdio(process.stream_stderr(), process.stdio_null());
+                let result.Result<process.Process, int> spawned = command.spawn();
+                switch (spawned) {
+                    case Result.Ok(process.Process child): {
+                        if (!child.wait().is_ok()) { cycles_ok = false; }
+                        let result.Result<process.ExitStatus, int> done = child.exit_status();
+                        switch (done) {
+                            case Result.Ok(process.ExitStatus status): {
+                                if (status.code != (7 as int64)) { cycles_ok = false; }
+                            }
+                            case Result.Err(int code): { cycles_ok = false; }
+                        }
+                    }
+                    case Result.Err(int code): { cycles_ok = false; }
+                }
+            }
+            case Result.Err(int code): { cycles_ok = false; }
+        }
+        cycle = cycle + 1;
+    }
+    print(cycles_ok);
+
+    print("process_api_ok");
+    return 0;
+}
