@@ -71,6 +71,7 @@ add_executable(nirqoba_unit_tests
   unit/optimization_test.cpp
   unit/target_test.cpp
   unit/fs_dir_test.cpp
+  unit/file_unicode_test.cpp
   unit/fs_system_test.cpp
   unit/fs_stream_test.cpp
   unit/env_test.cpp

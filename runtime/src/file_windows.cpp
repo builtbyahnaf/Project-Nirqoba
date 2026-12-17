@@ -17,11 +17,18 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
+#include "win32_utf.h"
+
 static const char kEmptyString[] = "";
+using nirq::win32::filetime_to_unix_ms;
+using nirq::win32::utf8_path_to_wide;
+using nirq::win32::wide_to_utf8;
 namespace {
 struct FileResource {
     explicit FileResource(HANDLE value) : handle(value) {}
@@ -93,8 +100,12 @@ extern "C" {
 const char* nrq_file_read_text(const char* path) {
     if (!path || path[0] == '\0') return kEmptyString;
 
-    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const std::wstring wide_path = utf8_path_to_wide(path);
+    if (wide_path.empty()) return kEmptyString;
+    HANDLE h = CreateFileW(wide_path.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         return kEmptyString;
     }
@@ -148,8 +159,12 @@ char* empty_owned_text() {
 char* read_owned_text(const char* path) {
     if (!path || path[0] == '\0') return empty_owned_text();
 
-    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const std::wstring wide_path = utf8_path_to_wide(path);
+    if (wide_path.empty()) return empty_owned_text();
+    HANDLE h = CreateFileW(wide_path.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
     if (h == INVALID_HANDLE_VALUE) return empty_owned_text();
 
     LARGE_INTEGER file_size;
@@ -215,20 +230,30 @@ int32_t nrq_file_write_text(const char* path, const char* text) {
     if (!path) return ERROR_INVALID_PARAMETER;
     if (!text) text = kEmptyString;
 
-    HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, nullptr,
-                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const std::wstring wide_path = utf8_path_to_wide(path);
+    if (wide_path.empty()) return ERROR_INVALID_PARAMETER;
+    HANDLE h = CreateFileW(wide_path.c_str(), GENERIC_WRITE,
+                           FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         return static_cast<int32_t>(GetLastError());
     }
 
-    DWORD len = static_cast<DWORD>(strlen(text));
-    DWORD written = 0;
+    const size_t len = strlen(text);
+    size_t written = 0;
     while (written < len) {
+        const size_t remaining = len - written;
+        const DWORD request = static_cast<DWORD>(
+            remaining > MAXDWORD ? MAXDWORD : remaining);
         DWORD chunk = 0;
-        if (!WriteFile(h, text + written, len - written, &chunk, nullptr)) {
+        if (!WriteFile(h, text + written, request, &chunk, nullptr)) {
             int32_t err = static_cast<int32_t>(GetLastError());
             CloseHandle(h);
             return err;
+        }
+        if (chunk == 0) {
+            CloseHandle(h);
+            return ERROR_WRITE_FAULT;
         }
         written += chunk;
     }
@@ -241,23 +266,37 @@ int32_t nrq_file_append_text(const char* path, const char* text) {
     if (!path) return ERROR_INVALID_PARAMETER;
     if (!text) text = kEmptyString;
 
-    HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, nullptr,
-                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const std::wstring wide_path = utf8_path_to_wide(path);
+    if (wide_path.empty()) return ERROR_INVALID_PARAMETER;
+    HANDLE h = CreateFileW(wide_path.c_str(), GENERIC_WRITE,
+                           FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         return static_cast<int32_t>(GetLastError());
     }
 
     LARGE_INTEGER zero = {0};
-    SetFilePointerEx(h, zero, nullptr, FILE_END);
+    if (!SetFilePointerEx(h, zero, nullptr, FILE_END)) {
+        int32_t err = static_cast<int32_t>(GetLastError());
+        CloseHandle(h);
+        return err;
+    }
 
-    DWORD len = static_cast<DWORD>(strlen(text));
-    DWORD written = 0;
+    const size_t len = strlen(text);
+    size_t written = 0;
     while (written < len) {
+        const size_t remaining = len - written;
+        const DWORD request = static_cast<DWORD>(
+            remaining > MAXDWORD ? MAXDWORD : remaining);
         DWORD chunk = 0;
-        if (!WriteFile(h, text + written, len - written, &chunk, nullptr)) {
+        if (!WriteFile(h, text + written, request, &chunk, nullptr)) {
             int32_t err = static_cast<int32_t>(GetLastError());
             CloseHandle(h);
             return err;
+        }
+        if (chunk == 0) {
+            CloseHandle(h);
+            return ERROR_WRITE_FAULT;
         }
         written += chunk;
     }
@@ -268,7 +307,9 @@ int32_t nrq_file_append_text(const char* path, const char* text) {
 
 int32_t nrq_file_exists(const char* path) {
     if (!path || path[0] == '\0') return 0;
-    DWORD attr = GetFileAttributesA(path);
+    const std::wstring wide_path = utf8_path_to_wide(path);
+    if (wide_path.empty()) return 0;
+    DWORD attr = GetFileAttributesW(wide_path.c_str());
     if (attr == INVALID_FILE_ATTRIBUTES) return 0;
     if (attr & FILE_ATTRIBUTE_DIRECTORY) return 0;
     return 1;
@@ -278,8 +319,12 @@ void* nrq_file_open_handle(const char* path, int32_t writable) {
     if (!path || !*path) return nullptr;
     const DWORD access = writable ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ;
     const DWORD creation = writable ? OPEN_ALWAYS : OPEN_EXISTING;
-    HANDLE handle = CreateFileA(path, access, FILE_SHARE_READ, nullptr, creation,
-                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    const std::wstring wide_path = utf8_path_to_wide(path);
+    if (wide_path.empty()) return nullptr;
+    HANDLE handle = CreateFileW(
+        wide_path.c_str(), access,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        creation, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE) return nullptr;
     try {
         auto resource = std::make_shared<FileResource>(handle);
@@ -362,19 +407,22 @@ thread_local DWORD nrq_last_file_error = ERROR_SUCCESS;
 
 void remember_file_error(DWORD error) { nrq_last_file_error = error; }
 
-// Builds the `path\*` pattern a directory enumeration starts from.
-bool directory_pattern(const char* path, char (&pattern)[MAX_PATH]) {
-    const size_t length = std::strlen(path);
-    if (length == 0 || length + 3 > sizeof(pattern)) return false;
-    std::memcpy(pattern, path, length);
-    pattern[length] = '\\';
-    pattern[length + 1] = '*';
-    pattern[length + 2] = '\0';
+// Builds the `path\*` wide pattern a directory enumeration starts from.
+bool directory_pattern(const char* path, std::wstring& pattern) {
+    std::wstring wide = utf8_path_to_wide(path);
+    if (wide.empty()) return false;
+    while (wide.size() > 1 && wide.back() == L'\\') {
+        if (wide.size() == 3 && wide[1] == L':') break;
+        wide.pop_back();
+    }
+    if (wide.back() != L'\\') wide.push_back(L'\\');
+    wide.push_back(L'*');
+    pattern = std::move(wide);
     return true;
 }
 
-bool is_directory_entry(const char* name) {
-    return std::strcmp(name, ".") == 0 || std::strcmp(name, "..") == 0;
+bool is_directory_entry(const wchar_t* name) {
+    return std::wcscmp(name, L".") == 0 || std::wcscmp(name, L"..") == 0;
 }
 }  // namespace
 
@@ -387,11 +435,16 @@ int32_t nrq_file_remove(const char* path) {
         remember_file_error(ERROR_INVALID_PARAMETER);
         return static_cast<int32_t>(ERROR_INVALID_PARAMETER);
     }
-    if (DeleteFileA(path)) return 0;
+    const std::wstring wide = utf8_path_to_wide(path);
+    if (wide.empty()) {
+        remember_file_error(ERROR_INVALID_PARAMETER);
+        return static_cast<int32_t>(ERROR_INVALID_PARAMETER);
+    }
+    if (DeleteFileW(wide.c_str())) return 0;
     DWORD error = GetLastError();
     // A directory is removed with RemoveDirectory rather than DeleteFile.
     if (error == ERROR_FILE_NOT_FOUND || error == ERROR_ACCESS_DENIED) {
-        if (RemoveDirectoryA(path)) return 0;
+        if (RemoveDirectoryW(wide.c_str())) return 0;
         error = GetLastError();
     }
     remember_file_error(error);
@@ -403,7 +456,13 @@ int32_t nrq_file_rename(const char* from, const char* to) {
         remember_file_error(ERROR_INVALID_PARAMETER);
         return static_cast<int32_t>(ERROR_INVALID_PARAMETER);
     }
-    if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING)) return 0;
+    const std::wstring wide_from = utf8_path_to_wide(from);
+    const std::wstring wide_to = utf8_path_to_wide(to);
+    if (wide_from.empty() || wide_to.empty()) {
+        remember_file_error(ERROR_INVALID_PARAMETER);
+        return static_cast<int32_t>(ERROR_INVALID_PARAMETER);
+    }
+    if (MoveFileExW(wide_from.c_str(), wide_to.c_str(), MOVEFILE_REPLACE_EXISTING)) return 0;
     const DWORD error = GetLastError();
     remember_file_error(error);
     return static_cast<int32_t>(error);
@@ -414,20 +473,25 @@ int32_t nrq_file_mkdir(const char* path) {
         remember_file_error(ERROR_INVALID_PARAMETER);
         return static_cast<int32_t>(ERROR_INVALID_PARAMETER);
     }
-    if (CreateDirectoryA(path, nullptr)) return 0;
+    const std::wstring wide = utf8_path_to_wide(path);
+    if (wide.empty()) {
+        remember_file_error(ERROR_INVALID_PARAMETER);
+        return static_cast<int32_t>(ERROR_INVALID_PARAMETER);
+    }
+    if (CreateDirectoryW(wide.c_str(), nullptr)) return 0;
     const DWORD error = GetLastError();
     remember_file_error(error);
     return static_cast<int32_t>(error);
 }
 
 int32_t nrq_file_list_count(const char* path) {
-    char pattern[MAX_PATH];
-    if (!path || !directory_pattern(path, pattern)) {
+    std::wstring pattern;
+    if (!directory_pattern(path, pattern)) {
         remember_file_error(ERROR_INVALID_PARAMETER);
         return -1;
     }
-    WIN32_FIND_DATAA entry;
-    HANDLE search = FindFirstFileA(pattern, &entry);
+    WIN32_FIND_DATAW entry;
+    HANDLE search = FindFirstFileW(pattern.c_str(), &entry);
     if (search == INVALID_HANDLE_VALUE) {
         remember_file_error(GetLastError());
         return -1;
@@ -436,18 +500,18 @@ int32_t nrq_file_list_count(const char* path) {
     do {
         if (is_directory_entry(entry.cFileName)) continue;
         ++count;
-    } while (FindNextFileA(search, &entry));
+    } while (FindNextFileW(search, &entry));
     FindClose(search);
     return count;
 }
 
 char* nrq_file_list_name(const char* path, int64_t index) {
-    char pattern[MAX_PATH];
-    if (index < 0 || !path || !directory_pattern(path, pattern)) {
+    std::wstring pattern;
+    if (index < 0 || !directory_pattern(path, pattern)) {
         return nrq_owned_text_allocate(1);
     }
-    WIN32_FIND_DATAA entry;
-    HANDLE search = FindFirstFileA(pattern, &entry);
+    WIN32_FIND_DATAW entry;
+    HANDLE search = FindFirstFileW(pattern.c_str(), &entry);
     if (search == INVALID_HANDLE_VALUE) {
         remember_file_error(GetLastError());
         return nrq_owned_text_allocate(1);
@@ -457,16 +521,16 @@ char* nrq_file_list_name(const char* path, int64_t index) {
     do {
         if (is_directory_entry(entry.cFileName)) continue;
         if (current == index) {
-            const size_t length = std::strlen(entry.cFileName);
-            name = nrq_owned_text_allocate(static_cast<int64_t>(length) + 1);
+            const std::string utf8 = wide_to_utf8(entry.cFileName);
+            name = nrq_owned_text_allocate(static_cast<int64_t>(utf8.size()) + 1);
             if (name) {
-                std::memcpy(name, entry.cFileName, length);
-                name[length] = '\0';
+                std::memcpy(name, utf8.data(), utf8.size());
+                name[utf8.size()] = '\0';
             }
             break;
         }
         ++current;
-    } while (FindNextFileA(search, &entry));
+    } while (FindNextFileW(search, &entry));
     FindClose(search);
     return name ? name : nrq_owned_text_allocate(1);
 }
@@ -476,8 +540,13 @@ int64_t nrq_file_size(const char* path) {
         remember_file_error(ERROR_INVALID_PARAMETER);
         return -1;
     }
+    const std::wstring wide = utf8_path_to_wide(path);
+    if (wide.empty()) {
+        remember_file_error(ERROR_INVALID_PARAMETER);
+        return -1;
+    }
     WIN32_FILE_ATTRIBUTE_DATA data;
-    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &data)) {
+    if (!GetFileAttributesExW(wide.c_str(), GetFileExInfoStandard, &data)) {
         remember_file_error(GetLastError());
         return -1;
     }
@@ -490,18 +559,15 @@ int64_t nrq_file_modified_time(const char* path) {
         remember_file_error(ERROR_INVALID_PARAMETER);
         return -1;
     }
+    const std::wstring wide = utf8_path_to_wide(path);
+    if (wide.empty()) {
+        remember_file_error(ERROR_INVALID_PARAMETER);
+        return -1;
+    }
     WIN32_FILE_ATTRIBUTE_DATA data;
-    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &data)) {
+    if (!GetFileAttributesExW(wide.c_str(), GetFileExInfoStandard, &data)) {
         remember_file_error(GetLastError());
         return -1;
     }
-    const uint64_t ticks = (static_cast<uint64_t>(data.ftLastWriteTime.dwHighDateTime)
-                            << 32) |
-                           static_cast<uint64_t>(data.ftLastWriteTime.dwLowDateTime);
-    // A FILETIME counts 100ns intervals since 1601-01-01; the offset to the Unix
-    // epoch and the division to milliseconds are exact for every value the API
-    // produces.
-    const uint64_t unix_ticks = 116444736000000000ULL;
-    if (ticks < unix_ticks) return 0;
-    return static_cast<int64_t>((ticks - unix_ticks) / 10000);
+    return filetime_to_unix_ms(data.ftLastWriteTime);
 }
