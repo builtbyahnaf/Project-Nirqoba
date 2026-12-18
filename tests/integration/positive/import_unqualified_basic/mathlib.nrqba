@@ -1,0 +1,45 @@
+module mathlib;
+
+// Public exports used to verify compile-time unqualified import resolution.
+public const int BASE = 10;
+
+public type Number = int;
+
+public struct Point {
+    public int x;
+    public int y;
+}
+
+public enum Mode {
+    Fast = 1,
+    Slow = 2
+}
+
+public class Counter {
+    private int value;
+
+    public static function create(int start) -> Counter {
+        return Counter { value: start };
+    }
+
+    public int function increment(int by) {
+        self.value = self.value + by;
+        return self.value;
+    }
+}
+
+public int function add(int a, int b) {
+    return a + b;
+}
+
+public int function twice(int a) {
+    return a + a;
+}
+
+public T function identity<T>(T value) {
+    return value;
+}
+
+private int function hidden_helper() {
+    return 999;
+}

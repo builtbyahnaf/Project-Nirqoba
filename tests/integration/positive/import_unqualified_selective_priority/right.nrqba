@@ -1,0 +1,5 @@
+module right;
+
+public int function value() {
+    return 2;
+}

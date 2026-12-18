@@ -1,0 +1,9 @@
+module units;
+
+private int function hidden_helper() {
+    return 5;
+}
+
+public int function shown_helper() {
+    return 6;
+}

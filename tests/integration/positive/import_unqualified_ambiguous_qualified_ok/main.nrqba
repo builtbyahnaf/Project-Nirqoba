@@ -1,0 +1,10 @@
+import android;
+import desktop;
+
+int function main() {
+    var android.RecyclerView a = android.RecyclerView.create();
+    var desktop.RecyclerView b = desktop.RecyclerView.create();
+    print(a.id);
+    print(b.id);
+    return 0;
+}

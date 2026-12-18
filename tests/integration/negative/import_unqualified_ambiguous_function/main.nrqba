@@ -1,0 +1,7 @@
+import left;
+import right;
+
+int function main() {
+    print(value());
+    return 0;
+}

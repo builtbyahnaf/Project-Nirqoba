@@ -1,0 +1,33 @@
+import mathlib;
+
+int function read_point(Point p) {
+    return p.x + p.y;
+}
+
+int function main() {
+    let Number n = add(6, 7);
+    print(n);
+    print(twice(BASE));
+    print(mathlib.add(1, 2));
+    print(identity<int>(BASE));
+
+    let Point p = Point { x: 3, y: 4 };
+    print(read_point(p));
+    print(p.x);
+    print(Point { x: 5, y: 6 }.y);
+
+    let Mode mode = Mode.Fast;
+    print(mode == Mode.Fast);
+    print(mathlib.Mode.Slow == Mode.Slow);
+
+    var Counter counter = Counter.create(40);
+    print(counter.increment(2));
+    var Counter other = Counter::create(8);
+    print(other.increment(1));
+    var Counter third = mathlib.Counter.create(3);
+    print(third.increment(4));
+
+    let int add = 123;
+    print(add);
+    return 0;
+}

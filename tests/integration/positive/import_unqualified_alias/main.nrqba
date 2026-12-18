@@ -1,0 +1,12 @@
+import mathlib as m;
+
+int function main() {
+    print(add(2, 3));
+    print(m.add(4, 5));
+    print(BASE);
+    print(m.BASE);
+    let Point p = Point { x: 7, y: 8 };
+    print(p.x + p.y);
+    print(m.Point { x: 1, y: 2 }.y);
+    return 0;
+}

@@ -1,0 +1,7 @@
+import android;
+import desktop;
+
+int function main() {
+    let int view = RecyclerView.create();
+    return view;
+}

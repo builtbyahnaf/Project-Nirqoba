@@ -1,0 +1,10 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "NRQ3042",
+    "ambiguous function 'value'",
+    "left",
+    "right"
+  ]
+}

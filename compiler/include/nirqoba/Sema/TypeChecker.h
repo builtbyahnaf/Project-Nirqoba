@@ -1,6 +1,7 @@
 // Name resolution and type checking for Nirqoba Phase 1, 2, 3, 4 & 5.
 #pragma once
 
+#include <algorithm>
 #include <string>
 #include <tuple>
 #include <cstdint>
@@ -639,6 +640,57 @@ class TypeChecker {
   // given importing module, so the unaliased stem is not reachable there.
   std::unordered_map<std::string, std::unordered_set<std::string>>
       module_suppressed_names_;
+  // Canonical modules whose public exports are unqualified candidates in an
+  // importing module. Every non-selective import participates, including an
+  // aliased import: `import android as mobile;` still exposes `RecyclerView`
+  // unqualified while `mobile.RecyclerView` remains the explicit route.
+  std::unordered_map<std::string, std::vector<std::string>>
+      module_unqualified_imports_;
+  // Bare names imported with `import module.item;` in each importing module.
+  // These are explicit and take priority over whole-module unqualified names.
+  std::unordered_map<std::string, std::unordered_set<std::string>>
+      module_selective_names_;
+  // Deduplicates ambiguity diagnostics for one importing module and name.
+  mutable std::unordered_set<std::string> reported_import_ambiguities_;
+  // Finds a public export `name` in one of `current_module_`'s unqualified
+  // imported modules. A single candidate returns its catalog entry; two or more
+  // candidates emit NRQ3042 and return null so no arbitrary winner is chosen.
+  template <typename Map, typename Predicate>
+  const typename Map::mapped_type* find_imported_export(
+      const Map& catalog, const std::string& name, Predicate is_public,
+      const char* kind) const {
+    const auto imports = module_unqualified_imports_.find(current_module_);
+    if (imports == module_unqualified_imports_.end()) return nullptr;
+    std::vector<std::string> matches;
+    for (const std::string& module : imports->second) {
+      const std::string key = module + "." + name;
+      const auto entry = catalog.find(key);
+      if (entry == catalog.end() || !is_public(entry->second)) continue;
+      if (std::find(matches.begin(), matches.end(), key) == matches.end())
+        matches.push_back(key);
+    }
+    if (matches.empty()) return nullptr;
+    if (matches.size() == 1) return &catalog.find(matches.front())->second;
+    std::sort(matches.begin(), matches.end());
+    const std::string dedup_key = current_module_ + "|" + kind + "|" + name;
+    if (reported_import_ambiguities_.insert(dedup_key).second) {
+      std::string modules;
+      for (const std::string& key : matches) {
+        if (!modules.empty()) modules += ", ";
+        modules += "'" + key.substr(0, key.size() - name.size() - 1) + "'";
+      }
+      diagnostics_.error(
+          diag::kAmbiguousImport, SourceLocation{},
+          "ambiguous " + std::string(kind) + " '" + name +
+              "' is exported by multiple imported modules (" + modules +
+              "); qualify it as '" + matches.front() + "'");
+    }
+    return nullptr;
+  }
+  bool is_selectively_imported(const std::string& name) const {
+    const auto it = module_selective_names_.find(current_module_);
+    return it != module_selective_names_.end() && it->second.count(name) != 0;
+  }
   uint64_t next_allocation_id_ = 1;
   // Monotonic identity for each tracked arena/pool. It is deliberately a
   // separate namespace from allocation ids so every reset/destroy check can

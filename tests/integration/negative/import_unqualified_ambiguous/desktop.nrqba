@@ -1,0 +1,9 @@
+module desktop;
+
+public class RecyclerView {
+    public int id;
+
+    public static function create() -> RecyclerView {
+        return RecyclerView { id: 2 };
+    }
+}

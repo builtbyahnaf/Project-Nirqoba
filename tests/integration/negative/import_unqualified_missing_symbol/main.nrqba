@@ -1,0 +1,6 @@
+import units;
+
+int function main() {
+    print(does_not_exist());
+    return 0;
+}

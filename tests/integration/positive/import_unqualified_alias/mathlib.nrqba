@@ -1,0 +1,12 @@
+module mathlib;
+
+public const int BASE = 10;
+
+public struct Point {
+    public int x;
+    public int y;
+}
+
+public int function add(int a, int b) {
+    return a + b;
+}

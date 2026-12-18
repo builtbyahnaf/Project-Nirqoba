@@ -82,6 +82,9 @@ inline constexpr const char* kClosureNotLowered = "NRQ3040";
 // bounded fixpoint allows: the program's instantiations never reach a fixed
 // point, as with polymorphic recursion that grows its own type argument forever.
 inline constexpr const char* kGenericInstantiationUnbounded = "NRQ3041";
+// An unqualified name resolves to public exports in two or more imported
+// modules. The programmer must write a qualified reference to choose one.
+inline constexpr const char* kAmbiguousImport = "NRQ3042";
 inline constexpr const char* kMissingSourceFile = "NRQ5001";
 inline constexpr const char* kInvalidCommandLine = "NRQ5002";
 inline constexpr const char* kToolchainUnavailable = "NRQ5003";

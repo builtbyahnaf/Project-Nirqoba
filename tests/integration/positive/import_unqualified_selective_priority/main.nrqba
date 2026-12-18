@@ -1,0 +1,9 @@
+import left;
+import right;
+import right.value;
+
+int function main() {
+    print(value());
+    print(left.value());
+    return 0;
+}

@@ -898,6 +898,15 @@ const TypeChecker::InterfaceInfo* TypeChecker::find_interface(
     auto local = interfaces_.find(current_module_ + "." + resolved);
     if (local != interfaces_.end()) return &local->second;
   }
+  if (is_selectively_imported(resolved)) {
+    auto selective = interfaces_.find(resolved);
+    if (selective != interfaces_.end()) return &selective->second;
+  }
+  if (const auto* imported = find_imported_export(
+          interfaces_, resolved, [](const InterfaceInfo&) { return true; },
+          "interface")) {
+    return imported;
+  }
   auto it = interfaces_.find(resolved);
   return it != interfaces_.end() ? &it->second : nullptr;
 }
@@ -1641,13 +1650,26 @@ void TypeChecker::register_generic_class(const ClassDecl& decl,
 
 const EnumInfo* TypeChecker::find_enum(const std::string& name) const {
   const std::string resolved = resolve_module_alias(name);
-  auto it = enums_.find(resolved);
-  if (it != enums_.end()) return &it->second;
-  if (resolved.find('.') == std::string::npos && !current_module_.empty()) {
+  if (resolved.find('.') != std::string::npos) {
+    auto it = enums_.find(resolved);
+    return it != enums_.end() ? &it->second : nullptr;
+  }
+  if (!current_module_.empty()) {
     auto local = enums_.find(current_module_ + "." + resolved);
     if (local != enums_.end()) return &local->second;
   }
-  return nullptr;
+  if (is_selectively_imported(resolved)) {
+    auto selective = enums_.find(resolved);
+    if (selective != enums_.end()) return &selective->second;
+  }
+  if (const auto* imported = find_imported_export(
+          enums_, resolved, [](const EnumInfo& e) {
+            return e.visibility == Visibility::Public;
+          }, "enum")) {
+    return imported;
+  }
+  auto it = enums_.find(resolved);
+  return it != enums_.end() ? &it->second : nullptr;
 }
 
 const AdtInfo* TypeChecker::find_adt(const std::string& name) const {
@@ -1660,19 +1682,18 @@ const AdtInfo* TypeChecker::find_adt(const std::string& name) const {
     auto local = adts_.find(current_module_ + "." + resolved);
     if (local != adts_.end()) return &local->second;
   }
-  auto it = adts_.find(resolved);
-  if (it != adts_.end()) return &it->second;
-  // A type written without its module (`List<T>`) still names a declaration an
-  // imported module registered under `module.List`: the suffix is what the
-  // spelled name matches.
-  const std::string suffix = "." + resolved;
-  for (const auto& entry : adts_) {
-    const std::string& key = entry.first;
-    if (key.size() > suffix.size() &&
-        key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)
-      return &entry.second;
+  if (is_selectively_imported(resolved)) {
+    auto selective = adts_.find(resolved);
+    if (selective != adts_.end()) return &selective->second;
   }
-  return nullptr;
+  if (const auto* imported = find_imported_export(
+          adts_, resolved, [](const AdtInfo& a) {
+            return a.visibility == Visibility::Public;
+          }, "enum")) {
+    return imported;
+  }
+  auto it = adts_.find(resolved);
+  return it != adts_.end() ? &it->second : nullptr;
 }
 
 const GenericStructInfo* TypeChecker::find_generic_struct(
@@ -1686,16 +1707,18 @@ const GenericStructInfo* TypeChecker::find_generic_struct(
     auto local = generic_structs_.find(current_module_ + "." + resolved);
     if (local != generic_structs_.end()) return &local->second;
   }
-  auto it = generic_structs_.find(resolved);
-  if (it != generic_structs_.end()) return &it->second;
-  const std::string suffix = "." + resolved;
-  for (const auto& entry : generic_structs_) {
-    const std::string& key = entry.first;
-    if (key.size() > suffix.size() &&
-        key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)
-      return &entry.second;
+  if (is_selectively_imported(resolved)) {
+    auto selective = generic_structs_.find(resolved);
+    if (selective != generic_structs_.end()) return &selective->second;
   }
-  return nullptr;
+  if (const auto* imported = find_imported_export(
+          generic_structs_, resolved, [](const GenericStructInfo& g) {
+            return g.visibility == Visibility::Public;
+          }, "generic type")) {
+    return imported;
+  }
+  auto it = generic_structs_.find(resolved);
+  return it != generic_structs_.end() ? &it->second : nullptr;
 }
 
 const GenericEnumInfo* TypeChecker::find_generic_enum(
@@ -1709,16 +1732,18 @@ const GenericEnumInfo* TypeChecker::find_generic_enum(
     auto local = generic_enums_.find(current_module_ + "." + resolved);
     if (local != generic_enums_.end()) return &local->second;
   }
-  auto it = generic_enums_.find(resolved);
-  if (it != generic_enums_.end()) return &it->second;
-  const std::string suffix = "." + resolved;
-  for (const auto& entry : generic_enums_) {
-    const std::string& key = entry.first;
-    if (key.size() > suffix.size() &&
-        key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)
-      return &entry.second;
+  if (is_selectively_imported(resolved)) {
+    auto selective = generic_enums_.find(resolved);
+    if (selective != generic_enums_.end()) return &selective->second;
   }
-  return nullptr;
+  if (const auto* imported = find_imported_export(
+          generic_enums_, resolved, [](const GenericEnumInfo& g) {
+            return g.visibility == Visibility::Public;
+          }, "generic enum")) {
+    return imported;
+  }
+  auto it = generic_enums_.find(resolved);
+  return it != generic_enums_.end() ? &it->second : nullptr;
 }
 
 const ConstInfo* TypeChecker::find_const(const std::string& name) const {
@@ -1730,6 +1755,16 @@ const ConstInfo* TypeChecker::find_const(const std::string& name) const {
   if (!current_module_.empty()) {
     auto local = consts_.find(current_module_ + "." + resolved);
     if (local != consts_.end()) return &local->second;
+  }
+  if (is_selectively_imported(resolved)) {
+    auto selective = consts_.find(resolved);
+    if (selective != consts_.end()) return &selective->second;
+  }
+  if (const auto* imported = find_imported_export(
+          consts_, resolved, [](const ConstInfo& c) {
+            return c.visibility == Visibility::Public;
+          }, "constant")) {
+    return imported;
   }
   auto it = consts_.find(resolved);
   return it != consts_.end() ? &it->second : nullptr;
@@ -1969,6 +2004,23 @@ const ClassInfo* TypeChecker::find_class(const std::string& name) const {
     auto local = classes_.find(current_module_ + "." + resolved);
     if (local != classes_.end()) return &local->second;
   }
+  if (is_selectively_imported(resolved)) {
+    auto selective = classes_.find(resolved);
+    if (selective != classes_.end()) return &selective->second;
+  }
+  if (const auto* imported = find_imported_export(
+          classes_, resolved,
+          [this](const ClassInfo& info) {
+            const std::string key = info.module_name.empty()
+                                        ? info.name
+                                        : info.module_name + "." + info.name;
+            const auto shape = structs_.find(key);
+            return shape == structs_.end() ||
+                   shape->second.visibility == Visibility::Public;
+          },
+          "class")) {
+    return imported;
+  }
   auto it = classes_.find(resolved);
   return it == classes_.end() ? nullptr : &it->second;
 }
@@ -1998,9 +2050,22 @@ void TypeChecker::register_async_links(Program& program, bool register_bare) {
 
 const AsyncInfo* TypeChecker::find_async_function(const std::string& name) const {
   const std::string resolved = resolve_module_alias(name);
-  if (resolved.find('.') == std::string::npos && !current_module_.empty()) {
+  if (resolved.find('.') != std::string::npos) {
+    auto it = async_functions_.find(resolved);
+    return it == async_functions_.end() ? nullptr : &it->second;
+  }
+  if (!current_module_.empty()) {
     auto qualified = async_functions_.find(current_module_ + "." + resolved);
     if (qualified != async_functions_.end()) return &qualified->second;
+  }
+  if (is_selectively_imported(resolved)) {
+    auto selective = async_functions_.find(resolved);
+    if (selective != async_functions_.end()) return &selective->second;
+  }
+  if (const auto* imported = find_imported_export(
+          async_functions_, resolved, [](const AsyncInfo&) { return true; },
+          "async function")) {
+    return imported;
   }
   auto it = async_functions_.find(resolved);
   return it == async_functions_.end() ? nullptr : &it->second;
@@ -2141,6 +2206,9 @@ bool TypeChecker::check(Program& program) {
   instantiating_structs_.clear();
   module_import_bindings_.clear();
   module_suppressed_names_.clear();
+  module_unqualified_imports_.clear();
+  module_selective_names_.clear();
+  reported_import_ambiguities_.clear();
   instantiating_adts_.clear();
   expected_result_type_ = Type{};
   expected_value_type_ = Type{};
@@ -2405,16 +2473,22 @@ void TypeChecker::analyze_struct_types() {
   // The catalog is keyed by the name a field would use to name the struct, which
   // is the name the checker registered. An imported struct may appear under both
   // its qualified and its bare name; both entries describe the same fields.
-  for (const auto& entry : structs_) {
+  for (auto& entry : structs_) {
     std::vector<std::pair<std::string, Type>> fields;
     fields.reserve(entry.second.fields.size());
     const std::string saved_module = current_module_;
     current_module_ = entry.second.module_name;
-    for (const Parameter& field : entry.second.fields) {
+    for (Parameter& field : entry.second.fields) {
       std::unordered_set<std::string> active;
       active.insert(canonical_struct_name(entry.second));
-      fields.emplace_back(
-          field.name, resolve_aggregate_type(field.type, active, /*behind_pointer=*/true));
+      // Store the resolved field type in the catalog too. Later checks walk
+      // these fields from whichever module currently uses the type, so a bare
+      // type name written in this declaration must already name its own
+      // module's declaration rather than being looked up in the caller's
+      // imports a second time.
+      field.type = resolve_aggregate_type(field.type, active,
+                                          /*behind_pointer=*/true);
+      fields.emplace_back(field.name, field.type);
     }
     current_module_ = saved_module;
     struct_field_table_.emplace(entry.first, std::move(fields));
@@ -2439,6 +2513,9 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   instantiating_structs_.clear();
   module_import_bindings_.clear();
   module_suppressed_names_.clear();
+  module_unqualified_imports_.clear();
+  module_selective_names_.clear();
+  reported_import_ambiguities_.clear();
   instantiating_adts_.clear();
   expected_result_type_ = Type{};
   expected_value_type_ = Type{};
@@ -2601,6 +2678,11 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
                                    ? imp->resolved_module()
                                    : imp->module_name();
       const string stem = import_default_stem(imp->module_name());
+      auto& unqualified = module_unqualified_imports_[unit->name];
+      if (std::find(unqualified.begin(), unqualified.end(), canonical) ==
+          unqualified.end()) {
+        unqualified.push_back(canonical);
+      }
       const string local_name = imp->is_aliased() ? imp->alias() : stem;
       if (local_bindings.find(local_name) != local_bindings.end()) {
         diagnostics_.error(
@@ -2739,6 +2821,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
                                 : imp->module_name();
 
       if (imp->is_selective()) {
+        module_selective_names_[unit->name].insert(imp->item_name());
         const string qualified = module + "." + imp->item_name();
         auto fn = functions_.find(qualified);
         if (fn != functions_.end()) {
@@ -8359,12 +8442,23 @@ const StructInfo* TypeChecker::find_struct(const string& name) const {
     return it != structs_.end() ? &it->second : nullptr;
   }
   // A bare name first means "the struct in the module I am checking", which is
-  // what a file uses for its own declarations. Falling back to the root module
-  // keeps single-file programs and the root module's own names working.
+  // what a file uses for its own declarations.
   if (!current_module_.empty()) {
     auto local = structs_.find(current_module_ + "." + resolved);
     if (local != structs_.end()) return &local->second;
   }
+  if (is_selectively_imported(resolved)) {
+    auto selective = structs_.find(resolved);
+    if (selective != structs_.end()) return &selective->second;
+  }
+  if (const auto* imported = find_imported_export(
+          structs_, resolved, [](const StructInfo& s) {
+            return s.visibility == Visibility::Public;
+          }, "type")) {
+    return imported;
+  }
+  // Falling back to the root module keeps single-file programs and the root
+  // module's own names working.
   auto it = structs_.find(resolved);
   return it != structs_.end() ? &it->second : nullptr;
 }
@@ -8378,6 +8472,16 @@ const TypeAliasInfo* TypeChecker::find_type_alias(const string& name) const {
   if (!current_module_.empty()) {
     auto local = type_aliases_.find(current_module_ + "." + resolved);
     if (local != type_aliases_.end()) return &local->second;
+  }
+  if (is_selectively_imported(resolved)) {
+    auto selective = type_aliases_.find(resolved);
+    if (selective != type_aliases_.end()) return &selective->second;
+  }
+  if (const auto* imported = find_imported_export(
+          type_aliases_, resolved, [](const TypeAliasInfo& a) {
+            return a.visibility == Visibility::Public;
+          }, "type alias")) {
+    return imported;
   }
   auto it = type_aliases_.find(resolved);
   return it != type_aliases_.end() ? &it->second : nullptr;
@@ -9126,25 +9230,51 @@ bool TypeChecker::is_suppressed_module_qualifier(const std::string& name) const 
 
 const FunctionSignature* TypeChecker::find_function(const string& name) const {
   const string resolved = resolve_module_alias(name);
-  auto it = functions_.find(resolved);
-  if (it != functions_.end()) return &it->second;
-  if (resolved.find('.') == string::npos && !current_module_.empty()) {
+  if (resolved.find('.') != string::npos) {
+    auto it = functions_.find(resolved);
+    return it != functions_.end() ? &it->second : nullptr;
+  }
+  if (!current_module_.empty()) {
     auto local = functions_.find(current_module_ + "." + resolved);
     if (local != functions_.end()) return &local->second;
   }
-  return nullptr;
+  if (is_selectively_imported(resolved)) {
+    auto selective = functions_.find(resolved);
+    if (selective != functions_.end()) return &selective->second;
+  }
+  if (const auto* imported = find_imported_export(
+          functions_, resolved, [](const FunctionSignature& sig) {
+            return sig.visibility == Visibility::Public;
+          }, "function")) {
+    return imported;
+  }
+  auto it = functions_.find(resolved);
+  return it != functions_.end() ? &it->second : nullptr;
 }
 
 const TypeChecker::GenericFunctionInfo* TypeChecker::find_generic_function(
     const string& name) const {
   const string resolved = resolve_module_alias(name);
-  auto it = generic_functions_.find(resolved);
-  if (it != generic_functions_.end()) return &it->second;
-  if (resolved.find('.') == string::npos && !current_module_.empty()) {
+  if (resolved.find('.') != string::npos) {
+    auto it = generic_functions_.find(resolved);
+    return it != generic_functions_.end() ? &it->second : nullptr;
+  }
+  if (!current_module_.empty()) {
     auto local = generic_functions_.find(current_module_ + "." + resolved);
     if (local != generic_functions_.end()) return &local->second;
   }
-  return nullptr;
+  if (is_selectively_imported(resolved)) {
+    auto selective = generic_functions_.find(resolved);
+    if (selective != generic_functions_.end()) return &selective->second;
+  }
+  if (const auto* imported = find_imported_export(
+          generic_functions_, resolved, [](const GenericFunctionInfo& g) {
+            return g.visibility == Visibility::Public;
+          }, "generic function")) {
+    return imported;
+  }
+  auto it = generic_functions_.find(resolved);
+  return it != generic_functions_.end() ? &it->second : nullptr;
 }
 
 bool TypeChecker::implements_interface(const std::string& interface_name,
