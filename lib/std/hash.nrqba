@@ -1,5 +1,6 @@
 module hash;
 
+import fs;
 import list;
 import result;
 import text_codec;
@@ -469,4 +470,88 @@ public HashDigest function sha256_string(string text) {
     var Sha256Context ctx = Sha256Context.create();
     ctx.update_string(text);
     return ctx.finalize();
+}
+
+// Consumes one read result for a SHA-256 file stream. Returns the number of
+// bytes accepted, writes 0 to `out_error` on success, or writes the filesystem
+// error code and returns 0 on failure.
+int function sha256_consume_chunk(
+    borrow mut ptr Sha256Context ctx,
+    result.Result<list.List<uint8>, int> piece,
+    borrow mut ptr int out_error
+) {
+    *out_error = 0;
+    switch (piece) {
+        case Result.Ok(list.List<uint8> bytes): {
+            let int count = list.list_len<uint8>(&bytes);
+            if (count > 0) {
+                ctx.update(&bytes);
+            }
+            return count;
+        }
+        case Result.Err(int code): {
+            *out_error = code;
+            return 0;
+        }
+    }
+    return 0;
+}
+
+// Hashes the contents of `path` with SHA-256 using a 64 KiB read buffer.
+// Returns the filesystem error code in `Err(code)` when the file cannot be
+// opened, read or closed.
+public result.Result<HashDigest, int> function sha256_file(string path) {
+    return sha256_file_with_buffer(path, 65536);
+}
+
+// Hashes the contents of `path` with SHA-256 using a caller-selected read
+// buffer. A `buffer_size` below 1 is raised to 1. Memory use stays bounded by
+// the buffer and the context state, so large files are read incrementally.
+public result.Result<HashDigest, int> function sha256_file_with_buffer(
+    string path,
+    int buffer_size
+) {
+    var int chunk_size = buffer_size;
+    if (chunk_size < 1) {
+        chunk_size = 1;
+    }
+    let result.Result<fs.File, int> opened = fs.File.open_existing(path);
+    switch (opened) {
+        case Result.Ok(fs.File file): {
+            var fs.File reader = file;
+            var Sha256Context ctx = Sha256Context.create();
+            var bool eof = false;
+            var bool failed = false;
+            var int error_code = 0;
+            while (!eof && !failed) {
+                var int chunk_error = 0;
+                let int accepted = sha256_consume_chunk(
+                    &ctx,
+                    reader.read_chunk(chunk_size),
+                    &chunk_error
+                );
+                if (chunk_error != 0) {
+                    error_code = chunk_error;
+                    failed = true;
+                } else if (accepted == 0) {
+                    eof = true;
+                }
+            }
+            let result.Result<bool, int> closed = reader.close();
+            if (failed) {
+                return result.err(error_code);
+            }
+            switch (closed) {
+                case Result.Ok(bool closed_ok): { }
+                case Result.Err(int close_code): {
+                    return result.err(close_code);
+                }
+            }
+            return result.ok(ctx.finalize());
+        }
+        case Result.Err(int code): {
+            return result.err(code);
+        }
+    }
+    return result.err(1);
 }
