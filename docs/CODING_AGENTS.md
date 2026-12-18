@@ -1,6 +1,6 @@
 # CODING_AGENTS.md: Writing Correct Nirqoba Code (`1.0-stable`)
 
-> **Drop-In Companion:** Pair this file with [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md) (complete 15,000+ line reference with EBNF grammar, stdlib, Win32 & Vulkan APIs, diagnostics, and compiler-verified examples). For graphics APIs, see [win32-api-reference.md](win32-api-reference.md) and [vulkan-reference.md](vulkan-reference.md). For process, environment, filesystem, path and glob APIs, see [system-programming.md](system-programming.md). Together with `SYNTAX_GUIDELINES.md`, these docs are self-contained for generating 100% valid Nirqoba `1.0-stable` code.
+> **Drop-In Companion:** Pair this file with [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md) (complete 15,000+ line reference with EBNF grammar, stdlib, Win32 & Vulkan APIs, diagnostics, and compiler-verified examples). For graphics APIs, see [win32-api-reference.md](win32-api-reference.md) and [vulkan-reference.md](vulkan-reference.md). For process, environment, filesystem, path and glob APIs, see [system-programming.md](system-programming.md). For TOML and JSON parsing, document models and serialization, see [serialization.md](serialization.md). Together with `SYNTAX_GUIDELINES.md`, these docs are self-contained for generating 100% valid Nirqoba `1.0-stable` code.
 
 ---
 
