@@ -1,0 +1,2086 @@
+module toml;
+
+import fs;
+import list;
+import result;
+import string;
+import text_codec;
+
+// Pure-Nirqoba TOML 1.0.0 parser, CDMM-safe node-pool document model and
+// deterministic serializer.
+//
+// The document uses the same flat node-pool design as `json.JsonDocument`:
+// every value lives at a stable 0-based `int32` handle in owned lists. Tables
+// and arrays link their children through first/next handles, so the model has
+// no recursive value layout and every owned string is released deterministically
+// when the document leaves scope.
+//
+// Numbers keep their TOML type: integers are exact signed 64-bit values and
+// floats are IEEE-754 doubles. Date/time nodes keep the validated source text
+// and expose parsed calendar components through `as_datetime`.
+
+public const int32 TOML_STRING = 1;
+public const int32 TOML_INTEGER = 2;
+public const int32 TOML_FLOAT = 3;
+public const int32 TOML_BOOL = 4;
+public const int32 TOML_DATETIME = 5;
+public const int32 TOML_LOCAL_DATETIME = 6;
+public const int32 TOML_LOCAL_DATE = 7;
+public const int32 TOML_LOCAL_TIME = 8;
+public const int32 TOML_ARRAY = 9;
+public const int32 TOML_TABLE = 10;
+
+public const int32 TOML_NONE = -1;
+
+public const int32 TOML_DEFAULT_MAX_DEPTH = 128;
+
+// Table metadata values. The parser uses these to enforce TOML's single
+// definition rules; builder-created tables start as EXPLICIT.
+const int32 TABLE_STATE_NONE = 0;
+const int32 TABLE_STATE_IMPLICIT = 1;
+const int32 TABLE_STATE_EXPLICIT = 2;
+const int32 TABLE_STATE_DOTTED = 3;
+const int32 TABLE_STATE_INLINE = 4;
+
+public struct TomlError {
+    public int32 line;
+    public int32 column;
+    public string_owned message;
+}
+
+// Decoded calendar value for a TOML date/time node. Exactly one of `has_date`
+// and `has_time` may be false:
+//   offset date-time  has_date=true, has_time=true, has_offset=true
+//   local date-time   has_date=true, has_time=true, has_offset=false
+//   local date        has_date=true, has_time=false
+//   local time        has_date=false, has_time=true
+// `nanosecond` is the fractional second truncated or zero-padded to 9 digits.
+// `offset_minutes` is signed minutes east of UTC and is 0 when no offset exists.
+public struct TomlDateTime {
+    public int32 year;
+    public int32 month;
+    public int32 day;
+    public int32 hour;
+    public int32 minute;
+    public int32 second;
+    public int32 nanosecond;
+    public bool has_date;
+    public bool has_time;
+    public bool has_offset;
+    public int32 offset_minutes;
+}
+
+int function digits_value(string s, int start, int count) {
+    if (start < 0 || count < 1 || start + count > s.length) {
+        return 0 - 1;
+    }
+    var int value = 0;
+    var int i = 0;
+    while (i < count) {
+        if (!text_codec.is_digit(s[start + i])) {
+            return 0 - 1;
+        }
+        value = value * 10 + (((s[start + i] as int) & 255) - 48);
+        i = i + 1;
+    }
+    return value;
+}
+
+bool function is_leap_year(int year) {
+    if (year % 400 == 0) {
+        return true;
+    }
+    if (year % 100 == 0) {
+        return false;
+    }
+    return year % 4 == 0;
+}
+
+int function days_in_month(int year, int month) {
+    if (month == 1 || month == 3 || month == 5 || month == 7 ||
+        month == 8 || month == 10 || month == 12) {
+        return 31;
+    }
+    if (month == 4 || month == 6 || month == 9 || month == 11) {
+        return 30;
+    }
+    if (month == 2) {
+        if (is_leap_year(year)) {
+            return 29;
+        }
+        return 28;
+    }
+    return 0;
+}
+
+// Parses one date/time token and fills `out`. Returns the matching TOML kind,
+// or TOML_NONE when the token is not a valid TOML date/time value. It accepts
+// exactly the four TOML forms: offset date-time, local date-time, local date
+// and local time. The `T` separator may be lower-case `t` or one space.
+int32 function parse_datetime_parts(string s, borrow mut ptr TomlDateTime out) {
+    let int n = s.length;
+    if (n < 8) {
+        return TOML_NONE;
+    }
+    var int year = 0;
+    var int month = 0;
+    var int day = 0;
+    var bool has_date = false;
+    var int time_pos = 0;
+    if (n >= 10 && s[4] == '-' && s[7] == '-') {
+        year = digits_value(s, 0, 4);
+        month = digits_value(s, 5, 2);
+        day = digits_value(s, 8, 2);
+        if (year < 0 || month < 1 || month > 12 || day < 1 ||
+            day > days_in_month(year, month)) {
+            return TOML_NONE;
+        }
+        has_date = true;
+        if (n == 10) {
+            (*out).year = year as int32;
+            (*out).month = month as int32;
+            (*out).day = day as int32;
+            (*out).hour = 0 as int32;
+            (*out).minute = 0 as int32;
+            (*out).second = 0 as int32;
+            (*out).nanosecond = 0 as int32;
+            (*out).has_date = true;
+            (*out).has_time = false;
+            (*out).has_offset = false;
+            (*out).offset_minutes = 0 as int32;
+            return TOML_LOCAL_DATE;
+        }
+        if (s[10] != 'T' && s[10] != 't' && s[10] != ' ') {
+            return TOML_NONE;
+        }
+        time_pos = 11;
+    }
+    if (time_pos + 8 > n) {
+        return TOML_NONE;
+    }
+    if (s[time_pos + 2] != ':' || s[time_pos + 5] != ':') {
+        return TOML_NONE;
+    }
+    let int hour = digits_value(s, time_pos, 2);
+    let int minute = digits_value(s, time_pos + 3, 2);
+    let int second = digits_value(s, time_pos + 6, 2);
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 ||
+        second < 0 || second > 60) {
+        return TOML_NONE;
+    }
+    var int i = time_pos + 8;
+    var int nano = 0;
+    if (i < n && s[i] == '.') {
+        i = i + 1;
+        let int frac_start = i;
+        while (i < n && text_codec.is_digit(s[i])) {
+            if (i - frac_start < 9) {
+                nano = nano * 10 + (((s[i] as int) & 255) - 48);
+            }
+            i = i + 1;
+        }
+        let int frac_digits = i - frac_start;
+        if (frac_digits == 0) {
+            return TOML_NONE;
+        }
+        var int pad = 9 - (frac_digits < 9 ? frac_digits : 9);
+        while (pad > 0) {
+            nano = nano * 10;
+            pad = pad - 1;
+        }
+    }
+    var bool has_offset = false;
+    var int offset_minutes = 0;
+    if (i < n) {
+        if (!has_date) {
+            return TOML_NONE;
+        }
+        if ((s[i] == 'Z' || s[i] == 'z') && i + 1 == n) {
+            has_offset = true;
+            i = i + 1;
+        } else if ((s[i] == '+' || s[i] == '-') && i + 6 == n && s[i + 3] == ':') {
+            let int off_hour = digits_value(s, i + 1, 2);
+            let int off_min = digits_value(s, i + 4, 2);
+            if (off_hour < 0 || off_hour > 23 || off_min < 0 || off_min > 59) {
+                return TOML_NONE;
+            }
+            has_offset = true;
+            offset_minutes = off_hour * 60 + off_min;
+            if (s[i] == '-') {
+                offset_minutes = 0 - offset_minutes;
+            }
+            i = i + 6;
+        } else {
+            return TOML_NONE;
+        }
+    }
+    if (i != n) {
+        return TOML_NONE;
+    }
+    (*out).year = year as int32;
+    (*out).month = month as int32;
+    (*out).day = day as int32;
+    (*out).hour = hour as int32;
+    (*out).minute = minute as int32;
+    (*out).second = second as int32;
+    (*out).nanosecond = nano as int32;
+    (*out).has_date = has_date;
+    (*out).has_time = true;
+    (*out).has_offset = has_offset;
+    (*out).offset_minutes = offset_minutes as int32;
+    if (has_date) {
+        if (has_offset) {
+            return TOML_DATETIME;
+        }
+        return TOML_LOCAL_DATETIME;
+    }
+    return TOML_LOCAL_TIME;
+}
+
+TomlDateTime function datetime_from_text(string raw) {
+    var TomlDateTime dt = TomlDateTime {
+        year: 0 as int32,
+        month: 0 as int32,
+        day: 0 as int32,
+        hour: 0 as int32,
+        minute: 0 as int32,
+        second: 0 as int32,
+        nanosecond: 0 as int32,
+        has_date: false,
+        has_time: false,
+        has_offset: false,
+        offset_minutes: 0 as int32
+    };
+    let int32 kind = parse_datetime_parts(raw, &dt);
+    return dt;
+}
+
+// A parsed TOML document with one node pool. Lookups return node handles;
+// `TOML_NONE` (-1) marks a missing key or invalid handle.
+//
+// Ownership: `TomlDocument` owns every node and string in its pool. Copying a
+// handle does not copy the node. All handles stay valid until the document is
+// dropped. Table entries keep insertion order, so serialization is
+// deterministic.
+public class TomlDocument {
+    private list.List<int32> kinds;
+    private list.List<string_owned> str_vals;
+    private list.List<int> int_vals;
+    private list.List<double> float_vals;
+    private list.List<bool> bool_vals;
+    private list.List<int32> first_child;
+    private list.List<int32> last_child;
+    private list.List<int32> child_count;
+    private list.List<int32> next_sibling;
+    private list.List<string_owned> entry_keys;
+    private list.List<int32> table_states;
+    private list.List<bool> array_is_aot;
+    private int32 root_id;
+
+    // Creates an empty document with a root table.
+    public static function create() -> TomlDocument {
+        var TomlDocument doc = TomlDocument {
+            kinds: list.list_new<int32>(32),
+            str_vals: list.list_new<string_owned>(32),
+            int_vals: list.list_new<int>(32),
+            float_vals: list.list_new<double>(32),
+            bool_vals: list.list_new<bool>(32),
+            first_child: list.list_new<int32>(32),
+            last_child: list.list_new<int32>(32),
+            child_count: list.list_new<int32>(32),
+            next_sibling: list.list_new<int32>(32),
+            entry_keys: list.list_new<string_owned>(32),
+            table_states: list.list_new<int32>(32),
+            array_is_aot: list.list_new<bool>(32),
+            root_id: TOML_NONE
+        };
+        let int32 root = doc.alloc_node(TOML_TABLE, false, 0, 0.0, "");
+        doc.set_table_state(root, 2 as int32);
+        doc.root_id = root;
+        return doc;
+    }
+
+    public int32 function root() {
+        return self.root_id;
+    }
+
+    public void function set_root(int32 node_id) {
+        if (self.valid_id(node_id) && self.kind(node_id) == TOML_TABLE) {
+            self.root_id = node_id;
+        }
+    }
+
+    public int32 function node_count() {
+        return list.list_len<int32>(&self.kinds) as int32;
+    }
+
+    int32 function alloc_node(int32 node_kind, bool bval, int ival, double fval, string sval) {
+        let int32 id = list.list_len<int32>(&self.kinds) as int32;
+        list.list_push<int32>(&self.kinds, node_kind);
+        list.list_push<string_owned>(&self.str_vals, "" + sval);
+        list.list_push<int>(&self.int_vals, ival);
+        list.list_push<double>(&self.float_vals, fval);
+        list.list_push<bool>(&self.bool_vals, bval);
+        list.list_push<int32>(&self.first_child, TOML_NONE);
+        list.list_push<int32>(&self.last_child, TOML_NONE);
+        list.list_push<int32>(&self.child_count, 0 as int32);
+        list.list_push<int32>(&self.next_sibling, TOML_NONE);
+        list.list_push<string_owned>(&self.entry_keys, "" + "");
+        list.list_push<int32>(&self.table_states, 0 as int32);
+        list.list_push<bool>(&self.array_is_aot, false);
+        return id;
+    }
+
+    public int32 function make_string(string value) {
+        return self.alloc_node(TOML_STRING, false, 0, 0.0, value);
+    }
+
+    public int32 function make_integer(int64 value) {
+        return self.alloc_node(TOML_INTEGER, false, value as int, 0.0, "");
+    }
+
+    public int32 function make_float(double value) {
+        return self.alloc_node(TOML_FLOAT, false, 0, value, "");
+    }
+
+    public int32 function make_bool(bool value) {
+        return self.alloc_node(TOML_BOOL, value, 0, 0.0, "");
+    }
+
+    // Creates a date/time node with pre-validated TOML text. Use one of the
+    // date/time kind constants; the parser uses this internally as well.
+    public int32 function make_datetime_text(int32 date_kind, string raw) {
+        if (date_kind < TOML_DATETIME || date_kind > TOML_LOCAL_TIME) {
+            return TOML_NONE;
+        }
+        let int32 id = self.alloc_node(date_kind, false, 0, 0.0, raw);
+        return id;
+    }
+
+    public int32 function make_array() {
+        return self.alloc_node(TOML_ARRAY, false, 0, 0.0, "");
+    }
+
+    public int32 function make_aot_array() {
+        let int32 id = self.alloc_node(TOML_ARRAY, false, 0, 0.0, "");
+        list.list_set<bool>(&self.array_is_aot, id as int, true);
+        return id;
+    }
+
+    public int32 function make_table() {
+        let int32 id = self.alloc_node(TOML_TABLE, false, 0, 0.0, "");
+        list.list_set<int32>(&self.table_states, id as int, 2 as int32);
+        return id;
+    }
+
+    public int32 function make_table_with_state(int32 state) {
+        let int32 id = self.alloc_node(TOML_TABLE, false, 0, 0.0, "");
+        list.list_set<int32>(&self.table_states, id as int, state);
+        return id;
+    }
+
+    public int32 function table_state(int32 id) {
+        if (!self.valid_id(id)) {
+            return 0 as int32;
+        }
+        return list.list_get<int32>(&self.table_states, id as int);
+    }
+
+    public void function set_table_state(int32 id, int32 state) {
+        if (self.valid_id(id)) {
+            list.list_set<int32>(&self.table_states, id as int, state);
+        }
+    }
+
+    public bool function is_aot(int32 id) {
+        if (!self.valid_id(id)) {
+            return false;
+        }
+        return list.list_get<bool>(&self.array_is_aot, id as int);
+    }
+
+    public bool function is_array_of_tables(int32 id) {
+        return self.kind(id) == TOML_ARRAY && self.is_aot(id);
+    }
+
+    public bool function array_push(int32 arr_id, int32 child_id) {
+        if (!self.valid_id(arr_id) || !self.valid_id(child_id)) {
+            return false;
+        }
+        if (self.kind(arr_id) != TOML_ARRAY) {
+            return false;
+        }
+        list.list_set<int32>(&self.next_sibling, child_id as int, TOML_NONE);
+        let int32 last = list.list_get<int32>(&self.last_child, arr_id as int);
+        if (last == TOML_NONE) {
+            list.list_set<int32>(&self.first_child, arr_id as int, child_id);
+        } else {
+            list.list_set<int32>(&self.next_sibling, last as int, child_id);
+        }
+        list.list_set<int32>(&self.last_child, arr_id as int, child_id);
+        let int32 cur_len = list.list_get<int32>(&self.child_count, arr_id as int);
+        list.list_set<int32>(&self.child_count, arr_id as int, cur_len + (1 as int32));
+        return true;
+    }
+
+    public int32 function find_key(int32 table_id, string key) {
+        if (!self.valid_id(table_id) || self.kind(table_id) != TOML_TABLE) {
+            return TOML_NONE;
+        }
+        var int32 cur = list.list_get<int32>(&self.first_child, table_id as int);
+        while (cur != TOML_NONE) {
+            if (string.at(&self.entry_keys, cur as int) == key) {
+                return cur;
+            }
+            cur = list.list_get<int32>(&self.next_sibling, cur as int);
+        }
+        return TOML_NONE;
+    }
+
+    // Inserts a new key. Returns false when the key already exists, when the
+    // parent is not a table, or when a handle is invalid.
+    public bool function insert_key(int32 table_id, string key, int32 child_id) {
+        if (!self.valid_id(table_id) || !self.valid_id(child_id)) {
+            return false;
+        }
+        if (self.kind(table_id) != TOML_TABLE) {
+            return false;
+        }
+        if (self.find_key(table_id, key) != TOML_NONE) {
+            return false;
+        }
+        list.list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
+        list.list_set<int32>(&self.next_sibling, child_id as int, TOML_NONE);
+        let int32 last = list.list_get<int32>(&self.last_child, table_id as int);
+        if (last == TOML_NONE) {
+            list.list_set<int32>(&self.first_child, table_id as int, child_id);
+        } else {
+            list.list_set<int32>(&self.next_sibling, last as int, child_id);
+        }
+        list.list_set<int32>(&self.last_child, table_id as int, child_id);
+        let int32 cur_len = list.list_get<int32>(&self.child_count, table_id as int);
+        list.list_set<int32>(&self.child_count, table_id as int, cur_len + (1 as int32));
+        return true;
+    }
+
+    // Sets `key` in table `table_id`. An existing key keeps its position and
+    // receives the new value; a new key is appended. Returns false on a bad
+    // parent or child handle.
+    public bool function table_set(int32 table_id, string key, int32 child_id) {
+        if (!self.valid_id(table_id) || !self.valid_id(child_id)) {
+            return false;
+        }
+        if (self.kind(table_id) != TOML_TABLE) {
+            return false;
+        }
+        let int32 existing = self.find_key(table_id, key);
+        if (existing == TOML_NONE) {
+            return self.insert_key(table_id, key, child_id);
+        }
+        var int32 prev = TOML_NONE;
+        var int32 cur = list.list_get<int32>(&self.first_child, table_id as int);
+        while (cur != TOML_NONE) {
+            if (string.at(&self.entry_keys, cur as int) == key) {
+                let int32 next = list.list_get<int32>(&self.next_sibling, cur as int);
+                list.list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
+                list.list_set<int32>(&self.next_sibling, child_id as int, next);
+                if (prev == TOML_NONE) {
+                    list.list_set<int32>(&self.first_child, table_id as int, child_id);
+                } else {
+                    list.list_set<int32>(&self.next_sibling, prev as int, child_id);
+                }
+                if (list.list_get<int32>(&self.last_child, table_id as int) == cur) {
+                    list.list_set<int32>(&self.last_child, table_id as int, child_id);
+                }
+                return true;
+            }
+            prev = cur;
+            cur = list.list_get<int32>(&self.next_sibling, cur as int);
+        }
+        return false;
+    }
+
+    // Removes `key` from table `table_id`. The node stays in the pool but is no
+    // longer reachable from the table.
+    public bool function table_remove(int32 table_id, string key) {
+        if (!self.is_table(table_id)) {
+            return false;
+        }
+        var int32 prev = TOML_NONE;
+        var int32 cur = list.list_get<int32>(&self.first_child, table_id as int);
+        while (cur != TOML_NONE) {
+            if (string.at(&self.entry_keys, cur as int) == key) {
+                let int32 next = list.list_get<int32>(&self.next_sibling, cur as int);
+                if (prev == TOML_NONE) {
+                    list.list_set<int32>(&self.first_child, table_id as int, next);
+                } else {
+                    list.list_set<int32>(&self.next_sibling, prev as int, next);
+                }
+                if (list.list_get<int32>(&self.last_child, table_id as int) == cur) {
+                    list.list_set<int32>(&self.last_child, table_id as int, prev);
+                }
+                list.list_set<int32>(&self.next_sibling, cur as int, TOML_NONE);
+                let int32 cur_len = list.list_get<int32>(&self.child_count, table_id as int);
+                list.list_set<int32>(&self.child_count, table_id as int, cur_len - (1 as int32));
+                return true;
+            }
+            prev = cur;
+            cur = list.list_get<int32>(&self.next_sibling, cur as int);
+        }
+        return false;
+    }
+
+    bool function valid_id(int32 id) {
+        return id >= (0 as int32) && (id as int) < list.list_len<int32>(&self.kinds);
+    }
+
+    public int32 function kind(int32 id) {
+        if (!self.valid_id(id)) {
+            return TOML_NONE;
+        }
+        return list.list_get<int32>(&self.kinds, id as int);
+    }
+
+    public bool function is_string(int32 id) {
+        return self.kind(id) == TOML_STRING;
+    }
+
+    public bool function is_integer(int32 id) {
+        return self.kind(id) == TOML_INTEGER;
+    }
+
+    public bool function is_float(int32 id) {
+        return self.kind(id) == TOML_FLOAT;
+    }
+
+    public bool function is_bool(int32 id) {
+        return self.kind(id) == TOML_BOOL;
+    }
+
+    public bool function is_datetime(int32 id) {
+        let int32 k = self.kind(id);
+        return k >= TOML_DATETIME && k <= TOML_LOCAL_TIME;
+    }
+
+    public bool function is_array(int32 id) {
+        return self.kind(id) == TOML_ARRAY;
+    }
+
+    public bool function is_table(int32 id) {
+        return self.kind(id) == TOML_TABLE;
+    }
+
+    public string function as_string(int32 id) {
+        if (!self.is_string(id)) {
+            return "";
+        }
+        return string.at(&self.str_vals, id as int);
+    }
+
+    // Raw text of a string or date/time node, or "" for other kinds.
+    public string function text_of(int32 id) {
+        let int32 k = self.kind(id);
+        if (k == TOML_STRING || (k >= TOML_DATETIME && k <= TOML_LOCAL_TIME)) {
+            return string.at(&self.str_vals, id as int);
+        }
+        return "";
+    }
+
+    public int64 function as_integer(int32 id) {
+        if (!self.is_integer(id)) {
+            return 0 as int64;
+        }
+        return list.list_get<int>(&self.int_vals, id as int) as int64;
+    }
+
+    public double function as_float(int32 id) {
+        if (!self.is_float(id)) {
+            return 0.0;
+        }
+        return list.list_get<double>(&self.float_vals, id as int);
+    }
+
+    public bool function as_bool(int32 id) {
+        if (!self.is_bool(id)) {
+            return false;
+        }
+        return list.list_get<bool>(&self.bool_vals, id as int);
+    }
+
+    public TomlDateTime function as_datetime(int32 id) {
+        if (!self.is_datetime(id)) {
+            return datetime_from_text("");
+        }
+        return datetime_from_text(string.at(&self.str_vals, id as int));
+    }
+
+    public int32 function len(int32 id) {
+        let int32 k = self.kind(id);
+        if (k == TOML_ARRAY || k == TOML_TABLE) {
+            return list.list_get<int32>(&self.child_count, id as int);
+        }
+        if (k == TOML_STRING) {
+            return string.at(&self.str_vals, id as int).length as int32;
+        }
+        return 0 as int32;
+    }
+
+    public int32 function first_child_of(int32 id) {
+        if (!self.valid_id(id)) {
+            return TOML_NONE;
+        }
+        return list.list_get<int32>(&self.first_child, id as int);
+    }
+
+    public int32 function last_child_of(int32 id) {
+        if (!self.valid_id(id)) {
+            return TOML_NONE;
+        }
+        return list.list_get<int32>(&self.last_child, id as int);
+    }
+
+    public int32 function next_sibling_of(int32 id) {
+        if (!self.valid_id(id)) {
+            return TOML_NONE;
+        }
+        return list.list_get<int32>(&self.next_sibling, id as int);
+    }
+
+    public string function entry_key(int32 id) {
+        if (!self.valid_id(id)) {
+            return "";
+        }
+        return string.at(&self.entry_keys, id as int);
+    }
+
+    public int32 function get(int32 table_id, string key) {
+        return self.find_key(table_id, key);
+    }
+
+    public bool function has_key(int32 table_id, string key) {
+        return self.find_key(table_id, key) != TOML_NONE;
+    }
+
+    public int32 function at(int32 container_id, int32 index) {
+        let int32 k = self.kind(container_id);
+        if ((k != TOML_ARRAY && k != TOML_TABLE) || index < (0 as int32)) {
+            return TOML_NONE;
+        }
+        var int32 cur = list.list_get<int32>(&self.first_child, container_id as int);
+        var int32 i = 0 as int32;
+        while (cur != TOML_NONE) {
+            if (i == index) {
+                return cur;
+            }
+            cur = list.list_get<int32>(&self.next_sibling, cur as int);
+            i = i + (1 as int32);
+        }
+        return TOML_NONE;
+    }
+
+    public string function key_at(int32 table_id, int32 index) {
+        let int32 child = self.at(table_id, index);
+        if (child == TOML_NONE) {
+            return "";
+        }
+        return string.at(&self.entry_keys, child as int);
+    }
+}
+
+struct ParseState {
+    public int pos;
+    public int len;
+    public int32 line;
+    public int32 col;
+    public int32 depth;
+    public int32 max_depth;
+    public bool failed;
+    public int32 err_line;
+    public int32 err_col;
+    public string_owned err_msg;
+}
+
+void function fail_at(borrow mut ptr ParseState st, string msg) {
+    if (!(*st).failed) {
+        (*st).failed = true;
+        (*st).err_line = (*st).line;
+        (*st).err_col = (*st).col;
+        (*st).err_msg = "" + msg;
+    }
+}
+
+char function advance_char(string src, borrow mut ptr ParseState st) {
+    let char c = src[(*st).pos];
+    (*st).pos = (*st).pos + 1;
+    if (c == '\n') {
+        (*st).line = (*st).line + (1 as int32);
+        (*st).col = 1 as int32;
+    } else {
+        (*st).col = (*st).col + (1 as int32);
+    }
+    return c;
+}
+
+void function skip_ws(string src, borrow mut ptr ParseState st) {
+    while ((*st).pos < (*st).len) {
+        let char c = src[(*st).pos];
+        if (c == ' ' || c == '\t') {
+            advance_char(src, st);
+        } else {
+            break;
+        }
+    }
+}
+
+// Consumes a comment that starts at '#', validating that it contains no
+// disallowed control characters. The newline that ends it is left in place.
+void function skip_comment(string src, borrow mut ptr ParseState st) {
+    if ((*st).pos >= (*st).len || src[(*st).pos] != '#') {
+        return;
+    }
+    while ((*st).pos < (*st).len) {
+        let char c = src[(*st).pos];
+        if (c == '\n' || c == '\r') {
+            break;
+        }
+        let int code = (c as int) & 255;
+        if ((code < 32 && code != 9) || code == 127) {
+            fail_at(st, "control character is not permitted in a comment");
+            return;
+        }
+        advance_char(src, st);
+    }
+}
+
+void function skip_ws_newlines(string src, borrow mut ptr ParseState st) {
+    while ((*st).pos < (*st).len) {
+        let char c = src[(*st).pos];
+        if (c == ' ' || c == '\t' || c == '\n') {
+            advance_char(src, st);
+        } else if (c == '\r') {
+            if ((*st).pos + 1 < (*st).len && src[(*st).pos + 1] == '\n') {
+                advance_char(src, st);
+                advance_char(src, st);
+            } else {
+                fail_at(st, "bare carriage return is not a valid newline");
+                return;
+            }
+        } else if (c == '#') {
+            skip_comment(src, st);
+            if ((*st).failed) {
+                return;
+            }
+        } else {
+            break;
+        }
+    }
+}
+
+int function read_hex_scalar(string src, borrow mut ptr ParseState st, int count) {
+    var int value = 0;
+    var int i = 0;
+    while (i < count) {
+        if ((*st).pos >= (*st).len) {
+            fail_at(st, "incomplete Unicode escape");
+            return 0 - 1;
+        }
+        let char c = advance_char(src, st);
+        let int d = text_codec.hex_value(c);
+        if (d < 0) {
+            fail_at(st, "invalid hexadecimal digit in Unicode escape");
+            return 0 - 1;
+        }
+        value = (value << 4) | d;
+        i = i + 1;
+    }
+    if (value > 1114111) {
+        fail_at(st, "Unicode escape is above U+10FFFF");
+        return 0 - 1;
+    }
+    if (value >= 55296 && value <= 57343) {
+        fail_at(st, "Unicode escape is a surrogate code point");
+        return 0 - 1;
+    }
+    if (value == 0) {
+        fail_at(st, "U+0000 is not permitted in a TOML string");
+        return 0 - 1;
+    }
+    return value;
+}
+
+// Decodes one escape after the backslash has been consumed.
+void function append_toml_escape(string src, borrow mut ptr ParseState st, borrow mut ptr byte sb) {
+    if ((*st).pos >= (*st).len) {
+        fail_at(st, "unterminated escape sequence");
+        return;
+    }
+    let char esc = advance_char(src, st);
+    if (esc == 'b') {
+        text_codec.append_byte(sb, 8);
+    } else if (esc == 't') {
+        text_codec.append_byte(sb, 9);
+    } else if (esc == 'n') {
+        text_codec.append_byte(sb, 10);
+    } else if (esc == 'f') {
+        text_codec.append_byte(sb, 12);
+    } else if (esc == 'r') {
+        text_codec.append_byte(sb, 13);
+    } else if (esc == '"') {
+        text_codec.append_byte(sb, 34);
+    } else if (esc == '\\') {
+        text_codec.append_byte(sb, 92);
+    } else if (esc == 'u') {
+        let int cp = read_hex_scalar(src, st, 4);
+        if (!(*st).failed) {
+            text_codec.append_utf8_codepoint(sb, cp);
+        }
+    } else if (esc == 'U') {
+        let int cp = read_hex_scalar(src, st, 8);
+        if (!(*st).failed) {
+            text_codec.append_utf8_codepoint(sb, cp);
+        }
+    } else {
+        fail_at(st, "invalid escape sequence in basic string");
+    }
+}
+
+// Parses a single-line basic string. `(*st).pos` must be at the opening quote.
+string_owned function parse_basic_string(string src, borrow mut ptr ParseState st) {
+    advance_char(src, st);
+    var sb = string_builder.new();
+    while ((*st).pos < (*st).len) {
+        let char c = src[(*st).pos];
+        if (c == '"') {
+            advance_char(src, st);
+            return string_builder.build(sb);
+        }
+        if (c == '\\') {
+            advance_char(src, st);
+            append_toml_escape(src, st, sb);
+            if ((*st).failed) {
+                return "" + "";
+            }
+        } else {
+            let int code = (c as int) & 255;
+            if (c == '\n' || c == '\r') {
+                fail_at(st, "newline in single-line basic string");
+                return "" + "";
+            }
+            if ((code < 32 && code != 9) || code == 127) {
+                fail_at(st, "control character is not permitted in a string");
+                return "" + "";
+            }
+            advance_char(src, st);
+            text_codec.append_byte(sb, code);
+        }
+    }
+    fail_at(st, "unterminated basic string");
+    return "" + "";
+}
+
+// Parses a single-line literal string. `(*st).pos` must be at the opening quote.
+string_owned function parse_literal_string(string src, borrow mut ptr ParseState st) {
+    advance_char(src, st);
+    var sb = string_builder.new();
+    while ((*st).pos < (*st).len) {
+        let char c = src[(*st).pos];
+        if (c == '\'') {
+            advance_char(src, st);
+            return string_builder.build(sb);
+        }
+        let int code = (c as int) & 255;
+        if (c == '\n' || c == '\r') {
+            fail_at(st, "newline in single-line literal string");
+            return "" + "";
+        }
+        if ((code < 32 && code != 9) || code == 127) {
+            fail_at(st, "control character is not permitted in a literal string");
+            return "" + "";
+        }
+        advance_char(src, st);
+        text_codec.append_byte(sb, code);
+    }
+    fail_at(st, "unterminated literal string");
+    return "" + "";
+}
+
+void function trim_opening_newline(string src, borrow mut ptr ParseState st) {
+    if ((*st).pos < (*st).len && src[(*st).pos] == '\n') {
+        advance_char(src, st);
+    } else if ((*st).pos + 1 < (*st).len && src[(*st).pos] == '\r' && src[(*st).pos + 1] == '\n') {
+        advance_char(src, st);
+        advance_char(src, st);
+    }
+}
+
+// Counts consecutive quote characters from the current position.
+int function count_quotes(string src, borrow mut ptr ParseState st, char quote) {
+    var int n = 0;
+    while ((*st).pos + n < (*st).len && src[(*st).pos + n] == quote) {
+        n = n + 1;
+    }
+    return n;
+}
+
+// Consumes the trim after a line-ending backslash in a multiline basic string.
+void function consume_line_ending_backslash(string src, borrow mut ptr ParseState st) {
+    while ((*st).pos < (*st).len) {
+        let char c = src[(*st).pos];
+        if (c == ' ' || c == '\t') {
+            advance_char(src, st);
+        } else {
+            break;
+        }
+    }
+    if ((*st).pos >= (*st).len) {
+        fail_at(st, "line-ending backslash has no following newline");
+        return;
+    }
+    if (src[(*st).pos] == '\n') {
+        advance_char(src, st);
+    } else if (src[(*st).pos] == '\r' && (*st).pos + 1 < (*st).len && src[(*st).pos + 1] == '\n') {
+        advance_char(src, st);
+        advance_char(src, st);
+    } else {
+        fail_at(st, "line-ending backslash has no following newline");
+        return;
+    }
+    while ((*st).pos < (*st).len) {
+        let char c = src[(*st).pos];
+        if (c == ' ' || c == '\t' || c == '\n') {
+            advance_char(src, st);
+        } else if (c == '\r') {
+            if ((*st).pos + 1 < (*st).len && src[(*st).pos + 1] == '\n') {
+                advance_char(src, st);
+                advance_char(src, st);
+            } else {
+                fail_at(st, "bare carriage return is not a valid newline");
+                return;
+            }
+        } else {
+            break;
+        }
+    }
+}
+
+// Parses a multiline basic string. `(*st).pos` is at the first of three quotes.
+string_owned function parse_multiline_basic_string(string src, borrow mut ptr ParseState st) {
+    advance_char(src, st);
+    advance_char(src, st);
+    advance_char(src, st);
+    trim_opening_newline(src, st);
+    var sb = string_builder.new();
+    while ((*st).pos < (*st).len) {
+        let char c = src[(*st).pos];
+        if (c == '"') {
+            let int nq = count_quotes(src, st, '"');
+            if (nq >= 3) {
+                if (nq > 5) {
+                    fail_at(st, "too many consecutive quotes in multiline basic string");
+                    return "" + "";
+                }
+                var int extra = nq - 3;
+                while (extra > 0) {
+                    advance_char(src, st);
+                    text_codec.append_byte(sb, 34);
+                    extra = extra - 1;
+                }
+                advance_char(src, st);
+                advance_char(src, st);
+                advance_char(src, st);
+                return string_builder.build(sb);
+            }
+            advance_char(src, st);
+            text_codec.append_byte(sb, 34);
+        } else if (c == '\\') {
+            advance_char(src, st);
+            var bool line_ending = false;
+            if ((*st).pos < (*st).len) {
+                let char nxt = src[(*st).pos];
+                if (nxt == ' ' || nxt == '\t' || nxt == '\n' || nxt == '\r') {
+                    line_ending = true;
+                }
+            }
+            if (line_ending) {
+                consume_line_ending_backslash(src, st);
+                if ((*st).failed) {
+                    return "" + "";
+                }
+            } else {
+                append_toml_escape(src, st, sb);
+                if ((*st).failed) {
+                    return "" + "";
+                }
+            }
+        } else if (c == '\r') {
+            if ((*st).pos + 1 < (*st).len && src[(*st).pos + 1] == '\n') {
+                advance_char(src, st);
+                advance_char(src, st);
+                text_codec.append_byte(sb, 13);
+                text_codec.append_byte(sb, 10);
+            } else {
+                fail_at(st, "bare carriage return is not a valid newline");
+                return "" + "";
+            }
+        } else {
+            let int code = (c as int) & 255;
+            if ((code < 32 && code != 9 && code != 10) || code == 127) {
+                fail_at(st, "control character is not permitted in a multiline string");
+                return "" + "";
+            }
+            advance_char(src, st);
+            text_codec.append_byte(sb, code);
+        }
+    }
+    fail_at(st, "unterminated multiline basic string");
+    return "" + "";
+}
+
+// Parses a multiline literal string. `(*st).pos` is at the first of three quotes.
+string_owned function parse_multiline_literal_string(string src, borrow mut ptr ParseState st) {
+    advance_char(src, st);
+    advance_char(src, st);
+    advance_char(src, st);
+    trim_opening_newline(src, st);
+    var sb = string_builder.new();
+    while ((*st).pos < (*st).len) {
+        let char c = src[(*st).pos];
+        if (c == '\'') {
+            let int nq = count_quotes(src, st, '\'');
+            if (nq >= 3) {
+                if (nq > 5) {
+                    fail_at(st, "too many consecutive quotes in multiline literal string");
+                    return "" + "";
+                }
+                var int extra = nq - 3;
+                while (extra > 0) {
+                    advance_char(src, st);
+                    text_codec.append_byte(sb, 39);
+                    extra = extra - 1;
+                }
+                advance_char(src, st);
+                advance_char(src, st);
+                advance_char(src, st);
+                return string_builder.build(sb);
+            }
+            advance_char(src, st);
+            text_codec.append_byte(sb, 39);
+        } else if (c == '\r') {
+            if ((*st).pos + 1 < (*st).len && src[(*st).pos + 1] == '\n') {
+                advance_char(src, st);
+                advance_char(src, st);
+                text_codec.append_byte(sb, 13);
+                text_codec.append_byte(sb, 10);
+            } else {
+                fail_at(st, "bare carriage return is not a valid newline");
+                return "" + "";
+            }
+        } else {
+            let int code = (c as int) & 255;
+            if ((code < 32 && code != 9 && code != 10) || code == 127) {
+                fail_at(st, "control character is not permitted in a multiline literal string");
+                return "" + "";
+            }
+            advance_char(src, st);
+            text_codec.append_byte(sb, code);
+        }
+    }
+    fail_at(st, "unterminated multiline literal string");
+    return "" + "";
+}
+
+bool function is_bare_key_char(char c) {
+    let int code = (c as int) & 255;
+    return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) ||
+        (code >= 48 && code <= 57) || code == 95 || code == 45;
+}
+
+void function parse_dotted_key(string src, borrow mut ptr ParseState st, borrow mut ptr list.List<string_owned> path) {
+    while (true) {
+        skip_ws(src, st);
+        if ((*st).pos >= (*st).len) {
+            fail_at(st, "expected key");
+            return;
+        }
+        let char c = src[(*st).pos];
+        if (c == '"') {
+            let string_owned key = parse_basic_string(src, st);
+            if ((*st).failed) {
+                return;
+            }
+            list.list_push<string_owned>(path, key);
+        } else if (c == '\'') {
+            let string_owned key = parse_literal_string(src, st);
+            if ((*st).failed) {
+                return;
+            }
+            list.list_push<string_owned>(path, key);
+        } else {
+            let int start = (*st).pos;
+            while ((*st).pos < (*st).len && is_bare_key_char(src[(*st).pos])) {
+                advance_char(src, st);
+            }
+            if ((*st).pos == start) {
+                fail_at(st, "expected key");
+                return;
+            }
+            list.list_push<string_owned>(path, string.slice(src, start, (*st).pos));
+        }
+        skip_ws(src, st);
+        if ((*st).pos < (*st).len && src[(*st).pos] == '.') {
+            advance_char(src, st);
+        } else {
+            return;
+        }
+    }
+}
+
+int function digit_in_base(char c, int base) {
+    let int code = (c as int) & 255;
+    var int value = 0 - 1;
+    if (code >= 48 && code <= 57) {
+        value = code - 48;
+    } else if (code >= 97 && code <= 102) {
+        value = code - 87;
+    } else if (code >= 65 && code <= 70) {
+        value = code - 55;
+    }
+    if (value < 0 || value >= base) {
+        return 0 - 1;
+    }
+    return value;
+}
+
+bool function has_float_marker(string token) {
+    var int i = 0;
+    while (i < token.length) {
+        let char c = token[i];
+        if (c == '.' || c == 'e' || c == 'E') {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// Parses a TOML integer token (decimal, 0x, 0o or 0b) into signed 64 bits.
+bool function parse_integer_token(string token, borrow mut ptr int64 out) {
+    let int n = token.length;
+    if (n == 0) {
+        return false;
+    }
+    var int i = 0;
+    var bool negative = false;
+    if (token[i] == '+' || token[i] == '-') {
+        negative = token[i] == '-';
+        i = i + 1;
+    }
+    if (i >= n) {
+        return false;
+    }
+    var int base = 10;
+    var int digit_start = i;
+    if (token[i] == '0' && i + 1 < n) {
+        let char p = token[i + 1];
+        if (p == 'x') {
+            base = 16;
+            i = i + 2;
+        } else if (p == 'o') {
+            base = 8;
+            i = i + 2;
+        } else if (p == 'b') {
+            base = 2;
+            i = i + 2;
+        }
+    }
+    digit_start = i;
+    if (i >= n) {
+        return false;
+    }
+    let uint64 positive_limit = 9223372036854775807 as uint64;
+    let uint64 negative_limit = 9223372036854775808 as uint64;
+    let uint64 limit = negative ? negative_limit : positive_limit;
+    var uint64 acc = 0 as uint64;
+    var int digits = 0;
+    var bool prev_digit = false;
+    while (i < n) {
+        let char c = token[i];
+        if (c == '_') {
+            if (!prev_digit || i + 1 >= n) {
+                return false;
+            }
+            let int next_d = digit_in_base(token[i + 1], base);
+            if (next_d < 0) {
+                return false;
+            }
+            prev_digit = false;
+            i = i + 1;
+        } else {
+            let int d = digit_in_base(c, base);
+            if (d < 0) {
+                return false;
+            }
+            let uint64 ud = d as uint64;
+            if (acc > (limit - ud) / (base as uint64)) {
+                return false;
+            }
+            acc = acc * (base as uint64) + ud;
+            digits = digits + 1;
+            prev_digit = true;
+            i = i + 1;
+        }
+    }
+    if (digits == 0 || !prev_digit) {
+        return false;
+    }
+    if (base == 10 && digits > 1 && token[digit_start] == '0') {
+        return false;
+    }
+    if (negative) {
+        (*out) = ((0 as uint64) - acc) as int64;
+    } else {
+        (*out) = acc as int64;
+    }
+    return true;
+}
+
+// Scans one digit run that may contain single underscores between digits.
+// Returns the end position or -1 when the run is empty or malformed.
+int function scan_float_digits(string s, int start) {
+    var int i = start;
+    var int digits = 0;
+    var bool prev_digit = false;
+    while (i < s.length) {
+        let char c = s[i];
+        if (text_codec.is_digit(c)) {
+            digits = digits + 1;
+            prev_digit = true;
+            i = i + 1;
+        } else if (c == '_') {
+            if (!prev_digit || i + 1 >= s.length || !text_codec.is_digit(s[i + 1])) {
+                return 0 - 1;
+            }
+            prev_digit = false;
+            i = i + 1;
+        } else {
+            break;
+        }
+    }
+    if (digits == 0 || !prev_digit) {
+        return 0 - 1;
+    }
+    return i;
+}
+
+// Validates TOML float syntax (finite decimal form). Special values inf and
+// nan are handled by the caller.
+bool function valid_float_token(string token) {
+    let int n = token.length;
+    if (n == 0) {
+        return false;
+    }
+    var int i = 0;
+    if (token[i] == '+' || token[i] == '-') {
+        i = i + 1;
+    }
+    let int before_start = i;
+    let int before_end = scan_float_digits(token, i);
+    if (before_end < 0) {
+        return false;
+    }
+    var int before_digits = 0;
+    var int k = before_start;
+    while (k < before_end) {
+        if (token[k] != '_') {
+            before_digits = before_digits + 1;
+        }
+        k = k + 1;
+    }
+    if (before_digits > 1 && token[before_start] == '0') {
+        return false;
+    }
+    i = before_end;
+    var bool had_fraction = false;
+    var bool had_exponent = false;
+    if (i < n && token[i] == '.') {
+        had_fraction = true;
+        i = i + 1;
+        let int after_end = scan_float_digits(token, i);
+        if (after_end < 0) {
+            return false;
+        }
+        i = after_end;
+    }
+    if (i < n && (token[i] == 'e' || token[i] == 'E')) {
+        had_exponent = true;
+        i = i + 1;
+        if (i < n && (token[i] == '+' || token[i] == '-')) {
+            i = i + 1;
+        }
+        let int exp_end = scan_float_digits(token, i);
+        if (exp_end < 0) {
+            return false;
+        }
+        i = exp_end;
+    }
+    if (i != n) {
+        return false;
+    }
+    return had_fraction || had_exponent;
+}
+
+bool function token_is_special_float(string token) {
+    var int i = 0;
+    if (token.length > 0 && (token[0] == '+' || token[0] == '-')) {
+        i = 1;
+    }
+    let int rest = token.length - i;
+    if (rest != 3) {
+        return false;
+    }
+    let string_owned tail = string.slice(token, i, token.length);
+    return tail == "inf" || tail == "nan";
+}
+
+int32 function parse_scalar_value(string token, borrow mut ptr TomlDocument doc, borrow mut ptr ParseState st) {
+    if (token.length == 0) {
+        fail_at(st, "expected a value");
+        return TOML_NONE;
+    }
+    if (token == "true") {
+        return (*doc).make_bool(true);
+    }
+    if (token == "false") {
+        return (*doc).make_bool(false);
+    }
+    var TomlDateTime dt = TomlDateTime {
+        year: 0 as int32,
+        month: 0 as int32,
+        day: 0 as int32,
+        hour: 0 as int32,
+        minute: 0 as int32,
+        second: 0 as int32,
+        nanosecond: 0 as int32,
+        has_date: false,
+        has_time: false,
+        has_offset: false,
+        offset_minutes: 0 as int32
+    };
+    let int32 dt_kind = parse_datetime_parts(token, &dt);
+    if (dt_kind != TOML_NONE) {
+        return (*doc).make_datetime_text(dt_kind, token);
+    }
+    if (token_is_special_float(token)) {
+        let double special = string.to_float(token);
+        return (*doc).make_float(special);
+    }
+    var int start = 0;
+    if (token[0] == '+' || token[0] == '-') {
+        start = 1;
+    }
+    var bool prefixed = false;
+    if (start + 1 < token.length && token[start] == '0') {
+        let char p = token[start + 1];
+        if (p == 'x' || p == 'o' || p == 'b') {
+            prefixed = true;
+        }
+    }
+    if (!prefixed && has_float_marker(token)) {
+        if (!valid_float_token(token)) {
+            fail_at(st, "invalid floating-point value");
+            return TOML_NONE;
+        }
+        let double value = string.to_float(token);
+        return (*doc).make_float(value);
+    }
+    var int64 int_value = 0 as int64;
+    if (parse_integer_token(token, &int_value)) {
+        return (*doc).make_integer(int_value);
+    }
+    fail_at(st, "invalid value token (not a valid string, number, date/time, array or table)");
+    return TOML_NONE;
+}
+
+int32 function parse_array_value(string src, borrow mut ptr ParseState st, borrow mut ptr TomlDocument doc) {
+    if ((*st).depth >= (*st).max_depth) {
+        fail_at(st, "maximum TOML nesting depth exceeded");
+        return TOML_NONE;
+    }
+    advance_char(src, st);
+    (*st).depth = (*st).depth + (1 as int32);
+    let int32 arr = (*doc).make_array();
+    while (true) {
+        skip_ws_newlines(src, st);
+        if ((*st).failed) {
+            return TOML_NONE;
+        }
+        if ((*st).pos >= (*st).len) {
+            fail_at(st, "unterminated array");
+            return TOML_NONE;
+        }
+        if (src[(*st).pos] == ']') {
+            advance_char(src, st);
+            (*st).depth = (*st).depth - (1 as int32);
+            return arr;
+        }
+        let int32 item = parse_value(src, st, doc);
+        if ((*st).failed) {
+            return TOML_NONE;
+        }
+        (*doc).array_push(arr, item);
+        skip_ws_newlines(src, st);
+        if ((*st).pos >= (*st).len) {
+            fail_at(st, "unterminated array");
+            return TOML_NONE;
+        }
+        let char c = src[(*st).pos];
+        if (c == ',') {
+            advance_char(src, st);
+            skip_ws_newlines(src, st);
+            if ((*st).pos < (*st).len && src[(*st).pos] == ']') {
+                advance_char(src, st);
+                (*st).depth = (*st).depth - (1 as int32);
+                return arr;
+            }
+        } else if (c == ']') {
+            advance_char(src, st);
+            (*st).depth = (*st).depth - (1 as int32);
+            return arr;
+        } else {
+            fail_at(st, "expected ',' or ']' in array");
+            return TOML_NONE;
+        }
+    }
+    return arr;
+}
+
+void function insert_dotted_key(
+    borrow mut ptr TomlDocument doc,
+    int32 table_id,
+    borrow ptr list.List<string_owned> path,
+    int32 value_id,
+    borrow mut ptr ParseState st
+) {
+    var int32 cur = table_id;
+    let int count = list.list_len<string_owned>(path);
+    var int i = 0;
+    while (i < count - 1) {
+        let string key = string.at(path, i);
+        let int32 existing = (*doc).find_key(cur, key);
+        if (existing == TOML_NONE) {
+            let int32 child = (*doc).make_table_with_state(3 as int32);
+            (*doc).insert_key(cur, key, child);
+            cur = child;
+        } else if ((*doc).kind(existing) == TOML_TABLE) {
+            let int32 state = (*doc).table_state(existing);
+            if (state == (4 as int32) || state == (2 as int32)) {
+                fail_at(st, "cannot add dotted keys to an already defined table");
+                return;
+            }
+            cur = existing;
+        } else {
+            fail_at(st, "dotted key crosses a non-table value");
+            return;
+        }
+        i = i + 1;
+    }
+    let string last_key = string.at(path, count - 1);
+    if ((*doc).find_key(cur, last_key) != TOML_NONE) {
+        fail_at(st, "duplicate key");
+        return;
+    }
+    (*doc).insert_key(cur, last_key, value_id);
+}
+
+int32 function parse_inline_table_value(string src, borrow mut ptr ParseState st, borrow mut ptr TomlDocument doc) {
+    if ((*st).depth >= (*st).max_depth) {
+        fail_at(st, "maximum TOML nesting depth exceeded");
+        return TOML_NONE;
+    }
+    advance_char(src, st);
+    (*st).depth = (*st).depth + (1 as int32);
+    let int32 table = (*doc).make_table_with_state(4 as int32);
+    skip_ws(src, st);
+    if ((*st).pos < (*st).len && src[(*st).pos] == '}') {
+        advance_char(src, st);
+        (*st).depth = (*st).depth - (1 as int32);
+        return table;
+    }
+    var list.List<string_owned> key_path = list.list_new<string_owned>(2);
+    while (true) {
+        list.list_clear<string_owned>(&key_path);
+        skip_ws(src, st);
+        if ((*st).pos >= (*st).len) {
+            fail_at(st, "unterminated inline table");
+            return TOML_NONE;
+        }
+        if (src[(*st).pos] == '\n' || src[(*st).pos] == '\r') {
+            fail_at(st, "newline is not allowed in an inline table");
+            return TOML_NONE;
+        }
+        parse_dotted_key(src, st, &key_path);
+        if ((*st).failed) {
+            return TOML_NONE;
+        }
+        skip_ws(src, st);
+        if ((*st).pos >= (*st).len || src[(*st).pos] != '=') {
+            fail_at(st, "expected '=' after inline-table key");
+            return TOML_NONE;
+        }
+        advance_char(src, st);
+        skip_ws(src, st);
+        let int32 value = parse_value(src, st, doc);
+        if ((*st).failed) {
+            return TOML_NONE;
+        }
+        insert_dotted_key(doc, table, &key_path, value, st);
+        if ((*st).failed) {
+            return TOML_NONE;
+        }
+        skip_ws(src, st);
+        if ((*st).pos >= (*st).len) {
+            fail_at(st, "unterminated inline table");
+            return TOML_NONE;
+        }
+        let char c = src[(*st).pos];
+        if (c == ',') {
+            advance_char(src, st);
+            skip_ws(src, st);
+            if ((*st).pos < (*st).len && src[(*st).pos] == '}') {
+                fail_at(st, "trailing comma is not permitted in an inline table");
+                return TOML_NONE;
+            }
+        } else if (c == '}') {
+            advance_char(src, st);
+            (*st).depth = (*st).depth - (1 as int32);
+            return table;
+        } else {
+            fail_at(st, "expected ',' or '}' in inline table");
+            return TOML_NONE;
+        }
+    }
+    return table;
+}
+
+bool function is_three_quotes(string src, borrow mut ptr ParseState st, char quote) {
+    return (*st).pos + 2 < (*st).len && src[(*st).pos] == quote &&
+        src[(*st).pos + 1] == quote && src[(*st).pos + 2] == quote;
+}
+
+int32 function parse_value(string src, borrow mut ptr ParseState st, borrow mut ptr TomlDocument doc) {
+    skip_ws(src, st);
+    if ((*st).pos >= (*st).len) {
+        fail_at(st, "expected a value before end of input");
+        return TOML_NONE;
+    }
+    let char c = src[(*st).pos];
+    if (c == '"') {
+        var string_owned value = "" + "";
+        if (is_three_quotes(src, st, '"')) {
+            value = parse_multiline_basic_string(src, st);
+        } else {
+            value = parse_basic_string(src, st);
+        }
+        if ((*st).failed) {
+            return TOML_NONE;
+        }
+        return (*doc).make_string(value);
+    }
+    if (c == '\'') {
+        var string_owned value = "" + "";
+        if (is_three_quotes(src, st, '\'')) {
+            value = parse_multiline_literal_string(src, st);
+        } else {
+            value = parse_literal_string(src, st);
+        }
+        if ((*st).failed) {
+            return TOML_NONE;
+        }
+        return (*doc).make_string(value);
+    }
+    if (c == '[') {
+        return parse_array_value(src, st, doc);
+    }
+    if (c == '{') {
+        return parse_inline_table_value(src, st, doc);
+    }
+    let int start = (*st).pos;
+    while ((*st).pos < (*st).len) {
+        let char t = src[(*st).pos];
+        if (t == ',' || t == ']' || t == '}' || t == '#' || t == '\n' || t == '\r') {
+            break;
+        }
+        advance_char(src, st);
+    }
+    var int end = (*st).pos;
+    while (end > start && (src[end - 1] == ' ' || src[end - 1] == '\t')) {
+        end = end - 1;
+    }
+    let string_owned token = string.slice(src, start, end);
+    return parse_scalar_value(token, doc, st);
+}
+
+int32 function open_table_header(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr list.List<string_owned> path,
+    bool array_of_tables,
+    borrow mut ptr ParseState st
+) {
+    var int32 cur = (*doc).root();
+    let int count = list.list_len<string_owned>(path);
+    var int i = 0;
+    while (i < count) {
+        let string key = string.at(path, i);
+        let bool is_last = i == count - 1;
+        let int32 existing = (*doc).find_key(cur, key);
+        if (is_last && array_of_tables) {
+            if (existing == TOML_NONE) {
+                let int32 arr = (*doc).make_aot_array();
+                (*doc).insert_key(cur, key, arr);
+                let int32 element = (*doc).make_table();
+                (*doc).array_push(arr, element);
+                return element;
+            }
+            if ((*doc).kind(existing) == TOML_ARRAY && (*doc).is_aot(existing)) {
+                let int32 element = (*doc).make_table();
+                (*doc).array_push(existing, element);
+                return element;
+            }
+            fail_at(st, "cannot redefine a key as an array of tables");
+            return TOML_NONE;
+        }
+        if (is_last) {
+            if (existing == TOML_NONE) {
+                let int32 table = (*doc).make_table();
+                (*doc).insert_key(cur, key, table);
+                return table;
+            }
+            if ((*doc).kind(existing) != TOML_TABLE) {
+                fail_at(st, "cannot redefine a key as a table");
+                return TOML_NONE;
+            }
+            let int32 state = (*doc).table_state(existing);
+            if (state == (1 as int32)) {
+                (*doc).set_table_state(existing, 2 as int32);
+                return existing;
+            }
+            fail_at(st, "table is already defined");
+            return TOML_NONE;
+        }
+        if (existing == TOML_NONE) {
+            let int32 table = (*doc).make_table_with_state(1 as int32);
+            (*doc).insert_key(cur, key, table);
+            cur = table;
+        } else if ((*doc).kind(existing) == TOML_TABLE) {
+            if ((*doc).table_state(existing) == (4 as int32)) {
+                fail_at(st, "inline table cannot be extended by a later header");
+                return TOML_NONE;
+            }
+            cur = existing;
+        } else if ((*doc).kind(existing) == TOML_ARRAY && (*doc).is_aot(existing)) {
+            let int32 element = (*doc).last_child_of(existing);
+            if (element == TOML_NONE) {
+                fail_at(st, "array of tables has no element");
+                return TOML_NONE;
+            }
+            cur = element;
+        } else {
+            fail_at(st, "header path crosses a non-table value");
+            return TOML_NONE;
+        }
+        i = i + 1;
+    }
+    return cur;
+}
+
+// Checks the remainder of a statement line: optional whitespace and comment,
+// then a newline or end of input. A CRLF pair counts as one newline.
+void function finish_line(string src, borrow mut ptr ParseState st) {
+    skip_ws(src, st);
+    if ((*st).pos < (*st).len && src[(*st).pos] == '#') {
+        skip_comment(src, st);
+        if ((*st).failed) {
+            return;
+        }
+    }
+    if ((*st).pos >= (*st).len) {
+        return;
+    }
+    if (src[(*st).pos] == '\n') {
+        advance_char(src, st);
+        return;
+    }
+    if (src[(*st).pos] == '\r') {
+        if ((*st).pos + 1 < (*st).len && src[(*st).pos + 1] == '\n') {
+            advance_char(src, st);
+            advance_char(src, st);
+            return;
+        }
+        fail_at(st, "bare carriage return is not a valid newline");
+        return;
+    }
+    fail_at(st, "expected a newline or end of input after value");
+}
+
+// Parses a complete TOML 1.0.0 document.
+public result.Result<TomlDocument, TomlError> function parse(string input) {
+    return parse_with_depth(input, TOML_DEFAULT_MAX_DEPTH);
+}
+
+// Parses a complete TOML document with an explicit nesting limit. A limit
+// below 1 is raised to 1.
+public result.Result<TomlDocument, TomlError> function parse_with_depth(
+    string input,
+    int32 max_depth
+) {
+    if (!text_codec.valid_utf8(input)) {
+        return result.err(TomlError {
+            line: 1 as int32,
+            column: 1 as int32,
+            message: "" + "input is not valid UTF-8"
+        });
+    }
+    var int32 depth_limit = max_depth;
+    if (depth_limit < (1 as int32)) {
+        depth_limit = 1 as int32;
+    }
+    var TomlDocument doc = TomlDocument.create();
+    var ParseState st = ParseState {
+        pos: 0,
+        len: input.length,
+        line: 1 as int32,
+        col: 1 as int32,
+        depth: 0 as int32,
+        max_depth: depth_limit,
+        failed: false,
+        err_line: 1 as int32,
+        err_col: 1 as int32,
+        err_msg: "" + ""
+    };
+    if (input.length >= 3) {
+        let int b0 = (input[0] as int) & 255;
+        let int b1 = (input[1] as int) & 255;
+        let int b2 = (input[2] as int) & 255;
+        if (b0 == 239 && b1 == 187 && b2 == 191) {
+            st.pos = 3;
+        }
+    }
+    var int32 current = doc.root();
+    var list.List<string_owned> path = list.list_new<string_owned>(2);
+    while (!st.failed) {
+        skip_ws_newlines(input, &st);
+        if (st.failed || st.pos >= st.len) {
+            break;
+        }
+        list.list_clear<string_owned>(&path);
+        if (input[st.pos] == '[') {
+            var bool is_array_table = false;
+            if (st.pos + 1 < st.len && input[st.pos + 1] == '[') {
+                is_array_table = true;
+                advance_char(input, &st);
+                advance_char(input, &st);
+            } else {
+                advance_char(input, &st);
+            }
+            parse_dotted_key(input, &st, &path);
+            if (st.failed) {
+                break;
+            }
+            skip_ws(input, &st);
+            let int path_count = list.list_len<string_owned>(&path);
+            var bool path_empty = path_count == 0;
+            if (st.pos >= st.len || input[st.pos] != ']') {
+                fail_at(&st, "expected ']' to close table header");
+                break;
+            }
+            advance_char(input, &st);
+            if (is_array_table) {
+                if (st.pos >= st.len || input[st.pos] != ']') {
+                    fail_at(&st, "expected ']]' to close array-of-tables header");
+                    break;
+                }
+                advance_char(input, &st);
+            }
+            finish_line(input, &st);
+            if (st.failed) {
+                break;
+            }
+            let int32 opened = open_table_header(&doc, &path, is_array_table, &st);
+            if (st.failed) {
+                break;
+            }
+            current = opened;
+        } else {
+            parse_dotted_key(input, &st, &path);
+            if (st.failed) {
+                break;
+            }
+            skip_ws(input, &st);
+            if (st.pos >= st.len || input[st.pos] != '=') {
+                fail_at(&st, "expected '=' after key");
+                break;
+            }
+            advance_char(input, &st);
+            skip_ws(input, &st);
+            let int32 value = parse_value(input, &st, &doc);
+            if (st.failed) {
+                break;
+            }
+            insert_dotted_key(&doc, current, &path, value, &st);
+            if (st.failed) {
+                break;
+            }
+            finish_line(input, &st);
+        }
+    }
+    if (st.failed) {
+        return result.err(TomlError {
+            line: st.err_line,
+            column: st.err_col,
+            message: "" + st.err_msg
+        });
+    }
+    return result.ok(doc);
+}
+
+// Reads a UTF-8 TOML file and parses it. A read failure is returned as a
+// `TomlError` at line 1, column 1 with the filesystem error code in the text.
+public result.Result<TomlDocument, TomlError> function parse_file(string path) {
+    let result.Result<string_owned, int> read = fs.read_text(path);
+    switch (read) {
+        case Result.Ok(string_owned content): {
+            return parse(content);
+        }
+        case Result.Err(int code): {
+            return result.err(TomlError {
+                line: 1 as int32,
+                column: 1 as int32,
+                message: "unable to read TOML file (error " + string.from_int(code) + ")"
+            });
+        }
+    }
+}
+
+bool function is_bare_key(string key) {
+    if (key.length == 0) {
+        return false;
+    }
+    var int i = 0;
+    while (i < key.length) {
+        if (!is_bare_key_char(key[i])) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool function node_is_valid_utf8(borrow mut ptr TomlDocument doc, int32 node_id) {
+    let int32 k = (*doc).kind(node_id);
+    if (k == TOML_STRING && !text_codec.valid_utf8((*doc).as_string(node_id))) {
+        return false;
+    }
+    if (k == TOML_TABLE || k == TOML_ARRAY) {
+        var int32 cur = (*doc).first_child_of(node_id);
+        while (cur != TOML_NONE) {
+            if (k == TOML_TABLE && !text_codec.valid_utf8((*doc).entry_key(cur))) {
+                return false;
+            }
+            if (!node_is_valid_utf8(doc, cur)) {
+                return false;
+            }
+            cur = (*doc).next_sibling_of(cur);
+        }
+    }
+    return true;
+}
+
+void function append_escaped_string(borrow mut ptr byte sb, string text) {
+    let string_owned clean = text_codec.sanitize_utf8(text);
+    text_codec.append_byte(sb, 34);
+    var int i = 0;
+    while (i < clean.length) {
+        let int code = (clean[i] as int) & 255;
+        if (code == 34) {
+            string_builder.append(sb, "\\\"");
+        } else if (code == 92) {
+            string_builder.append(sb, "\\\\");
+        } else if (code == 8) {
+            string_builder.append(sb, "\\b");
+        } else if (code == 9) {
+            string_builder.append(sb, "\\t");
+        } else if (code == 10) {
+            string_builder.append(sb, "\\n");
+        } else if (code == 12) {
+            string_builder.append(sb, "\\f");
+        } else if (code == 13) {
+            string_builder.append(sb, "\\r");
+        } else if (code < 32 || code == 127) {
+            string_builder.append(sb, "\\u");
+            text_codec.append_hex4(sb, code);
+        } else {
+            text_codec.append_byte(sb, code);
+        }
+        i = i + 1;
+    }
+    text_codec.append_byte(sb, 34);
+}
+
+void function append_key(borrow mut ptr byte sb, string key) {
+    if (is_bare_key(key)) {
+        string_builder.append(sb, key);
+    } else {
+        append_escaped_string(sb, key);
+    }
+}
+
+string_owned function extended_prefix(string prefix, string key) {
+    var sb = string_builder.new();
+    if (prefix.length > 0) {
+        string_builder.append(sb, prefix);
+        string_builder.append(sb, ".");
+    }
+    append_key(sb, key);
+    return string_builder.build(sb);
+}
+
+string_owned function format_float(double value) {
+    var string_owned text = string.from_float(value);
+    if (string.contains(text, "inf") || string.contains(text, "nan")) {
+        return text;
+    }
+    if (!string.contains(text, ".") && !string.contains(text, "e") && !string.contains(text, "E")) {
+        text = text + ".0";
+    }
+    return text;
+}
+
+void function append_value(
+    borrow mut ptr byte sb,
+    borrow mut ptr TomlDocument doc,
+    int32 node_id
+) {
+    let int32 k = (*doc).kind(node_id);
+    if (k == TOML_STRING) {
+        append_escaped_string(sb, (*doc).as_string(node_id));
+    } else if (k == TOML_INTEGER) {
+        string_builder.append(sb, string.from_int((*doc).as_integer(node_id) as int));
+    } else if (k == TOML_FLOAT) {
+        string_builder.append(sb, format_float((*doc).as_float(node_id)));
+    } else if (k == TOML_BOOL) {
+        if ((*doc).as_bool(node_id)) {
+            string_builder.append(sb, "true");
+        } else {
+            string_builder.append(sb, "false");
+        }
+    } else if (k >= TOML_DATETIME && k <= TOML_LOCAL_TIME) {
+        string_builder.append(sb, (*doc).text_of(node_id));
+    } else if (k == TOML_ARRAY) {
+        string_builder.append(sb, "[");
+        var int32 cur = (*doc).first_child_of(node_id);
+        var bool first = true;
+        while (cur != TOML_NONE) {
+            if (!first) {
+                string_builder.append(sb, ", ");
+            }
+            first = false;
+            append_value(sb, doc, cur);
+            cur = (*doc).next_sibling_of(cur);
+        }
+        string_builder.append(sb, "]");
+    } else if (k == TOML_TABLE) {
+        string_builder.append(sb, "{");
+        var int32 cur = (*doc).first_child_of(node_id);
+        var bool first = true;
+        while (cur != TOML_NONE) {
+            if (!first) {
+                string_builder.append(sb, ", ");
+            }
+            first = false;
+            append_key(sb, (*doc).entry_key(cur));
+            string_builder.append(sb, " = ");
+            append_value(sb, doc, cur);
+            cur = (*doc).next_sibling_of(cur);
+        }
+        string_builder.append(sb, "}");
+    } else {
+        string_builder.append(sb, "\"\"");
+    }
+}
+
+void function write_container(
+    borrow mut ptr byte sb,
+    borrow mut ptr TomlDocument doc,
+    int32 table_id,
+    string prefix
+) {
+    // Scalars and ordinary arrays first, in insertion order.
+    var int32 cur = (*doc).first_child_of(table_id);
+    while (cur != TOML_NONE) {
+        let int32 k = (*doc).kind(cur);
+        let bool aot = k == TOML_ARRAY && (*doc).is_aot(cur);
+        if (k != TOML_TABLE && !aot) {
+            append_key(sb, (*doc).entry_key(cur));
+            string_builder.append(sb, " = ");
+            append_value(sb, doc, cur);
+            string_builder.append(sb, "\n");
+        }
+        cur = (*doc).next_sibling_of(cur);
+    }
+    // Standard child tables, each with its own header.
+    cur = (*doc).first_child_of(table_id);
+    while (cur != TOML_NONE) {
+        if ((*doc).kind(cur) == TOML_TABLE) {
+            let string_owned child_path = extended_prefix(prefix, (*doc).entry_key(cur));
+            string_builder.append(sb, "[");
+            string_builder.append(sb, child_path);
+            string_builder.append(sb, "]\n");
+            write_container(sb, doc, cur, child_path);
+        }
+        cur = (*doc).next_sibling_of(cur);
+    }
+    // Arrays of tables repeat one header per element.
+    cur = (*doc).first_child_of(table_id);
+    while (cur != TOML_NONE) {
+        if ((*doc).kind(cur) == TOML_ARRAY && (*doc).is_aot(cur)) {
+            let string_owned aot_path = extended_prefix(prefix, (*doc).entry_key(cur));
+            var int32 element = (*doc).first_child_of(cur);
+            while (element != TOML_NONE) {
+                string_builder.append(sb, "[[");
+                string_builder.append(sb, aot_path);
+                string_builder.append(sb, "]]\n");
+                write_container(sb, doc, element, aot_path);
+                element = (*doc).next_sibling_of(element);
+            }
+        }
+        cur = (*doc).next_sibling_of(cur);
+    }
+}
+
+// Serializes the document as deterministic TOML. Keys keep insertion order.
+// Strings use escaped basic strings, floats always keep a decimal point or
+// exponent, and arrays of tables use repeated `[[name]]` headers. The output
+// parses back to the same values.
+public string_owned function stringify(borrow mut ptr TomlDocument doc) {
+    var sb = string_builder.new();
+    if ((*doc).is_table((*doc).root())) {
+        write_container(sb, doc, (*doc).root(), "");
+    }
+    return string_builder.build(sb);
+}
+
+// Serializes the document and rejects string values or table keys that are
+// not valid UTF-8. Returns `Err` with line 0 and column 0 when invalid text is
+// present. Plain `stringify` replaces invalid bytes with U+FFFD instead.
+public result.Result<string_owned, TomlError> function try_stringify(borrow mut ptr TomlDocument doc) {
+    if (!node_is_valid_utf8(doc, (*doc).root())) {
+        return result.err(TomlError {
+            line: 0 as int32,
+            column: 0 as int32,
+            message: "" + "string or key is not valid UTF-8"
+        });
+    }
+    return result.ok(stringify(doc));
+}
+
+
