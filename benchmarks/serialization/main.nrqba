@@ -1,0 +1,319 @@
+import json;
+import result;
+import string;
+import time;
+import toml;
+
+// Serialization benchmark for the V2 Micro-Phase 2 modules.
+// Emits name/value pairs on separate lines so run_benchmark.py can record them.
+// Every input is generated in memory from a fixed seed-free loop, so results
+// are reproducible. Parse and serialize phases are timed separately.
+
+void function emit(string name, int64 value) {
+    print(name);
+    print(value);
+}
+
+string_owned function build_json_nested() {
+    var sb = string_builder.new();
+    string_builder.append(sb, "{\"project\":\"nirqoba\",\"enabled\":true,\"items\":[");
+    var int i = 0;
+    while (i < 300) {
+        if (i > 0) {
+            string_builder.append(sb, ",");
+        }
+        string_builder.append(sb, "{\"id\":");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, ",\"name\":\"item-");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, "\",\"ok\":true,\"score\":1.5,\"tags\":[\"alpha\",\"beta\"]}");
+        i = i + 1;
+    }
+    string_builder.append(sb, "]}");
+    return string_builder.build(sb);
+}
+
+string_owned function build_json_numeric() {
+    var sb = string_builder.new();
+    string_builder.append(sb, "[");
+    var int i = 0;
+    while (i < 2000) {
+        if (i > 0) {
+            string_builder.append(sb, ",");
+        }
+        if (i % 3 == 0) {
+            string_builder.append(sb, string.from_int(i));
+        } else if (i % 3 == 1) {
+            string_builder.append(sb, "-");
+            string_builder.append(sb, string.from_int(i));
+            string_builder.append(sb, ".25");
+        } else {
+            string_builder.append(sb, "1.5e2");
+        }
+        i = i + 1;
+    }
+    string_builder.append(sb, "]");
+    return string_builder.build(sb);
+}
+
+string_owned function build_json_strings() {
+    var sb = string_builder.new();
+    string_builder.append(sb, "{");
+    var int i = 0;
+    while (i < 250) {
+        if (i > 0) {
+            string_builder.append(sb, ",");
+        }
+        string_builder.append(sb, "\"key");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, "\":\"line\\nvalue \\\"");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, "\\\" café 日本語\"");
+        i = i + 1;
+    }
+    string_builder.append(sb, "}");
+    return string_builder.build(sb);
+}
+
+string_owned function build_toml_nested() {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < 150) {
+        string_builder.append(sb, "[pkg");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, "]\nname = \"package-");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, "\"\nversion = \"1.0.");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, "\"\nenabled = true\nweight = 1.5\ntags = [\"a\", \"b\"]\n");
+        string_builder.append(sb, "[pkg");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, ".meta]\norder = ");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, "\n");
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+string_owned function build_toml_numeric() {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < 1500) {
+        string_builder.append(sb, "n");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, " = ");
+        if (i % 3 == 0) {
+            string_builder.append(sb, string.from_int(i * 1000 + 7));
+        } else if (i % 3 == 1) {
+            string_builder.append(sb, "0x");
+            string_builder.append(sb, string.from_int(i + 16));
+        } else {
+            string_builder.append(sb, "1.25e2");
+        }
+        string_builder.append(sb, "\n");
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+string_owned function build_toml_strings() {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < 300) {
+        string_builder.append(sb, "s");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, " = \"value \\\"quoted\\\" café 日本語 ");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, "\"\n");
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+int function measure_json_parse(string src, int rounds, int64 checksum) {
+    var int64 sum = 0 as int64;
+    var int ok = 0;
+    var int r = 0;
+    while (r < rounds) {
+        let result.Result<json.JsonDocument, json.JsonError> parsed = json.parse(src);
+        switch (parsed) {
+            case Result.Ok(json.JsonDocument d): {
+                var json.JsonDocument doc = d;
+                sum = sum + (doc.node_count() as int64);
+                ok = ok + 1;
+            }
+            case Result.Err(json.JsonError e): { }
+        }
+        r = r + 1;
+    }
+    print("json_parse_ok");
+    print(ok == rounds ? 1 : 0);
+    print("json_parse_checksum");
+    print(sum);
+    return 0;
+}
+
+int function measure_json_serialize(borrow mut ptr json.JsonDocument doc, int rounds, bool pretty) {
+    var int64 sum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        if (pretty) {
+            let string_owned out = json.stringify_pretty(doc, 2 as int32);
+            sum = sum + (out.length as int64);
+        } else {
+            let string_owned out = json.stringify(doc);
+            sum = sum + (out.length as int64);
+        }
+        r = r + 1;
+    }
+    print(pretty ? "json_pretty_checksum" : "json_stringify_checksum");
+    print(sum);
+    return 0;
+}
+
+int function measure_toml_parse(string src, int rounds) {
+    var int64 sum = 0 as int64;
+    var int ok = 0;
+    var int r = 0;
+    while (r < rounds) {
+        let result.Result<toml.TomlDocument, toml.TomlError> parsed = toml.parse(src);
+        switch (parsed) {
+            case Result.Ok(toml.TomlDocument d): {
+                var toml.TomlDocument doc = d;
+                sum = sum + (doc.node_count() as int64);
+                ok = ok + 1;
+            }
+            case Result.Err(toml.TomlError e): { }
+        }
+        r = r + 1;
+    }
+    print("toml_parse_ok");
+    print(ok == rounds ? 1 : 0);
+    print("toml_parse_checksum");
+    print(sum);
+    return 0;
+}
+
+int function measure_toml_serialize(borrow mut ptr toml.TomlDocument doc, int rounds) {
+    var int64 sum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let string_owned out = toml.stringify(doc);
+        sum = sum + (out.length as int64);
+        r = r + 1;
+    }
+    print("toml_stringify_checksum");
+    print(sum);
+    return 0;
+}
+
+int function main() {
+    let string_owned json_nested = build_json_nested();
+    let string_owned json_numeric = build_json_numeric();
+    let string_owned json_strings = build_json_strings();
+    let string_owned toml_nested = build_toml_nested();
+    let string_owned toml_numeric = build_toml_numeric();
+    let string_owned toml_strings = build_toml_strings();
+
+    emit("json_nested_bytes", json_nested.length as int64);
+    emit("json_numeric_bytes", json_numeric.length as int64);
+    emit("json_strings_bytes", json_strings.length as int64);
+    emit("toml_nested_bytes", toml_nested.length as int64);
+    emit("toml_numeric_bytes", toml_numeric.length as int64);
+    emit("toml_strings_bytes", toml_strings.length as int64);
+
+    // JSON parse and serialize workloads.
+    var int64 t0 = time.monotonic_ms();
+    let int unused_j1 = measure_json_parse(json_nested, 10, 0 as int64);
+    emit("json_nested_parse_ms", time.monotonic_ms() - t0);
+
+    t0 = time.monotonic_ms();
+    let int unused_j2 = measure_json_parse(json_numeric, 10, 0 as int64);
+    emit("json_numeric_parse_ms", time.monotonic_ms() - t0);
+
+    t0 = time.monotonic_ms();
+    let int unused_j3 = measure_json_parse(json_strings, 10, 0 as int64);
+    emit("json_strings_parse_ms", time.monotonic_ms() - t0);
+
+    let result.Result<json.JsonDocument, json.JsonError> jn = json.parse(json_nested);
+    switch (jn) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            t0 = time.monotonic_ms();
+            let int unused_j4 = measure_json_serialize(&doc, 10, false);
+            emit("json_nested_stringify_ms", time.monotonic_ms() - t0);
+            t0 = time.monotonic_ms();
+            let int unused_j5 = measure_json_serialize(&doc, 10, true);
+            emit("json_nested_pretty_ms", time.monotonic_ms() - t0);
+        }
+        case Result.Err(json.JsonError e): { emit("json_nested_parse_error", 1); }
+    }
+    let result.Result<json.JsonDocument, json.JsonError> jnum = json.parse(json_numeric);
+    switch (jnum) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            t0 = time.monotonic_ms();
+            let int unused_j6 = measure_json_serialize(&doc, 10, false);
+            emit("json_numeric_stringify_ms", time.monotonic_ms() - t0);
+        }
+        case Result.Err(json.JsonError e): { emit("json_numeric_parse_error", 1); }
+    }
+    let result.Result<json.JsonDocument, json.JsonError> jstr = json.parse(json_strings);
+    switch (jstr) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            t0 = time.monotonic_ms();
+            let int unused_j7 = measure_json_serialize(&doc, 10, false);
+            emit("json_strings_stringify_ms", time.monotonic_ms() - t0);
+        }
+        case Result.Err(json.JsonError e): { emit("json_strings_parse_error", 1); }
+    }
+
+    // TOML parse and serialize workloads.
+    t0 = time.monotonic_ms();
+    let int unused_t1 = measure_toml_parse(toml_nested, 5);
+    emit("toml_nested_parse_ms", time.monotonic_ms() - t0);
+
+    t0 = time.monotonic_ms();
+    let int unused_t2 = measure_toml_parse(toml_numeric, 5);
+    emit("toml_numeric_parse_ms", time.monotonic_ms() - t0);
+
+    t0 = time.monotonic_ms();
+    let int unused_t3 = measure_toml_parse(toml_strings, 5);
+    emit("toml_strings_parse_ms", time.monotonic_ms() - t0);
+
+    let result.Result<toml.TomlDocument, toml.TomlError> tn = toml.parse(toml_nested);
+    switch (tn) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            t0 = time.monotonic_ms();
+            let int unused_t4 = measure_toml_serialize(&doc, 5);
+            emit("toml_nested_stringify_ms", time.monotonic_ms() - t0);
+        }
+        case Result.Err(toml.TomlError e): { emit("toml_nested_parse_error", 1); }
+    }
+    let result.Result<toml.TomlDocument, toml.TomlError> tnum = toml.parse(toml_numeric);
+    switch (tnum) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            t0 = time.monotonic_ms();
+            let int unused_t5 = measure_toml_serialize(&doc, 5);
+            emit("toml_numeric_stringify_ms", time.monotonic_ms() - t0);
+        }
+        case Result.Err(toml.TomlError e): { emit("toml_numeric_parse_error", 1); }
+    }
+    let result.Result<toml.TomlDocument, toml.TomlError> tstr = toml.parse(toml_strings);
+    switch (tstr) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            t0 = time.monotonic_ms();
+            let int unused_t6 = measure_toml_serialize(&doc, 5);
+            emit("toml_strings_stringify_ms", time.monotonic_ms() - t0);
+        }
+        case Result.Err(toml.TomlError e): { emit("toml_strings_parse_error", 1); }
+    }
+
+    print("benchmark_done");
+    return 0;
+}
