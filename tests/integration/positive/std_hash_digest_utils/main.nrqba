@@ -1,0 +1,101 @@
+import hash;
+import list;
+import result;
+
+int function main() {
+    var int passed = 0;
+    var int total = 0;
+
+    var list.List<uint8> empty = list.list_new<uint8>(1);
+    let string_owned empty_hex = hash.hex_encode(&empty);
+    if (empty_hex.length == 0) { passed = passed + 1; } else { print("fail_empty_encode"); }
+    total = total + 1;
+
+    var list.List<uint8> sample = list.list_new<uint8>(4);
+    list.list_push<uint8>(&sample, 0 as uint8);
+    list.list_push<uint8>(&sample, 15 as uint8);
+    list.list_push<uint8>(&sample, 16 as uint8);
+    list.list_push<uint8>(&sample, 255 as uint8);
+    let string_owned encoded = hash.hex_encode(&sample);
+    if (encoded == "000f10ff") { passed = passed + 1; } else { print("fail_encode"); }
+    total = total + 1;
+
+    let result.Result<list.List<uint8>, int> decoded = hash.hex_decode("000F10ff");
+    switch (decoded) {
+        case Result.Ok(list.List<uint8> bytes): {
+            if (list.list_len<uint8>(&bytes) == 4 &&
+                (list.list_get<uint8>(&bytes, 0) as int) == 0 &&
+                (list.list_get<uint8>(&bytes, 1) as int) == 15 &&
+                (list.list_get<uint8>(&bytes, 2) as int) == 16 &&
+                (list.list_get<uint8>(&bytes, 3) as int) == 255) {
+                passed = passed + 1;
+            } else { print("fail_decode_values"); }
+        }
+        case Result.Err(int code): { print("fail_decode_ok"); }
+    }
+    total = total + 1;
+
+    let result.Result<list.List<uint8>, int> odd = hash.hex_decode("abc");
+    switch (odd) {
+        case Result.Ok(list.List<uint8> bytes): { print("fail_odd_ok"); }
+        case Result.Err(int code): {
+            if (code == 1) { passed = passed + 1; } else { print("fail_odd_code"); }
+        }
+    }
+    total = total + 1;
+
+    let result.Result<list.List<uint8>, int> bad = hash.hex_decode("0g");
+    switch (bad) {
+        case Result.Ok(list.List<uint8> bytes): { print("fail_bad_ok"); }
+        case Result.Err(int code): {
+            if (code == 2) { passed = passed + 1; } else { print("fail_bad_code"); }
+        }
+    }
+    total = total + 1;
+
+    let hash.HashDigest abc = hash.sha256_string("abc");
+    let hash.HashDigest abc2 = hash.sha256_string("abc");
+    let hash.HashDigest empty_digest = hash.sha256_string("");
+    let string_owned abc_hex = hash.digest_hex(&abc);
+    if (abc_hex == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") { passed = passed + 1; } else { print("fail_digest_hex"); }
+    total = total + 1;
+    if (hash.digest_length(&abc) == 32 && hash.digest_hex_length(&abc) == 64) { passed = passed + 1; } else { print("fail_lengths"); }
+    total = total + 1;
+    if (hash.digest_compare(&abc, &abc2) && !hash.digest_compare(&abc, &empty_digest)) { passed = passed + 1; } else { print("fail_compare"); }
+    total = total + 1;
+    if (hash.digest_matches_hex(&abc, "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD") &&
+        !hash.digest_matches_hex(&abc, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ae") &&
+        !hash.digest_matches_hex(&abc, "ba78") &&
+        !hash.digest_matches_hex(&abc, "zz7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")) {
+        passed = passed + 1;
+    } else { print("fail_matches"); }
+    total = total + 1;
+
+    var list.List<uint8> raw = hash.digest_bytes(&abc);
+    if (list.list_len<uint8>(&raw) == 32 &&
+        (list.list_get<uint8>(&raw, 0) as int) == 0xba &&
+        (list.list_get<uint8>(&raw, 1) as int) == 0x78 &&
+        (list.list_get<uint8>(&raw, 30) as int) == 0x15 &&
+        (list.list_get<uint8>(&raw, 31) as int) == 0xad) {
+        passed = passed + 1;
+    } else { print("fail_digest_bytes"); }
+    total = total + 1;
+
+    let hash.HashDigest sha512 = hash.sha512_string("abc");
+    if (hash.digest_length(&sha512) == 64 && hash.digest_hex_length(&sha512) == 128 &&
+        hash.digest_matches_hex(&sha512, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f")) {
+        passed = passed + 1;
+    } else { print("fail_sha512_lengths"); }
+    total = total + 1;
+
+    if (hash.digest_compare(&abc, &sha512) == false) { passed = passed + 1; } else { print("fail_cross_algorithm"); }
+    total = total + 1;
+
+    if (passed == total) {
+        print("digest_utils_ok");
+        return 0;
+    }
+    print(passed);
+    print(total);
+    return 1;
+}
