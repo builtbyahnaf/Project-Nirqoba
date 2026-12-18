@@ -12,6 +12,43 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.004-beta
+
+### Summary of Changes (since `1.003-beta`)
+
+Release label `1.003-beta` -> `1.004-beta`. Project Nirqoba V2 Micro-Phase 2:
+structured-data interchange foundations in the standard library, tests,
+benchmarks and documentation. Altair is intentionally not part of this release,
+and no compiler or runtime C++ changes were needed.
+
+#### TOML 1.0.0
+
+- **`lib/std/toml.nrqba`** - pure-Nirqoba TOML 1.0.0 parser, CDMM-safe flat node-pool `TomlDocument`, `TomlError` with line/byte-column positions, and `TomlDateTime` calendar value.
+- **Parsing** - basic, literal, multiline basic and multiline literal strings; all TOML escapes including `\uXXXX` and `\UXXXXXXXX`; decimal, hexadecimal, octal and binary integers with underscores and signed 64-bit range checks; floats including `inf`/`nan`; booleans; offset date-time, local date-time, local date and local time; arrays with comments and trailing commas; inline tables; standard/nested tables; arrays of tables; dotted and quoted keys.
+- **TOML rules** - duplicate-key rejection, explicit/implicit/dotted/inline table definition rules, immutable inline tables, array-of-tables nesting, UTF-8 validation, optional BOM, depth limit (default 128, configurable with `parse_with_depth`).
+- **API** - `parse`, `parse_with_depth`, `parse_file`, `TomlDocument` builders (`make_string`, `make_integer`, `make_float`, `make_bool`, `make_datetime_text`, `make_array`, `make_aot_array`, `make_table`), mutation (`array_push`, `table_set`, `insert_key`, `table_remove`), accessors (`get`, `has_key`, `at`, `key_at`, `len`, kind/type checks, `as_string`, `as_integer`, `as_float`, `as_bool`, `as_datetime`, `text_of`) and deterministic serialization (`stringify`, `try_stringify`).
+
+#### JSON (RFC 8259)
+
+- **`lib/std/json.nrqba`** - exact `int64` JSON integer storage alongside double numbers, `is_integer` and `as_int` preserving values above 2^53; `make_int` unchanged in signature.
+- **Parsing** - UTF-8 input validation (rejects overlong, surrogate and out-of-range byte forms), strict number grammar, escape and surrogate-pair handling, configurable depth limit via `parse_with_depth`, and `parse_file` over `fs.read_text`; all errors retain line/byte-column positions.
+- **Mutation and serialization** - added `object_remove`; compact and pretty serializers escape controls correctly, emit exact integers, keep insertion order and remain valid RFC 8259 output. Non-finite numbers serialize as `null` in plain `stringify`; `try_stringify` rejects non-finite numbers and invalid UTF-8 strings/keys. Plain serializers replace invalid UTF-8 bytes with U+FFFD.
+
+#### Shared infrastructure
+
+- **`lib/std/text_codec.nrqba`** - internal shared helpers for UTF-8 validation/sequence checks, U+FFFD sanitization, UTF-8 code-point append, byte-table append and hexadecimal escapes; used by both `toml` and `json` without coupling their public models.
+- **Ownership** - both document classes own flat node pools and release all nodes, strings and backing lists with CDMM scope cleanup; no recursive value layouts, explicit handle validity rules, borrowed string views and owned serialization results documented.
+
+#### Tests, Benchmarks and Documentation
+
+- **Integration fixtures** - added `std_toml_api`, `std_toml_conformance` (77 valid/invalid checks), `std_toml_altair_manifest` (realistic package manifest, dependencies, profiles, target and environment tables), `std_json_api`, and `std_serialization_utf8`.
+- **Integration and memory-model tests** - `1,113/1,113` passed, including all new serialization fixtures and existing compiler/runtime/memory-model suites. Unit tests remain `739/739`.
+- **Benchmarks** - added `benchmarks/serialization/` with separate TOML/JSON nested, numeric-heavy and string-heavy parse and serialize workloads, fixed generated inputs, checksums and `results.json`; measured baseline recorded on this machine.
+- **Documentation** - added `docs/serialization.md` covering all public APIs, signatures, parameters, returns, errors, ownership, examples, limits, Windows notes and cross-platform contracts; linked it from `README.md` and `docs/CODING_AGENTS.md`; updated `docs/SYNTAX_GUIDELINES.md` verification counts.
+- **Compatibility** - no compiler or runtime changes, no new language syntax, HMMM/CDMM preserved, and no Altair implementation in this release.
+
+---
+
 ## Version 1.003-beta
 
 ### Summary of Changes (since `1.0-stable`)
