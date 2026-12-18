@@ -1,0 +1,218 @@
+import result;
+import toml;
+
+bool function parses(string src) {
+    switch (toml.parse(src)) {
+        case Result.Ok(toml.TomlDocument d): { return true; }
+        case Result.Err(toml.TomlError e): { return false; }
+    }
+}
+
+bool function fails(string src) {
+    switch (toml.parse(src)) {
+        case Result.Ok(toml.TomlDocument d): { return false; }
+        case Result.Err(toml.TomlError e): { return true; }
+    }
+}
+
+bool function fails_at_depth(string src, int32 depth) {
+    switch (toml.parse_with_depth(src, depth)) {
+        case Result.Ok(toml.TomlDocument d): { return false; }
+        case Result.Err(toml.TomlError e): { return true; }
+    }
+}
+
+bool function value_matches(string src, string key, string expected) {
+    switch (toml.parse(src)) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            return doc.as_string(doc.get(doc.root(), key)) == expected;
+        }
+        case Result.Err(toml.TomlError e): { return false; }
+    }
+    return false;
+}
+
+int function main() {
+    var int passed = 0;
+    var int total = 0;
+
+    // Empty document and comments/whitespace.
+    if (parses("")) { passed = passed + 1; } else { print("fail_empty"); }
+    total = total + 1;
+    if (parses("# only a comment\n\n\t# another\n")) { passed = passed + 1; } else { print("fail_comments"); }
+    total = total + 1;
+
+    // Strings: basic, literal, multiline basic, multiline literal.
+    if (value_matches("a = \"hello\"\n", "a", "hello")) { passed = passed + 1; } else { print("fail_basic"); }
+    total = total + 1;
+    if (value_matches("a = \"tab\tok\"\n", "a", "tab\tok")) { passed = passed + 1; } else { print("fail_basic_tab"); }
+    total = total + 1;
+    if (value_matches("a = \"\x5cb\x5ct\x5cn\x5cf\x5cr\x5c\"\x5c\x5c\"\n", "a", "\x08\x09\x0a\x0c\x0d\"\\")) { passed = passed + 1; } else { print("fail_basic_escapes"); }
+    total = total + 1;
+    if (value_matches("a = \"\x5cu0041\x5cU0001F600\"\n", "a", "A😀")) { passed = passed + 1; } else { print("fail_unicode_escapes"); }
+    total = total + 1;
+    if (value_matches("a = 'raw\x5cpath'\n", "a", "raw\x5cpath")) { passed = passed + 1; } else { print("fail_literal"); }
+    total = total + 1;
+    if (value_matches("a = \"\"\"\nline1\nline2\"\"\"\n", "a", "line1\nline2")) { passed = passed + 1; } else { print("fail_ml_basic"); }
+    total = total + 1;
+    if (value_matches("a = \"\"\"line \x5c\n   joined\"\"\"\n", "a", "line joined")) { passed = passed + 1; } else { print("fail_ml_trim"); }
+    total = total + 1;
+    if (value_matches("a = \"\"\"one \"two\" three\"\"\"\n", "a", "one \"two\" three")) { passed = passed + 1; } else { print("fail_ml_quotes"); }
+    total = total + 1;
+    if (value_matches("a = '''raw 'text' here'''\n", "a", "raw 'text' here")) { passed = passed + 1; } else { print("fail_literal_quotes"); }
+    total = total + 1;
+    if (value_matches("a = '''\nfirst\nsecond'''\n", "a", "first\nsecond")) { passed = passed + 1; } else { print("fail_ml_literal"); }
+    total = total + 1;
+
+    // Numbers and booleans.
+    if (parses("a = 0\nb = -0\nc = +0\nd = 1_000_000\ne = 0xdead_BEEF\nf = 0o755\ng = 0b1010_0101\n")) { passed = passed + 1; } else { print("fail_int_valid"); }
+    total = total + 1;
+    if (parses("a = 1.0\nb = -0.0\nc = +1.5\nd = 1e6\ne = 1E-6\nf = 6.626e-34\ng = 1_000.000_1\n")) { passed = passed + 1; } else { print("fail_float_valid"); }
+    total = total + 1;
+    if (parses("a = inf\nb = +inf\nc = -inf\nd = nan\ne = +nan\nf = -nan\n")) { passed = passed + 1; } else { print("fail_special_float"); }
+    total = total + 1;
+    if (parses("a = true\nb = false\n")) { passed = passed + 1; } else { print("fail_bool"); }
+    total = total + 1;
+
+    // Date and time forms.
+    if (parses("a = 1979-05-27T07:32:00Z\nb = 1979-05-27T00:32:00-07:00\nc = 1979-05-27T00:32:00.999999+00:00\nd = 1979-05-27t07:32:00z\n")) { passed = passed + 1; } else { print("fail_offset_datetime"); }
+    total = total + 1;
+    if (parses("a = 1979-05-27T07:32:00\nb = 1979-05-27 07:32:00.5\nc = 2000-02-29T23:59:60\n")) { passed = passed + 1; } else { print("fail_local_datetime"); }
+    total = total + 1;
+    if (parses("a = 1979-05-27\nb = 0000-01-01\nc = 9999-12-31\n")) { passed = passed + 1; } else { print("fail_local_date"); }
+    total = total + 1;
+    if (parses("a = 07:32:00\nb = 00:00:00.000001\nc = 23:59:59\n")) { passed = passed + 1; } else { print("fail_local_time"); }
+    total = total + 1;
+
+    // Arrays, inline tables, dotted keys, quoted keys, headers.
+    if (parses("a = []\nb = [1, 2, 3,]\nc = [\n  1, # comment\n  2,\n]\nd = [\"x\", { y = [true, false] }]\n")) { passed = passed + 1; } else { print("fail_arrays"); }
+    total = total + 1;
+    if (parses("a = {}\nb = { x = 1, y = \"two\" }\nc = { nested = { deep = [1, 2] } }\n")) { passed = passed + 1; } else { print("fail_inline_tables"); }
+    total = total + 1;
+    if (parses("a.b.c = 1\na.b.d = 2\n\"quoted.key\" = 3\n'literal key' = 4\nphysical.color = \"orange\"\n")) { passed = passed + 1; } else { print("fail_dotted_keys"); }
+    total = total + 1;
+    if (parses("[a]\nx = 1\n[a.b]\ny = 2\n[a.b.c]\nz = 3\n[other]\nw = 4\n")) { passed = passed + 1; } else { print("fail_nested_tables"); }
+    total = total + 1;
+    if (parses("[[products]]\nname = \"Hammer\"\n[[products]]\nname = \"Nail\"\n[products.meta]\nkind = \"fastener\"\n")) { passed = passed + 1; } else { print("fail_aot"); }
+    total = total + 1;
+    if (parses("[x.y.z]\na = 1\n[x]\nb = 2\n")) { passed = passed + 1; } else { print("fail_implicit_parent"); }
+    total = total + 1;
+
+    // Invalid keys and syntax.
+    if (fails("a = 1\na = 2\n")) { passed = passed + 1; } else { print("fail_dup_key"); }
+    total = total + 1;
+    if (fails("a.b = 1\na.b = 2\n")) { passed = passed + 1; } else { print("fail_dup_dotted"); }
+    total = total + 1;
+    if (fails("a = 1\n[a]\nb = 2\n")) { passed = passed + 1; } else { print("fail_key_then_table"); }
+    total = total + 1;
+    if (fails("[a]\nx = 1\n[a]\ny = 2\n")) { passed = passed + 1; } else { print("fail_dup_table"); }
+    total = total + 1;
+    if (fails("[a.b]\nx = 1\n[a.b]\ny = 2\n")) { passed = passed + 1; } else { print("fail_dup_nested_table"); }
+    total = total + 1;
+    if (fails("a.b = 1\n[a]\nc = 2\n")) { passed = passed + 1; } else { print("fail_dotted_then_table"); }
+    total = total + 1;
+    if (fails("a = { b = 1 }\na.c = 2\n")) { passed = passed + 1; } else { print("fail_inline_extend"); }
+    total = total + 1;
+    if (fails("a = { b = 1 }\n[a.c]\nd = 2\n")) { passed = passed + 1; } else { print("fail_inline_header"); }
+    total = total + 1;
+    if (fails("[[a]]\n[a]\n")) { passed = passed + 1; } else { print("fail_aot_then_table"); }
+    total = total + 1;
+    if (fails("[a]\n[[a]]\n")) { passed = passed + 1; } else { print("fail_table_then_aot"); }
+    total = total + 1;
+    if (fails("[]\n")) { passed = passed + 1; } else { print("fail_empty_header"); }
+    total = total + 1;
+    if (fails("a\n= 1\n")) { passed = passed + 1; } else { print("fail_newline_before_equal"); }
+    total = total + 1;
+    if (fails("a =\n1\n")) { passed = passed + 1; } else { print("fail_newline_after_equal"); }
+    total = total + 1;
+    if (fails("a = 1 trailing\n")) { passed = passed + 1; } else { print("fail_trailing_value"); }
+    total = total + 1;
+
+    // Invalid strings and escapes.
+    if (fails("a = \"unterminated\n")) { passed = passed + 1; } else { print("fail_unterminated_basic"); }
+    total = total + 1;
+    if (fails("a = 'unterminated\n")) { passed = passed + 1; } else { print("fail_unterminated_literal"); }
+    total = total + 1;
+    if (fails("a = \"\"\"unterminated\n")) { passed = passed + 1; } else { print("fail_unterminated_ml"); }
+    total = total + 1;
+    if (fails("a = \"bad\x5cq\"\n")) { passed = passed + 1; } else { print("fail_bad_escape"); }
+    total = total + 1;
+    if (fails("a = \"\x5cuD800\"\n")) { passed = passed + 1; } else { print("fail_surrogate_escape"); }
+    total = total + 1;
+    if (fails("a = \"\x5cU00110000\"\n")) { passed = passed + 1; } else { print("fail_too_high_escape"); }
+    total = total + 1;
+    if (fails("a = \"\x5cu12\"\n")) { passed = passed + 1; } else { print("fail_short_unicode"); }
+    total = total + 1;
+    if (fails("a = \"line\x01break\"\n")) { passed = passed + 1; } else { print("fail_control_string"); }
+    total = total + 1;
+
+    // Invalid numbers.
+    if (fails("a = 01\n")) { passed = passed + 1; } else { print("fail_leading_zero"); }
+    total = total + 1;
+    if (fails("a = +01\n")) { passed = passed + 1; } else { print("fail_signed_leading_zero"); }
+    total = total + 1;
+    if (fails("a = 1_\n")) { passed = passed + 1; } else { print("fail_trailing_underscore"); }
+    total = total + 1;
+    if (fails("a = 1__0\n")) { passed = passed + 1; } else { print("fail_double_underscore"); }
+    total = total + 1;
+    if (fails("a = 0x_1\n")) { passed = passed + 1; } else { print("fail_hex_leading_underscore"); }
+    total = total + 1;
+    if (fails("a = 0xG\n")) { passed = passed + 1; } else { print("fail_bad_hex"); }
+    total = total + 1;
+    if (fails("a = 9223372036854775808\n")) { passed = passed + 1; } else { print("fail_int_overflow"); }
+    total = total + 1;
+    if (fails("a = -9223372036854775809\n")) { passed = passed + 1; } else { print("fail_int_underflow"); }
+    total = total + 1;
+    if (fails("a = 1.\n")) { passed = passed + 1; } else { print("fail_float_no_fraction"); }
+    total = total + 1;
+    if (fails("a = .5\n")) { passed = passed + 1; } else { print("fail_float_no_integer"); }
+    total = total + 1;
+    if (fails("a = 1e\n")) { passed = passed + 1; } else { print("fail_float_no_exp"); }
+    total = total + 1;
+    if (fails("a = 01.0\n")) { passed = passed + 1; } else { print("fail_float_leading_zero"); }
+    total = total + 1;
+    if (fails("a = 1._0\n")) { passed = passed + 1; } else { print("fail_float_underscore_dot"); }
+    total = total + 1;
+
+    // Invalid date/time.
+    if (fails("a = 2023-02-29\n")) { passed = passed + 1; } else { print("fail_nonleap_date"); }
+    total = total + 1;
+    if (fails("a = 2024-13-01\n")) { passed = passed + 1; } else { print("fail_bad_month"); }
+    total = total + 1;
+    if (fails("a = 2024-01-32\n")) { passed = passed + 1; } else { print("fail_bad_day"); }
+    total = total + 1;
+    if (fails("a = 1979-05-27T24:00:00\n")) { passed = passed + 1; } else { print("fail_bad_hour"); }
+    total = total + 1;
+    if (fails("a = 1979-05-27T00:60:00\n")) { passed = passed + 1; } else { print("fail_bad_minute"); }
+    total = total + 1;
+    if (fails("a = 1979-05-27T00:00:00+24:00\n")) { passed = passed + 1; } else { print("fail_bad_offset"); }
+    total = total + 1;
+    if (fails("a = 1979-05-27T00:00:00+0700\n")) { passed = passed + 1; } else { print("fail_offset_no_colon"); }
+    total = total + 1;
+    if (fails("a = 07:32:00Z\n")) { passed = passed + 1; } else { print("fail_time_with_offset"); }
+    total = total + 1;
+    if (fails("a = 1979-05-2707:32:00\n")) { passed = passed + 1; } else { print("fail_datetime_no_separator"); }
+    total = total + 1;
+
+    // Invalid arrays, inline tables and nesting limit.
+    if (fails("a = [1 2]\n")) { passed = passed + 1; } else { print("fail_array_missing_comma"); }
+    total = total + 1;
+    if (fails("a = [1, 2\n")) { passed = passed + 1; } else { print("fail_array_unterminated"); }
+    total = total + 1;
+    if (fails("a = [,]\n")) { passed = passed + 1; } else { print("fail_array_leading_comma"); }
+    total = total + 1;
+    if (fails("a = { b = 1, }\n")) { passed = passed + 1; } else { print("fail_inline_trailing_comma"); }
+    total = total + 1;
+    if (fails("a = { b = 1\n}\n")) { passed = passed + 1; } else { print("fail_inline_newline"); }
+    total = total + 1;
+    if (fails("a = { b = 1, b = 2 }\n")) { passed = passed + 1; } else { print("fail_inline_dup"); }
+    total = total + 1;
+    if (fails_at_depth("a = [[[[1]]]]\n", 3 as int32)) { passed = passed + 1; } else { print("fail_depth_limit"); }
+    total = total + 1;
+
+    print(passed == total);
+    print(total);
+    print("toml_conformance_ok");
+    return 0;
+}
