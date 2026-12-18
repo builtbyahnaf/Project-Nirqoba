@@ -274,6 +274,23 @@ def main() -> int:
         "sha512_medium_us_per_hash": latency_us(parsed["sha512_medium_us"], MEDIUM_ROUNDS),
         "sha256_large_us_per_hash": latency_us(parsed["sha256_large_us"], LARGE_ROUNDS),
         "sha512_large_us_per_hash": latency_us(parsed["sha512_large_us"], LARGE_ROUNDS),
+        "sha256_file_4k_us_per_hash": latency_us(parsed["sha256_file_4k_us"], FILE_ROUNDS),
+        "sha256_file_16k_us_per_hash": latency_us(parsed["sha256_file_16k_us"], FILE_ROUNDS),
+        "sha256_file_64k_us_per_hash": latency_us(parsed["sha256_file_64k_us"], FILE_ROUNDS),
+        "sha512_file_4k_us_per_hash": latency_us(parsed["sha512_file_4k_us"], FILE_ROUNDS),
+        "sha512_file_64k_us_per_hash": latency_us(parsed["sha512_file_64k_us"], FILE_ROUNDS),
+    }
+    # File timings include open, read, copy into chunk lists and close. Subtract
+    # the in-memory one-shot large-input latency to isolate that filesystem and
+    # streaming overhead for the same 1 MiB payload and iteration count.
+    mem256 = latency["sha256_large_us_per_hash"]
+    mem512 = latency["sha512_large_us_per_hash"]
+    file_overhead = {
+        "sha256_file_4k_us_overhead": round(latency["sha256_file_4k_us_per_hash"] - mem256, 3),
+        "sha256_file_16k_us_overhead": round(latency["sha256_file_16k_us_per_hash"] - mem256, 3),
+        "sha256_file_64k_us_overhead": round(latency["sha256_file_64k_us_per_hash"] - mem256, 3),
+        "sha512_file_4k_us_overhead": round(latency["sha512_file_4k_us_per_hash"] - mem512, 3),
+        "sha512_file_64k_us_overhead": round(latency["sha512_file_64k_us_per_hash"] - mem512, 3),
     }
 
     version = ""
@@ -319,6 +336,7 @@ def main() -> int:
         "timings_us": timings,
         "throughput_mib_s": throughput,
         "latency_us_per_hash": latency,
+        "filesystem_overhead_us_per_hash": file_overhead,
         "digests": expected_digests,
         "metrics": parsed,
     }
@@ -331,6 +349,7 @@ def main() -> int:
         "timings_us": timings,
         "throughput_mib_s": throughput,
         "latency_us_per_hash": latency,
+        "filesystem_overhead_us_per_hash": file_overhead,
     }, indent=2))
     return 0
 
