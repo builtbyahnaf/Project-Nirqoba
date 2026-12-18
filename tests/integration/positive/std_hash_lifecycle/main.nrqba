@@ -1,0 +1,103 @@
+import hash;
+
+// Context lifecycle: initial state, explicit reset, finalize auto-reset,
+// repeated reuse, independent contexts and scope cleanup under repetition.
+
+int function main() {
+    var int passed = 0;
+    var int total = 0;
+    let string abc256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let string empty256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let string abc512 = "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f";
+    let string empty512 = "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e";
+
+    var hash.Sha256Context c256 = hash.Sha256Context.create();
+    var hash.Sha512Context c512 = hash.Sha512Context.create();
+
+    let hash.HashDigest init256 = c256.finalize();
+    let hash.HashDigest init512 = c512.finalize();
+    if (hash.digest_matches_hex(&init256, empty256) && hash.digest_matches_hex(&init512, empty512)) {
+        passed = passed + 1;
+    } else { print("fail_initial"); }
+    total = total + 1;
+
+    // Finalize auto-resets: an immediate second finalize is empty again.
+    c256.update_string("abc");
+    c512.update_string("abc");
+    let hash.HashDigest first256 = c256.finalize();
+    let hash.HashDigest first512 = c512.finalize();
+    let hash.HashDigest second256 = c256.finalize();
+    let hash.HashDigest second512 = c512.finalize();
+    if (hash.digest_matches_hex(&first256, abc256) &&
+        hash.digest_matches_hex(&first512, abc512) &&
+        hash.digest_matches_hex(&second256, empty256) &&
+        hash.digest_matches_hex(&second512, empty512)) {
+        passed = passed + 1;
+    } else { print("fail_auto_reset"); }
+    total = total + 1;
+
+    // Reuse the same contexts after finalize.
+    c256.update_string("abc");
+    c512.update_string("abc");
+    let hash.HashDigest reuse256 = c256.finalize();
+    let hash.HashDigest reuse512 = c512.finalize();
+    if (hash.digest_matches_hex(&reuse256, abc256) && hash.digest_matches_hex(&reuse512, abc512)) {
+        passed = passed + 1;
+    } else { print("fail_reuse"); }
+    total = total + 1;
+
+    // Explicit reset discards partial input.
+    c256.update_string("discard me");
+    c512.update_string("discard me");
+    c256.reset();
+    c512.reset();
+    c256.update_string("abc");
+    c512.update_string("abc");
+    let hash.HashDigest reset256 = c256.finalize();
+    let hash.HashDigest reset512 = c512.finalize();
+    if (hash.digest_matches_hex(&reset256, abc256) && hash.digest_matches_hex(&reset512, abc512)) {
+        passed = passed + 1;
+    } else { print("fail_reset"); }
+    total = total + 1;
+
+    // Independent contexts do not share state.
+    var hash.Sha256Context a = hash.Sha256Context.create();
+    var hash.Sha256Context b = hash.Sha256Context.create();
+    a.update_string("a");
+    b.update_string("b");
+    a.update_string("bc");
+    b.update_string("bc");
+    let hash.HashDigest da = a.finalize();
+    let hash.HashDigest db = b.finalize();
+    if (hash.digest_matches_hex(&da, abc256) &&
+        hash.digest_matches_hex(&db, "77e6f78af45f649c5f3b8ebe484a91a144eb203a34a89c8dc5b1c4ca87bc6f71")) {
+        passed = passed + 1;
+    } else { print("fail_independent"); }
+    total = total + 1;
+
+    // Repeated scope creation and destruction exercises buffer cleanup.
+    var bool loop_ok = true;
+    var int round = 0;
+    while (round < 200) {
+        var hash.Sha256Context local256 = hash.Sha256Context.create();
+        var hash.Sha512Context local512 = hash.Sha512Context.create();
+        local256.update_string("abc");
+        local512.update_string("abc");
+        let hash.HashDigest d256 = local256.finalize();
+        let hash.HashDigest d512 = local512.finalize();
+        if (!hash.digest_matches_hex(&d256, abc256) || !hash.digest_matches_hex(&d512, abc512)) {
+            loop_ok = false;
+        }
+        round = round + 1;
+    }
+    if (loop_ok) { passed = passed + 1; } else { print("fail_cleanup_loop"); }
+    total = total + 1;
+
+    if (passed == total) {
+        print("lifecycle_ok");
+        return 0;
+    }
+    print(passed);
+    print(total);
+    return 1;
+}
