@@ -36,7 +36,8 @@ byte[i] = (i * 37 + 11) % 256
 
 - Small, medium and large runs time one-shot `sha256` / `sha512` calls. Each
   call allocates and releases a context, so the small result includes context
-  lifecycle overhead.
+  lifecycle overhead. Digest values have no heap text allocation, so they add
+  only value copies.
 - The incremental run times context creation, 256 `update` calls of 4 KiB, and
   `finalize`, repeated twice.
 - File runs time `sha256_file_with_buffer` / `sha512_file_with_buffer` over a
@@ -59,29 +60,29 @@ Environment recorded by `results.json`:
 
 | Workload | Algorithm | Time (us) | Throughput (MiB/s) | Latency (us/hash) |
 |---|---|---:|---:|---:|
-| Small, 64 B x 1000 | SHA-256 | 5,886 | 10.37 | 5.886 |
-| Small, 64 B x 1000 | SHA-512 | 9,530 | 6.41 | 9.530 |
-| Medium, 64 KiB x 16 | SHA-256 | 4,902 | 204.00 | 306.375 |
-| Medium, 64 KiB x 16 | SHA-512 | 2,438 | 410.17 | 152.375 |
-| Large, 1 MiB x 4 | SHA-256 | 19,147 | 208.91 | 4,786.75 |
-| Large, 1 MiB x 4 | SHA-512 | 9,993 | 400.28 | 2,498.25 |
-| Incremental, 4 KiB x 256 x 2 | SHA-256 | 9,028 | 221.53 | - |
-| Incremental, 4 KiB x 256 x 2 | SHA-512 | 4,303 | 464.79 | - |
-| File, 4 KiB buffer x 4 | SHA-256 | 36,581 | 109.35 | 9,145.25 |
-| File, 16 KiB buffer x 4 | SHA-256 | 24,092 | 166.03 | 6,023.00 |
-| File, 64 KiB buffer x 4 | SHA-256 | 27,170 | 147.22 | 6,792.50 |
-| File, 4 KiB buffer x 4 | SHA-512 | 14,449 | 276.84 | 3,612.25 |
-| File, 64 KiB buffer x 4 | SHA-512 | 17,386 | 230.07 | 4,346.50 |
+| Small, 64 B x 1000 | SHA-256 | 678 | 90.02 | 0.678 |
+| Small, 64 B x 1000 | SHA-512 | 370 | 164.96 | 0.370 |
+| Medium, 64 KiB x 16 | SHA-256 | 4,729 | 211.46 | 295.562 |
+| Medium, 64 KiB x 16 | SHA-512 | 2,281 | 438.40 | 142.562 |
+| Large, 1 MiB x 4 | SHA-256 | 20,242 | 197.61 | 5,060.50 |
+| Large, 1 MiB x 4 | SHA-512 | 9,180 | 435.73 | 2,295.00 |
+| Incremental, 4 KiB x 256 x 2 | SHA-256 | 9,408 | 212.59 | - |
+| Incremental, 4 KiB x 256 x 2 | SHA-512 | 4,162 | 480.54 | - |
+| File, 4 KiB buffer x 4 | SHA-256 | 34,764 | 115.06 | 8,691.00 |
+| File, 16 KiB buffer x 4 | SHA-256 | 24,244 | 164.99 | 6,061.00 |
+| File, 64 KiB buffer x 4 | SHA-256 | 28,053 | 142.59 | 7,013.25 |
+| File, 4 KiB buffer x 4 | SHA-512 | 13,700 | 291.97 | 3,425.00 |
+| File, 64 KiB buffer x 4 | SHA-512 | 15,982 | 250.28 | 3,995.50 |
 
 Separated filesystem and streaming overhead for the 1 MiB payload:
 
 | Workload | Overhead vs in-memory one-shot (us/hash) |
 |---|---:|
-| SHA-256, 4 KiB buffer | 4,358.50 |
-| SHA-256, 16 KiB buffer | 1,236.25 |
-| SHA-256, 64 KiB buffer | 2,005.75 |
-| SHA-512, 4 KiB buffer | 1,114.00 |
-| SHA-512, 64 KiB buffer | 1,848.25 |
+| SHA-256, 4 KiB buffer | 3,630.50 |
+| SHA-256, 16 KiB buffer | 1,000.50 |
+| SHA-256, 64 KiB buffer | 1,952.75 |
+| SHA-512, 4 KiB buffer | 1,130.00 |
+| SHA-512, 64 KiB buffer | 1,700.50 |
 
 The file overhead numbers are derived differences, not a separate filesystem
 microbenchmark. They include open, read, copy into `List<uint8>`, cleanup and
