@@ -1,0 +1,130 @@
+import hash;
+import list;
+
+// Arbitrary binary inputs: NUL bytes, high bytes, repeated values and mixed
+// patterns through one-shot and incremental APIs.
+
+bool function check_list(list.List<uint8> data, string expected256, string expected512) {
+    let hash.HashDigest d256 = hash.sha256(&data);
+    let hash.HashDigest d512 = hash.sha512(&data);
+    return hash.digest_matches_hex(&d256, expected256) &&
+        hash.digest_matches_hex(&d512, expected512);
+}
+
+list.List<uint8> function repeated(uint8 value, int count) {
+    var list.List<uint8> data = list.list_new<uint8>(count);
+    var int i = 0;
+    while (i < count) {
+        list.list_push<uint8>(&data, value);
+        i = i + 1;
+    }
+    return data;
+}
+
+list.List<uint8> function alternating(int count) {
+    var list.List<uint8> data = list.list_new<uint8>(count);
+    var int i = 0;
+    while (i < count) {
+        if (i % 2 == 0) {
+            list.list_push<uint8>(&data, 0 as uint8);
+        } else {
+            list.list_push<uint8>(&data, 255 as uint8);
+        }
+        i = i + 1;
+    }
+    return data;
+}
+
+bool function incremental_alternating() {
+    var hash.Sha256Context c256 = hash.Sha256Context.create();
+    var hash.Sha512Context c512 = hash.Sha512Context.create();
+    var int i = 0;
+    while (i < 300) {
+        if (i % 2 == 0) {
+            c256.update_byte(0 as uint8);
+            c512.update_byte(0 as uint8);
+        } else {
+            c256.update_byte(255 as uint8);
+            c512.update_byte(255 as uint8);
+        }
+        i = i + 1;
+    }
+    let hash.HashDigest d256 = c256.finalize();
+    let hash.HashDigest d512 = c512.finalize();
+    return hash.digest_matches_hex(&d256, "72cc363f876478336787f08b98b9fca1a78fe0f88568d20c4dcf4255d65c2f55") &&
+        hash.digest_matches_hex(&d512, "cfe802ea652a64a3b1fd6d53af3dff3488c779d2308f90c4eed57e067b2a5320506356443fd3502cd95d43b54a59a10253696e5814092311421bebf1992264ad");
+}
+
+int function main() {
+    var int passed = 0;
+    var int total = 0;
+
+    var list.List<uint8> one_nul = list.list_new<uint8>(1);
+    list.list_push<uint8>(&one_nul, 0 as uint8);
+    if (check_list(
+        one_nul,
+        "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+        "b8244d028981d693af7b456af8efa4cad63d282e19ff14942c246e50d9351d22704a802a71c3580b6370de4ceb293c324a8423342557d4e5c38438f0e36910ee"
+    )) { passed = passed + 1; } else { print("fail_one_nul"); }
+    total = total + 1;
+
+    var list.List<uint8> nul_ff = list.list_new<uint8>(4);
+    list.list_push<uint8>(&nul_ff, 0 as uint8);
+    list.list_push<uint8>(&nul_ff, 255 as uint8);
+    list.list_push<uint8>(&nul_ff, 0 as uint8);
+    list.list_push<uint8>(&nul_ff, 255 as uint8);
+    if (check_list(
+        nul_ff,
+        "7a7bf454c5f3cb1b9d9a20f81417f98d976fe3b3dd52c1b9968f02e89e7e8a2f",
+        "b82978bf29b1f64173e3350c950b5d334031e3ee22a6507a4655fe45b1432e9909b1ef27a581c611047229cbf5be0a779ec51dd1f37a40f1c55a6401113fa590"
+    )) { passed = passed + 1; } else { print("fail_nul_ff"); }
+    total = total + 1;
+
+    var list.List<uint8> mixed = list.list_new<uint8>(8);
+    list.list_push<uint8>(&mixed, 0 as uint8);
+    list.list_push<uint8>(&mixed, 255 as uint8);
+    list.list_push<uint8>(&mixed, 128 as uint8);
+    list.list_push<uint8>(&mixed, 127 as uint8);
+    list.list_push<uint8>(&mixed, 1 as uint8);
+    list.list_push<uint8>(&mixed, 254 as uint8);
+    list.list_push<uint8>(&mixed, 0 as uint8);
+    list.list_push<uint8>(&mixed, 0 as uint8);
+    if (check_list(
+        mixed,
+        "c365deb490993a4f4b248757e7f3a1c21e3c555752b62b00849675051c405a91",
+        "28946eb7304ca02e73c7cca6f3c92531a88ea53db28665c1b6dd30749bfdad945def5bebe6df3489b95397a5a3f287a283e0c82e3b4c6eed52a2a9395c5c041b"
+    )) { passed = passed + 1; } else { print("fail_mixed"); }
+    total = total + 1;
+
+    if (check_list(
+        repeated(0 as uint8, 1000),
+        "541b3e9daa09b20bf85fa273e5cbd3e80185aa4ec298e765db87742b70138a53",
+        "ca3dff61bb23477aa6087b27508264a6f9126ee3a004f53cb8db942ed345f2f2d229b4b59c859220a1cf1913f34248e3803bab650e849a3d9a709edc09ae4a76"
+    )) { passed = passed + 1; } else { print("fail_zeros1000"); }
+    total = total + 1;
+
+    if (check_list(
+        repeated(255 as uint8, 257),
+        "4212c75089aa25b5734dd67583cd3952fb35492d3c38285225e66a2d70403600",
+        "3f926d60e06770ae2bce7abca6ebca4e573b6fbf5bc0b77d070d20a9afbe98b0af0e91b144e13834ef8fef22d6ab8654fbd9ee3ab76d03875fd3f2d31e8745aa"
+    )) { passed = passed + 1; } else { print("fail_ff257"); }
+    total = total + 1;
+
+    if (check_list(
+        alternating(300),
+        "72cc363f876478336787f08b98b9fca1a78fe0f88568d20c4dcf4255d65c2f55",
+        "cfe802ea652a64a3b1fd6d53af3dff3488c779d2308f90c4eed57e067b2a5320506356443fd3502cd95d43b54a59a10253696e5814092311421bebf1992264ad"
+    )) { passed = passed + 1; } else { print("fail_alternating"); }
+    total = total + 1;
+
+    if (incremental_alternating()) { passed = passed + 1; } else { print("fail_incremental_alternating"); }
+    total = total + 1;
+
+    if (passed == total) {
+        print("binary_hashing_ok");
+        return 0;
+    }
+    print(passed);
+    print(total);
+    return 1;
+}
