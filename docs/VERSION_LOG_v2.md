@@ -12,6 +12,47 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.008-beta
+
+### Summary of Changes (since `1.004-beta`)
+
+Release label `1.004-beta` -> `1.008-beta`. Project Nirqoba V2 Micro-Phase 3:
+cryptographic hashing foundations in the standard library, tests, benchmarks
+and documentation. Altair is intentionally not part of this release, and no
+compiler or runtime C++ changes were needed.
+
+#### Hashing Module
+
+- **`lib/std/hash.nrqba`** - pure-Nirqoba cryptographic hashing with no external dependencies: FIPS 180-4 SHA-256 as the primary algorithm and SHA-512 as the secondary algorithm.
+- **Core behavior** - byte input over arbitrary `list.List<uint8>` values, UTF-8 string input, incremental updates (`update`, `update_string`, `update_byte`), explicit `reset`, finalize-and-reset semantics, block-boundary padding, and deterministic big-endian word assembly.
+- **SHA-256** - 32-bit words stored in `uint64` with explicit masking, 64-bit bit-length padding, one-shot `sha256` / `sha256_string`, and streaming `sha256_file` / `sha256_file_with_buffer`.
+- **SHA-512** - native 64-bit wrapping arithmetic, tracked two-word input counter with full 128-bit bit-length padding, one-shot `sha512` / `sha512_string`, and streaming `sha512_file` / `sha512_file_with_buffer`.
+- **File streaming** - 64 KiB default read buffer, caller-selected buffer size clamped to at least 1, bounded memory independent of file size, and filesystem error codes returned in `Result<HashDigest, int>`.
+
+#### Digest Representation and Utilities
+
+- **`HashDigest`** - value struct holding eight state words in big-endian byte order plus `byte_length` (32 or 64). It has no heap-owned fields, so copies are independent and returned digests need no scope cleanup.
+- **Utilities** - `digest_hex`, `digest_length`, `digest_hex_length`, `digest_bytes`, `digest_compare`, `digest_matches_hex` (case-insensitive expected hex), `hex_encode`, and `hex_decode` (`Err(1)` odd length, `Err(2)` invalid digit).
+- **Ownership** - context classes own their block and schedule buffers and release them once through CDMM scope cleanup; `digest_hex`, `hex_encode`, `digest_bytes` and `hex_decode` return owned results released by caller scopes; borrowed inputs stay with the caller.
+
+#### Security Limits and Documentation
+
+- **Limits documented** - hashing is not encryption, authentication or password hashing; no HMAC, signatures, encryption or password-hashing function is included; MD5 and SHA-1 are not provided or recommended.
+- **Comparison limits** - `digest_compare` and `digest_matches_hex` are ordinary early-exit comparisons, not constant-time; no constant-time or side-channel-hardening claim is made.
+- **Hardware acceleration investigation** - the existing runtime exposes only SSE2/AVX/AVX2 feature bits and no SHA-NI detection or crypto runtime dependency; no accelerated backend was added. The portable scalar baseline remains the reference, and the SHA-NI dispatch path is recorded as future work.
+- **Documentation** - added `docs/hashing.md` with standards, full public API inventory, finalization and reset rules, ownership, errors, limits, security notes, cross-platform contracts, hardware acceleration findings, benchmark baseline and fixture coverage; linked it from `README.md` and `docs/CODING_AGENTS.md`; updated `docs/SYNTAX_GUIDELINES.md` verification counts.
+
+#### Tests, Benchmarks and Compatibility
+
+- **Integration fixtures** - added `std_hash_sha256_conformance`, `std_hash_sha512_conformance`, `std_hash_digest_utils`, `std_hash_incremental`, `std_hash_lifecycle`, `std_hash_file`, `std_hash_boundaries`, `std_hash_binary` and `std_hash_altair_integrity`.
+- **Conformance coverage** - FIPS 180-4 empty, `abc`, quick-brown-fox, NIST multi-block, UTF-8, bytes `0..255`, repeated inputs, zero and high-byte patterns, block-boundary lengths, one million `a` bytes, uneven incremental splits, byte-by-byte updates, large files, odd buffer sizes, Unicode paths and filesystem errors.
+- **Memory-model fixture** - added `tests/memory_model/hash_context_cleanup` covering returned digest value ownership and repeated context create/finalize/destroy cleanup.
+- **Integration and memory-model tests** - `1,125/1,125` passed, including all new hashing fixtures and existing compiler/runtime/memory-model suites. Unit tests remain `739/739`.
+- **Benchmarks** - added `benchmarks/hashing/` with fixed generated input, one-shot small/medium/large, incremental, and file-buffer workloads for SHA-256 and SHA-512, independent Python `hashlib` digest checks, checksum validation, raw `results.json` timings/throughput, separated filesystem overhead and a README baseline.
+- **Compatibility** - no compiler or runtime changes, no new language syntax, HMMM/CDMM ownership preserved, and no Altair implementation in this release.
+
+---
+
 ## Version 1.004-beta
 
 ### Summary of Changes (since `1.003-beta`)
