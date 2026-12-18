@@ -1,0 +1,118 @@
+import hash;
+import list;
+
+// Padding and block-boundary coverage. Every message length from 0 through 140
+// bytes is compared between one-shot hashing and incremental hashing split at
+// positions around the SHA-256 (55/56/63/64/65) and SHA-512
+// (111/112/127/128/129) block boundaries.
+
+list.List<uint8> function pattern_slice(int start, int count) {
+    var list.List<uint8> part = list.list_new<uint8>(count > 0 ? count : 1);
+    var int i = 0;
+    while (i < count) {
+        list.list_push<uint8>(&part, (((start + i) * 29 + 7) % 256) as uint8);
+        i = i + 1;
+    }
+    return part;
+}
+
+bool function split_matches_256(int length, int split) {
+    var list.List<uint8> whole = pattern_slice(0, length);
+    var list.List<uint8> first = pattern_slice(0, split);
+    var list.List<uint8> second = pattern_slice(split, length - split);
+    var hash.Sha256Context ctx = hash.Sha256Context.create();
+    ctx.update(&first);
+    ctx.update(&second);
+    let hash.HashDigest incremental = ctx.finalize();
+    let hash.HashDigest once = hash.sha256(&whole);
+    return hash.digest_compare(&incremental, &once);
+}
+
+bool function split_matches_512(int length, int split) {
+    var list.List<uint8> whole = pattern_slice(0, length);
+    var list.List<uint8> first = pattern_slice(0, split);
+    var list.List<uint8> second = pattern_slice(split, length - split);
+    var hash.Sha512Context ctx = hash.Sha512Context.create();
+    ctx.update(&first);
+    ctx.update(&second);
+    let hash.HashDigest incremental = ctx.finalize();
+    let hash.HashDigest once = hash.sha512(&whole);
+    return hash.digest_compare(&incremental, &once);
+}
+
+bool function byte_updates_match(int length) {
+    var list.List<uint8> whole = pattern_slice(0, length);
+    var hash.Sha256Context c256 = hash.Sha256Context.create();
+    var hash.Sha512Context c512 = hash.Sha512Context.create();
+    var int i = 0;
+    while (i < length) {
+        let uint8 value = (((i * 29 + 7) % 256) as uint8);
+        c256.update_byte(value);
+        c512.update_byte(value);
+        i = i + 1;
+    }
+    let hash.HashDigest d256 = c256.finalize();
+    let hash.HashDigest d512 = c512.finalize();
+    let hash.HashDigest once256 = hash.sha256(&whole);
+    let hash.HashDigest once512 = hash.sha512(&whole);
+    return hash.digest_compare(&d256, &once256) && hash.digest_compare(&d512, &once512);
+}
+
+int function main() {
+    var int passed = 0;
+    var int total = 0;
+    var bool all_splits_ok = true;
+    var int length = 0;
+    while (length <= 140) {
+        var int s = 0;
+        while (s < 15) {
+            var int split = 0;
+            if (s == 0) { split = 0; }
+            else if (s == 1) { split = 1; }
+            else if (s == 2) { split = 54; }
+            else if (s == 3) { split = 55; }
+            else if (s == 4) { split = 56; }
+            else if (s == 5) { split = 57; }
+            else if (s == 6) { split = 63; }
+            else if (s == 7) { split = 64; }
+            else if (s == 8) { split = 65; }
+            else if (s == 9) { split = 111; }
+            else if (s == 10) { split = 112; }
+            else if (s == 11) { split = 127; }
+            else if (s == 12) { split = 128; }
+            else if (s == 13) { split = 129; }
+            else { split = length / 2; }
+            if (split <= length) {
+                if (!split_matches_256(length, split)) {
+                    all_splits_ok = false;
+                }
+                if (!split_matches_512(length, split)) {
+                    all_splits_ok = false;
+                }
+            }
+            s = s + 1;
+        }
+        length = length + 1;
+    }
+    if (all_splits_ok) { passed = passed + 1; } else { print("fail_boundary_splits"); }
+    total = total + 1;
+
+    var bool bytes_ok = true;
+    var int bi = 48;
+    while (bi <= 132) {
+        if (!byte_updates_match(bi)) {
+            bytes_ok = false;
+        }
+        bi = bi + 1;
+    }
+    if (bytes_ok) { passed = passed + 1; } else { print("fail_boundary_bytes"); }
+    total = total + 1;
+
+    if (passed == total) {
+        print("boundaries_ok");
+        return 0;
+    }
+    print(passed);
+    print(total);
+    return 1;
+}
