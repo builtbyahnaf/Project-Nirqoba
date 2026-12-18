@@ -1,0 +1,156 @@
+module hash;
+
+import list;
+import result;
+import text_codec;
+
+// Cryptographic hashing foundations for Nirqoba.
+//
+// This module provides SHA-256 and SHA-512 (FIPS 180-4), incremental contexts,
+// streaming file hashing and reusable digest utilities. Hashing is not
+// encryption, authentication or a password-hashing function. See
+// `docs/hashing.md` for ownership, limits, security notes and examples.
+
+// A finished digest. `hex` is always lower-case hexadecimal: 64 characters for
+// SHA-256 and 128 characters for SHA-512. The value owns its string and the
+// caller's scope releases it.
+public struct HashDigest {
+    public string_owned hex;
+}
+
+// Returns an owned copy of the lower-case hexadecimal text.
+public string_owned function digest_hex(borrow ptr HashDigest digest) {
+    return "" + (*digest).hex;
+}
+
+// Length of the digest in bytes (32 for SHA-256, 64 for SHA-512).
+public int function digest_length(borrow ptr HashDigest digest) {
+    return (*digest).hex.length / 2;
+}
+
+// Length of the hexadecimal form in characters (64 or 128).
+public int function digest_hex_length(borrow ptr HashDigest digest) {
+    return (*digest).hex.length;
+}
+
+// Hex value of one ASCII digit, or -1 when the character is not hexadecimal.
+int function hex_nibble(char c) {
+    let int code = (c as int) & 255;
+    if (code >= 48 && code <= 57) {
+        return code - 48;
+    }
+    if (code >= 65 && code <= 70) {
+        return code - 55;
+    }
+    if (code >= 97 && code <= 102) {
+        return code - 87;
+    }
+    return 0 - 1;
+}
+
+// Encodes bytes as lower-case hexadecimal without separators. The returned
+// `string_owned` is released by the caller's scope.
+public string_owned function hex_encode(borrow ptr list.List<uint8> bytes) {
+    let int count = (*bytes).len;
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < count) {
+        let int value = ((*bytes).items[i] as int) & 255;
+        let int high = (value >> 4) & 15;
+        let int low = value & 15;
+        text_codec.append_byte(sb, high < 10 ? (48 + high) : (87 + high));
+        text_codec.append_byte(sb, low < 10 ? (48 + low) : (87 + low));
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+// Decodes hexadecimal text into bytes. Upper and lower case digits are both
+// accepted. Returns `Err(1)` when the length is odd and `Err(2)` when a
+// character is not hexadecimal. The result owns its byte list.
+public result.Result<list.List<uint8>, int> function hex_decode(string hex) {
+    let int length = hex.length;
+    if (length % 2 != 0) {
+        return result.err(1);
+    }
+    let int count = length / 2;
+    var list.List<uint8> out = list.list_new<uint8>(count);
+    var int i = 0;
+    while (i < count) {
+        let int high = hex_nibble(hex[i * 2]);
+        let int low = hex_nibble(hex[i * 2 + 1]);
+        if (high < 0 || low < 0) {
+            return result.err(2);
+        }
+        list.list_push<uint8>(&out, ((high * 16 + low) & 255) as uint8);
+        i = i + 1;
+    }
+    return result.ok(out);
+}
+
+// Converts a finished digest to its raw byte representation. The returned
+// byte list is owned by the caller.
+public list.List<uint8> function digest_bytes(borrow ptr HashDigest digest) {
+    let int count = (*digest).hex.length / 2;
+    var list.List<uint8> out = list.list_new<uint8>(count);
+    var int i = 0;
+    while (i < count) {
+        let int high = hex_nibble((*digest).hex[i * 2]);
+        let int low = hex_nibble((*digest).hex[i * 2 + 1]);
+        list.list_push<uint8>(&out, ((high * 16 + low) & 255) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+// Compares two digests by value. This is ordinary equality, not a
+// constant-time comparison, and it is not authentication.
+public bool function digest_compare(
+    borrow ptr HashDigest left,
+    borrow ptr HashDigest right
+) {
+    if ((*left).hex.length != (*right).hex.length) {
+        return false;
+    }
+    let int length = (*left).hex.length;
+    var int i = 0;
+    while (i < length) {
+        var int left_code = (*left).hex[i] as int;
+        var int right_code = (*right).hex[i] as int;
+        left_code = left_code & 255;
+        right_code = right_code & 255;
+        if (left_code != right_code) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Checks a digest against expected hexadecimal text. Upper and lower case
+// letters are accepted on both sides. A different length or any non-matching
+// character returns false.
+public bool function digest_matches_hex(
+    borrow ptr HashDigest digest,
+    string expected_hex
+) {
+    if ((*digest).hex.length != expected_hex.length) {
+        return false;
+    }
+    let int length = (*digest).hex.length;
+    var int i = 0;
+    while (i < length) {
+        var int expected = expected_hex[i] as int;
+        var int actual = (*digest).hex[i] as int;
+        expected = expected & 255;
+        actual = actual & 255;
+        if (expected >= 65 && expected <= 70) {
+            expected = expected + 32;
+        }
+        if (actual != expected) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
