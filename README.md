@@ -36,6 +36,7 @@ Rather than forcing developers to compromise between productive high-level synta
 > **Writing Nirqoba code (Humans & AI Agents):**
 > - Complete Language & Syntax Reference: [docs/SYNTAX_GUIDELINES.md](docs/SYNTAX_GUIDELINES.md)
 > - Drop-in AI Coding Agent Rules: [docs/CODING_AGENTS.md](docs/CODING_AGENTS.md)
+> - 1.0-Stable Implementation & Operations for AI Agents: [docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md](docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md)
 > - Native Win32 & 2D Game Engine Guide: [docs/win32-game-engine.md](docs/win32-game-engine.md)
 > - Win32 API Reference: [docs/win32-api-reference.md](docs/win32-api-reference.md)
 > - Vulkan 1.x 3D API Reference: [docs/vulkan-reference.md](docs/vulkan-reference.md)
