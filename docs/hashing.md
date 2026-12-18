@@ -432,8 +432,8 @@ validates digest output against Python `hashlib`, then writes `results.json`.
 
 Baseline environment recorded in `results.json`:
 
-- Compiler: `build/msvc-dev/bin/nirqoba.exe` (`Nirqoba version 1.004-beta`
-  during baseline capture; configuration `RelWithDebInfo`, compile flag `-O2`)
+- Compiler: `build/msvc-dev/bin/nirqoba.exe` (`Nirqoba version 1.008-beta`;
+  configuration `RelWithDebInfo`, compile flag `-O2`)
 - Platform: `win32`, AMD64
 - CPU: `Intel64 Family 6 Model 154 Stepping 4, GenuineIntel`, 12 logical CPUs
 - Workload input pattern: `byte[i] = (i * 37 + 11) % 256`
@@ -443,19 +443,19 @@ Measured baseline (see `benchmarks/hashing/README.md` for the full table and
 
 | Workload | Algorithm | Throughput (MiB/s) | Latency (us/hash) |
 |---|---|---:|---:|
-| Small one-shot, 64 B x 1000 | SHA-256 | 90.02 | 0.678 |
-| Small one-shot, 64 B x 1000 | SHA-512 | 164.96 | 0.370 |
-| Medium one-shot, 64 KiB x 16 | SHA-256 | 211.46 | 295.562 |
-| Medium one-shot, 64 KiB x 16 | SHA-512 | 438.40 | 142.562 |
-| Large one-shot, 1 MiB x 4 | SHA-256 | 197.61 | 5,060.50 |
-| Large one-shot, 1 MiB x 4 | SHA-512 | 435.73 | 2,295.00 |
-| Incremental, 4 KiB x 256 x 2 | SHA-256 | 212.59 | - |
-| Incremental, 4 KiB x 256 x 2 | SHA-512 | 480.54 | - |
-| File, 4 KiB buffer x 4, 1 MiB | SHA-256 | 115.06 | 8,691.00 |
-| File, 16 KiB buffer x 4, 1 MiB | SHA-256 | 164.99 | 6,061.00 |
-| File, 64 KiB buffer x 4, 1 MiB | SHA-256 | 142.59 | 7,013.25 |
-| File, 4 KiB buffer x 4, 1 MiB | SHA-512 | 291.97 | 3,425.00 |
-| File, 64 KiB buffer x 4, 1 MiB | SHA-512 | 250.28 | 3,995.50 |
+| Small one-shot, 64 B x 1000 | SHA-256 | 85.25 | 0.716 |
+| Small one-shot, 64 B x 1000 | SHA-512 | 163.63 | 0.373 |
+| Medium one-shot, 64 KiB x 16 | SHA-256 | 202.59 | 308.500 |
+| Medium one-shot, 64 KiB x 16 | SHA-512 | 381.83 | 163.688 |
+| Large one-shot, 1 MiB x 4 | SHA-256 | 209.44 | 4,774.75 |
+| Large one-shot, 1 MiB x 4 | SHA-512 | 439.66 | 2,274.50 |
+| Incremental, 4 KiB x 256 x 2 | SHA-256 | 217.56 | - |
+| Incremental, 4 KiB x 256 x 2 | SHA-512 | 498.88 | - |
+| File, 4 KiB buffer x 4, 1 MiB | SHA-256 | 111.82 | 8,943.25 |
+| File, 16 KiB buffer x 4, 1 MiB | SHA-256 | 171.54 | 5,829.50 |
+| File, 64 KiB buffer x 4, 1 MiB | SHA-256 | 161.08 | 6,208.25 |
+| File, 4 KiB buffer x 4, 1 MiB | SHA-512 | 281.75 | 3,549.25 |
+| File, 64 KiB buffer x 4, 1 MiB | SHA-512 | 236.98 | 4,219.75 |
 
 Separated filesystem/streaming overhead (derived by subtracting the in-memory
 1 MiB one-shot latency from each file run; includes open, read, chunk-list copy
@@ -463,11 +463,11 @@ and close):
 
 | File workload | Overhead (us/hash) |
 |---|---:|
-| SHA-256, 4 KiB buffer | 3,630.50 |
-| SHA-256, 16 KiB buffer | 1,000.50 |
-| SHA-256, 64 KiB buffer | 1,952.75 |
-| SHA-512, 4 KiB buffer | 1,130.00 |
-| SHA-512, 64 KiB buffer | 1,700.50 |
+| SHA-256, 4 KiB buffer | 4,168.50 |
+| SHA-256, 16 KiB buffer | 1,054.75 |
+| SHA-256, 64 KiB buffer | 1,433.50 |
+| SHA-512, 4 KiB buffer | 1,274.75 |
+| SHA-512, 64 KiB buffer | 1,945.25 |
 
 Notes:
 

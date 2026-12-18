@@ -51,7 +51,7 @@ byte[i] = (i * 37 + 11) % 256
 
 Environment recorded by `results.json`:
 
-- Compiler: `build/msvc-dev/bin/nirqoba.exe`, `Nirqoba version 1.004-beta`
+- Compiler: `build/msvc-dev/bin/nirqoba.exe`, `Nirqoba version 1.008-beta`
 - Configuration: `RelWithDebInfo`, benchmark compile flag `-O2`
 - Platform: `win32`, AMD64
 - CPU: `Intel64 Family 6 Model 154 Stepping 4, GenuineIntel`
@@ -60,29 +60,29 @@ Environment recorded by `results.json`:
 
 | Workload | Algorithm | Time (us) | Throughput (MiB/s) | Latency (us/hash) |
 |---|---|---:|---:|---:|
-| Small, 64 B x 1000 | SHA-256 | 678 | 90.02 | 0.678 |
-| Small, 64 B x 1000 | SHA-512 | 370 | 164.96 | 0.370 |
-| Medium, 64 KiB x 16 | SHA-256 | 4,729 | 211.46 | 295.562 |
-| Medium, 64 KiB x 16 | SHA-512 | 2,281 | 438.40 | 142.562 |
-| Large, 1 MiB x 4 | SHA-256 | 20,242 | 197.61 | 5,060.50 |
-| Large, 1 MiB x 4 | SHA-512 | 9,180 | 435.73 | 2,295.00 |
-| Incremental, 4 KiB x 256 x 2 | SHA-256 | 9,408 | 212.59 | - |
-| Incremental, 4 KiB x 256 x 2 | SHA-512 | 4,162 | 480.54 | - |
-| File, 4 KiB buffer x 4 | SHA-256 | 34,764 | 115.06 | 8,691.00 |
-| File, 16 KiB buffer x 4 | SHA-256 | 24,244 | 164.99 | 6,061.00 |
-| File, 64 KiB buffer x 4 | SHA-256 | 28,053 | 142.59 | 7,013.25 |
-| File, 4 KiB buffer x 4 | SHA-512 | 13,700 | 291.97 | 3,425.00 |
-| File, 64 KiB buffer x 4 | SHA-512 | 15,982 | 250.28 | 3,995.50 |
+| Small, 64 B x 1000 | SHA-256 | 716 | 85.25 | 0.716 |
+| Small, 64 B x 1000 | SHA-512 | 373 | 163.63 | 0.373 |
+| Medium, 64 KiB x 16 | SHA-256 | 4,936 | 202.59 | 308.500 |
+| Medium, 64 KiB x 16 | SHA-512 | 2,619 | 381.83 | 163.688 |
+| Large, 1 MiB x 4 | SHA-256 | 19,099 | 209.44 | 4,774.75 |
+| Large, 1 MiB x 4 | SHA-512 | 9,098 | 439.66 | 2,274.50 |
+| Incremental, 4 KiB x 256 x 2 | SHA-256 | 9,193 | 217.56 | - |
+| Incremental, 4 KiB x 256 x 2 | SHA-512 | 4,009 | 498.88 | - |
+| File, 4 KiB buffer x 4 | SHA-256 | 35,773 | 111.82 | 8,943.25 |
+| File, 16 KiB buffer x 4 | SHA-256 | 23,318 | 171.54 | 5,829.50 |
+| File, 64 KiB buffer x 4 | SHA-256 | 24,833 | 161.08 | 6,208.25 |
+| File, 4 KiB buffer x 4 | SHA-512 | 14,197 | 281.75 | 3,549.25 |
+| File, 64 KiB buffer x 4 | SHA-512 | 16,879 | 236.98 | 4,219.75 |
 
 Separated filesystem and streaming overhead for the 1 MiB payload:
 
 | Workload | Overhead vs in-memory one-shot (us/hash) |
 |---|---:|
-| SHA-256, 4 KiB buffer | 3,630.50 |
-| SHA-256, 16 KiB buffer | 1,000.50 |
-| SHA-256, 64 KiB buffer | 1,952.75 |
-| SHA-512, 4 KiB buffer | 1,130.00 |
-| SHA-512, 64 KiB buffer | 1,700.50 |
+| SHA-256, 4 KiB buffer | 4,168.50 |
+| SHA-256, 16 KiB buffer | 1,054.75 |
+| SHA-256, 64 KiB buffer | 1,433.50 |
+| SHA-512, 4 KiB buffer | 1,274.75 |
+| SHA-512, 64 KiB buffer | 1,945.25 |
 
 The file overhead numbers are derived differences, not a separate filesystem
 microbenchmark. They include open, read, copy into `List<uint8>`, cleanup and
