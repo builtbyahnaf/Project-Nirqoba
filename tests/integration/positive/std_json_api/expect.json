@@ -1,0 +1,5 @@
+{
+   "mode": "build_and_run",
+   "expect_exit": 0,
+   "expect_stdout": "true\n9007199254740993\n-9223372036854775808\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n0\n0\n1\ntrue\n9007199254740993\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n{\"items\":[9007199254740993,2.5,null],\"ok\":false}\n{\n  \"items\": [\n    9007199254740993,\n    2.5,\n    null\n  ],\n  \"ok\": false\n}\n{\"inf\":null}\ntrue\nerr\ntrue\ntrue\ntrue\nerr\ntrue\ntrue\ntrue\nerr\ntrue\ntrue\ntrue\nerr\ntrue\ntrue\ntrue\nerr\ntrue\ntrue\ntrue\nerr\ntrue\ntrue\ntrue\nerr\ntrue\ntrue\ntrue\nerr\ntrue\ntrue\ntrue\nerr\ntrue\ntrue\ntrue\nerr\ntrue\ntrue\ntrue\nerr\ntrue\ntrue\ntrue\ntrue\ndeep_ok\ncafé\n12\ntrue\ntrue\njson_api_ok\n"
+}

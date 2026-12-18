@@ -1,0 +1,175 @@
+import fs;
+import json;
+import result;
+import string;
+
+void function show_json_error(result.Result<json.JsonDocument, json.JsonError> parsed) {
+    switch (parsed) {
+        case Result.Ok(json.JsonDocument d): { print("unexpected_ok"); }
+        case Result.Err(json.JsonError e): {
+            print("err");
+            print(e.line > (0 as int32));
+            print(e.column > (0 as int32));
+            print(e.message.length > 0);
+        }
+    }
+}
+
+int function main() {
+    // Exact 64-bit integers, fractions, escapes, surrogate pairs, UTF-8.
+    let string_owned src = "{\"big\":9007199254740993,\"min\":-9223372036854775808,\"f\":1.5e2,"
+        + "\"s\":\"line\\nquote:\\\" slash:\\/ back:\\\\ tab:\\t\","
+        + "\"emoji\":\"\\uD83D\\uDE00\",\"utf8\":\"café 日本語\","
+        + "\"empty_obj\":{},\"empty_arr\":[],\"nested\":[{\"k\":[1,2,3]}]}";
+    let result.Result<json.JsonDocument, json.JsonError> parsed = json.parse(src);
+    switch (parsed) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            let int32 root = doc.root();
+            let int32 big = doc.get(root, "big");
+            print(doc.is_integer(big));
+            print(doc.as_int(big));
+            print(doc.as_int(doc.get(root, "min")));
+            print(doc.as_number(doc.get(root, "f")) == 150.0);
+            let string s = doc.as_string(doc.get(root, "s"));
+            print(string.contains(s, "\n"));
+            print(string.contains(s, "\""));
+            print(string.contains(s, "\\"));
+            print(string.contains(s, "\t"));
+            print(doc.as_string(doc.get(root, "emoji")) == "😀");
+            print(doc.as_string(doc.get(root, "utf8")) == "café 日本語");
+            print(doc.len(doc.get(root, "empty_obj")));
+            print(doc.len(doc.get(root, "empty_arr")));
+            print(doc.len(doc.get(root, "nested")));
+            print(doc.as_int(doc.at(doc.at(doc.get(doc.at(doc.get(root, "nested"), 0 as int32), "k"), 2 as int32), 0 as int32)) == 0 as int64);
+
+            // Compact serialization keeps large integers exact and escapes correctly.
+            let string_owned compact = json.stringify(&doc);
+            let result.Result<json.JsonDocument, json.JsonError> reparsed = json.parse(compact);
+            switch (reparsed) {
+                case Result.Ok(json.JsonDocument d2): {
+                    var json.JsonDocument doc2 = d2;
+                    print(doc2.as_int(doc2.get(doc2.root(), "big")));
+                    print(doc2.as_string(doc2.get(doc2.root(), "emoji")) == "😀");
+                    print(doc2.as_string(doc2.get(doc2.root(), "s")) == s);
+                }
+                case Result.Err(json.JsonError e): {
+                    print("reparse_error");
+                    return 2;
+                }
+            }
+
+            // Pretty printing with configurable indentation.
+            let string_owned pretty2 = json.stringify_pretty(&doc, 2 as int32);
+            print(string.contains(pretty2, "\n  \"big\": 9007199254740993,"));
+            print(string.contains(pretty2, "\n    \"k\": [\n"));
+            let string_owned pretty0 = json.stringify_pretty(&doc, 0 as int32);
+            print(string.contains(pretty0, "\n") == false);
+
+            // Access and mutation API.
+            print(doc.has_key(root, "big"));
+            print(doc.object_remove(root, "big"));
+            print(doc.has_key(root, "big") == false);
+            print(doc.object_remove(root, "missing") == false);
+            print(doc.get(root, "missing") == json.JSON_NONE);
+            print(doc.kind(root) == json.JSON_OBJECT);
+            print(doc.next_sibling_of(doc.first_child_of(root)) != json.JSON_NONE);
+        }
+        case Result.Err(json.JsonError e): {
+            print("parse_error");
+            print(e.line);
+            print(e.column);
+            print(e.message);
+            return 1;
+        }
+    }
+
+    // Builder API with exact integers, nesting, update, removal.
+    var json.JsonDocument built = json.JsonDocument.create();
+    let int32 root = built.make_object();
+    let int32 list_node = built.make_array();
+    built.array_push(list_node, built.make_int(9007199254740993 as int64));
+    built.array_push(list_node, built.make_number(2.5));
+    built.array_push(list_node, built.make_null());
+    built.object_set(root, "items", list_node);
+    built.object_set(root, "ok", built.make_bool(true));
+    built.object_set(root, "temp", built.make_string("remove me"));
+    built.object_set(root, "ok", built.make_bool(false));
+    built.set_root(root);
+    print(built.object_remove(root, "temp"));
+    let string_owned built_text = json.stringify(&built);
+    print(built_text);
+    print(json.stringify_pretty(&built, 2 as int32));
+
+    // Non-finite numbers: compact serialization stays valid JSON; checked API rejects.
+    var json.JsonDocument weird = json.JsonDocument.create();
+    let int32 wroot = weird.make_object();
+    weird.object_set(wroot, "inf", weird.make_number(string.to_float("inf")));
+    weird.set_root(wroot);
+    print(json.stringify(&weird));
+    let result.Result<string_owned, json.JsonError> checked = json.try_stringify(&weird);
+    switch (checked) {
+        case Result.Ok(string_owned text): { print("unexpected_checked_ok"); }
+        case Result.Err(json.JsonError e): { print(e.line == (0 as int32)); }
+    }
+
+    // Negative checks: syntax, trailing content, controls, UTF-16 surrogates, UTF-8, depth.
+    show_json_error(json.parse("{\"a\":01}"));
+    show_json_error(json.parse("[1, 2] trailing"));
+    show_json_error(json.parse("\"bad\nline\""));
+    show_json_error(json.parse("\"\\uD800\""));
+    show_json_error(json.parse("\"\\uDC00\""));
+    show_json_error(json.parse("\"\\uD800\\u0041\""));
+    show_json_error(json.parse("{\"a\":1,}"));
+    show_json_error(json.parse("[1,,2]"));
+    show_json_error(json.parse("{\"a\" 1}"));
+    show_json_error(json.parse("true false"));
+    let string_owned invalid_utf8 = string.slice("é", 0, 1);
+    show_json_error(json.parse(invalid_utf8));
+    let string deep = "[[[[1]]]]";
+    let result.Result<json.JsonDocument, json.JsonError> deep_fail = json.parse_with_depth(deep, 3 as int32);
+    switch (deep_fail) {
+        case Result.Ok(json.JsonDocument d): { print("unexpected_deep_ok"); }
+        case Result.Err(json.JsonError e): { print(e.line > (0 as int32)); }
+    }
+    let result.Result<json.JsonDocument, json.JsonError> deep_ok = json.parse_with_depth(deep, 4 as int32);
+    switch (deep_ok) {
+        case Result.Ok(json.JsonDocument d): { print("deep_ok"); }
+        case Result.Err(json.JsonError e): { print("unexpected_deep_fail"); }
+    }
+
+    // parse_file over a real UTF-8 temp file.
+    var bool file_ok = false;
+    let result.Result<string_owned, int> temp = fs.create_temp_file("nrqjson-", ".json");
+    switch (temp) {
+        case Result.Ok(string_owned temp_path): {
+            let result.Result<bool, int> wrote = fs.write_text(temp_path, "{\"name\":\"café\",\"n\":12}");
+            switch (wrote) {
+                case Result.Ok(bool ok): {
+                    let result.Result<json.JsonDocument, json.JsonError> from_file = json.parse_file(temp_path);
+                    switch (from_file) {
+                        case Result.Ok(json.JsonDocument d): {
+                            var json.JsonDocument doc3 = d;
+                            print(doc3.as_string(doc3.get(doc3.root(), "name")));
+                            print(doc3.as_int(doc3.get(doc3.root(), "n")));
+                            file_ok = true;
+                        }
+                        case Result.Err(json.JsonError e): { print("parse_file_error"); }
+                    }
+                }
+                case Result.Err(int code): { print("write_error"); }
+            }
+            let result.Result<bool, int> removed = fs.remove_file(temp_path);
+        }
+        case Result.Err(int code): { print("temp_error"); }
+    }
+    print(file_ok);
+    let result.Result<json.JsonDocument, json.JsonError> missing = json.parse_file("Z:/nirqoba-no-such-dir/missing.json");
+    switch (missing) {
+        case Result.Ok(json.JsonDocument d): { print("unexpected_missing_ok"); }
+        case Result.Err(json.JsonError e): { print(e.line == (1 as int32)); }
+    }
+
+    print("json_api_ok");
+    return 0;
+}
