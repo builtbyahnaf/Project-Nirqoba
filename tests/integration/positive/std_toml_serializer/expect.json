@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nhello world\n1\n2\ntab:\t quote:\" slash:\\\ntrue\ntrue\ntrue\n4\ntrue\nz\n2\nsecond\n2\n2\ntrue\n0\nvalue\ntrue\ntrue\ntoml_serializer_ok\n"
+}

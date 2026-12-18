@@ -1,0 +1,114 @@
+import result;
+import string;
+import toml;
+
+int function main() {
+    let string_owned src = "title = \"hello world\"\n"
+        + "\"a b\" = 1\n"
+        + "'back\\key' = 2\n"
+        + "control = \"tab:\\t quote:\\\" slash:\\\\\"\n"
+        + "float_int = 2.0\n"
+        + "exp = 1e6\n"
+        + "neg_zero = -0.0\n"
+        + "special_nan = nan\n"
+        + "special_inf = -inf\n"
+        + "when = 2024-02-29T12:34:56.789+05:30\n"
+        + "arr = [1, \"two\", [3.0], { x = 1, y = \"z\" }]\n"
+        + "dotted.deep.key = \"value\"\n"
+        + "[empty]\n"
+        + "[nested.child]\n"
+        + "value = 1\n"
+        + "[[items]]\n"
+        + "name = \"first\"\n"
+        + "[items.meta]\n"
+        + "flag = true\n"
+        + "[[items]]\n"
+        + "name = \"second\"\n"
+        + "[[items.parts]]\n"
+        + "id = 1\n"
+        + "[[items.parts]]\n"
+        + "id = 2\n";
+    let result.Result<toml.TomlDocument, toml.TomlError> parsed = toml.parse(src);
+    switch (parsed) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            let string_owned out = toml.stringify(&doc);
+            let string_owned out_again = toml.stringify(&doc);
+            print(out == out_again);
+            print(string.contains(out, "\"a b\" = 1"));
+            print(string.contains(out, "\"back\\\\key\" = 2"));
+            print(string.contains(out, "control = \"tab:\\t quote:\\\" slash:\\\\\""));
+            print(string.contains(out, "float_int = 2.0"));
+            print(string.contains(out, "exp = 1000000.0"));
+            print(string.contains(out, "neg_zero = -0.0"));
+            print(string.contains(out, "special_nan = nan"));
+            print(string.contains(out, "special_inf = -inf"));
+            print(string.contains(out, "when = 2024-02-29T12:34:56.789+05:30"));
+            print(string.contains(out, "arr = [1, \"two\", [3.0], {x = 1, y = \"z\"}]"));
+            print(string.contains(out, "[empty]"));
+            print(string.contains(out, "[dotted.deep]"));
+            print(string.contains(out, "[nested.child]"));
+            print(string.contains(out, "[[items]]"));
+            print(string.contains(out, "[items.meta]"));
+            print(string.contains(out, "[[items.parts]]"));
+
+            let result.Result<string_owned, toml.TomlError> checked = toml.try_stringify(&doc);
+            switch (checked) {
+                case Result.Ok(string_owned strict): { print(strict == out); }
+                case Result.Err(toml.TomlError e): { print("unexpected_try_error"); }
+            }
+
+            let result.Result<toml.TomlDocument, toml.TomlError> reparsed = toml.parse(out);
+            switch (reparsed) {
+                case Result.Ok(toml.TomlDocument d2): {
+                    var toml.TomlDocument doc2 = d2;
+                    let int32 r2 = doc2.root();
+                    print(doc2.as_string(doc2.get(r2, "title")));
+                    print(doc2.as_integer(doc2.get(r2, "a b")));
+                    print(doc2.as_integer(doc2.get(r2, "back\\key")));
+                    print(doc2.as_string(doc2.get(r2, "control")));
+                    print(doc2.as_float(doc2.get(r2, "float_int")) == 2.0);
+                    print(doc2.as_float(doc2.get(r2, "exp")) == 1000000.0);
+                    print(doc2.is_float(doc2.get(r2, "float_int")));
+                    let int32 arr2 = doc2.get(r2, "arr");
+                    print(doc2.len(arr2));
+                    print(doc2.as_float(doc2.at(doc2.at(arr2, 2 as int32), 0 as int32)) == 3.0);
+                    let int32 inline2 = doc2.at(arr2, 3 as int32);
+                    print(doc2.as_string(doc2.get(inline2, "y")));
+
+                    let int32 items2 = doc2.get(r2, "items");
+                    print(doc2.len(items2));
+                    let int32 item1 = doc2.at(items2, 1 as int32);
+                    print(doc2.as_string(doc2.get(item1, "name")));
+                    print(doc2.len(doc2.get(item1, "parts")));
+                    let int32 part1 = doc2.at(doc2.get(item1, "parts"), 1 as int32);
+                    print(doc2.as_integer(doc2.get(part1, "id")));
+                    let int32 empty2 = doc2.get(r2, "empty");
+                    print(doc2.is_table(empty2));
+                    print(doc2.len(empty2));
+                    print(doc2.as_string(doc2.get(doc2.get(doc2.get(r2, "dotted"), "deep"), "key")));
+                    print(doc2.as_integer(doc2.get(doc2.get(r2, "nested"), "child")) == 0 as int64);
+
+                    let string_owned out2 = toml.stringify(&doc2);
+                    print(out2 == out);
+                }
+                case Result.Err(toml.TomlError e): {
+                    print("reparse_error");
+                    print(e.line);
+                    print(e.column);
+                    print(e.message);
+                    return 2;
+                }
+            }
+        }
+        case Result.Err(toml.TomlError e): {
+            print("parse_error");
+            print(e.line);
+            print(e.column);
+            print(e.message);
+            return 1;
+        }
+    }
+    print("toml_serializer_ok");
+    return 0;
+}
