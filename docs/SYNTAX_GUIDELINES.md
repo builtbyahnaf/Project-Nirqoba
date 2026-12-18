@@ -5,7 +5,7 @@
 > **Audience:** Human Developers & AI Coding Agents  
 > **Companion Drop-In File:** [docs/CODING_AGENTS.md](CODING_AGENTS.md) | **Implementation & Operations Companion (`1.0-stable`):** [docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md](NIRQOBA_DOCUMENTATION_FOR_AGENTS.md)  
 > **Graphics References:** [docs/win32-api-reference.md](win32-api-reference.md) | [docs/vulkan-reference.md](vulkan-reference.md)  
-> **Verification Status:** Every grammar rule, standard library signature, Win32 & Vulkan binding, diagnostic code, and reference program in this document is verified against the `1.004-beta` compiler (`739/739` unit tests, `1,115/1,115` integration & memory-model tests).
+> **Verification Status:** Every grammar rule, standard library signature, Win32 & Vulkan binding, diagnostic code, and reference program in this document is verified against the `1.008-beta` compiler (`739/739` unit tests, `1,125/1,125` integration & memory-model tests).
 
 ---
 
@@ -4731,7 +4731,7 @@ int function main() {
 
 > **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 21](#part-21) | [Next: Part 23: Cross-Language Migration & Anti-Patterns](#part-23)
 
-Every single `.nrqba` program in Part 22 is drawn directly from Nirqoba `1.004-beta`'s passing integration and memory-model verification suites (`1,115/1,115` green). Humans and AI agents can treat every pattern here as 100% compiler-verified ground truth.
+Every single `.nrqba` program in Part 22 is drawn directly from Nirqoba `1.008-beta`'s passing integration and memory-model verification suites (`1,125/1,125` green). Humans and AI agents can treat every pattern here as 100% compiler-verified ground truth.
 
 <a id="s22-1"></a>
 ### 22.1 Numerics, Custom Bit-Widths, Quantization & `register`
