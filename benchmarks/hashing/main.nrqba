@@ -95,7 +95,7 @@ int64 function measure_sha512_incremental(
 int function sha256_file_result_length(result.Result<hash.HashDigest, int> hashed) {
     switch (hashed) {
         case Result.Ok(hash.HashDigest digest): {
-            return digest.hex.length / 2;
+            return digest.byte_length;
         }
         case Result.Err(int code): {
             return 0 - code;
@@ -107,7 +107,7 @@ int function sha256_file_result_length(result.Result<hash.HashDigest, int> hashe
 int function sha512_file_result_length(result.Result<hash.HashDigest, int> hashed) {
     switch (hashed) {
         case Result.Ok(hash.HashDigest digest): {
-            return digest.hex.length / 2;
+            return digest.byte_length;
         }
         case Result.Err(int code): {
             return 0 - code;

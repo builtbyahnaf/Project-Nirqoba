@@ -85,7 +85,10 @@ int function main() {
         local512.update_string("abc");
         let hash.HashDigest d256 = local256.finalize();
         let hash.HashDigest d512 = local512.finalize();
-        if (!hash.digest_matches_hex(&d256, abc256) || !hash.digest_matches_hex(&d512, abc512)) {
+        if (!hash.digest_matches_hex(&d256, abc256)) {
+            loop_ok = false;
+        }
+        if (!hash.digest_matches_hex(&d512, abc512)) {
             loop_ok = false;
         }
         round = round + 1;

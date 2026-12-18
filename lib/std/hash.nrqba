@@ -12,26 +12,51 @@ import text_codec;
 // encryption, authentication or a password-hashing function. See
 // `docs/hashing.md` for ownership, limits, security notes and examples.
 
-// A finished digest. `hex` is always lower-case hexadecimal: 64 characters for
-// SHA-256 and 128 characters for SHA-512. The value owns its string and the
-// caller's scope releases it.
+// A finished digest. It stores eight state words in big-endian byte order and
+// the active byte length (32 for SHA-256, 64 for SHA-512). The struct has only
+// value fields, so copies are independent and scope cleanup has no heap
+// ownership to release. Use `digest_hex`, `digest_bytes` or the other digest
+// utilities to inspect it.
 public struct HashDigest {
-    public string_owned hex;
-}
-
-// Returns an owned copy of the lower-case hexadecimal text.
-public string_owned function digest_hex(borrow ptr HashDigest digest) {
-    return "" + (*digest).hex;
+    public uint64[8] words;
+    public int byte_length;
 }
 
 // Length of the digest in bytes (32 for SHA-256, 64 for SHA-512).
 public int function digest_length(borrow ptr HashDigest digest) {
-    return (*digest).hex.length / 2;
+    return (*digest).byte_length;
 }
 
 // Length of the hexadecimal form in characters (64 or 128).
 public int function digest_hex_length(borrow ptr HashDigest digest) {
-    return (*digest).hex.length;
+    return (*digest).byte_length * 2;
+}
+
+// One raw digest byte in big-endian order.
+int function digest_byte_at(borrow ptr HashDigest digest, int index) {
+    let int width = ((*digest).byte_length == 32) ? 4 : 8;
+    let int word_index = index / width;
+    let int byte_in_word = index % width;
+    let int shift_bits = (width - 1 - byte_in_word) * 8;
+    let uint64 part = ((*digest).words[word_index] >> (shift_bits as uint64)) & (255 as uint64);
+    return part as int;
+}
+
+// Returns an owned lower-case hexadecimal copy of the digest. Caller scope
+// cleanup releases the returned text.
+public string_owned function digest_hex(borrow ptr HashDigest digest) {
+    let int count = digest_length(digest);
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < count) {
+        let int value = digest_byte_at(digest, i);
+        let int high = (value >> 4) & 15;
+        let int low = value & 15;
+        text_codec.append_byte(sb, high < 10 ? (48 + high) : (87 + high));
+        text_codec.append_byte(sb, low < 10 ? (48 + low) : (87 + low));
+        i = i + 1;
+    }
+    return string_builder.build(sb);
 }
 
 // Hex value of one ASCII digit, or -1 when the character is not hexadecimal.
@@ -92,13 +117,11 @@ public result.Result<list.List<uint8>, int> function hex_decode(string hex) {
 // Converts a finished digest to its raw byte representation. The returned
 // byte list is owned by the caller.
 public list.List<uint8> function digest_bytes(borrow ptr HashDigest digest) {
-    let int count = (*digest).hex.length / 2;
+    let int count = digest_length(digest);
     var list.List<uint8> out = list.list_new<uint8>(count);
     var int i = 0;
     while (i < count) {
-        let int high = hex_nibble((*digest).hex[i * 2]);
-        let int low = hex_nibble((*digest).hex[i * 2 + 1]);
-        list.list_push<uint8>(&out, ((high * 16 + low) & 255) as uint8);
+        list.list_push<uint8>(&out, (digest_byte_at(digest, i) & 255) as uint8);
         i = i + 1;
     }
     return out;
@@ -110,22 +133,29 @@ public bool function digest_compare(
     borrow ptr HashDigest left,
     borrow ptr HashDigest right
 ) {
-    if ((*left).hex.length != (*right).hex.length) {
+    if ((*left).byte_length != (*right).byte_length) {
         return false;
     }
-    let int length = (*left).hex.length;
+    let int length = (*left).byte_length;
     var int i = 0;
     while (i < length) {
-        var int left_code = (*left).hex[i] as int;
-        var int right_code = (*right).hex[i] as int;
-        left_code = left_code & 255;
-        right_code = right_code & 255;
-        if (left_code != right_code) {
+        if (digest_byte_at(left, i) != digest_byte_at(right, i)) {
             return false;
         }
         i = i + 1;
     }
     return true;
+}
+
+// Checks one expected ASCII hexadecimal character against a nibble value.
+// Upper and lower case letters match the same digit.
+bool function hex_digit_matches(char expected, int nibble) {
+    var int expected_code = (expected as int) & 255;
+    if (expected_code >= 65 && expected_code <= 70) {
+        expected_code = expected_code + 32;
+    }
+    let int actual_code = nibble < 10 ? (48 + nibble) : (87 + nibble);
+    return expected_code == actual_code;
 }
 
 // Checks a digest against expected hexadecimal text. Upper and lower case
@@ -135,20 +165,19 @@ public bool function digest_matches_hex(
     borrow ptr HashDigest digest,
     string expected_hex
 ) {
-    if ((*digest).hex.length != expected_hex.length) {
+    if ((*digest).byte_length * 2 != expected_hex.length) {
         return false;
     }
-    let int length = (*digest).hex.length;
+    let int count = (*digest).byte_length;
     var int i = 0;
-    while (i < length) {
-        var int expected = expected_hex[i] as int;
-        var int actual = (*digest).hex[i] as int;
-        expected = expected & 255;
-        actual = actual & 255;
-        if (expected >= 65 && expected <= 70) {
-            expected = expected + 32;
+    while (i < count) {
+        let int value = digest_byte_at(digest, i);
+        let int high = (value >> 4) & 15;
+        let int low = value & 15;
+        if (!hex_digit_matches(expected_hex[i * 2], high)) {
+            return false;
         }
-        if (actual != expected) {
+        if (!hex_digit_matches(expected_hex[i * 2 + 1], low)) {
             return false;
         }
         i = i + 1;
@@ -443,18 +472,12 @@ public class Sha256Context {
             k = k + 1;
         }
         self.compress_block();
-        var sb = string_builder.new();
-        text_codec.append_hex8(sb, self.h0 as int);
-        text_codec.append_hex8(sb, self.h1 as int);
-        text_codec.append_hex8(sb, self.h2 as int);
-        text_codec.append_hex8(sb, self.h3 as int);
-        text_codec.append_hex8(sb, self.h4 as int);
-        text_codec.append_hex8(sb, self.h5 as int);
-        text_codec.append_hex8(sb, self.h6 as int);
-        text_codec.append_hex8(sb, self.h7 as int);
-        let string_owned hex = string_builder.build(sb);
+        let HashDigest out = HashDigest {
+            words: [self.h0, self.h1, self.h2, self.h3, self.h4, self.h5, self.h6, self.h7],
+            byte_length: 32
+        };
         self.reset();
-        return HashDigest { hex: hex };
+        return out;
     }
 }
 
@@ -646,13 +669,6 @@ uint64 function sha512_k(int index) {
         case 79: { return 0x6C44198C4A475817 as uint64; }
     }
     return 0 as uint64;
-}
-
-void function append_hex64(borrow mut ptr byte sb, uint64 value) {
-    let uint64 high = value >> (32 as uint64);
-    let uint64 low = value & MASK32;
-    text_codec.append_hex8(sb, high as int);
-    text_codec.append_hex8(sb, low as int);
 }
 
 // Incremental SHA-512 context. `create` initializes the state and allocates one
@@ -889,18 +905,12 @@ public class Sha512Context {
             m = m + 1;
         }
         self.compress_block();
-        var sb = string_builder.new();
-        append_hex64(sb, self.h0);
-        append_hex64(sb, self.h1);
-        append_hex64(sb, self.h2);
-        append_hex64(sb, self.h3);
-        append_hex64(sb, self.h4);
-        append_hex64(sb, self.h5);
-        append_hex64(sb, self.h6);
-        append_hex64(sb, self.h7);
-        let string_owned hex = string_builder.build(sb);
+        let HashDigest out = HashDigest {
+            words: [self.h0, self.h1, self.h2, self.h3, self.h4, self.h5, self.h6, self.h7],
+            byte_length: 64
+        };
         self.reset();
-        return HashDigest { hex: hex };
+        return out;
     }
 }
 

@@ -1,0 +1,35 @@
+import file;
+import hash;
+
+// Memory-model check: hashing contexts own their block and schedule buffers,
+// `HashDigest` has only value fields and holds no heap text, and scope exit
+// releases context buffers once. Repeated context creation and destruction
+// must not double-free or leave digest strings live.
+int function main() {
+    {
+        var hash.Sha256Context s256 = hash.Sha256Context.create();
+        s256.update_string("abc");
+        let hash.HashDigest d256 = s256.finalize();
+        var hash.Sha512Context s512 = hash.Sha512Context.create();
+        s512.update_string("abc");
+        let hash.HashDigest d512 = s512.finalize();
+        print(file.text_live_count());
+        print(hash.digest_length(&d256));
+        print(hash.digest_length(&d512));
+    }
+    print(file.text_live_count());
+
+    var int round = 0;
+    while (round < 500) {
+        var hash.Sha256Context temp256 = hash.Sha256Context.create();
+        temp256.update_string("loop");
+        let hash.HashDigest temp_d256 = temp256.finalize();
+        var hash.Sha512Context temp512 = hash.Sha512Context.create();
+        temp512.update_string("loop");
+        let hash.HashDigest temp_d512 = temp512.finalize();
+        round = round + 1;
+    }
+    print(file.text_live_count());
+    print("hash_cleanup_ok");
+    return 0;
+}

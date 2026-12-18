@@ -22,6 +22,7 @@ are included automatically by `tests/run_tests.py`.
 | `reowned_slot` | A moved slot that receives a new owner gets a fresh obligation |
 | `overwrite_owner` | A still-live owner is destroyed before replacement |
 | `shared_move` | A shared token transfers without changing its count |
+| `hash_context_cleanup` | Returned hash digests hold no owned text; repeated context create/finalize/destroy cycles release their buffers once |
 | `defer_rebinding` | A deferred call keeps its captured value while the binding is rebound |
 | `reverse_destruction_order` | Drops follow reverse declaration order in TIR |
 | `borrow_immutable_pair` | Two immutable borrow arguments coexist |
