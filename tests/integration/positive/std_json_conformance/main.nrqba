@@ -1,0 +1,226 @@
+import json;
+import result;
+import string;
+
+bool function parses(string src) {
+    switch (json.parse(src)) {
+        case Result.Ok(json.JsonDocument d): { return true; }
+        case Result.Err(json.JsonError e): { return false; }
+    }
+}
+
+bool function fails(string src) {
+    switch (json.parse(src)) {
+        case Result.Ok(json.JsonDocument d): { return false; }
+        case Result.Err(json.JsonError e): { return true; }
+    }
+}
+
+bool function string_value(string src, string expected) {
+    switch (json.parse(src)) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            return doc.as_string(doc.root()) == expected;
+        }
+        case Result.Err(json.JsonError e): { return false; }
+    }
+    return false;
+}
+
+bool function number_is(string src, double expected) {
+    switch (json.parse(src)) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            return doc.as_number(doc.root()) == expected;
+        }
+        case Result.Err(json.JsonError e): { return false; }
+    }
+    return false;
+}
+
+bool function integer_is(string src, int64 expected) {
+    switch (json.parse(src)) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            return doc.is_integer(doc.root()) && doc.as_int(doc.root()) == expected;
+        }
+        case Result.Err(json.JsonError e): { return false; }
+    }
+    return false;
+}
+
+bool function duplicate_key_last_wins() {
+    switch (json.parse("{\"a\":1,\"b\":2,\"a\":3}")) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            let int32 root = doc.root();
+            return doc.len(root) == (2 as int32) &&
+                doc.as_int(doc.get(root, "a")) == (3 as int64) &&
+                doc.key_at(root, 0 as int32) == "a" &&
+                doc.key_at(root, 1 as int32) == "b";
+        }
+        case Result.Err(json.JsonError e): { return false; }
+    }
+    return false;
+}
+
+bool function levels_depth(string src, int32 depth) {
+    switch (json.parse_with_depth(src, depth)) {
+        case Result.Ok(json.JsonDocument d): { return true; }
+        case Result.Err(json.JsonError e): { return false; }
+    }
+}
+
+int function main() {
+    var int passed = 0;
+    var int total = 0;
+
+    // Whitespace, literals and container forms.
+    if (parses(" \t\r\n true \n")) { passed = passed + 1; } else { print("fail_ws_true"); }
+    total = total + 1;
+    if (parses("false") && parses("null") && parses("0")) { passed = passed + 1; } else { print("fail_literals"); }
+    total = total + 1;
+    if (parses("[]") && parses("{}") && parses("[[]]") && parses("{\"a\":{}}")) { passed = passed + 1; } else { print("fail_empty_containers"); }
+    total = total + 1;
+    if (parses("[1, 2, 3]") && parses("{\"a\": 1, \"b\": [true, null]}")) { passed = passed + 1; } else { print("fail_containers"); }
+    total = total + 1;
+    if (duplicate_key_last_wins()) { passed = passed + 1; } else { print("fail_duplicate_last_wins"); }
+    total = total + 1;
+
+    // Strings and Unicode escapes.
+    if (string_value("\"\"", "")) { passed = passed + 1; } else { print("fail_empty_string"); }
+    total = total + 1;
+    if (string_value("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"", "\"\\/\x08\x0c\n\r\t")) { passed = passed + 1; } else { print("fail_string_escapes"); }
+    total = total + 1;
+    if (string_value("\"\\u0041\\u00e9\\u03A9\"", "AéΩ")) { passed = passed + 1; } else { print("fail_unicode_escapes"); }
+    total = total + 1;
+    if (string_value("\"\\uD83D\\uDE00\"", "😀")) { passed = passed + 1; } else { print("fail_surrogate_pair"); }
+    total = total + 1;
+    if (string_value("\"café 日本語 😀\"", "café 日本語 😀")) { passed = passed + 1; } else { print("fail_raw_utf8"); }
+    total = total + 1;
+    if (string_value("\"\\u001f\"", "\x1f")) { passed = passed + 1; } else { print("fail_escaped_control"); }
+    total = total + 1;
+    if (fails("\"\\u0000\"")) { passed = passed + 1; } else { print("fail_nul_escape"); }
+    total = total + 1;
+
+    // Numbers and exact integer storage.
+    if (integer_is("0", 0 as int64) && integer_is("-0", 0 as int64) && integer_is("123", 123 as int64)) { passed = passed + 1; } else { print("fail_simple_ints"); }
+    total = total + 1;
+    if (integer_is("9007199254740993", 9007199254740993 as int64)) { passed = passed + 1; } else { print("fail_exact_int"); }
+    total = total + 1;
+    if (number_is("0.0", 0.0) && number_is("-0.0", -0.0) && number_is("1.5", 1.5)) { passed = passed + 1; } else { print("fail_fraction"); }
+    total = total + 1;
+    if (number_is("1e0", 1.0) && number_is("1E+2", 100.0) && number_is("1e-2", 0.01)) { passed = passed + 1; } else { print("fail_exponent"); }
+    total = total + 1;
+    if (number_is("-12.34e2", -1234.0)) { passed = passed + 1; } else { print("fail_signed_exponent"); }
+    total = total + 1;
+
+    // Depth limits.
+    if (levels_depth("[[[1]]]", 3 as int32) && !levels_depth("[[[[1]]]]", 3 as int32)) { passed = passed + 1; } else { print("fail_depth_boundary"); }
+    total = total + 1;
+
+    // Invalid literals and structure.
+    if (fails("")) { passed = passed + 1; } else { print("fail_empty_doc"); }
+    total = total + 1;
+    if (fails("  \t\r\n ")) { passed = passed + 1; } else { print("fail_ws_only"); }
+    total = total + 1;
+    if (fails("True")) { passed = passed + 1; } else { print("fail_capital_true"); }
+    total = total + 1;
+    if (fails("NULL")) { passed = passed + 1; } else { print("fail_capital_null"); }
+    total = total + 1;
+    if (fails("truex")) { passed = passed + 1; } else { print("fail_true_suffix"); }
+    total = total + 1;
+    if (fails("nul")) { passed = passed + 1; } else { print("fail_short_null"); }
+    total = total + 1;
+    if (fails("+1")) { passed = passed + 1; } else { print("fail_plus_number"); }
+    total = total + 1;
+    if (fails("01")) { passed = passed + 1; } else { print("fail_leading_zero"); }
+    total = total + 1;
+    if (fails("-01")) { passed = passed + 1; } else { print("fail_negative_leading_zero"); }
+    total = total + 1;
+    if (fails("1.")) { passed = passed + 1; } else { print("fail_trailing_dot"); }
+    total = total + 1;
+    if (fails(".1")) { passed = passed + 1; } else { print("fail_leading_dot"); }
+    total = total + 1;
+    if (fails("1e")) { passed = passed + 1; } else { print("fail_empty_exponent"); }
+    total = total + 1;
+    if (fails("1e+")) { passed = passed + 1; } else { print("fail_signed_empty_exponent"); }
+    total = total + 1;
+    if (fails("--1")) { passed = passed + 1; } else { print("fail_double_minus"); }
+    total = total + 1;
+    if (fails("1_000")) { passed = passed + 1; } else { print("fail_underscore_number"); }
+    total = total + 1;
+    if (fails("0x10")) { passed = passed + 1; } else { print("fail_hex_number"); }
+    total = total + 1;
+    if (fails("NaN")) { passed = passed + 1; } else { print("fail_nan"); }
+    total = total + 1;
+    if (fails("Infinity")) { passed = passed + 1; } else { print("fail_infinity"); }
+    total = total + 1;
+
+    // Invalid strings.
+    if (fails("\"unterminated")) { passed = passed + 1; } else { print("fail_unterminated_string"); }
+    total = total + 1;
+    if (fails("\"raw\nnewline\"")) { passed = passed + 1; } else { print("fail_raw_newline"); }
+    total = total + 1;
+    if (fails("\"bad\\q\"")) { passed = passed + 1; } else { print("fail_bad_escape"); }
+    total = total + 1;
+    if (fails("\"bad\\x41\"")) { passed = passed + 1; } else { print("fail_hex_escape"); }
+    total = total + 1;
+    if (fails("\"\\u12\"")) { passed = passed + 1; } else { print("fail_short_unicode"); }
+    total = total + 1;
+    if (fails("\"\\uZZZZ\"")) { passed = passed + 1; } else { print("fail_bad_hex_unicode"); }
+    total = total + 1;
+    if (fails("\"\\uD800\"")) { passed = passed + 1; } else { print("fail_lone_high"); }
+    total = total + 1;
+    if (fails("\"\\uDC00\"")) { passed = passed + 1; } else { print("fail_lone_low"); }
+    total = total + 1;
+    if (fails("\"\\uD800\\u0041\"")) { passed = passed + 1; } else { print("fail_bad_low_surrogate"); }
+    total = total + 1;
+    if (fails("\"\\uD800\\uD800\"")) { passed = passed + 1; } else { print("fail_double_high"); }
+    total = total + 1;
+    if (fails("\"control\x01byte\"")) { passed = passed + 1; } else { print("fail_raw_control"); }
+    total = total + 1;
+
+    // Invalid arrays and objects.
+    if (fails("[1,]")) { passed = passed + 1; } else { print("fail_trailing_comma_array"); }
+    total = total + 1;
+    if (fails("[,1]")) { passed = passed + 1; } else { print("fail_leading_comma_array"); }
+    total = total + 1;
+    if (fails("[1 2]")) { passed = passed + 1; } else { print("fail_missing_comma_array"); }
+    total = total + 1;
+    if (fails("[1,,2]")) { passed = passed + 1; } else { print("fail_double_comma_array"); }
+    total = total + 1;
+    if (fails("[1, 2")) { passed = passed + 1; } else { print("fail_unclosed_array"); }
+    total = total + 1;
+    if (fails("{\"a\":1,}")) { passed = passed + 1; } else { print("fail_trailing_comma_object"); }
+    total = total + 1;
+    if (fails("{a:1}")) { passed = passed + 1; } else { print("fail_unquoted_key"); }
+    total = total + 1;
+    if (fails("{\"a\" 1}")) { passed = passed + 1; } else { print("fail_missing_colon"); }
+    total = total + 1;
+    if (fails("{\"a\":}")) { passed = passed + 1; } else { print("fail_missing_value"); }
+    total = total + 1;
+    if (fails("{\"a\":1 \"b\":2}")) { passed = passed + 1; } else { print("fail_missing_comma_object"); }
+    total = total + 1;
+    if (fails("{\"a\":1")) { passed = passed + 1; } else { print("fail_unclosed_object"); }
+    total = total + 1;
+    if (fails("[\"a\":1]")) { passed = passed + 1; } else { print("fail_colon_in_array"); }
+    total = total + 1;
+
+    // Trailing content and comments.
+    if (fails("true false")) { passed = passed + 1; } else { print("fail_two_values"); }
+    total = total + 1;
+    if (fails("{} {}")) { passed = passed + 1; } else { print("fail_two_objects"); }
+    total = total + 1;
+    if (fails("1]")) { passed = passed + 1; } else { print("fail_stray_bracket"); }
+    total = total + 1;
+    if (fails("// comment\n1")) { passed = passed + 1; } else { print("fail_line_comment"); }
+    total = total + 1;
+    if (fails("/* comment */ 1")) { passed = passed + 1; } else { print("fail_block_comment"); }
+    total = total + 1;
+
+    print(passed == total);
+    print(total);
+    print("json_conformance_ok");
+    return 0;
+}
