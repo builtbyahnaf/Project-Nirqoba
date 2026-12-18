@@ -1,0 +1,45 @@
+import compression;
+import list;
+
+int function main() {
+    var list.List<uint8> digits = list.list_new<uint8>(9);
+    var int i = 0;
+    while (i < 9) {
+        list.list_push<uint8>(&digits, ((49 + i) & 255) as uint8);
+        i = i + 1;
+    }
+    let uint32 expected = 0xCBF43926 as uint32;
+    print(compression.crc32(&digits) == expected);
+
+    var compression.Crc32 crc = compression.Crc32.create();
+    var list.List<uint8> first = list.list_new<uint8>(4);
+    list.list_push<uint8>(&first, 49 as uint8);
+    list.list_push<uint8>(&first, 50 as uint8);
+    list.list_push<uint8>(&first, 51 as uint8);
+    list.list_push<uint8>(&first, 52 as uint8);
+    crc.update(&first);
+    let uint32 first_part = crc.finalize();
+    var list.List<uint8> rest = list.list_new<uint8>(5);
+    i = 0;
+    while (i < 5) {
+        list.list_push<uint8>(&rest, ((53 + i) & 255) as uint8);
+        i = i + 1;
+    }
+    crc.update(&rest);
+    print(crc.finalize() == expected);
+    crc.reset();
+    crc.update_byte(49 as uint8);
+    print(crc.finalize() != first_part);
+
+    var list.List<uint8> empty = list.list_new<uint8>(1);
+    print(compression.crc32(&empty) == (0 as uint32));
+
+    var list.List<uint8> zeros = list.list_new<uint8>(4);
+    i = 0;
+    while (i < 4) {
+        list.list_push<uint8>(&zeros, 0 as uint8);
+        i = i + 1;
+    }
+    print(compression.crc32(&zeros) == (0x2144DF1C as uint32));
+    return 0;
+}

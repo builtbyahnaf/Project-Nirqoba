@@ -1,0 +1,119 @@
+import compression;
+import fs;
+import list;
+import result;
+
+bool function bytes_equal(
+    borrow ptr list.List<uint8> left,
+    borrow ptr list.List<uint8> right
+) {
+    if (list.list_len<uint8>(left) != list.list_len<uint8>(right)) {
+        return false;
+    }
+    var int i = 0;
+    while (i < list.list_len<uint8>(left)) {
+        if (list.list_get<uint8>(left, i) != list.list_get<uint8>(right, i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool function roundtrip(string file_path, bool expect_compressed) {
+    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(file_path);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> payload): {
+            var list.List<uint8> data = payload;
+            let result.Result<list.List<uint8>, int> packed = compression.deflate(&data);
+            switch (packed) {
+                case Result.Ok(list.List<uint8> compressed_data): {
+                    var list.List<uint8> compressed = compressed_data;
+                    if (expect_compressed &&
+                        list.list_len<uint8>(&compressed) >= list.list_len<uint8>(&data)) {
+                        return false;
+                    }
+                    let result.Result<list.List<uint8>, int> unpacked =
+                        compression.inflate(&compressed);
+                    switch (unpacked) {
+                        case Result.Ok(list.List<uint8> decoded_data): {
+                            var list.List<uint8> decoded = decoded_data;
+                            return bytes_equal(&decoded, &data);
+                        }
+                        case Result.Err(int code): { return false; }
+                    }
+                }
+                case Result.Err(int code): { return false; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+int function main() {
+    print(roundtrip("empty.txt", false));
+    print(roundtrip("small.txt", false));
+    print(roundtrip("repeated.txt", true));
+    print(roundtrip("binary.bin", true));
+    print(roundtrip("repeated_deflate.bin", false));
+
+    // Incompressible data: fixed-Huffman growth is larger than the stored
+    // fallback, so the encoder must pick the stored stream (length + 5).
+    var list.List<uint8> random = list.list_new<uint8>(256);
+    var uint32 state = 0x12345678 as uint32;
+    var int i = 0;
+    while (i < 256) {
+        state = state * (1664525 as uint32) + (1013904223 as uint32);
+        list.list_push<uint8>(&random, ((state >> (16 as uint32)) & (255 as uint32)) as uint8);
+        i = i + 1;
+    }
+    let result.Result<list.List<uint8>, int> packed = compression.deflate(&random);
+    switch (packed) {
+        case Result.Ok(list.List<uint8> compressed_data): {
+            var list.List<uint8> compressed = compressed_data;
+            print(list.list_len<uint8>(&compressed) ==
+                  list.list_len<uint8>(&random) + 5);
+            let result.Result<list.List<uint8>, int> unpacked =
+                compression.inflate(&compressed);
+            switch (unpacked) {
+                case Result.Ok(list.List<uint8> decoded_data): {
+                    var list.List<uint8> decoded = decoded_data;
+                    print(bytes_equal(&decoded, &random));
+                }
+                case Result.Err(int code): { print(false); }
+            }
+        }
+        case Result.Err(int code): { print(false); print(false); }
+    }
+
+    // Invalid limit argument.
+    let result.Result<list.List<uint8>, int> bad_limit =
+        compression.inflate_with_limit(&random, 0 - 1);
+    switch (bad_limit) {
+        case Result.Ok(list.List<uint8> got): { print(false); }
+        case Result.Err(int code): {
+            print(code == compression.ERR_INVALID_ARGUMENT);
+        }
+    }
+
+    // Compress-then-inflate with a small output limit must fail cleanly.
+    let result.Result<list.List<uint8>, int> repeated_packed =
+        compression.deflate(&random);
+    switch (repeated_packed) {
+        case Result.Ok(list.List<uint8> cdata): {
+            var list.List<uint8> c = cdata;
+            let result.Result<list.List<uint8>, int> limited =
+                compression.inflate_with_limit(&c, 10);
+            switch (limited) {
+                case Result.Ok(list.List<uint8> got): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_LIMIT);
+                }
+            }
+        }
+        case Result.Err(int code): { print(false); }
+    }
+    print("deflate_ok");
+    return 0;
+}

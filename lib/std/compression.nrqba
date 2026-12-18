@@ -1,0 +1,1286 @@
+module compression;
+
+import list;
+import result;
+
+// Pure-Nirqoba compression and checksum foundations.
+//
+// The module implements CRC-32 (IEEE 802.3), raw DEFLATE (RFC 1951) and the
+// GZIP container (RFC 1952). It is self-contained: the bit-level reader and
+// writer, LZ77 matcher, fixed/dynamic Huffman decoders and checksum all run in
+// Nirqoba bytecode compiled with the program, with no external compression
+// library. See `docs/compression.md` for format scope, limits and security
+// notes.
+//
+// Error codes returned in `Result.Err`:
+//   1: invalid argument or unsupported parameter
+//   2: truncated input
+//   3: malformed compressed stream or container header
+//   4: checksum or length verification failed
+//   5: configured output or resource limit exceeded
+
+public const int ERR_INVALID_ARGUMENT = 1;
+public const int ERR_TRUNCATED = 2;
+public const int ERR_MALFORMED = 3;
+public const int ERR_CHECKSUM = 4;
+public const int ERR_LIMIT = 5;
+
+// Default output limit for `inflate` and `gzip_decompress`: 256 MiB. Callers
+// that need a different bound use the `_with_limit` variants.
+public const int64 DEFAULT_MAX_OUTPUT = 268435456;
+
+// CRC-32 constant table entry is computed bitwise. One byte is folded through
+// the reversed polynomial 0xEDB88320, eight shifts per byte. The implementation
+// costs a few instructions per input byte and keeps the module free of a global
+// mutable table; streaming callers reuse the running state through `Crc32`.
+uint32 function crc32_step(uint32 state, uint8 value) {
+    var uint32 crc = state ^ (value as uint32);
+    var int bit = 0;
+    while (bit < 8) {
+        if ((crc & (1 as uint32)) != (0 as uint32)) {
+            crc = (crc >> (1 as uint32)) ^ (0xEDB88320 as uint32);
+        } else {
+            crc = crc >> (1 as uint32);
+        }
+        bit = bit + 1;
+    }
+    return crc;
+}
+
+// Incremental CRC-32 context. It holds one 32-bit state and no heap
+// allocation; `reset` starts a new stream and `finalize` returns the checksum
+// of every byte supplied since creation or the last reset.
+public class Crc32 {
+    private uint32 state;
+
+    public static function create() -> Crc32 {
+        return Crc32 { state: 0xFFFFFFFF as uint32 };
+    }
+
+    public void function reset() {
+        self.state = 0xFFFFFFFF as uint32;
+    }
+
+    public void function update_byte(uint8 value) {
+        self.state = crc32_step(self.state, value);
+    }
+
+    public void function update(borrow ptr list.List<uint8> data) {
+        let int count = (*data).len;
+        var int i = 0;
+        while (i < count) {
+            self.state = crc32_step(self.state, (*data).items[i]);
+            i = i + 1;
+        }
+    }
+
+    // Returns the standard CRC-32 (IEEE) of the bytes supplied so far. The
+    // context state is not reset, so more data can be appended afterwards.
+    public uint32 function finalize() {
+        return self.state ^ (0xFFFFFFFF as uint32);
+    }
+}
+
+// CRC-32 (IEEE 802.3) of a complete byte buffer.
+public uint32 function crc32(borrow ptr list.List<uint8> data) {
+    var uint32 state = 0xFFFFFFFF as uint32;
+    let int count = (*data).len;
+    var int i = 0;
+    while (i < count) {
+        state = crc32_step(state, (*data).items[i]);
+        i = i + 1;
+    }
+    return state ^ (0xFFFFFFFF as uint32);
+}
+
+// ---------------------------------------------------------------------------
+// Bit-level primitives
+// ---------------------------------------------------------------------------
+
+// LSB-first bit writer state for DEFLATE. `buffer` holds the bits of the
+// current partial byte; `count` is how many low bits are live (always 0..7
+// between writes).
+struct BitWriterState {
+    uint32 buffer;
+    int count;
+}
+
+// LSB-first bit reader state. `pos` is the number of input bytes consumed into
+// the bit buffer; `count` is the number of unread bits held in `buffer`
+// (always 0..7 after a completed read).
+struct BitReaderState {
+    uint32 buffer;
+    int count;
+    int pos;
+    bool failed;
+}
+
+// Reverses the low `width` bits of `value`. DEFLATE stores Huffman codes
+// MSB-first inside an LSB-first stream, so code bits are reversed before
+// writing and multi-bit fixed-code reads are reversed after reading.
+uint32 function reverse_bits(uint32 value, int width) {
+    var uint32 out = 0 as uint32;
+    var int i = 0;
+    while (i < width) {
+        out = (out << (1 as uint32)) | ((value >> (i as uint32)) & (1 as uint32));
+        i = i + 1;
+    }
+    return out;
+}
+
+void function bw_write(
+    borrow mut ptr BitWriterState writer,
+    borrow mut ptr list.List<uint8> out,
+    uint32 value,
+    int nbits
+) {
+    if (nbits <= 0) {
+        return;
+    }
+    var uint32 mask = 0xFFFFFFFF as uint32;
+    if (nbits < 32) {
+        mask = ((1 as uint32) << (nbits as uint32)) - (1 as uint32);
+    }
+    let uint32 placed = (value & mask) << ((*writer).count as uint32);
+    var uint32 buffer = (*writer).buffer | placed;
+    var int count = (*writer).count + nbits;
+    while (count >= 8) {
+        list.list_push<uint8>(&(*out), (buffer & (255 as uint32)) as uint8);
+        buffer = buffer >> (8 as uint32);
+        count = count - 8;
+    }
+    (*writer).buffer = buffer;
+    (*writer).count = count;
+}
+
+void function bw_write_code(
+    borrow mut ptr BitWriterState writer,
+    borrow mut ptr list.List<uint8> out,
+    uint32 code,
+    int nbits
+) {
+    bw_write(writer, out, reverse_bits(code, nbits), nbits);
+}
+
+void function bw_flush(
+    borrow mut ptr BitWriterState writer,
+    borrow mut ptr list.List<uint8> out
+) {
+    if ((*writer).count > 0) {
+        list.list_push<uint8>(&(*out), ((*writer).buffer & (255 as uint32)) as uint8);
+        (*writer).buffer = 0 as uint32;
+        (*writer).count = 0;
+    }
+}
+
+uint32 function br_read(
+    borrow mut ptr BitReaderState reader,
+    borrow ptr list.List<uint8> input,
+    int nbits
+) {
+    if ((*reader).failed || nbits <= 0) {
+        return 0 as uint32;
+    }
+    let int total = (*input).len;
+    while ((*reader).count < nbits) {
+        if ((*reader).pos >= total) {
+            (*reader).failed = true;
+            return 0 as uint32;
+        }
+        let uint32 next = ((*input).items[(*reader).pos] as uint32) & (255 as uint32);
+        (*reader).buffer = (*reader).buffer | (next << ((*reader).count as uint32));
+        (*reader).count = (*reader).count + 8;
+        (*reader).pos = (*reader).pos + 1;
+    }
+    var uint32 mask = 0xFFFFFFFF as uint32;
+    if (nbits < 32) {
+        mask = ((1 as uint32) << (nbits as uint32)) - (1 as uint32);
+    }
+    let uint32 value = (*reader).buffer & mask;
+    (*reader).buffer = (*reader).buffer >> (nbits as uint32);
+    (*reader).count = (*reader).count - nbits;
+    return value;
+}
+
+// Discards the remaining bits of the current byte so the next read starts at a
+// byte boundary. `pos` already points just past the byte those bits came from.
+void function br_align_byte(borrow mut ptr BitReaderState reader) {
+    (*reader).buffer = 0 as uint32;
+    (*reader).count = 0;
+}
+
+int function br_read_aligned_byte(
+    borrow mut ptr BitReaderState reader,
+    borrow ptr list.List<uint8> input
+) {
+    if ((*reader).failed) {
+        return 0 - 1;
+    }
+    if ((*reader).pos >= (*input).len) {
+        (*reader).failed = true;
+        return 0 - 1;
+    }
+    let int value = ((*input).items[(*reader).pos] as int) & 255;
+    (*reader).pos = (*reader).pos + 1;
+    return value;
+}
+
+bool function inflate_push(
+    borrow mut ptr list.List<uint8> out,
+    uint8 value,
+    int64 max_output
+) {
+    if (((*out).len as int64) >= max_output) {
+        return false;
+    }
+    list.list_push<uint8>(out, value);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// DEFLATE length and distance tables (RFC 1951 section 3.2.5)
+// ---------------------------------------------------------------------------
+
+int function length_base(int code) {
+    switch (code) {
+        case 257: { return 3; }
+        case 258: { return 4; }
+        case 259: { return 5; }
+        case 260: { return 6; }
+        case 261: { return 7; }
+        case 262: { return 8; }
+        case 263: { return 9; }
+        case 264: { return 10; }
+        case 265: { return 11; }
+        case 266: { return 13; }
+        case 267: { return 15; }
+        case 268: { return 17; }
+        case 269: { return 19; }
+        case 270: { return 23; }
+        case 271: { return 27; }
+        case 272: { return 31; }
+        case 273: { return 35; }
+        case 274: { return 43; }
+        case 275: { return 51; }
+        case 276: { return 59; }
+        case 277: { return 67; }
+        case 278: { return 83; }
+        case 279: { return 99; }
+        case 280: { return 115; }
+        case 281: { return 131; }
+        case 282: { return 163; }
+        case 283: { return 195; }
+        case 284: { return 227; }
+        case 285: { return 258; }
+        default: { return 0; }
+    }
+}
+
+int function length_extra_bits(int code) {
+    if (code <= 264) { return 0; }
+    if (code <= 268) { return 1; }
+    if (code <= 272) { return 2; }
+    if (code <= 276) { return 3; }
+    if (code <= 280) { return 4; }
+    if (code <= 284) { return 5; }
+    if (code == 285) { return 0; }
+    return 0 - 1;
+}
+
+int function distance_base(int code) {
+    switch (code) {
+        case 0: { return 1; }
+        case 1: { return 2; }
+        case 2: { return 3; }
+        case 3: { return 4; }
+        case 4: { return 5; }
+        case 5: { return 7; }
+        case 6: { return 9; }
+        case 7: { return 13; }
+        case 8: { return 17; }
+        case 9: { return 25; }
+        case 10: { return 33; }
+        case 11: { return 49; }
+        case 12: { return 65; }
+        case 13: { return 97; }
+        case 14: { return 129; }
+        case 15: { return 193; }
+        case 16: { return 257; }
+        case 17: { return 385; }
+        case 18: { return 513; }
+        case 19: { return 769; }
+        case 20: { return 1025; }
+        case 21: { return 1537; }
+        case 22: { return 2049; }
+        case 23: { return 3073; }
+        case 24: { return 4097; }
+        case 25: { return 6145; }
+        case 26: { return 8193; }
+        case 27: { return 12289; }
+        case 28: { return 16385; }
+        case 29: { return 24577; }
+        default: { return 0; }
+    }
+}
+
+int function distance_extra_bits(int code) {
+    if (code <= 3) { return 0; }
+    if (code <= 5) { return 1; }
+    if (code <= 7) { return 2; }
+    if (code <= 9) { return 3; }
+    if (code <= 11) { return 4; }
+    if (code <= 13) { return 5; }
+    if (code <= 15) { return 6; }
+    if (code <= 17) { return 7; }
+    if (code <= 19) { return 8; }
+    if (code <= 21) { return 9; }
+    if (code <= 23) { return 10; }
+    if (code <= 25) { return 11; }
+    if (code <= 27) { return 12; }
+    if (code <= 29) { return 13; }
+    return 0 - 1;
+}
+
+// Code-length alphabet order for dynamic Huffman headers.
+int function code_length_order(int index) {
+    switch (index) {
+        case 0: { return 16; }
+        case 1: { return 17; }
+        case 2: { return 18; }
+        case 3: { return 0; }
+        case 4: { return 8; }
+        case 5: { return 7; }
+        case 6: { return 9; }
+        case 7: { return 6; }
+        case 8: { return 10; }
+        case 9: { return 5; }
+        case 10: { return 11; }
+        case 11: { return 4; }
+        case 12: { return 12; }
+        case 13: { return 3; }
+        case 14: { return 13; }
+        case 15: { return 2; }
+        case 16: { return 14; }
+        case 17: { return 1; }
+        case 18: { return 15; }
+        default: { return 0; }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Canonical Huffman decoding
+// ---------------------------------------------------------------------------
+
+// Builds canonical decode tables for `lengths[0..count)`. `counts` is sized 16
+// and `symbols` is sized `count`; both are caller-owned lists. Canonical order
+// sorts symbols by (code length, symbol number); decoding reads one bit at a
+// time and compares the accumulated code against each length's first code.
+bool function build_huffman_table(
+    borrow ptr list.List<int> lengths,
+    int count,
+    borrow mut ptr list.List<int> counts,
+    borrow mut ptr list.List<int> symbols
+) {
+    var int i = 0;
+    while (i < 16) {
+        (*counts).items[i] = 0;
+        i = i + 1;
+    }
+    i = 0;
+    while (i < count) {
+        let int len = (*lengths).items[i];
+        if (len < 0 || len > 15) {
+            return false;
+        }
+        if (len > 0) {
+            (*counts).items[len] = (*counts).items[len] + 1;
+        }
+        i = i + 1;
+    }
+    // Reject oversubscribed trees. An empty tree (all lengths zero) is legal
+    // for the distance alphabet when a block contains no back-references.
+    var int left = 1;
+    var int len_index = 1;
+    while (len_index <= 15) {
+        left = left * 2 - (*counts).items[len_index];
+        if (left < 0) {
+            return false;
+        }
+        len_index = len_index + 1;
+    }
+    var list.List<int> offsets = list.list_new<int>(17);
+    var int k = 0;
+    while (k < 17) {
+        list.list_push<int>(&offsets, 0);
+        k = k + 1;
+    }
+    k = 1;
+    while (k <= 15) {
+        let int next_offset = list.list_get<int>(&offsets, k) +
+                              (*counts).items[k];
+        list.list_set<int>(&offsets, k + 1, next_offset);
+        k = k + 1;
+    }
+    i = 0;
+    while (i < count) {
+        let int len = (*lengths).items[i];
+        if (len > 0) {
+            let int position = list.list_get<int>(&offsets, len);
+            (*symbols).items[position] = i;
+            list.list_set<int>(&offsets, len, position + 1);
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Decodes one canonical Huffman symbol. Returns -1 on an invalid code or a
+// truncated stream; callers distinguish the two with `reader.failed`.
+int function decode_huffman_symbol(
+    borrow mut ptr BitReaderState reader,
+    borrow ptr list.List<uint8> input,
+    borrow ptr list.List<int> counts,
+    borrow ptr list.List<int> symbols
+) {
+    var int code = 0;
+    var int first = 0;
+    var int index = 0;
+    var int len = 1;
+    while (len <= 15) {
+        let uint32 bit = br_read(reader, input, 1);
+        if ((*reader).failed) {
+            return 0 - 1;
+        }
+        code = (code << 1) | (bit as int);
+        let int count = (*counts).items[len];
+        if (code - first < count) {
+            return (*symbols).items[index + (code - first)];
+        }
+        index = index + count;
+        first = (first + count) << 1;
+        len = len + 1;
+    }
+    return 0 - 1;
+}
+
+// Fixed Huffman literal/length symbol (BTYPE = 01).
+int function decode_fixed_symbol(
+    borrow mut ptr BitReaderState reader,
+    borrow ptr list.List<uint8> input
+) {
+    let uint32 raw7 = br_read(reader, input, 7);
+    if ((*reader).failed) {
+        return 0 - 1;
+    }
+    let int code7 = reverse_bits(raw7, 7) as int;
+    if (code7 <= 23) {
+        return 256 + code7;
+    }
+    let uint32 raw8 = br_read(reader, input, 1);
+    if ((*reader).failed) {
+        return 0 - 1;
+    }
+    let int code8 = (code7 << 1) | (raw8 as int);
+    if (code8 >= 48 && code8 <= 191) {
+        return code8 - 48;
+    }
+    if (code8 >= 192 && code8 <= 199) {
+        return 280 + (code8 - 192);
+    }
+    let uint32 raw9 = br_read(reader, input, 1);
+    if ((*reader).failed) {
+        return 0 - 1;
+    }
+    let int code9 = (code8 << 1) | (raw9 as int);
+    if (code9 >= 400 && code9 <= 511) {
+        return 144 + (code9 - 400);
+    }
+    return 0 - 1;
+}
+
+int function append_match(
+    borrow mut ptr list.List<uint8> out,
+    int length,
+    int distance,
+    int64 max_output
+) {
+    if (distance <= 0 || distance > (*out).len) {
+        return ERR_MALFORMED;
+    }
+    if (((*out).len as int64) + (length as int64) > max_output) {
+        return ERR_LIMIT;
+    }
+    var int i = 0;
+    while (i < length) {
+        let int source = (*out).len - distance;
+        let uint8 value = (*out).items[source];
+        list.list_push<uint8>(out, value);
+        i = i + 1;
+    }
+    return 0;
+}
+
+list.List<int> function int_zeros(int count) {
+    var list.List<int> out = list.list_new<int>(count);
+    var int i = 0;
+    while (i < count) {
+        list.list_push<int>(&out, 0);
+        i = i + 1;
+    }
+    return out;
+}
+
+int function inflate_fixed_block(
+    borrow mut ptr BitReaderState reader,
+    borrow ptr list.List<uint8> input,
+    borrow mut ptr list.List<uint8> out,
+    int64 max_output
+) {
+    while (true) {
+        let int symbol = decode_fixed_symbol(reader, input);
+        if ((*reader).failed) {
+            return ERR_TRUNCATED;
+        }
+        if (symbol < 0) {
+            return ERR_MALFORMED;
+        }
+        if (symbol < 256) {
+            if (!inflate_push(out, symbol as uint8, max_output)) {
+                return ERR_LIMIT;
+            }
+            continue;
+        }
+        if (symbol == 256) {
+            return 0;
+        }
+        if (symbol > 285) {
+            return ERR_MALFORMED;
+        }
+        let int length_extra = length_extra_bits(symbol);
+        let uint32 length_extra_value = br_read(reader, input, length_extra);
+        if ((*reader).failed) {
+            return ERR_TRUNCATED;
+        }
+        let int length = length_base(symbol) + (length_extra_value as int);
+        let uint32 raw_dist = br_read(reader, input, 5);
+        if ((*reader).failed) {
+            return ERR_TRUNCATED;
+        }
+        let int dist_code = reverse_bits(raw_dist, 5) as int;
+        if (dist_code < 0 || dist_code > 29) {
+            return ERR_MALFORMED;
+        }
+        let int dist_extra = distance_extra_bits(dist_code);
+        let uint32 dist_extra_value = br_read(reader, input, dist_extra);
+        if ((*reader).failed) {
+            return ERR_TRUNCATED;
+        }
+        let int distance = distance_base(dist_code) + (dist_extra_value as int);
+        let int error = append_match(out, length, distance, max_output);
+        if (error != 0) {
+            return error;
+        }
+    }
+    return ERR_MALFORMED;
+}
+
+// Reads the dynamic-Huffman code-length alphabet and expands it into
+// `lengths[0..literal_count+distance_count)`. The list is prepared by the
+// caller. Returns 0 or a module error code.
+int function read_dynamic_lengths(
+    borrow mut ptr BitReaderState reader,
+    borrow ptr list.List<uint8> input,
+    int literal_count,
+    int distance_count,
+    borrow mut ptr list.List<int> lengths
+) {
+    let int code_length_count = (br_read(reader, input, 4) as int) + 4;
+    if ((*reader).failed) {
+        return ERR_TRUNCATED;
+    }
+    if (code_length_count > 19) {
+        return ERR_MALFORMED;
+    }
+    var list.List<int> code_lengths = int_zeros(19);
+    var int i = 0;
+    while (i < code_length_count) {
+        let int len = br_read(reader, input, 3) as int;
+        if ((*reader).failed) {
+            return ERR_TRUNCATED;
+        }
+        list.list_set<int>(&code_lengths, code_length_order(i), len);
+        i = i + 1;
+    }
+    var list.List<int> code_counts = int_zeros(16);
+    var list.List<int> code_symbols = int_zeros(19);
+    if (!build_huffman_table(&code_lengths, 19, &code_counts, &code_symbols)) {
+        return ERR_MALFORMED;
+    }
+    let int total = literal_count + distance_count;
+    var int index = 0;
+    while (index < total) {
+        let int symbol = decode_huffman_symbol(reader, input, &code_counts,
+                                               &code_symbols);
+        if ((*reader).failed) {
+            return ERR_TRUNCATED;
+        }
+        if (symbol < 0) {
+            return ERR_MALFORMED;
+        }
+        if (symbol <= 15) {
+            (*lengths).items[index] = symbol;
+            index = index + 1;
+        } else if (symbol == 16) {
+            if (index == 0) {
+                return ERR_MALFORMED;
+            }
+            let int repeat = (br_read(reader, input, 2) as int) + 3;
+            if ((*reader).failed) {
+                return ERR_TRUNCATED;
+            }
+            if (index + repeat > total) {
+                return ERR_MALFORMED;
+            }
+            let int previous = (*lengths).items[index - 1];
+            var int r = 0;
+            while (r < repeat) {
+                (*lengths).items[index] = previous;
+                index = index + 1;
+                r = r + 1;
+            }
+        } else if (symbol == 17 || symbol == 18) {
+            var int repeat = 0;
+            if (symbol == 17) {
+                repeat = (br_read(reader, input, 3) as int) + 3;
+            } else {
+                repeat = (br_read(reader, input, 7) as int) + 11;
+            }
+            if ((*reader).failed) {
+                return ERR_TRUNCATED;
+            }
+            if (index + repeat > total) {
+                return ERR_MALFORMED;
+            }
+            var int r = 0;
+            while (r < repeat) {
+                (*lengths).items[index] = 0;
+                index = index + 1;
+                r = r + 1;
+            }
+        } else {
+            return ERR_MALFORMED;
+        }
+    }
+    return 0;
+}
+
+int function inflate_dynamic_block(
+    borrow mut ptr BitReaderState reader,
+    borrow ptr list.List<uint8> input,
+    borrow mut ptr list.List<uint8> out,
+    int64 max_output
+) {
+    let int literal_count = (br_read(reader, input, 5) as int) + 257;
+    let int distance_count = (br_read(reader, input, 5) as int) + 1;
+    if ((*reader).failed) {
+        return ERR_TRUNCATED;
+    }
+    if (literal_count > 286 || distance_count > 32) {
+        return ERR_MALFORMED;
+    }
+    var list.List<int> lengths = int_zeros(literal_count + distance_count);
+    let int read_error = read_dynamic_lengths(reader, input, literal_count,
+                                              distance_count, &lengths);
+    if (read_error != 0) {
+        return read_error;
+    }
+    if (list.list_get<int>(&lengths, 256) == 0) {
+        return ERR_MALFORMED;
+    }
+
+    var list.List<int> literal_lengths = int_zeros(literal_count);
+    var list.List<int> distance_lengths = int_zeros(distance_count);
+    var int i = 0;
+    while (i < literal_count) {
+        list.list_set<int>(&literal_lengths, i,
+                           list.list_get<int>(&lengths, i));
+        i = i + 1;
+    }
+    i = 0;
+    while (i < distance_count) {
+        list.list_set<int>(&distance_lengths, i,
+                           list.list_get<int>(&lengths, literal_count + i));
+        i = i + 1;
+    }
+    var list.List<int> literal_counts = int_zeros(16);
+    var list.List<int> literal_symbols = int_zeros(literal_count);
+    var list.List<int> distance_counts = int_zeros(16);
+    var list.List<int> distance_symbols = int_zeros(distance_count);
+    if (!build_huffman_table(&literal_lengths, literal_count,
+                             &literal_counts, &literal_symbols)) {
+        return ERR_MALFORMED;
+    }
+    if (!build_huffman_table(&distance_lengths, distance_count,
+                             &distance_counts, &distance_symbols)) {
+        return ERR_MALFORMED;
+    }
+
+    while (true) {
+        let int symbol = decode_huffman_symbol(reader, input, &literal_counts,
+                                               &literal_symbols);
+        if ((*reader).failed) {
+            return ERR_TRUNCATED;
+        }
+        if (symbol < 0) {
+            return ERR_MALFORMED;
+        }
+        if (symbol < 256) {
+            if (!inflate_push(out, symbol as uint8, max_output)) {
+                return ERR_LIMIT;
+            }
+            continue;
+        }
+        if (symbol == 256) {
+            return 0;
+        }
+        if (symbol > 285) {
+            return ERR_MALFORMED;
+        }
+        let int length_extra = length_extra_bits(symbol);
+        let uint32 length_extra_value = br_read(reader, input, length_extra);
+        if ((*reader).failed) {
+            return ERR_TRUNCATED;
+        }
+        let int length = length_base(symbol) + (length_extra_value as int);
+        let int dist_symbol = decode_huffman_symbol(reader, input, &distance_counts,
+                                                    &distance_symbols);
+        if ((*reader).failed) {
+            return ERR_TRUNCATED;
+        }
+        if (dist_symbol < 0 || dist_symbol > 29) {
+            return ERR_MALFORMED;
+        }
+        let int dist_extra = distance_extra_bits(dist_symbol);
+        let uint32 dist_extra_value = br_read(reader, input, dist_extra);
+        if ((*reader).failed) {
+            return ERR_TRUNCATED;
+        }
+        let int distance = distance_base(dist_symbol) + (dist_extra_value as int);
+        let int error = append_match(out, length, distance, max_output);
+        if (error != 0) {
+            return error;
+        }
+    }
+    return ERR_MALFORMED;
+}
+
+// Decodes one raw DEFLATE stream starting at `start_offset` into `out`. The
+// returned status is 0 on success or a module error code; `consumed` receives
+// the number of input bytes used by the stream on success.
+int function inflate_core(
+    borrow ptr list.List<uint8> input,
+    int start_offset,
+    int64 max_output,
+    borrow mut ptr list.List<uint8> out,
+    borrow mut ptr int consumed
+) {
+    var BitReaderState reader = BitReaderState {
+        buffer: 0 as uint32,
+        count: 0,
+        pos: start_offset,
+        failed: false
+    };
+    var bool final_block = false;
+    while (!final_block) {
+        let uint32 final_flag = br_read(&reader, input, 1);
+        let uint32 block_type = br_read(&reader, input, 2);
+        if (reader.failed) {
+            return ERR_TRUNCATED;
+        }
+        final_block = final_flag != (0 as uint32);
+        if (block_type == (0 as uint32)) {
+            br_align_byte(&reader);
+            let int len_lo = br_read_aligned_byte(&reader, input);
+            let int len_hi = br_read_aligned_byte(&reader, input);
+            let int nlen_lo = br_read_aligned_byte(&reader, input);
+            let int nlen_hi = br_read_aligned_byte(&reader, input);
+            if (reader.failed) {
+                return ERR_TRUNCATED;
+            }
+            let int stored_len = len_lo | (len_hi << 8);
+            let int stored_nlen = nlen_lo | (nlen_hi << 8);
+            if ((stored_len ^ 0xFFFF) != stored_nlen) {
+                return ERR_MALFORMED;
+            }
+            if (((*out).len as int64) + (stored_len as int64) > max_output) {
+                return ERR_LIMIT;
+            }
+            var int i = 0;
+            while (i < stored_len) {
+                let int value = br_read_aligned_byte(&reader, input);
+                if (reader.failed) {
+                    return ERR_TRUNCATED;
+                }
+                list.list_push<uint8>(out, value as uint8);
+                i = i + 1;
+            }
+        } else if (block_type == (1 as uint32)) {
+            let int error = inflate_fixed_block(&reader, input, out, max_output);
+            if (error != 0) {
+                return error;
+            }
+        } else if (block_type == (2 as uint32)) {
+            let int error = inflate_dynamic_block(&reader, input, out, max_output);
+            if (error != 0) {
+                return error;
+            }
+        } else {
+            return ERR_MALFORMED;
+        }
+    }
+    (*consumed) = reader.pos;
+    return 0;
+}
+
+// Decompresses one raw DEFLATE stream. The output is capped at
+// `DEFAULT_MAX_OUTPUT`; use `inflate_with_limit` to set a different bound.
+public result.Result<list.List<uint8>, int> function inflate(
+    borrow ptr list.List<uint8> input
+) {
+    return inflate_with_limit(input, DEFAULT_MAX_OUTPUT);
+}
+
+// Decompresses one raw DEFLATE stream with an explicit output byte limit.
+// Exceeding the limit returns `Err(ERR_LIMIT)` and drops the partial buffer.
+// Truncated input returns `Err(ERR_TRUNCATED)`; malformed blocks, trees and
+// back-references return `Err(ERR_MALFORMED)`.
+public result.Result<list.List<uint8>, int> function inflate_with_limit(
+    borrow ptr list.List<uint8> input,
+    int64 max_output_bytes
+) {
+    if (max_output_bytes < 0) {
+        return result.err(ERR_INVALID_ARGUMENT);
+    }
+    var list.List<uint8> out = list.list_new<uint8>((*input).len * 2 + 16);
+    var int consumed = 0;
+    let int error = inflate_core(input, 0, max_output_bytes, &out, &consumed);
+    if (error != 0) {
+        return result.err(error);
+    }
+    return result.ok(out);
+}
+
+// ---------------------------------------------------------------------------
+// DEFLATE compression (LZ77 + fixed Huffman with stored-block fallback)
+// ---------------------------------------------------------------------------
+
+// Finds the length code 257..285 for a match of 3..258 bytes.
+int function length_code_for(int length) {
+    if (length == 258) {
+        return 285;
+    }
+    var int code = 257;
+    while (code <= 284) {
+        let int base = length_base(code);
+        let int extra = length_extra_bits(code);
+        let int maximum = base + ((1 as int) << extra) - 1;
+        if (length >= base && length <= maximum) {
+            return code;
+        }
+        code = code + 1;
+    }
+    return 0 - 1;
+}
+
+// Finds the distance code 0..29 for a back-reference distance of 1..32768.
+int function distance_code_for(int distance) {
+    var int code = 0;
+    while (code <= 29) {
+        let int base = distance_base(code);
+        let int extra = distance_extra_bits(code);
+        let int maximum = base + ((1 as int) << extra) - 1;
+        if (distance >= base && distance <= maximum) {
+            return code;
+        }
+        code = code + 1;
+    }
+    return 0 - 1;
+}
+
+// Writes one literal/length symbol using the fixed Huffman code (RFC 1951
+// section 3.2.6).
+void function bw_write_fixed_symbol(
+    borrow mut ptr BitWriterState writer,
+    borrow mut ptr list.List<uint8> out,
+    int symbol
+) {
+    if (symbol <= 143) {
+        bw_write_code(writer, out, (0x30 + symbol) as uint32, 8);
+    } else if (symbol <= 255) {
+        bw_write_code(writer, out, (0x190 + (symbol - 144)) as uint32, 9);
+    } else if (symbol <= 279) {
+        bw_write_code(writer, out, (symbol - 256) as uint32, 7);
+    } else {
+        bw_write_code(writer, out, (0xC0 + (symbol - 280)) as uint32, 8);
+    }
+}
+
+int function lz_hash(
+    borrow ptr list.List<uint8> input,
+    int pos
+) {
+    let uint32 b0 = (*input).items[pos] as uint32;
+    let uint32 b1 = (*input).items[pos + 1] as uint32;
+    let uint32 b2 = (*input).items[pos + 2] as uint32;
+    let uint32 h = (((b0 * (31 as uint32)) + b1) * (31 as uint32) + b2) & (32767 as uint32);
+    return h as int;
+}
+
+// Encodes `input` as a single stored DEFLATE stream split into 65535-byte
+// blocks. Stored blocks carry no compression overhead beyond a 5-byte header
+// per block, which is the fallback for incompressible data.
+list.List<uint8> function deflate_stored(
+    borrow ptr list.List<uint8> input
+) {
+    let int total = (*input).len;
+    var list.List<uint8> out = list.list_new<uint8>(total + 16);
+    if (total == 0) {
+        list.list_push<uint8>(&out, 1 as uint8);
+        list.list_push<uint8>(&out, 0 as uint8);
+        list.list_push<uint8>(&out, 0 as uint8);
+        list.list_push<uint8>(&out, 255 as uint8);
+        list.list_push<uint8>(&out, 255 as uint8);
+        return out;
+    }
+    var int pos = 0;
+    while (pos < total) {
+        var int chunk = total - pos;
+        if (chunk > 65535) {
+            chunk = 65535;
+        }
+        let bool final_block = pos + chunk >= total;
+        list.list_push<uint8>(&out, final_block ? (1 as uint8) : (0 as uint8));
+        list.list_push<uint8>(&out, (chunk & 255) as uint8);
+        list.list_push<uint8>(&out, ((chunk >> 8) & 255) as uint8);
+        let int invert = chunk ^ 0xFFFF;
+        list.list_push<uint8>(&out, (invert & 255) as uint8);
+        list.list_push<uint8>(&out, ((invert >> 8) & 255) as uint8);
+        var int i = 0;
+        while (i < chunk) {
+            list.list_push<uint8>(&out, (*input).items[pos + i]);
+            i = i + 1;
+        }
+        pos = pos + chunk;
+    }
+    return out;
+}
+
+// Compresses `input` into one raw DEFLATE stream. The encoder uses greedy
+// LZ77 with a 32 KiB single-slot hash table and fixed Huffman codes, then
+// keeps the result only if it is smaller than a stored-block encoding of the
+// same bytes. Output is byte-oriented and returned as an owned list.
+public result.Result<list.List<uint8>, int> function deflate(
+    borrow ptr list.List<uint8> input
+) {
+    let int total = (*input).len;
+    var list.List<uint8> out = list.list_new<uint8>(total + 16);
+    var BitWriterState writer = BitWriterState {
+        buffer: 0 as uint32,
+        count: 0
+    };
+    // One final fixed-Huffman block: BFINAL = 1, BTYPE = 01.
+    bw_write(&writer, &out, 1 as uint32, 1);
+    bw_write(&writer, &out, 1 as uint32, 2);
+
+    // table[hash] stores position + 1; zero means no previous occurrence.
+    var list.List<int> table = int_zeros(32768);
+    var int pos = 0;
+    while (pos < total) {
+        var bool matched = false;
+        var int match_length = 0;
+        var int match_distance = 0;
+        if (pos + 3 <= total) {
+            let int slot = lz_hash(input, pos);
+            let int stored = list.list_get<int>(&table, slot);
+            if (stored > 0) {
+                let int previous = stored - 1;
+                let int distance = pos - previous;
+                if (distance > 0 && distance <= 32768) {
+                    var int limit = total - pos;
+                    if (limit > 258) {
+                        limit = 258;
+                    }
+                    var int length = 0;
+                    while (length < limit &&
+                           (*input).items[previous + length] == (*input).items[pos + length]) {
+                        length = length + 1;
+                    }
+                    if (length >= 3) {
+                        matched = true;
+                        match_length = length;
+                        match_distance = distance;
+                    }
+                }
+            }
+        }
+        if (matched) {
+            let int length_code = length_code_for(match_length);
+            if (length_code < 257) {
+                return result.err(ERR_MALFORMED);
+            }
+            bw_write_fixed_symbol(&writer, &out, length_code);
+            let int length_extra = length_extra_bits(length_code);
+            let int length_extra_value = match_length - length_base(length_code);
+            bw_write(&writer, &out, length_extra_value as uint32, length_extra);
+
+            let int distance_code = distance_code_for(match_distance);
+            if (distance_code < 0) {
+                return result.err(ERR_MALFORMED);
+            }
+            bw_write_code(&writer, &out, distance_code as uint32, 5);
+            let int distance_extra = distance_extra_bits(distance_code);
+            let int distance_extra_value = match_distance - distance_base(distance_code);
+            bw_write(&writer, &out, distance_extra_value as uint32, distance_extra);
+
+            var int consumed = 0;
+            while (consumed < match_length) {
+                let int index = pos + consumed;
+                if (index + 3 <= total) {
+                    let int slot = lz_hash(input, index);
+                    list.list_set<int>(&table, slot, index + 1);
+                }
+                consumed = consumed + 1;
+            }
+            pos = pos + match_length;
+        } else {
+            bw_write_fixed_symbol(&writer, &out, ((*input).items[pos] as int) & 255);
+            if (pos + 3 <= total) {
+                let int slot = lz_hash(input, pos);
+                list.list_set<int>(&table, slot, pos + 1);
+            }
+            pos = pos + 1;
+        }
+    }
+    bw_write_fixed_symbol(&writer, &out, 256);
+    bw_flush(&writer, &out);
+
+    var list.List<uint8> stored = deflate_stored(input);
+    if (list.list_len<uint8>(&stored) <= list.list_len<uint8>(&out)) {
+        return result.ok(stored);
+    }
+    return result.ok(out);
+}
+
+// ---------------------------------------------------------------------------
+// GZIP container (RFC 1952)
+// ---------------------------------------------------------------------------
+
+void function append_u16_le(borrow mut ptr list.List<uint8> out, int value) {
+    list.list_push<uint8>(out, (value & 255) as uint8);
+    list.list_push<uint8>(out, ((value >> 8) & 255) as uint8);
+}
+
+void function append_u32_le(borrow mut ptr list.List<uint8> out, uint32 value) {
+    list.list_push<uint8>(out, (value & (255 as uint32)) as uint8);
+    list.list_push<uint8>(out, ((value >> (8 as uint32)) & (255 as uint32)) as uint8);
+    list.list_push<uint8>(out, ((value >> (16 as uint32)) & (255 as uint32)) as uint8);
+    list.list_push<uint8>(out, ((value >> (24 as uint32)) & (255 as uint32)) as uint8);
+}
+
+// Compresses `input` into a deterministic GZIP member: fixed 10-byte header
+// with MTIME=0 and OS=255, raw DEFLATE payload, then CRC-32 and ISIZE in
+// little-endian order. GZIP is a container, not encryption or authentication.
+public result.Result<list.List<uint8>, int> function gzip_compress(
+    borrow ptr list.List<uint8> input
+) {
+    let result.Result<list.List<uint8>, int> packed = deflate(input);
+    switch (packed) {
+        case Result.Ok(list.List<uint8> compressed_data): {
+            var list.List<uint8> compressed = compressed_data;
+            let int n = list.list_len<uint8>(&compressed);
+            var list.List<uint8> out = list.list_new<uint8>(n + 18);
+            list.list_push<uint8>(&out, 31 as uint8);
+            list.list_push<uint8>(&out, 139 as uint8);
+            list.list_push<uint8>(&out, 8 as uint8);
+            list.list_push<uint8>(&out, 0 as uint8);
+            append_u32_le(&out, 0 as uint32);
+            list.list_push<uint8>(&out, 0 as uint8);
+            list.list_push<uint8>(&out, 255 as uint8);
+            var int i = 0;
+            while (i < n) {
+                list.list_push<uint8>(&out, list.list_get<uint8>(&compressed, i));
+                i = i + 1;
+            }
+            append_u32_le(&out, crc32(input));
+            append_u32_le(&out, ((*input).len as uint32));
+            return result.ok(out);
+        }
+        case Result.Err(int code): {
+            return result.err(code);
+        }
+    }
+    return result.err(ERR_MALFORMED);
+}
+
+int function read_u16_le(borrow ptr list.List<uint8> input, int offset) {
+    return (((*input).items[offset] as int) & 255) |
+           ((((*input).items[offset + 1] as int) & 255) << 8);
+}
+
+uint32 function read_u32_le(borrow ptr list.List<uint8> input, int offset) {
+    let uint32 b0 = ((*input).items[offset] as uint32) & (255 as uint32);
+    let uint32 b1 = ((*input).items[offset + 1] as uint32) & (255 as uint32);
+    let uint32 b2 = ((*input).items[offset + 2] as uint32) & (255 as uint32);
+    let uint32 b3 = ((*input).items[offset + 3] as uint32) & (255 as uint32);
+    return b0 | (b1 << (8 as uint32)) | (b2 << (16 as uint32)) |
+           (b3 << (24 as uint32));
+}
+
+// Parses one GZIP member header starting at `offset` and returns the byte
+// offset where its DEFLATE payload begins. Optional FEXTRA, FNAME, FCOMMENT
+// and FHCRC fields are skipped or verified; reserved flag bits are rejected.
+int function gzip_header_end(
+    borrow ptr list.List<uint8> input,
+    int offset,
+    borrow mut ptr int payload_offset
+) {
+    let int total = (*input).len;
+    if (offset < 0 || offset + 10 > total) {
+        return ERR_TRUNCATED;
+    }
+    let int id1 = ((*input).items[offset] as int) & 255;
+    let int id2 = ((*input).items[offset + 1] as int) & 255;
+    let int method = ((*input).items[offset + 2] as int) & 255;
+    let int flags = ((*input).items[offset + 3] as int) & 255;
+    if (id1 != 31 || id2 != 139) {
+        return ERR_MALFORMED;
+    }
+    if (method != 8) {
+        return ERR_MALFORMED;
+    }
+    if ((flags & 0xE0) != 0) {
+        return ERR_MALFORMED;
+    }
+    var int pos = offset + 10;
+    if ((flags & 4) != 0) {
+        if (pos + 2 > total) {
+            return ERR_TRUNCATED;
+        }
+        let int extra_length = read_u16_le(input, pos);
+        pos = pos + 2;
+        if (pos + extra_length > total) {
+            return ERR_TRUNCATED;
+        }
+        pos = pos + extra_length;
+    }
+    if ((flags & 8) != 0) {
+        var bool found = false;
+        while (pos < total) {
+            let int value = ((*input).items[pos] as int) & 255;
+            pos = pos + 1;
+            if (value == 0) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return ERR_TRUNCATED;
+        }
+    }
+    if ((flags & 16) != 0) {
+        var bool found = false;
+        while (pos < total) {
+            let int value = ((*input).items[pos] as int) & 255;
+            pos = pos + 1;
+            if (value == 0) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return ERR_TRUNCATED;
+        }
+    }
+    if ((flags & 2) != 0) {
+        if (pos + 2 > total) {
+            return ERR_TRUNCATED;
+        }
+        var uint32 state = 0xFFFFFFFF as uint32;
+        var int k = offset;
+        while (k < pos) {
+            state = crc32_step(state, (*input).items[k]);
+            k = k + 1;
+        }
+        let uint32 expected = (state ^ (0xFFFFFFFF as uint32)) & (0xFFFF as uint32);
+        let uint32 actual = read_u16_le(input, pos) as uint32;
+        if (expected != actual) {
+            return ERR_CHECKSUM;
+        }
+        pos = pos + 2;
+    }
+    (*payload_offset) = pos;
+    return 0;
+}
+
+// Decompresses a GZIP stream (one or more concatenated members) with the
+// default output limit.
+public result.Result<list.List<uint8>, int> function gzip_decompress(
+    borrow ptr list.List<uint8> input
+) {
+    return gzip_decompress_with_limit(input, DEFAULT_MAX_OUTPUT);
+}
+
+// Decompresses a GZIP stream with an explicit total output byte limit. Every
+// member's CRC-32 and ISIZE are verified; malformed headers, unsupported
+// methods, truncated payloads, checksum failures and trailing garbage are
+// reported as errors. The output limit bounds memory growth during expansion.
+public result.Result<list.List<uint8>, int> function gzip_decompress_with_limit(
+    borrow ptr list.List<uint8> input,
+    int64 max_output_bytes
+) {
+    if (max_output_bytes < 0) {
+        return result.err(ERR_INVALID_ARGUMENT);
+    }
+    let int total = (*input).len;
+    if (total == 0) {
+        return result.err(ERR_TRUNCATED);
+    }
+    var list.List<uint8> out = list.list_new<uint8>(total * 2 + 16);
+    var int offset = 0;
+    while (offset < total) {
+        var int payload_offset = 0;
+        let int header_error = gzip_header_end(input, offset, &payload_offset);
+        if (header_error != 0) {
+            return result.err(header_error);
+        }
+        let int member_start = list.list_len<uint8>(&out);
+        var int consumed = 0;
+        let int inflate_error = inflate_core(input, payload_offset, max_output_bytes,
+                                             &out, &consumed);
+        if (inflate_error != 0) {
+            return result.err(inflate_error);
+        }
+        if (consumed < payload_offset || consumed + 8 > total) {
+            return result.err(ERR_TRUNCATED);
+        }
+        var uint32 crc_state = 0xFFFFFFFF as uint32;
+        let int member_end = list.list_len<uint8>(&out);
+        var int k = member_start;
+        while (k < member_end) {
+            crc_state = crc32_step(crc_state, list.list_get<uint8>(&out, k));
+            k = k + 1;
+        }
+        let uint32 actual_crc = crc_state ^ (0xFFFFFFFF as uint32);
+        let uint32 expected_crc = read_u32_le(input, consumed);
+        let uint32 expected_size = read_u32_le(input, consumed + 4);
+        let int member_length = member_end - member_start;
+        if (actual_crc != expected_crc) {
+            return result.err(ERR_CHECKSUM);
+        }
+        if ((member_length as uint32) != expected_size) {
+            return result.err(ERR_CHECKSUM);
+        }
+        offset = consumed + 8;
+    }
+    return result.ok(out);
+}

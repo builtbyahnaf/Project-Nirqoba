@@ -1,0 +1,121 @@
+import compression;
+import fs;
+import list;
+import result;
+
+bool function equal_bytes(borrow ptr list.List<uint8> a, borrow ptr list.List<uint8> b) {
+    if (list.list_len<uint8>(a) != list.list_len<uint8>(b)) {
+        return false;
+    }
+    var int i = 0;
+    while (i < list.list_len<uint8>(a)) {
+        if (list.list_get<uint8>(a, i) != list.list_get<uint8>(b, i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool function gzip_matches(string compressed_path, string expected_path) {
+    let result.Result<list.List<uint8>, int> compressed = fs.read_bytes(compressed_path);
+    let result.Result<list.List<uint8>, int> expected = fs.read_bytes(expected_path);
+    switch (compressed) {
+        case Result.Ok(list.List<uint8> cdata): {
+            var list.List<uint8> c = cdata;
+            switch (expected) {
+                case Result.Ok(list.List<uint8> wdata): {
+                    var list.List<uint8> want = wdata;
+                    let result.Result<list.List<uint8>, int> unpacked =
+                        compression.gzip_decompress(&c);
+                    switch (unpacked) {
+                        case Result.Ok(list.List<uint8> gdata): {
+                            var list.List<uint8> got = gdata;
+                            return equal_bytes(&got, &want);
+                        }
+                        case Result.Err(int code): { return false; }
+                    }
+                }
+                case Result.Err(int code): { return false; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function fails_with(string path, int expected_error) {
+    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(path);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> data): {
+            var list.List<uint8> input = data;
+            let result.Result<list.List<uint8>, int> unpacked =
+                compression.gzip_decompress(&input);
+            switch (unpacked) {
+                case Result.Ok(list.List<uint8> got): { return false; }
+                case Result.Err(int code): { return code == expected_error; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+int function main() {
+    print(gzip_matches("fixtures/empty.gzt", "fixtures/empty.txt"));
+    print(gzip_matches("fixtures/payload.gzt", "fixtures/payload.bin"));
+    print(gzip_matches("fixtures/fname.gzt", "fixtures/payload.bin"));
+    print(gzip_matches("fixtures/optional_fields.gzt", "fixtures/optional_fields.txt"));
+    print(gzip_matches("fixtures/multi.gzt", "fixtures/multi.txt"));
+    print(fails_with("fixtures/bad_crc.gzt", compression.ERR_CHECKSUM));
+    print(fails_with("fixtures/truncated.gzt", compression.ERR_TRUNCATED));
+    print(fails_with("fixtures/bad_method.gzt", compression.ERR_MALFORMED));
+
+    // Own compressor: deterministic header, round trip, small output and
+    // output-limit enforcement.
+    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes("fixtures/payload.bin");
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> pdata): {
+            var list.List<uint8> payload = pdata;
+            let result.Result<list.List<uint8>, int> packed =
+                compression.gzip_compress(&payload);
+            switch (packed) {
+                case Result.Ok(list.List<uint8> cdata): {
+                    var list.List<uint8> compressed = cdata;
+                    print(list.list_len<uint8>(&compressed) < list.list_len<uint8>(&payload));
+                    print(list.list_get<uint8>(&compressed, 0) == (31 as uint8));
+                    print(list.list_get<uint8>(&compressed, 1) == (139 as uint8));
+                    print(list.list_get<uint8>(&compressed, 2) == (8 as uint8));
+                    print(list.list_get<uint8>(&compressed, 3) == (0 as uint8));
+                    let result.Result<list.List<uint8>, int> unpacked =
+                        compression.gzip_decompress(&compressed);
+                    switch (unpacked) {
+                        case Result.Ok(list.List<uint8> gdata): {
+                            var list.List<uint8> got = gdata;
+                            print(equal_bytes(&got, &payload));
+                        }
+                        case Result.Err(int code): { print(false); }
+                    }
+                    let result.Result<list.List<uint8>, int> limited =
+                        compression.gzip_decompress_with_limit(&compressed, 32);
+                    switch (limited) {
+                        case Result.Ok(list.List<uint8> gdata): { print(false); }
+                        case Result.Err(int code): {
+                            print(code == compression.ERR_LIMIT);
+                        }
+                    }
+                }
+                case Result.Err(int code): {
+                    print(false); print(false); print(false);
+                    print(false); print(false); print(false);
+                }
+            }
+        }
+        case Result.Err(int code): {
+            print(false); print(false); print(false); print(false);
+            print(false); print(false); print(false);
+        }
+    }
+    print("gzip_ok");
+    return 0;
+}
