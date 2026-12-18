@@ -1,0 +1,295 @@
+import fs;
+import hash;
+import list;
+import result;
+import time;
+
+// Hashing benchmark for the V2 Micro-Phase 3 module.
+// Emits alternating metric-name and metric-value lines for run_benchmark.py.
+// Inputs are generated from one fixed byte pattern so results are reproducible.
+
+void function emit(string name, int64 value) {
+    print(name);
+    print(value);
+}
+
+void function emit_text(string name, string value) {
+    print(name);
+    print(value);
+}
+
+list.List<uint8> function make_pattern(int count) {
+    var list.List<uint8> data = list.list_new<uint8>(count > 0 ? count : 1);
+    var int i = 0;
+    while (i < count) {
+        list.list_push<uint8>(&data, (((i * 37 + 11) % 256)) as uint8);
+        i = i + 1;
+    }
+    return data;
+}
+
+int64 function measure_sha256(borrow ptr list.List<uint8> data, int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let hash.HashDigest digest = hash.sha256(data);
+        checksum = checksum + (hash.digest_length(&digest) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int64 function measure_sha512(borrow ptr list.List<uint8> data, int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let hash.HashDigest digest = hash.sha512(data);
+        checksum = checksum + (hash.digest_length(&digest) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int64 function measure_sha256_incremental(
+    borrow ptr list.List<uint8> chunk,
+    int chunks,
+    int rounds
+) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        var hash.Sha256Context ctx = hash.Sha256Context.create();
+        var int i = 0;
+        while (i < chunks) {
+            ctx.update(chunk);
+            i = i + 1;
+        }
+        let hash.HashDigest digest = ctx.finalize();
+        checksum = checksum + (hash.digest_length(&digest) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int64 function measure_sha512_incremental(
+    borrow ptr list.List<uint8> chunk,
+    int chunks,
+    int rounds
+) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        var hash.Sha512Context ctx = hash.Sha512Context.create();
+        var int i = 0;
+        while (i < chunks) {
+            ctx.update(chunk);
+            i = i + 1;
+        }
+        let hash.HashDigest digest = ctx.finalize();
+        checksum = checksum + (hash.digest_length(&digest) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int function sha256_file_result_length(result.Result<hash.HashDigest, int> hashed) {
+    switch (hashed) {
+        case Result.Ok(hash.HashDigest digest): {
+            return digest.hex.length / 2;
+        }
+        case Result.Err(int code): {
+            return 0 - code;
+        }
+    }
+    return 0;
+}
+
+int function sha512_file_result_length(result.Result<hash.HashDigest, int> hashed) {
+    switch (hashed) {
+        case Result.Ok(hash.HashDigest digest): {
+            return digest.hex.length / 2;
+        }
+        case Result.Err(int code): {
+            return 0 - code;
+        }
+    }
+    return 0;
+}
+
+int64 function measure_sha256_file(string file_path, int buffer_size, int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let int length = sha256_file_result_length(
+            hash.sha256_file_with_buffer(file_path, buffer_size)
+        );
+        checksum = checksum + (length as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int64 function measure_sha512_file(string file_path, int buffer_size, int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let int length = sha512_file_result_length(
+            hash.sha512_file_with_buffer(file_path, buffer_size)
+        );
+        checksum = checksum + (length as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int function main() {
+    let int small_bytes = 64;
+    let int medium_bytes = 65536;
+    let int large_bytes = 1048576;
+    let int small_rounds = 1000;
+    let int medium_rounds = 16;
+    let int large_rounds = 4;
+    let int chunk_bytes = 4096;
+    let int chunk_count = 256;
+    let int incremental_rounds = 2;
+    let int file_rounds = 4;
+
+    var list.List<uint8> small = make_pattern(small_bytes);
+    var list.List<uint8> medium = make_pattern(medium_bytes);
+    var list.List<uint8> large = make_pattern(large_bytes);
+    var list.List<uint8> chunk = make_pattern(chunk_bytes);
+
+    emit("small_bytes", small_bytes as int64);
+    emit("medium_bytes", medium_bytes as int64);
+    emit("large_bytes", large_bytes as int64);
+    emit("chunk_bytes", chunk_bytes as int64);
+    emit("chunk_count", chunk_count as int64);
+    emit("incremental_bytes", (chunk_bytes * chunk_count) as int64);
+    emit("small_iterations", small_rounds as int64);
+    emit("medium_iterations", medium_rounds as int64);
+    emit("large_iterations", large_rounds as int64);
+    emit("incremental_iterations", incremental_rounds as int64);
+    emit("file_iterations", file_rounds as int64);
+
+    var int64 t0 = time.monotonic_us();
+    let int64 sha256_small_checksum = measure_sha256(&small, small_rounds);
+    emit("sha256_small_us", time.monotonic_us() - t0);
+    emit("sha256_small_checksum", sha256_small_checksum);
+
+    t0 = time.monotonic_us();
+    let int64 sha512_small_checksum = measure_sha512(&small, small_rounds);
+    emit("sha512_small_us", time.monotonic_us() - t0);
+    emit("sha512_small_checksum", sha512_small_checksum);
+
+    t0 = time.monotonic_us();
+    let int64 sha256_medium_checksum = measure_sha256(&medium, medium_rounds);
+    emit("sha256_medium_us", time.monotonic_us() - t0);
+    emit("sha256_medium_checksum", sha256_medium_checksum);
+
+    t0 = time.monotonic_us();
+    let int64 sha512_medium_checksum = measure_sha512(&medium, medium_rounds);
+    emit("sha512_medium_us", time.monotonic_us() - t0);
+    emit("sha512_medium_checksum", sha512_medium_checksum);
+
+    t0 = time.monotonic_us();
+    let int64 sha256_large_checksum = measure_sha256(&large, large_rounds);
+    emit("sha256_large_us", time.monotonic_us() - t0);
+    emit("sha256_large_checksum", sha256_large_checksum);
+
+    t0 = time.monotonic_us();
+    let int64 sha512_large_checksum = measure_sha512(&large, large_rounds);
+    emit("sha512_large_us", time.monotonic_us() - t0);
+    emit("sha512_large_checksum", sha512_large_checksum);
+
+    t0 = time.monotonic_us();
+    let int64 sha256_incremental_checksum = measure_sha256_incremental(
+        &chunk,
+        chunk_count,
+        incremental_rounds
+    );
+    emit("sha256_incremental_us", time.monotonic_us() - t0);
+    emit("sha256_incremental_checksum", sha256_incremental_checksum);
+
+    t0 = time.monotonic_us();
+    let int64 sha512_incremental_checksum = measure_sha512_incremental(
+        &chunk,
+        chunk_count,
+        incremental_rounds
+    );
+    emit("sha512_incremental_us", time.monotonic_us() - t0);
+    emit("sha512_incremental_checksum", sha512_incremental_checksum);
+
+    // File hashing is measured on a temporary file that holds the same large
+    // input, so filesystem overhead can be compared with in-memory hashing.
+    let result.Result<string_owned, int> created = fs.create_temp_file("nrqhashbench-", ".bin");
+    var string_owned temp_path = "" + "";
+    var bool file_ready = false;
+    switch (created) {
+        case Result.Ok(string_owned path_value): {
+            temp_path = "" + path_value;
+            file_ready = fs.write_bytes(temp_path, &large).is_ok();
+        }
+        case Result.Err(int code): { file_ready = false; }
+    }
+
+    if (file_ready) {
+        t0 = time.monotonic_us();
+        let int64 sha256_file_4k_checksum = measure_sha256_file(temp_path, 4096, file_rounds);
+        emit("sha256_file_4k_us", time.monotonic_us() - t0);
+        emit("sha256_file_4k_checksum", sha256_file_4k_checksum);
+
+        t0 = time.monotonic_us();
+        let int64 sha256_file_16k_checksum = measure_sha256_file(temp_path, 16384, file_rounds);
+        emit("sha256_file_16k_us", time.monotonic_us() - t0);
+        emit("sha256_file_16k_checksum", sha256_file_16k_checksum);
+
+        t0 = time.monotonic_us();
+        let int64 sha256_file_64k_checksum = measure_sha256_file(temp_path, 65536, file_rounds);
+        emit("sha256_file_64k_us", time.monotonic_us() - t0);
+        emit("sha256_file_64k_checksum", sha256_file_64k_checksum);
+
+        t0 = time.monotonic_us();
+        let int64 sha512_file_4k_checksum = measure_sha512_file(temp_path, 4096, file_rounds);
+        emit("sha512_file_4k_us", time.monotonic_us() - t0);
+        emit("sha512_file_4k_checksum", sha512_file_4k_checksum);
+
+        t0 = time.monotonic_us();
+        let int64 sha512_file_64k_checksum = measure_sha512_file(temp_path, 65536, file_rounds);
+        emit("sha512_file_64k_us", time.monotonic_us() - t0);
+        emit("sha512_file_64k_checksum", sha512_file_64k_checksum);
+
+        let bool removed_ok = fs.remove_file(temp_path).is_ok();
+        emit("temp_file_removed", removed_ok ? (1 as int64) : (0 as int64));
+    }
+
+    let hash.HashDigest large_sha256 = hash.sha256(&large);
+    let hash.HashDigest large_sha512 = hash.sha512(&large);
+    let string_owned large_sha256_hex = hash.digest_hex(&large_sha256);
+    let string_owned large_sha512_hex = hash.digest_hex(&large_sha512);
+    emit_text("sha256_large_digest", large_sha256_hex);
+    emit_text("sha512_large_digest", large_sha512_hex);
+
+    var hash.Sha256Context inc256 = hash.Sha256Context.create();
+    var int ci = 0;
+    while (ci < chunk_count) {
+        inc256.update(&chunk);
+        ci = ci + 1;
+    }
+    let hash.HashDigest inc_d256 = inc256.finalize();
+    let string_owned inc256_hex = hash.digest_hex(&inc_d256);
+    emit_text("sha256_incremental_digest", inc256_hex);
+
+    var hash.Sha512Context inc512 = hash.Sha512Context.create();
+    ci = 0;
+    while (ci < chunk_count) {
+        inc512.update(&chunk);
+        ci = ci + 1;
+    }
+    let hash.HashDigest inc_d512 = inc512.finalize();
+    let string_owned inc512_hex = hash.digest_hex(&inc_d512);
+    emit_text("sha512_incremental_digest", inc512_hex);
+
+    print("benchmark_done");
+    return 0;
+}
+
