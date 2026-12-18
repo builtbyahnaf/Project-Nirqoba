@@ -504,6 +504,10 @@ string_owned function parse_raw_string(string src, borrow mut ptr ParseState st)
             if ((*st).failed) {
                 return "" + "";
             }
+            if (cp1 == 0) {
+                fail_at(st, "\\u0000 (NUL) is not supported in Nirqoba strings");
+                return "" + "";
+            }
             if (cp1 >= 55296 && cp1 <= 56319) {
                 if ((*st).pos + 2 > (*st).len || src[(*st).pos] != '\\' || src[(*st).pos + 1] != 'u') {
                     fail_at(st, "expected low surrogate after high surrogate");
