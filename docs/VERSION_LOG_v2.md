@@ -41,9 +41,10 @@ and no compiler or runtime C++ changes were needed.
 
 #### Tests, Benchmarks and Documentation
 
-- **Integration fixtures** - added `std_toml_api`, `std_toml_conformance` (82 valid/invalid checks), `std_toml_altair_manifest` (realistic package manifest, dependencies, profiles, target and environment tables), `std_json_api`, and `std_serialization_utf8`.
-- **Integration and memory-model tests** - `1,113/1,113` passed, including all new serialization fixtures and existing compiler/runtime/memory-model suites. Unit tests remain `739/739`.
-- **Benchmarks** - added `benchmarks/serialization/` with separate TOML/JSON nested, numeric-heavy and string-heavy parse and serialize workloads, fixed generated inputs, checksums and `results.json`; measured baseline recorded on this machine.
+- **Integration fixtures** - added `std_toml_api`, `std_toml_conformance` (82 valid/invalid checks), `std_toml_altair_manifest` (realistic package manifest, dependencies, profiles, target and environment tables), `std_toml_serializer`, `std_json_api`, `std_json_conformance` (64 valid/invalid checks) and `std_serialization_utf8`.
+- **Fixes during conformance** - TOML 1.0 now rejects signs on non-decimal integers and second values above 59; JSON rejects `\u0000` explicitly instead of silently dropping NUL, which Nirqoba strings cannot store. Both rules are documented as limits.
+- **Integration and memory-model tests** - `1,115/1,115` passed, including all new serialization fixtures and existing compiler/runtime/memory-model suites. Unit tests remain `739/739`.
+- **Benchmarks** - added `benchmarks/serialization/` with separate TOML/JSON nested, numeric-heavy, string-heavy, realistic TOML manifest and JSON application-config parse and serialize workloads, fixed generated inputs, checksums and `results.json`; measured baseline recorded on this machine.
 - **Documentation** - added `docs/serialization.md` covering all public APIs, signatures, parameters, returns, errors, ownership, examples, limits, Windows notes and cross-platform contracts; linked it from `README.md` and `docs/CODING_AGENTS.md`; updated `docs/SYNTAX_GUIDELINES.md` verification counts.
 - **Compatibility** - no compiler or runtime changes, no new language syntax, HMMM/CDMM preserved, and no Altair implementation in this release.
 

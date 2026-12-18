@@ -375,7 +375,8 @@ Parsing behavior:
 - Values: objects, arrays, strings, numbers, `true`, `false` and `null`.
 - Strings: `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX`, UTF-16
   surrogate pairs, raw UTF-8. Unescaped control bytes below 0x20 are rejected.
-  Lone or malformed surrogates are rejected.
+  Lone or malformed surrogates are rejected. The `\u0000` NUL escape is
+  rejected explicitly because Nirqoba strings cannot store embedded NUL bytes.
 - Numbers follow strict JSON grammar: no leading `+`, no leading zero before
   another digit, a digit required after `.` and after an exponent marker, and
   digits required in the exponent. An integer token without fraction/exponent
@@ -600,6 +601,9 @@ Documented limits:
   RFC 8259).
 - Plain `stringify` replaces invalid UTF-8 with U+FFFD; use `try_stringify` for
   strict rejection.
+- The escaped NUL character `\u0000` is rejected (see parsing notes); all
+  other Unicode scalar values, including escaped control characters U+0001 to
+  U+001F, are supported.
 - No streaming parser, JSON Pointer, JSON Patch, schema validation or
   JSON-to-TOML conversion in this phase.
 
@@ -632,7 +636,7 @@ Integration fixtures:
 
 - `tests/integration/positive/std_toml_api/` — all TOML types, builder API,
   `parse_file`, error positions and TOML round trip.
-- `tests/integration/positive/std_toml_conformance/` — 77 valid/invalid syntax
+- `tests/integration/positive/std_toml_conformance/` — 82 valid/invalid syntax
   checks covering strings, numbers, dates, arrays, inline tables, table rules
   and depth limits.
 - `tests/integration/positive/std_toml_altair_manifest/` — realistic package
@@ -641,12 +645,20 @@ Integration fixtures:
 - `tests/integration/positive/std_json_api/` — all JSON values, exact 64-bit
   integers, Unicode/surrogates, file parsing, property removal, pretty output,
   non-finite handling, invalid input and depth limits.
+- `tests/integration/positive/std_json_conformance/` — 64 RFC 8259 valid and
+  invalid cases covering literals, strings, numeric grammar, containers,
+  trailing content, comments and depth boundaries.
+- `tests/integration/positive/std_toml_serializer/` — deterministic TOML output
+  for quoted and escaped keys, control strings, floats, special values,
+  dates, arrays, inline tables, empty and nested tables, and nested arrays of
+  tables, including idempotent reparse and `try_stringify`.
 - `tests/integration/positive/std_serialization_utf8/` — invalid UTF-8 parse
   rejection, sanitization, `try_stringify` and control-character escapes.
 
 Benchmarks: `benchmarks/serialization/` measures JSON and TOML parsing and
-serialization over nested, numeric-heavy and string-heavy documents, with fixed
-in-memory inputs and separate timed phases. See its `README.md` and
+serialization over nested, numeric-heavy, string-heavy, realistic TOML
+manifest and application-config documents, with fixed in-memory inputs and
+separate timed phases. See its `README.md` and
 `results.json` for the measured machine-dependent baseline and checksums.
 Memory usage is not measured by this benchmark because there is no stable
 allocation counter exposed for it; ownership and cleanup are covered by the
