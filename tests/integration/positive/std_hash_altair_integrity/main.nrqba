@@ -1,0 +1,228 @@
+import fs;
+import hash;
+import list;
+import path;
+import result;
+import string;
+
+// Altair-oriented validation with no Altair dependency: dependency-content
+// verification, package checksums, local source verification, content-derived
+// artifact identifiers, cache-versus-new file comparison and tamper detection.
+
+string_owned function build_cache_content() {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < 64) {
+        string_builder.append(sb, "cached-build-output-v1\n");
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+list.List<uint8> function build_artifact_bytes() {
+    var list.List<uint8> data = list.list_new<uint8>(21);
+    list.list_push<uint8>(&data, 78 as uint8);
+    list.list_push<uint8>(&data, 82 as uint8);
+    list.list_push<uint8>(&data, 81 as uint8);
+    list.list_push<uint8>(&data, 79 as uint8);
+    list.list_push<uint8>(&data, 66 as uint8);
+    list.list_push<uint8>(&data, 74 as uint8);
+    list.list_push<uint8>(&data, 0 as uint8);
+    list.list_push<uint8>(&data, 1 as uint8);
+    list.list_push<uint8>(&data, 2 as uint8);
+    list.list_push<uint8>(&data, 3 as uint8);
+    list.list_push<uint8>(&data, 98 as uint8);
+    list.list_push<uint8>(&data, 117 as uint8);
+    list.list_push<uint8>(&data, 105 as uint8);
+    list.list_push<uint8>(&data, 108 as uint8);
+    list.list_push<uint8>(&data, 100 as uint8);
+    list.list_push<uint8>(&data, 45 as uint8);
+    list.list_push<uint8>(&data, 105 as uint8);
+    list.list_push<uint8>(&data, 100 as uint8);
+    list.list_push<uint8>(&data, 61 as uint8);
+    list.list_push<uint8>(&data, 55 as uint8);
+    list.list_push<uint8>(&data, 10 as uint8);
+    return data;
+}
+
+int function main() {
+    var int passed = 0;
+    var int total = 0;
+    let string dep_expected = "40abd811d14f784411cdf9973e43f3824a1471cade6583b365b6248737a7e90c";
+    let string dep_expected_512 = "ec729bff2f3f74737199476677ab8e39eb1bbe9cb74f8e471e55215563b71037fe6ca705c0de242c8a2c24597b0d7eae219bdea97038ac2302ce5db87e27d841";
+    let string artifact_expected = "5ffac44edcec2adc1944e66e21ac6491ea79e754aa5cd491303c6764016ea8f8";
+    let string source_expected = "89169df6f02a2386e32e193a82a5cef9653bd2f88c50f3fcfa0a793eea2127e7";
+    let string cache_expected = "32a875cb16ff0b4491344968069a96bd361865f100d1967aae5a839c678a8bb2";
+
+    let result.Result<string_owned, int> created = fs.create_temp_dir("nrqintegrity-");
+    switch (created) {
+        case Result.Ok(string_owned root): {
+            let string_owned deps = path.join(root, "deps");
+            let string_owned src = path.join(root, "src");
+            let string_owned artifacts = path.join(root, "artifacts");
+            let string_owned cache = path.join(root, "cache");
+            print(fs.create_dir(deps).is_ok() && fs.create_dir(src).is_ok() &&
+                fs.create_dir(artifacts).is_ok() && fs.create_dir(cache).is_ok());
+
+            // 1. Verify downloaded dependency content against a published checksum.
+            let string_owned dep_path = path.join(deps, "local-utils-0.4.1.pkg");
+            let string dep_content = "package: local-utils\nversion: 0.4.1\nfiles: 12\n";
+            let bool dep_write = fs.write_text(dep_path, dep_content).is_ok();
+            let result.Result<hash.HashDigest, int> dep_hash = hash.sha256_file(dep_path);
+            switch (dep_hash) {
+                case Result.Ok(hash.HashDigest digest): {
+                    if (dep_write && hash.digest_matches_hex(&digest, dep_expected)) {
+                        passed = passed + 1;
+                    } else { print("fail_dependency_verify"); }
+                }
+                case Result.Err(int code): { print("fail_dependency_open"); }
+            }
+            total = total + 1;
+
+            // Package integrity with the secondary digest and uppercase checksum text.
+            let result.Result<hash.HashDigest, int> dep_hash512 = hash.sha512_file(dep_path);
+            switch (dep_hash512) {
+                case Result.Ok(hash.HashDigest digest): {
+                    if (hash.digest_matches_hex(
+                        &digest,
+                        "EC729BFF2F3F74737199476677AB8E39EB1BBE9CB74F8E471E55215563B71037FE6CA705C0DE242C8A2C24597B0D7EAE219BDEA97038AC2302CE5DB87E27D841"
+                    )) {
+                        passed = passed + 1;
+                    } else { print("fail_package_512"); }
+                }
+                case Result.Err(int code): { print("fail_package_512_open"); }
+            }
+            total = total + 1;
+
+            // 2. Tampered dependency content must not verify against the published checksum.
+            let string_owned tampered_path = path.join(deps, "local-utils-0.4.1.tampered.pkg");
+            let bool tamper_write = fs.write_text(
+                tampered_path,
+                "package: local-utils\nversion: 0.4.1\nfiles: 13\n"
+            ).is_ok();
+            let result.Result<hash.HashDigest, int> tampered_hash = hash.sha256_file(tampered_path);
+            switch (tampered_hash) {
+                case Result.Ok(hash.HashDigest digest): {
+                    if (tamper_write && !hash.digest_matches_hex(&digest, dep_expected)) {
+                        passed = passed + 1;
+                    } else { print("fail_tamper_detect"); }
+                }
+                case Result.Err(int code): { print("fail_tamper_open"); }
+            }
+            total = total + 1;
+
+            // 3. Verify local source-file content.
+            let string_owned source_path = path.join(src, "main.nrqba");
+            let bool source_write = fs.write_text(
+                source_path,
+                "import hash;\n\nint function main() {\n    return 0;\n}\n"
+            ).is_ok();
+            let result.Result<hash.HashDigest, int> source_hash = hash.sha256_file(source_path);
+            switch (source_hash) {
+                case Result.Ok(hash.HashDigest digest): {
+                    if (source_write && hash.digest_matches_hex(&digest, source_expected)) {
+                        passed = passed + 1;
+                    } else { print("fail_source_verify"); }
+                }
+                case Result.Err(int code): { print("fail_source_open"); }
+            }
+            total = total + 1;
+
+            // 4. Identify a build artifact by content across different paths.
+            let string_owned artifact_a = path.join(artifacts, "app.obj");
+            let string_owned artifact_b = path.join(artifacts, "renamed-copy.obj");
+            var list.List<uint8> artifact = build_artifact_bytes();
+            let bool art_a_write = fs.write_bytes(artifact_a, &artifact).is_ok();
+            let bool art_b_write = fs.write_bytes(artifact_b, &artifact).is_ok();
+            let result.Result<hash.HashDigest, int> art_hash_a = hash.sha256_file(artifact_a);
+            let result.Result<hash.HashDigest, int> art_hash_b = hash.sha256_file(artifact_b);
+            switch (art_hash_a) {
+                case Result.Ok(hash.HashDigest da): {
+                    switch (art_hash_b) {
+                        case Result.Ok(hash.HashDigest db): {
+                            let string_owned id_hex = hash.digest_hex(&da);
+                            let string_owned artifact_id = string.substring(id_hex, 0, 16);
+                            if (art_a_write && art_b_write &&
+                                hash.digest_matches_hex(&da, artifact_expected) &&
+                                hash.digest_compare(&da, &db) &&
+                                artifact_id == "5ffac44edcec2adc") {
+                                passed = passed + 1;
+                            } else { print("fail_artifact_id"); }
+                        }
+                        case Result.Err(int code): { print("fail_artifact_b_open"); }
+                    }
+                }
+                case Result.Err(int code): { print("fail_artifact_a_open"); }
+            }
+            total = total + 1;
+
+            // 5. Compare cached and newly generated files, then detect a changed output.
+            let string_owned cache_path = path.join(cache, "app-cached.obj");
+            let string_owned new_path = path.join(cache, "app-new.obj");
+            let string_owned cache_content = build_cache_content();
+            let bool cache_write = fs.write_text(cache_path, cache_content).is_ok();
+            let bool new_write = fs.write_text(new_path, cache_content).is_ok();
+            let result.Result<hash.HashDigest, int> cache_hash = hash.sha256_file(cache_path);
+            let result.Result<hash.HashDigest, int> new_hash = hash.sha256_file(new_path);
+            switch (cache_hash) {
+                case Result.Ok(hash.HashDigest dc): {
+                    switch (new_hash) {
+                        case Result.Ok(hash.HashDigest dn): {
+                            if (cache_write && new_write &&
+                                hash.digest_matches_hex(&dc, cache_expected) &&
+                                hash.digest_compare(&dc, &dn)) {
+                                passed = passed + 1;
+                            } else { print("fail_cache_compare"); }
+                        }
+                        case Result.Err(int code): { print("fail_new_open"); }
+                    }
+                }
+                case Result.Err(int code): { print("fail_cache_open"); }
+            }
+            total = total + 1;
+
+            let bool overwrite = fs.write_text(new_path, cache_content + "changed\n").is_ok();
+            let result.Result<hash.HashDigest, int> new_hash2 = hash.sha256_file(new_path);
+            let result.Result<hash.HashDigest, int> cache_hash2 = hash.sha256_file(cache_path);
+            switch (new_hash2) {
+                case Result.Ok(hash.HashDigest dn2): {
+                    switch (cache_hash2) {
+                        case Result.Ok(hash.HashDigest dc2): {
+                            if (overwrite && !hash.digest_compare(&dc2, &dn2)) {
+                                passed = passed + 1;
+                            } else { print("fail_changed_output"); }
+                        }
+                        case Result.Err(int code): { print("fail_cache2_open"); }
+                    }
+                }
+                case Result.Err(int code): { print("fail_new2_open"); }
+            }
+            total = total + 1;
+
+            // 6. A missing dependency is a verification failure with a filesystem code.
+            let string_owned missing_path = path.join(deps, "not-downloaded.pkg");
+            let result.Result<hash.HashDigest, int> missing_hash = hash.sha256_file(missing_path);
+            switch (missing_hash) {
+                case Result.Ok(hash.HashDigest digest): { print("fail_missing_unexpected"); }
+                case Result.Err(int code): {
+                    if (code > 0) { passed = passed + 1; } else { print("fail_missing_code"); }
+                }
+            }
+            total = total + 1;
+
+            print(fs.remove_dir_all(root).is_ok());
+        }
+        case Result.Err(int code): {
+            print("temp_dir_failed");
+            return 1;
+        }
+    }
+
+    if (passed == total) {
+        print("altair_integrity_ok");
+        return 0;
+    }
+    print(passed);
+    print(total);
+    return 1;
+}
