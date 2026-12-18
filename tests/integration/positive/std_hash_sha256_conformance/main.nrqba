@@ -1,0 +1,107 @@
+import hash;
+import list;
+
+// SHA-256 known-answer vectors from FIPS 180-4 and NIST examples, including
+// empty input, short strings, two blocks, UTF-8, binary bytes, repeated bytes
+// and block-boundary padding lengths.
+
+bool function check_text(string text, string expected) {
+    let hash.HashDigest digest = hash.sha256_string(text);
+    return hash.digest_matches_hex(&digest, expected);
+}
+
+bool function check_repeated(uint8 value, int count, string expected) {
+    var list.List<uint8> data = list.list_new<uint8>(count);
+    var int i = 0;
+    while (i < count) {
+        list.list_push<uint8>(&data, value);
+        i = i + 1;
+    }
+    let hash.HashDigest digest = hash.sha256(&data);
+    return hash.digest_matches_hex(&digest, expected);
+}
+
+bool function check_range_256() {
+    var list.List<uint8> data = list.list_new<uint8>(256);
+    var int i = 0;
+    while (i < 256) {
+        list.list_push<uint8>(&data, i as uint8);
+        i = i + 1;
+    }
+    let hash.HashDigest digest = hash.sha256(&data);
+    return hash.digest_matches_hex(
+        &digest,
+        "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880"
+    );
+}
+
+bool function check_repeated_abc() {
+    var list.List<uint8> data = list.list_new<uint8>(3000);
+    var int i = 0;
+    while (i < 1000) {
+        list.list_push<uint8>(&data, 97 as uint8);
+        list.list_push<uint8>(&data, 98 as uint8);
+        list.list_push<uint8>(&data, 99 as uint8);
+        i = i + 1;
+    }
+    let hash.HashDigest digest = hash.sha256(&data);
+    return hash.digest_matches_hex(
+        &digest,
+        "328de8f1895f8bb09f6e6b4c2012ef2b2a6f067cd002794b750aa040a6f6d8bd"
+    );
+}
+
+int function main() {
+    var int passed = 0;
+    var int total = 0;
+
+    if (check_text("", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")) { passed = passed + 1; } else { print("fail_empty"); }
+    total = total + 1;
+    if (check_text("abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")) { passed = passed + 1; } else { print("fail_abc"); }
+    total = total + 1;
+    if (check_text("The quick brown fox jumps over the lazy dog", "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592")) { passed = passed + 1; } else { print("fail_quick"); }
+    total = total + 1;
+    if (check_text("Hello, Nirqoba!", "7454b4bc3fe68a3f2b63036ecb149529e18d2843f58f052fb792c8542eb33c00")) { passed = passed + 1; } else { print("fail_nirqoba"); }
+    total = total + 1;
+    if (check_text("café 日本語 😀", "dbcef621b3450a8fe17d56ecba2fa0b685456bccc87f5e51b9b431c6fe9162c7")) { passed = passed + 1; } else { print("fail_unicode"); }
+    total = total + 1;
+    if (check_text("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")) { passed = passed + 1; } else { print("fail_two_block"); }
+    total = total + 1;
+    if (check_text("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu", "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1")) { passed = passed + 1; } else { print("fail_multi_block"); }
+    total = total + 1;
+
+    if (check_range_256()) { passed = passed + 1; } else { print("fail_binary_range"); }
+    total = total + 1;
+    if (check_repeated_abc()) { passed = passed + 1; } else { print("fail_repeated_abc"); }
+    total = total + 1;
+    if (check_repeated(0 as uint8, 64, "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b")) { passed = passed + 1; } else { print("fail_zeros64"); }
+    total = total + 1;
+
+    if (check_repeated(97 as uint8, 55, "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318")) { passed = passed + 1; } else { print("fail_a55"); }
+    total = total + 1;
+    if (check_repeated(97 as uint8, 56, "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a")) { passed = passed + 1; } else { print("fail_a56"); }
+    total = total + 1;
+    if (check_repeated(97 as uint8, 63, "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34")) { passed = passed + 1; } else { print("fail_a63"); }
+    total = total + 1;
+    if (check_repeated(97 as uint8, 64, "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb")) { passed = passed + 1; } else { print("fail_a64"); }
+    total = total + 1;
+    if (check_repeated(97 as uint8, 65, "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0")) { passed = passed + 1; } else { print("fail_a65"); }
+    total = total + 1;
+    if (check_repeated(97 as uint8, 127, "c57e9278af78fa3cab38667bef4ce29d783787a2f731d4e12200270f0c32320a")) { passed = passed + 1; } else { print("fail_a127"); }
+    total = total + 1;
+    if (check_repeated(97 as uint8, 128, "6836cf13bac400e9105071cd6af47084dfacad4e5e302c94bfed24e013afb73e")) { passed = passed + 1; } else { print("fail_a128"); }
+    total = total + 1;
+    if (check_repeated(97 as uint8, 129, "c12cb024a2e5551cca0e08fce8f1c5e314555cc3fef6329ee994a3db752166ae")) { passed = passed + 1; } else { print("fail_a129"); }
+    total = total + 1;
+
+    if (check_repeated(97 as uint8, 1000000, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")) { passed = passed + 1; } else { print("fail_million_a"); }
+    total = total + 1;
+
+    if (passed == total) {
+        print("sha256_conformance_ok");
+        return 0;
+    }
+    print(passed);
+    print(total);
+    return 1;
+}
