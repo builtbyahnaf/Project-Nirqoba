@@ -1,0 +1,126 @@
+import hash;
+import list;
+
+// Incremental hashing must match one-shot hashing for every chunk shape and
+// must survive empty updates, single-byte updates, multiple contexts and string
+// updates split inside UTF-8 text.
+
+list.List<uint8> function pattern_slice(int start, int count) {
+    var list.List<uint8> part = list.list_new<uint8>(count);
+    var int i = 0;
+    while (i < count) {
+        let int value = ((start + i) * 37) % 256;
+        list.list_push<uint8>(&part, value as uint8);
+        i = i + 1;
+    }
+    return part;
+}
+
+int function main() {
+    var int passed = 0;
+    var int total = 0;
+
+    let string expected256 = "87adbd2a143a221c13024a2de18c12678c5ba8a438fcdd503c6ab14bc856767c";
+    let string expected512 = "01fa2cee385cb329c1d3f82da8edf32ed82676e763ba1bad49e0f8dbd665e00f68cb6f49385b9a096055985bf0a68bf3b68b1424f27b8495c86093546f6ff68c";
+
+    var list.List<uint8> whole = pattern_slice(0, 300);
+    let hash.HashDigest one256 = hash.sha256(&whole);
+    let hash.HashDigest one512 = hash.sha512(&whole);
+    if (hash.digest_matches_hex(&one256, expected256)) { passed = passed + 1; } else { print("fail_one_256"); }
+    total = total + 1;
+    if (hash.digest_matches_hex(&one512, expected512)) { passed = passed + 1; } else { print("fail_one_512"); }
+    total = total + 1;
+
+    // Seven uneven chunks: 7, 63, 64, 1, 29, 100, 36 bytes.
+    var hash.Sha256Context c256 = hash.Sha256Context.create();
+    var hash.Sha512Context c512 = hash.Sha512Context.create();
+    var list.List<uint8> empty = pattern_slice(0, 0);
+    c256.update(&empty);
+    c512.update(&empty);
+
+    var list.List<uint8> p1 = pattern_slice(0, 7);
+    c256.update(&p1);
+    c512.update(&p1);
+    var list.List<uint8> p2 = pattern_slice(7, 63);
+    c256.update(&p2);
+    c512.update(&p2);
+    var list.List<uint8> p3 = pattern_slice(70, 64);
+    c256.update(&p3);
+    c512.update(&p3);
+    var list.List<uint8> p4 = pattern_slice(134, 1);
+    c256.update(&p4);
+    c512.update(&p4);
+    var list.List<uint8> p5 = pattern_slice(135, 29);
+    c256.update(&p5);
+    c512.update(&p5);
+    var list.List<uint8> p6 = pattern_slice(164, 100);
+    c256.update(&p6);
+    c512.update(&p6);
+    var list.List<uint8> p7 = pattern_slice(264, 36);
+    c256.update(&p7);
+    c512.update(&p7);
+
+    let hash.HashDigest inc256 = c256.finalize();
+    let hash.HashDigest inc512 = c512.finalize();
+    if (hash.digest_matches_hex(&inc256, expected256)) { passed = passed + 1; } else { print("fail_chunks_256"); }
+    total = total + 1;
+    if (hash.digest_matches_hex(&inc512, expected512)) { passed = passed + 1; } else { print("fail_chunks_512"); }
+    total = total + 1;
+
+    // One byte at a time through update_byte.
+    var hash.Sha256Context byte256 = hash.Sha256Context.create();
+    var hash.Sha512Context byte512 = hash.Sha512Context.create();
+    var int i = 0;
+    while (i < 300) {
+        let uint8 value = (((i * 37) % 256) as uint8);
+        byte256.update_byte(value);
+        byte512.update_byte(value);
+        i = i + 1;
+    }
+    let hash.HashDigest byte_digest256 = byte256.finalize();
+    let hash.HashDigest byte_digest512 = byte512.finalize();
+    if (hash.digest_matches_hex(&byte_digest256, expected256)) { passed = passed + 1; } else { print("fail_bytes_256"); }
+    total = total + 1;
+    if (hash.digest_matches_hex(&byte_digest512, expected512)) { passed = passed + 1; } else { print("fail_bytes_512"); }
+    total = total + 1;
+
+    // String updates split inside UTF-8 sequences.
+    var hash.Sha256Context str256 = hash.Sha256Context.create();
+    var hash.Sha512Context str512 = hash.Sha512Context.create();
+    str256.update_string("café ");
+    str256.update_string("日本語 ");
+    str256.update_string("😀");
+    str512.update_string("café ");
+    str512.update_string("日本語 ");
+    str512.update_string("😀");
+    let hash.HashDigest s256 = str256.finalize();
+    let hash.HashDigest s512 = str512.finalize();
+    if (hash.digest_matches_hex(&s256, "dbcef621b3450a8fe17d56ecba2fa0b685456bccc87f5e51b9b431c6fe9162c7")) { passed = passed + 1; } else { print("fail_split_text_256"); }
+    total = total + 1;
+    if (hash.digest_matches_hex(&s512, "13b99b09d76a537cd6eb49a8b0a6765d0cfde84ec0634e4266894f15b739a0f39b9827af61fbd1c7dcac02a9ed6238f299f88f36df5236a038c8eede0f82fa36")) { passed = passed + 1; } else { print("fail_split_text_512"); }
+    total = total + 1;
+
+    // Byte updates and list updates can be mixed on one context.
+    var hash.Sha256Context mixed = hash.Sha256Context.create();
+    mixed.update_byte(97 as uint8);
+    var list.List<uint8> bc = list.list_new<uint8>(2);
+    list.list_push<uint8>(&bc, 98 as uint8);
+    list.list_push<uint8>(&bc, 99 as uint8);
+    mixed.update(&bc);
+    mixed.update_byte(100 as uint8);
+    var hash.Sha256Context mixed2 = hash.Sha256Context.create();
+    mixed2.update_string("abc");
+    mixed2.update_byte(100 as uint8);
+    let hash.HashDigest m1 = mixed.finalize();
+    let hash.HashDigest m2 = mixed2.finalize();
+    if (hash.digest_compare(&m1, &m2)) { passed = passed + 1; } else { print("fail_mixed_updates"); }
+    total = total + 1;
+
+    if (passed == total) {
+        print("incremental_ok");
+        return 0;
+    }
+    print(passed);
+    print(total);
+    return 1;
+}
