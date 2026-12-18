@@ -165,7 +165,7 @@ int32 function parse_datetime_parts(string s, borrow mut ptr TomlDateTime out) {
     let int minute = digits_value(s, time_pos + 3, 2);
     let int second = digits_value(s, time_pos + 6, 2);
     if (hour < 0 || hour > 23 || minute < 0 || minute > 59 ||
-        second < 0 || second > 60) {
+        second < 0 || second > 59) {
         return TOML_NONE;
     }
     var int i = time_pos + 8;
@@ -1171,8 +1171,10 @@ bool function parse_integer_token(string token, borrow mut ptr int64 out) {
     }
     var int i = 0;
     var bool negative = false;
+    var bool had_sign = false;
     if (token[i] == '+' || token[i] == '-') {
         negative = token[i] == '-';
+        had_sign = true;
         i = i + 1;
     }
     if (i >= n) {
@@ -1192,6 +1194,10 @@ bool function parse_integer_token(string token, borrow mut ptr int64 out) {
             base = 2;
             i = i + 2;
         }
+    }
+    if (base != 10 && had_sign) {
+        // TOML 1.0 only allows signs on decimal integers.
+        return false;
     }
     digit_start = i;
     if (i >= n) {
