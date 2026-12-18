@@ -1,0 +1,236 @@
+import fs;
+import hash;
+import list;
+import path;
+import result;
+
+// File hashing: empty, small, large, binary, Unicode paths, identical content
+// under different names, configurable buffers, missing files, directory errors
+// and cleanup.
+
+bool function sha256_path_is(string file_path, string expected, int buffer_size) {
+    let result.Result<hash.HashDigest, int> result_value =
+        hash.sha256_file_with_buffer(file_path, buffer_size);
+    switch (result_value) {
+        case Result.Ok(hash.HashDigest digest): {
+            return hash.digest_matches_hex(&digest, expected);
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function sha512_path_is(string file_path, string expected, int buffer_size) {
+    let result.Result<hash.HashDigest, int> result_value =
+        hash.sha512_file_with_buffer(file_path, buffer_size);
+    switch (result_value) {
+        case Result.Ok(hash.HashDigest digest): {
+            return hash.digest_matches_hex(&digest, expected);
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function path_sha256_fails(string file_path) {
+    let result.Result<hash.HashDigest, int> result_value = hash.sha256_file(file_path);
+    switch (result_value) {
+        case Result.Ok(hash.HashDigest digest): { return false; }
+        case Result.Err(int code): { return code > 0; }
+    }
+    return false;
+}
+
+bool function path_sha512_fails(string file_path) {
+    let result.Result<hash.HashDigest, int> result_value = hash.sha512_file(file_path);
+    switch (result_value) {
+        case Result.Ok(hash.HashDigest digest): { return false; }
+        case Result.Err(int code): { return code > 0; }
+    }
+    return false;
+}
+
+int function main() {
+    var int passed = 0;
+    var int total = 0;
+    let string empty256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let string empty512 = "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e";
+    let string abc256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let string abc512 = "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f";
+    let string binary256 = "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880";
+    let string binary512 = "1e7b80bc8edc552c8feeb2780e111477e5bc70465fac1a77b29b35980c3f0ce4a036a6c9462036824bd56801e62af7e9feba5c22ed8a5af877bf7de117dcac6d";
+
+    let result.Result<string_owned, int> created = fs.create_temp_dir("nrqhashfile-");
+    switch (created) {
+        case Result.Ok(string_owned root): {
+            // Empty file.
+            let string_owned empty_path = path.join(root, "empty.bin");
+            var list.List<uint8> empty = list.list_new<uint8>(1);
+            print(fs.write_bytes(empty_path, &empty).is_ok());
+            let result.Result<hash.HashDigest, int> empty_hash = hash.sha256_file(empty_path);
+            switch (empty_hash) {
+                case Result.Ok(hash.HashDigest d): {
+                    if (hash.digest_matches_hex(&d, empty256)) { passed = passed + 1; } else { print("fail_empty_256"); }
+                }
+                case Result.Err(int code): { print("fail_empty_256_err"); }
+            }
+            total = total + 1;
+            if (sha512_path_is(empty_path, empty512, 65536)) { passed = passed + 1; } else { print("fail_empty_512"); }
+            total = total + 1;
+
+            // Small text file with default and explicit buffer sizes.
+            let string_owned abc_path = path.join(root, "abc.txt");
+            print(fs.write_text(abc_path, "abc").is_ok());
+            let result.Result<hash.HashDigest, int> abc_default = hash.sha256_file(abc_path);
+            switch (abc_default) {
+                case Result.Ok(hash.HashDigest d): {
+                    if (hash.digest_matches_hex(&d, abc256)) { passed = passed + 1; } else { print("fail_abc_default_256"); }
+                }
+                case Result.Err(int code): { print("fail_abc_default_err"); }
+            }
+            total = total + 1;
+            if (sha256_path_is(abc_path, abc256, 1) &&
+                sha256_path_is(abc_path, abc256, 2) &&
+                sha256_path_is(abc_path, abc256, 7) &&
+                sha256_path_is(abc_path, abc256, 64) &&
+                sha256_path_is(abc_path, abc256, 0) &&
+                sha256_path_is(abc_path, abc256, -5)) {
+                passed = passed + 1;
+            } else { print("fail_abc_buffers_256"); }
+            total = total + 1;
+            if (sha512_path_is(abc_path, abc512, 1) &&
+                sha512_path_is(abc_path, abc512, 7) &&
+                sha512_path_is(abc_path, abc512, 128) &&
+                sha512_path_is(abc_path, abc512, -1)) {
+                passed = passed + 1;
+            } else { print("fail_abc_buffers_512"); }
+            total = total + 1;
+
+            // Binary file with all byte values, including NUL.
+            let string_owned binary_path = path.join(root, "bytes.bin");
+            var list.List<uint8> binary = list.list_new<uint8>(256);
+            var int bi = 0;
+            while (bi < 256) {
+                list.list_push<uint8>(&binary, bi as uint8);
+                bi = bi + 1;
+            }
+            print(fs.write_bytes(binary_path, &binary).is_ok());
+            if (sha256_path_is(binary_path, binary256, 4096)) { passed = passed + 1; } else { print("fail_binary_256"); }
+            total = total + 1;
+            if (sha512_path_is(binary_path, binary512, 4096)) { passed = passed + 1; } else { print("fail_binary_512"); }
+            total = total + 1;
+
+            // Large binary file compared with one-shot in-memory hash and small buffers.
+            let string_owned large_path = path.join(root, "large.bin");
+            var list.List<uint8> large = list.list_new<uint8>(100000);
+            var int li = 0;
+            while (li < 100000) {
+                list.list_push<uint8>(&large, ((li * 37) % 251) as uint8);
+                li = li + 1;
+            }
+            print(fs.write_bytes(large_path, &large).is_ok());
+            let hash.HashDigest large_mem256 = hash.sha256(&large);
+            let hash.HashDigest large_mem512 = hash.sha512(&large);
+            let result.Result<hash.HashDigest, int> large_file256 = hash.sha256_file_with_buffer(large_path, 4096);
+            switch (large_file256) {
+                case Result.Ok(hash.HashDigest d): {
+                    if (hash.digest_compare(&d, &large_mem256)) { passed = passed + 1; } else { print("fail_large_256"); }
+                }
+                case Result.Err(int code): { print("fail_large_256_err"); }
+            }
+            total = total + 1;
+            let result.Result<hash.HashDigest, int> large_file512 = hash.sha512_file_with_buffer(large_path, 4096);
+            switch (large_file512) {
+                case Result.Ok(hash.HashDigest d): {
+                    if (hash.digest_compare(&d, &large_mem512)) { passed = passed + 1; } else { print("fail_large_512"); }
+                }
+                case Result.Err(int code): { print("fail_large_512_err"); }
+            }
+            total = total + 1;
+            // Odd buffer sizes cross SHA-256 and SHA-512 block boundaries.
+            let result.Result<hash.HashDigest, int> odd256 = hash.sha256_file_with_buffer(large_path, 17);
+            let result.Result<hash.HashDigest, int> odd512 = hash.sha512_file_with_buffer(large_path, 37);
+            switch (odd256) {
+                case Result.Ok(hash.HashDigest d): {
+                    if (hash.digest_compare(&d, &large_mem256)) { passed = passed + 1; } else { print("fail_odd_256"); }
+                }
+                case Result.Err(int code): { print("fail_odd_256_err"); }
+            }
+            total = total + 1;
+            switch (odd512) {
+                case Result.Ok(hash.HashDigest d): {
+                    if (hash.digest_compare(&d, &large_mem512)) { passed = passed + 1; } else { print("fail_odd_512"); }
+                }
+                case Result.Err(int code): { print("fail_odd_512_err"); }
+            }
+            total = total + 1;
+
+            // Unicode path and contents.
+            let string_owned unicode_path = path.join(root, "日本語_αβ_🚀.bin");
+            print(fs.write_text(unicode_path, "café-🚀").is_ok());
+            let hash.HashDigest unicode_mem256 = hash.sha256_string("café-🚀");
+            let hash.HashDigest unicode_mem512 = hash.sha512_string("café-🚀");
+            let result.Result<hash.HashDigest, int> unicode_file256 = hash.sha256_file(unicode_path);
+            let result.Result<hash.HashDigest, int> unicode_file512 = hash.sha512_file(unicode_path);
+            switch (unicode_file256) {
+                case Result.Ok(hash.HashDigest d): {
+                    if (hash.digest_compare(&d, &unicode_mem256)) { passed = passed + 1; } else { print("fail_unicode_256"); }
+                }
+                case Result.Err(int code): { print("fail_unicode_256_err"); }
+            }
+            total = total + 1;
+            switch (unicode_file512) {
+                case Result.Ok(hash.HashDigest d): {
+                    if (hash.digest_compare(&d, &unicode_mem512)) { passed = passed + 1; } else { print("fail_unicode_512"); }
+                }
+                case Result.Err(int code): { print("fail_unicode_512_err"); }
+            }
+            total = total + 1;
+
+            // Identical content under different file names gives equal digests.
+            let string_owned copy_a = path.join(root, "same-a.txt");
+            let string_owned copy_b = path.join(root, "other-name.dat");
+            print(fs.write_text(copy_a, "identical content").is_ok());
+            print(fs.write_text(copy_b, "identical content").is_ok());
+            let result.Result<hash.HashDigest, int> hash_a = hash.sha256_file(copy_a);
+            let result.Result<hash.HashDigest, int> hash_b = hash.sha256_file(copy_b);
+            switch (hash_a) {
+                case Result.Ok(hash.HashDigest da): {
+                    switch (hash_b) {
+                        case Result.Ok(hash.HashDigest db): {
+                            if (hash.digest_compare(&da, &db)) { passed = passed + 1; } else { print("fail_same_content"); }
+                        }
+                        case Result.Err(int code): { print("fail_copy_b_err"); }
+                    }
+                }
+                case Result.Err(int code): { print("fail_copy_a_err"); }
+            }
+            total = total + 1;
+
+            // Missing files and a directory path fail with a filesystem code.
+            let string_owned missing_path = path.join(root, "missing.bin");
+            if (path_sha256_fails(missing_path) && path_sha512_fails(missing_path)) {
+                passed = passed + 1;
+            } else { print("fail_missing"); }
+            total = total + 1;
+            if (path_sha256_fails(root) && path_sha512_fails(root)) {
+                passed = passed + 1;
+            } else { print("fail_directory"); }
+            total = total + 1;
+
+            print(fs.remove_dir_all(root).is_ok());
+        }
+        case Result.Err(int code): {
+            print("temp_dir_failed");
+            return 1;
+        }
+    }
+
+    if (passed == total) {
+        print("file_hashing_ok");
+        return 0;
+    }
+    print(passed);
+    print(total);
+    return 1;
+}
