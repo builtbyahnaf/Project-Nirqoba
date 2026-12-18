@@ -1,0 +1,247 @@
+import fs;
+import result;
+import string;
+import toml;
+
+void function show_error(result.Result<toml.TomlDocument, toml.TomlError> parsed) {
+    switch (parsed) {
+        case Result.Ok(toml.TomlDocument d): {
+            print("unexpected_ok");
+        }
+        case Result.Err(toml.TomlError e): {
+            print("err");
+            print(e.line);
+            print(e.column > (0 as int32));
+            print(e.message.length > 0);
+        }
+    }
+}
+
+int function main() {
+    let string_owned src = "# TOML 1.0 fixture\n"
+        + "basic = \"line\\nquote:\\\" tab:\\t uni:\x5cu00E9 face:\x5cU0001F600\"\n"
+        + "literal = 'C:\x5cUsers\x5cname'\n"
+        + "multi = \"\"\"\nfirst\x5c\n    second\"\"\"\n"
+        + "mlit = '''\nraw\\nline'''\n"
+        + "quoted.dot = \"dotted\"\n"
+        + "\"quoted key\" = 9\n"
+        + "int_dec = +1_000\n"
+        + "int_hex = 0xDEAD_BEEF\n"
+        + "int_oct = 0o755\n"
+        + "int_bin = 0b1010\n"
+        + "int_min = -9223372036854775808\n"
+        + "int_max = 9223372036854775807\n"
+        + "flt = -3.14e+2\n"
+        + "flt_inf = inf\n"
+        + "flt_nan = -nan\n"
+        + "flag = true\n"
+        + "dto = 1979-05-27T07:32:00.123456789-07:00\n"
+        + "ldt = 1979-05-27 07:32:00\n"
+        + "ld = 2024-02-29\n"
+        + "lt = 07:32:00\n"
+        + "arr = [1, [2, 3], { x = 1, y = [true, false] },]\n"
+        + "a.b.c = 5\n"
+        + "[products]\n"
+        + "name = \"Hammer\"\n"
+        + "sku = 738594937\n"
+        + "[products.details]\n"
+        + "weight = 2.5\n"
+        + "[[fruits]]\n"
+        + "name = \"apple\"\n"
+        + "[fruits.physical]\n"
+        + "color = \"red\"\n"
+        + "[[fruits.varieties]]\n"
+        + "name = \"red delicious\"\n"
+        + "[[fruits.varieties]]\n"
+        + "name = \"granny smith\"\n"
+        + "[[fruits]]\n"
+        + "name = \"banana\"\n"
+        + "[[fruits.varieties]]\n"
+        + "name = \"plantain\"\n";
+    let result.Result<toml.TomlDocument, toml.TomlError> parsed = toml.parse(src);
+    switch (parsed) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            let int32 root = doc.root();
+            print(doc.as_string(doc.get(root, "basic")));
+            print(doc.as_string(doc.get(root, "literal")));
+            print(doc.as_string(doc.get(root, "multi")));
+            print(doc.as_string(doc.get(root, "mlit")));
+            print(doc.as_string(doc.get(doc.get(root, "quoted"), "dot")));
+            print(doc.as_integer(doc.get(root, "quoted key")));
+            print(doc.as_integer(doc.get(root, "int_dec")));
+            print(doc.as_integer(doc.get(root, "int_hex")));
+            print(doc.as_integer(doc.get(root, "int_oct")));
+            print(doc.as_integer(doc.get(root, "int_bin")));
+            print(doc.as_integer(doc.get(root, "int_min")));
+            print(doc.as_integer(doc.get(root, "int_max")));
+            print(doc.as_float(doc.get(root, "flt")) == -314.0);
+            let double infv = doc.as_float(doc.get(root, "flt_inf"));
+            print((infv - infv) != 0.0);
+            let double nanv = doc.as_float(doc.get(root, "flt_nan"));
+            print(nanv != nanv);
+            print(doc.as_bool(doc.get(root, "flag")));
+            let toml.TomlDateTime dt = doc.as_datetime(doc.get(root, "dto"));
+            print(dt.year);
+            print(dt.month);
+            print(dt.day);
+            print(dt.hour);
+            print(dt.minute);
+            print(dt.second);
+            print(dt.nanosecond);
+            print(dt.has_date);
+            print(dt.has_time);
+            print(dt.has_offset);
+            print(dt.offset_minutes);
+            let toml.TomlDateTime ldt = doc.as_datetime(doc.get(root, "ldt"));
+            print(ldt.has_offset);
+            print(ldt.hour == (7 as int32));
+            let toml.TomlDateTime ld = doc.as_datetime(doc.get(root, "ld"));
+            print(ld.has_time);
+            print(ld.day == (29 as int32));
+            let toml.TomlDateTime lt = doc.as_datetime(doc.get(root, "lt"));
+            print(lt.has_date);
+            print(lt.hour == (7 as int32));
+            let int32 arr = doc.get(root, "arr");
+            print(doc.len(arr));
+            print(doc.is_integer(doc.at(arr, 0 as int32)));
+            print(doc.is_array(doc.at(arr, 1 as int32)));
+            let int32 inline_tbl = doc.at(arr, 2 as int32);
+            print(doc.as_integer(doc.get(inline_tbl, "x")));
+            print(doc.is_table(inline_tbl));
+            let int32 abc = doc.get(doc.get(doc.get(root, "a"), "b"), "c");
+            print(doc.as_integer(abc));
+            let int32 products = doc.get(root, "products");
+            print(doc.as_string(doc.get(products, "name")));
+            print(doc.as_integer(doc.get(products, "sku")));
+            print(doc.as_float(doc.get(doc.get(products, "details"), "weight")) == 2.5);
+            let int32 fruits = doc.get(root, "fruits");
+            print(doc.len(fruits));
+            print(doc.is_array_of_tables(fruits));
+            let int32 f0 = doc.at(fruits, 0 as int32);
+            print(doc.as_string(doc.get(f0, "name")));
+            print(doc.as_string(doc.get(doc.get(f0, "physical"), "color")));
+            print(doc.len(doc.get(f0, "varieties")));
+            let string_owned out = toml.stringify(&doc);
+            let result.Result<toml.TomlDocument, toml.TomlError> reparsed = toml.parse(out);
+            switch (reparsed) {
+                case Result.Ok(toml.TomlDocument d2): {
+                    var toml.TomlDocument doc2 = d2;
+                    print(doc2.as_string(doc2.get(doc2.root(), "basic")));
+                    print(doc2.as_integer(doc2.get(doc2.root(), "int_min")));
+                    let int32 fruits2 = doc2.get(doc2.root(), "fruits");
+                    print(doc2.len(fruits2));
+                    let int32 f1 = doc2.at(fruits2, 1 as int32);
+                    print(doc2.len(doc2.get(f1, "varieties")));
+                    let int32 v0 = doc2.at(doc2.get(f1, "varieties"), 0 as int32);
+                    print(doc2.as_string(doc2.get(v0, "name")));
+                }
+                case Result.Err(toml.TomlError e): {
+                    print("reparse_error");
+                    return 2;
+                }
+            }
+        }
+        case Result.Err(toml.TomlError e): {
+            print("parse_error");
+            print(e.line);
+            print(e.column);
+            print(e.message);
+            return 1;
+        }
+    }
+
+    // Error diagnostics with line/column positions.
+    show_error(toml.parse("a = 1\na = 2\n"));
+    show_error(toml.parse("[a]\nx = 1\n[a]\ny = 2\n"));
+    show_error(toml.parse("a = \"bad\x5cq\"\n"));
+    show_error(toml.parse("a = [1 2]\n"));
+    show_error(toml.parse("a = 2023-02-29\n"));
+    show_error(toml.parse("a = \"unterminated\n"));
+    show_error(toml.parse("a = { b = 1, }\n"));
+    show_error(toml.parse("a.b = 1\n[a]\nc = 2\n"));
+    show_error(toml.parse("a = 1 trailing\n"));
+    show_error(toml.parse("a = 0x\n"));
+    show_error(toml.parse("a = 01\n"));
+    show_error(toml.parse("a = [1, 2\n"));
+    show_error(toml.parse("[[a]]\n[a]\n"));
+    show_error(toml.parse_with_depth("a = [[[[1]]]]\n", 3 as int32));
+
+    // Programmatic builder API and deterministic serialization.
+    var toml.TomlDocument built = toml.TomlDocument.create();
+    let int32 broot = built.root();
+    let int32 server = built.make_table();
+    built.table_set(broot, "server", server);
+    built.table_set(server, "host", built.make_string("localhost"));
+    built.table_set(server, "port", built.make_integer(8080 as int64));
+    built.table_set(server, "enabled", built.make_bool(true));
+    let int32 tags = built.make_array();
+    built.array_push(tags, built.make_string("alpha"));
+    built.array_push(tags, built.make_string("beta"));
+    built.table_set(server, "tags", tags);
+    built.table_set(server, "ratio", built.make_float(1.5));
+    built.table_set(server, "old", built.make_integer(1 as int64));
+    print(built.has_key(server, "old"));
+    print(built.table_remove(server, "old"));
+    print(built.has_key(server, "old"));
+    built.table_set(server, "port", built.make_integer(9090 as int64));
+    let string_owned built_text = toml.stringify(&built);
+    print(built_text);
+    let result.Result<toml.TomlDocument, toml.TomlError> built_back = toml.parse(built_text);
+    switch (built_back) {
+        case Result.Ok(toml.TomlDocument d3): {
+            var toml.TomlDocument doc3 = d3;
+            let int32 s3 = doc3.get(doc3.root(), "server");
+            print(doc3.as_integer(doc3.get(s3, "port")));
+            print(doc3.as_float(doc3.get(s3, "ratio")) == 1.5);
+            print(doc3.len(doc3.get(s3, "tags")));
+        }
+        case Result.Err(toml.TomlError e): {
+            print("built_reparse_error");
+            return 3;
+        }
+    }
+
+    // parse_file over a real UTF-8 file, then cleanup.
+    var bool file_ok = false;
+    let result.Result<string_owned, int> temp = fs.create_temp_file("nrqtoml-", ".toml");
+    switch (temp) {
+        case Result.Ok(string_owned temp_path): {
+            let result.Result<bool, int> wrote = fs.write_text(temp_path, "name = \"café\"\nvalue = 7\n");
+            switch (wrote) {
+                case Result.Ok(bool ok): {
+                    let result.Result<toml.TomlDocument, toml.TomlError> from_file = toml.parse_file(temp_path);
+                    switch (from_file) {
+                        case Result.Ok(toml.TomlDocument d4): {
+                            var toml.TomlDocument doc4 = d4;
+                            print(doc4.as_string(doc4.get(doc4.root(), "name")));
+                            print(doc4.as_integer(doc4.get(doc4.root(), "value")));
+                            file_ok = true;
+                        }
+                        case Result.Err(toml.TomlError e): {
+                            print("parse_file_error");
+                        }
+                    }
+                }
+                case Result.Err(int code): {
+                    print("write_error");
+                }
+            }
+            let result.Result<bool, int> removed = fs.remove_file(temp_path);
+        }
+        case Result.Err(int code): {
+            print("temp_error");
+        }
+    }
+    print(file_ok);
+
+    // Missing file becomes a positioned error, not a crash.
+    let result.Result<toml.TomlDocument, toml.TomlError> missing = toml.parse_file("Z:/nirqoba-no-such-dir/missing.toml");
+    switch (missing) {
+        case Result.Ok(toml.TomlDocument d5): { print("unexpected_missing_ok"); }
+        case Result.Err(toml.TomlError e): { print(e.line == (1 as int32)); }
+    }
+
+    print("toml_api_ok");
+    return 0;
+}

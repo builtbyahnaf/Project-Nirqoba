@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "line\nquote:\" tab:\t uni:é face:😀\nC:\\Users\\name\nfirstsecond\nraw\\nline\ndotted\n9\n1000\n3735928559\n493\n10\n-9223372036854775808\n9223372036854775807\ntrue\nfalse\nfalse\ntrue\n1979\n5\n27\n7\n32\n0\n123456789\ntrue\ntrue\ntrue\n-420\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\n3\ntrue\ntrue\n1\ntrue\n5\nHammer\n738594937\ntrue\n2\ntrue\napple\nred\n2\nline\nquote:\" tab:\t uni:é face:😀\n-9223372036854775808\n2\n1\nplantain\nerr\n2\ntrue\ntrue\nerr\n4\ntrue\ntrue\nerr\n1\ntrue\ntrue\nerr\n1\ntrue\ntrue\nerr\n1\ntrue\ntrue\nerr\n1\ntrue\ntrue\nerr\n1\ntrue\ntrue\nerr\n3\ntrue\ntrue\nerr\n1\ntrue\ntrue\nerr\n1\ntrue\ntrue\nerr\n1\ntrue\ntrue\nerr\n2\ntrue\ntrue\nerr\n3\ntrue\ntrue\nerr\n1\ntrue\ntrue\ntrue\ntrue\nfalse\n[server]\nhost = \"localhost\"\nport = 9090\nenabled = true\ntags = [\"alpha\", \"beta\"]\nratio = 1.5\n\n9090\ntrue\n2\ncafé\n7\ntrue\ntrue\ntoml_api_ok\n"
+}
