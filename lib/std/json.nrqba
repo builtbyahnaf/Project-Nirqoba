@@ -1,8 +1,10 @@
 module json;
 
+import fs;
 import list;
 import result;
 import string;
+import text_codec;
 
 // Pure-Nirqoba RFC 8259 JSON parser, CDMM-safe arena document model,
 // programmatic builder/mutator, and compact/pretty serializer.
@@ -30,6 +32,8 @@ public class JsonDocument {
     private list.List<int32> kinds;
     private list.List<bool> bool_vals;
     private list.List<double> num_vals;
+    private list.List<int> int_vals;
+    private list.List<bool> num_is_int;
     private list.List<string_owned> str_vals;
     private list.List<int32> first_child;
     private list.List<int32> last_child;
@@ -43,6 +47,8 @@ public class JsonDocument {
             kinds: list.list_new<int32>(16),
             bool_vals: list.list_new<bool>(16),
             num_vals: list.list_new<double>(16),
+            int_vals: list.list_new<int>(16),
+            num_is_int: list.list_new<bool>(16),
             str_vals: list.list_new<string_owned>(16),
             first_child: list.list_new<int32>(16),
             last_child: list.list_new<int32>(16),
@@ -70,6 +76,8 @@ public class JsonDocument {
         list.list_push<int32>(&self.kinds, node_kind);
         list.list_push<bool>(&self.bool_vals, bval);
         list.list_push<double>(&self.num_vals, nval);
+        list.list_push<int>(&self.int_vals, 0);
+        list.list_push<bool>(&self.num_is_int, false);
         list.list_push<string_owned>(&self.str_vals, "" + sval);
         list.list_push<int32>(&self.first_child, JSON_NONE);
         list.list_push<int32>(&self.last_child, JSON_NONE);
@@ -91,8 +99,14 @@ public class JsonDocument {
         return self.alloc_node(JSON_NUMBER, false, value, "");
     }
 
+    // Adds an integer number node. The value stays exact as `int64` through
+    // parsing, access and serialization (unlike `make_number`, which stores a
+    // binary floating-point value).
     public int32 function make_int(int64 value) {
-        return self.alloc_node(JSON_NUMBER, false, value as double, "");
+        let int32 id = self.alloc_node(JSON_NUMBER, false, value as double, "");
+        list.list_set<int>(&self.int_vals, id as int, value as int);
+        list.list_set<bool>(&self.num_is_int, id as int, true);
+        return id;
     }
 
     public int32 function make_string(string value) {
@@ -194,6 +208,15 @@ public class JsonDocument {
         return self.kind(id) == JSON_NUMBER;
     }
 
+    // True when the number node was stored as an exact integer (an integer
+    // literal that fits in `int64`, or a node created with `make_int`).
+    public bool function is_integer(int32 id) {
+        if (!self.is_number(id)) {
+            return false;
+        }
+        return list.list_get<bool>(&self.num_is_int, id as int);
+    }
+
     public bool function is_string(int32 id) {
         return self.kind(id) == JSON_STRING;
     }
@@ -220,9 +243,15 @@ public class JsonDocument {
         return list.list_get<double>(&self.num_vals, id as int);
     }
 
+    // Reads the number as `int64`. Exact integers keep their full 64-bit
+    // value; fractional numbers truncate toward zero and fall outside the
+    // range become 0 on overflow (use `as_number` for floating-point values).
     public int64 function as_int(int32 id) {
         if (!self.is_number(id)) {
             return 0 as int64;
+        }
+        if (list.list_get<bool>(&self.num_is_int, id as int)) {
+            return list.list_get<int>(&self.int_vals, id as int) as int64;
         }
         return list.list_get<double>(&self.num_vals, id as int) as int64;
     }
@@ -284,6 +313,37 @@ public class JsonDocument {
         return self.get(obj_id, key) != JSON_NONE;
     }
 
+    // Removes the property named `key` from object `obj_id`. Returns true when
+    // the property existed. The removed node stays in the document pool but is
+    // no longer reachable from any container.
+    public bool function object_remove(int32 obj_id, string key) {
+        if (!self.is_object(obj_id)) {
+            return false;
+        }
+        var int32 prev = JSON_NONE;
+        var int32 cur = list.list_get<int32>(&self.first_child, obj_id as int);
+        while (cur != JSON_NONE) {
+            if (string.at(&self.entry_keys, cur as int) == key) {
+                let int32 next = list.list_get<int32>(&self.next_sibling, cur as int);
+                if (prev == JSON_NONE) {
+                    list.list_set<int32>(&self.first_child, obj_id as int, next);
+                } else {
+                    list.list_set<int32>(&self.next_sibling, prev as int, next);
+                }
+                if (list.list_get<int32>(&self.last_child, obj_id as int) == cur) {
+                    list.list_set<int32>(&self.last_child, obj_id as int, prev);
+                }
+                list.list_set<int32>(&self.next_sibling, cur as int, JSON_NONE);
+                let int32 cur_len = list.list_get<int32>(&self.child_count, obj_id as int);
+                list.list_set<int32>(&self.child_count, obj_id as int, cur_len - (1 as int32));
+                return true;
+            }
+            prev = cur;
+            cur = list.list_get<int32>(&self.next_sibling, cur as int);
+        }
+        return false;
+    }
+
     public int32 function at(int32 container_id, int32 index) {
         let int32 k = self.kind(container_id);
         if ((k != JSON_ARRAY && k != JSON_OBJECT) || index < (0 as int32)) {
@@ -314,41 +374,7 @@ public class JsonDocument {
     }
 }
 
-const int32 JSON_MAX_DEPTH = 128;
-
-// 255-byte lookup table covering byte values 0x01..0xFF for pure-Nirqoba UTF-8
-// encoding of `\uXXXX` escapes (including UTF-16 surrogate pairs).
-const string JSON_BYTE_TABLE = "\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x20\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f\x30\x31\x32\x33\x34\x35\x36\x37\x38\x39\x3a\x3b\x3c\x3d\x3e\x3f\x40\x41\x42\x43\x44\x45\x46\x47\x48\x49\x4a\x4b\x4c\x4d\x4e\x4f\x50\x51\x52\x53\x54\x55\x56\x57\x58\x59\x5a\x5b\x5c\x5d\x5e\x5f\x60\x61\x62\x63\x64\x65\x66\x67\x68\x69\x6a\x6b\x6c\x6d\x6e\x6f\x70\x71\x72\x73\x74\x75\x76\x77\x78\x79\x7a\x7b\x7c\x7d\x7e\x7f\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8a\x8b\x8c\x8d\x8e\x8f\x90\x91\x92\x93\x94\x95\x96\x97\x98\x99\x9a\x9b\x9c\x9d\x9e\x9f\xa0\xa1\xa2\xa3\xa4\xa5\xa6\xa7\xa8\xa9\xaa\xab\xac\xad\xae\xaf\xb0\xb1\xb2\xb3\xb4\xb5\xb6\xb7\xb8\xb9\xba\xbb\xbc\xbd\xbe\xbf\xc0\xc1\xc2\xc3\xc4\xc5\xc6\xc7\xc8\xc9\xca\xcb\xcc\xcd\xce\xcf\xd0\xd1\xd2\xd3\xd4\xd5\xd6\xd7\xd8\xd9\xda\xdb\xdc\xdd\xde\xdf\xe0\xe1\xe2\xe3\xe4\xe5\xe6\xe7\xe8\xe9\xea\xeb\xec\xed\xee\xef\xf0\xf1\xf2\xf3\xf4\xf5\xf6\xf7\xf8\xf9\xfa\xfb\xfc\xfd\xfe\xff";
-
-const string JSON_HEX_DIGITS = "0123456789abcdef";
-
-void function append_byte(borrow mut ptr byte sb, int b) {
-    if (b >= 1 && b <= 255) {
-        let string_owned one = string.slice(JSON_BYTE_TABLE, b - 1, b);
-        string_builder.append(sb, one);
-    }
-}
-
-void function append_utf8_codepoint(borrow mut ptr byte sb, int cp) {
-    if (cp <= 0) {
-        return;
-    }
-    if (cp < 128) {
-        append_byte(sb, cp);
-    } else if (cp < 2048) {
-        append_byte(sb, 192 | (cp >> 6));
-        append_byte(sb, 128 | (cp & 63));
-    } else if (cp < 65536) {
-        append_byte(sb, 224 | (cp >> 12));
-        append_byte(sb, 128 | ((cp >> 6) & 63));
-        append_byte(sb, 128 | (cp & 63));
-    } else if (cp <= 1114111) {
-        append_byte(sb, 240 | (cp >> 18));
-        append_byte(sb, 128 | ((cp >> 12) & 63));
-        append_byte(sb, 128 | ((cp >> 6) & 63));
-        append_byte(sb, 128 | (cp & 63));
-    }
-}
+public const int32 JSON_DEFAULT_MAX_DEPTH = 128;
 
 struct ParseState {
     public int pos;
@@ -356,6 +382,7 @@ struct ParseState {
     public int32 line;
     public int32 col;
     public int32 depth;
+    public int32 max_depth;
     public bool failed;
     public int32 err_line;
     public int32 err_col;
@@ -394,20 +421,6 @@ void function skip_ws(string src, borrow mut ptr ParseState st) {
     }
 }
 
-int function hex_digit_val(char c) {
-    let int code = c as int;
-    if (code >= 48 && code <= 57) {
-        return code - 48;
-    }
-    if (code >= 65 && code <= 70) {
-        return code - 55;
-    }
-    if (code >= 97 && code <= 102) {
-        return code - 87;
-    }
-    return 0 - 1;
-}
-
 int function parse_hex4(string src, borrow mut ptr ParseState st) {
     if ((*st).pos + 4 > (*st).len) {
         fail_at(st, "incomplete \\uXXXX escape");
@@ -417,7 +430,7 @@ int function parse_hex4(string src, borrow mut ptr ParseState st) {
     var int i = 0;
     while (i < 4) {
         let char c = advance_char(src, st);
-        let int d = hex_digit_val(c);
+        let int d = text_codec.hex_value(c);
         if (d < 0) {
             fail_at(st, "invalid hex digit in \\uXXXX escape");
             return 0 - 1;
@@ -507,12 +520,12 @@ string_owned function parse_raw_string(string src, borrow mut ptr ParseState st)
                     return "" + "";
                 }
                 let int full_cp = 65536 + (((cp1 - 55296) << 10) | (cp2 - 56320));
-                append_utf8_codepoint(sb, full_cp);
+                text_codec.append_utf8_codepoint(sb, full_cp);
             } else if (cp1 >= 56320 && cp1 <= 57343) {
                 fail_at(st, "unexpected lone low surrogate");
                 return "" + "";
             } else {
-                append_utf8_codepoint(sb, cp1);
+                text_codec.append_utf8_codepoint(sb, cp1);
             }
         } else {
             fail_at(st, "invalid escape sequence in string");
@@ -523,55 +536,64 @@ string_owned function parse_raw_string(string src, borrow mut ptr ParseState st)
     return "" + "";
 }
 
-bool function is_digit(char c) {
-    let int code = c as int;
-    return code >= 48 && code <= 57;
-}
-
 int32 function parse_number(string src, borrow mut ptr ParseState st, borrow mut ptr JsonDocument doc) {
     let int start = (*st).pos;
     if ((*st).pos < (*st).len && src[(*st).pos] == '-') {
         advance_char(src, st);
     }
-    if ((*st).pos >= (*st).len || !is_digit(src[(*st).pos])) {
+    if ((*st).pos >= (*st).len || !text_codec.is_digit(src[(*st).pos])) {
         fail_at(st, "invalid number literal");
         return JSON_NONE;
     }
     if (src[(*st).pos] == '0') {
         advance_char(src, st);
-        if ((*st).pos < (*st).len && is_digit(src[(*st).pos])) {
+        if ((*st).pos < (*st).len && text_codec.is_digit(src[(*st).pos])) {
             fail_at(st, "leading zeros are not permitted in JSON numbers");
             return JSON_NONE;
         }
     } else {
-        while ((*st).pos < (*st).len && is_digit(src[(*st).pos])) {
+        while ((*st).pos < (*st).len && text_codec.is_digit(src[(*st).pos])) {
             advance_char(src, st);
         }
     }
+    var bool is_float = false;
     if ((*st).pos < (*st).len && src[(*st).pos] == '.') {
+        is_float = true;
         advance_char(src, st);
-        if ((*st).pos >= (*st).len || !is_digit(src[(*st).pos])) {
+        if ((*st).pos >= (*st).len || !text_codec.is_digit(src[(*st).pos])) {
             fail_at(st, "expected digit after decimal point");
             return JSON_NONE;
         }
-        while ((*st).pos < (*st).len && is_digit(src[(*st).pos])) {
+        while ((*st).pos < (*st).len && text_codec.is_digit(src[(*st).pos])) {
             advance_char(src, st);
         }
     }
     if ((*st).pos < (*st).len && (src[(*st).pos] == 'e' || src[(*st).pos] == 'E')) {
+        is_float = true;
         advance_char(src, st);
         if ((*st).pos < (*st).len && (src[(*st).pos] == '+' || src[(*st).pos] == '-')) {
             advance_char(src, st);
         }
-        if ((*st).pos >= (*st).len || !is_digit(src[(*st).pos])) {
+        if ((*st).pos >= (*st).len || !text_codec.is_digit(src[(*st).pos])) {
             fail_at(st, "expected digit in exponent");
             return JSON_NONE;
         }
-        while ((*st).pos < (*st).len && is_digit(src[(*st).pos])) {
+        while ((*st).pos < (*st).len && text_codec.is_digit(src[(*st).pos])) {
             advance_char(src, st);
         }
     }
     let string_owned slice = string.slice(src, start, (*st).pos);
+    if (!is_float) {
+        let result.Result<int64, int> parsed_int = string.parse_int(slice);
+        switch (parsed_int) {
+            case Result.Ok(int64 exact): {
+                return (*doc).make_int(exact);
+            }
+            case Result.Err(int code): {
+                // Values outside int64 remain available as double numbers.
+            }
+        }
+    }
     let double val = string.to_float(slice);
     return (*doc).make_number(val);
 }
@@ -631,11 +653,11 @@ int32 function parse_value(string src, borrow mut ptr ParseState st, borrow mut 
         }
         return (*doc).make_string(s);
     }
-    if (c == '-' || is_digit(c)) {
+    if (c == '-' || text_codec.is_digit(c)) {
         return parse_number(src, st, doc);
     }
     if (c == '[') {
-        if ((*st).depth >= JSON_MAX_DEPTH) {
+        if ((*st).depth >= (*st).max_depth) {
             fail_at(st, "maximum JSON nesting depth exceeded");
             return JSON_NONE;
         }
@@ -673,7 +695,7 @@ int32 function parse_value(string src, borrow mut ptr ParseState st, borrow mut 
         return arr;
     }
     if (c == '{') {
-        if ((*st).depth >= JSON_MAX_DEPTH) {
+        if ((*st).depth >= (*st).max_depth) {
             fail_at(st, "maximum JSON nesting depth exceeded");
             return JSON_NONE;
         }
@@ -730,7 +752,28 @@ int32 function parse_value(string src, borrow mut ptr ParseState st, borrow mut 
 }
 
 // Parses a complete RFC 8259 JSON document, reporting line/column on error.
+// Input must be valid UTF-8. Nesting deeper than 128 containers is rejected.
 public result.Result<JsonDocument, JsonError> function parse(string input) {
+    return parse_with_depth(input, JSON_DEFAULT_MAX_DEPTH);
+}
+
+// Parses a complete JSON document with an explicit nesting limit. A limit
+// below 1 is raised to 1.
+public result.Result<JsonDocument, JsonError> function parse_with_depth(
+    string input,
+    int32 max_depth
+) {
+    if (!text_codec.valid_utf8(input)) {
+        return result.err(JsonError {
+            line: 1 as int32,
+            column: 1 as int32,
+            message: "" + "input is not valid UTF-8"
+        });
+    }
+    var int32 depth_limit = max_depth;
+    if (depth_limit < (1 as int32)) {
+        depth_limit = 1 as int32;
+    }
     var JsonDocument doc = JsonDocument.create();
     var ParseState st = ParseState {
         pos: 0,
@@ -738,6 +781,7 @@ public result.Result<JsonDocument, JsonError> function parse(string input) {
         line: 1 as int32,
         col: 1 as int32,
         depth: 0 as int32,
+        max_depth: depth_limit,
         failed: false,
         err_line: 1 as int32,
         err_col: 1 as int32,
@@ -761,14 +805,33 @@ public result.Result<JsonDocument, JsonError> function parse(string input) {
     return result.ok(doc);
 }
 
+// Reads a UTF-8 JSON file and parses it. A file read failure is returned as a
+// `JsonError` at line 1, column 1 with the filesystem error code in the text.
+public result.Result<JsonDocument, JsonError> function parse_file(string path) {
+    let result.Result<string_owned, int> read = fs.read_text(path);
+    switch (read) {
+        case Result.Ok(string_owned content): {
+            return parse(content);
+        }
+        case Result.Err(int code): {
+            return result.err(JsonError {
+                line: 1 as int32,
+                column: 1 as int32,
+                message: "unable to read JSON file (error " + string.from_int(code) + ")"
+            });
+        }
+    }
+}
+
 void function append_escaped_string(borrow mut ptr byte sb, string text) {
+    let string_owned clean = text_codec.sanitize_utf8(text);
     string_builder.append(sb, "\"");
-    let int len = text.length;
+    let int len = clean.length;
     var int i = 0;
     while (i < len) {
         let int seg_start = i;
         while (i < len) {
-            let char c = text[i];
+            let char c = clean[i];
             let int code = (c as int) & 255;
             if (c == '"' || c == '\\' || code < 32) {
                 break;
@@ -776,10 +839,10 @@ void function append_escaped_string(borrow mut ptr byte sb, string text) {
             i = i + 1;
         }
         if (i > seg_start) {
-            string_builder.append(sb, string.slice(text, seg_start, i));
+            string_builder.append(sb, string.slice(clean, seg_start, i));
         }
         if (i < len) {
-            let char c = text[i];
+            let char c = clean[i];
             let int code = (c as int) & 255;
             if (c == '"') {
                 string_builder.append(sb, "\\\"");
@@ -796,11 +859,8 @@ void function append_escaped_string(borrow mut ptr byte sb, string text) {
             } else if (code == 9) {
                 string_builder.append(sb, "\\t");
             } else {
-                string_builder.append(sb, "\\u00");
-                let int hi = (code >> 4) & 15;
-                let int lo = code & 15;
-                string_builder.append(sb, string.slice(JSON_HEX_DIGITS, hi, hi + 1));
-                string_builder.append(sb, string.slice(JSON_HEX_DIGITS, lo, lo + 1));
+                string_builder.append(sb, "\\u");
+                text_codec.append_hex4(sb, code);
             }
             i = i + 1;
         }
@@ -837,8 +897,18 @@ void function write_node(
         return;
     }
     if (k == JSON_NUMBER) {
-        let double num = (*doc).as_number(node_id);
-        string_builder.append(sb, string.from_float(num));
+        if ((*doc).is_integer(node_id)) {
+            string_builder.append(sb, string.from_int((*doc).as_int(node_id) as int));
+            return;
+        }
+        let string_owned number_text = string.from_float((*doc).as_number(node_id));
+        // RFC 8259 has no NaN or Infinity. Non-finite values serialize as null
+        // so the output is always valid JSON. Use try_stringify to detect them.
+        if (string.contains(number_text, "inf") || string.contains(number_text, "nan")) {
+            string_builder.append(sb, "null");
+        } else {
+            string_builder.append(sb, number_text);
+        }
         return;
     }
     if (k == JSON_STRING) {
@@ -907,6 +977,47 @@ void function write_node(
         string_builder.append(sb, "}");
         return;
     }
+}
+
+// True when every number reachable from `node_id` is finite.
+bool function node_is_serializable(borrow mut ptr JsonDocument doc, int32 node_id) {
+    let int32 k = (*doc).kind(node_id);
+    if (k == JSON_NUMBER && !(*doc).is_integer(node_id)) {
+        let string_owned number_text = string.from_float((*doc).as_number(node_id));
+        if (string.contains(number_text, "inf") || string.contains(number_text, "nan")) {
+            return false;
+        }
+    }
+    if (k == JSON_STRING && !text_codec.valid_utf8((*doc).as_string(node_id))) {
+        return false;
+    }
+    if (k == JSON_ARRAY || k == JSON_OBJECT) {
+        var int32 cur = (*doc).first_child_of(node_id);
+        while (cur != JSON_NONE) {
+            if (!text_codec.valid_utf8((*doc).entry_key(cur))) {
+                return false;
+            }
+            if (!node_is_serializable(doc, cur)) {
+                return false;
+            }
+            cur = (*doc).next_sibling_of(cur);
+        }
+    }
+    return true;
+}
+
+// Serializes the document root as compact JSON, rejecting non-finite numbers
+// (NaN and Infinity are not RFC 8259 values) and invalid UTF-8 in strings or
+// keys. Returns `Err` with line 0 and column 0 for either problem.
+public result.Result<string_owned, JsonError> function try_stringify(borrow mut ptr JsonDocument doc) {
+    if (!node_is_serializable(doc, (*doc).root())) {
+        return result.err(JsonError {
+            line: 0 as int32,
+            column: 0 as int32,
+            message: "" + "value cannot be represented as valid RFC 8259 JSON"
+        });
+    }
+    return result.ok(stringify(doc));
 }
 
 // Serializes a specific node within `doc` as compact RFC 8259 JSON.
