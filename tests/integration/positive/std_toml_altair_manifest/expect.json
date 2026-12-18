@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "example-app\n0.4.0\nA realistic package manifest\nused by TOML validation.\n2\nMuhammad Tahmid Ahnaf\nContributor\n3\n../utils\n0.2.0\ntrue\n1.2.3\ntrue\nderive\n../testkit\n2\ntrue\ntool\nsrc/tool.nrqba\nexample\ntrue\n2\nuser32\n3\nfalse\nthin\n4\nlink.exe\n2\ncc\ninfo\n8\nwarn\nexample-app\n2\ntool\nlink.exe\n8\nwarn\n1.2.3\naltair_manifest_ok\n"
+}
