@@ -154,3 +154,319 @@ public bool function digest_matches_hex(
     }
     return true;
 }
+
+const uint64 MASK32 = 0xFFFFFFFF;
+const uint64 MASK64 = 0xFFFFFFFFFFFFFFFF;
+
+uint64 function sha256_rotr(uint64 value, uint64 count) {
+    return ((value >> count) | (value << ((32 as uint64) - count))) & MASK32;
+}
+
+// FIPS 180-4 SHA-256 round constants (first 32 bits of the cube roots of the
+// first 64 primes).
+int function sha256_k(int index) {
+    switch (index) {
+        case 0: { return 0x428A2F98; }
+        case 1: { return 0x71374491; }
+        case 2: { return 0xB5C0FBCF; }
+        case 3: { return 0xE9B5DBA5; }
+        case 4: { return 0x3956C25B; }
+        case 5: { return 0x59F111F1; }
+        case 6: { return 0x923F82A4; }
+        case 7: { return 0xAB1C5ED5; }
+        case 8: { return 0xD807AA98; }
+        case 9: { return 0x12835B01; }
+        case 10: { return 0x243185BE; }
+        case 11: { return 0x550C7DC3; }
+        case 12: { return 0x72BE5D74; }
+        case 13: { return 0x80DEB1FE; }
+        case 14: { return 0x9BDC06A7; }
+        case 15: { return 0xC19BF174; }
+        case 16: { return 0xE49B69C1; }
+        case 17: { return 0xEFBE4786; }
+        case 18: { return 0x0FC19DC6; }
+        case 19: { return 0x240CA1CC; }
+        case 20: { return 0x2DE92C6F; }
+        case 21: { return 0x4A7484AA; }
+        case 22: { return 0x5CB0A9DC; }
+        case 23: { return 0x76F988DA; }
+        case 24: { return 0x983E5152; }
+        case 25: { return 0xA831C66D; }
+        case 26: { return 0xB00327C8; }
+        case 27: { return 0xBF597FC7; }
+        case 28: { return 0xC6E00BF3; }
+        case 29: { return 0xD5A79147; }
+        case 30: { return 0x06CA6351; }
+        case 31: { return 0x14292967; }
+        case 32: { return 0x27B70A85; }
+        case 33: { return 0x2E1B2138; }
+        case 34: { return 0x4D2C6DFC; }
+        case 35: { return 0x53380D13; }
+        case 36: { return 0x650A7354; }
+        case 37: { return 0x766A0ABB; }
+        case 38: { return 0x81C2C92E; }
+        case 39: { return 0x92722C85; }
+        case 40: { return 0xA2BFE8A1; }
+        case 41: { return 0xA81A664B; }
+        case 42: { return 0xC24B8B70; }
+        case 43: { return 0xC76C51A3; }
+        case 44: { return 0xD192E819; }
+        case 45: { return 0xD6990624; }
+        case 46: { return 0xF40E3585; }
+        case 47: { return 0x106AA070; }
+        case 48: { return 0x19A4C116; }
+        case 49: { return 0x1E376C08; }
+        case 50: { return 0x2748774C; }
+        case 51: { return 0x34B0BCB5; }
+        case 52: { return 0x391C0CB3; }
+        case 53: { return 0x4ED8AA4A; }
+        case 54: { return 0x5B9CCA4F; }
+        case 55: { return 0x682E6FF3; }
+        case 56: { return 0x748F82EE; }
+        case 57: { return 0x78A5636F; }
+        case 58: { return 0x84C87814; }
+        case 59: { return 0x8CC70208; }
+        case 60: { return 0x90BEFFFA; }
+        case 61: { return 0xA4506CEB; }
+        case 62: { return 0xBEF9A3F7; }
+        case 63: { return 0xC67178F2; }
+    }
+    return 0;
+}
+
+// Incremental SHA-256 context. `create` initializes the state and allocates one
+// 64-byte block buffer and one 64-word schedule buffer. The owned buffers are
+// released with the context by CDMM scope cleanup. `finalize` returns the
+// digest and resets the context to the initial empty-input state, so the same
+// context can be reused safely; `reset` does the same without producing a
+// digest. Process one context from one thread at a time.
+public class Sha256Context {
+    private uint64 h0;
+    private uint64 h1;
+    private uint64 h2;
+    private uint64 h3;
+    private uint64 h4;
+    private uint64 h5;
+    private uint64 h6;
+    private uint64 h7;
+    private uint64 total_lo;
+    private int buffered;
+    private owned ptr uint8 block;
+    private owned ptr uint64 words;
+
+    public static function create() -> Sha256Context {
+        return Sha256Context {
+            h0: 0x6A09E667 as uint64,
+            h1: 0xBB67AE85 as uint64,
+            h2: 0x3C6EF372 as uint64,
+            h3: 0xA54FF53A as uint64,
+            h4: 0x510E527F as uint64,
+            h5: 0x9B05688C as uint64,
+            h6: 0x1F83D9AB as uint64,
+            h7: 0x5BE0CD19 as uint64,
+            total_lo: 0 as uint64,
+            buffered: 0,
+            block: memory.allocate<uint8>(64),
+            words: memory.allocate<uint64>(sizeof(uint64) * 64)
+        };
+    }
+
+    public void function reset() {
+        self.h0 = 0x6A09E667 as uint64;
+        self.h1 = 0xBB67AE85 as uint64;
+        self.h2 = 0x3C6EF372 as uint64;
+        self.h3 = 0xA54FF53A as uint64;
+        self.h4 = 0x510E527F as uint64;
+        self.h5 = 0x9B05688C as uint64;
+        self.h6 = 0x1F83D9AB as uint64;
+        self.h7 = 0x5BE0CD19 as uint64;
+        self.total_lo = 0 as uint64;
+        self.buffered = 0;
+    }
+
+    void function compress_block() {
+        var int i = 0;
+        while (i < 16) {
+            let int base = i * 4;
+            var uint64 word = self.block[base] as uint64;
+            word = word << (24 as uint64);
+            word = word | ((self.block[base + 1] as uint64) << (16 as uint64));
+            word = word | ((self.block[base + 2] as uint64) << (8 as uint64));
+            word = word | (self.block[base + 3] as uint64);
+            self.words[i] = word;
+            i = i + 1;
+        }
+        while (i < 64) {
+            let uint64 w15 = self.words[i - 15];
+            let uint64 w2 = self.words[i - 2];
+            let uint64 s0 = sha256_rotr(w15, 7 as uint64) ^
+                sha256_rotr(w15, 18 as uint64) ^
+                (w15 >> (3 as uint64));
+            let uint64 s1 = sha256_rotr(w2, 17 as uint64) ^
+                sha256_rotr(w2, 19 as uint64) ^
+                (w2 >> (10 as uint64));
+            self.words[i] = (self.words[i - 16] + s0 + self.words[i - 7] + s1) & MASK32;
+            i = i + 1;
+        }
+        var uint64 a = self.h0;
+        var uint64 b = self.h1;
+        var uint64 c = self.h2;
+        var uint64 d = self.h3;
+        var uint64 e = self.h4;
+        var uint64 f = self.h5;
+        var uint64 g = self.h6;
+        var uint64 h = self.h7;
+        var int round = 0;
+        while (round < 64) {
+            let uint64 s1 = sha256_rotr(e, 6 as uint64) ^
+                sha256_rotr(e, 11 as uint64) ^
+                sha256_rotr(e, 25 as uint64);
+            let uint64 ch = (e & f) ^ ((e ^ MASK32) & g);
+            let uint64 temp1 = (h + s1 + ch + (sha256_k(round) as uint64) + self.words[round]) & MASK32;
+            let uint64 s0 = sha256_rotr(a, 2 as uint64) ^
+                sha256_rotr(a, 13 as uint64) ^
+                sha256_rotr(a, 22 as uint64);
+            let uint64 maj = (a & b) ^ (a & c) ^ (b & c);
+            let uint64 temp2 = (s0 + maj) & MASK32;
+            h = g;
+            g = f;
+            f = e;
+            e = (d + temp1) & MASK32;
+            d = c;
+            c = b;
+            b = a;
+            a = (temp1 + temp2) & MASK32;
+            round = round + 1;
+        }
+        self.h0 = (self.h0 + a) & MASK32;
+        self.h1 = (self.h1 + b) & MASK32;
+        self.h2 = (self.h2 + c) & MASK32;
+        self.h3 = (self.h3 + d) & MASK32;
+        self.h4 = (self.h4 + e) & MASK32;
+        self.h5 = (self.h5 + f) & MASK32;
+        self.h6 = (self.h6 + g) & MASK32;
+        self.h7 = (self.h7 + h) & MASK32;
+    }
+
+    // Hashes the bytes in `data`. The list is borrowed and remains owned by the
+    // caller. Empty updates are allowed.
+    public void function update(borrow ptr list.List<uint8> data) {
+        let int count = (*data).len;
+        var int i = 0;
+        while (i < count) {
+            let int room = 64 - self.buffered;
+            var int take = count - i;
+            if (take > room) {
+                take = room;
+            }
+            var int j = 0;
+            while (j < take) {
+                self.block[self.buffered + j] = (*data).items[i + j];
+                j = j + 1;
+            }
+            self.buffered = self.buffered + take;
+            self.total_lo = self.total_lo + (take as uint64);
+            i = i + take;
+            if (self.buffered == 64) {
+                self.compress_block();
+                self.buffered = 0;
+            }
+        }
+    }
+
+    // Hashes the raw UTF-8 bytes of `text`.
+    public void function update_string(string text) {
+        let int count = text.length;
+        var int i = 0;
+        while (i < count) {
+            let int room = 64 - self.buffered;
+            var int take = count - i;
+            if (take > room) {
+                take = room;
+            }
+            var int j = 0;
+            while (j < take) {
+                var int code = text[i + j] as int;
+                code = code & 255;
+                self.block[self.buffered + j] = code as uint8;
+                j = j + 1;
+            }
+            self.buffered = self.buffered + take;
+            self.total_lo = self.total_lo + (take as uint64);
+            i = i + take;
+            if (self.buffered == 64) {
+                self.compress_block();
+                self.buffered = 0;
+            }
+        }
+    }
+
+    // Hashes one byte.
+    public void function update_byte(uint8 value) {
+        self.block[self.buffered] = value;
+        self.buffered = self.buffered + 1;
+        self.total_lo = self.total_lo + (1 as uint64);
+        if (self.buffered == 64) {
+            self.compress_block();
+            self.buffered = 0;
+        }
+    }
+
+    // Finishes the current digest and returns it as lower-case hexadecimal.
+    // The context is reset to the empty-input state before returning.
+    public HashDigest function finalize() {
+        self.block[self.buffered] = 128 as uint8;
+        self.buffered = self.buffered + 1;
+        if (self.buffered > 56) {
+            var int i = self.buffered;
+            while (i < 64) {
+                self.block[i] = 0 as uint8;
+                i = i + 1;
+            }
+            self.compress_block();
+            self.buffered = 0;
+        }
+        var int j = self.buffered;
+        while (j < 56) {
+            self.block[j] = 0 as uint8;
+            j = j + 1;
+        }
+        let uint64 bit_len = self.total_lo << (3 as uint64);
+        var int k = 0;
+        while (k < 8) {
+            let int shift_bits = (7 - k) * 8;
+            let uint64 shift = shift_bits as uint64;
+            var uint64 part = bit_len >> shift;
+            part = part & (255 as uint64);
+            self.block[56 + k] = part as uint8;
+            k = k + 1;
+        }
+        self.compress_block();
+        var sb = string_builder.new();
+        text_codec.append_hex8(sb, self.h0 as int);
+        text_codec.append_hex8(sb, self.h1 as int);
+        text_codec.append_hex8(sb, self.h2 as int);
+        text_codec.append_hex8(sb, self.h3 as int);
+        text_codec.append_hex8(sb, self.h4 as int);
+        text_codec.append_hex8(sb, self.h5 as int);
+        text_codec.append_hex8(sb, self.h6 as int);
+        text_codec.append_hex8(sb, self.h7 as int);
+        let string_owned hex = string_builder.build(sb);
+        self.reset();
+        return HashDigest { hex: hex };
+    }
+}
+
+// One-shot SHA-256 over arbitrary bytes.
+public HashDigest function sha256(borrow ptr list.List<uint8> data) {
+    var Sha256Context ctx = Sha256Context.create();
+    ctx.update(data);
+    return ctx.finalize();
+}
+
+// One-shot SHA-256 over the raw UTF-8 bytes of `text`.
+public HashDigest function sha256_string(string text) {
+    var Sha256Context ctx = Sha256Context.create();
+    ctx.update_string(text);
+    return ctx.finalize();
+}
