@@ -143,7 +143,7 @@ public struct TomlDateTime {
 
 `nanosecond` is the fractional second padded or truncated to 9 digits.
 `offset_minutes` is signed minutes east of UTC. The parser validates month and
-day (including leap years), hour 0–23, minute 0–59, second 0–60, offset range
+day (including leap years), hour 0–23, minute 0–59, second 0–59, offset range
 and the exact ISO-8601-like spelling accepted by TOML 1.0.0. It accepts `T`,
 `t` or one space between date and time, and `Z` or `z` for UTC.
 
@@ -182,8 +182,9 @@ rejected.
   after the opening delimiter, embedded single/double quotes (up to two before
   the closing delimiter), and line-ending backslash trimming in multiline basic
   strings.
-- Decimal integers with optional sign, underscores between digits, and `0x`,
-  `0o`, `0b` prefixed integers. Leading zeros are rejected for decimal values.
+- Decimal integers with optional sign, underscores between digits, and
+  unsigned `0x`, `0o`, `0b` prefixed integers. Leading zeros are rejected for
+  decimal values; signs on non-decimal integers are rejected.
 - Floats with fraction and/or exponent, underscores between digits, and
   `inf`, `+inf`, `-inf`, `nan`, `+nan`, `-nan`.
 - Booleans `true` and `false`.
@@ -570,8 +571,8 @@ Documented limits:
 
 - TOML 1.1 extensions are not implemented.
 - Fractional seconds beyond 9 digits are accepted and truncated to nanoseconds.
-- Leap second `60` is accepted as an RFC 3339 value; no UTC normalization or
-  timezone conversion is performed.
+- Seconds must be 00–59, matching TOML 1.0.0; leap second `60` is rejected.
+  No UTC normalization or timezone conversion is performed.
 - Integer values are limited to signed 64-bit range.
 - `stringify` normalizes dotted-key and inline-table layout to standard tables;
   it does not preserve comments, whitespace, quoting style or exact numeric

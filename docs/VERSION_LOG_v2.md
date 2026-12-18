@@ -41,7 +41,7 @@ and no compiler or runtime C++ changes were needed.
 
 #### Tests, Benchmarks and Documentation
 
-- **Integration fixtures** - added `std_toml_api`, `std_toml_conformance` (77 valid/invalid checks), `std_toml_altair_manifest` (realistic package manifest, dependencies, profiles, target and environment tables), `std_json_api`, and `std_serialization_utf8`.
+- **Integration fixtures** - added `std_toml_api`, `std_toml_conformance` (82 valid/invalid checks), `std_toml_altair_manifest` (realistic package manifest, dependencies, profiles, target and environment tables), `std_json_api`, and `std_serialization_utf8`.
 - **Integration and memory-model tests** - `1,113/1,113` passed, including all new serialization fixtures and existing compiler/runtime/memory-model suites. Unit tests remain `739/739`.
 - **Benchmarks** - added `benchmarks/serialization/` with separate TOML/JSON nested, numeric-heavy and string-heavy parse and serialize workloads, fixed generated inputs, checksums and `results.json`; measured baseline recorded on this machine.
 - **Documentation** - added `docs/serialization.md` covering all public APIs, signatures, parameters, returns, errors, ownership, examples, limits, Windows notes and cross-platform contracts; linked it from `README.md` and `docs/CODING_AGENTS.md`; updated `docs/SYNTAX_GUIDELINES.md` verification counts.
