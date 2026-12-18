@@ -1,5 +1,5 @@
 {
   "mode": "build_and_run",
   "expect_exit": 0,
-  "expect_stdout": "true\n77\ntoml_conformance_ok\n"
+  "expect_stdout": "true\n82\ntoml_conformance_ok\n"
 }

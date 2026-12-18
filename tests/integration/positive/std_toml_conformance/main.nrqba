@@ -78,7 +78,7 @@ int function main() {
     // Date and time forms.
     if (parses("a = 1979-05-27T07:32:00Z\nb = 1979-05-27T00:32:00-07:00\nc = 1979-05-27T00:32:00.999999+00:00\nd = 1979-05-27t07:32:00z\n")) { passed = passed + 1; } else { print("fail_offset_datetime"); }
     total = total + 1;
-    if (parses("a = 1979-05-27T07:32:00\nb = 1979-05-27 07:32:00.5\nc = 2000-02-29T23:59:60\n")) { passed = passed + 1; } else { print("fail_local_datetime"); }
+    if (parses("a = 1979-05-27T07:32:00\nb = 1979-05-27 07:32:00.5\nc = 2000-02-29T23:59:59\n")) { passed = passed + 1; } else { print("fail_local_datetime"); }
     total = total + 1;
     if (parses("a = 1979-05-27\nb = 0000-01-01\nc = 9999-12-31\n")) { passed = passed + 1; } else { print("fail_local_date"); }
     total = total + 1;
@@ -160,6 +160,12 @@ int function main() {
     total = total + 1;
     if (fails("a = 0xG\n")) { passed = passed + 1; } else { print("fail_bad_hex"); }
     total = total + 1;
+    if (fails("a = +0x10\n")) { passed = passed + 1; } else { print("fail_signed_hex"); }
+    total = total + 1;
+    if (fails("a = -0b10\n")) { passed = passed + 1; } else { print("fail_signed_binary"); }
+    total = total + 1;
+    if (fails("a = +0o10\n")) { passed = passed + 1; } else { print("fail_signed_octal"); }
+    total = total + 1;
     if (fails("a = 9223372036854775808\n")) { passed = passed + 1; } else { print("fail_int_overflow"); }
     total = total + 1;
     if (fails("a = -9223372036854775809\n")) { passed = passed + 1; } else { print("fail_int_underflow"); }
@@ -187,6 +193,10 @@ int function main() {
     if (fails("a = 1979-05-27T00:60:00\n")) { passed = passed + 1; } else { print("fail_bad_minute"); }
     total = total + 1;
     if (fails("a = 1979-05-27T00:00:00+24:00\n")) { passed = passed + 1; } else { print("fail_bad_offset"); }
+    total = total + 1;
+    if (fails("a = 2000-02-29T23:59:60\n")) { passed = passed + 1; } else { print("fail_leap_second"); }
+    total = total + 1;
+    if (fails("a = 07:32:60\n")) { passed = passed + 1; } else { print("fail_time_second_60"); }
     total = total + 1;
     if (fails("a = 1979-05-27T00:00:00+0700\n")) { passed = passed + 1; } else { print("fail_offset_no_colon"); }
     total = total + 1;
