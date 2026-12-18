@@ -95,8 +95,9 @@ def main() -> int:
             print(f"benchmark phase failed: {key}", file=sys.stderr)
             return 1
     for key in ("json_nested_parse_error", "json_numeric_parse_error",
-                "json_strings_parse_error", "toml_nested_parse_error",
-                "toml_numeric_parse_error", "toml_strings_parse_error"):
+                "json_strings_parse_error", "json_config_parse_error",
+                "toml_nested_parse_error", "toml_numeric_parse_error",
+                "toml_strings_parse_error", "toml_manifest_parse_error"):
         if metrics.get(key, 0) != 0:
             print(f"benchmark phase failed: {key}", file=sys.stderr)
             return 1

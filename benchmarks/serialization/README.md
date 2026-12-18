@@ -18,6 +18,11 @@ the workloads are reproducible without fixture files.
   integers and exponent-form floats.
 - **TOML string-heavy**: 300 keys with quoted strings containing escapes and
   Unicode text.
+- **TOML manifest**: one realistic package manifest with 80 inline dependency
+  tables, dev-dependency, two build targets, build configuration, release
+  profile, Windows target table and environment tables.
+- **JSON config**: one application configuration object with logging sinks,
+  server settings and 50 plugin objects.
 
 Each measurement repeats the operation (10 rounds for JSON, 5 for TOML) and
 reports whole milliseconds from `time.monotonic_ms`, plus a checksum of parsed

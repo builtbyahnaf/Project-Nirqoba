@@ -131,6 +131,53 @@ string_owned function build_toml_strings() {
     return string_builder.build(sb);
 }
 
+string_owned function build_toml_manifest() {
+    var sb = string_builder.new();
+    string_builder.append(sb, "[package]\nname = \"nirqoba-app\"\nversion = \"1.2.3\"\n");
+    string_builder.append(sb, "authors = [\"Muhammad Tahmid Ahnaf\", \"Contributor\"]\n");
+    string_builder.append(sb, "[dependencies]\n");
+    var int i = 0;
+    while (i < 80) {
+        string_builder.append(sb, "dep");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, " = { path = \"../dep");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, "\", version = \"0.1.");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, "\", features = [\"a\", \"b\"] }\n");
+        i = i + 1;
+    }
+    string_builder.append(sb, "[dev-dependencies]\ntestkit = { path = \"../testkit\" }\n");
+    string_builder.append(sb, "[[bin]]\nname = \"app\"\npath = \"src/main.nrqba\"\n");
+    string_builder.append(sb, "[[bin]]\nname = \"tool\"\npath = \"src/tool.nrqba\"\n");
+    string_builder.append(sb, "[build]\nlink_libs = [\"advapi32\", \"user32\"]\noptimize = true\n");
+    string_builder.append(sb, "[profile.release]\nopt_level = 3\ndebug = false\nlto = \"thin\"\ncodegen_units = 4\n");
+    string_builder.append(sb, "[target.'cfg(windows)']\nlinker = \"link.exe\"\ndefines = [\"NRQ_WINDOWS\", \"NRQ_X64\"]\n");
+    string_builder.append(sb, "[env]\nNRQ_LOG = \"info\"\nNRQ_THREADS = 8\n");
+    string_builder.append(sb, "[env.production]\nNRQ_LOG = \"warn\"\n");
+    return string_builder.build(sb);
+}
+
+string_owned function build_json_config() {
+    var sb = string_builder.new();
+    string_builder.append(sb, "{\"application\":\"nirqoba\",\"logging\":{\"level\":\"info\",\"sinks\":[{\"kind\":\"console\",\"enabled\":true},{\"kind\":\"file\",\"path\":\"logs/app.log\"}]},");
+    string_builder.append(sb, "\"server\":{\"host\":\"127.0.0.1\",\"port\":8080,\"tls\":false,\"timeouts\":{\"read_ms\":5000,\"write_ms\":5000}},\"plugins\":[");
+    var int i = 0;
+    while (i < 50) {
+        if (i > 0) {
+            string_builder.append(sb, ",");
+        }
+        string_builder.append(sb, "{\"name\":\"plugin-");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, "\",\"version\":\"1.0.");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, "\",\"enabled\":true,\"options\":{\"retries\":3,\"tags\":[\"a\",\"b\"]}}");
+        i = i + 1;
+    }
+    string_builder.append(sb, "]}");
+    return string_builder.build(sb);
+}
+
 int function measure_json_parse(string src, int rounds, int64 checksum) {
     var int64 sum = 0 as int64;
     var int ok = 0;
@@ -215,7 +262,11 @@ int function main() {
     let string_owned toml_nested = build_toml_nested();
     let string_owned toml_numeric = build_toml_numeric();
     let string_owned toml_strings = build_toml_strings();
+    let string_owned toml_manifest = build_toml_manifest();
+    let string_owned json_config = build_json_config();
 
+    emit("toml_manifest_bytes", toml_manifest.length as int64);
+    emit("json_config_bytes", json_config.length as int64);
     emit("json_nested_bytes", json_nested.length as int64);
     emit("json_numeric_bytes", json_numeric.length as int64);
     emit("json_strings_bytes", json_strings.length as int64);
@@ -235,6 +286,10 @@ int function main() {
     t0 = time.monotonic_ms();
     let int unused_j3 = measure_json_parse(json_strings, 10, 0 as int64);
     emit("json_strings_parse_ms", time.monotonic_ms() - t0);
+
+    t0 = time.monotonic_ms();
+    let int unused_jcfg = measure_json_parse(json_config, 10, 0 as int64);
+    emit("json_config_parse_ms", time.monotonic_ms() - t0);
 
     let result.Result<json.JsonDocument, json.JsonError> jn = json.parse(json_nested);
     switch (jn) {
@@ -269,6 +324,16 @@ int function main() {
         }
         case Result.Err(json.JsonError e): { emit("json_strings_parse_error", 1); }
     }
+    let result.Result<json.JsonDocument, json.JsonError> jcfg = json.parse(json_config);
+    switch (jcfg) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            t0 = time.monotonic_ms();
+            let int unused_jcfg2 = measure_json_serialize(&doc, 10, false);
+            emit("json_config_stringify_ms", time.monotonic_ms() - t0);
+        }
+        case Result.Err(json.JsonError e): { emit("json_config_parse_error", 1); }
+    }
 
     // TOML parse and serialize workloads.
     t0 = time.monotonic_ms();
@@ -282,6 +347,10 @@ int function main() {
     t0 = time.monotonic_ms();
     let int unused_t3 = measure_toml_parse(toml_strings, 5);
     emit("toml_strings_parse_ms", time.monotonic_ms() - t0);
+
+    t0 = time.monotonic_ms();
+    let int unused_tman = measure_toml_parse(toml_manifest, 10);
+    emit("toml_manifest_parse_ms", time.monotonic_ms() - t0);
 
     let result.Result<toml.TomlDocument, toml.TomlError> tn = toml.parse(toml_nested);
     switch (tn) {
@@ -312,6 +381,16 @@ int function main() {
             emit("toml_strings_stringify_ms", time.monotonic_ms() - t0);
         }
         case Result.Err(toml.TomlError e): { emit("toml_strings_parse_error", 1); }
+    }
+    let result.Result<toml.TomlDocument, toml.TomlError> tman = toml.parse(toml_manifest);
+    switch (tman) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            t0 = time.monotonic_ms();
+            let int unused_tman2 = measure_toml_serialize(&doc, 10);
+            emit("toml_manifest_stringify_ms", time.monotonic_ms() - t0);
+        }
+        case Result.Err(toml.TomlError e): { emit("toml_manifest_parse_error", 1); }
     }
 
     print("benchmark_done");
