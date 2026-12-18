@@ -1,14 +1,16 @@
 # Nirqoba Documentation for Coding Agents
 
-**A single-file, repository-derived reference for implementing, extending, debugging, and shipping Nirqoba projects.**
+**A single-file, repository-derived reference for implementing, extending, debugging, and shipping Nirqoba projects on the `1.0-stable` release.**
 
-- **Documented repository state:** `1.004-beta` (`CMakeLists.txt` version label)
-- **Latest cut stable release:** `1.0-stable` (see `docs/VERSION_LOG_v1.md`)
-- **Source snapshot:** commit `95cd9621`
+- **Documented repository state:** `1.0-stable` (pinned source snapshot)
+- **Documentation scope:** `1.0-stable` only. Everything after the 1.0 cut is beta/V2 development, is subject to change, and is intentionally excluded until the V2 documentation pass.
+- **Source snapshot:** commit `0cc09a47`
 - **Generated:** 2026-12-18
 - **Companion documents:** `docs/SYNTAX_GUIDELINES.md` for language syntax and `docs/CODING_AGENTS.md` for the short drop-in rule sheet
 
 > This file is deliberately broader than the syntax guide. It documents the compiler, runtime, memory model, standard library, platform packages, diagnostics, tests, release process, and the practical workflows an agent needs to change Nirqoba without breaking its invariants. Syntax is referenced through `docs/SYNTAX_GUIDELINES.md` rather than duplicated here.
+
+> **1.0-stable boundary:** every path, API signature, diagnostic code, test count and embedded chapter below is taken from the `1.0-stable` source snapshot named above. Post-1.0 work (the Nirqoba V2 micro-phases and beta builds) is deliberately not documented here; regenerate this file from the V2 release when that release is stable.
 
 ### Contents
 
@@ -53,11 +55,9 @@
   - [Managed and explicit memory](#managed-and-explicit-memory)
   - [Explicit allocator strategies](#explicit-allocator-strategies)
   - [Ownership Representation — Phases 1–3](#ownership-representation--phases-13)
-  - [Nirqoba System Programming Guide (Windows)](#nirqoba-system-programming-guide-windows)
 - [Part V — Runtime and Standard Library](#part-v--runtime-and-standard-library)
   - [6. Runtime Architecture](#6-runtime-architecture)
   - [7. Standard-Library Map](#7-standard-library-map)
-  - [Serialization and Data Interchange](#serialization-and-data-interchange)
   - [8. Platform Packages](#8-platform-packages)
   - [Win32 Native Application & 2D Game Engine Guide (`0.996-prerelease`)](#win32-native-application--2d-game-engine-guide-0996-prerelease)
   - [Win32 API Reference for Nirqoba (`0.996-prerelease`)](#win32-api-reference-for-nirqoba-0996-prerelease)
@@ -80,10 +80,8 @@
   - [17. Playbook: Work on Win32, Vulkan, or Optional Packages](#17-playbook-work-on-win32-vulkan-or-optional-packages)
   - [18. Playbook: Update Documentation and Release Notes](#18-playbook-update-documentation-and-release-notes)
 - [Part VIII — Release History](#part-viii--release-history)
-  - [Version Log — Pre-1.0 History and 1.0-Stable](#version-log--pre-10-history-and-10-stable)
+  - [Version Log — Nirqoba Through 1.0-Stable](#version-log--nirqoba-through-10-stable)
   - [Nirqoba Version Log](#nirqoba-version-log)
-  - [Version Log — Post-1.0 Development Line](#version-log--post-10-development-line)
-  - [Nirqoba Version Log](#nirqoba-version-log-1)
   - [Phase 6 Upgrade: direction and deferred work](#phase-6-upgrade-direction-and-deferred-work)
   - [AOR Phases 1–2 Migration Notes](#aor-phases-12-migration-notes)
   - [AOR Phase 3 Migration Notes](#aor-phase-3-migration-notes)
@@ -108,7 +106,7 @@
   - [Appendix G — CLI Option Catalogue](#appendix-g--cli-option-catalogue)
 - [Part X — Glossary and Maintenance Notes](#part-x--glossary-and-maintenance-notes)
   - [19. Glossary](#19-glossary)
-  - [20. Keeping This Document Current](#20-keeping-this-document-current)
+  - [20. Keeping This 1.0-Stable Document Current](#20-keeping-this-10-stable-document-current)
 
 ## How to Use This Document
 
@@ -134,14 +132,15 @@ When this document and a source file disagree, the source file wins. When this d
 | Work on async, channels, or scheduling | Runtime and concurrency chapters | `runtime/include/nirqoba/runtime/scheduler.h`, `channel.h`, `runtime/src/scheduler.cpp` |
 | Work on Win32, Vulkan, SQLite, image, audio, or fonts | Platform packages part | `lib/win32`, `lib/vulkan`, `lib/sqlite`, `lib/std/image`, `lib/audio`, `lib/std/font` |
 | Add or update tests | Testing chapter | `tests/unit`, `tests/integration`, `tests/memory_model`, `tests/run_tests.py` |
-| Prepare a release or update docs | Release and maintenance chapter | `docs/VERSION_LOG_v1.md`, `docs/VERSION_LOG_v2.md`, `docs/readiness.md` |
+| Prepare a release or update docs | Release and maintenance chapter | `docs/VERSION_LOG.md`, `docs/readiness.md` (1.0-stable tree) |
 
 ### Conventions used here
 
 - Paths are repository-relative unless stated otherwise.
 - `$REPO` means the root of a Nirqoba checkout.
-- "Current" means the source snapshot named above, not every historical report in the repository.
-- Generated catalogues are derived mechanically from the tree; historical documents are embedded with their original wording and labels.
+- "Current" means the `1.0-stable` snapshot named above, not the live branch and not every historical report in the repository.
+- Generated catalogues are derived mechanically from the 1.0-stable tree; historical documents are embedded with their original wording and labels.
+- Post-1.0 beta/V2 modules, diagnostics, APIs and tests are out of scope for this revision.
 
 # Part I — Orientation
 
@@ -161,7 +160,7 @@ The defining engineering choices are:
 
 ### 1.1 Release and repository labels
 
-The build label in the current tree is `1.004-beta`. The latest cut stable release is `1.0-stable`; the active development label after it is recorded in `docs/VERSION_LOG_v2.md`. Do not assume that a historical report's version number describes the current tree. Read `CMakeLists.txt`, `docs/VERSION_LOG_v2.md`, and the relevant source before making a compatibility claim.
+The build label in this documented snapshot is `1.0-stable`. This file intentionally describes only the `1.0-stable` release line and its historical records. Post-1.0 beta and V2 development is excluded from the API catalogues, inventories and test lists until the V2 release is ready. When checking a compatibility claim, read the `1.0-stable` source snapshot, `CMakeLists.txt`, and `docs/VERSION_LOG.md` from that snapshot.
 
 ### 1.2 Non-negotiable invariants
 
@@ -312,7 +311,7 @@ Path imports support local aliases (`import "path/to/module" as alias;`) to disa
 
 #### Standard Library Modules, Native Libraries & Built-ins
 
-Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and are imported directly (`list`, `hashmap`, `set`, `text_map`, `env`, `file`, `fs`, `path`, `glob`, `process`, `math`, `math3d`, `random`, `terminal`, `time`, `string`, `option`, `result`, plus Win32/Vulkan modules `types`, `user32`, `gdi32`, `graphics`, `audio`, `win32`, `win32_vulkan`, `vulkan_types`, `vulkan`, `swapchain`, `pipeline`). Core intrinsics such as `print(...)`, `input()`, `math.*`, `time.now()`, `system.exit(int)`, and `memory.*` are compiler-known and require no import. See [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md), [system-programming.md](system-programming.md), [win32-api-reference.md](win32-api-reference.md), and [vulkan-reference.md](vulkan-reference.md) for the complete API references.
+Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and are imported directly (`list`, `hashmap`, `set`, `text_map`, `env`, `file`, `fs`, `math`, `math3d`, `random`, `terminal`, `time`, `string`, `option`, `result`, plus Win32/Vulkan modules `types`, `user32`, `gdi32`, `graphics`, `audio`, `win32`, `win32_vulkan`, `vulkan_types`, `vulkan`, `swapchain`, `pipeline`). Core intrinsics such as `print(...)`, `input()`, `math.*`, `time.now()`, `system.exit(int)`, and `memory.*` are compiler-known and require no import. See [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md), [win32-api-reference.md](win32-api-reference.md), and [vulkan-reference.md](vulkan-reference.md) for the complete API references.
 
 #### Exit Codes
 
@@ -374,7 +373,7 @@ Project-Nirqoba/
 | `compiler/lib/Lowering` | TIR to MLIR, pass pipeline, runtime attributes | Code generation, optimization contract |
 | `compiler/lib/Backend` | LLVM emission, target info, object emission, optimization | Debug info, ABI, target profiles, linker metadata |
 | `compiler/lib/Driver` / `CLI` | Pipeline orchestration, flags, artifacts | New CLI option, artifact rule |
-| `runtime/` | C ABI services | GC, allocators, scheduler, I/O, process, filesystem |
+| `runtime/` | C ABI services | GC, allocators, scheduler, file/environment I/O, filesystem |
 | `lib/` | Nirqoba-facing API | Standard-library and platform packages |
 | `tests/` | Behavior contracts | Every change above |
 
@@ -412,7 +411,7 @@ The compiler is a sequence of explicit representations. Each representation exis
 ## 00: Architecture Overview
 > Source: `docs/architecture/00-overview.md`
 
-**Current Release:** `1.0-stable` (LLVM/MLIR 23.1.4, Windows x64 MSVC)
+**Current Release:** `0.991-prerelease` (LLVM/MLIR 23.1.4, Windows x64 MSVC)
 
 ### 1. Compiler Pipeline
 
@@ -458,8 +457,6 @@ ObjectEmitter (TargetMachine: portable / native / explicit)
 Native COFF Object (.obj)
       |
 Linker (lld-link / link.exe) + nirqoba_runtime.lib (or nirqoba_runtime_debug.lib)
-  + opt-in static libraries requested via `[build] link_libs` / `--link-lib`
-    (nirqoba_sqlite, nirqoba_image, nirqoba_audio, nirqoba_font)
       |
 Native Executable (.exe)
 ```
@@ -473,7 +470,7 @@ Each compiler stage has strict ownership and knowledge boundaries:
 - **Sema (`compiler/lib/Sema/`):** Resolves modules and symbols, monomorphizes generic types/functions/impls lazily, enforces OOP visibility (`public`/`private`), validates `register` non-escaping constraints, checks ownership/moves/borrows, and annotates AST types.
 - **TIR (`compiler/lib/TIR/`):** Target-independent typed IR carrying ownership categories, resource domains, lifetime relations, destruction obligations (`Drop` walks), borrow flow, escape analysis, and CDMM placement decisions.
 - **MLIR (`nrq` dialect & `compiler/lib/Lowering/`):** Encapsulates high-level Nirqoba semantics before lowering to the MLIR LLVM dialect. Preserves relocatable source locations strictly on debug builds.
-- **Backend & Linker (`compiler/lib/Backend/`, `compiler/lib/Driver/`):** `LLVMEmitter` translates MLIR to LLVM IR (attaching verified `DIBuilder` metadata under `--debug`), `Optimization` runs the LLVM PassBuilder pipeline, `ObjectEmitter` emits COFF objects, and `LinkerEnvironment` links against `nirqoba_runtime.lib` (or `nirqoba_runtime_debug.lib` under `--debug-enabled`) and Windows CRT libraries. Opt-in third-party static libraries (`nirqoba_sqlite`, `nirqoba_image`, `nirqoba_audio`, `nirqoba_font`) live beside the runtime libraries and are linked only when a project or the command line asks for them, so a minimal program links none of them.
+- **Backend & Linker (`compiler/lib/Backend/`, `compiler/lib/Driver/`):** `LLVMEmitter` translates MLIR to LLVM IR (attaching verified `DIBuilder` metadata under `--debug`), `Optimization` runs the LLVM PassBuilder pipeline, `ObjectEmitter` emits COFF objects, and `LinkerEnvironment` links against `nirqoba_runtime.lib` (or `nirqoba_runtime_debug.lib` under `--debug-enabled`) and Windows CRT libraries.
 
 ## 01 — Frontend Architecture
 > Source: `docs/architecture/01-frontend.md`
@@ -664,7 +661,7 @@ Operations with domain semantics (such as `nrq.print_string`) are deliberately p
 ## 05: Backend and Linker Architecture
 > Source: `docs/architecture/05-backend-and-linker.md`
 
-**Current Release:** `1.0-stable` (LLVM/MLIR 23.1.4)
+**Current Release:** `0.991-prerelease` (LLVM/MLIR 23.1.4)
 
 ### 1. LLVM IR Emission & Debug Translation (`LLVMEmitter`)
 
@@ -673,8 +670,7 @@ Operations with domain semantics (such as `nrq.print_string`) are deliberately p
 - **Production / Release Path (default, `--debug` omitted):** Calls `mlir::translateModuleToLLVMIR` directly without instantiating `llvm::DIBuilder` or creating debug metadata nodes (`!DICompileUnit`, `!DISubprogram`, `!dbg`), ensuring zero compile-time or runtime overhead on release builds.
 - **Debug Path (`--debug`):**
   - Captures per-function and per-instruction line/column locations preserved from MLIR (`createDIScopeForLLVMFuncOpPass(LineTablesOnly)`).
-  - Instantiates `llvm::DIBuilder` and creates a single canonical, relocatable `DICompileUnit` mapped to the primary `.nrqba` source file (`producer = "Nirqoba <NIRQOBA_VERSION_LABEL>"`, taken from the build's version label).
-  - On a Windows target, adds the `CodeView` module flag (unless already present) so debug information is emitted as CodeView and Windows debuggers can obtain a `.pdb`.
+  - Instantiates `llvm::DIBuilder` and creates a single canonical, relocatable `DICompileUnit` mapped to the primary `.nrqba` source file (`producer = "Nirqoba 0.991-prerelease"`).
   - Generates and attaches a `DISubprogram` to every defined `llvm::Function` and attaches scoped `!dbg` `DILocation` metadata to instructions (including synthetic instructions to satisfy LLVM's inlining/call-site verifier invariants).
   - Finalizes `DIBuilder` and validates the resulting module with `llvm::verifyModule`.
 
@@ -701,7 +697,6 @@ Operations with domain semantics (such as `nrq.print_string`) are deliberately p
 - Discovers the MSVC toolset libraries (`VC\Tools\MSVC\<version>\lib\x64`) and Windows 10/11 SDK libraries (`ucrt\x64`, `um\x64`).
 - Links against `nirqoba_runtime.lib` on release builds, or `nirqoba_runtime_debug.lib` when `--debug-enabled` is specified, plus Windows CRT libraries (`msvcrt.lib`, `ucrt.lib`, `vcruntime.lib`, `kernel32.lib`).
 - Invokes the linker through `ProcessRunner` via Windows `CreateProcessW` with MSVC argument quoting for paths containing spaces.
-- Adds the runtime library directory to the linker search path, so opt-in static libraries (`nirqoba_sqlite`, `nirqoba_image`, `nirqoba_audio`, `nirqoba_font`) resolve by name when requested through `[build] link_libs` in `Nirqoba.toml` or `--link-lib`. They are never part of `nirqoba_runtime.lib`.
 
 ### 5. Artifact Lifetime
 
@@ -1903,7 +1898,7 @@ Release builds do not instantiate `DIBuilder` or emit `!dbg` metadata. `--debug`
 
 # Part IV — Language Semantics and Memory Model
 
-Syntax lives in the companion guide. This part documents the semantic contracts that syntax alone cannot explain: ownership categories, moves, borrowing, drop walks, allocator placement, GC representation, and the system-programming surface.
+Syntax lives in the companion guide. This part documents the semantic contracts that syntax alone cannot explain: ownership categories, moves, borrowing, drop walks, allocator placement, GC representation, and the platform/filesystem surface.
 
 ## 5. Semantic Model in One Page
 
@@ -5049,914 +5044,13 @@ allocate from, or release storage of, the container being destroyed. The rule ke
 the free-span bookkeeping of the backing buffer intact while elements are still
 being destroyed.
 
-## Nirqoba System Programming Guide (Windows)
-> System-programming APIs added in the current development line; verify exact availability against the source snapshot.
-> Source: `docs/system-programming.md`
-
-**Author:** Muhammad Tahmid Ahnaf (@builtbyahnaf)
-
-This guide documents the system-programming foundation added in Nirqoba V2
-Micro-Phase 1 (`1.003-beta`): process execution, environment variables,
-filesystem operations, lexical path manipulation, and wildcard globbing.
-
-The four layers are:
-
-| Layer | Public module | Runtime implementation |
-|---|---|---|
-| Process execution | `lib/std/process.nrqba` | `runtime/src/process_windows.cpp` |
-| Environment variables | `lib/std/env.nrqba` | `runtime/src/env_windows.cpp` |
-| Filesystem and streaming handles | `lib/std/fs.nrqba` | `runtime/src/fs.cpp`, legacy `runtime/src/file_windows.cpp` |
-| Paths and globbing | `lib/std/path.nrqba`, `lib/std/glob.nrqba` | pure Nirqoba path code, `runtime/src/glob_windows.cpp` |
-
-Paths, environment names/values, captured output, and process arguments cross
-the public boundary as UTF-8. The Windows runtime converts them to UTF-16 for
-Win32 APIs. All Win32 error codes are returned unchanged as `int` values; use
-the module's `error_message` helper for readable text. The process entry wrapper
-parses the native UTF-16 command line, so `env.args()` preserves non-ASCII
-arguments instead of losing them through the CRT narrow `argv` conversion.
-
-The guide is written for the current Windows-only backend. Cross-platform
-implementation contracts are listed at the end.
-
-### 1. Process execution (`import process;`)
-
-#### 1.1 Model and guarantees
-
-- `process.Command` is a builder. It stores the executable, arguments, working
-  directory, environment operations, and stdio modes. It does not launch
-  anything until `spawn()` is called, and one builder can spawn more than once.
-- Executables launch directly through `CreateProcessW`. **No shell runs by
-  default.** Passing `cmd.exe` or another shell as `program` is an explicit
-  choice by the caller. Arguments are joined with Windows argv quoting rules
-  (spaces, tabs, quotes, trailing backslashes, empty arguments, Unicode), so
-  shell metacharacters such as `&`, `|`, `<`, `>`, `%`, and `;` reach the child
-  literally when the child is not a shell.
-- Only the three configured stdio handles are inherited. The runtime uses an
-  explicit handle list (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), so unrelated
-  inheritable handles in the parent do not leak into the child.
-- `stdio_pipe()` on stdout and stderr starts dedicated runtime reader threads.
-  Each stream has its own buffer, so reading both streams concurrently or
-  writing more than a pipe buffer's worth of output does not deadlock the
-  parent. `stdout_text()` / `stderr_text()` may be called while the child runs
-  to snapshot the bytes read so far; `wait()` joins the readers and makes the
-  full captured output final.
-- `stdio_pipe()` on stdin opens a writable parent pipe. Feed it with
-  `write_stdin` / `write_stdin_text` and call `close_stdin()` so a child reading
-  to EOF can exit. Writing more than the child consumes can block until the
-  child reads or the pipe is closed/terminated.
-- There is no unsafe pseudo-asynchronous API in this phase. Execution is
-  synchronous at the Nirqoba level: `spawn()` returns immediately, and callers
-  use non-blocking `is_running()` / `exit_status()` plus `wait()` when ready.
-  True concurrency would require a language-level task/process integration and
-  is future work.
-- A child that exits normally has a code with the high bit clear. `abnormal` is
-  true when the 32-bit exit code has bit 31 set (for example `0xC0000005` for an
-  access violation). `success` is true only for code `0`.
-
-#### 1.2 `process.ExitStatus`
-
-```nirqoba
-public struct ExitStatus {
-    public int64 code;      // OS exit code widened to 64 bits (low 32 bits carry the Win32 code)
-    public bool success;    // code == 0
-    public bool abnormal;   // (code & 0x80000000) != 0
-}
-```
-
-#### 1.3 Stdio and stream constants
-
-Signatures: `int function stdio_inherit()`, `stdio_pipe()`, `stdio_null()`;
-`int function stream_stdin()`, `stream_stdout()`, `stream_stderr()`.
-
-| Function | Value | Meaning |
-|---|---:|---|
-| `stdio_inherit()` | 0 | Inherit the parent's stream (default for all three streams). If the parent has no usable stream, NUL is used. |
-| `stdio_pipe()` | 1 | Create a pipe captured/controlled by `Process`. |
-| `stdio_null()` | 2 | Redirect to the Windows `NUL` device. |
-| `stream_stdin()` | 0 | Selector for stdin. |
-| `stream_stdout()` | 1 | Selector for stdout. |
-| `stream_stderr()` | 2 | Selector for stderr. |
-
-#### 1.4 `process.Command`
-
-Ownership: `Command` owns one runtime builder handle. `Drop` frees it. You can
-spawn multiple processes from one builder.
-
-```nirqoba
-public class Command {
-    public static function new(string program) -> result.Result<Command, int>;
-    public result.Result<bool, int> function arg(string argument);
-    public result.Result<bool, int> function args(borrow ptr list.List<string_owned> values);
-    public result.Result<bool, int> function working_directory(string directory);
-    public void function inherit_environment(bool inherit);
-    public result.Result<bool, int> function set_env(string name, string value);
-    public result.Result<bool, int> function remove_env(string name);
-    public result.Result<bool, int> function set_stdio(int stream, int mode);
-    public result.Result<Process, int> function spawn();
-}
-```
-
-- **`new(program)`**: `program` may be an absolute path, a relative path with a
-  separator, or a bare executable name resolved by Windows' standard search
-  order (application directory, current directory, System32, Windows, `PATH`).
-  Empty or invalid input returns `Err(87)`. Allocation failure returns `Err(8)`.
-- **`arg(argument)`**: Appends one argument. Empty strings, spaces, tabs,
-  embedded quotes, trailing spaces, and Unicode are preserved. Returns `Err(87)`
-  for a null internal argument and `Err(8)` on allocation failure.
-- **`args(values)`**: Appends every owned string in list order; borrowed, so the
-  caller keeps ownership. Stops at the first failure and returns its error.
-- **`working_directory(directory)`**: Sets the child's current directory. An
-  empty string clears the setting so the child inherits the parent's current
-  directory. Accepts `/` and `\` and Unicode; runtime error occurs at `spawn()`
-  if the directory is missing or invalid.
-- **`inherit_environment(inherit)`**: `true` (default) copies the parent
-  environment as the base; `false` starts from an empty environment. Set/remove
-  operations are applied in call order on top of that base. Case-insensitive
-  matching follows Windows environment rules; later operations replace earlier
-  operations with the same name.
-- **`set_env(name, value)`**: Adds/overrides one child-only variable. The parent
-  process environment is never changed. Names must be non-empty and must not
-  contain `=`; invalid names return `Err(87)`. Values may be empty or Unicode.
-- **`remove_env(name)`**: Removes a variable from the child copy. Removing a
-  name that is not present succeeds. Invalid names return `Err(87)`.
-- **`set_stdio(stream, mode)`**: Sets stdin/stdout/stderr independently. Returns
-  `Err(87)` for a selector outside 0..2 or a mode outside 0..2.
-- **`spawn()`**: Creates the process and returns `Ok(Process)` without waiting.
-  Failure returns the Win32 error from `CreateProcessW`, for example `2`
-  (`ERROR_FILE_NOT_FOUND`), `3` (`ERROR_PATH_NOT_FOUND`), `267`
-  (`ERROR_DIRECTORY`), `193` (`ERROR_BAD_EXE_FORMAT`), or `5`
-  (`ERROR_ACCESS_DENIED`).
-
-#### 1.5 `process.Process`
-
-Ownership: `Process` owns the OS process handle, pipe handles, reader threads,
-and captured-output buffers. `Drop` calls `nrq_process_close` (terminating and
-reaping a still-running child) and then frees the handle. After `close()`,
-status and captured output remain readable until the value is dropped.
-
-```nirqoba
-public class Process {
-    public result.Result<bool, int> function wait();
-    public bool function is_running();
-    public result.Result<ExitStatus, int> function exit_status();
-    public result.Result<bool, int> function terminate();
-    public result.Result<int, int> function write_stdin(borrow ptr list.List<uint8> data);
-    public result.Result<int, int> function write_stdin_text(string text);
-    public result.Result<bool, int> function close_stdin();
-    public string_owned function stdout_text();
-    public string_owned function stderr_text();
-    public result.Result<list.List<uint8>, int> function stdout_bytes();
-    public result.Result<list.List<uint8>, int> function stderr_bytes();
-    public result.Result<bool, int> function close();
-}
-```
-
-- **`wait()`**: Blocks until exit, reaps the process, closes pipes and joins
-  reader threads. Returns `Ok(true)` or `Err(code)`. Safe to call repeatedly;
-  repeated calls return the same stored result.
-- **`is_running()`**: Non-blocking. Returns true while running, false after exit
-  or close.
-- **`exit_status()`**: Non-blocking. Returns `Err(259)` while the child is still
-  running, or `Ok(ExitStatus)` after exit. A process that legitimately exits
-  with code 259 is reported as `Ok` because the runtime waits on the process
-  object rather than probing `GetExitCodeProcess` for `STILL_ACTIVE`.
-- **`terminate()`**: Requests termination with `TerminateProcess(..., 1)`.
-  Returns `Ok(true)` when the request was sent and `Ok(false)` if the child
-  already ended. It does not wait; call `wait()` to reap. Terminated children
-  report code 1 with `success=false` and `abnormal=false`.
-- **`write_stdin(data)` / `write_stdin_text(text)`**: Writes all bytes to a
-  piped stdin and returns the number of bytes written. Returns `Err(6)`
-  (`ERROR_INVALID_HANDLE`) when stdin is not a pipe. An empty write to a valid
-  pipe succeeds.
-- **`close_stdin()`**: Closes the stdin pipe so the child sees EOF. Idempotent;
-  succeeds as a no-op when stdin is not piped or already closed.
-- **`stdout_text()` / `stderr_text()`**: Return owned UTF-8 copies of captured
-  bytes (up to the current snapshot point). Empty when there is no output or
-  when allocation fails.
-- **`stdout_bytes()` / `stderr_bytes()`**: Return owned `List<uint8>` copies, or
-  `Err(code)` when allocation/copying fails. Empty capture returns an empty
-  list.
-- **`close()`**: Terminates and reaps a running child, closes OS resources, and
-  keeps status/output readable. Idempotent.
-
-#### 1.6 Module helpers
-
-```nirqoba
-public result.Result<string_owned, int> function current_executable();
-public string_owned function error_message(int code);
-```
-
-- **`current_executable()`**: Returns the absolute path of the running image
-  (UTF-8 owned) or `Err(code)` if Windows cannot report it.
-- **`error_message(code)`**: Returns a readable message for a Win32 error code,
-  or `"Unknown process error"` if allocation fails.
-
-#### 1.7 Process example
-
-```nirqoba
-import list;
-import process;
-import result;
-import string;
-
-int function main() {
-    let result.Result<process.Command, int> made = process.Command.new("findstr.exe");
-    switch (made) {
-        case Result.Ok(process.Command command): {
-            let list.List<string_owned> find_args = string.split("/n|alpha", "|");
-            command.args(&find_args);
-            command.set_stdio(process.stream_stdin(), process.stdio_pipe());
-            command.set_stdio(process.stream_stdout(), process.stdio_pipe());
-            command.set_stdio(process.stream_stderr(), process.stdio_pipe());
-            let result.Result<process.Process, int> spawned = command.spawn();
-            switch (spawned) {
-                case Result.Ok(process.Process child): {
-                    child.write_stdin_text("alpha\nbeta\n");
-                    child.close_stdin();
-                    child.wait();
-                    print(child.stdout_text());          // "1:alpha\n"
-                    print(child.is_running());           // false
-                    let result.Result<process.ExitStatus, int> status = child.exit_status();
-                    switch (status) {
-                        case Result.Ok(process.ExitStatus done): {
-                            print(done.success);         // true
-                        }
-                        case Result.Err(int code): { print(code); }
-                    }
-                }
-                case Result.Err(int code): { print(code); }
-            }
-        }
-        case Result.Err(int code): { print(code); }
-    }
-    return 0;
-}
-```
-
-#### 1.8 Windows limitations and notes
-
-- `CreateProcessW` receives an argv-style command line; the child's own runtime
-  or CRT decides how it parses that line. Non-Windows command-line conventions
-  (single quotes, glob expansion by a shell) are not applied because no shell is
-  involved.
-- Standard handles use `STARTF_USESTDHANDLES`. A child that expects a console
-  (for interactive input or console APIs) needs inherited stdio or a console
-  allocation; piped streams are anonymous pipes, not consoles.
-- `terminate()` is forceful (`TerminateProcess`) and does not run child
-  destructors or flush the child's buffers. Graceful shutdown requires an
-  application protocol through stdin/signals as supported by the child.
-- If a grandchild inherits a captured pipe handle and keeps it open after the
-  direct child exits, `wait()` cannot finish joining the reader thread until
-  the handle closes. Children that break away should not inherit capture pipes.
-- `write_stdin` blocks if the child does not read and the pipe buffer fills.
-  Keep readers active or close/terminate from another execution context.
-- Exit code 1 from `TerminateProcess` is indistinguishable from a child that
-  voluntarily exited with code 1.
-- Environment variable ordering uses Windows's case-insensitive environment
-  block rules; the block is UTF-16 and supports Unicode names and values.
-- Runtime errors are Win32 codes; the future non-Windows backend must map its
-  native codes into the same `Result<_, int>` surface and document them.
-
-### 2. Environment variables (`import env;`)
-
-#### 2.1 Scope and semantics
-
-- The environment surface operates on the **current process's** environment
-  block. `env.set` and `env.remove` mutate process-wide state and are visible to
-  later `env.exists`, `env.var`, `env.entries`, and child processes that inherit
-  the environment. There is no thread synchronization guarantee in this phase.
-- Child processes receive an isolated copy configured through `process.Command`;
-  a child cannot mutate its parent's environment, and changing a child's
-  environment does not mutate the parent.
-- Names are case-insensitive on Windows. Values are arbitrary UTF-8 strings
-  including the empty string. A defined empty value is distinct from a missing
-  variable.
-- Missing variables report `Err(203)` (`ERROR_ENVVAR_NOT_FOUND`).
-- Enumeration hides Windows drive pseudo-variables (`=C:=...`), sorts entries by
-  name (Windows case-insensitive name order), and returns owned copies that do
-  not alias live environment storage.
-
-#### 2.2 Public API
-
-```nirqoba
-public struct Entry {
-    public string_owned name;
-    public string_owned value;
-}
-
-public void function exit(int code);
-public list.List<string_owned> function args();
-public bool function exists(string name);
-public result.Result<string_owned, int> function var(string name);
-public result.Result<bool, int> function set(string name, string value);
-public result.Result<bool, int> function remove(string name);
-public result.Result<list.List<Entry>, int> function entries();
-```
-
-- **`exit(code)`**: Terminates the process immediately with the OS exit code
-  after flushing standard streams. Destructors do not run.
-- **`args()`**: Returns every command-line argument after the executable path,
-  in order, as owned strings. Parsed from the UTF-16 process command line so
-  Unicode is preserved. The list and every string are owned by the caller.
-- **`exists(name)`**: True if `name` is defined, including when its value is
-  empty. Returns false for missing names (and treats an invalid null name as
-  absent).
-- **`var(name)`**: `Ok(value)` with an owned copy, `Err(203)` when unset, or
-  `Err(87)` for an invalid name (for example containing `=`).
-- **`set(name, value)`**: Sets or creates a variable in the current process.
-  Returns `Ok(true)` or `Err(code)`. Invalid names (empty or containing `=`)
-  return `Err(87)`. An empty value is allowed and defines the variable.
-- **`remove(name)`**: Removes a defined variable and returns `Ok(true)`. A
-  missing variable returns `Err(203)`, not silent success. Invalid names return
-  `Err(87)`.
-- **`entries()`**: Returns a sorted snapshot of `Entry` values, or `Err(8)` when
-  the snapshot cannot be allocated. The list owns all names and values.
-
-#### 2.3 Environment example
-
-```nirqoba
-import env;
-import result;
-
-int function main() {
-    let result.Result<bool, int> set_result = env.set("NRQ_BUILD_MODE", "release");
-    print(set_result.is_ok());             // true
-    print(env.exists("NRQ_BUILD_MODE"));   // true
-
-    let result.Result<string_owned, int> mode = env.var("NRQ_BUILD_MODE");
-    switch (mode) {
-        case Result.Ok(string_owned value): { print(value); }  // release
-        case Result.Err(int code): { print(code); }
-    }
-
-    let result.Result<string_owned, int> missing = env.var("NRQ_NOT_SET");
-    switch (missing) {
-        case Result.Ok(string_owned value): { print("unexpected"); }
-        case Result.Err(int code): { print(code); }            // 203
-    }
-    print(env.remove("NRQ_BUILD_MODE").is_ok());               // true
-    return 0;
-}
-```
-
-### 3. Filesystem (`import fs;`)
-
-#### 3.1 Common rules
-
-- Paths are UTF-8 and converted to UTF-16, so Unicode filenames and directories
-  work losslessly. `/` is accepted as a separator by runtime path APIs.
-- Every fallible function returns `Result<T, int>` with a Win32 error code on
-  failure (`0` is never an error value). `fs.error_message(code)` converts a
-  code to readable text.
-- Directory listings (`list_dir`) and recursive walks (`walk`) are sorted by
-  UTF-8 byte order for deterministic results. `walk` excludes the root itself,
-  reports directory reparse points, and **does not descend** into them, avoiding
-  symlink/junction cycles.
-- Overwrite policies are explicit on `copy_file` and `move_file`; `rename`
-  replaces an existing target file where Windows allows it.
-- Ownership: returned strings and lists are owned by the caller and released at
-  scope end. `fs.File` owns one OS handle; `Drop` closes it if `close()` was not
-  called. Runtime allocations copied out of C buffers are always freed by the
-  wrapper after copying.
-- Read-only files are not deleted by `remove_file`; clear the attribute with
-  `set_readonly(path, false)` first. `remove_dir_all` clears read-only
-  attributes for entries it removes and does not traverse directory reparse
-  points.
-
-#### 3.2 Types and constants
-
-```nirqoba
-public struct FileMetadata {
-    public int64 size;
-    public int64 modified_time_ms;   // Unix milliseconds (UTC)
-    public int64 created_time_ms;    // Unix milliseconds (UTC)
-    public int attributes;           // portable bit mask
-}
-
-public struct WalkEntry {
-    public string_owned path;
-    public int kind;                 // type_file() or type_directory()
-}
-```
-
-Constant functions:
-
-- File kinds: `type_file() = 1`, `type_directory() = 2`.
-- Metadata attribute bits: `attribute_readonly() = 1`, `attribute_hidden() = 2`,
-  `attribute_system() = 4`, `attribute_directory() = 8`,
-  `attribute_archive() = 16`, `attribute_reparse_point() = 32`.
-- Open-mode flags for `File.open` (bitwise OR): `open_read() = 1`,
-  `open_write() = 2`, `open_append() = 4`, `open_create() = 8`,
-  `open_truncate() = 16`, `open_exclusive() = 32`. At least one access flag
-  (read/write/append) is required; `open_create()` opens an existing file without
-  truncating it or makes a new file; `open_exclusive()` with create fails if the
-  path exists.
-- Seek origins: `seek_begin() = 0`, `seek_current() = 1`, `seek_end() = 2`.
-
-#### 3.3 Whole-file and directory API
-
-```nirqoba
-public result.Result<list.List<uint8>, int> function read_bytes(string path);
-public result.Result<int, int> function write_bytes(string path, borrow ptr list.List<uint8> data);
-public bool function exists(string path);
-public result.Result<int64, int> function file_size(string path);
-public result.Result<string_owned, int> function read_text(string path);
-public result.Result<bool, int> function write_text(string path, string content);
-public result.Result<bool, int> function append_text(string path, string content);
-public result.Result<int, int> function append_bytes(string path, borrow ptr list.List<uint8> data);
-public bool function is_file(string path);
-public bool function is_dir(string path);
-public result.Result<bool, int> function create_dir(string path);
-public result.Result<bool, int> function create_dir_all(string path);
-public result.Result<bool, int> function remove_file(string path);
-public result.Result<bool, int> function remove_dir(string path);
-public result.Result<bool, int> function remove_dir_all(string path);
-public result.Result<bool, int> function rename(string src, string dst);
-public result.Result<bool, int> function copy_file(string src, string dst, bool overwrite);
-public result.Result<bool, int> function move_file(string src, string dst, bool overwrite);
-public result.Result<FileMetadata, int> function metadata(string path);
-public result.Result<int64, int> function modified_time_ms(string path);
-public result.Result<bool, int> function set_readonly(string path, bool readonly);
-public result.Result<int, int> function file_type(string path);
-public string_owned function error_message(int code);
-public result.Result<list.List<string_owned>, int> function list_dir(string path);
-public result.Result<string_owned, int> function current_dir();
-public result.Result<string_owned, int> function temp_dir();
-public result.Result<string_owned, int> function create_temp_file(string prefix, string suffix);
-public result.Result<string_owned, int> function create_temp_dir(string prefix);
-public result.Result<list.List<WalkEntry>, int> function walk(string root);
-```
-
-- **`read_bytes(path)`**: Loads the whole file into an owned `List<uint8>`. Use
-  `fs.File.read_chunk` for large files to avoid loading them into memory.
-- **`write_bytes(path, data)`**: Creates or truncates `path` and writes all
-  bytes; returns the count written. An empty list writes an empty file.
-- **`exists` / `is_file` / `is_dir`**: Existence and type checks; do not follow
-  reparse points differently than Win32 metadata does.
-- **`file_size(path)`**: Exact byte size as `int64`.
-- **`read_text` / `write_text` / `append_text`**: UTF-8 text helpers. `write_text`
-  creates or truncates; `append_text` creates if absent and appends otherwise.
-- **`append_bytes`**: Appends raw bytes, creating the file when absent.
-- **`create_dir`**: Creates one directory; fails if parent is missing or path
-  exists. **`create_dir_all`** creates missing parents and accepts existing
-  directories; a file in the path is an error.
-- **`remove_file`**: Deletes a file; read-only files fail.
-- **`remove_dir`**: Deletes an empty directory only.
-- **`remove_dir_all`**: Recursively deletes a directory tree, clearing
-  read-only attributes and removing reparse points as links without descending.
-- **`rename(src, dst)`**: Renames or moves, replacing an existing destination
-  file.
-- **`copy_file` / `move_file`**: Explicit `overwrite` policy. With `false`, an
-  existing destination is an error; with `true`, it is replaced. Missing source,
-  locked destination, or read-only target failures return the Win32 code.
-- **`metadata(path)`**: Size (0 for directories), modification/creation times as
-  Unix milliseconds, and portable attribute bits.
-- **`modified_time_ms(path)`**: Convenience for only the last-write time.
-  Named `_ms` because older code may use the compiler intrinsic
-  `fs.modified_time`, which is a raw `int64` and not this `Result` wrapper.
-- **`set_readonly(path, readonly)`**: Sets or clears the read-only attribute.
-- **`file_type(path)`**: `Ok(type_file())` or `Ok(type_directory())`, or
-  `Err(code)` for a missing/inaccessible path.
-- **`error_message(code)`**: Readable message; falls back to a generic string if
-  the runtime cannot allocate it.
-- **`list_dir(path)`**: Entry names only (no `.`/`..`), sorted by UTF-8 bytes.
-  Each name is owned by the list.
-- **`current_dir()` / `temp_dir()`**: Owned absolute process current directory
-  and system temporary directory without a trailing separator.
-- **`create_temp_file(prefix, suffix)` / `create_temp_dir(prefix)`**: Create a
-  uniquely named file/directory in the system temporary directory using safe
-  exclusive creation. The caller owns the path and must remove it. Prefix and
-  suffix must not contain path separators or characters reserved in Windows
-  filenames.
-- **`walk(root)`**: Recursive depth-first sorted walk returning `WalkEntry`
-  values; reparse-point directories are reported but not descended. Returns the
-  first listing/metadata error.
-
-#### 3.4 Streaming handles (`fs.File`)
-
-```nirqoba
-public class File {
-    public static function open(string path, int mode) -> result.Result<File, int>;
-    public static function open_existing(string path) -> result.Result<File, int>;
-    public bool function is_open();
-    public result.Result<list.List<uint8>, int> function read_chunk(int max_bytes);
-    public result.Result<int, int> function write_bytes(borrow ptr list.List<uint8> data);
-    public result.Result<int, int> function write_text(string text);
-    public result.Result<bool, int> function flush();
-    public result.Result<int64, int> function seek(int64 offset, int origin);
-    public result.Result<int64, int> function tell();
-    public result.Result<int64, int> function size();
-    public result.Result<bool, int> function close();
-}
-```
-
-- **`open(path, mode)`**: Opens with the OR of `open_*` flags. **`open_existing`**
-  is `open(path, open_read())`.
-- **`is_open()`**: True until `close()` or `Drop`.
-- **`read_chunk(max_bytes)`**: Reads up to `max_bytes` bytes from the current
-  position into an owned `List<uint8>`. An empty list means EOF. Chunked reads
-  keep memory bounded for large files.
-- **`write_bytes` / `write_text`**: Write all bytes/text at the current position
-  (append handles write at the end) and return the count written.
-- **`flush()`**: Flushes OS buffers for the handle.
-- **`seek(offset, origin)`**: Moves the pointer using `seek_begin()`,
-  `seek_current()` or `seek_end()` and returns the new absolute offset.
-- **`tell()` / `size()`**: Current absolute position and current byte size.
-- **`close()`**: Closes the handle. Calling it again returns `Ok(true)`; after
-  close, other operations return `Err(6)` (invalid handle). `Drop` closes an
-  unclosed handle. File failures such as sharing violations, read-only targets,
-  and missing paths return their Win32 error codes.
-
-#### 3.5 Filesystem example
-
-```nirqoba
-import fs;
-import result;
-
-int function main() {
-    let result.Result<string_owned, int> temp = fs.create_temp_dir("demo-");
-    switch (temp) {
-        case Result.Ok(string_owned dir): {
-            let string_owned file = dir + "/notes.txt";
-            print(fs.write_text(file, "hello").is_ok());   // true
-            print(fs.append_text(file, " world").is_ok()); // true
-            let result.Result<string_owned, int> text = fs.read_text(file);
-            switch (text) {
-                case Result.Ok(string_owned value): { print(value); }
-                case Result.Err(int code): { print(fs.error_message(code)); }
-            }
-            fs.remove_dir_all(dir);
-        }
-        case Result.Err(int code): { print(code); }
-    }
-    return 0;
-}
-```
-
-#### 3.6 Windows limitations and notes
-
-- Win32 error codes differ from POSIX `errno`; code such as `2`, `3`, `5`, `32`
-  (sharing violation), `80` (file exists), `87`, `123`, and `267` keep their
-  Windows meanings.
-- File names that Win32 cannot represent (reserved device names, trailing dots
-  or spaces, invalid characters) fail through the underlying Win32 call.
-- No path length extension beyond Windows' handling is added in this phase;
-  very long paths may need the `\\?\` prefix where supported.
-- Reparse points are reported with `attribute_reparse_point()`; `walk` and
-  `remove_dir_all` intentionally do not traverse directory links to prevent
-  cycles or deleting another tree.
-- There are no ACL/security APIs, file locking APIs, atomic multi-file
-  transactions, or change notifications in this phase. Share modes follow the
-  Win32 calls used by the runtime, so another process can lock or deny access,
-  and those failures surface as error codes.
-- `create_temp_file` creates an empty file; the caller owns cleanup.
-- Timestamps are converted from FILETIME to Unix milliseconds (UTC); values
-  before 1970 clamp to 0.
-
-### 4. Path manipulation (`import path;`)
-
-#### 4.1 Lexical normalization versus canonicalization
-
-`path.normalize` is **lexical only**. It maps separators to `/`, collapses
-repeated separators, resolves `.` and `..` textually, preserves drive and UNC
-roots, and keeps leading `..` on relative paths. It never touches the
-filesystem, resolves symlinks/junctions, expands 8.3 short names, fixes case, or
-checks existence. `path.absolute` additionally queries the process current
-directory and normalizes the combination, but it is still not filesystem
-canonicalization: obtaining a canonical path (links resolved, actual on-disk
-casing and existence validated) requires dedicated filesystem APIs and is not
-provided by this phase.
-
-Both `/` and `\` are accepted on input. `normalize` emits `/`. Slice-returning
-functions preserve the input's separator style where applicable. Text is UTF-8,
-so spaces and Unicode pass through unchanged.
-
-#### 4.2 Public API
-
-```nirqoba
-public bool function is_unc(string p);
-public bool function is_absolute(string p);
-public string_owned function drive(string p);
-public string_owned function join(string a, string b);
-public string_owned function join_all(borrow ptr list.List<string_owned> parts);
-public string_owned function normalize(string p);
-public result.Result<string_owned, int> function absolute(string p);
-public string_owned function dirname(string p);
-public string_owned function basename(string p);
-public string_owned function stem(string p);
-public string_owned function extension(string p);
-public string_owned function with_extension(string p, string ext);
-public result.Result<string_owned, int> function relative(string path_value, string base);
-```
-
-- **`is_unc(p)`**: True for paths starting with `//server/share` (or `\\server\share`
-  input), including `//server`; false otherwise.
-- **`is_absolute(p)`**: True for UNC paths, drive-absolute paths (`C:\`/`C:/`),
-  and paths starting with a separator (`\foo`, `/foo`). Drive-relative paths
-  such as `C:foo` return false.
-- **`drive(p)`**: Returns the two-character drive prefix (`C:`) preserving case,
-  or `""` for UNC/root-relative/relative paths.
-- **`join(a, b)`**: Joins with `/`; if `b` is rooted, returns a copy of `b`. An
-  empty `a` or `b` does not add a separator.
-- **`join_all(parts)`**: Left-to-right `join` over owned components; each rooted
-  component resets the accumulated path, matching Windows path-combine rules.
-- **`normalize(p)`**: Lexical normalization as described above. Empty input
-  becomes `.`; drive roots become `C:/`; UNC roots keep `//server/share`.
-- **`absolute(p)`**: Resolves `p` against the current directory and normalizes
-  it. Rooted input is normalized without filesystem access; root-relative input
-  attaches the current drive/UNC root; drive-relative `C:foo` attaches the
-  current directory when the drive matches and otherwise returns `Err(87)`.
-  Returns `Err(code)` only when the current directory cannot be queried or a
-  drive-relative path names another drive.
-- **`dirname(p)`**: Parent directory, or `.` when no directory prefix exists.
-  Drive roots and UNC share roots return themselves; trailing separators are
-  removed from ordinary results.
-- **`basename(p)`**: Final component excluding trailing separators; roots return
-  `""`.
-- **`stem(p)`**: Basename without its final extension.
-- **`extension(p)`**: Extension without the leading `.`; returns `""` when
-  absent or a dotfile has no further dot. `with_extension(p, ext)` replaces the
-  extension, strips a leading `.` from `ext`, and removes the extension when
-  `ext` is empty.
-- **`relative(path_value, base)`**: Lexical relative path from directory `base`
-  to `path_value`. Both must be rooted and share the same drive or UNC root;
-  otherwise returns `Err(87)`. Components compare ASCII case-insensitively
-  without Unicode case folding. Result uses `/`; equal paths yield `.`. `base`
-  is always treated as a directory.
-
-#### 4.3 Path example
-
-```nirqoba
-import path;
-
-int function main() {
-    print(path.is_absolute("C:/work/main.nrqba"));      // true
-    print(path.is_absolute("src/main.nrqba"));          // false
-    print(path.normalize("C:\\work\\src\\..\\main.nrqba")); // C:/work/main.nrqba
-    let string_owned joined = path.join("C:/work", "src/app.nrqba");
-    print(path.dirname(joined));                        // C:/work/src
-    print(path.basename(joined));                       // app.nrqba
-    print(path.stem(joined));                           // app
-    print(path.extension(joined));                      // nrqba
-    print(path.with_extension(joined, ".txt"));         // C:/work/src/app.txt
-    return 0;
-}
-```
-
-#### 4.4 Windows limitations
-
-- Lexical `..` handling cannot know whether a component is a link; it resolves
-  textually only. Use `fs` to observe the filesystem.
-- UNC normalization validates only the textual `//server/share` shape; it does
-  not verify reachability.
-- Case comparison in `relative` is ASCII-only; Unicode case folding is not
-  applied.
-- Extended-length `\\?\` paths are treated as text and not specially
-  canonicalized.
-
-### 5. Wildcard matching and globbing (`import glob;`)
-
-#### 5.1 Pattern grammar and rules
-
-- Patterns accept `/` and `\` as equivalent separators. Patterns are relative
-  unless they name a drive, UNC share, or explicit root.
-- Inside one path component, `*` matches zero or more characters and `?` matches
-  exactly one Unicode code point (not one UTF-8 byte).
-- A component that is exactly `**` matches zero or more complete directory
-  components. `src/**/*.nrqba` matches `src/app.nrqba`,
-  `src/sub/nested.nrqba`, and `src/sub/deep/leaf.nrqba`. `**/*.txt` matches a
-  root-level `a.txt` as well as nested files. `**` never crosses a drive/UNC
-  root, and `src/**` matches everything below `src` at any depth.
-- Literals match ASCII case-insensitively; non-ASCII text compares exactly.
-  Character classes (`[a-z]`) are literal characters, not wildcards.
-- Hidden entries are names beginning with `.` or carrying the Windows hidden
-  attribute. Wildcard components (`*`, `?`) and `**` skip hidden entries unless
-  `include_hidden` is true or the wildcard component itself begins with `.`
-  (for example `.*` or `.hidden*`). A **literal** component that names an entry
-  explicitly still matches a hidden entry, so absolute paths through directories
-  such as `AppData` work.
-- Results use `/` separators, are sorted by UTF-8 byte order, and are
-  duplicate-free across overlapping patterns. Results keep the relative or
-  absolute form of the pattern. Missing roots and unreadable directories produce
-  no entries rather than an error. Relative exclusions match relative results
-  directly and match a suffix of absolute results.
-- Traversal is pattern-driven and shares one directory-listing cache across all
-  patterns in a request, avoiding repeated walks of the same directories.
-  Reparse-point directories are not descended into, preventing cycles.
-- Errors: `Err(87)` for an empty or invalid pattern (including `..` components,
-  drive-relative patterns such as `C:relative/*.txt`, and wildcards in a UNC
-  server/share root) and `Err(8)` when a request cannot be allocated.
-  `nrq_glob_match` (backing `matches`) is a pure lexical match and returns false
-  for an empty pattern or null path.
-
-Required patterns covered by tests and integration fixtures: `*.nrqba`, `*.cpp`,
-`src/*.nrqba`, `src/**/*.nrqba`, `assets/*`, `**/*.txt`.
-
-#### 5.2 Public API
-
-```nirqoba
-public bool function matches(string pattern, string path);
-public result.Result<list.List<string_owned>, int> function glob(string pattern);
-public result.Result<list.List<string_owned>, int> function glob_excluding(
-    string pattern,
-    borrow ptr list.List<string_owned> excludes
-);
-public result.Result<list.List<string_owned>, int> function glob_many(
-    borrow ptr list.List<string_owned> patterns,
-    borrow ptr list.List<string_owned> excludes,
-    bool include_hidden
-);
-```
-
-- **`matches(pattern, path)`**: Pure lexical match without touching the
-  filesystem; follows the wildcard, `**`, separator, and dot-prefix hidden rules
-  above. The Windows hidden attribute is not visible to a pure path match.
-- **`glob(pattern)`**: Traverses the filesystem for one pattern. Returns owned
-  result paths or `Err(code)`.
-- **`glob_excluding(pattern, excludes)`**: Same as `glob` with exclusion
-  patterns applied; excluded matches are removed from the result.
-- **`glob_many(patterns, excludes, include_hidden)`**: Traverses once for all
-  patterns with a shared listing cache, applies exclusions, optionally includes
-  hidden entries, and returns a sorted duplicate-free owned list.
-- **`glob.matches` naming**: the public function is named `matches` because
-  `match` is a language keyword and cannot be used as a member name.
-- Ownership: every returned path string is owned by the caller's list; `excludes`
-  and `patterns` are borrowed. No runtime request handle survives the call.
-
-#### 5.3 Glob example
-
-```nirqoba
-import glob;
-import list;
-import result;
-import string;
-
-int function main() {
-    let result.Result<list.List<string_owned>, int> files = glob.glob("src/**/*.nrqba");
-    switch (files) {
-        case Result.Ok(list.List<string_owned> entries): {
-            var int i = 0;
-            while (i < list.list_len<string_owned>(&entries)) {
-                print(string.at(&entries, i));
-                i = i + 1;
-            }
-        }
-        case Result.Err(int code): { print(code); }
-    }
-
-    var list.List<string_owned> patterns = list.list_new<string_owned>(2);
-    list.list_push<string_owned>(&patterns, "" + "**/*.nrqba");
-    list.list_push<string_owned>(&patterns, "" + "**/*.cpp");
-    var list.List<string_owned> excludes = list.list_new<string_owned>(1);
-    list.list_push<string_owned>(&excludes, "" + "**/generated/**");
-    let result.Result<list.List<string_owned>, int> all = glob.glob_many(
-        &patterns, &excludes, false
-    );
-    switch (all) {
-        case Result.Ok(list.List<string_owned> entries): { print(list.list_len<string_owned>(&entries)); }
-        case Result.Err(int code): { print(code); }
-    }
-    return 0;
-}
-```
-
-#### 5.4 Windows limitations
-
-- Matching is ASCII case-insensitive for literals; non-ASCII case-insensitive
-  matching is not applied.
-- Only `*`, `?`, and whole-component `**` are special. Brace expansion,
-  character classes, negation syntax, and `..` pattern components are not
-  supported.
-- Hidden-attribute detection reads the entry's metadata during traversal; a
-  pure `matches` call can only see dot-prefixed names.
-- Unreadable directories are skipped silently by globbing (matching the
-  "missing/unreadable roots produce no entries" contract), whereas `fs.walk`
-  reports the first error.
-- Reparse-point directories are listed only when a pattern names them as an
-  entry; they are not traversed, so links are not followed.
-
-### 6. Runtime ABI and architecture
-
-- Public Nirqoba code imports only `lib/std/*.nrqba`. The public modules never
-  expose Win32 handle values, `HANDLE` types, UTF-16 buffers, or Windows path
-  prefixes.
-- Runtime C ABI backends live in `runtime/src/*_windows.cpp` and are declared in
-  `runtime/include/nirqoba/runtime/*.h`:
-  - `env.h` / `env_windows.cpp`: UTF-16 environment reads, writes, removal,
-    sorted enumeration, and exit.
-  - `fs_ops.h` / `fs.cpp`: filesystem operations, metadata, streaming file
-    handles, temp entries, and error text.
-  - `glob.h` / `glob_windows.cpp`: pattern compiler, request handle, shared
-    directory cache, and matching/traversal engine.
-  - `process.h` / `process_windows.cpp`: command builder, `CreateProcessW`
-    launch, environment block construction, handle inheritance list, stdio
-    pipes, reader threads, wait/status/terminate, and cleanup.
-  - `args.h` / `args_windows.cpp`: entry-wrapper argument bridge; the wrapper
-    calls `nrq_args_build_unicode`, which parses `GetCommandLineW()` into
-    persistent UTF-8 storage. `nrq_args_build` remains for ABI compatibility and
-    tests.
-- Internal shared OS helpers live in `runtime/src/win32_utf.h`: UTF-8/UTF-16
-  conversion, `/` to `\` path mapping, UTF-8 duplication, Win32 error text, and
-  FILETIME to Unix millisecond conversion.
-- Compiler/runtime changes in this phase are limited to the entry-wrapper
-  argument call (`nrq_args_build_unicode`) and the runtime's UTF-16 command-line
-  parser; HMMM/CDMM ownership and collection machinery are unchanged. Filesystem
-  wrappers continue to release borrowed runtime buffers after copying into
-  CDMM-owned values.
-- The legacy file runtime (`runtime/src/file_windows.cpp`) was migrated to
-  UTF-16 wide paths so older `file.*` builtins and `fs.write_text` preserve
-  Unicode while keeping their existing ABI.
-
-#### 6.1 Cross-platform contracts for future backends
-
-A future non-Windows backend must preserve the public module contracts above:
-
-1. **Process**: direct execution without a shell by default; argv-safe argument
-   passing with spaces, quotes, Unicode, and metacharacters; explicit working
-   directory; child environment inherit/replace/modify; independent stdout/stderr
-   capture without deadlocks; stdin pipe feed/close; wait, non-blocking running
-   check, exit status with normal/abnormal classification, explicit terminate,
-   configurable stdio inheritance/null/pipe, and cleanup on drop. Error values
-   are platform error codes, documented per backend; error code 259 for "still
-   running" in `exit_status` is a public contract shared across platforms.
-2. **Environment**: process-scoped read/exists/set/remove/enumerate; Unicode
-   lossless; missing variable reports `Err(203)` or the documented portable
-   mapping on other platforms; enumeration sorted and excluding platform-internal
-   pseudo-variables; child isolation via `process.Command`; no silent global
-   mutation in child setup.
-3. **Filesystem**: existence/type checks; whole-file read/write/append; copy/move
-   with explicit overwrite; rename/delete; single and recursive directory
-   creation/removal; sorted listing and recursive walk without reparse/cycle
-   descent; metadata with portable attribute bits; read-only control; temp file
-   and directory creation; chunked streaming handles with explicit close/drop;
-   deterministic error reporting and UTF-8 paths. Large-file paths must avoid
-   unnecessary full-file copies when streaming.
-4. **Path**: lexical normalization distinct from canonicalization; drive/root
-   and UNC-equivalent roots handled; `/` output from normalize; parent/basename/
-   stem/extension/with_extension; absolute/relative resolution; spaces and
-   Unicode preserved; component comparison and case rules documented per
-   platform.
-5. **Glob**: `*`, `?`, whole-component `**`; exclusions; deterministic sorted
-   duplicate-free results; hidden policy documented; UTF-8/code-point `?`;
-   pattern-driven traversal with a shared directory listing cache; no following
-   of link directories; errors for invalid patterns; missing roots yield empty
-   results.
-6. **Ownership**: all returned owned strings/lists/handles are released by the
-   caller's scope or `Drop`; no runtime allocation outlives a call without an
-   explicit free path; outputs stay valid until the owning value is dropped.
-
-### 7. Known limitations and remaining Altair dependencies
-
-Implemented and verified on Windows:
-
-- Process execution, argument quoting, working directories, environment
-  isolation, independent stdout/stderr pipes, stdin pipes, large concurrent
-  output without deadlock, exit codes, abnormal exit detection, running checks,
-  termination, and Drop cleanup.
-- Environment read/exists/set/remove/enumerate with Unicode, empty values, and
-  isolation in child process configuration.
-- Filesystem whole-file, directory, metadata, attribute, temp, recursive walk,
-  and streaming handle APIs with Unicode and read-only handling.
-- Lexical path manipulation including UNC, drive roots, `.`/`..`, relative paths,
-  extension handling, and Unicode.
-- Glob matching and traversal for single, excluded, and multi-pattern requests
-  with deterministic ordering, deduplication, hidden policy, and shared cache.
-
-Not in this phase / future work:
-
-- Non-Windows implementations (Linux/macOS) are intentionally absent; the
-  contracts in section 6.1 are the design target.
-- True asynchronous process I/O and process-task combinators need a
-  language/runtime integration decision beyond blocking `write_stdin` and reader
-  threads.
-- No ACL/permission APIs, file locking API, filesystem watcher, or canonical
-  real-path API in this phase.
-- Altair itself is not implemented. Remaining foundations Altair will build on:
-  dependency/toolchain discovery via `env` and `path`, invoking compilers/tools
-  via `process` with isolated environments, reading/writing build artifacts and
-  incremental metadata via `fs` streaming handles, scanning source trees via
-  globbing, and turning failures into readable diagnostics via the modules'
-  `error_message` helpers. External compiler execution can begin now; a future
-  build graph/scheduler can layer on top of the synchronous process API.
-
-### 8. Benchmark baseline
-
-`benchmarks/system_foundations/` contains a repeatable benchmark and
-`results.json`. It measures 8 MiB streaming versus whole-file reads, recursive
-walk over 300 files, single and multi-pattern globbing (shared cache versus
-separate calls), and 20,000 path normalization calls. See its `README.md` for
-method and interpretation. Measured values are machine-dependent; the important
-trade-off is that streaming reads keep memory bounded while whole-file reads are
-faster for small files, and `glob_many` avoids repeating directory traversal for
-overlapping patterns.
-
 # Part V — Runtime and Standard Library
 
 The runtime is the C ABI floor beneath generated code and the standard library. The standard library is the Nirqoba-facing surface. Both are catalogued here mechanically so an agent can find the exact declaration before writing a caller.
 
 ## 6. Runtime Architecture
 
-The runtime is a C++20 library with a C ABI. It owns services that generated code cannot implement portably or safely in the language itself: the collector, allocators, scheduler, channels, file and process I/O, environment access, time, globbing, sockets, and platform shims.
+The runtime is a C++20 library with a C ABI. It owns services that generated code cannot implement portably or safely in the language itself: the collector, allocators, scheduler, channels, file and environment I/O, filesystem operations, time, sockets, and platform shims.
 
 Runtime headers are the contract. A compiler-emitted call must match the header's symbol, calling convention, parameter order, and ownership rule. When adding a runtime function:
 
@@ -5976,692 +5070,12 @@ The standard library is organized by capability, not by implementation convenien
 |---|---|---|
 | Core values | `option`, `result`, `string`, `env`, `file` | Error handling, owned strings, process environment, file handles |
 | Collections | `list`, `hashmap`, `set`, `text_map` | `List<T>` grows; hash tables are fixed-capacity open-addressed tables |
-| Filesystem | `fs`, `path`, `glob` | Unicode paths, streaming handles, traversal, glob matching |
-| Data and time | `json`, `toml`, `text_codec`, `time`, `random` | Parsing/serialization, encoding, wall-clock and monotonic time, PRNG/hashing |
-| Systems | `process`, `terminal`, `math`, `math3d` | Process execution, console control, scalar/2D/3D math |
+| Filesystem | `fs`, `path` | Unicode paths, streaming handles, metadata and directory traversal |
+| Data, math and time | `json`, `time`, `random`, `math`, `math3d` | JSON parsing/serialization, wall-clock and monotonic time, PRNG/hashing, scalar/2D/3D math |
+| Console | `terminal` | Console control and terminal output helpers |
 | Platform | `win32`, `vulkan`, `sqlite`, `audio`, `image`, `font` | Opt-in packages linked through package manifests |
 
-The generated standard-library API appendix lists every module's declarations. Use it as an index, then read the module's comments for ownership and error behavior.
-
-## Serialization and Data Interchange
-> TOML and JSON parsing, document models, serializers and limits added in V2 Micro-Phase 2.
-> Source: `docs/serialization.md`
-
-**Author:** Muhammad Tahmid Ahnaf (@builtbyahnaf)
-
-This guide documents the TOML 1.0.0 and RFC 8259 JSON modules added for
-Nirqoba V2 Micro-Phase 2. Both modules are stored in `lib/std/`:
-
-- `lib/std/toml.nrqba` — `import toml;`
-- `lib/std/json.nrqba` — `import json;`
-
-Both are written in Nirqoba and use flat node-pool documents owned by CDMM.
-No public API exposes Windows or runtime details. `Nirqoba.toml` parsing by
-the compiler is separate; this phase does not change the compiler or runtime.
-
----
-
-### 1. Shared design
-
-#### 1.1 Structured values
-
-Both modules represent a document as a pool of nodes identified by `int32`
-handles. Each node has a kind, an owned string slot, numeric slots, and links to
-its first child and next sibling. Tables and arrays therefore have no recursive
-value layout in the language, and a document releases every owned string and
-backing list deterministically when its scope ends.
-
-- A missing or invalid handle is `TOML_NONE` / `JSON_NONE` (`-1`).
-- Table entries keep insertion order. Serialization walks that order, so output
-  is deterministic for the same document.
-- Handles are not references into a separate heap allocation. They stay valid
-  while their document is alive, including after other nodes are added.
-- Removing a property detaches the node from its parent. The node and its
-  strings stay in the pool until the whole document is dropped.
-
-#### 1.2 Shared internal helper module
-
-`lib/std/text_codec.nrqba` is an internal module shared by JSON and TOML. It
-provides UTF-8 validation, per-sequence length checks, replacement of invalid
-bytes with U+FFFD, safe UTF-8 code-point appends, byte-table appends, hex-digit
-conversion and hexadecimal escape emission. It has no public document API; use
-`json` or `toml` directly.
-
-#### 1.3 Error objects and positions
-
-`JsonError` and `TomlError` have the same shape:
-
-```nrqba
-public struct JsonError {
-    public int32 line;
-    public int32 column;
-    public string_owned message;
-}
-
-public struct TomlError {
-    public int32 line;
-    public int32 column;
-    public string_owned message;
-}
-```
-
-Lines and columns are 1-based. Columns count bytes from the start of the line,
-not Unicode code points. The first error stops parsing; later text is not
-reported. Serialization errors from `try_stringify` use line `0` and column `0`.
-The message is an owned string released with the error value.
-
-#### 1.4 Limits
-
-- Maximum nesting depth defaults to `128` containers for both formats.
-- `parse_with_depth(input, max_depth)` changes the limit per call; a limit below
-  `1` is raised to `1`.
-- The depth count applies to nested arrays and inline tables in TOML, and to
-  arrays and objects in JSON.
-- Input is loaded into memory as one string. Neither module is a streaming
-  parser.
-- TOML integers are signed 64-bit (`int64`). Out-of-range integer tokens are
-  rejected. JSON integers that fit in `int64` stay exact; a JSON integer that
-  does not fit becomes a `double`. Both formats use IEEE-754 `double` for
-  fractional and exponent numbers.
-
-#### 1.5 Ownership rules
-
-- A parsed document is returned by value inside `Result.Ok`; the document owns
-  all its nodes, strings and list blocks. Dropping the document drops them.
-- `doc.as_string(...)`, `doc.entry_key(...)`, `doc.key_at(...)` and
-  `toml.text_of(...)` return borrowed views into the document. Do not use a view
-  after the document is dropped.
-- `toml.stringify`, `json.stringify`, `json.stringify_pretty`,
-  `json.stringify_node` and `toml.try_stringify` return a newly owned
-  `string_owned` (or a `Result` containing one). Release it with normal scope
-  rules.
-- Builder functions copy a string value into the pool. Reusing or copying a
-  node handle inside the same document does not copy the node.
-- Errors own their message string; dropping the error releases it.
-
----
-
-### 2. TOML module (`import toml;`)
-
-Target: **TOML 1.0.0**. The parser is a recursive-descent parser with TOML
-table-definition state, not a line-by-line key/value splitter.
-
-#### 2.1 Constants
-
-```nrqba
-public const int32 TOML_STRING = 1;
-public const int32 TOML_INTEGER = 2;
-public const int32 TOML_FLOAT = 3;
-public const int32 TOML_BOOL = 4;
-public const int32 TOML_DATETIME = 5;
-public const int32 TOML_LOCAL_DATETIME = 6;
-public const int32 TOML_LOCAL_DATE = 7;
-public const int32 TOML_LOCAL_TIME = 8;
-public const int32 TOML_ARRAY = 9;
-public const int32 TOML_TABLE = 10;
-public const int32 TOML_NONE = -1;
-public const int32 TOML_DEFAULT_MAX_DEPTH = 128;
-```
-
-#### 2.2 Date/time value
-
-```nrqba
-public struct TomlDateTime {
-    public int32 year;
-    public int32 month;
-    public int32 day;
-    public int32 hour;
-    public int32 minute;
-    public int32 second;
-    public int32 nanosecond;
-    public bool has_date;
-    public bool has_time;
-    public bool has_offset;
-    public int32 offset_minutes;
-}
-```
-
-| TOML form | Kind | `has_date` | `has_time` | `has_offset` |
-|---|---|---|---|---|
-| Offset date-time | `TOML_DATETIME` | true | true | true |
-| Local date-time | `TOML_LOCAL_DATETIME` | true | true | false |
-| Local date | `TOML_LOCAL_DATE` | true | false | false |
-| Local time | `TOML_LOCAL_TIME` | false | true | false |
-
-`nanosecond` is the fractional second padded or truncated to 9 digits.
-`offset_minutes` is signed minutes east of UTC. The parser validates month and
-day (including leap years), hour 0–23, minute 0–59, second 0–59, offset range
-and the exact ISO-8601-like spelling accepted by TOML 1.0.0. It accepts `T`,
-`t` or one space between date and time, and `Z` or `z` for UTC.
-
-#### 2.3 Parsing API
-
-```nrqba
-public result.Result<TomlDocument, TomlError> function parse(string input);
-public result.Result<TomlDocument, TomlError> function parse_with_depth(
-    string input,
-    int32 max_depth
-);
-public result.Result<TomlDocument, TomlError> function parse_file(string path);
-```
-
-- `parse(input)`: parses one complete document with the default depth limit.
-- `parse_with_depth(input, max_depth)`: same with an explicit depth limit.
-- `parse_file(path)`: reads a UTF-8 file through `fs.read_text` and parses it.
-  A read failure returns `Err` at line 1, column 1 with the filesystem error
-  code in the message.
-
-A leading UTF-8 BOM is accepted. Input must be valid UTF-8; invalid byte
-sequences are rejected before parsing. Newlines may be LF or CRLF. A bare CR is
-rejected.
-
-##### Supported TOML syntax
-
-- Comments (`#` to end of line), spaces and tabs. Comments are rejected inside
-  strings only where the string itself is malformed; `#` inside a string is
-  data.
-- Bare keys (`A-Z`, `a-z`, `0-9`, `_`, `-`), basic quoted keys, literal quoted
-  keys, dotted keys with optional whitespace around dots, and quoted segments
-  containing dots or spaces.
-- Basic strings with `\b`, `\t`, `\n`, `\f`, `\r`, `\"`, `\\`, `\uXXXX` and
-  `\UXXXXXXXX`; literal strings with no escapes.
-- Multiline basic and literal strings, including trimming of the first newline
-  after the opening delimiter, embedded single/double quotes (up to two before
-  the closing delimiter), and line-ending backslash trimming in multiline basic
-  strings.
-- Decimal integers with optional sign, underscores between digits, and
-  unsigned `0x`, `0o`, `0b` prefixed integers. Leading zeros are rejected for
-  decimal values; signs on non-decimal integers are rejected.
-- Floats with fraction and/or exponent, underscores between digits, and
-  `inf`, `+inf`, `-inf`, `nan`, `+nan`, `-nan`.
-- Booleans `true` and `false`.
-- Offset date-time, local date-time, local date and local time values.
-- Arrays spanning lines, with comments and a trailing comma permitted.
-- Inline tables on one line, with dotted keys allowed, no newlines and no
-  trailing comma.
-- Standard tables `[a.b]`, nested tables, implicit parent tables, arrays of
-  tables `[[a.b]]`, and sub-tables under the most recent array element.
-
-##### Table and duplicate rules enforced
-
-- A key cannot be defined twice, including through dotted keys.
-- A table header cannot redefine an explicit table, a table created by dotted
-  keys, or an inline table.
-- An implicit table created only as a parent in `[a.b]` can later be declared
-  with `[a]`; a table declared with `[a]` cannot be declared again.
-- A table cannot be redefined as an array of tables (`[a]` then `[[a]]`) and an
-  array of tables cannot be redefined as a table.
-- Inline tables are immutable: later dotted keys or headers cannot extend them.
-- Dotted keys cannot cross a non-table value.
-- Arrays of tables append one table per `[[name]]`; nested `[name.child]` and
-  `[[name.child]]` headers attach to the most recent element of `name`.
-
-Unsupported TOML 1.0.0 behavior is reported as an error, not guessed. TOML 1.1
-features are outside this phase.
-
-#### 2.4 `TomlDocument` builder and access API
-
-```nrqba
-public class TomlDocument {
-    public static function create() -> TomlDocument;
-    public int32 function root();
-    public void function set_root(int32 node_id);
-    public int32 function node_count();
-
-    public int32 function make_string(string value);
-    public int32 function make_integer(int64 value);
-    public int32 function make_float(double value);
-    public int32 function make_bool(bool value);
-    public int32 function make_datetime_text(int32 date_kind, string raw);
-    public int32 function make_array();
-    public int32 function make_aot_array();
-    public int32 function make_table();
-
-    public bool function array_push(int32 arr_id, int32 child_id);
-    public bool function table_set(int32 table_id, string key, int32 child_id);
-    public bool function table_remove(int32 table_id, string key);
-    public bool function insert_key(int32 table_id, string key, int32 child_id);
-
-    public int32 function kind(int32 id);
-    public bool function is_string(int32 id);
-    public bool function is_integer(int32 id);
-    public bool function is_float(int32 id);
-    public bool function is_bool(int32 id);
-    public bool function is_datetime(int32 id);
-    public bool function is_array(int32 id);
-    public bool function is_table(int32 id);
-    public bool function is_array_of_tables(int32 id);
-    public bool function is_aot(int32 id);
-
-    public string function as_string(int32 id);
-    public string function text_of(int32 id);
-    public int64 function as_integer(int32 id);
-    public double function as_float(int32 id);
-    public bool function as_bool(int32 id);
-    public TomlDateTime function as_datetime(int32 id);
-    public int32 function len(int32 id);
-
-    public int32 function get(int32 table_id, string key);
-    public int32 function find_key(int32 table_id, string key);
-    public bool function has_key(int32 table_id, string key);
-    public string function key_at(int32 table_id, int32 index);
-    public int32 function at(int32 container_id, int32 index);
-    public int32 function first_child_of(int32 id);
-    public int32 function last_child_of(int32 id);
-    public int32 function next_sibling_of(int32 id);
-    public string function entry_key(int32 id);
-}
-```
-
-Parameter and return notes:
-
-- `create()` creates a document whose root is an empty table with state
-  `EXPLICIT`. `root()` returns its handle. `set_root(node_id)` accepts only a
-  valid table node.
-- `make_*` append a node and return its handle. `make_integer` stores an exact
-  `int64`; `make_float` stores `double`. `make_datetime_text` accepts one of
-  kinds `TOML_DATETIME`..`TOML_LOCAL_TIME` and stores validated text; invalid
-  kinds return `TOML_NONE`. The parser validates the text it passes.
-- `make_aot_array()` creates an array marked as an array of tables. Tables
-  appended to it are serialized as repeated `[[name]]` headers.
-- `table_set` inserts or replaces a key. Replacement keeps the key's position
-  and detaches the previous node. `insert_key` adds only a new key and returns
-  `false` for duplicates. `table_remove` detaches a key and returns whether it
-  existed.
-- `array_push` appends a child node to an array (ordinary or array of tables).
-- `kind` returns a `TOML_*` constant or `TOML_NONE` for an invalid handle.
-- Type inspectors return `false` for an invalid or mismatched handle.
-- `as_string` returns `""` unless the node is a string. `text_of` returns raw
-  text for string and date/time nodes, otherwise `""`. `as_integer`,
-  `as_float`, `as_bool` return zero/false on mismatch. `as_datetime` returns a
-  zeroed `TomlDateTime` for non-date nodes.
-- `len` returns child count for tables/arrays, byte length for strings, and `0`
-  otherwise.
-- `get`/`find_key` return the child handle or `TOML_NONE`. `at` indexes either
-  an array or a table's entry order. `key_at` returns the key of a table entry.
-  `entry_key` returns the key stored on a child node.
-- Internal parser state helpers (`table_state`, `set_table_state`,
-  `make_table_with_state`) are public so the module's free functions can use
-  them; application code normally does not call them.
-
-#### 2.5 TOML serialization API
-
-```nrqba
-public string_owned function stringify(borrow mut ptr TomlDocument doc);
-public result.Result<string_owned, TomlError> function try_stringify(
-    borrow mut ptr TomlDocument doc
-);
-```
-
-`stringify` emits deterministic TOML from the document root:
-
-- Root scalar/array values come first in insertion order, then standard child
-  tables in order, then arrays of tables in order.
-- Bare keys are emitted unquoted when they contain only `A-Z`, `a-z`, `0-9`,
-  `_` or `-`; all other keys use escaped basic quoted keys. Header paths use the
-  same escaping.
-- Strings use escaped basic strings with quotes, backslashes and control
-  characters escaped; valid Unicode is written as UTF-8.
-- Integers use decimal digits. Floats always keep a decimal point or exponent
-  (for example `2.0`, not `2`), and `inf`/`nan` stay TOML special floats.
-- Booleans use `true`/`false`. Date/time nodes emit their validated source text.
-- Arrays and inline tables use `[...]` and `{...}` value syntax. Tables that
-  appeared as inline tables in the source are serialized as standard table
-  headers, and dotted-key tables become standard headers; the parsed structure
-  is equivalent and round-trips.
-- Arrays of tables emit one `[[path]]` header per element, with nested headers
-  under each element.
-
-`stringify` replaces invalid UTF-8 bytes in strings and keys with U+FFFD so the
-output stays valid UTF-8/TOML. `try_stringify` rejects any invalid UTF-8 string
-or key with `Err` at line 0, column 0 instead. Both functions preserve the
-window of supported values; parse → stringify → parse round trips are covered by
-the integration fixtures.
-
----
-
-### 3. JSON module (`import json;`)
-
-Target: **RFC 8259**. The module rejects malformed input instead of accepting
-it silently.
-
-#### 3.1 Constants and value kinds
-
-```nrqba
-public const int32 JSON_NULL = 0;
-public const int32 JSON_BOOL = 1;
-public const int32 JSON_NUMBER = 2;
-public const int32 JSON_STRING = 3;
-public const int32 JSON_ARRAY = 4;
-public const int32 JSON_OBJECT = 5;
-public const int32 JSON_NONE = -1;
-public const int32 JSON_DEFAULT_MAX_DEPTH = 128;
-```
-
-#### 3.2 Parsing API
-
-```nrqba
-public result.Result<JsonDocument, JsonError> function parse(string input);
-public result.Result<JsonDocument, JsonError> function parse_with_depth(
-    string input,
-    int32 max_depth
-);
-public result.Result<JsonDocument, JsonError> function parse_file(string path);
-```
-
-- `parse` requires one complete JSON value with optional RFC 8259 whitespace.
-  Trailing non-whitespace content is an error.
-- `parse_with_depth` sets the nesting limit for this call.
-- `parse_file` reads a UTF-8 file with `fs.read_text`; read failures become
-  `Err` at line 1, column 1 with the filesystem error code in the message.
-
-Parsing behavior:
-
-- Input must be valid UTF-8. Truncated sequences, overlong encodings, UTF-8
-  surrogates and code points above U+10FFFF are rejected.
-- Values: objects, arrays, strings, numbers, `true`, `false` and `null`.
-- Strings: `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX`, UTF-16
-  surrogate pairs, raw UTF-8. Unescaped control bytes below 0x20 are rejected.
-  Lone or malformed surrogates are rejected. The `\u0000` NUL escape is
-  rejected explicitly because Nirqoba strings cannot store embedded NUL bytes.
-- Numbers follow strict JSON grammar: no leading `+`, no leading zero before
-  another digit, a digit required after `.` and after an exponent marker, and
-  digits required in the exponent. An integer token without fraction/exponent
-  that fits in `int64` is stored exactly as an integer node. Other numbers are
-  stored as `double`; if a value overflows to infinity it becomes a non-finite
-  number node (see serialization below).
-- Duplicate object keys use the last value while keeping the original key
-  position. Insertion order is preserved.
-- Comments and trailing commas are rejected.
-
-#### 3.3 Serialization API
-
-```nrqba
-public string_owned function stringify(borrow mut ptr JsonDocument doc);
-public string_owned function stringify_pretty(
-    borrow mut ptr JsonDocument doc,
-    int32 indent
-);
-public string_owned function stringify_node(
-    borrow mut ptr JsonDocument doc,
-    int32 node_id
-);
-public result.Result<string_owned, JsonError> function try_stringify(
-    borrow mut ptr JsonDocument doc
-);
-```
-
-- `stringify` emits compact JSON for the document root.
-- `stringify_pretty` emits pretty JSON with `indent` spaces per nesting level;
-  a negative indent is treated as `0`. Arrays and objects with no entries emit
-  `[]` and `{}` on one line.
-- `stringify_node` emits compact JSON for any node in the document.
-- Object keys and entries are emitted in insertion order.
-- Exact integer nodes emit `int64` decimal digits. Double nodes use
-  `string.from_float` formatting.
-- Strings escape quote, backslash and control characters (`\b`, `\f`, `\n`,
-  `\r`, `\t`, and other controls as `\u00XX`). Valid UTF-8 is emitted directly.
-- RFC 8259 has no NaN or Infinity. Plain serialization emits `null` for a
-  non-finite number so output stays valid JSON. `try_stringify` rejects a
-  non-finite number with `Err` at line 0, column 0.
-- Plain serialization replaces invalid UTF-8 bytes in strings and keys with
-  U+FFFD. `try_stringify` rejects invalid strings or keys with `Err` at line 0,
-  column 0. Use `try_stringify` when the input must be valid without silent
-  replacement.
-
-#### 3.4 `JsonDocument` API
-
-```nrqba
-public class JsonDocument {
-    public static function create() -> JsonDocument;
-    public int32 function root();
-    public void function set_root(int32 node_id);
-    public int32 function node_count();
-
-    public int32 function make_null();
-    public int32 function make_bool(bool value);
-    public int32 function make_number(double value);
-    public int32 function make_int(int64 value);
-    public int32 function make_string(string value);
-    public int32 function make_array();
-    public int32 function make_object();
-
-    public bool function array_push(int32 arr_id, int32 child_id);
-    public bool function object_set(int32 obj_id, string key, int32 child_id);
-    public bool function object_remove(int32 obj_id, string key);
-
-    public int32 function kind(int32 id);
-    public bool function is_null(int32 id);
-    public bool function is_bool(int32 id);
-    public bool function is_number(int32 id);
-    public bool function is_integer(int32 id);
-    public bool function is_string(int32 id);
-    public bool function is_array(int32 id);
-    public bool function is_object(int32 id);
-
-    public bool function as_bool(int32 id);
-    public double function as_number(int32 id);
-    public int64 function as_int(int32 id);
-    public string function as_string(int32 id);
-    public int32 function len(int32 id);
-
-    public int32 function get(int32 obj_id, string key);
-    public bool function has_key(int32 obj_id, string key);
-    public int32 function at(int32 container_id, int32 index);
-    public string function key_at(int32 obj_id, int32 index);
-    public int32 function value_at(int32 obj_id, int32 index);
-    public int32 function first_child_of(int32 id);
-    public int32 function next_sibling_of(int32 id);
-    public string function entry_key(int32 id);
-}
-```
-
-Notes:
-
-- `make_int` stores an exact signed 64-bit integer. `make_number` stores a
-  `double`; the two kinds share `is_number`. `is_integer` is true only for the
-  exact integer storage. This lets `9007199254740993` survive parse and
-  serialize without double rounding.
-- `object_set` inserts a new key or replaces an existing key in place (same
-  position). `object_remove` detaches a key and returns whether it existed.
-- `get`/`has_key` look up object properties. `at` indexes array elements or
-  object entries by insertion order; `key_at` returns an entry key and
-  `value_at` is an alias of `at`. `first_child_of`/`next_sibling_of` iterate
-  containers in order.
-- `as_bool`, `as_number`, `as_int`, `as_string` return zero/false/`""` on a
-  mismatched kind. `as_int` returns the exact integer for integer nodes and
-  truncates a double (use `as_number` for floating-point values).
-- `len` is child count for arrays/objects, byte length for strings, and `0` for
-  other kinds. `kind` returns `JSON_NONE` for invalid handles.
-
----
-
-### 4. Examples
-
-#### 4.1 TOML
-
-```nrqba
-import result;
-import string;
-import toml;
-
-int function main() {
-    let string_owned src = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
-        + "deps = [{ path = \"../utils\" }]\n";
-    let result.Result<toml.TomlDocument, toml.TomlError> parsed = toml.parse(src);
-    switch (parsed) {
-        case Result.Ok(toml.TomlDocument d): {
-            var toml.TomlDocument doc = d;
-            let int32 pkg = doc.get(doc.root(), "package");
-            print(doc.as_string(doc.get(pkg, "name")));
-            let string_owned out = toml.stringify(&doc);
-            print(out);
-        }
-        case Result.Err(toml.TomlError e): {
-            print(e.line);
-            print(e.column);
-            print(e.message);
-            return 1;
-        }
-    }
-    return 0;
-}
-```
-
-#### 4.2 JSON
-
-```nrqba
-import json;
-import result;
-
-int function main() {
-    let result.Result<json.JsonDocument, json.JsonError> parsed =
-        json.parse("{\"id\":9007199254740993,\"ok\":true,\"items\":[\"a\",\"b\"]}");
-    switch (parsed) {
-        case Result.Ok(json.JsonDocument d): {
-            var json.JsonDocument doc = d;
-            let int32 root = doc.root();
-            print(doc.as_int(doc.get(root, "id")));
-            print(doc.len(doc.get(root, "items")));
-            doc.object_remove(root, "ok");
-            let string_owned compact = json.stringify(&doc);
-            let string_owned pretty = json.stringify_pretty(&doc, 2 as int32);
-            print(compact);
-            print(pretty);
-        }
-        case Result.Err(json.JsonError e): {
-            print(e.line);
-            print(e.column);
-            print(e.message);
-            return 1;
-        }
-    }
-    return 0;
-}
-```
-
----
-
-### 5. Specification compatibility and limitations
-
-#### 5.1 TOML 1.0.0
-
-Implemented and tested:
-
-- All TOML 1.0.0 value forms, keys, dotted/quoted keys, comments, arrays,
-  inline tables, standard tables, nested tables, arrays of tables, string
-  escapes, multiline strings, numeric forms and the four date/time forms.
-- Duplicate-key and table-definition rules listed in section 2.3.
-- Line and byte-column error positions, depth limits and invalid UTF-8
-  rejection.
-
-Documented limits:
-
-- TOML 1.1 extensions are not implemented.
-- Fractional seconds beyond 9 digits are accepted and truncated to nanoseconds.
-- Seconds must be 00–59, matching TOML 1.0.0; leap second `60` is rejected.
-  No UTC normalization or timezone conversion is performed.
-- Integer values are limited to signed 64-bit range.
-- `stringify` normalizes dotted-key and inline-table layout to standard tables;
-  it does not preserve comments, whitespace, quoting style or exact numeric
-  spelling. The logical TOML values round-trip.
-- No streaming parser and no serializer error result from plain `stringify`
-  beyond the documented U+FFFD replacement; use `try_stringify` for strict
-  UTF-8 checking.
-
-#### 5.2 RFC 8259 JSON
-
-Implemented and tested:
-
-- All JSON value forms, object/array nesting, string escapes, `\uXXXX` and
-  surrogate pairs, strict number grammar, valid UTF-8 input, trailing-content
-  rejection, line/column errors, duplicate-key last-wins behavior, compact and
-  pretty output, and exact 64-bit integers.
-
-Documented limits:
-
-- Integers outside signed 64-bit range and fractional numbers use IEEE-754
-  `double`; precision beyond binary64 is not preserved.
-- A syntactically valid number that overflows `double` becomes non-finite.
-  Plain `stringify` writes `null`; `try_stringify` rejects it.
-- Duplicate object keys keep the last value (there is no duplicate-key error in
-  RFC 8259).
-- Plain `stringify` replaces invalid UTF-8 with U+FFFD; use `try_stringify` for
-  strict rejection.
-- The escaped NUL character `\u0000` is rejected (see parsing notes); all
-  other Unicode scalar values, including escaped control characters U+0001 to
-  U+001F, are supported.
-- No streaming parser, JSON Pointer, JSON Patch, schema validation or
-  JSON-to-TOML conversion in this phase.
-
-#### 5.3 Cross-platform contract
-
-Future non-Windows implementations must keep these public contracts:
-
-- UTF-8 text input and output; invalid UTF-8 rejected on parse.
-- The same supported value forms and specification limits.
-- Deterministic insertion-order serialization and deterministic error reporting.
-- 1-based line and byte-column positions; serializer errors at line/column 0.
-- Configurable depth limits and strict `try_stringify` checks.
-- Document ownership by the returned value; borrowed string views valid only
-  while the document lives.
-- `parse_file` path and read errors reported as `JsonError` / `TomlError` with
-  the platform filesystem code in the message.
-
-#### 5.4 Windows notes
-
-The modules contain no Win32 calls. `parse_file` uses the existing `fs` module,
-which accepts UTF-8 paths and maps them to UTF-16 Win32 file APIs. Temp-file test
-fixtures use `fs.create_temp_file` and remove their files. Windows CRLF input is
-accepted by the TOML parser; serializers emit `\n`.
-
----
-
-### 6. Validation and benchmark baseline
-
-Integration fixtures:
-
-- `tests/integration/positive/std_toml_api/` — all TOML types, builder API,
-  `parse_file`, error positions and TOML round trip.
-- `tests/integration/positive/std_toml_conformance/` — 82 valid/invalid syntax
-  checks covering strings, numbers, dates, arrays, inline tables, table rules
-  and depth limits.
-- `tests/integration/positive/std_toml_altair_manifest/` — realistic package
-  manifest with dependencies, dev-dependencies, build targets, profiles,
-  platform tables and environment tables.
-- `tests/integration/positive/std_json_api/` — all JSON values, exact 64-bit
-  integers, Unicode/surrogates, file parsing, property removal, pretty output,
-  non-finite handling, invalid input and depth limits.
-- `tests/integration/positive/std_json_conformance/` — 64 RFC 8259 valid and
-  invalid cases covering literals, strings, numeric grammar, containers,
-  trailing content, comments and depth boundaries.
-- `tests/integration/positive/std_toml_serializer/` — deterministic TOML output
-  for quoted and escaped keys, control strings, floats, special values,
-  dates, arrays, inline tables, empty and nested tables, and nested arrays of
-  tables, including idempotent reparse and `try_stringify`.
-- `tests/integration/positive/std_serialization_utf8/` — invalid UTF-8 parse
-  rejection, sanitization, `try_stringify` and control-character escapes.
-
-Benchmarks: `benchmarks/serialization/` measures JSON and TOML parsing and
-serialization over nested, numeric-heavy, string-heavy, realistic TOML
-manifest and application-config documents, with fixed in-memory inputs and
-separate timed phases. See its `README.md` and
-`results.json` for the measured machine-dependent baseline and checksums.
-Memory usage is not measured by this benchmark because there is no stable
-allocation counter exposed for it; ownership and cleanup are covered by the
-existing unit, integration and memory-model suites.
-
----
-
-### 7. Remaining Altair dependencies
-
-Altair itself is not part of this phase. The TOML module now covers the value
-forms a project manifest needs: package metadata, nested tables, inline
-dependencies, dev dependencies, build target arrays of tables, profiles,
-platform-specific tables and environment tables. `parse_file` can load a
-manifest from disk. Work that remains outside this phase includes Altair's
-project model, dependency resolution, build graph, compiler invocation and
-diagnostics built on top of these values.
+The generated standard-library API appendix lists every 1.0-stable module's declarations. Use it as an index, then read the module's comments for ownership and error behavior.
 
 ## 8. Platform Packages
 
@@ -8604,27 +7018,27 @@ the locked path and peak RSS <= the locked path** on both shapes above, with
 ## Language Readiness Audit and Benchmark
 > Source: `docs/readiness.md`
 
-> **Release Status (`1.0-stable`, 2026-12-12):** Nirqoba has advanced
-> past the historical Phase 6 readiness audit recorded below and is now the
-> audited stable release cut on 2026-12-12.
+> **Prerelease Status (`0.996-prerelease`, 2026-12-07):** Nirqoba has advanced
+> past the historical Phase 6 readiness audit recorded below and is now a
+> feature-complete prerelease entering Factory QA ahead of `v1.0-stable`.
 >
-> - **Verification Gates:** **704 / 704** C++ unit tests passing; **1,102 / 1,102**
+> - **Verification Gates:** **613 / 613** C++ unit tests passing; **1,041 / 1,041**
 >   end-to-end integration and memory-model tests passing (0 failed, 0 skipped).
 > - **All Historical Gap Probes Resolved:**
 >   - **Error handling:** `Result<T, E>`, `Option<T>`, and `attempt` blocks are implemented (`lib/std/result.nrqba`, `lib/std/option.nrqba`).
 >   - **Text & strings:** Owned mutable strings (`string_owned`), slicing, concatenation, search, and conversion live in `lib/std/string.nrqba`.
->   - **Collections:** Growable `List<T>`, fixed-capacity open-addressed `HashMap<K, V>` and `Set<T>` (all with owning-element `Drop` destructors), and `text_map` string-key helpers live in `lib/std/collections/`.
+>   - **Dynamic collections:** Generic `List<T>`, `HashMap<K, V>`, `Set<T>`, and `TextMap` with dynamic growth and owning-element `Drop` destructors live in `lib/std/collections/`.
 >   - **Reference/borrow parameters & methods:** `borrow T`, `borrow mut T`, `impl` methods, traits, generics, and OOP encapsulation (`public`/`private`) are implemented.
 >   - **Multi-file projects, module aliasing, graphics & native FFI:** `Nirqoba.toml` projects (`nirqoba new`, `nirqoba test`, `[build] link_libs`), path import aliasing (`import "path/to/mod" as alias;`), `lib/std/env.nrqba`, `math` / `math3d`, `fs`, `random`, `terminal`, C FFI (`extern "C" __stdcall`/`__cdecl`, `@repr(C)`, opaque `ptr void` handles), `lib/win32/` 2D game engine, `lib/vulkan/` Vulkan 1.x 3D foundation, structured `async`/`await` concurrency, and `--debug` LLVM `DIBuilder` metadata (`DICompileUnit`, `DISubprogram`, `!dbg`) are implemented.
 > - **Runtime Hardening:** `KD-001` (headerless mark-loss race) and `KD-002` (H0 TLAB performance inversion) are resolved and gate-verified in `0.957-beta` (see [KNOWN_DEFECTS.md](KNOWN_DEFECTS.md)).
-> - **Authoritative Syntax & API References:** See [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md), [CODING_AGENTS.md](CODING_AGENTS.md), [win32-api-reference.md](win32-api-reference.md), and [vulkan-reference.md](vulkan-reference.md).
+> - **Authoritative Syntax & API References:** See [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md), [AGENTS.md](CODING_AGENTS.md), [win32-api-reference.md](win32-api-reference.md), and [vulkan-reference.md](vulkan-reference.md).
 >
 > **Historical Baseline Below:** Sections 1–9 preserve the original Phase 6
 > (`0.266-beta` / `0.571-beta`) readiness corpus and microbenchmarks as a
 > historical record of early bring-up.
 
-**Release date:** 2026-12-12
-**Current Compiler:** Nirqoba `1.0-stable` (Phase 19), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
+**Prerelease date:** 2026-12-07
+**Current Compiler:** Nirqoba `0.996-prerelease` (Phase 19), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
 **Historical Audit Compiler:** Nirqoba `0.266-beta` -> `0.571-beta` (MMM Phase 5)
 **Build:** RelWithDebInfo (`build/msvc-dev`)
 **Host:** Windows x64, Intel Family 6 Model 154, 8+ logical cores
@@ -10415,7 +8829,7 @@ These areas have the highest cost of a plausible-but-wrong fix. Read the memory-
 
 1. Put user-facing syntax in `docs/SYNTAX_GUIDELINES.md`; keep this file focused on implementation and operations.
 2. Put short agent rules in `docs/CODING_AGENTS.md`; do not let the short sheet drift from the syntax guide.
-3. Record every release in `docs/VERSION_LOG_v1.md` (pre-1.0 history) or `docs/VERSION_LOG_v2.md` (post-1.0 development).
+3. Record every release through the `1.0-stable` cut in `docs/VERSION_LOG.md` as it exists in the 1.0-stable snapshot (the live repository keeps that file as `docs/VERSION_LOG_v1.md`). Post-1.0 V2 release notes are out of scope for this revision.
 4. Update `docs/readiness.md` only when the verification gates change.
 5. Regenerate this document after changing runtime headers, standard-library declarations, diagnostics, or the test corpus.
 6. Check relative links from `docs/` and verify the final line count and heading structure.
@@ -10424,9 +8838,9 @@ These areas have the highest cost of a plausible-but-wrong fix. Read the memory-
 
 The version logs, phase upgrade direction and migration records are embedded in full because they are the authoritative record of why the tree looks the way it does. They are long by design; use the chapter headings to jump to a release.
 
-## Version Log — Pre-1.0 History and 1.0-Stable
-> Pre-1.0 history and the 1.0-stable cut.
-> Source: `docs/VERSION_LOG_v1.md`
+## Version Log — Nirqoba Through 1.0-Stable
+> Complete chronological release log from the 1.0-stable snapshot (equivalent to current `docs/VERSION_LOG_v1.md`). Post-1.0 V2 development is intentionally excluded.
+> Source: `docs/VERSION_LOG.md`
 
 ## Nirqoba Version Log
 
@@ -17570,110 +15984,8 @@ Do not tag, benchmark, or ship 0.266-beta.
 - **`ede0f26`** � `feat: gc improvement and new benchmark tests`
 - **`678d7c1`** � `perf: add constant propagation and sccp to mlir cleanup`
 
-## Version Log — Post-1.0 Development Line
-> Post-1.0 development line through the current `1.004-beta` tree.
-> Source: `docs/VERSION_LOG_v2.md`
-
-## Nirqoba Version Log
-
-**Author:** Muhammad Tahmid Ahnaf (@builtbyahnaf)
-
-I, Muhammad Tahmid Ahnaf (@builtbyahnaf), am the sole author and owner of Nirqoba and
-hold sole authority over its direction, architecture, language design, and every
-technical or project decision. No change to the language, compiler, runtime, toolchain,
-documentation, or process is authorized without my explicit approval, and every release
-recorded below is made under that authority.
-
-> Note: The changes before `Version 1.0` are recorded in a separate file, so they were intentionally left out here.
-
----
-
-### Version 1.004-beta
-
-#### Summary of Changes (since `1.003-beta`)
-
-Release label `1.003-beta` -> `1.004-beta`. Project Nirqoba V2 Micro-Phase 2:
-structured-data interchange foundations in the standard library, tests,
-benchmarks and documentation. Altair is intentionally not part of this release,
-and no compiler or runtime C++ changes were needed.
-
-##### TOML 1.0.0
-
-- **`lib/std/toml.nrqba`** - pure-Nirqoba TOML 1.0.0 parser, CDMM-safe flat node-pool `TomlDocument`, `TomlError` with line/byte-column positions, and `TomlDateTime` calendar value.
-- **Parsing** - basic, literal, multiline basic and multiline literal strings; all TOML escapes including `\uXXXX` and `\UXXXXXXXX`; decimal, hexadecimal, octal and binary integers with underscores and signed 64-bit range checks; floats including `inf`/`nan`; booleans; offset date-time, local date-time, local date and local time; arrays with comments and trailing commas; inline tables; standard/nested tables; arrays of tables; dotted and quoted keys.
-- **TOML rules** - duplicate-key rejection, explicit/implicit/dotted/inline table definition rules, immutable inline tables, array-of-tables nesting, UTF-8 validation, optional BOM, depth limit (default 128, configurable with `parse_with_depth`).
-- **API** - `parse`, `parse_with_depth`, `parse_file`, `TomlDocument` builders (`make_string`, `make_integer`, `make_float`, `make_bool`, `make_datetime_text`, `make_array`, `make_aot_array`, `make_table`), mutation (`array_push`, `table_set`, `insert_key`, `table_remove`), accessors (`get`, `has_key`, `at`, `key_at`, `len`, kind/type checks, `as_string`, `as_integer`, `as_float`, `as_bool`, `as_datetime`, `text_of`) and deterministic serialization (`stringify`, `try_stringify`).
-
-##### JSON (RFC 8259)
-
-- **`lib/std/json.nrqba`** - exact `int64` JSON integer storage alongside double numbers, `is_integer` and `as_int` preserving values above 2^53; `make_int` unchanged in signature.
-- **Parsing** - UTF-8 input validation (rejects overlong, surrogate and out-of-range byte forms), strict number grammar, escape and surrogate-pair handling, configurable depth limit via `parse_with_depth`, and `parse_file` over `fs.read_text`; all errors retain line/byte-column positions.
-- **Mutation and serialization** - added `object_remove`; compact and pretty serializers escape controls correctly, emit exact integers, keep insertion order and remain valid RFC 8259 output. Non-finite numbers serialize as `null` in plain `stringify`; `try_stringify` rejects non-finite numbers and invalid UTF-8 strings/keys. Plain serializers replace invalid UTF-8 bytes with U+FFFD.
-
-##### Shared infrastructure
-
-- **`lib/std/text_codec.nrqba`** - internal shared helpers for UTF-8 validation/sequence checks, U+FFFD sanitization, UTF-8 code-point append, byte-table append and hexadecimal escapes; used by both `toml` and `json` without coupling their public models.
-- **Ownership** - both document classes own flat node pools and release all nodes, strings and backing lists with CDMM scope cleanup; no recursive value layouts, explicit handle validity rules, borrowed string views and owned serialization results documented.
-
-##### Tests, Benchmarks and Documentation
-
-- **Integration fixtures** - added `std_toml_api`, `std_toml_conformance` (82 valid/invalid checks), `std_toml_altair_manifest` (realistic package manifest, dependencies, profiles, target and environment tables), `std_toml_serializer`, `std_json_api`, `std_json_conformance` (64 valid/invalid checks) and `std_serialization_utf8`.
-- **Fixes during conformance** - TOML 1.0 now rejects signs on non-decimal integers and second values above 59; JSON rejects `\u0000` explicitly instead of silently dropping NUL, which Nirqoba strings cannot store. Both rules are documented as limits.
-- **Integration and memory-model tests** - `1,115/1,115` passed, including all new serialization fixtures and existing compiler/runtime/memory-model suites. Unit tests remain `739/739`.
-- **Benchmarks** - added `benchmarks/serialization/` with separate TOML/JSON nested, numeric-heavy, string-heavy, realistic TOML manifest and JSON application-config parse and serialize workloads, fixed generated inputs, checksums and `results.json`; measured baseline recorded on this machine.
-- **Documentation** - added `docs/serialization.md` covering all public APIs, signatures, parameters, returns, errors, ownership, examples, limits, Windows notes and cross-platform contracts; linked it from `README.md` and `docs/CODING_AGENTS.md`; updated `docs/SYNTAX_GUIDELINES.md` verification counts.
-- **Compatibility** - no compiler or runtime changes, no new language syntax, HMMM/CDMM preserved, and no Altair implementation in this release.
-
----
-
-### Version 1.003-beta
-
-#### Summary of Changes (since `1.0-stable`)
-
-Release label `1.0-stable` -> `1.003-beta`. Project Nirqoba V2 Micro-Phase 1:
-mature Windows system-programming foundations in the standard library, runtime,
-tests, benchmarks and documentation. Altair is intentionally not part of this
-release.
-
-##### Environment
-
-- **`runtime/src/env_windows.cpp`, `runtime/include/nirqoba/runtime/env.h`** - Windows environment backend over the UTF-16 Win32 environment APIs, with a UTF-8 boundary in the runtime and explicit error mapping (missing variable `203`).
-- **`lib/std/env.nrqba`** - expanded read, exists, set, remove and enumerate APIs; Unicode names and values; process-scoped semantics.
-
-##### Filesystem
-
-- **`runtime/src/fs.cpp`, `runtime/include/nirqoba/runtime/fs_ops.h`** - filesystem runtime migrated to Unicode Win32 APIs; copy, move, rename, append, delete, recursive tree removal, metadata, read-only control, reparse-point attribute queries, safe temporary file and directory creation, error text, and streaming file handles with explicit lifecycle.
-- **`runtime/src/file_windows.cpp`** - legacy file builtins migrated to Unicode paths.
-- **`lib/std/fs.nrqba`** - expanded existence, create, read, write, append, copy, move, rename, delete, directory, list, metadata, size, mtime, type, read-only, temporary, recursive walk, overwrite and streaming APIs; explicit handles and documented errors.
-
-##### Paths
-
-- **`lib/std/path.nrqba`** - join, normalize, absolute, relative, parent, filename, extension, stem, with_extension and is_absolute; drive roots, UNC paths, separators, `.`/`..`, spaces and Unicode; lexical normalization is documented separately from canonicalization.
-
-##### Globbing
-
-- **`runtime/src/glob_windows.cpp`, `runtime/include/nirqoba/runtime/glob.h`** - Windows glob matching and shared traversal engine supporting `*`, `?`, `**`, exclusions, deterministic ordering, de-duplication, hidden-entry policy and Unicode; literal path components match hidden entries.
-- **`lib/std/glob.nrqba`** - glob matching and multi-pattern traversal API over the shared engine (`*.nrqba`, `*.cpp`, `src/*.nrqba`, `src/**/*.nrqba`, `assets/*`, `**/*.txt`).
-
-##### Process Execution
-
-- **`runtime/src/process_windows.cpp`, `runtime/include/nirqoba/runtime/process.h`** - Windows process runtime using `CreateProcessW` with safe argv quoting, working directory, inherited/replaced/modified environment, independent stdout/stderr pipes drained by reader threads, stdin redirection, wait, exit status, running check, termination and cleanup without pipe deadlocks.
-- **`runtime/src/args_windows.cpp`, `compiler/lib/Lowering/TirToMlir.cpp`** - entry wrapper now builds arguments from `GetCommandLineW()` with Windows argv rules into owned UTF-8, preserving Unicode process arguments; legacy `nrq_args_build(argc, argv)` remains for ABI and tests.
-- **`lib/std/process.nrqba`** - `Command` builder (`new`, `arg`, `args`, `working_directory`, `inherit_environment`, `set_env`, `remove_env`, `set_stdio`, `spawn`, `Drop`), `Process` (`wait`, `is_running`, `exit_status`, `terminate`, `write_stdin`, `write_stdin_text`, `close_stdin`, `stdout_text`, `stderr_text`, `stdout_bytes`, `stderr_bytes`, `close`, `Drop`), `current_executable` and `error_message`.
-- **Process status rules** - `exit_status` returns `Err(259)` while running; a terminated child reports code `1` with `success=false`, `abnormal=false`; abnormal termination is the Windows high-bit exception status (for example `0xC0000005`).
-
-##### Compiler, Ownership and Tests
-
-- **`compiler/lib/TIR/Builder.cpp`** - consuming `switch` pattern bindings now register user `Drop` and nested destructor cleanup for the owned payload, matching local binding destruction; covered by the `drop_switch_pattern` fixture.
-- **Ownership** - public std APIs use explicit owners and cleanup; `Process` and `Command` implement `Drop` and release runtime resources; no public API exposes Windows implementation details.
-- **Unit tests** - `739/739` passed, including new env, filesystem, Unicode, streaming, glob, process runtime and Unicode argv suites.
-- **Integration tests** - `1,108/1,108` passed (0 failed, 0 skipped), including `std_env_api`, `std_fs_api`, `std_path_api`, `std_glob_api`, `std_process_api` and `drop_switch_pattern`; the runner now decodes subprocess output as UTF-8.
-- **Benchmarks** - added `benchmarks/system_foundations/` with streamed versus whole-file I/O, tree walk, single and multi-pattern globbing, shared traversal rounds, and path normalization measurements recorded in `results.json`.
-- **Documentation** - added `docs/system-programming.md` with all APIs, signatures, parameters, returns, errors, ownership, examples, Windows limits and future cross-platform contracts; updated `docs/CODING_AGENTS.md`, `docs/compiler/cli.md` and `docs/SYNTAX_GUIDELINES.md`; split older history into `docs/VERSION_LOG_v1.md`.
-- **Compatibility** - HMMM/CDMM ownership and cleanup behavior preserved; no Altair functionality was added in this release.
-
 ## Phase 6 Upgrade: direction and deferred work
-> Phase 6 upgrade direction and follow-on planning notes.
+> Phase 6 upgrade direction and follow-on planning notes from the 1.0-stable tree.
 > Source: `docs/phase6-upgrade-direction.md`
 
 This report records the active memory direction under the Phase 6 Upgrade and
@@ -19134,13 +17446,13 @@ green.
 
 # Part IX — Generated Reference Appendices
 
-Everything in this part is generated from the source tree. It is intentionally exhaustive: it gives an agent a searchable index of the C ABI, the standard-library declarations, diagnostics, fatal messages, tests, and file inventory without requiring a separate repository crawl.
+Everything in this part is generated from the 1.0-stable source snapshot. It is intentionally exhaustive: it gives an agent a searchable index of the C ABI, the standard-library declarations, diagnostics, fatal messages, tests, and file inventory without requiring a separate repository crawl.
 
 ## Appendix A — Runtime C ABI Headers
 
 The runtime is a C ABI library. These headers are the authoritative declarations for generated code and standard-library wrappers. Each listing is copied verbatim from the source snapshot.
 
-Header count: **31**.
+Header count: **29**.
 
 ### `runtime/include/nirqoba/runtime/alloc_hint.h`
 
@@ -19458,7 +17770,7 @@ int32_t nrq_memory_mapping_write(void* address, size_t offset, size_t bytes,
 
 ### `runtime/include/nirqoba/runtime/args.h`
 
-> 53 lines.
+> 46 lines.
 
 ```c
 // runtime/include/nirqoba/runtime/args.h
@@ -19485,15 +17797,8 @@ typedef struct NrqStringArray {
 
 // Builds the argument array from the CRT's `argc`/`argv`. Returns nullptr only
 // if the runtime cannot allocate the descriptor; every accessor accepts
-// nullptr and behaves as an empty array. Kept for ABI compatibility and tests;
-// the compiler entry wrapper uses `nrq_args_build_unicode` so Unicode survives.
+// nullptr and behaves as an empty array.
 NrqStringArray* nrq_args_build(int32_t argc, const char* const* argv);
-
-// Builds the argument array from the running process's native Unicode command
-// line (`GetCommandLineW` on Windows). The compiler entry wrapper calls this so
-// the CRT's narrow ANSI argv conversion cannot lose non-ASCII arguments. The
-// returned strings are process-lifetime owned storage refreshed on rebuild.
-NrqStringArray* nrq_args_build_unicode(void);
 
 // The process argument descriptor built at startup, for code that wants the
 // arguments without receiving them as a parameter. It is never null: before the
@@ -20096,20 +18401,16 @@ int32_t nrq_stream_is_closed(nrq_stream* stream);
 
 ### `runtime/include/nirqoba/runtime/env.h`
 
-> 61 lines.
+> 25 lines.
 
 ```c
 // runtime/include/nirqoba/runtime/env.h
 // Process environment and termination support for `lib/std/env.nrqba`.
 //
-// All names and values are UTF-8 at this boundary and convert to UTF-16 inside
-// `env_windows.cpp`, so non-ASCII values round-trip losslessly. The process
-// environment is process-wide state: `nrq_env_set` and `nrq_env_remove` mutate
-// the current process, while child processes receive an isolated copy of it
-// (see `process.h`).
-//
-// Functions that return 0 on success return a Win32 error code on failure.
-// `ERROR_ENVVAR_NOT_FOUND` (203) is the predictable answer for a missing name.
+// `nrq_env_has` reports whether an environment variable is defined in the
+// process block (distinguishing unset variables from variables set to "").
+// `nrq_env_exit` terminates the process immediately with `code` as its OS exit
+// status without unwinding any remaining frames.
 #pragma once
 
 #include <stdint.h>
@@ -20119,40 +18420,8 @@ extern "C" {
 #endif
 
 // Returns 1 if environment variable `name` exists in the current process
-// environment, or 0 if `name` is null, empty or unset.
+// environment, or 0 if `name` is null or unset.
 int32_t nrq_env_has(const char* name);
-
-// Reads `name` into a newly allocated NUL-terminated UTF-8 buffer returned via
-// `out_value` (release with nrq_env_free). Returns 0 on success,
-// ERROR_ENVVAR_NOT_FOUND (203) when unset, or another Win32 error code.
-int32_t nrq_env_read(const char* name, void** out_value);
-
-// Sets `name` to `value` in the current process environment. An empty value
-// defines the variable as an empty string. Returns 0 or a Win32 error code.
-int32_t nrq_env_set(const char* name, const char* value);
-
-// Removes `name` from the current process environment. Returns 0 on success
-// or ERROR_ENVVAR_NOT_FOUND (203) when the variable was not defined.
-int32_t nrq_env_remove(const char* name);
-
-// Enumerates the current process environment. Returns an opaque snapshot
-// handle, or null on allocation/OS failure; release it with nrq_env_list_free.
-// Entries are sorted by name. Drive pseudo-variables (`=C:=...`) are omitted.
-void* nrq_env_list_open(void);
-int64_t nrq_env_list_count(const void* list);
-const char* nrq_env_list_name(const void* list, int64_t index);
-const char* nrq_env_list_value(const void* list, int64_t index);
-void nrq_env_list_free(void* list);
-
-// Returns a borrowed C string view of `buf` (or "" when null). `buf` must come
-// from nrq_env_read or nrq_env_list_open.
-const char* nrq_env_cstr_view(const void* buf);
-
-// Frees a UTF-8 buffer returned by nrq_env_read.
-void nrq_env_free(void* buffer);
-
-// Win32 error code of the most recent failing environment call on this thread.
-int32_t nrq_env_last_error(void);
 
 // Ends the process immediately with `code` as its exit status. Never returns.
 void nrq_env_exit(int64_t code);
@@ -20433,7 +18702,7 @@ void nrq_font_free_buf(void* buf);
 
 ### `runtime/include/nirqoba/runtime/fs_ops.h`
 
-> 158 lines.
+> 64 lines.
 
 ```c
 #pragma once
@@ -20492,104 +18761,10 @@ int32_t nrq_fs_remove_dir(const char* path);
 // Renames or moves `src` to `dst` (replacing an existing target file). Returns 0 on success.
 int32_t nrq_fs_rename(const char* src, const char* dst);
 
-// Lists entries in directory `path` (excluding `.` and `..`) into an opaque
-// handle, sorted by UTF-8 byte order for deterministic iteration.
+// Lists entries in directory `path` (excluding `.` and `..`) into an opaque handle.
 int32_t nrq_fs_list_dir_open(const char* path, void** out_list, int64_t* out_count);
 const char* nrq_fs_list_dir_entry(const void* list, int64_t index);
 void nrq_fs_list_dir_free(void* list);
-
-// Queries the process working directory as a newly allocated UTF-8 path (freed
-// with nrq_fs_free_bytes). Returns 0 or a Win32 error code.
-int32_t nrq_fs_current_dir(void** out_path);
-
-// Copies `src` to `dst`. When `overwrite` is 0 an existing destination is an
-// error (ERROR_FILE_EXISTS); when non-zero it is replaced. Returns 0 or a
-// Win32 error code.
-int32_t nrq_fs_copy_file(const char* src, const char* dst, int32_t overwrite);
-
-// Moves or renames `src` to `dst`, with the same overwrite contract as copy.
-int32_t nrq_fs_move_file(const char* src, const char* dst, int32_t overwrite);
-
-// Opens `path` for appending (creating it when absent) and writes `len` bytes.
-int32_t nrq_fs_append_bytes(const char* path, const void* data, int64_t len);
-
-// Appends `len` bytes of UTF-8 text to `path`.
-int32_t nrq_fs_append_text(const char* path, const char* text, int64_t len);
-
-// Recursively removes directory `path` and all of its contents. Read-only
-// entries are made writable for removal. Symlink/reparse directories are
-// removed as links and never traversed. Returns 0 or a Win32 error code.
-int32_t nrq_fs_remove_dir_all(const char* path);
-
-// Retrieves metadata for `path`. Any output pointer may be null. Attribute
-// bits are portable: 1 read-only, 2 hidden, 4 system, 8 directory, 16 archive,
-// 32 reparse point (symlink or junction). Timestamps are Unix milliseconds.
-// Directories report size 0. Returns 0 or a Win32 error code.
-int32_t nrq_fs_stats(const char* path, int64_t* out_size,
-                     int64_t* out_modified_ms, int64_t* out_created_ms,
-                     int32_t* out_attributes);
-
-// Retrieves only the last-write time of `path` in Unix milliseconds.
-int32_t nrq_fs_modified_time(const char* path, int64_t* out_ms);
-
-// Sets or clears the read-only attribute of `path`.
-int32_t nrq_fs_set_readonly(const char* path, int32_t readonly);
-
-// Allocates a UTF-8 human-readable message for a Win32 error code into
-// `out_str` (freed with nrq_fs_free_bytes). Returns 0 or ERROR_NOT_ENOUGH_MEMORY.
-int32_t nrq_fs_error_message(int32_t code, void** out_str);
-
-// Retrieves the system temporary directory as a UTF-8 path without a trailing
-// separator (freed with nrq_fs_free_bytes).
-int32_t nrq_fs_temp_dir(void** out_path);
-
-// Creates a uniquely named empty file in the system temporary directory.
-// `prefix` and `suffix` may be empty and must not contain path separators or
-// reserved filename characters. The new path is returned in `out_path` (freed
-// with nrq_fs_free_bytes). Returns 0, ERROR_INVALID_PARAMETER or a Win32 error.
-int32_t nrq_fs_create_temp_file(const char* prefix, const char* suffix,
-                                void** out_path);
-
-// Creates a uniquely named directory in the system temporary directory with
-// the same naming rules as nrq_fs_create_temp_file.
-int32_t nrq_fs_create_temp_dir(const char* prefix, void** out_path);
-
-// Streaming file handles. Open mode is a bit mask:
-//   1 READ, 2 WRITE, 4 APPEND, 8 CREATE, 16 TRUNCATE, 32 EXCLUSIVE.
-// At least READ, WRITE or APPEND is required. EXCLUSIVE requires CREATE and
-// fails with ERROR_FILE_EXISTS when the path already exists. CREATE without
-// TRUNCATE opens an existing file without discarding its contents; TRUNCATE
-// requires WRITE or APPEND. APPEND positions writes at the current end of file
-// even after a seek. Returns 0 or a Win32 error code.
-int32_t nrq_fs_open(const char* path, int32_t mode, void** out_file);
-
-// Reads up to min(max_bytes, 2^31-1) bytes from the current position into a
-// newly allocated buffer (`out_data`, freed with nrq_fs_free_bytes). `out_len`
-// is 0 at end of file, where `out_data` stays null. Returns 0 or a Win32 error.
-int32_t nrq_fs_file_read_chunk(void* file, int64_t max_bytes, void** out_data,
-                               int64_t* out_len);
-
-// Writes all `len` bytes at the current position (or at the end when opened
-// with APPEND). Returns 0 or a Win32 error; a failed write may be partial.
-int32_t nrq_fs_file_write(void* file, const void* data, int64_t len);
-
-// Moves the file pointer. Origin: 0 begin, 1 current, 2 end. Returns the new
-// absolute offset in `out_pos` (which may be null).
-int32_t nrq_fs_file_seek(void* file, int64_t offset, int32_t origin,
-                         int64_t* out_pos);
-
-// Retrieves the current absolute file offset.
-int32_t nrq_fs_file_tell(void* file, int64_t* out_pos);
-
-// Retrieves the current byte size of an open file.
-int32_t nrq_fs_file_size(void* file, int64_t* out_size);
-
-// Flushes buffered OS data to the underlying device.
-int32_t nrq_fs_file_flush(void* file);
-
-// Closes and frees a handle returned by nrq_fs_open. The pointer is invalid
-// after this call, whether it succeeds or fails. Returns 0 or a Win32 error.
-int32_t nrq_fs_file_close(void* file);
 
 #ifdef __cplusplus
 }
@@ -21787,63 +19962,6 @@ inline void* nrq_gc_inline_try_allocate_h0(const void* layout,
 #endif
 ```
 
-### `runtime/include/nirqoba/runtime/glob.h`
-
-> 50 lines.
-
-```c
-#pragma once
-
-#include <stdint.h>
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-// Pure lexical wildcard matching for Windows-style paths. `*` matches zero or
-// more characters inside one path component, `?` matches one Unicode code
-// point inside one component, and a whole `**` component matches zero or more
-// directory components. `/` and `\` are equivalent separators. Matching is
-// ASCII case-insensitive for letters; non-ASCII text compares exactly.
-// Dot-prefixed components are treated as hidden and are not consumed by `*`,
-// `?` or `**` unless the pattern component itself starts with `.`. Explicit
-// literal components always compare normally. Returns 1 on match, 0 otherwise
-// or for an invalid pattern.
-int32_t nrq_glob_match(const char* pattern, const char* path);
-
-// Opaque multi-pattern glob request with a shared directory-listing cache.
-// Returns null on allocation failure. Hidden entries (dot-prefixed or carrying
-// the Windows hidden attribute) are skipped by wildcard components and by `**`
-// unless include_hidden is non-zero or the wildcard component starts with `.`;
-// literal components still match explicitly named hidden entries.
-void* nrq_glob_request_create(int32_t include_hidden);
-
-// Adds a match pattern or an exclusion pattern. Patterns must be non-empty,
-// must not contain `..` components, and may be relative, drive-absolute
-// (C:/...), UNC (//server/share/...) or root-relative (/...). Validation
-// failures return ERROR_INVALID_PARAMETER (87); allocation failure returns
-// ERROR_NOT_ENOUGH_MEMORY (8); success returns 0.
-int32_t nrq_glob_request_add_pattern(void* request, const char* pattern);
-int32_t nrq_glob_request_add_exclude(void* request, const char* pattern);
-
-// Executes every added pattern through one shared listing cache and stores the
-// sorted, duplicate-free results after applying exclusions. Missing roots and
-// unreadable directories yield no entries rather than an error. Returns 0,
-// ERROR_INVALID_PARAMETER or ERROR_NOT_ENOUGH_MEMORY.
-int32_t nrq_glob_request_run(void* request);
-
-int64_t nrq_glob_request_count(const void* request);
-// Borrowed UTF-8 result path with `/` separators, valid until the request is
-// freed. Out-of-range indices return "".
-const char* nrq_glob_request_entry(const void* request, int64_t index);
-
-void nrq_glob_request_free(void* request);
-
-#ifdef __cplusplus
-}
-#endif
-```
-
 ### `runtime/include/nirqoba/runtime/image_shim.h`
 
 > 29 lines.
@@ -21987,111 +20105,6 @@ double nrq_minifloat_decode_bits(uint32_t bits, int width, int exponent_bits,
 // lowering them to a compare and a select, so only the float forms live here.
 double nrq_min(double left, double right);
 double nrq_max(double left, double right);
-
-#ifdef __cplusplus
-}
-#endif
-```
-
-### `runtime/include/nirqoba/runtime/process.h`
-
-> 98 lines.
-
-```c
-#pragma once
-
-#include <stdint.h>
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-// Process execution runtime behind `lib/std/process.nrqba`.
-//
-// Commands are built explicitly and launched with CreateProcessW; there is no
-// shell in the default path. Arguments are passed as a quoted argv-style command
-// line so whitespace, Unicode and shell metacharacters reach the child
-// unchanged. Paths and environment names/values cross the boundary as UTF-8.
-//
-// Stdio modes: 0 = inherit parent stream, 1 = pipe captured by the runtime,
-// 2 = NUL device. Stream selectors: 0 = stdin, 1 = stdout, 2 = stderr.
-
-// Creates a command builder with `program` (UTF-8). Returns 0 on success,
-// ERROR_INVALID_PARAMETER (87) for a null/empty program, or
-// ERROR_NOT_ENOUGH_MEMORY (8). Release with nrq_process_command_free.
-int32_t nrq_process_command_create(const char* program, void** out_command);
-int32_t nrq_process_command_add_arg(void* command, const char* arg);
-// Passing null or "" clears the working directory (inherit the parent's).
-int32_t nrq_process_command_set_working_directory(void* command,
-                                                  const char* directory);
-// Non-zero keeps the parent environment as the base (default); zero starts
-// from an empty environment. Later set_env/remove_env operations apply in call
-// order on top of that base.
-void nrq_process_command_set_inherit_environment(void* command, int32_t inherit);
-// Validates that the name is non-empty and has no `=`; value may be empty.
-int32_t nrq_process_command_set_env(void* command, const char* name,
-                                    const char* value);
-int32_t nrq_process_command_remove_env(void* command, const char* name);
-int32_t nrq_process_command_set_stdio(void* command, int32_t stream,
-                                      int32_t mode);
-void nrq_process_command_free(void* command);
-
-// Launches the configured command. Returns 0 and a new Process handle, or a
-// Win32 error code (for example 2 when the executable is not found, 3 for a
-// missing directory, 267 for an invalid directory). Release the returned
-// handle with nrq_process_free.
-int32_t nrq_process_spawn(void* command, void** out_process);
-
-// Waits for process exit, reaping the process and draining captured streams.
-// Returns 0 or a Win32 error code. Safe to call repeatedly after exit.
-int32_t nrq_process_wait(void* process);
-
-// Reports whether the process is still running. If out_running is non-null it
-// receives 1 while running or 0 after exit; out_code and out_abnormal are set
-// only after exit (0 and 0 while running). Non-blocking. Returns 0 or a Win32
-// error code.
-int32_t nrq_process_status(void* process, int32_t* out_running,
-                           int64_t* out_code, int32_t* out_abnormal);
-int32_t nrq_process_is_running(void* process);
-
-// Requests termination of a running process (TerminateProcess code 1). If the
-// process already ended, out_requested receives 0 and the call succeeds.
-int32_t nrq_process_terminate(void* process, int32_t* out_requested);
-
-// Writes all `len` bytes to the child's stdin pipe. Fails with
-// ERROR_INVALID_HANDLE (6) when stdin was not configured as a pipe.
-int32_t nrq_process_write_stdin(void* process, const void* data, int64_t len);
-// Closes the child's stdin pipe so a child reading to EOF can finish.
-// Succeeds as a no-op when no stdin pipe is open.
-int32_t nrq_process_close_stdin(void* process);
-
-// Copies captured stdout/stderr bytes into a newly allocated buffer
-// (`out_data`, `out_len`; free with nrq_process_free_bytes) or a newly
-// allocated NUL-terminated UTF-8 copy (`out_str`). Can be called while the
-// process is still running to snapshot output read so far, or after exit.
-int32_t nrq_process_stdout_bytes(void* process, void** out_data,
-                                 int64_t* out_len);
-int32_t nrq_process_stderr_bytes(void* process, void** out_data,
-                                 int64_t* out_len);
-int32_t nrq_process_stdout_text(void* process, void** out_str);
-int32_t nrq_process_stderr_text(void* process, void** out_str);
-uint8_t nrq_process_byte_at(const void* data, int64_t index);
-const char* nrq_process_cstr_view(const void* buf);
-void nrq_process_free_bytes(void* data);
-
-// Releases OS handles. If the process is still running it is terminated and
-// reaped first. Captured output and the exit status remain queryable until
-// nrq_process_free. Idempotent; returns 0 or a Win32 error code.
-int32_t nrq_process_close(void* process);
-// Releases all resources (closing first if needed) and deletes the handle.
-void nrq_process_free(void* process);
-
-// Queries the current executable image path as allocated UTF-8
-// (nrq_process_free_bytes). Returns 0 or a Win32 error code.
-int32_t nrq_process_current_executable(void** out_path);
-// Allocates a UTF-8 human-readable message for a Win32 code
-// (nrq_process_free_bytes). Returns 0 or ERROR_NOT_ENOUGH_MEMORY.
-int32_t nrq_process_error_message(int32_t code, void** out_str);
 
 #ifdef __cplusplus
 }
@@ -22648,7 +20661,7 @@ const char* nrq_runtime_version(void);
 
 This appendix extracts the declaration surface from every tracked `.nrqba` module: module/import headers, top-level and `extern` function signatures, type definitions with their fields and enum variants, doc comments, and member signatures. Function bodies are omitted; read the source file for implementation details and ownership commentary.
 
-Module count: **38**.
+Module count: **34**.
 
 ### `lib/audio/audio.nrqba`
 
@@ -23162,7 +21175,7 @@ int function text_map_len<V>(borrow ptr hashmap.HashMap<string, V> map) {
 
 ### `lib/std/env.nrqba`
 
-> 134 lines.
+> 43 lines.
 
 ```nirqoba
 module env;
@@ -23171,88 +21184,25 @@ import list;
 
 import result;
 
-// Process environment and command-line access.
+// The environment surface a program reads from the process it runs in.
 //
-// The environment surface is process-scoped: `set` and `remove` change the
-// current process environment block (and therefore what later `exists`,
-// `var` and `entries` calls observe). Child processes can be given an isolated
-// copy or override list through `process.Command`; mutating the parent from a
-// child is impossible. Names are case-insensitive on Windows; values are
-// arbitrary UTF-8 text, including the empty string.
+// The three operations bridge the safe language to the operating system:
 //
-// Functions that return a Win32 error code report `ERROR_ENVVAR_NOT_FOUND`
-// (203) for a missing variable, so callers can tell "unset" from "empty".
-// One name/value pair from the current process environment.
-public struct Entry {
-    public string_owned name;
-    public string_owned value;
-// Returns 1 when `name` is defined in the current process environment.
-extern "C" __cdecl int32 function nrq_env_has(ptr byte name);
-
-// Allocates a value for `name` into `out_value` as a NUL-terminated UTF-8
-// buffer. Returns 0 on success, 203 when unset, or another Win32 error code.
-extern "C" __cdecl int32 function nrq_env_read(ptr byte name, ptr ptr void out_value);
-
-// Sets or removes entries in the current process environment.
-extern "C" __cdecl int32 function nrq_env_set(ptr byte name, ptr byte value);
-
-extern "C" __cdecl int32 function nrq_env_remove(ptr byte name);
-
-// Enumerates the current process environment in name order.
-extern "C" __cdecl ptr void function nrq_env_list_open();
-
-extern "C" __cdecl int64 function nrq_env_list_count(ptr void list);
-
-extern "C" __cdecl string function nrq_env_list_name(ptr void list, int64 index);
-
-extern "C" __cdecl string function nrq_env_list_value(ptr void list, int64 index);
-
-extern "C" __cdecl void function nrq_env_list_free(ptr void list);
-
-extern "C" __cdecl string function nrq_env_cstr_view(ptr void buf);
-
-extern "C" __cdecl void function nrq_env_free(ptr void buf);
-
-extern "C" __cdecl void function nrq_env_exit(int code);
-
+//   `args()`    returns every CLI argument after the executable path, in order,
+//               as an owned `List<string_owned>`.
+//   `var(name)` returns `Ok(value)` for a defined environment variable, or
+//               `Err(203)` (Win32 ERROR_ENVVAR_NOT_FOUND) when unset.
+//   `exit(code)` terminates the process immediately with `code` as its OS exit
+//               status without unwinding remaining frames.
 int function variable_missing_error() {
 
-// Terminates the process immediately with `code` as its OS exit status,
-// flushing standard streams first. Remaining frames do not unwind.
+extern "C" void function nrq_env_exit(int code);
+
 public void function exit(int code) {
 
-// Every command-line argument after the executable path, in order, as owned
-// copies. The returned list owns each string and releases it on scope exit.
 public list.List<string_owned> function args() {
 
-// True when `name` is defined in the current process environment. A variable
-// set to the empty string is defined and answers `true`.
-public bool function exists(string name) {
-
-// Reads `name` from the current process environment. Returns `Ok(value)` with
-// a newly owned copy when defined, `Err(203)` when unset, or `Err(code)` for
-// another Win32 failure (for example an invalid name such as one containing
-// `=`). The caller owns the returned string.
 public result.Result<string_owned, int> function var(string name) {
-
-// Sets `name` to `value` in the current process environment. An empty `value`
-// defines the variable with an empty string. Returns `Ok(true)` on success or
-// `Err(code)` with the Win32 error code. Names must be non-empty and must not
-// contain `=`; invalid names answer `Err(87)` (ERROR_INVALID_PARAMETER).
-// This mutates process-wide state and is not thread-synchronized.
-public result.Result<bool, int> function set(string name, string value) {
-
-// Removes `name` from the current process environment. Returns `Ok(true)` when
-// the variable was removed, `Err(203)` when it was not defined, or `Err(code)`
-// for another Win32 failure. Dropping a name that was never set is reported,
-// not silently accepted.
-public result.Result<bool, int> function remove(string name) {
-
-// Snapshot of the current process environment as name/value pairs, sorted by
-// name. Windows drive pseudo-variables (`=C:=...`) are omitted. Returns
-// `Err(8)` (ERROR_NOT_ENOUGH_MEMORY) when the snapshot cannot be allocated.
-// The list owns every name and value; it does not alias live environment state.
-public result.Result<list.List<Entry>, int> function entries() {
 ```
 
 ### `lib/std/file.nrqba`
@@ -23484,7 +21434,7 @@ impl Drop for Font {
 
 ### `lib/std/fs.nrqba`
 
-> 829 lines.
+> 196 lines.
 
 ```nirqoba
 module fs;
@@ -23493,21 +21443,8 @@ import list;
 
 import result;
 
-import string;
-
-import path;
-
-// Filesystem APIs backed by the Windows runtime.
-//
-// Paths are UTF-8 strings; the runtime converts them to UTF-16, so Unicode
-// names work losslessly. Every fallible operation returns a `Result` whose
-// error value is a Win32 error code (0 means success); use `error_message` to
-// turn a code into readable text. Directory listings and recursive walks are
-// sorted by UTF-8 byte order, so callers observe deterministic order.
-//
-// Ownership: values returned in `string_owned` or `list.List<...>` are owned
-// by the caller and released when their scope ends. The `File` class owns one
-// OS handle; `Drop` closes it if `close` was not called explicitly.
+// Binary filesystem I/O for loading game assets (sprites, levels, waveforms)
+// into CDMM-owned byte lists.
 extern "C" __cdecl int32 function nrq_fs_read_bytes(
     ptr byte path,
     ptr ptr void out_data,
@@ -23552,33 +21489,7 @@ extern "C" __cdecl int32 function nrq_fs_remove_file(ptr byte path);
 
 extern "C" __cdecl int32 function nrq_fs_remove_dir(ptr byte path);
 
-extern "C" __cdecl int32 function nrq_fs_remove_dir_all(ptr byte path);
-
 extern "C" __cdecl int32 function nrq_fs_rename(ptr byte src, ptr byte dst);
-
-extern "C" __cdecl int32 function nrq_fs_copy_file(
-    ptr byte src,
-    ptr byte dst,
-    int32 overwrite
-);
-
-extern "C" __cdecl int32 function nrq_fs_move_file(
-    ptr byte src,
-    ptr byte dst,
-    int32 overwrite
-);
-
-extern "C" __cdecl int32 function nrq_fs_append_bytes(
-    ptr byte path,
-    ptr void data,
-    int64 len
-);
-
-extern "C" __cdecl int32 function nrq_fs_append_text(
-    ptr byte path,
-    ptr byte text,
-    int64 len
-);
 
 extern "C" __cdecl int32 function nrq_fs_list_dir_open(
     ptr byte path,
@@ -23590,155 +21501,21 @@ extern "C" __cdecl string function nrq_fs_list_dir_entry(ptr void list_handle, i
 
 extern "C" __cdecl void function nrq_fs_list_dir_free(ptr void list_handle);
 
-extern "C" __cdecl int32 function nrq_fs_current_dir(ptr ptr void out_path);
-
-extern "C" __cdecl int32 function nrq_fs_stats(
-    ptr byte path,
-    ptr int64 out_size,
-    ptr int64 out_modified_ms,
-    ptr int64 out_created_ms,
-    ptr int32 out_attributes
-);
-
-extern "C" __cdecl int32 function nrq_fs_modified_time(
-    ptr byte path,
-    ptr int64 out_ms
-);
-
-extern "C" __cdecl int32 function nrq_fs_set_readonly(
-    ptr byte path,
-    int32 readonly
-);
-
-extern "C" __cdecl int32 function nrq_fs_error_message(
-    int32 code,
-    ptr ptr void out_str
-);
-
-extern "C" __cdecl int32 function nrq_fs_temp_dir(ptr ptr void out_path);
-
-extern "C" __cdecl int32 function nrq_fs_create_temp_file(
-    ptr byte prefix,
-    ptr byte suffix,
-    ptr ptr void out_path
-);
-
-extern "C" __cdecl int32 function nrq_fs_create_temp_dir(
-    ptr byte prefix,
-    ptr ptr void out_path
-);
-
-extern "C" __cdecl int32 function nrq_fs_open(
-    ptr byte path,
-    int32 mode,
-    ptr ptr void out_file
-);
-
-extern "C" __cdecl int32 function nrq_fs_file_read_chunk(
-    ptr void file,
-    int64 max_bytes,
-    ptr ptr void out_data,
-    ptr int64 out_len
-);
-
-extern "C" __cdecl int32 function nrq_fs_file_write(
-    ptr void file,
-    ptr byte data,
-    int64 len
-);
-
-extern "C" __cdecl int32 function nrq_fs_file_seek(
-    ptr void file,
-    int64 offset,
-    int32 origin,
-    ptr int64 out_pos
-);
-
-extern "C" __cdecl int32 function nrq_fs_file_tell(
-    ptr void file,
-    ptr int64 out_pos
-);
-
-extern "C" __cdecl int32 function nrq_fs_file_size(
-    ptr void file,
-    ptr int64 out_size
-);
-
-extern "C" __cdecl int32 function nrq_fs_file_flush(ptr void file);
-
-extern "C" __cdecl int32 function nrq_fs_file_close(ptr void file);
-
-// Metadata for one filesystem entry. `attributes` is a portable bit mask:
-// 1 read-only, 2 hidden, 4 system, 8 directory, 16 archive, 32 reparse point
-// (symlink or junction). Times are Unix milliseconds; directories report 0
-// for `size`.
-public struct FileMetadata {
-    public int64 size;
-    public int64 modified_time_ms;
-    public int64 created_time_ms;
-    public int attributes;
-// One entry returned by `walk`. `path` is the joined path under the walk root;
-// `kind` is `type_file()` (1) or `type_directory()` (2). Directory reparse
-// points are reported but not descended into.
-public struct WalkEntry {
-    public string_owned path;
-    public int kind;
-// File type values returned by `file_type` and stored in `WalkEntry.kind`.
-public int function type_file() {
-
-public int function type_directory() {
-
-// Portable metadata attribute bits.
-public int function attribute_readonly() {
-
-public int function attribute_hidden() {
-
-public int function attribute_system() {
-
-public int function attribute_directory() {
-
-public int function attribute_archive() {
-
-public int function attribute_reparse_point() {
-
-// Streaming open-mode flags for `File.open` and `File.create`.
-// READ, WRITE and APPEND grant access (at least one is required). CREATE opens
-// an existing file without truncating it or makes a new one. TRUNCATE discards
-// existing contents. EXCLUSIVE combined with CREATE fails when the path exists.
-public int function open_read() {
-
-public int function open_write() {
-
-public int function open_append() {
-
-public int function open_create() {
-
-public int function open_truncate() {
-
-public int function open_exclusive() {
-
-// Seek origins for `File.seek`.
-public int function seek_begin() {
-
-public int function seek_current() {
-
-public int function seek_end() {
-
-// Reads all bytes of `path` into a CDMM-owned `List<uint8>`. This loads the
-// whole file; use `File.read_chunk` when the file may be large.
+// Opens path in binary mode ("rb"), reads all bytes, and returns a CDMM-owned
+// List<uint8> wrapped in Result. The temporary C read buffer is always
+// released before returning.
 public result.Result<list.List<uint8>, int> function read_bytes(string path) {
 
-// Writes all bytes from `data` to `path`, creating or truncating the file.
-// Returns the number of bytes written.
+// Writes all bytes from data to path in binary mode ("wb").
 public result.Result<int, int> function write_bytes(
     string path,
     borrow ptr list.List<uint8> data
 ) {
 
-// Returns true when `path` exists.
+// Returns true when path exists and can be opened for binary reading.
 public bool function exists(string path) {
 
-// Queries the exact byte size of `path`.
+// Queries the exact byte size of path in binary mode.
 public result.Result<int64, int> function file_size(string path) {
 
 // Reads a UTF-8 text file into a CDMM-owned `string_owned`.
@@ -23746,16 +21523,6 @@ public result.Result<string_owned, int> function read_text(string path) {
 
 // Writes UTF-8 text to `path`, creating or truncating the file.
 public result.Result<bool, int> function write_text(string path, string content) {
-
-// Appends UTF-8 text to `path`, creating the file when it does not exist.
-public result.Result<bool, int> function append_text(string path, string content) {
-
-// Appends all bytes from `data` to `path`, creating the file when absent.
-// Returns the number of bytes appended.
-public result.Result<int, int> function append_bytes(
-    string path,
-    borrow ptr list.List<uint8> data
-) {
 
 // Returns true when `path` exists and is a regular file (not a directory).
 public bool function is_file(string path) {
@@ -23766,220 +21533,20 @@ public bool function is_dir(string path) {
 // Creates a single directory at `path`.
 public result.Result<bool, int> function create_dir(string path) {
 
-// Recursively creates `path` and all missing parent directories. Existing
-// directories along the path are accepted; a file in the path is an error.
+// Recursively creates `path` and all missing parent directories.
 public result.Result<bool, int> function create_dir_all(string path) {
 
-// Removes a file at `path`. A read-only file is not removed; clear the
-// attribute first with `set_readonly(path, false)`.
+// Removes a file at `path`.
 public result.Result<bool, int> function remove_file(string path) {
 
 // Removes an empty directory at `path`.
 public result.Result<bool, int> function remove_dir(string path) {
 
-// Recursively removes directory `path` and all of its contents. Read-only
-// entries are made writable for removal; directory reparse points are removed
-// as links and never traversed.
-public result.Result<bool, int> function remove_dir_all(string path) {
-
 // Renames or moves `src` to `dst`, replacing an existing target file.
 public result.Result<bool, int> function rename(string src, string dst) {
 
-// Copies file `src` to `dst`. When `overwrite` is false an existing destination
-// is an error; when true it is replaced.
-public result.Result<bool, int> function copy_file(
-    string src,
-    string dst,
-    bool overwrite
-) {
-
-// Moves or renames file `src` to `dst` with an explicit overwrite policy.
-public result.Result<bool, int> function move_file(
-    string src,
-    string dst,
-    bool overwrite
-) {
-
-// Retrieves metadata for `path` (size, timestamps, attributes).
-public result.Result<FileMetadata, int> function metadata(string path) {
-
-// Retrieves only the last-write time of `path` as Unix milliseconds. The
-// legacy compiler intrinsic `fs.modified_time` returns a raw int64 for older
-// code; this Result-based wrapper is named `modified_time_ms` so both can
-// coexist.
-public result.Result<int64, int> function modified_time_ms(string path) {
-
-// Sets or clears the read-only attribute of `path`.
-public result.Result<bool, int> function set_readonly(string path, bool readonly) {
-
-// Identifies the entry type at `path`: `type_file()` (1) or `type_directory()`
-// (2). A missing path or an error returns `Err(Win32 code)`.
-public result.Result<int, int> function file_type(string path) {
-
-// Returns a human-readable message for a Win32 error code.
-public string_owned function error_message(int code) {
-
-// Lists directory entry names in `path` (excluding `.` and `..`), sorted by
-// UTF-8 byte order.
+// Lists directory entry names in `path` (excluding `.` and `..`).
 public result.Result<list.List<string_owned>, int> function list_dir(string path) {
-
-// Returns the process working directory.
-public result.Result<string_owned, int> function current_dir() {
-
-// Returns the system temporary directory without a trailing separator.
-public result.Result<string_owned, int> function temp_dir() {
-
-// Creates a uniquely named empty file under the system temporary directory.
-// `prefix` and `suffix` must not contain path separators or characters that
-// are reserved in Windows filenames. The caller owns and must remove the file.
-public result.Result<string_owned, int> function create_temp_file(
-    string prefix,
-    string suffix
-) {
-
-// Creates a uniquely named empty directory under the system temporary
-// directory. The caller owns it and must remove it.
-public result.Result<string_owned, int> function create_temp_dir(string prefix) {
-
-// Owned streaming handle for one open file. `Drop` closes an unclosed handle.
-// `read_chunk` returns an empty list at end of file; `write_text` and
-// `write_bytes` write all bytes at the current position (at the end for
-// handles opened with `open_append`). After `close`, other operations return
-// `Err(6)` (invalid handle).
-public class File {
-    // Opens `path` with the bitwise OR of the `open_*` mode flags.
-    public static function open(string path, int mode) -> result.Result<File, int> {
-    // Convenience opener for reading an existing file.
-    public static function open_existing(string path) -> result.Result<File, int> {
-    public bool function is_open() {
-    // Reads up to `max_bytes` bytes from the current position. An empty list
-    // means end of file; `Err(code)` reports a failure.
-    public result.Result<list.List<uint8>, int> function read_chunk(int max_bytes) {
-    // Writes every byte of `data` at the current position (or at the end for
-    // append handles). Returns the number of bytes written.
-    public result.Result<int, int> function write_bytes(
-        borrow ptr list.List<uint8> data
-    ) {
-    // Writes all UTF-8 bytes of `text` at the current position.
-    public result.Result<int, int> function write_text(string text) {
-    // Flushes OS buffers for the handle.
-    public result.Result<bool, int> function flush() {
-    // Moves the file pointer and returns the new absolute offset. `origin` is
-    // one of `seek_begin()`, `seek_current()` or `seek_end()`.
-    public result.Result<int64, int> function seek(int64 offset, int origin) {
-    // Returns the current absolute file offset.
-    public result.Result<int64, int> function tell() {
-    // Returns the current byte size of the open file.
-    public result.Result<int64, int> function size() {
-    // Closes the handle. Calling `close` again is harmless and returns
-    // `Ok(true)`. `Drop` calls the runtime close if the handle is still open.
-    public result.Result<bool, int> function close() {
-impl Drop for File {
-    void function drop() {
-// Recursive walk helper. Appends entries in sorted depth-first order.
-result.Result<bool, int> function walk_visit(
-    string directory,
-    borrow mut ptr list.List<WalkEntry> out
-) {
-
-// Recursively lists every entry below `root` in deterministic sorted
-// depth-first order. `root` itself is not included. Directory reparse points
-// (symlinks and junctions) are reported as entries but are not descended into,
-// which prevents cycles. Returns `Err(code)` on the first listing or metadata
-// failure.
-public result.Result<list.List<WalkEntry>, int> function walk(string root) {
-```
-
-### `lib/std/glob.nrqba`
-
-> 158 lines.
-
-```nirqoba
-module glob;
-
-import list;
-
-import result;
-
-import string;
-
-// Wildcard matching and filesystem globbing for Windows paths.
-//
-// Patterns accept `/` and `\` as equivalent separators. Inside one path
-// component, `*` matches zero or more characters and `?` matches exactly one
-// Unicode code point. A component that is exactly `**` matches zero or more
-// complete directory components, so `src/**/*.nrqba` matches both
-// `src/app.nrqba` and `src/sub/deep/leaf.nrqba`. Matching literals is ASCII
-// case-insensitive; non-ASCII text compares exactly. Character classes such as
-// `[a-z]` are not special and are matched literally.
-//
-// Hidden entries - names beginning with `.` or carrying the Windows hidden
-// attribute - are skipped by wildcard components (`*`, `?`) and by `**`
-// unless `include_hidden` is true or a wildcard component itself begins with
-// `.`. A literal component that names an entry explicitly still matches hidden
-// entries, so absolute paths through directories such as `AppData` work.
-// Glob results use `/` separators, are sorted by UTF-8 byte order, are free of
-// duplicates across overlapping patterns, and keep the relative or absolute
-// form of the pattern. Missing roots and unreadable directories produce no
-// entries rather than an error. Traversal is pattern-driven and shares one
-// directory-listing cache across all patterns in a request.
-//
-// Errors are `Err(87)` for an empty or invalid pattern (including `..`
-// components, drive-relative patterns and wildcards in a UNC server/share
-// root) and `Err(8)` when a request cannot be allocated.
-extern "C" __cdecl int32 function nrq_glob_match(ptr byte pattern, ptr byte path);
-
-extern "C" __cdecl ptr void function nrq_glob_request_create(int32 include_hidden);
-
-extern "C" __cdecl int32 function nrq_glob_request_add_pattern(
-    ptr void request,
-    ptr byte pattern
-);
-
-extern "C" __cdecl int32 function nrq_glob_request_add_exclude(
-    ptr void request,
-    ptr byte pattern
-);
-
-extern "C" __cdecl int32 function nrq_glob_request_run(ptr void request);
-
-extern "C" __cdecl int64 function nrq_glob_request_count(ptr void request);
-
-extern "C" __cdecl string function nrq_glob_request_entry(
-    ptr void request,
-    int64 index
-);
-
-extern "C" __cdecl void function nrq_glob_request_free(ptr void request);
-
-// Lexical match of `path` against `pattern` without touching the filesystem.
-// Follows the wildcard, `**`, separator and dot-prefix hidden rules described
-// above; the Windows hidden attribute is not visible to a pure path match.
-public bool function matches(string pattern, string path) {
-
-result.Result<list.List<string_owned>, int> function finish_request(ptr void request) {
-
-// Finds entries matching one pattern. Returns owned result paths or `Err(code)`
-// for an invalid pattern or allocation failure.
-public result.Result<list.List<string_owned>, int> function glob(string pattern) {
-
-// Finds entries matching one pattern while rejecting results matched by any
-// pattern in `excludes`. Exclusions use the same wildcard grammar; relative
-// exclusions match relative results directly and match a suffix of absolute
-// results.
-public result.Result<list.List<string_owned>, int> function glob_excluding(
-    string pattern,
-    borrow ptr list.List<string_owned> excludes
-) {
-
-// Finds entries matching any pattern in `patterns`, excludes results matched by
-// `excludes`, and optionally includes hidden entries. All patterns share one
-// traversal cache and the combined result is sorted and duplicate-free.
-public result.Result<list.List<string_owned>, int> function glob_many(
-    borrow ptr list.List<string_owned> patterns,
-    borrow ptr list.List<string_owned> excludes,
-    bool include_hidden
-) {
 ```
 
 ### `lib/std/image/image.nrqba`
@@ -24055,20 +21622,16 @@ public class Image {
 
 ### `lib/std/json.nrqba`
 
-> 1048 lines.
+> 933 lines.
 
 ```nirqoba
 module json;
-
-import fs;
 
 import list;
 
 import result;
 
 import string;
-
-import text_codec;
 
 // Pure-Nirqoba RFC 8259 JSON parser, CDMM-safe arena document model,
 // programmatic builder/mutator, and compact/pretty serializer.
@@ -24103,9 +21666,6 @@ public class JsonDocument {
     public int32 function make_null() {
     public int32 function make_bool(bool value) {
     public int32 function make_number(double value) {
-    // Adds an integer number node. The value stays exact as `int64` through
-    // parsing, access and serialization (unlike `make_number`, which stores a
-    // binary floating-point value).
     public int32 function make_int(int64 value) {
     public int32 function make_string(string value) {
     public int32 function make_array() {
@@ -24117,17 +21677,11 @@ public class JsonDocument {
     public bool function is_null(int32 id) {
     public bool function is_bool(int32 id) {
     public bool function is_number(int32 id) {
-    // True when the number node was stored as an exact integer (an integer
-    // literal that fits in `int64`, or a node created with `make_int`).
-    public bool function is_integer(int32 id) {
     public bool function is_string(int32 id) {
     public bool function is_array(int32 id) {
     public bool function is_object(int32 id) {
     public bool function as_bool(int32 id) {
     public double function as_number(int32 id) {
-    // Reads the number as `int64`. Exact integers keep their full 64-bit
-    // value; fractional numbers truncate toward zero and fall outside the
-    // range become 0 on overflow (use `as_number` for floating-point values).
     public int64 function as_int(int32 id) {
     public string function as_string(int32 id) {
     public int32 function len(int32 id) {
@@ -24136,14 +21690,20 @@ public class JsonDocument {
     public string function entry_key(int32 id) {
     public int32 function get(int32 obj_id, string key) {
     public bool function has_key(int32 obj_id, string key) {
-    // Removes the property named `key` from object `obj_id`. Returns true when
-    // the property existed. The removed node stays in the document pool but is
-    // no longer reachable from any container.
-    public bool function object_remove(int32 obj_id, string key) {
     public int32 function at(int32 container_id, int32 index) {
     public string function key_at(int32 obj_id, int32 index) {
     public int32 function value_at(int32 obj_id, int32 index) {
-public const int32 JSON_DEFAULT_MAX_DEPTH = 128;
+const int32 JSON_MAX_DEPTH = 128;
+
+// 255-byte lookup table covering byte values 0x01..0xFF for pure-Nirqoba UTF-8
+// encoding of `\uXXXX` escapes (including UTF-16 surrogate pairs).
+const string JSON_BYTE_TABLE = "\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x20\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f\x30\x31\x32\x33\x34\x35\x36\x37\x38\x39\x3a\x3b\x3c\x3d\x3e\x3f\x40\x41\x42\x43\x44\x45\x46\x47\x48\x49\x4a\x4b\x4c\x4d\x4e\x4f\x50\x51\x52\x53\x54\x55\x56\x57\x58\x59\x5a\x5b\x5c\x5d\x5e\x5f\x60\x61\x62\x63\x64\x65\x66\x67\x68\x69\x6a\x6b\x6c\x6d\x6e\x6f\x70\x71\x72\x73\x74\x75\x76\x77\x78\x79\x7a\x7b\x7c\x7d\x7e\x7f\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8a\x8b\x8c\x8d\x8e\x8f\x90\x91\x92\x93\x94\x95\x96\x97\x98\x99\x9a\x9b\x9c\x9d\x9e\x9f\xa0\xa1\xa2\xa3\xa4\xa5\xa6\xa7\xa8\xa9\xaa\xab\xac\xad\xae\xaf\xb0\xb1\xb2\xb3\xb4\xb5\xb6\xb7\xb8\xb9\xba\xbb\xbc\xbd\xbe\xbf\xc0\xc1\xc2\xc3\xc4\xc5\xc6\xc7\xc8\xc9\xca\xcb\xcc\xcd\xce\xcf\xd0\xd1\xd2\xd3\xd4\xd5\xd6\xd7\xd8\xd9\xda\xdb\xdc\xdd\xde\xdf\xe0\xe1\xe2\xe3\xe4\xe5\xe6\xe7\xe8\xe9\xea\xeb\xec\xed\xee\xef\xf0\xf1\xf2\xf3\xf4\xf5\xf6\xf7\xf8\xf9\xfa\xfb\xfc\xfd\xfe\xff";
+
+const string JSON_HEX_DIGITS = "0123456789abcdef";
+
+void function append_byte(borrow mut ptr byte sb, int b) {
+
+void function append_utf8_codepoint(borrow mut ptr byte sb, int cp) {
 
 struct ParseState {
     public int pos;
@@ -24151,7 +21711,6 @@ struct ParseState {
     public int32 line;
     public int32 col;
     public int32 depth;
-    public int32 max_depth;
     public bool failed;
     public int32 err_line;
     public int32 err_col;
@@ -24162,9 +21721,13 @@ char function advance_char(string src, borrow mut ptr ParseState st) {
 
 void function skip_ws(string src, borrow mut ptr ParseState st) {
 
+int function hex_digit_val(char c) {
+
 int function parse_hex4(string src, borrow mut ptr ParseState st) {
 
 string_owned function parse_raw_string(string src, borrow mut ptr ParseState st) {
+
+bool function is_digit(char c) {
 
 int32 function parse_number(string src, borrow mut ptr ParseState st, borrow mut ptr JsonDocument doc) {
 
@@ -24173,19 +21736,7 @@ bool function match_literal(string src, borrow mut ptr ParseState st, string lit
 int32 function parse_value(string src, borrow mut ptr ParseState st, borrow mut ptr JsonDocument doc) {
 
 // Parses a complete RFC 8259 JSON document, reporting line/column on error.
-// Input must be valid UTF-8. Nesting deeper than 128 containers is rejected.
 public result.Result<JsonDocument, JsonError> function parse(string input) {
-
-// Parses a complete JSON document with an explicit nesting limit. A limit
-// below 1 is raised to 1.
-public result.Result<JsonDocument, JsonError> function parse_with_depth(
-    string input,
-    int32 max_depth
-) {
-
-// Reads a UTF-8 JSON file and parses it. A file read failure is returned as a
-// `JsonError` at line 1, column 1 with the filesystem error code in the text.
-public result.Result<JsonDocument, JsonError> function parse_file(string path) {
 
 void function append_escaped_string(borrow mut ptr byte sb, string text) {
 
@@ -24198,14 +21749,6 @@ void function write_node(
     int32 indent,
     int32 level
 ) {
-
-// True when every number reachable from `node_id` is finite.
-bool function node_is_serializable(borrow mut ptr JsonDocument doc, int32 node_id) {
-
-// Serializes the document root as compact JSON, rejecting non-finite numbers
-// (NaN and Infinity are not RFC 8259 values) and invalid UTF-8 in strings or
-// keys. Returns `Err` with line 0 and column 0 for either problem.
-public result.Result<string_owned, JsonError> function try_stringify(borrow mut ptr JsonDocument doc) {
 
 // Serializes a specific node within `doc` as compact RFC 8259 JSON.
 public string_owned function stringify_node(borrow mut ptr JsonDocument doc, int32 node_id) {
@@ -24449,108 +21992,40 @@ T function option_unwrap_or<T>(Option<T> value, T fallback) {
 
 ### `lib/std/path.nrqba`
 
-> 678 lines.
+> 304 lines.
 
 ```nirqoba
 module path;
 
 import list;
 
-import result;
-
 import string;
 
-// Pure lexical path manipulation for Windows paths. Both `/` and `\` are
-// accepted as separators on input; functions preserve the separator style of
-// the input where they return slices, while `normalize` emits `/` separators.
-// Text is UTF-8 and never interpreted as a byte encoding, so spaces and
-// Unicode names pass through unchanged.
-//
-// Normalization is lexical only. It resolves `.` and `..`, collapses
-// redundant separators, and preserves drive/UNC roots without touching the
-// filesystem. It does not resolve links, junctions, 8.3 short names, case, or
-// whether a path exists; those require filesystem operations (see `fs`).
-// `absolute` additionally queries the process working directory, but it still
-// does not canonicalize links or check existence.
-extern "C" __cdecl int32 function nrq_fs_current_dir(ptr ptr void out_path);
-
-extern "C" __cdecl string function nrq_fs_cstr_view(ptr void buf);
-
-extern "C" __cdecl void function nrq_fs_free_bytes(ptr void data);
-
+// Pure-Nirqoba filesystem path manipulation supporting both `/` and `\`
+// separators and Windows drive prefixes (`C:\`, `C:/`).
 bool function is_sep(char c) {
 
 bool function is_ascii_alpha(char c) {
 
 bool function has_drive_prefix(string p) {
 
-// Returns the index just past the UNC server/share root (`\\server\share` or
-// `\\server`), or -1 when `p` is not a UNC path. Accepts `/` and `\`.
-int function unc_root_end(string p) {
-
-// Returns true when `p` starts with a UNC prefix (`\\server\share`).
-public bool function is_unc(string p) {
-
-// Returns true when `p` is rooted: a UNC path, a drive-absolute path
-// (`C:\` or `C:/`), or a path starting with a separator (`\foo`, `/foo`).
-// Drive-relative paths such as `C:foo` return false.
+// Returns true when `p` starts with `/`, `\`, or a Windows drive root (`C:\` / `C:/`).
 public bool function is_absolute(string p) {
 
-// Returns the drive prefix (`C:`) for a drive-lettered path, or an empty
-// string for UNC, root-relative and plain relative paths. The letter keeps its
-// original case.
-public string_owned function drive(string p) {
-
-// Joins two path segments with `/`. If `b` is rooted, returns a copy of `b`;
-// an empty `a` or `b` is handled without adding a separator.
+// Joins two path segments. If `b` is absolute, returns a copy of `b`.
 public string_owned function join(string a, string b) {
 
-// Joins every component from left to right using `join`; each rooted
-// component resets the accumulated path, matching Windows path-combine rules.
-public string_owned function join_all(borrow ptr list.List<string_owned> parts) {
-
-// Normalizes a path lexically: maps separators to `/`, collapses repeated
-// separators, resolves `.` and `..` without escaping a drive or UNC share
-// root, and keeps leading `..` segments on relative paths. Empty input yields
-// `.`. Drive roots normalize to `C:/`; UNC roots keep `//server/share`.
+// Normalizes separators to `/`, collapses redundant separators, and resolves `.` and `..`.
 public string_owned function normalize(string p) {
-
-// Returns the length of the root prefix of a normalized path, including a
-// trailing separator for drive and root-relative paths.
-int function normalized_root_len(string normalized) {
-
-// Returns the canonical root portion of an absolute-looking path without a
-// trailing separator (`C:` for drive paths, `//server/share` for UNC). Used
-// only by `absolute` to combine root-relative input with the current root.
-string_owned function root_prefix(string p) {
-
-bool function ascii_ieq(string a, string b) {
-
-list.List<string_owned> function path_components(string normalized, int start) {
-
-result.Result<string_owned, int> function current_directory() {
-
-// Resolves `p` against the current working directory and normalizes it
-// lexically. Rooted inputs are normalized without touching the filesystem;
-// root-relative inputs (`\foo`, `/foo`) attach the current drive or UNC share
-// root; drive-relative inputs (`C:foo`) attach the current directory when its
-// drive matches, otherwise return `Err(87)`. The result is not canonicalized:
-// links, junctions and `..` through links are not resolved. Returns
-// `Err(code)` only when the current directory cannot be queried or a
-// drive-relative path names another drive.
-public result.Result<string_owned, int> function absolute(string p) {
 
 int function trimmed_end(string p) {
 
 int function last_sep_before(string p, int end) {
 
-// Returns the parent directory of `p`, or `.` when `p` has no directory
-// prefix. Drive roots and UNC share roots return themselves; a trailing
-// separator is removed from ordinary results.
+// Returns the parent directory of `p`, or `"."` when `p` has no directory prefix.
 public string_owned function dirname(string p) {
 
 // Returns the final path component of `p` (excluding trailing separators).
-// Roots such as `C:/` and `//server/share` have no basename and return `""`.
 public string_owned function basename(string p) {
 
 int function extension_dot_in_slice(string p, int start, int end) {
@@ -24563,271 +22038,8 @@ public string_owned function stem(string p) {
 // Returns the file extension without the leading `.`, or `""` when absent.
 public string_owned function extension(string p) {
 
-// Returns `p` with its extension replaced by `ext` (or stripped when `ext` is
-// empty). A leading `.` in `ext` is accepted and removed.
+// Returns `p` with its extension replaced by `ext` (or stripped when `ext` is empty).
 public string_owned function with_extension(string p, string ext) {
-
-// Computes a lexical relative path from directory `base` to `path`. Both
-// arguments must be rooted (drive-absolute, UNC or root-relative) and share
-// the same drive or UNC root; otherwise returns `Err(87)`. Components are
-// compared ASCII case-insensitively (matching common Windows spelling
-// differences) without Unicode case folding. The result uses `/` separators
-// and is `.` when the paths are equal. `base` is always treated as a
-// directory. No filesystem or link resolution is performed.
-public result.Result<string_owned, int> function relative(string path_value, string base) {
-```
-
-### `lib/std/process.nrqba`
-
-> 474 lines.
-
-```nirqoba
-module process;
-
-import list;
-
-import result;
-
-import string;
-
-// Process execution backed by the Windows runtime.
-//
-// A `Command` describes an executable, its arguments, working directory,
-// environment and standard-stream modes. `spawn` launches it directly with
-// CreateProcessW; no shell is involved unless the program itself is a shell.
-// Arguments reach the child as one quoted argv-style command line, so spaces,
-// Unicode and shell metacharacters in an argument are not interpreted.
-//
-// Stdio is configured per stream with `stream_stdin()`, `stream_stdout()` or
-// `stream_stderr()` and one of `stdio_inherit()` (default), `stdio_pipe()` or
-// `stdio_null()`. Piped stdout and stderr are drained by runtime reader threads
-// into independent buffers, so capturing both streams or writing large amounts
-// of output does not deadlock. Piped stdin must be fed with `write_stdin` /
-// `write_stdin_text` and ended with `close_stdin` so a child reading to EOF can
-// finish.
-//
-// Ownership: `Command` and `Process` own one runtime handle each. `Drop`
-// releases them; dropping a `Process` still running terminates and reaps it
-// first. Captured output and the exit status stay readable after `close` until
-// the `Process` value itself is dropped. Errors are Win32 error codes, or 259
-// (still active) when `exit_status` is called on a running process.
-//
-// Platform contract: future non-Windows backends must preserve direct
-// execution without a shell, argv quoting, independent stream capture, a
-// case-insensitive environment contract where the platform uses one, explicit
-// working-directory and stdin redirection, wait/status/terminate, and cleanup
-// on drop. Error codes are platform codes documented per backend.
-extern "C" __cdecl int32 function nrq_process_command_create(ptr byte program, ptr ptr void out_command);
-
-extern "C" __cdecl int32 function nrq_process_command_add_arg(ptr void command, ptr byte arg);
-
-extern "C" __cdecl int32 function nrq_process_command_set_working_directory(
-    ptr void command,
-    ptr byte directory
-);
-
-extern "C" __cdecl void function nrq_process_command_set_inherit_environment(
-    ptr void command,
-    int32 inherit
-);
-
-extern "C" __cdecl int32 function nrq_process_command_set_env(
-    ptr void command,
-    ptr byte name,
-    ptr byte value
-);
-
-extern "C" __cdecl int32 function nrq_process_command_remove_env(
-    ptr void command,
-    ptr byte name
-);
-
-extern "C" __cdecl int32 function nrq_process_command_set_stdio(
-    ptr void command,
-    int32 stream,
-    int32 mode
-);
-
-extern "C" __cdecl void function nrq_process_command_free(ptr void command);
-
-extern "C" __cdecl int32 function nrq_process_spawn(ptr void command, ptr ptr void out_process);
-
-extern "C" __cdecl int32 function nrq_process_wait(ptr void process);
-
-extern "C" __cdecl int32 function nrq_process_status(
-    ptr void process,
-    ptr int32 out_running,
-    ptr int64 out_code,
-    ptr int32 out_abnormal
-);
-
-extern "C" __cdecl int32 function nrq_process_is_running(ptr void process);
-
-extern "C" __cdecl int32 function nrq_process_terminate(
-    ptr void process,
-    ptr int32 out_requested
-);
-
-extern "C" __cdecl int32 function nrq_process_write_stdin(
-    ptr void process,
-    ptr byte data,
-    int64 len
-);
-
-extern "C" __cdecl int32 function nrq_process_close_stdin(ptr void process);
-
-extern "C" __cdecl int32 function nrq_process_stdout_bytes(
-    ptr void process,
-    ptr ptr void out_data,
-    ptr int64 out_len
-);
-
-extern "C" __cdecl int32 function nrq_process_stderr_bytes(
-    ptr void process,
-    ptr ptr void out_data,
-    ptr int64 out_len
-);
-
-extern "C" __cdecl int32 function nrq_process_stdout_text(
-    ptr void process,
-    ptr ptr void out_str
-);
-
-extern "C" __cdecl int32 function nrq_process_stderr_text(
-    ptr void process,
-    ptr ptr void out_str
-);
-
-extern "C" __cdecl uint8 function nrq_process_byte_at(ptr void data, int64 index);
-
-extern "C" __cdecl string function nrq_process_cstr_view(ptr void buf);
-
-extern "C" __cdecl void function nrq_process_free_bytes(ptr void data);
-
-extern "C" __cdecl int32 function nrq_process_close(ptr void process);
-
-extern "C" __cdecl void function nrq_process_free(ptr void process);
-
-extern "C" __cdecl int32 function nrq_process_current_executable(ptr ptr void out_path);
-
-extern "C" __cdecl int32 function nrq_process_error_message(
-    int32 code,
-    ptr ptr void out_str
-);
-
-// Final status of an exited process. `code` is the OS exit code widened to 64
-// bits; `success` is true only when `code` is 0; `abnormal` is true when the
-// code has the high bit set (for example 0xC0000005 for an access violation).
-public struct ExitStatus {
-    public int64 code;
-    public bool success;
-    public bool abnormal;
-// Stdio mode values for `Command.set_stdio`.
-public int function stdio_inherit() {
-
-public int function stdio_pipe() {
-
-public int function stdio_null() {
-
-// Stream selector values for `Command.set_stdio`.
-public int function stream_stdin() {
-
-public int function stream_stdout() {
-
-public int function stream_stderr() {
-
-// Builder for one executable invocation. A command can be spawned more than
-// once; the builder itself does not own any spawned process.
-public class Command {
-    // Creates a command for executable `program`. `program` can be an absolute
-    // path, a relative path with a separator, or a bare executable name that
-    // Windows resolves through its standard search order. Returns `Err(87)` for
-    // an empty program and `Err(8)` when allocation fails.
-    public static function new(string program) -> result.Result<Command, int> {
-    // Appends one argument. Empty strings, spaces, quotes and backslashes are
-    // preserved by the runtime's quoting rules.
-    public result.Result<bool, int> function arg(string argument) {
-    // Appends every argument in `values` in list order. On the first failure
-    // the arguments added so far stay in the builder.
-    public result.Result<bool, int> function args(borrow ptr list.List<string_owned> values) {
-    // Sets the child's working directory. An empty string clears the setting,
-    // so the child inherits the parent's current directory. The runtime maps
-    // `/` to `\` and accepts Unicode paths.
-    public result.Result<bool, int> function working_directory(string directory) {
-    // Chooses whether the child starts from a copy of the current process
-    // environment (true, the default) or from an empty environment (false).
-    // Set/remove operations are applied in call order on top of this base.
-    public void function inherit_environment(bool inherit) {
-    // Sets `name` to `value` in the child environment only. The parent process
-    // environment is not changed. Names must be non-empty and contain no `=`;
-    // values may be empty or Unicode. Returns `Err(87)` for an invalid name.
-    public result.Result<bool, int> function set_env(string name, string value) {
-    // Removes `name` from the child environment. Removing a name that the
-    // child would not otherwise have is harmless and succeeds.
-    public result.Result<bool, int> function remove_env(string name) {
-    // Sets one standard stream to `stdio_inherit()`, `stdio_pipe()` or
-    // `stdio_null()`. `stream` is `stream_stdin()`, `stream_stdout()` or
-    // `stream_stderr()`. Returns `Err(87)` for an out-of-range value.
-    public result.Result<bool, int> function set_stdio(int stream, int mode) {
-    // Launches the configured executable. Returns `Err(code)` when Windows
-    // cannot create the process, for example 2 (file not found), 3 (path not
-    // found), 267 or 193. This call does not wait for exit.
-    public result.Result<Process, int> function spawn() {
-impl Drop for Command {
-    void function drop() {
-// Handle to one spawned child process and its captured output.
-public class Process {
-    // Blocks until the child exits, then reaps it, closes its pipes and joins
-    // the reader threads. Returns `Ok(true)` on success or `Err(code)`. Safe
-    // to call again after the child exited.
-    public result.Result<bool, int> function wait() {
-    // Returns true while the child is still running, without blocking. A
-    // finished or closed process answers false.
-    public bool function is_running() {
-    // Non-blocking snapshot of the child status. Returns `Err(259)` (still
-    // active) while the process runs; after exit returns `Ok(ExitStatus)` with
-    // the final code, success flag and abnormal flag. An explicit terminate
-    // reports code 1 with `success` and `abnormal` both false.
-    public result.Result<ExitStatus, int> function exit_status() {
-    // Requests termination of a running child with exit code 1. Returns
-    // `Ok(true)` when the request was sent and `Ok(false)` when the process had
-    // already ended. The call does not wait; use `wait` to reap.
-    public result.Result<bool, int> function terminate() {
-    // Sends all bytes of `data` to the child's stdin pipe. Returns the number
-    // written, or `Err(code)`; an unconfigured stdin answers `Err(6)`. A child
-    // that never reads can fill the pipe and block this call: close stdin or
-    // terminate the child when that can happen.
-    public result.Result<int, int> function write_stdin(borrow ptr list.List<uint8> data) {
-    // Sends all UTF-8 bytes of `text` to the child's stdin pipe. Returns the
-    // number of bytes written or `Err(code)`.
-    public result.Result<int, int> function write_stdin_text(string text) {
-    // Closes the child's stdin pipe so a reader reaches end of file. Calling
-    // it when stdin is not piped or already closed succeeds.
-    public result.Result<bool, int> function close_stdin() {
-    // Captured stdout as an owned UTF-8 string, including all bytes read so
-    // far while the child still runs. Empty when there is no piped output or
-    // the snapshot cannot be allocated.
-    public string_owned function stdout_text() {
-    // Captured stderr as an owned UTF-8 string; same rules as `stdout_text`.
-    public string_owned function stderr_text() {
-    // Captured stdout bytes as an owned copy. Returns `Ok` with an empty list
-    // when no output was captured, or `Err(code)` on failure.
-    public result.Result<list.List<uint8>, int> function stdout_bytes() {
-    // Captured stderr bytes as an owned copy; same rules as `stdout_bytes`.
-    public result.Result<list.List<uint8>, int> function stderr_bytes() {
-    // Releases the OS process, pipe and thread resources. If the child still
-    // runs it is terminated and reaped first. Status and captured output stay
-    // readable until the Process is dropped. Idempotent.
-    public result.Result<bool, int> function close() {
-impl Drop for Process {
-    void function drop() {
-// Returns the absolute path of the running executable as an owned UTF-8
-// string, or `Err(code)` on failure.
-public result.Result<string_owned, int> function current_executable() {
-
-// Returns a human-readable message for a Windows process error code as an
-// owned string; falls back to a generic message when allocation fails.
-public string_owned function error_message(int code) {
 ```
 
 ### `lib/std/random.nrqba`
@@ -25110,58 +22322,6 @@ class Terminal {
     public KeyEvent function poll_key() {
 ```
 
-### `lib/std/text_codec.nrqba`
-
-> 251 lines.
-
-```nirqoba
-module text_codec;
-
-// Internal text helpers shared by the structured-data modules (`json` and
-// `toml`). This module is an implementation detail; applications should use
-// the public serialization modules instead.
-//
-// The tables are byte lookup strings because the language exposes string
-// indexing as a `char` that carries one byte value. All callers work on UTF-8
-// byte positions and build output through `string_builder`.
-const string BYTE_TABLE = "\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x20\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f\x30\x31\x32\x33\x34\x35\x36\x37\x38\x39\x3a\x3b\x3c\x3d\x3e\x3f\x40\x41\x42\x43\x44\x45\x46\x47\x48\x49\x4a\x4b\x4c\x4d\x4e\x4f\x50\x51\x52\x53\x54\x55\x56\x57\x58\x59\x5a\x5b\x5c\x5d\x5e\x5f\x60\x61\x62\x63\x64\x65\x66\x67\x68\x69\x6a\x6b\x6c\x6d\x6e\x6f\x70\x71\x72\x73\x74\x75\x76\x77\x78\x79\x7a\x7b\x7c\x7d\x7e\x7f\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8a\x8b\x8c\x8d\x8e\x8f\x90\x91\x92\x93\x94\x95\x96\x97\x98\x99\x9a\x9b\x9c\x9d\x9e\x9f\xa0\xa1\xa2\xa3\xa4\xa5\xa6\xa7\xa8\xa9\xaa\xab\xac\xad\xae\xaf\xb0\xb1\xb2\xb3\xb4\xb5\xb6\xb7\xb8\xb9\xba\xbb\xbc\xbd\xbe\xbf\xc0\xc1\xc2\xc3\xc4\xc5\xc6\xc7\xc8\xc9\xca\xcb\xcc\xcd\xce\xcf\xd0\xd1\xd2\xd3\xd4\xd5\xd6\xd7\xd8\xd9\xda\xdb\xdc\xdd\xde\xdf\xe0\xe1\xe2\xe3\xe4\xe5\xe6\xe7\xe8\xe9\xea\xeb\xec\xed\xee\xef\xf0\xf1\xf2\xf3\xf4\xf5\xf6\xf7\xf8\xf9\xfa\xfb\xfc\xfd\xfe\xff";
-
-const string HEX_DIGITS = "0123456789abcdef";
-
-// Appends the single byte value `value` (1..255) to a string builder.
-public void function append_byte(borrow mut ptr byte sb, int value) {
-
-// Appends a Unicode scalar value as UTF-8. Values outside U+0001..U+10FFFF and
-// UTF-16 surrogate code points are ignored.
-public void function append_utf8_codepoint(borrow mut ptr byte sb, int cp) {
-
-// Value of one hexadecimal digit, or -1 when `c` is not a hex digit.
-public int function hex_value(char c) {
-
-public bool function is_digit(char c) {
-
-// Appends `code` as four lower-case hexadecimal digits.
-public void function append_hex4(borrow mut ptr byte sb, int code) {
-
-// Length of one well-formed UTF-8 sequence starting at `index`: 1..4 for a
-// valid sequence, or 0 when the bytes there are invalid.
-public int function valid_sequence_length(string s, int index) {
-
-bool function is_continuation(string s, int index) {
-
-// Validates that `s` is well-formed UTF-8 (no overlong forms, no surrogates,
-// no code points above U+10FFFF and no truncated sequences). Control bytes are
-// valid UTF-8 and are left to the format parser to accept or reject.
-public bool function valid_utf8(string s) {
-
-// Returns a valid UTF-8 copy of `s`. Well-formed sequences are copied
-// unchanged; every invalid byte is replaced by one U+FFFD code point.
-public string_owned function sanitize_utf8(string s) {
-
-// Appends `code` as eight lower-case hexadecimal digits.
-public void function append_hex8(borrow mut ptr byte sb, int code) {
-```
-
 ### `lib/std/time.nrqba`
 
 > 147 lines.
@@ -25220,324 +22380,6 @@ string_owned function pad_digits(int32 value, int width) {
 
 // Formats a UTC Unix millisecond timestamp as ISO-8601 (`YYYY-MM-DDTHH:MM:SS.sssZ`).
 public string_owned function format_iso8601(int64 ms) {
-```
-
-### `lib/std/toml.nrqba`
-
-> 2092 lines.
-
-```nirqoba
-module toml;
-
-import fs;
-
-import list;
-
-import result;
-
-import string;
-
-import text_codec;
-
-// Pure-Nirqoba TOML 1.0.0 parser, CDMM-safe node-pool document model and
-// deterministic serializer.
-//
-// The document uses the same flat node-pool design as `json.JsonDocument`:
-// every value lives at a stable 0-based `int32` handle in owned lists. Tables
-// and arrays link their children through first/next handles, so the model has
-// no recursive value layout and every owned string is released deterministically
-// when the document leaves scope.
-//
-// Numbers keep their TOML type: integers are exact signed 64-bit values and
-// floats are IEEE-754 doubles. Date/time nodes keep the validated source text
-// and expose parsed calendar components through `as_datetime`.
-public const int32 TOML_STRING = 1;
-
-public const int32 TOML_INTEGER = 2;
-
-public const int32 TOML_FLOAT = 3;
-
-public const int32 TOML_BOOL = 4;
-
-public const int32 TOML_DATETIME = 5;
-
-public const int32 TOML_LOCAL_DATETIME = 6;
-
-public const int32 TOML_LOCAL_DATE = 7;
-
-public const int32 TOML_LOCAL_TIME = 8;
-
-public const int32 TOML_ARRAY = 9;
-
-public const int32 TOML_TABLE = 10;
-
-public const int32 TOML_NONE = -1;
-
-public const int32 TOML_DEFAULT_MAX_DEPTH = 128;
-
-// Table metadata values. The parser uses these to enforce TOML's single
-// definition rules; builder-created tables start as EXPLICIT.
-const int32 TABLE_STATE_NONE = 0;
-
-const int32 TABLE_STATE_IMPLICIT = 1;
-
-const int32 TABLE_STATE_EXPLICIT = 2;
-
-const int32 TABLE_STATE_DOTTED = 3;
-
-const int32 TABLE_STATE_INLINE = 4;
-
-public struct TomlError {
-    public int32 line;
-    public int32 column;
-    public string_owned message;
-// Decoded calendar value for a TOML date/time node. Exactly one of `has_date`
-// and `has_time` may be false:
-//   offset date-time  has_date=true, has_time=true, has_offset=true
-//   local date-time   has_date=true, has_time=true, has_offset=false
-//   local date        has_date=true, has_time=false
-//   local time        has_date=false, has_time=true
-// `nanosecond` is the fractional second truncated or zero-padded to 9 digits.
-// `offset_minutes` is signed minutes east of UTC and is 0 when no offset exists.
-public struct TomlDateTime {
-    public int32 year;
-    public int32 month;
-    public int32 day;
-    public int32 hour;
-    public int32 minute;
-    public int32 second;
-    public int32 nanosecond;
-    public bool has_date;
-    public bool has_time;
-    public bool has_offset;
-    public int32 offset_minutes;
-int function digits_value(string s, int start, int count) {
-
-bool function is_leap_year(int year) {
-
-int function days_in_month(int year, int month) {
-
-// Parses one date/time token and fills `out`. Returns the matching TOML kind,
-// or TOML_NONE when the token is not a valid TOML date/time value. It accepts
-// exactly the four TOML forms: offset date-time, local date-time, local date
-// and local time. The `T` separator may be lower-case `t` or one space.
-int32 function parse_datetime_parts(string s, borrow mut ptr TomlDateTime out) {
-
-TomlDateTime function datetime_from_text(string raw) {
-
-// A parsed TOML document with one node pool. Lookups return node handles;
-// `TOML_NONE` (-1) marks a missing key or invalid handle.
-//
-// Ownership: `TomlDocument` owns every node and string in its pool. Copying a
-// handle does not copy the node. All handles stay valid until the document is
-// dropped. Table entries keep insertion order, so serialization is
-// deterministic.
-public class TomlDocument {
-    // Creates an empty document with a root table.
-    public static function create() -> TomlDocument {
-    public int32 function root() {
-    public void function set_root(int32 node_id) {
-    public int32 function node_count() {
-    int32 function alloc_node(int32 node_kind, bool bval, int ival, double fval, string sval) {
-    public int32 function make_string(string value) {
-    public int32 function make_integer(int64 value) {
-    public int32 function make_float(double value) {
-    public int32 function make_bool(bool value) {
-    // Creates a date/time node with pre-validated TOML text. Use one of the
-    // date/time kind constants; the parser uses this internally as well.
-    public int32 function make_datetime_text(int32 date_kind, string raw) {
-    public int32 function make_array() {
-    public int32 function make_aot_array() {
-    public int32 function make_table() {
-    public int32 function make_table_with_state(int32 state) {
-    public int32 function table_state(int32 id) {
-    public void function set_table_state(int32 id, int32 state) {
-    public bool function is_aot(int32 id) {
-    public bool function is_array_of_tables(int32 id) {
-    public bool function array_push(int32 arr_id, int32 child_id) {
-    public int32 function find_key(int32 table_id, string key) {
-    // Inserts a new key. Returns false when the key already exists, when the
-    // parent is not a table, or when a handle is invalid.
-    public bool function insert_key(int32 table_id, string key, int32 child_id) {
-    // Sets `key` in table `table_id`. An existing key keeps its position and
-    // receives the new value; a new key is appended. Returns false on a bad
-    // parent or child handle.
-    public bool function table_set(int32 table_id, string key, int32 child_id) {
-    // Removes `key` from table `table_id`. The node stays in the pool but is no
-    // longer reachable from the table.
-    public bool function table_remove(int32 table_id, string key) {
-    bool function valid_id(int32 id) {
-    public int32 function kind(int32 id) {
-    public bool function is_string(int32 id) {
-    public bool function is_integer(int32 id) {
-    public bool function is_float(int32 id) {
-    public bool function is_bool(int32 id) {
-    public bool function is_datetime(int32 id) {
-    public bool function is_array(int32 id) {
-    public bool function is_table(int32 id) {
-    public string function as_string(int32 id) {
-    // Raw text of a string or date/time node, or "" for other kinds.
-    public string function text_of(int32 id) {
-    public int64 function as_integer(int32 id) {
-    public double function as_float(int32 id) {
-    public bool function as_bool(int32 id) {
-    public TomlDateTime function as_datetime(int32 id) {
-    public int32 function len(int32 id) {
-    public int32 function first_child_of(int32 id) {
-    public int32 function last_child_of(int32 id) {
-    public int32 function next_sibling_of(int32 id) {
-    public string function entry_key(int32 id) {
-    public int32 function get(int32 table_id, string key) {
-    public bool function has_key(int32 table_id, string key) {
-    public int32 function at(int32 container_id, int32 index) {
-    public string function key_at(int32 table_id, int32 index) {
-struct ParseState {
-    public int pos;
-    public int len;
-    public int32 line;
-    public int32 col;
-    public int32 depth;
-    public int32 max_depth;
-    public bool failed;
-    public int32 err_line;
-    public int32 err_col;
-    public string_owned err_msg;
-void function fail_at(borrow mut ptr ParseState st, string msg) {
-
-char function advance_char(string src, borrow mut ptr ParseState st) {
-
-void function skip_ws(string src, borrow mut ptr ParseState st) {
-
-// Consumes a comment that starts at '#', validating that it contains no
-// disallowed control characters. The newline that ends it is left in place.
-void function skip_comment(string src, borrow mut ptr ParseState st) {
-
-void function skip_ws_newlines(string src, borrow mut ptr ParseState st) {
-
-int function read_hex_scalar(string src, borrow mut ptr ParseState st, int count) {
-
-// Decodes one escape after the backslash has been consumed.
-void function append_toml_escape(string src, borrow mut ptr ParseState st, borrow mut ptr byte sb) {
-
-// Parses a single-line basic string. `(*st).pos` must be at the opening quote.
-string_owned function parse_basic_string(string src, borrow mut ptr ParseState st) {
-
-// Parses a single-line literal string. `(*st).pos` must be at the opening quote.
-string_owned function parse_literal_string(string src, borrow mut ptr ParseState st) {
-
-void function trim_opening_newline(string src, borrow mut ptr ParseState st) {
-
-// Counts consecutive quote characters from the current position.
-int function count_quotes(string src, borrow mut ptr ParseState st, char quote) {
-
-// Consumes the trim after a line-ending backslash in a multiline basic string.
-void function consume_line_ending_backslash(string src, borrow mut ptr ParseState st) {
-
-// Parses a multiline basic string. `(*st).pos` is at the first of three quotes.
-string_owned function parse_multiline_basic_string(string src, borrow mut ptr ParseState st) {
-
-// Parses a multiline literal string. `(*st).pos` is at the first of three quotes.
-string_owned function parse_multiline_literal_string(string src, borrow mut ptr ParseState st) {
-
-bool function is_bare_key_char(char c) {
-
-void function parse_dotted_key(string src, borrow mut ptr ParseState st, borrow mut ptr list.List<string_owned> path) {
-
-int function digit_in_base(char c, int base) {
-
-bool function has_float_marker(string token) {
-
-// Parses a TOML integer token (decimal, 0x, 0o or 0b) into signed 64 bits.
-bool function parse_integer_token(string token, borrow mut ptr int64 out) {
-
-// Scans one digit run that may contain single underscores between digits.
-// Returns the end position or -1 when the run is empty or malformed.
-int function scan_float_digits(string s, int start) {
-
-// Validates TOML float syntax (finite decimal form). Special values inf and
-// nan are handled by the caller.
-bool function valid_float_token(string token) {
-
-bool function token_is_special_float(string token) {
-
-int32 function parse_scalar_value(string token, borrow mut ptr TomlDocument doc, borrow mut ptr ParseState st) {
-
-int32 function parse_array_value(string src, borrow mut ptr ParseState st, borrow mut ptr TomlDocument doc) {
-
-void function insert_dotted_key(
-    borrow mut ptr TomlDocument doc,
-    int32 table_id,
-    borrow ptr list.List<string_owned> path,
-    int32 value_id,
-    borrow mut ptr ParseState st
-) {
-
-int32 function parse_inline_table_value(string src, borrow mut ptr ParseState st, borrow mut ptr TomlDocument doc) {
-
-bool function is_three_quotes(string src, borrow mut ptr ParseState st, char quote) {
-
-int32 function parse_value(string src, borrow mut ptr ParseState st, borrow mut ptr TomlDocument doc) {
-
-int32 function open_table_header(
-    borrow mut ptr TomlDocument doc,
-    borrow ptr list.List<string_owned> path,
-    bool array_of_tables,
-    borrow mut ptr ParseState st
-) {
-
-// Checks the remainder of a statement line: optional whitespace and comment,
-// then a newline or end of input. A CRLF pair counts as one newline.
-void function finish_line(string src, borrow mut ptr ParseState st) {
-
-// Parses a complete TOML 1.0.0 document.
-public result.Result<TomlDocument, TomlError> function parse(string input) {
-
-// Parses a complete TOML document with an explicit nesting limit. A limit
-// below 1 is raised to 1.
-public result.Result<TomlDocument, TomlError> function parse_with_depth(
-    string input,
-    int32 max_depth
-) {
-
-// Reads a UTF-8 TOML file and parses it. A read failure is returned as a
-// `TomlError` at line 1, column 1 with the filesystem error code in the text.
-public result.Result<TomlDocument, TomlError> function parse_file(string path) {
-
-bool function is_bare_key(string key) {
-
-bool function node_is_valid_utf8(borrow mut ptr TomlDocument doc, int32 node_id) {
-
-void function append_escaped_string(borrow mut ptr byte sb, string text) {
-
-void function append_key(borrow mut ptr byte sb, string key) {
-
-string_owned function extended_prefix(string prefix, string key) {
-
-string_owned function format_float(double value) {
-
-void function append_value(
-    borrow mut ptr byte sb,
-    borrow mut ptr TomlDocument doc,
-    int32 node_id
-) {
-
-void function write_container(
-    borrow mut ptr byte sb,
-    borrow mut ptr TomlDocument doc,
-    int32 table_id,
-    string prefix
-) {
-
-// Serializes the document as deterministic TOML. Keys keep insertion order.
-// Strings use escaped basic strings, floats always keep a decimal point or
-// exponent, and arrays of tables use repeated `[[name]]` headers. The output
-// parses back to the same values.
-public string_owned function stringify(borrow mut ptr TomlDocument doc) {
-
-// Serializes the document and rejects string values or table keys that are
-// not valid UTF-8. Returns `Err` with line 0 and column 0 when invalid text is
-// present. Plain `stringify` replaces invalid bytes with U+FFFD instead.
-public result.Result<string_owned, TomlError> function try_stringify(borrow mut ptr TomlDocument doc) {
 ```
 
 ### `lib/vulkan/loader.nrqba`
@@ -27479,7 +24321,7 @@ Catalogued diagnostic codes: **62**.
 | `NRQ3002` | `kDuplicateMain` | Semantic analysis |  | 2 | `compiler/lib/Sema/TypeChecker.cpp:2329` | 1 |
 | `NRQ3003` | `kInvalidMainReturn` | Semantic analysis |  | 2 | `compiler/lib/Sema/TypeChecker.cpp:2346` |  |
 | `NRQ3004` | `kMainParameters` | Semantic analysis |  | 2 | `compiler/lib/Sema/TypeChecker.cpp:2341` |  |
-| `NRQ3005` | `kVoidReturnsValue` | Semantic analysis |  | 1 | `compiler/lib/Sema/TypeChecker.cpp:7131` |  |
+| `NRQ3005` | `kVoidReturnsValue` | Semantic analysis |  | 1 | `compiler/lib/Sema/TypeChecker.cpp:7132` |  |
 | `NRQ3006` | `kMissingReturn` | Semantic analysis |  | 3 | `compiler/lib/Diagnostics/DiagnosticRenderer.cpp:49` |  |
 | `NRQ3010` | `kPrintRequiresString` | Semantic analysis |  | 0 | `` |  |
 | `NRQ3011` | `kUndefinedName` | Semantic analysis |  | 33 | `compiler/lib/Diagnostics/DiagnosticRenderer.cpp:35` | 2 |
@@ -27492,12 +24334,12 @@ Catalogued diagnostic codes: **62**.
 | `NRQ3018` | `kPrintArity` | Semantic analysis |  | 134 | `compiler/lib/Sema/TypeChecker.cpp:1156` |  |
 | `NRQ3019` | `kConstantInitializer` | Semantic analysis |  | 0 | `` |  |
 | `NRQ3020` | `kUseBeforeInit` | Semantic analysis |  | 1 | `compiler/lib/Diagnostics/DiagnosticRenderer.cpp:43` |  |
-| `NRQ3021` | `kConstDivisionByZero` | Semantic analysis |  | 1 | `compiler/lib/Sema/TypeChecker.cpp:8148` |  |
-| `NRQ3022` | `kBreakOutsideLoop` | Semantic analysis |  | 1 | `compiler/lib/Sema/TypeChecker.cpp:6988` |  |
-| `NRQ3023` | `kContinueOutsideLoop` | Semantic analysis |  | 1 | `compiler/lib/Sema/TypeChecker.cpp:6997` |  |
-| `NRQ3025` | `kUnknownField` | Semantic analysis |  | 13 | `compiler/lib/Sema/TypeChecker.cpp:6220` | 3 |
-| `NRQ3026` | `kIndexOutOfBounds` | Semantic analysis |  | 2 | `compiler/lib/Sema/TypeChecker.cpp:9895` |  |
-| `NRQ3027` | `kDestructuringMismatch` | Semantic analysis |  | 7 | `compiler/lib/Sema/TypeChecker.cpp:3895` | 1 |
+| `NRQ3021` | `kConstDivisionByZero` | Semantic analysis |  | 1 | `compiler/lib/Sema/TypeChecker.cpp:8149` |  |
+| `NRQ3022` | `kBreakOutsideLoop` | Semantic analysis |  | 1 | `compiler/lib/Sema/TypeChecker.cpp:6989` |  |
+| `NRQ3023` | `kContinueOutsideLoop` | Semantic analysis |  | 1 | `compiler/lib/Sema/TypeChecker.cpp:6998` |  |
+| `NRQ3025` | `kUnknownField` | Semantic analysis |  | 13 | `compiler/lib/Sema/TypeChecker.cpp:6221` | 3 |
+| `NRQ3026` | `kIndexOutOfBounds` | Semantic analysis |  | 2 | `compiler/lib/Sema/TypeChecker.cpp:9896` |  |
+| `NRQ3027` | `kDestructuringMismatch` | Semantic analysis |  | 7 | `compiler/lib/Sema/TypeChecker.cpp:3896` | 1 |
 | `NRQ3028` | `kModuleNotFound` | Semantic analysis |  | 2 | `compiler/lib/Diagnostics/DiagnosticRenderer.cpp:51` |  |
 | `NRQ3029` | `kCyclicDependency` | Semantic analysis |  | 1 | `compiler/lib/Driver/ModuleResolver.cpp:345` |  |
 | `NRQ3030` | `kPrivateAccessViolation` | Semantic analysis |  | 21 | `compiler/lib/Diagnostics/DiagnosticRenderer.cpp:39` | 1 |
@@ -27505,25 +24347,25 @@ Catalogued diagnostic codes: **62**.
 | `NRQ3032` | `kImportConflict` | Semantic analysis |  | 5 | `compiler/lib/Driver/ModuleResolver.cpp:105` | 1 |
 | `NRQ3033` | `kUseAfterFree` | Semantic analysis |  | 19 | `compiler/lib/Diagnostics/DiagnosticRenderer.cpp:55` | 7 |
 | `NRQ3034` | `kNotImplementedYet` | Semantic analysis | A construct the parser accepts but Sema and lowering do not implement yet. It is a gap with a phase attached, not a syntax error: the source is well formed. | 0 | `` |  |
-| `NRQ3035` | `kInvalidGoto` | Semantic analysis | A `goto` whose target is not a label of the same function, or that would reach a label without initializing what the label's code requires. | 5 | `compiler/lib/Sema/TypeChecker.cpp:5803` | 2 |
+| `NRQ3035` | `kInvalidGoto` | Semantic analysis | A `goto` whose target is not a label of the same function, or that would reach a label without initializing what the label's code requires. | 5 | `compiler/lib/Sema/TypeChecker.cpp:5804` | 2 |
 | `NRQ3036` | `kReservedAfterMvp` | Semantic analysis | A trait or an interface: accepted by the grammar and reserved for the release after 1.0, so the source is well formed and the feature is simply not here yet. | 0 | `` |  |
-| `NRQ3037` | `kNonExhaustiveSwitch` | Semantic analysis | A `switch` over a closed value set - a `bool` or an enum - that leaves part of that set unhandled and has no `default` arm. | 6 | `compiler/lib/Sema/TypeChecker.cpp:6507` | 4 |
-| `NRQ3038` | `kInvalidAwait` | Semantic analysis | An `await` the coroutine transform could not turn into a suspension point: it is outside an `async` function, or nested where the state machine cannot resume. | 4 | `compiler/lib/Sema/TypeChecker.cpp:6025` | 3 |
+| `NRQ3037` | `kNonExhaustiveSwitch` | Semantic analysis | A `switch` over a closed value set - a `bool` or an enum - that leaves part of that set unhandled and has no `default` arm. | 6 | `compiler/lib/Sema/TypeChecker.cpp:6508` | 4 |
+| `NRQ3038` | `kInvalidAwait` | Semantic analysis | An `await` the coroutine transform could not turn into a suspension point: it is outside an `async` function, or nested where the state machine cannot resume. | 4 | `compiler/lib/Sema/TypeChecker.cpp:6026` | 3 |
 | `NRQ3039` | `kAsyncUnsupported` | Semantic analysis | An `async` body the MVP lowering does not support: a binding whose lifetime has to cross a suspension point but whose type cannot be stored in the machine, or an `async` declaration on a shape the transform does not cover. | 6 | `compiler/lib/Frontend/Parser.cpp:1004` |  |
 | `NRQ3040` | `kClosureNotLowered` | Semantic analysis | A closure expression, which the frontend parses and types but the lowering does not implement yet: the environment struct and the fat pointer it becomes are the next phase's work, so using one is an error rather than a miscompile. | 2 | `compiler/lib/Frontend/Parser.cpp:4783` |  |
-| `NRQ3041` | `kGenericInstantiationUnbounded` | Semantic analysis | A generic template asked for more specialization work than the checker's bounded fixpoint allows: the program's instantiations never reach a fixed point, as with polymorphic recursion that grows its own type argument forever. | 8 | `compiler/lib/Sema/TypeChecker.cpp:8547` |  |
+| `NRQ3041` | `kGenericInstantiationUnbounded` | Semantic analysis | A generic template asked for more specialization work than the checker's bounded fixpoint allows: the program's instantiations never reach a fixed point, as with polymorphic recursion that grows its own type argument forever. | 8 | `compiler/lib/Sema/TypeChecker.cpp:8548` |  |
 | `NRQ5001` | `kMissingSourceFile` | Driver / toolchain / project |  | 3 | `compiler/lib/Driver/CompilationPipeline.cpp:171` | 1 |
 | `NRQ5002` | `kInvalidCommandLine` | Driver / toolchain / project |  | 6 | `compiler/lib/Backend/TargetInfo.cpp:35` | 6 |
 | `NRQ5003` | `kToolchainUnavailable` | Driver / toolchain / project |  | 4 | `compiler/lib/Driver/CompilationPipeline.cpp:558` |  |
 | `NRQ5004` | `kInternalError` | Driver / toolchain / project |  | 12 | `compiler/lib/Backend/LLVMEmitter.cpp:217` |  |
 | `NRQ5005` | `kLinkFailed` | Driver / toolchain / project |  | 2 | `compiler/lib/Driver/CompilationPipeline.cpp:525` |  |
-| `NRQ5006` | `kProgramFailedToStart` | Driver / toolchain / project |  | 1 | `compiler/lib/CLI/Driver.cpp:1177` |  |
+| `NRQ5006` | `kProgramFailedToStart` | Driver / toolchain / project |  | 1 | `compiler/lib/CLI/Driver.cpp:1176` |  |
 | `NRQ5007` | `kInvalidSourceExtension` | Driver / toolchain / project |  | 1 | `compiler/lib/Driver/CompilationPipeline.cpp:182` |  |
-| `NRQ5008` | `kProjectScaffoldFailed` | Driver / toolchain / project |  | 6 | `compiler/lib/CLI/Driver.cpp:214` |  |
+| `NRQ5008` | `kProjectScaffoldFailed` | Driver / toolchain / project |  | 6 | `compiler/lib/CLI/Driver.cpp:213` |  |
 | `NRQ5009` | `kPgoProfileMissing` | Driver / toolchain / project |  | 1 | `compiler/lib/Backend/Optimization.cpp:289` | 1 |
-| `NRQ5010` | `kArtifactPublishFailed` | Driver / toolchain / project |  | 2 | `compiler/lib/CLI/Driver.cpp:1157` | 1 |
+| `NRQ5010` | `kArtifactPublishFailed` | Driver / toolchain / project |  | 2 | `compiler/lib/CLI/Driver.cpp:1156` | 1 |
 | `NRQ5011` | `kInvalidManifest` | Driver / toolchain / project | A `Nirqoba.toml` that cannot be read, is malformed, or names a dependency that is not a project directory. | 7 | `compiler/lib/Project/Manifest.cpp:122` |  |
-| `NRQ5012` | `kMissingEntryPoint` | Driver / toolchain / project | A project whose `[bin]` / `[lib]` entry point does not exist, or that has no `src` tree to build. | 8 | `compiler/lib/CLI/Driver.cpp:350` |  |
+| `NRQ5012` | `kMissingEntryPoint` | Driver / toolchain / project | A project whose `[bin]` / `[lib]` entry point does not exist, or that has no `src` tree to build. | 8 | `compiler/lib/CLI/Driver.cpp:349` |  |
 | `NRQ5013` | `kDependencyCycle` | Driver / toolchain / project | A path dependency that reaches a project already being loaded. | 1 | `compiler/lib/Project/ProjectGraph.cpp:160` |  |
 | `NRQ5014` | `kTestFailed` | Driver / toolchain / project | A project test program that exited non-zero. | 0 | `` |  |
 
@@ -27535,7 +24377,7 @@ The classification chapter earlier in this document explains the diagnostic fami
 
 The runtime reports unrecoverable contract violations through `nrq_runtime_fatal(...)`. The table below lists each call site and the source line that supplies the message. Use it when diagnosing a runtime abort or when adding a new fatal condition.
 
-Call sites: **179**.
+Call sites: **178**.
 
 | File | Line | Call-site excerpt |
 |---|---|---|
@@ -27543,34 +24385,33 @@ Call sites: **179**.
 | `runtime/src/allocator_windows.cpp` | 351 | `nrq_runtime_fatal("general allocation requires its recorded alignment");` |
 | `runtime/src/allocator_windows.cpp` | 397 | `nrq_runtime_fatal("custom allocator received an unknown allocation");` |
 | `runtime/src/allocator_windows.cpp` | 402 | `nrq_runtime_fatal("custom allocator deallocation callback threw an exception");` |
-| `runtime/src/allocator_windows.cpp` | 2433 | `nrq_runtime_fatal("allocator returned an address that is already live");` |
-| `runtime/src/allocator_windows.cpp` | 2466 | `nrq_runtime_fatal("allocator cache returned an already-live address");` |
-| `runtime/src/allocator_windows.cpp` | 2505 | `nrq_runtime_fatal("owned array index is outside the array bounds");` |
-| `runtime/src/allocator_windows.cpp` | 2509 | `nrq_runtime_fatal("owned array index is outside the array bounds");` |
-| `runtime/src/allocator_windows.cpp` | 2514 | `nrq_runtime_fatal("array view range is outside the source bounds");` |
-| `runtime/src/allocator_windows.cpp` | 2527 | `nrq_runtime_fatal("shared allocation already has a control block");` |
-| `runtime/src/allocator_windows.cpp` | 2535 | `nrq_runtime_fatal("shared allocation disappeared from the registry");` |
-| `runtime/src/allocator_windows.cpp` | 2694 | `nrq_runtime_fatal("allocator ownership changed during shared release");` |
-| `runtime/src/allocator_windows.cpp` | 2720 | `nrq_runtime_fatal("allocator deallocation callback failed during shared release");` |
-| `runtime/src/allocator_windows.cpp` | 2722 | `nrq_runtime_fatal("stack allocator allocations must be deallocated in LIFO order");` |
-| `runtime/src/allocator_windows.cpp` | 2822 | `nrq_runtime_fatal("memory.deallocate received an invalid or already freed pointer");` |
-| `runtime/src/allocator_windows.cpp` | 2824 | `nrq_runtime_fatal("shared allocations must be released with memory.shared_release");` |
-| `runtime/src/allocator_windows.cpp` | 2867 | `nrq_runtime_fatal("allocator ownership changed during deallocation");` |
-| `runtime/src/allocator_windows.cpp` | 2878 | `nrq_runtime_fatal("allocator deallocation callback failed");` |
-| `runtime/src/allocator_windows.cpp` | 2880 | `nrq_runtime_fatal("stack allocator allocations must be deallocated in LIFO order");` |
-| `runtime/src/allocator_windows.cpp` | 2926 | `nrq_runtime_fatal(` |
-| `runtime/src/allocator_windows.cpp` | 2929 | `nrq_runtime_fatal("shared allocations cannot be resized");` |
-| `runtime/src/allocator_windows.cpp` | 2951 | `nrq_runtime_fatal("allocator ownership changed during reallocation");` |
-| `runtime/src/allocator_windows.cpp` | 2965 | `nrq_runtime_fatal("allocator ownership changed during reallocation");` |
-| `runtime/src/allocator_windows.cpp` | 2973 | `nrq_runtime_fatal("allocator ownership changed during reallocation");` |
-| `runtime/src/allocator_windows.cpp` | 2986 | `nrq_runtime_fatal(` |
-| `runtime/src/allocator_windows.cpp` | 3219 | `nrq_runtime_fatal("memory.secure_release received an invalid pointer");` |
-| `runtime/src/allocator_windows.cpp` | 3221 | `nrq_runtime_fatal("shared allocations must be released with memory.shared_release");` |
-| `runtime/src/allocator_windows.cpp` | 3223 | `nrq_runtime_fatal("memory.secure_release raced with another operation on the same pointer");` |
-| `runtime/src/allocator_windows.cpp` | 3228 | `nrq_runtime_fatal("memory.secure_release could not pin the owning allocator");` |
-| `runtime/src/allocator_windows.cpp` | 3249 | `nrq_runtime_fatal("allocator ownership changed during secure release");` |
-| `runtime/src/allocator_windows.cpp` | 3260 | `nrq_runtime_fatal("allocator deallocation callback failed during secure release");` |
-| `runtime/src/allocator_windows.cpp` | 3262 | `nrq_runtime_fatal("stack allocator allocations must be deallocated in LIFO order");` |
+| `runtime/src/allocator_windows.cpp` | 2418 | `nrq_runtime_fatal("allocator returned an address that is already live");` |
+| `runtime/src/allocator_windows.cpp` | 2450 | `nrq_runtime_fatal("allocator cache returned an already-live address");` |
+| `runtime/src/allocator_windows.cpp` | 2489 | `nrq_runtime_fatal("owned array index is outside the array bounds");` |
+| `runtime/src/allocator_windows.cpp` | 2493 | `nrq_runtime_fatal("owned array index is outside the array bounds");` |
+| `runtime/src/allocator_windows.cpp` | 2498 | `nrq_runtime_fatal("array view range is outside the source bounds");` |
+| `runtime/src/allocator_windows.cpp` | 2511 | `nrq_runtime_fatal("shared allocation already has a control block");` |
+| `runtime/src/allocator_windows.cpp` | 2519 | `nrq_runtime_fatal("shared allocation disappeared from the registry");` |
+| `runtime/src/allocator_windows.cpp` | 2678 | `nrq_runtime_fatal("allocator ownership changed during shared release");` |
+| `runtime/src/allocator_windows.cpp` | 2704 | `nrq_runtime_fatal("allocator deallocation callback failed during shared release");` |
+| `runtime/src/allocator_windows.cpp` | 2706 | `nrq_runtime_fatal("stack allocator allocations must be deallocated in LIFO order");` |
+| `runtime/src/allocator_windows.cpp` | 2806 | `nrq_runtime_fatal("memory.deallocate received an invalid or already freed pointer");` |
+| `runtime/src/allocator_windows.cpp` | 2808 | `nrq_runtime_fatal("shared allocations must be released with memory.shared_release");` |
+| `runtime/src/allocator_windows.cpp` | 2851 | `nrq_runtime_fatal("allocator ownership changed during deallocation");` |
+| `runtime/src/allocator_windows.cpp` | 2862 | `nrq_runtime_fatal("allocator deallocation callback failed");` |
+| `runtime/src/allocator_windows.cpp` | 2864 | `nrq_runtime_fatal("stack allocator allocations must be deallocated in LIFO order");` |
+| `runtime/src/allocator_windows.cpp` | 2910 | `nrq_runtime_fatal(` |
+| `runtime/src/allocator_windows.cpp` | 2913 | `nrq_runtime_fatal("shared allocations cannot be resized");` |
+| `runtime/src/allocator_windows.cpp` | 2935 | `nrq_runtime_fatal("allocator ownership changed during reallocation");` |
+| `runtime/src/allocator_windows.cpp` | 2957 | `nrq_runtime_fatal("allocator ownership changed during reallocation");` |
+| `runtime/src/allocator_windows.cpp` | 2964 | `nrq_runtime_fatal("allocator reallocation returned an already-live address");` |
+| `runtime/src/allocator_windows.cpp` | 3199 | `nrq_runtime_fatal("memory.secure_release received an invalid pointer");` |
+| `runtime/src/allocator_windows.cpp` | 3201 | `nrq_runtime_fatal("shared allocations must be released with memory.shared_release");` |
+| `runtime/src/allocator_windows.cpp` | 3203 | `nrq_runtime_fatal("memory.secure_release raced with another operation on the same pointer");` |
+| `runtime/src/allocator_windows.cpp` | 3208 | `nrq_runtime_fatal("memory.secure_release could not pin the owning allocator");` |
+| `runtime/src/allocator_windows.cpp` | 3229 | `nrq_runtime_fatal("allocator ownership changed during secure release");` |
+| `runtime/src/allocator_windows.cpp` | 3240 | `nrq_runtime_fatal("allocator deallocation callback failed during secure release");` |
+| `runtime/src/allocator_windows.cpp` | 3242 | `nrq_runtime_fatal("stack allocator allocations must be deallocated in LIFO order");` |
 | `runtime/src/array.cpp` | 74 | `nrq_runtime_fatal("dynamic array growth needs a fixed element size");` |
 | `runtime/src/array.cpp` | 77 | `nrq_runtime_fatal("dynamic array capacity exceeds the address space");` |
 | `runtime/src/array.cpp` | 86 | `if (!buffer) nrq_runtime_fatal("dynamic array allocation failed");` |
@@ -27725,7 +24566,7 @@ The test corpus is the executable specification. Every integration and memory-mo
 
 ### Integration fixtures
 
-Count: **1007**.
+Count: **994**.
 
 | Fixture | Mode | Args | Exit | Expected stdout (escaped, truncated) | Pinned expectation |
 |---|---|---|---|---|---|
@@ -28291,7 +25132,6 @@ Count: **1007**.
 | `tests/integration/positive/drop_parameter` | `build_and_run` | `` | `0` | `5\n5\n0\n5\n` | (exit code only) |
 | `tests/integration/positive/drop_return_transfer` | `build_and_run` | `` | `0` | `0\n6\n` | (exit code only) |
 | `tests/integration/positive/drop_shared_payload` | `build_and_run` | `` | `0` | `2\n1\n4\n0\n` | (exit code only) |
-| `tests/integration/positive/drop_switch_pattern` | `build_and_run` | `` | `0` | `arm\n3\ndrop\n3\nafter\n` | (exit code only) |
 | `tests/integration/positive/dynamic_array_growth` | `build_and_run` | `` | `0` | `10\n16\n1\n0\n3\n6\n9\n12\n15\n18\n21\n24\n27\n0\n` | (exit code only) |
 | `tests/integration/positive/dynamic_array_lifecycle` | `build_and_run` | `` | `0` | `0\n0\n0\n` | (exit code only) |
 | `tests/integration/positive/dynamic_array_owned_elements` | `build_and_run` | `` | `0` | `3\n8\n3\n1\n6\n5\n6\n0\n0\n` | (exit code only) |
@@ -28636,28 +25476,16 @@ Count: **1007**.
 | `tests/integration/positive/stack_placed_owned_array_view` | `` | `` | `37` | `` | (exit code only) |
 | `tests/integration/positive/stack_promoted_struct_loop` | `build_and_run` | `--inspect-cdmm` | `0` | `45\n` | stderr has "'v' Vec3* -> stack (bounded to function, promoted to the stack, loop-scoped)" |
 | `tests/integration/positive/standard_result_unified` | `build_and_run` | `` | `0` | `8\ntrue\nnot positive\n-1\ntrue\nfalse\n` | (exit code only) |
-| `tests/integration/positive/std_env_api` | `build_and_run` | `` | `0` | `false\n203\ntrue\ntrue\nalpha\ntrue\ncafé-日本-🚀\ntrue\ntrue\n0\ntrue\ntrue\ntr...` | (exit code only) |
-| `tests/integration/positive/std_fs_api` | `build_and_run` | `` | `0` | `true\ntrue\ntrue\ntrue\ntrue\ntrue\nalpha-beta\ntrue\n10\ntrue\ntrue\ncafé-🚀!...` | (exit code only) |
 | `tests/integration/positive/std_fs_binary_io` | `build_and_run` | `` | `0` | `4\ntrue\n4\n0\n65\n255\n42\nmissing_err_ok\n` | (exit code only) |
-| `tests/integration/positive/std_glob_api` | `build_and_run` | `` | `0` | `true\nfalse\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntr...` | (exit code only) |
-| `tests/integration/positive/std_json_api` | `build_and_run` | `` | `0` | `true\n9007199254740993\n-9223372036854775808\ntrue\ntrue\ntrue\ntrue\ntrue\nt...` | (exit code only) |
-| `tests/integration/positive/std_json_conformance` | `build_and_run` | `` | `0` | `true\n64\njson_conformance_ok\n` | (exit code only) |
 | `tests/integration/positive/std_json_roundtrip` | `build_and_run` | `` | `0` | `true\ntrue\nNirqoba\n997\ntrue\ntrue\ntrue\ntrue\n3\nv\nNirqoba\n997\nv\ntrue...` | (exit code only) |
 | `tests/integration/positive/std_math3d` | `build_and_run` | `` | `0` | `12\n16\n64\ntrue\ntrue\ntrue\ntrue\ntrue\n` | (exit code only) |
 | `tests/integration/positive/std_math_physics` | `build_and_run` | `` | `0` | `100\n100\n0\n12\n45\n256\n85\n3\n4\n9\n7\n5\n60\n80\n` | (exit code only) |
-| `tests/integration/positive/std_path_api` | `build_and_run` | `` | `0` | `assets/sprites/hero.png\nC:/proj/src/main.nrqba\nD:/b/c\nC:/games/assets/hero...` | (exit code only) |
 | `tests/integration/positive/std_path_fs_string` | `build_and_run` | `` | `0` | `assets/sprites/hero.png\nC:/games/assets/hero.png\nassets/sprites\nhero.png\n...` | (exit code only) |
-| `tests/integration/positive/std_process_api` | `build_and_run` | `` | `0` | `true\ntrue\n87\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nt...` | (exit code only) |
 | `tests/integration/positive/std_random_hashing` | `build_and_run` | `` | `0` | `true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nrando...` | (exit code only) |
 | `tests/integration/positive/std_random_rng` | `build_and_run` | `` | `0` | `true\ntrue\ntrue\ntrue\n` | (exit code only) |
-| `tests/integration/positive/std_serialization_utf8` | `build_and_run` | `` | `0` | `true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\...` | (exit code only) |
 | `tests/integration/positive/std_terminal_scaffold` | `build_and_run` | `` | `0` | `false\nfalse\nterm_ok\n` | (exit code only) |
 | `tests/integration/positive/std_time_sleep` | `build_and_run` | `` | `0` | `slept\n` | (exit code only) |
 | `tests/integration/positive/std_time_wallclock` | `build_and_run` | `` | `0` | `true\ntrue\ntrue\ntrue\ntrue\n1970-01-01T00:00:00.000Z\n2024\n2\n29\n12\n34\n...` | (exit code only) |
-| `tests/integration/positive/std_toml_altair_manifest` | `build_and_run` | `` | `0` | `example-app\n0.4.0\nA realistic package manifest\nused by TOML validation.\n2...` | (exit code only) |
-| `tests/integration/positive/std_toml_api` | `build_and_run` | `` | `0` | `line\nquote:" tab:	 uni:é face:😀\nC:\Users\name\nfirstsecond\nraw\nline\ndott...` | (exit code only) |
-| `tests/integration/positive/std_toml_conformance` | `build_and_run` | `` | `0` | `true\n82\ntoml_conformance_ok\n` | (exit code only) |
-| `tests/integration/positive/std_toml_serializer` | `build_and_run` | `` | `0` | `true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\...` | (exit code only) |
 | `tests/integration/positive/stdin_input_line` | `build_and_run` | `` | `0` | `alpha\n5\nprompt> beta gamma\n` | (exit code only) |
 | `tests/integration/positive/string_builder_append` | `build_and_run` | `` | `0` | `0-1-2-3-4-\n10\n` | (exit code only) |
 | `tests/integration/positive/string_case_affixes_replace` | `build_and_run` | `` | `0` | `hello, nirqoba!\nHELLO, NIRQOBA!\ntrue\nfalse\ntrue\ntrue\nHeLLo, Nirqoba!\nH...` | (exit code only) |
@@ -28854,7 +25682,7 @@ Count: **108**.
 
 ### C++ unit tests
 
-Unit test files: **72**; catalogued cases: **742**.
+Unit test files: **66**; catalogued cases: **706**.
 
 | File | Suite | Case |
 |---|---|---|
@@ -28883,7 +25711,6 @@ Unit test files: **72**; catalogued cases: **742**.
 | `allocator_test.cpp` | `AllocatorTest` | `ExplicitReallocationRecordKeepsAllocatorAliveWithoutOperationPin` |
 | `allocator_test.cpp` | `AllocatorTest` | `SecureReleaseDoesNotHoldTheGlobalAllocatorRegistryLock` |
 | `allocator_test.cpp` | `AllocatorTest` | `ReallocationDoesNotHoldTheGlobalAllocatorRegistryLock` |
-| `allocator_test.cpp` | `AllocatorTest` | `ReallocationWaitsForARecycledAddressThatIsStillRetiring` |
 | `allocator_test.cpp` | `AllocatorTest` | `AllocatorStatisticsDoNotHoldTheGlobalRegistryLock` |
 | `allocator_test.cpp` | `AllocatorTest` | `InFlightAllocationPreventsAllocatorReset` |
 | `allocator_test.cpp` | `AllocatorTest` | `ResetPreservesLiveAllocationOwners` |
@@ -29063,36 +25890,14 @@ Unit test files: **72**; catalogued cases: **742**.
 | `diagnostics_test.cpp` | `DiagnosticsTest` | `CollectsErrorsAndNotes` |
 | `diagnostics_test.cpp` | `DiagnosticsTest` | `RenderingWithSourceFile` |
 | `diagnostics_test.cpp` | `DiagnosticsTest` | `DebugRendererProducesRelocatableRustStyleAndFixHints` |
-| `env_test.cpp` | `EnvRuntimeTest` | `MissingVariablesReturnError203` |
-| `env_test.cpp` | `EnvRuntimeTest` | `SetReadAndRemoveRoundTrip` |
-| `env_test.cpp` | `EnvRuntimeTest` | `EmptyValueIsDefinedAndDistinctFromMissing` |
-| `env_test.cpp` | `EnvRuntimeTest` | `UnicodeValuesRoundTripLosslessly` |
-| `env_test.cpp` | `EnvRuntimeTest` | `InvalidNamesAreRejected` |
-| `env_test.cpp` | `EnvRuntimeTest` | `EnumerationIncludesSetVariablesInSortedOrder` |
 | `file_owned_text_test.cpp` | `FileOwnedTextTest` | `AMissingFileStillYieldsAnOwnedEmptyString` |
 | `file_owned_text_test.cpp` | `FileOwnedTextTest` | `AnEmptyPathAllocatesNothingExtra` |
 | `file_owned_text_test.cpp` | `FileOwnedTextTest` | `ARepeatedReadReleaseCycleDoesNotGrowTheLiveCount` |
 | `file_test.cpp` | `FileTest` | `ClosedResourceTokensAreNeverReused` |
 | `file_test.cpp` | `FileTest` | `ConcurrentOperationsAndCloseKeepResourceLifetimeSafe` |
 | `file_test.cpp` | `FileTest` | `BinaryFsReadWriteRoundTripsExactBytes` |
-| `file_unicode_test.cpp` | `FileUnicodeRuntimeTest` | `LegacyTextAndDirectoryAPIsHandleUnicodePaths` |
 | `font_shim_test.cpp` | `FontShimTest` | `LoadsMetricsRasterizesGlyphBakesAtlasAndRendersRgba` |
 | `fs_dir_test.cpp` | `FsDirRuntimeTest` | `CreateListRenameAndRemoveDirectoriesAndFiles` |
-| `fs_stream_test.cpp` | `FsStreamRuntimeTest` | `CreateWriteReadSeekTellAndSizeRoundTrip` |
-| `fs_stream_test.cpp` | `FsStreamRuntimeTest` | `AppendAlwaysWritesAtEndEvenAfterSeek` |
-| `fs_stream_test.cpp` | `FsStreamRuntimeTest` | `CreateTruncateExclusiveAndModeValidation` |
-| `fs_stream_test.cpp` | `FsStreamRuntimeTest` | `LockedFileAndPermissionFailuresAreReported` |
-| `fs_stream_test.cpp` | `FsStreamRuntimeTest` | `ChunkedStreamingCopiesLargePayloadWithoutWholeRead` |
-| `fs_system_test.cpp` | `FsSystemRuntimeTest` | `UnicodePathsRoundTripFilesAndListings` |
-| `fs_system_test.cpp` | `FsSystemRuntimeTest` | `DirectoryListingIsSortedDeterministically` |
-| `fs_system_test.cpp` | `FsSystemRuntimeTest` | `NestedDirectoryCreationAcceptsExistingLevels` |
-| `fs_system_test.cpp` | `FsSystemRuntimeTest` | `CurrentDirectoryQueryReturnsExistingDirectory` |
-| `fs_system_test.cpp` | `FsSystemRuntimeTest` | `CopyAndMoveHonorOverwritePolicies` |
-| `fs_system_test.cpp` | `FsSystemRuntimeTest` | `AppendTextAndBytesExtendAnExistingFile` |
-| `fs_system_test.cpp` | `FsSystemRuntimeTest` | `RecursiveRemovalDeletesReadOnlyAndNestedEntries` |
-| `fs_system_test.cpp` | `FsSystemRuntimeTest` | `MetadataReportsSizeTimesTypesAndReadOnlyState` |
-| `fs_system_test.cpp` | `FsSystemRuntimeTest` | `ErrorMessagesAreHumanReadable` |
-| `fs_system_test.cpp` | `FsSystemRuntimeTest` | `TemporaryFilesAndDirectoriesAreUniqueAndClean` |
 | `gc_debug_test.cpp` | `GcDebugTest` | `ReportsTheDevelopmentConfiguration` |
 | `gc_debug_test.cpp` | `GcDebugTest` | `RuntimeAndCompilerAgreeOnTheConfiguration` |
 | `gc_debug_test.cpp` | `GcDebugTest` | `RecordsOnlyTheSelectedEventKinds` |
@@ -29294,11 +26099,6 @@ Unit test files: **72**; catalogued cases: **742**.
 | `gc_thread_stress_test.cpp` | `GcThreadStressTest` | `DeferredPageStartsSweepCleanlyWithChurningMutators` |
 | `gc_thread_stress_test.cpp` | `GcThreadStressTest` | `InlineStwFlagParksTightMutatorLoopsWithoutDeadlock` |
 | `gc_trace_provenance_test.cpp` | `GcTraceProvenanceTest` | `TracerRecordsTheFieldValueItReadOnTheParent` |
-| `glob_test.cpp` | `GlobMatchTest` | `WildcardsRespectComponentAndUnicodeBoundaries` |
-| `glob_test.cpp` | `GlobMatchTest` | `RecursiveHiddenAndAbsoluteRules` |
-| `glob_test.cpp` | `GlobRuntimeTest` | `TraversalCoversRequiredPatternsDeterministically` |
-| `glob_test.cpp` | `GlobRuntimeTest` | `HiddenEntriesExclusionsAndDuplicateElimination` |
-| `glob_test.cpp` | `GlobRuntimeTest` | `InvalidPatternsAndMissingRootsReportPredictably` |
 | `image_shim_test.cpp` | `ImageShimTest` | `DecodesMemoryBmpToRgba8AndRejectsGarbage` |
 | `installer_safety_test.cpp` | `InstallerSafetyTest` | `ValidateUninstallDirectoryRejectsArbitraryAndSystemPaths` |
 | `installer_safety_test.cpp` | `InstallerSafetyTest` | `DeleteDirectoryRecursiveNoReparseDoesNotTraverseJunction` |
@@ -29453,17 +26253,9 @@ Unit test files: **72**; catalogued cases: **742**.
 | `parser_test.cpp` | `ParserTest` | `DeeplyNestedExpressionsStopAtTheRecursionBound` |
 | `parser_test.cpp` | `ParserTest` | `ExternCallingConventionsParse` |
 | `parser_test.cpp` | `ParserTest` | `ExternRejectsConflictingAndVariadicStdcall` |
-| `process_test.cpp` | `ProcessRuntimeTest` | `CommandValidationAndCreationFailures` |
-| `process_test.cpp` | `ProcessRuntimeTest` | `RunsExecutableCapturesOutputAndWorkingDirectory` |
-| `process_test.cpp` | `ProcessRuntimeTest` | `SeparatesStreamsAndHandlesLargePipedIo` |
-| `process_test.cpp` | `ProcessRuntimeTest` | `AppliesEnvironmentInheritanceOverridesAndReplacement` |
-| `process_test.cpp` | `ProcessRuntimeTest` | `ReportsExitCodesAbnormalExitAndTermination` |
-| `process_test.cpp` | `ProcessRuntimeTest` | `ReleasesResourcesAndQueriesHostHelpers` |
 | `runtime_args_test.cpp` | `RuntimeArgsTest` | `EmptyArgumentsUseTheProcessDescriptor` |
 | `runtime_args_test.cpp` | `RuntimeArgsTest` | `ArgumentsExcludeTheExecutablePath` |
 | `runtime_args_test.cpp` | `RuntimeArgsTest` | `RebuildingRefreshesTheSameDescriptor` |
-| `runtime_args_test.cpp` | `RuntimeArgsTest` | `UnicodeCommandLinePreservesQuotingAndText` |
-| `runtime_args_test.cpp` | `RuntimeArgsTest` | `CommandLineWithoutArgumentsReportsEmptyArray` |
 | `runtime_args_test.cpp` | `RuntimeArgsTest` | `StringLengthHandlesNullAndText` |
 | `runtime_args_test.cpp` | `RuntimeTimeTest` | `MonotonicSubMillisecondTimersAreNonDecreasingAndAdvance` |
 | `runtime_buffers_test.cpp` | `RuntimeBuffersTest` | `AllocationsAreDistinctWritableAndProcessOwned` |
@@ -29608,14 +26400,14 @@ Line counts are from the source snapshot and exclude generated build output. The
 | Area | Files | Lines |
 |---|---|---|
 | Compiler headers | 43 | 7608 |
-| Compiler sources | 34 | 55980 |
-| Runtime headers | 31 | 3284 |
-| Runtime sources | 31 | 24006 |
-| Standard library | 38 | 12064 |
-| Unit tests | 72 | 25047 |
-| Integration tests | 2049 | 30086 |
+| Compiler sources | 34 | 55909 |
+| Runtime headers | 29 | 2999 |
+| Runtime sources | 29 | 21626 |
+| Standard library | 34 | 7876 |
+| Unit tests | 66 | 23281 |
+| Integration tests | 2023 | 27314 |
 | Memory-model tests | 216 | 2062 |
-| Documentation | 58 | 33405 |
+| Documentation | 55 | 31721 |
 | Reports | 227 | 38090 |
 | Scripts | 7 | 1068 |
 
@@ -29623,58 +26415,50 @@ Line counts are from the source snapshot and exclude generated build output. The
 
 | Lines | File |
 |---|---|
-| 16339 | `compiler/lib/Sema/TypeChecker.cpp` |
+| 16340 | `compiler/lib/Sema/TypeChecker.cpp` |
 | 12299 | `compiler/lib/Lowering/TirToMlir.cpp` |
 | 10445 | `runtime/src/gc.cpp` |
-| 7796 | `compiler/lib/TIR/Builder.cpp` |
+| 7760 | `compiler/lib/TIR/Builder.cpp` |
 | 5284 | `compiler/lib/Frontend/Parser.cpp` |
-| 4018 | `runtime/src/allocator_windows.cpp` |
+| 3998 | `runtime/src/allocator_windows.cpp` |
 | 3209 | `tests/unit/gc_test.cpp` |
-| 2092 | `lib/std/toml.nrqba` |
 | 1925 | `compiler/include/nirqoba/Frontend/Ast.h` |
 | 1792 | `tests/unit/mlir_pipeline_test.cpp` |
 | 1722 | `runtime/src/scheduler.cpp` |
-| 1508 | `tests/unit/allocator_test.cpp` |
+| 1421 | `tests/unit/allocator_test.cpp` |
 | 1400 | `tests/unit/ownership_test.cpp` |
-| 1362 | `compiler/lib/TIR/Verifier.cpp` |
+| 1351 | `compiler/lib/TIR/Verifier.cpp` |
 | 1299 | `compiler/lib/Lowering/PassPipeline.cpp` |
-| 1210 | `compiler/lib/CLI/Driver.cpp` |
+| 1209 | `compiler/lib/CLI/Driver.cpp` |
 | 1202 | `tests/unit/gc_inline_tlab_test.cpp` |
 | 1130 | `compiler/lib/TIR/LifetimeAnalysis.cpp` |
-| 1048 | `lib/std/json.nrqba` |
 | 1047 | `tests/unit/lifetime_analysis_test.cpp` |
-| 1012 | `runtime/src/fs.cpp` |
 | 994 | `compiler/lib/Common/Type.cpp` |
 | 950 | `compiler/lib/TIR/BorrowFlow.cpp` |
-| 852 | `runtime/src/process_windows.cpp` |
+| 933 | `lib/std/json.nrqba` |
 | 841 | `tests/unit/tir_test.cpp` |
 | 837 | `compiler/include/nirqoba/Sema/TypeChecker.h` |
-| 829 | `lib/std/fs.nrqba` |
 | 744 | `tests/unit/gc_thread_stress_test.cpp` |
 | 741 | `lib/vulkan/loader.nrqba` |
 | 736 | `runtime/include/nirqoba/runtime/gc.h` |
-| 732 | `tests/unit/scheduler_test.cpp` |
+| 719 | `tests/unit/scheduler_test.cpp` |
 | 695 | `compiler/lib/Sema/SymbolTable.cpp` |
-| 678 | `lib/std/path.nrqba` |
 | 663 | `compiler/include/nirqoba/Common/Type.h` |
-| 653 | `tests/integration/positive/std_process_api/main.nrqba` |
 | 637 | `lib/vulkan/types.nrqba` |
 | 631 | `compiler/lib/Driver/CompilationPipeline.cpp` |
 | 601 | `compiler/include/nirqoba/TIR/IR.h` |
-| 579 | `compiler/lib/Frontend/AstPrinter.cpp` |
-| 573 | `runtime/src/file_windows.cpp` |
 | 570 | `tests/unit/parser_test.cpp` |
+| 567 | `compiler/lib/Frontend/AstPrinter.cpp` |
 | 567 | `compiler/include/nirqoba/Lowering/RuntimeAttributes.h` |
 | 563 | `compiler/lib/Frontend/Lexer.cpp` |
 | 558 | `compiler/lib/Sema/GenericInstantiation.cpp` |
-| 550 | `runtime/src/glob_windows.cpp` |
-| 523 | `tests/unit/process_test.cpp` |
 | 509 | `runtime/src/string_windows.cpp` |
-| 474 | `lib/std/process.nrqba` |
+| 507 | `runtime/src/file_windows.cpp` |
 | 471 | `tests/unit/cdmm_pool_test.cpp` |
 | 451 | `tests/unit/gc_slot_index_test.cpp` |
 | 432 | `compiler/lib/Lowering/DataLayout.cpp` |
 | 430 | `tests/unit/cli_test.cpp` |
+| 430 | `runtime/src/fs.cpp` |
 | 427 | `runtime/src/font_shim.cpp` |
 | 414 | `lib/win32/graphics.nrqba` |
 | 409 | `compiler/lib/Backend/Optimization.cpp` |
@@ -29687,8 +26471,6 @@ Line counts are from the source snapshot and exclude generated build output. The
 | 388 | `lib/sqlite/sqlite.nrqba` |
 | 364 | `compiler/lib/Driver/ModuleResolver.cpp` |
 | 360 | `tests/unit/slot_index_test.cpp` |
-| 359 | `tests/unit/fs_system_test.cpp` |
-| 359 | `tests/integration/positive/std_fs_api/main.nrqba` |
 | 356 | `tests/unit/installer_safety_test.cpp` |
 | 346 | `tests/integration/projects/vulkan_swapchain_extent_and_loader/src/main.nrqba` |
 | 345 | `lib/std/font/font.nrqba` |
@@ -29697,12 +26479,22 @@ Line counts are from the source snapshot and exclude generated build output. The
 | 325 | `runtime/src/gc_debug.cpp` |
 | 317 | `tests/unit/gc_representation_test.cpp` |
 | 308 | `tests/unit/cdmm_arena_test.cpp` |
-| 307 | `tests/unit/glob_test.cpp` |
-| 304 | `compiler/lib/TIR/Printing.cpp` |
+| 304 | `lib/std/path.nrqba` |
 | 301 | `lib/std/math3d.nrqba` |
 | 300 | `runtime/include/nirqoba/runtime/cdmm.h` |
 | 299 | `runtime/src/io_windows.cpp` |
+| 296 | `compiler/lib/TIR/Printing.cpp` |
 | 290 | `runtime/src/slot_index.h` |
+| 289 | `compiler/include/nirqoba/TIR/Builder.h` |
+| 288 | `compiler/lib/Project/Manifest.cpp` |
+| 286 | `compiler/lib/Backend/TargetInfo.cpp` |
+| 283 | `runtime/include/nirqoba/runtime/gc_inline.h` |
+| 282 | `tests/unit/channel_test.cpp` |
+| 274 | `tests/unit/gc_page_reuse_test.cpp` |
+| 267 | `tests/unit/lexer_test.cpp` |
+| 267 | `lib/win32/window.nrqba` |
+| 251 | `compiler/lib/Backend/LLVMEmitter.cpp` |
+| 247 | `tests/unit/gc_planned_allocation_test.cpp` |
 
 ## Appendix G — CLI Option Catalogue
 
@@ -29791,9 +26583,11 @@ This closing part defines the recurring terms and records how to keep the docume
 | **Negative fixture** | A program that must be rejected, pinning a diagnostic or rejection rule. |
 | **Smoke/readiness corpus** | Historical end-to-end programs and microbenchmarks kept for regression context. |
 
-## 20. Keeping This Document Current
+## 20. Keeping This 1.0-Stable Document Current
 
-Regenerate this file after any change to:
+This revision is pinned to `1.0-stable`. Regenerate it against that snapshot if a correction to the 1.0 documentation is needed. Do not fold post-1.0 beta/V2 changes into this 1.0-stable reference; the complete documentation update for V2 will be regenerated once V2 is stable and ready.
+
+The generated parts are rebuilt from:
 
 - `runtime/include/nirqoba/runtime/*.h` (C ABI)
 - `lib/**/*.nrqba` public declarations

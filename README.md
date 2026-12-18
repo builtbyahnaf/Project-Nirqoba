@@ -242,7 +242,7 @@ Project-Nirqoba/
 ├── docs/                    # Language reference, AI agent guide, Win32/Vulkan API refs, VERSION_LOG
 │   ├── SYNTAX_GUIDELINES.md # Comprehensive human & AI language/syntax reference (~15,000 lines)
 │   ├── CODING_AGENTS.md     # Drop-in coding guide for AI agents writing Nirqoba
-│   ├── NIRQOBA_DOCUMENTATION_FOR_AGENTS.md # Repository-derived implementation & operations reference for AI agents
+│   ├── NIRQOBA_DOCUMENTATION_FOR_AGENTS.md # 1.0-stable implementation & operations reference for AI agents (V2 excluded)
 │   ├── win32-game-engine.md # Native Win32 & 2D game engine walkthrough
 │   ├── win32-api-reference.md # Complete lib/win32 FFI, types & PixelBuffer API reference
 │   ├── vulkan-reference.md  # Complete lib/vulkan & math3d hardware 3D API reference
@@ -337,7 +337,7 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 
 - **[docs/SYNTAX_GUIDELINES.md](docs/SYNTAX_GUIDELINES.md)**: Complete Nirqoba syntax, type system, memory model, stdlib, concurrency, FFI, and idioms reference for humans and AI agents.
 - **[docs/CODING_AGENTS.md](docs/CODING_AGENTS.md)**: Concise drop-in instruction guide for AI coding agents generating Nirqoba code.
-- **[docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md](docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md)**: Single-file, repository-derived implementation and operations reference for AI agents working on Nirqoba itself (compiler pipeline, runtime C ABI, memory model, stdlib, platform packages, diagnostics, tests, release process).
+- **[docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md](docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md)**: Single-file, repository-derived reference for AI agents working on the `1.0-stable` compiler, runtime, memory model, stdlib, platform packages, diagnostics, tests and release process. Post-1.0 V2 development is intentionally excluded until the V2 documentation pass.
 - **[docs/system-programming.md](docs/system-programming.md)**: Process, environment, filesystem, path and glob APIs added in V2 Micro-Phase 1.
 - **[docs/serialization.md](docs/serialization.md)**: TOML 1.0.0 and RFC 8259 JSON parsing, document models, serializers, limits and cross-platform contracts added in V2 Micro-Phase 2.
 - **[docs/win32-game-engine.md](docs/win32-game-engine.md)**: Native Win32 application & 2D game engine walkthrough.
