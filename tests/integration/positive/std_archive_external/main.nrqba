@@ -1,0 +1,217 @@
+import archive;
+import fs;
+import list;
+import result;
+
+list.List<uint8> function bytes_of(string text) {
+    var list.List<uint8> out = list.list_new<uint8>(text.length > 0 ? text.length : 1);
+    var int i = 0;
+    while (i < text.length) {
+        list.list_push<uint8>(&out, ((text[i] as int) & 255) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+bool function equal_bytes(borrow ptr list.List<uint8> a, borrow ptr list.List<uint8> b) {
+    if (list.list_len<uint8>(a) != list.list_len<uint8>(b)) {
+        return false;
+    }
+    var int i = 0;
+    while (i < list.list_len<uint8>(a)) {
+        if ((*a).items[i] != (*b).items[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool function file_equals_text(string path, string text) {
+    var list.List<uint8> want = bytes_of(text);
+    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(path);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> data): {
+            var list.List<uint8> got = data;
+            return equal_bytes(&got, &want);
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function read_equals_text(borrow ptr archive.ArchiveReader reader, int index, int64 limit, string text) {
+    var list.List<uint8> want = bytes_of(text);
+    let result.Result<list.List<uint8>, int> loaded = reader.read_entry(index, limit);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> data): {
+            var list.List<uint8> got = data;
+            return equal_bytes(&got, &want);
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function read_limit_error(borrow ptr archive.ArchiveReader reader, int index, int64 limit) {
+    let result.Result<list.List<uint8>, int> loaded = reader.read_entry(index, limit);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> data): { return false; }
+        case Result.Err(int code): { return code == archive.ERR_LIMIT; }
+    }
+    return false;
+}
+
+bool function open_zip_basic() {
+    let result.Result<archive.ArchiveReader, int> opened = archive.open_archive("fixtures/python_basic.zip");
+    switch (opened) {
+        case Result.Ok(archive.ArchiveReader reader): {
+            print(reader.format() == archive.FORMAT_ZIP);
+            print(reader.entry_count() == 5);
+            let archive.ArchiveInfo info = reader.info();
+            print(list.list_len<archive.ArchiveEntry>(&info.entries) == 5);
+            let archive.ArchiveEntry e0 = list.list_get<archive.ArchiveEntry>(&info.entries, 0);
+            print(e0.name == "dir/");
+            print(e0.kind == archive.ENTRY_DIRECTORY);
+            print(e0.size == 0);
+            let archive.ArchiveEntry e1 = list.list_get<archive.ArchiveEntry>(&info.entries, 1);
+            print(e1.name == "dir/hello.txt");
+            print(e1.kind == archive.ENTRY_FILE);
+            print(e1.method == archive.METHOD_DEFLATE);
+            print(e1.size == 440);
+            print(e1.compressed_size < e1.size);
+            print(e1.crc32 == 232583766 as uint32);
+            print(e1.modified_time == 1704164646);
+            let archive.ArchiveEntry e2 = list.list_get<archive.ArchiveEntry>(&info.entries, 2);
+            print(e2.name == "stored.txt");
+            print(e2.method == archive.METHOD_STORED);
+            print(e2.size == 26);
+            print(e2.compressed_size == 26);
+            print(e2.crc32 == 3073855116 as uint32);
+            print(e2.modified_time == 1700000000);
+            let archive.ArchiveEntry e3 = list.list_get<archive.ArchiveEntry>(&info.entries, 3);
+            print(e3.name == "unicode/测试.txt");
+            print(e3.size == 18);
+            print(e3.crc32 == 1748190484 as uint32);
+            let archive.ArchiveEntry e4 = list.list_get<archive.ArchiveEntry>(&info.entries, 4);
+            print(e4.name == "empty.txt");
+            print(e4.size == 0);
+            print(e4.method == archive.METHOD_STORED);
+            print(reader.contains("dir/hello.txt"));
+            print(reader.contains("dir"));
+            print(read_equals_text(&reader, 2, 1000, "stored payload 0123456789\n"));
+            print(read_equals_text(&reader, 3, 1000, "utf8 name content\n"));
+            print(read_equals_text(&reader, 4, 1000, ""));
+            let hello_repeated = "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n" + "hello from python zip\n";
+            print(hello_repeated.length == 440);
+            print(read_equals_text(&reader, 1, 1000, hello_repeated));
+            print(read_limit_error(&reader, 1, 10));
+            let dir_read = reader.read_entry(0, 100);
+            switch (dir_read) {
+                case Result.Ok(list.List<uint8> data): { print(false); }
+                case Result.Err(int code): { print(code == archive.ERR_UNSAFE_ENTRY); }
+            }
+            let bad_index = reader.read_entry(9, 100);
+            switch (bad_index) {
+                case Result.Ok(list.List<uint8> data): { print(false); }
+                case Result.Err(int code): { print(code == archive.ERR_INVALID_ARGUMENT); }
+            }
+            let result.Result<bool, int> extracted = reader.extract_to("out_basic", archive.default_extract_options());
+            switch (extracted) {
+                case Result.Ok(bool value): { print(true); }
+                case Result.Err(int code): { print(false); print(code); }
+            }
+            print(file_equals_text("out_basic/dir/hello.txt", hello_repeated));
+            print(file_equals_text("out_basic/stored.txt", "stored payload 0123456789\n"));
+            print(file_equals_text("out_basic/unicode/测试.txt", "utf8 name content\n"));
+            print(fs.is_file("out_basic/empty.txt"));
+            print(fs.is_dir("out_basic/dir"));
+        }
+        case Result.Err(int code): { print(false); print(code); }
+    }
+    return true;
+}
+
+bool function open_zip_descriptor() {
+    let result.Result<archive.ArchiveReader, int> opened = archive.open_archive("fixtures/python_descriptor.zip");
+    switch (opened) {
+        case Result.Ok(archive.ArchiveReader reader): {
+            print(reader.entry_count() == 1);
+            let archive.ArchiveInfo info = reader.info();
+            let archive.ArchiveEntry e0 = list.list_get<archive.ArchiveEntry>(&info.entries, 0);
+            print(e0.name == "descriptor.txt");
+            print(e0.method == archive.METHOD_DEFLATE);
+            print(e0.size == 57);
+            print(read_equals_text(&reader, 0, 1000, "descriptor payload descriptor payload descriptor payload "));
+            let result.Result<bool, int> extracted = reader.extract_to("out_descriptor", archive.default_extract_options());
+            switch (extracted) {
+                case Result.Ok(bool value): { print(true); }
+                case Result.Err(int code): { print(false); }
+            }
+            print(file_equals_text("out_descriptor/descriptor.txt", "descriptor payload descriptor payload descriptor payload "));
+        }
+        case Result.Err(int code): { print(false); print(code); }
+    }
+    return true;
+}
+
+bool function open_tar_basic() {
+    let result.Result<archive.ArchiveReader, int> opened = archive.open_archive("fixtures/python_basic.tar");
+    let string long_name = "long/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.txt";
+    switch (opened) {
+        case Result.Ok(archive.ArchiveReader reader): {
+            print(reader.format() == archive.FORMAT_TAR);
+            print(reader.entry_count() == 5);
+            let archive.ArchiveInfo info = reader.info();
+            let archive.ArchiveEntry e0 = list.list_get<archive.ArchiveEntry>(&info.entries, 0);
+            print(e0.name == "dir/");
+            print(e0.kind == archive.ENTRY_DIRECTORY);
+            print(e0.modified_time == 1700000000);
+            let archive.ArchiveEntry e1 = list.list_get<archive.ArchiveEntry>(&info.entries, 1);
+            print(e1.name == "dir/hello.txt");
+            print(e1.size == 440);
+            print(e1.crc32 == 1224081619 as uint32);
+            print(e1.method == archive.METHOD_STORED);
+            print(e1.modified_time == 1700000000);
+            let archive.ArchiveEntry e2 = list.list_get<archive.ArchiveEntry>(&info.entries, 2);
+            print(e2.name == "readme.txt");
+            print(e2.size == 14);
+            print(e2.crc32 == 1507017302 as uint32);
+            print(e2.modified_time == 1600000000);
+            let archive.ArchiveEntry e3 = list.list_get<archive.ArchiveEntry>(&info.entries, 3);
+            print(e3.name == long_name);
+            print(e3.size == 22);
+            print(e3.crc32 == 3847799440 as uint32);
+            print(e3.modified_time == 1650000000);
+            let archive.ArchiveEntry e4 = list.list_get<archive.ArchiveEntry>(&info.entries, 4);
+            print(e4.name == "notes/测试.txt");
+            print(e4.crc32 == 2511550977 as uint32);
+            print(read_equals_text(&reader, 2, 1000, "read me first\n"));
+            print(read_equals_text(&reader, 3, 1000, "long path tar payload\n"));
+            print(read_equals_text(&reader, 4, 1000, "tar utf8 name\n"));
+            print(read_limit_error(&reader, 1, 10));
+            let result.Result<bool, int> extracted = reader.extract_to("out_tar_basic", archive.default_extract_options());
+            switch (extracted) {
+                case Result.Ok(bool value): { print(true); }
+                case Result.Err(int code): { print(false); print(code); }
+            }
+            print(file_equals_text("out_tar_basic/readme.txt", "read me first\n"));
+            print(file_equals_text("out_tar_basic/dir/hello.txt", "hello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\nhello from python tar\n"));
+            print(file_equals_text("out_tar_basic/" + long_name, "long path tar payload\n"));
+            print(file_equals_text("out_tar_basic/notes/测试.txt", "tar utf8 name\n"));
+        }
+        case Result.Err(int code): { print(false); print(code); }
+    }
+    return true;
+}
+
+int function main() {
+    open_zip_basic();
+    open_zip_descriptor();
+    open_tar_basic();
+    fs.remove_dir_all("out_basic");
+    fs.remove_dir_all("out_descriptor");
+    fs.remove_dir_all("out_tar_basic");
+    print("external_ok");
+    return 0;
+}
