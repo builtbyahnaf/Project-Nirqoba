@@ -34,12 +34,53 @@ static int32_t write_all(HANDLE handle, const char* data, DWORD size) {
         if (!WriteFile(handle, data + written, size - written, &chunk, nullptr)) {
             return static_cast<int32_t>(GetLastError());
         }
+        // A successful write with zero progress cannot make progress on retry;
+        // report a write fault instead of looping forever.
+        if (chunk == 0) return ERROR_WRITE_FAULT;
         written += chunk;
     }
     return 0;
 }
 
+// Complete-write helper for the standard-stream API. `WriteFile` may write less
+// than requested (especially for pipes and very large buffers), so keep writing
+// until every byte has reached the handle. Each stream has its own mutex so a
+// call's bytes are contiguous; stdout and stderr do not block each other.
+static int32_t write_standard_stream(DWORD which, std::mutex& stream_mutex,
+                                     const char* data, int64_t len) {
+    if (len < 0) return ERROR_INVALID_PARAMETER;
+    if (len == 0) return 0;
+    if (data == nullptr) return ERROR_INVALID_PARAMETER;
+    std::lock_guard<std::mutex> guard(stream_mutex);
+    HANDLE handle = GetStdHandle(which);
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+        return ERROR_INVALID_HANDLE;
+    }
+    int64_t total = 0;
+    while (total < len) {
+        const uint64_t remaining = static_cast<uint64_t>(len - total);
+        const DWORD chunk = static_cast<DWORD>(remaining > 0x7fffffffu
+                                                   ? 0x7fffffffu
+                                                   : remaining);
+        const int32_t status =
+            write_all(handle, data + total, chunk);
+        if (status != 0) return status;
+        total += static_cast<int64_t>(chunk);
+    }
+    return 0;
+}
+
 extern "C" {
+
+int32_t nrq_io_write_stdout(const char* data, int64_t len) {
+    static std::mutex stdout_mutex;
+    return write_standard_stream(STD_OUTPUT_HANDLE, stdout_mutex, data, len);
+}
+
+int32_t nrq_io_write_stderr(const char* data, int64_t len) {
+    static std::mutex stderr_mutex;
+    return write_standard_stream(STD_ERROR_HANDLE, stderr_mutex, data, len);
+}
 
 int32_t nrq_print_string(const char* utf8, size_t byte_len) {
     HANDLE h = get_stdout_handle();

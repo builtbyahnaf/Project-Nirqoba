@@ -37,6 +37,18 @@ int32_t nrq_print_char(uint32_t code_point);
 // Returns 0 on success or a Win32 error code on failure.
 int32_t nrq_read_line(char* out_buf, size_t max_bytes, size_t* out_bytes_read);
 
+// Writes exactly `len` bytes of `data` to the standard output or standard
+// error stream. These bytes are written verbatim: there is no newline, prefix,
+// shell interpretation or text encoding conversion. An empty write (`len == 0`)
+// succeeds as a no-op even when the standard handle is invalid. Returns 0 only
+// when every byte was written; otherwise returns the platform error code.
+// The implementation is unbuffered (each byte reaches the OS write call before
+// returning) and serializes calls per stream so one call's bytes are not
+// interleaved with another call's bytes. Order between concurrent calls is
+// unspecified.
+int32_t nrq_io_write_stdout(const char* data, int64_t len);
+int32_t nrq_io_write_stderr(const char* data, int64_t len);
+
 // Reads one line from stdin into a newly allocated owned text buffer, stripping
 // the trailing newline, and writes `prompt` to stdout first when it is non-null.
 // At end of input the result is the empty string; the buffer is released by the
