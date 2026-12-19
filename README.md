@@ -234,7 +234,7 @@ Project-Nirqoba/
 │   ├── audio/               # Opt-in polyphonic game audio (AudioEngine, Sound)
 │   ├── win32/               # Native Win32 windowing, GDI PixelBuffer, QPC Timer, audio, win32_vulkan bridge
 │   └── vulkan/              # Vulkan 1.x types, dynamic loader, swapchain, SPIR-V pipeline, vulkan-1.lib
-├── tests/                   # Test suites (704 C++ unit tests + 1,102 integration & memory-model cases)
+├── tests/                   # Test suites (739 C++ unit tests + 1,145 integration & memory-model cases)
 │   ├── unit/                # GoogleTest unit test suite
 │   ├── integration/         # End-to-end positive, negative, MLIR, CLI, PGO, and project tests
 │   ├── memory_model/        # Ownership, borrow, arena, pool, shared, manual, and GC contract tests
@@ -278,7 +278,7 @@ Project-Nirqoba/
 # Build compiler and runtime in RelWithDebInfo
 .\scripts\build.ps1 -Configuration RelWithDebInfo
 
-# Run all 704 C++ unit tests and 1,102 integration & memory-model tests
+# Run all 739 C++ unit tests and 1,145 integration & memory-model tests
 .\scripts\test.ps1 -Configuration RelWithDebInfo
 ```
 
