@@ -56,8 +56,7 @@ The runner:
 
 Environment recorded by `results.json` on 2026-12-19 (UTC):
 
-- Compiler: `build/msvc-dev/bin/nirqoba.exe` (`Nirqoba version 1.008-beta` at
-  measurement time; release label is bumped to `1.011-beta` separately)
+- Compiler: `build/msvc-dev/bin/nirqoba.exe` (`Nirqoba version 1.011-beta`)
 - Configuration: `RelWithDebInfo`, benchmark compile flag `-O2`
 - Platform: `win32`, AMD64
 - CPU: `Intel64 Family 6 Model 154 Stepping 4, GenuineIntel`
@@ -67,17 +66,17 @@ Environment recorded by `results.json` on 2026-12-19 (UTC):
 
 | Workload | Iterations | Time (us) | Time per operation (us) | Throughput (MiB/s) | Size (bytes) |
 |---|---:|---:|---:|---:|---:|
-| CRC-32 | 50 | 6,244 | 124.88 | 500.48 | - |
-| DEFLATE compress | 20 | 5,141 | 257.05 | 243.14 | 584 |
-| DEFLATE inflate | 20 | 1,818 | 90.90 | 687.57 | - |
-| GZIP compress | 10 | 3,568 | 356.80 | 175.17 | 602 |
-| GZIP decompress | 10 | 2,349 | 234.90 | 266.07 | - |
-| ZIP create | 5 | 2,159 | 431.80 | 144.74 | 716 |
-| ZIP parse and read entry | 10 | 2,142 | 214.20 | 291.78 | - |
-| ZIP extract | 3 | 5,853 | 1,951.00 | 32.04 | - |
-| TAR create | 10 | 3,322 | 332.20 | 188.14 | 67,072 |
-| TAR parse and read entry | 20 | 7,478 | 373.90 | 167.16 | - |
-| TAR extract | 5 | 8,393 | 1,678.60 | 37.23 | - |
+| CRC-32 | 50 | 6,977 | 139.54 | 447.90 | - |
+| DEFLATE compress | 20 | 2,772 | 138.60 | 450.94 | 584 |
+| DEFLATE inflate | 20 | 1,779 | 88.95 | 702.64 | - |
+| GZIP compress | 10 | 3,850 | 385.00 | 162.34 | 602 |
+| GZIP decompress | 10 | 2,252 | 225.20 | 277.53 | - |
+| ZIP create | 5 | 2,075 | 415.00 | 150.60 | 716 |
+| ZIP parse and read entry | 10 | 2,293 | 229.30 | 272.57 | - |
+| ZIP extract | 3 | 3,405 | 1,135.00 | 55.07 | - |
+| TAR create | 10 | 3,400 | 340.00 | 183.82 | 67,072 |
+| TAR parse and read entry | 20 | 7,990 | 399.50 | 156.45 | - |
+| TAR extract | 5 | 5,971 | 1,194.20 | 52.34 | - |
 
 Compression ratios on the fixed payload:
 
@@ -90,26 +89,26 @@ Compression ratios on the fixed payload:
 
 | Workload | Iterations | Time (us) | Time per operation (us) | Throughput (MiB/s) |
 |---|---:|---:|---:|---:|
-| DEFLATE compress | 20 | 467 | 23.35 | 167.29 |
-| DEFLATE inflate | 20 | 112 | 5.60 | 697.55 |
-| GZIP compress | 10 | 436 | 43.60 | 89.59 |
-| GZIP decompress | 10 | 150 | 15.00 | 260.42 |
+| DEFLATE compress | 20 | 480 | 24.00 | 162.76 |
+| DEFLATE inflate | 20 | 102 | 5.10 | 765.93 |
+| GZIP compress | 10 | 1,020 | 102.00 | 38.30 |
+| GZIP decompress | 10 | 122 | 12.20 | 320.18 |
 
 ### Directory workload (4 files, 2 directories, 4 KiB each)
 
 | Workload | Iterations | Time (us) | Time per operation (us) | Throughput (MiB/s) | Archive size (bytes) |
 |---|---:|---:|---:|---:|---:|
-| ZIP create | 2 | 426 | 213.00 | 73.36 | 738 |
-| ZIP extract | 2 | 4,002 | 2,001.00 | 7.81 | - |
+| ZIP create | 2 | 806 | 403.00 | 38.77 | 738 |
+| ZIP extract | 2 | 6,173 | 3,086.50 | 5.06 | - |
 
 ### GZIP file streaming versus whole-buffer operations
 
 | Workload | Iterations | Time (us) | Time per operation (us) | Throughput (MiB/s) | Output size (bytes) |
 |---|---:|---:|---:|---:|---:|
-| Whole-buffer GZIP compress (64 KiB) | 10 | 3,568 | 356.80 | 175.17 | 602 |
-| Streaming file compress, 4 KiB chunks | 3 | 33,478 | 11,159.33 | 5.60 | 1,536 |
-| Streaming file compress, 64 KiB chunks | 3 | 2,062 | 687.33 | 90.93 | 602 |
-| File decompression (loads file, writes one output) | 3 | 1,353 | 451.00 | 138.58 | 65,536 |
+| Whole-buffer GZIP compress (64 KiB) | 10 | 3,850 | 385.00 | 162.34 | 602 |
+| Streaming file compress, 4 KiB chunks | 3 | 33,319 | 11,106.33 | 5.63 | 1,536 |
+| Streaming file compress, 64 KiB chunks | 3 | 3,232 | 1,077.33 | 58.01 | 602 |
+| File decompression (loads file, writes one output) | 3 | 1,707 | 569.00 | 109.84 | 65,536 |
 
 The 4 KiB streaming path creates 16 GZIP members for the 64 KiB file, so the
 output is larger and per-member overhead dominates. The 64 KiB path creates one
@@ -121,15 +120,17 @@ helper is not streaming and materializes the expanded file in memory.
 
 | Program | Modules | Exported functions | Repetitions | Median (ms) | Minimum (ms) |
 |---|---:|---:|---:|---:|---:|
-| Unqualified imports | 24 | 72 | 5 | 33.338 | 32.433 |
-| Qualified alias imports | 24 | 72 | 5 | 34.281 | 32.423 |
+| Unqualified imports | 24 | 72 | 5 | 34.560 | 33.073 |
+| Qualified alias imports | 24 | 72 | 5 | 33.115 | 31.888 |
 
-The first unqualified sample was 115.547 ms (cold start / OS cache effect);
-the median and minimum are close to the qualified baseline. In this run
-unqualified resolution measured a ratio of 0.972 against qualified alias
-imports, so the benchmark does not claim a compile-time speedup. Import
-resolution is compile-time only: generated code contains direct references to
-the resolved declarations and adds no runtime module lookups.
+The first unqualified sample was 169.858 ms (cold start / OS cache effect);
+the remaining samples were 33.130, 35.197, 33.073 and 34.560 ms. The median and
+minimum are close to the qualified baseline. In this refreshed run unqualified
+resolution measured a ratio of 1.044 against qualified alias imports (about
+1.4 ms median overhead, within run-to-run variance; an earlier run measured
+0.972). The benchmark does not claim a compile-time speedup. Import resolution
+is compile-time only: generated code contains direct references to the
+resolved declarations and adds no runtime module lookups.
 
 ## Methodology Notes
 
