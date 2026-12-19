@@ -1,0 +1,8 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "alpha\nfirst line\nsecond line\n日本語 café 🚀no-newline-tailtrue\n",
+  "expect_stdout_not_contains": ["err-A", "err-日本語"],
+  "expect_stderr_contains": "err-A\nerr-日本語\n",
+  "expect_stderr_not_contains": ["alpha", "first line", "日本語 café"]
+}
