@@ -1,0 +1,102 @@
+import archive;
+import file;
+import fs;
+import list;
+import result;
+
+list.List<uint8> function bytes_of(string text) {
+    var list.List<uint8> out = list.list_new<uint8>(text.length > 0 ? text.length : 1);
+    var int i = 0;
+    while (i < text.length) {
+        list.list_push<uint8>(&out, ((text[i] as int) & 255) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+bool function archive_round() {
+    fs.remove_dir_all("out_mem_cleanup");
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    var list.List<uint8> text = bytes_of("archive cleanup payload archive cleanup payload archive cleanup payload");
+    let added_dir = writer.add_directory_with_time("docs", 1700000000);
+    let added_file = writer.add_file_with_time("docs/cleanup.txt", &text, 1700000000);
+    let added_stored = writer.add_file_with_options("raw/stored.bin", &text, 1600000000, archive.METHOD_STORED);
+    if (!added_dir.is_ok() || !added_file.is_ok() || !added_stored.is_ok()) {
+        return false;
+    }
+    if (file.text_live_count() <= 0) {
+        return false;
+    }
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> bytes_data): {
+            var list.List<uint8> data = bytes_data;
+            let listed = archive.list_archive_bytes(&data);
+            switch (listed) {
+                case Result.Ok(archive.ArchiveInfo info): {
+                    if (list.list_len<archive.ArchiveEntry>(&info.entries) != 3) {
+                        return false;
+                    }
+                    let archive.ArchiveEntry first = list.list_get<archive.ArchiveEntry>(&info.entries, 0);
+                    if (first.name != "docs/") {
+                        return false;
+                    }
+                }
+                case Result.Err(int code): { return false; }
+            }
+            let opened = archive.open_archive_bytes(&data);
+            switch (opened) {
+                case Result.Ok(archive.ArchiveReader reader): {
+                    let entry = reader.entry_at(1);
+                    if (!entry.is_ok()) {
+                        return false;
+                    }
+                    let names = reader.names();
+                    if (list.list_len<string_owned>(&names) != 3) {
+                        return false;
+                    }
+                    let extracted = reader.extract_to("out_mem_cleanup", archive.default_extract_options());
+                    if (!extracted.is_ok()) {
+                        return false;
+                    }
+                }
+                case Result.Err(int code): { return false; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return true;
+}
+
+int function main() {
+    fs.remove_dir_all("out_mem_cleanup");
+    var int round = 0;
+    while (round < 3) {
+        print(archive_round());
+        round = round + 1;
+    }
+    // Also exercise TAR parsing and metadata cleanup from a file.
+    {
+        var archive.ArchiveWriter tar = archive.ArchiveWriter.create_tar();
+        var list.List<uint8> text = bytes_of("tar cleanup");
+        let added = tar.add_file_with_time("memory/tar.txt", &text, 1700000000);
+        print(added.is_ok());
+        let wrote = tar.write_to_file("mem_cleanup.tar");
+        print(wrote.is_ok());
+        {
+            let opened = archive.open_archive("mem_cleanup.tar");
+            switch (opened) {
+                case Result.Ok(archive.ArchiveReader reader): {
+                    let info = reader.info();
+                    let entry = list.list_get<archive.ArchiveEntry>(&info.entries, 0);
+                    print(entry.name == "memory/tar.txt");
+                }
+                case Result.Err(int code): { print(false); }
+            }
+        }
+        fs.remove_file("mem_cleanup.tar");
+    }
+    fs.remove_dir_all("out_mem_cleanup");
+    print(file.text_live_count());
+    return 0;
+}
