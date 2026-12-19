@@ -1,0 +1,110 @@
+import compression;
+import fs;
+import list;
+import result;
+
+bool function equal_bytes(borrow ptr list.List<uint8> a, borrow ptr list.List<uint8> b) {
+    if (list.list_len<uint8>(a) != list.list_len<uint8>(b)) {
+        return false;
+    }
+    var int i = 0;
+    while (i < list.list_len<uint8>(a)) {
+        if (list.list_get<uint8>(a, i) != list.list_get<uint8>(b, i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool function compare_files(string left, string right) {
+    let result.Result<list.List<uint8>, int> loaded_left = fs.read_bytes(left);
+    let result.Result<list.List<uint8>, int> loaded_right = fs.read_bytes(right);
+    switch (loaded_left) {
+        case Result.Ok(list.List<uint8> left_data): {
+            var list.List<uint8> a = left_data;
+            switch (loaded_right) {
+                case Result.Ok(list.List<uint8> right_data): {
+                    var list.List<uint8> b = right_data;
+                    return equal_bytes(&a, &b);
+                }
+                case Result.Err(int code): { return false; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+int function main() {
+    // Default streaming compression writes a concatenated GZIP stream.
+    let result.Result<bool, int> streamed =
+        compression.gzip_compress_file("input.txt", "out_stream.gz");
+    switch (streamed) {
+        case Result.Ok(bool ok): { print(ok); }
+        case Result.Err(int code): { print(false); }
+    }
+    let result.Result<bool, int> unpacked =
+        compression.gzip_decompress_file("out_stream.gz", "roundtrip.txt");
+    switch (unpacked) {
+        case Result.Ok(bool ok): { print(ok); }
+        case Result.Err(int code): { print(false); }
+    }
+    print(compare_files("input.txt", "roundtrip.txt"));
+
+    // A small chunk size forces multiple members and exercises cross-chunk
+    // headers/trailers. The output must still decompress as one stream.
+    let result.Result<bool, int> small_buffer =
+        compression.gzip_compress_file_with_buffer("input.txt", "out_small.gz", 512);
+    switch (small_buffer) {
+        case Result.Ok(bool ok): { print(ok); }
+        case Result.Err(int code): { print(false); }
+    }
+    let result.Result<bool, int> small_unpacked =
+        compression.gzip_decompress_file_with_limit("out_small.gz", "small_roundtrip.txt", 1000000);
+    switch (small_unpacked) {
+        case Result.Ok(bool ok): { print(ok); }
+        case Result.Err(int code): { print(false); }
+    }
+    print(compare_files("input.txt", "small_roundtrip.txt"));
+
+    // Incompressible-ish tiny chunk is still valid; zero chunk is rejected.
+    let result.Result<bool, int> zero_chunk =
+        compression.gzip_compress_file_with_buffer("input.txt", "out_zero.gz", 0);
+    switch (zero_chunk) {
+        case Result.Ok(bool ok): { print(false); }
+        case Result.Err(int code): {
+            print(code == compression.ERR_INVALID_ARGUMENT);
+        }
+    }
+
+    // Missing input and an output directory path map file failures to ERR_IO.
+    let result.Result<bool, int> missing =
+        compression.gzip_compress_file("no_such_input.bin", "out_missing.gz");
+    switch (missing) {
+        case Result.Ok(bool ok): { print(false); }
+        case Result.Err(int code): { print(code == compression.ERR_IO); }
+    }
+    let result.Result<bool, int> bad_destination =
+        compression.gzip_compress_file("input.txt", "no_such_dir/out.gz");
+    switch (bad_destination) {
+        case Result.Ok(bool ok): { print(false); }
+        case Result.Err(int code): { print(code == compression.ERR_IO); }
+    }
+
+    // Decompression honours the file-level limit and rejects a missing file.
+    let result.Result<bool, int> limited =
+        compression.gzip_decompress_file_with_limit("out_small.gz", "limited.txt", 100);
+    switch (limited) {
+        case Result.Ok(bool ok): { print(false); }
+        case Result.Err(int code): { print(code == compression.ERR_LIMIT); }
+    }
+    let result.Result<bool, int> missing_compressed =
+        compression.gzip_decompress_file("no_such_input.gz", "roundtrip2.txt");
+    switch (missing_compressed) {
+        case Result.Ok(bool ok): { print(false); }
+        case Result.Err(int code): { print(code == compression.ERR_IO); }
+    }
+    print("stream_ok");
+    return 0;
+}

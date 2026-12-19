@@ -1,5 +1,6 @@
 module compression;
 
+import fs;
 import list;
 import result;
 
@@ -24,6 +25,9 @@ public const int ERR_TRUNCATED = 2;
 public const int ERR_MALFORMED = 3;
 public const int ERR_CHECKSUM = 4;
 public const int ERR_LIMIT = 5;
+// File-level helpers map an operating-system open/read/write failure to this
+// code so compression callers do not need to interpret platform error values.
+public const int ERR_IO = 6;
 
 // Default output limit for `inflate` and `gzip_decompress`: 256 MiB. Callers
 // that need a different bound use the `_with_limit` variants.
@@ -1283,4 +1287,170 @@ public result.Result<list.List<uint8>, int> function gzip_decompress_with_limit(
         offset = consumed + 8;
     }
     return result.ok(out);
+}
+
+// ---------------------------------------------------------------------------
+// Streaming and file helpers
+// ---------------------------------------------------------------------------
+
+int function gzip_write_all(
+    borrow mut ptr fs.File file,
+    borrow ptr list.List<uint8> bytes
+) {
+    let result.Result<int, int> wrote = file.write_bytes(bytes);
+    switch (wrote) {
+        case Result.Ok(int count): {
+            return count == list.list_len<uint8>(bytes) ? 0 : ERR_IO;
+        }
+        case Result.Err(int code): { return ERR_IO; }
+    }
+    return ERR_IO;
+}
+
+int function gzip_compress_chunk_to_file(
+    borrow mut ptr fs.File writer,
+    result.Result<list.List<uint8>, int> piece,
+    borrow mut ptr int out_error
+) {
+    *out_error = 0;
+    switch (piece) {
+        case Result.Ok(list.List<uint8> chunk): {
+            let int count = list.list_len<uint8>(&chunk);
+            if (count == 0) {
+                return 0;
+            }
+            let result.Result<list.List<uint8>, int> packed = gzip_compress(&chunk);
+            switch (packed) {
+                case Result.Ok(list.List<uint8> compressed): {
+                    *out_error = gzip_write_all(writer, &compressed);
+                }
+                case Result.Err(int code): { *out_error = code; }
+            }
+            return count;
+        }
+        case Result.Err(int code): {
+            *out_error = ERR_IO;
+            return 0;
+        }
+    }
+    return 0;
+}
+
+// Compresses a file in bounded chunks. Each chunk becomes one valid GZIP
+// member, so the whole file is never held in memory and output bytes are
+// written as they are produced. The result is a standard concatenated GZIP
+// stream readable by this module and by common gzip tools. Uses a 64 KiB
+// input buffer.
+public result.Result<bool, int> function gzip_compress_file(
+    string source_path,
+    string destination_path
+) {
+    return gzip_compress_file_with_buffer(source_path, destination_path, 65536);
+}
+
+// Streaming GZIP file compression with a caller-selected chunk size. A chunk
+// below 1 is rejected with `ERR_INVALID_ARGUMENT`; file failures return
+// `ERR_IO`. Peak memory is bounded by one chunk plus its compressed member.
+public result.Result<bool, int> function gzip_compress_file_with_buffer(
+    string source_path,
+    string destination_path,
+    int chunk_size
+) {
+    if (chunk_size < 1) {
+        return result.err(ERR_INVALID_ARGUMENT);
+    }
+    let result.Result<fs.File, int> source_open = fs.File.open_existing(source_path);
+    switch (source_open) {
+        case Result.Ok(fs.File source_file): {
+            var fs.File reader = source_file;
+            let int mode = fs.open_read() | fs.open_write() | fs.open_create() | fs.open_truncate();
+            let result.Result<fs.File, int> destination_open =
+                fs.File.open(destination_path, mode);
+            switch (destination_open) {
+                case Result.Ok(fs.File destination_file): {
+                    var fs.File writer = destination_file;
+                    var bool eof = false;
+                    var int error_code = 0;
+                    while (!eof && error_code == 0) {
+                        var int chunk_error = 0;
+                        let int accepted = gzip_compress_chunk_to_file(
+                            &writer,
+                            reader.read_chunk(chunk_size),
+                            &chunk_error
+                        );
+                        if (chunk_error != 0) {
+                            error_code = chunk_error;
+                        } else if (accepted == 0) {
+                            eof = true;
+                        }
+                    }
+                    let result.Result<bool, int> closed_writer = writer.close();
+                    let result.Result<bool, int> closed_reader = reader.close();
+                    if (error_code != 0) {
+                        return result.err(error_code);
+                    }
+                    switch (closed_writer) {
+                        case Result.Ok(bool ok): { }
+                        case Result.Err(int code): { return result.err(ERR_IO); }
+                    }
+                    switch (closed_reader) {
+                        case Result.Ok(bool ok): { }
+                        case Result.Err(int code): { return result.err(ERR_IO); }
+                    }
+                    return result.ok(true);
+                }
+                case Result.Err(int code): {
+                    reader.close();
+                    return result.err(ERR_IO);
+                }
+            }
+        }
+        case Result.Err(int code): {
+            return result.err(ERR_IO);
+        }
+    }
+    return result.err(ERR_IO);
+}
+
+// Decompresses a GZIP file into `destination_path` with the default output
+// limit. The compressed file is read into memory and the expanded bytes are
+// capped by the limit; output is written in one file write.
+public result.Result<bool, int> function gzip_decompress_file(
+    string source_path,
+    string destination_path
+) {
+    return gzip_decompress_file_with_limit(source_path, destination_path,
+                                          DEFAULT_MAX_OUTPUT);
+}
+
+// File decompression with an explicit output byte limit. A malformed
+// compressed file returns the corresponding GZIP error code; operating-system
+// read/write failures return `ERR_IO`.
+public result.Result<bool, int> function gzip_decompress_file_with_limit(
+    string source_path,
+    string destination_path,
+    int64 max_output_bytes
+) {
+    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(source_path);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> compressed_data): {
+            var list.List<uint8> input = compressed_data;
+            let result.Result<list.List<uint8>, int> unpacked =
+                gzip_decompress_with_limit(&input, max_output_bytes);
+            switch (unpacked) {
+                case Result.Ok(list.List<uint8> output_data): {
+                    var list.List<uint8> output = output_data;
+                    let result.Result<int, int> wrote =
+                        fs.write_bytes(destination_path, &output);
+                    switch (wrote) {
+                        case Result.Ok(int count): { return result.ok(true); }
+                        case Result.Err(int code): { return result.err(ERR_IO); }
+                    }
+                }
+                case Result.Err(int code): { return result.err(code); }
+            }
+        }
+        case Result.Err(int code): { return result.err(ERR_IO); }
+    }
+    return result.err(ERR_IO);
 }
