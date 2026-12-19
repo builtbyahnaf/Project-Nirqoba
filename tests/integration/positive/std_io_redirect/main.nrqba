@@ -1,0 +1,110 @@
+import env;
+import fs;
+import io;
+import list;
+import process;
+import result;
+import string;
+
+extern "C" __stdcall int32 function SetStdHandle(int32 std_handle, ptr void handle);
+
+string_owned function make_block(string unit, int repeats) {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < repeats) {
+        string_builder.append(sb, unit);
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+async int function emit_block(string block) {
+    if (io.write_stdout(block)) {
+        return 1;
+    }
+    return 0;
+}
+
+int function main() {
+    {
+        let list.List<string_owned> arguments = env.args();
+        if (list.list_len<string_owned>(&arguments) > 0) {
+            let string mode = string.at(&arguments, 0);
+            if (mode == "emit") {
+                if (!io.write_stdout("file-out\nline2")) { return 2; }
+                if (!io.write_stderr("file-err\nline2")) { return 3; }
+                return 0;
+            }
+            if (mode == "large") {
+                let string_owned chunk = make_block("0123456789abcdef", 64);
+                let string_owned err_chunk = make_block("ERR-CHUNK-", 128);
+                var int i = 0;
+                while (i < 256) {
+                    if (!io.write_stdout(chunk)) { return 4; }
+                    if (!io.write_stderr(err_chunk)) { return 5; }
+                    i = i + 1;
+                }
+                return 0;
+            }
+            if (mode == "closed") {
+                let bool cleared = SetStdHandle((0 - 11) as int32, nullptr) != (0 as int32);
+                let bool empty_out = io.write_stdout("");
+                let bool failed_out = io.write_stdout("x");
+                let bool err_ok = io.write_stderr("closed-ok\n");
+                if (cleared && empty_out && !failed_out && err_ok) { return 0; }
+                return 6;
+            }
+            if (mode == "concurrent") {
+                let string_owned block_a = make_block("A", 65536);
+                let string_owned block_b = make_block("B", 65536);
+                let string_owned block_c = make_block("C", 65536);
+                task.configure(2, 2);
+                var int ok = 0;
+                task_scope {
+                    Task<int> a = launch_io emit_block(block_a);
+                    Task<int> b = launch_io emit_block(block_b);
+                    Task<int> c = launch_io emit_block(block_c);
+                    let int ra = await a;
+                    let int rb = await b;
+                    let int rc = await c;
+                    if (ra == 1 && rb == 1 && rc == 1) { ok = 1; }
+                }
+                if (ok == 1) { return 0; }
+                return 7;
+            }
+            return 8;
+        }
+    }
+
+    let result.Result<string_owned, int> current = process.current_executable();
+    switch (current) {
+        case Result.Ok(string_owned exe): {
+            let result.Result<process.Command, int> made = process.Command.new("python");
+            switch (made) {
+                case Result.Ok(process.Command command): {
+                    command.arg("verify_redirect.py");
+                    command.arg(exe);
+                    let result.Result<process.Output, process.SpawnError> ran = command.run();
+                    switch (ran) {
+                        case Result.Ok(process.Output output): {
+                            let bool ok = output.exit_code == 0 &&
+                                string.contains(output.stdout, "redirect_ok");
+                            print(ok);
+                            if (!ok) {
+                                print(output.stderr);
+                            }
+                        }
+                        case Result.Err(process.SpawnError error): {
+                            print(false);
+                            print("spawn_error");
+                        }
+                    }
+                }
+                case Result.Err(int code): { print(false); print("command_error"); }
+            }
+        }
+        case Result.Err(int code): { print(false); print("executable_error"); }
+    }
+    print("io_redirect_ok");
+    return 0;
+}
