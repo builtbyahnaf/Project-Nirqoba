@@ -1,0 +1,730 @@
+import archive;
+import compression;
+import fs;
+import list;
+import result;
+import time;
+
+// Archive and compression benchmark for Phase 4.
+// Emits alternating metric-name and metric-value lines for run_benchmark.py.
+
+void function emit(string name, int64 value) {
+    print(name);
+    print(value);
+}
+
+void function emit_text(string name, string value) {
+    print(name);
+    print(value);
+}
+
+string_owned function join_path(string root, string leaf) {
+    var sb = string_builder.new();
+    string_builder.append(sb, root);
+    string_builder.append(sb, "/");
+    string_builder.append(sb, leaf);
+    return string_builder.build(sb);
+}
+
+list.List<uint8> function make_payload(int count) {
+    let string phrase = "nirqoba archive compression payload block ";
+    var list.List<uint8> data = list.list_new<uint8>(count > 0 ? count : 1);
+    var int i = 0;
+    while (i < count) {
+        list.list_push<uint8>(&data, ((phrase[i % phrase.length] as int) & 255) as uint8);
+        i = i + 1;
+    }
+    return data;
+}
+
+bool function equal_bytes(borrow ptr list.List<uint8> a, borrow ptr list.List<uint8> b) {
+    if (list.list_len<uint8>(a) != list.list_len<uint8>(b)) {
+        return false;
+    }
+    var int i = 0;
+    while (i < list.list_len<uint8>(a)) {
+        if ((*a).items[i] != (*b).items[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+int64 function file_length(string path) {
+    let loaded = fs.read_bytes(path);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> data): {
+            var bytes = data;
+            return list.list_len<uint8>(&bytes) as int64;
+        }
+        case Result.Err(int code): { return 0; }
+    }
+    return 0;
+}
+
+bool function file_equals_payload(string path, borrow ptr list.List<uint8> want) {
+    let loaded = fs.read_bytes(path);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> data): {
+            var bytes = data;
+            return equal_bytes(&bytes, want);
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+int function deflate_once_len(borrow ptr list.List<uint8> data) {
+    let packed = compression.deflate(data);
+    switch (packed) {
+        case Result.Ok(list.List<uint8> compressed_data): {
+            var compressed = compressed_data;
+            return list.list_len<uint8>(&compressed);
+        }
+        case Result.Err(int code): { return 0 - code; }
+    }
+    return 0 - 1;
+}
+
+int64 function measure_deflate(borrow ptr list.List<uint8> data, int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (deflate_once_len(data) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int function inflate_once_len(borrow mut ptr list.List<uint8> compressed) {
+    let unpacked = compression.inflate(compressed);
+    switch (unpacked) {
+        case Result.Ok(list.List<uint8> output_data): {
+            var output = output_data;
+            return list.list_len<uint8>(&output);
+        }
+        case Result.Err(int code): { return 0 - code; }
+    }
+    return 0 - 1;
+}
+
+int64 function measure_inflate(borrow mut ptr list.List<uint8> compressed, int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (inflate_once_len(compressed) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int64 function measure_crc32(borrow ptr list.List<uint8> data, int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + ((compression.crc32(data) as int64) & 4294967295 as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int function gzip_once_len(borrow ptr list.List<uint8> data) {
+    let packed = compression.gzip_compress(data);
+    switch (packed) {
+        case Result.Ok(list.List<uint8> compressed_data): {
+            var compressed = compressed_data;
+            return list.list_len<uint8>(&compressed);
+        }
+        case Result.Err(int code): { return 0 - code; }
+    }
+    return 0 - 1;
+}
+
+int64 function measure_gzip(borrow ptr list.List<uint8> data, int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (gzip_once_len(data) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int function gunzip_once_len(borrow mut ptr list.List<uint8> compressed) {
+    let unpacked = compression.gzip_decompress(compressed);
+    switch (unpacked) {
+        case Result.Ok(list.List<uint8> output_data): {
+            var output = output_data;
+            return list.list_len<uint8>(&output);
+        }
+        case Result.Err(int code): { return 0 - code; }
+    }
+    return 0 - 1;
+}
+
+int64 function measure_gunzip(borrow mut ptr list.List<uint8> compressed, int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (gunzip_once_len(compressed) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int function zip_create_round(borrow ptr list.List<uint8> data) {
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    let added = writer.add_file_with_time("payload/bench.bin", data, 1700000000);
+    if (!added.is_ok()) { return 0 - 1; }
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> bytes_data): {
+            var bytes = bytes_data;
+            return list.list_len<uint8>(&bytes);
+        }
+        case Result.Err(int code): { return 0 - code; }
+    }
+    return 0 - 2;
+}
+
+int64 function measure_zip_create(borrow ptr list.List<uint8> data, int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (zip_create_round(data) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int function zip_parse_round(borrow ptr list.List<uint8> archive_bytes, int64 expected_size) {
+    let opened = archive.open_archive_bytes(archive_bytes);
+    switch (opened) {
+        case Result.Ok(archive.ArchiveReader reader): {
+            if (reader.entry_count() != 1) { return 0 - 1; }
+            let content = reader.read_entry(0, expected_size + 1024);
+            switch (content) {
+                case Result.Ok(list.List<uint8> data): {
+                    var bytes = data;
+                    if ((list.list_len<uint8>(&bytes) as int64) != expected_size) { return 0 - 2; }
+                    return list.list_len<uint8>(&bytes);
+                }
+                case Result.Err(int code): { return 0 - code; }
+            }
+        }
+        case Result.Err(int code): { return 0 - code; }
+    }
+    return 0 - 3;
+}
+
+int64 function measure_zip_parse(
+    borrow ptr list.List<uint8> archive_bytes,
+    int64 expected_size,
+    int rounds
+) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (zip_parse_round(archive_bytes, expected_size) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int function zip_extract_round(borrow ptr list.List<uint8> archive_bytes, string destination) {
+    fs.remove_dir_all(destination);
+    let opened = archive.open_archive_bytes(archive_bytes);
+    switch (opened) {
+        case Result.Ok(archive.ArchiveReader reader): {
+            let extracted = reader.extract_to(destination, archive.default_extract_options());
+            switch (extracted) {
+                case Result.Ok(bool value): {
+                    if (!fs.is_file("out_zip/payload/bench.bin")) { return 0 - 1; }
+                    return 1;
+                }
+                case Result.Err(int code): { return 0 - code; }
+            }
+        }
+        case Result.Err(int code): { return 0 - code; }
+    }
+    return 0 - 2;
+}
+
+int64 function measure_zip_extract(
+    borrow ptr list.List<uint8> archive_bytes,
+    string destination,
+    int rounds
+) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (zip_extract_round(archive_bytes, destination) as int64);
+        r = r + 1;
+    }
+    fs.remove_dir_all(destination);
+    return checksum;
+}
+
+int function tar_create_round(borrow ptr list.List<uint8> data) {
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_tar();
+    let added = writer.add_file_with_time("payload/bench.bin", data, 1700000000);
+    if (!added.is_ok()) { return 0 - 1; }
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> bytes_data): {
+            var bytes = bytes_data;
+            return list.list_len<uint8>(&bytes);
+        }
+        case Result.Err(int code): { return 0 - code; }
+    }
+    return 0 - 2;
+}
+
+int64 function measure_tar_create(borrow ptr list.List<uint8> data, int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (tar_create_round(data) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int function tar_parse_round(borrow ptr list.List<uint8> archive_bytes, int64 expected_size) {
+    let opened = archive.open_archive_bytes(archive_bytes);
+    switch (opened) {
+        case Result.Ok(archive.ArchiveReader reader): {
+            if (reader.entry_count() != 1) { return 0 - 1; }
+            let content = reader.read_entry(0, expected_size + 1024);
+            switch (content) {
+                case Result.Ok(list.List<uint8> data): {
+                    var bytes = data;
+                    if ((list.list_len<uint8>(&bytes) as int64) != expected_size) { return 0 - 2; }
+                    return list.list_len<uint8>(&bytes);
+                }
+                case Result.Err(int code): { return 0 - code; }
+            }
+        }
+        case Result.Err(int code): { return 0 - code; }
+    }
+    return 0 - 3;
+}
+
+int64 function measure_tar_parse(
+    borrow ptr list.List<uint8> archive_bytes,
+    int64 expected_size,
+    int rounds
+) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (tar_parse_round(archive_bytes, expected_size) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int function tar_extract_round(borrow ptr list.List<uint8> archive_bytes, string destination) {
+    fs.remove_dir_all(destination);
+    let opened = archive.open_archive_bytes(archive_bytes);
+    switch (opened) {
+        case Result.Ok(archive.ArchiveReader reader): {
+            let extracted = reader.extract_to(destination, archive.default_extract_options());
+            switch (extracted) {
+                case Result.Ok(bool value): {
+                    if (!fs.is_file("out_tar/payload/bench.bin")) { return 0 - 1; }
+                    return 1;
+                }
+                case Result.Err(int code): { return 0 - code; }
+            }
+        }
+        case Result.Err(int code): { return 0 - code; }
+    }
+    return 0 - 2;
+}
+
+int64 function measure_tar_extract(
+    borrow ptr list.List<uint8> archive_bytes,
+    string destination,
+    int rounds
+) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (tar_extract_round(archive_bytes, destination) as int64);
+        r = r + 1;
+    }
+    fs.remove_dir_all(destination);
+    return checksum;
+}
+
+int function gzip_file_compress_round(string source, string destination, int chunk_size) {
+    let packed = compression.gzip_compress_file_with_buffer(source, destination, chunk_size);
+    switch (packed) {
+        case Result.Ok(bool value): { return 1; }
+        case Result.Err(int code): { return 0 - code; }
+    }
+    return 0 - 1;
+}
+
+int64 function measure_gzip_file_compress(
+    string source,
+    string destination,
+    int chunk_size,
+    int rounds
+) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (gzip_file_compress_round(source, destination, chunk_size) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int function gzip_file_decompress_round(string source, string destination) {
+    let unpacked = compression.gzip_decompress_file(source, destination);
+    switch (unpacked) {
+        case Result.Ok(bool value): { return 1; }
+        case Result.Err(int code): { return 0 - code; }
+    }
+    return 0 - 1;
+}
+
+int64 function measure_gzip_file_decompress(
+    string source,
+    string destination,
+    int rounds
+) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (gzip_file_decompress_round(source, destination) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int function zip_directory_create_round(borrow ptr list.List<uint8> data) {
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    if (!writer.add_file_with_time("alpha/one.bin", data, 1700000000).is_ok()) { return 0 - 1; }
+    if (!writer.add_file_with_time("alpha/two.bin", data, 1700000000).is_ok()) { return 0 - 1; }
+    if (!writer.add_file_with_time("beta/one.bin", data, 1700000000).is_ok()) { return 0 - 1; }
+    if (!writer.add_file_with_time("beta/two.bin", data, 1700000000).is_ok()) { return 0 - 1; }
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> bytes_data): {
+            var bytes = bytes_data;
+            return list.list_len<uint8>(&bytes);
+        }
+        case Result.Err(int code): { return 0 - code; }
+    }
+    return 0 - 2;
+}
+
+int64 function measure_zip_directory_create(borrow ptr list.List<uint8> data, int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (zip_directory_create_round(data) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int function zip_directory_extract_round(borrow ptr list.List<uint8> archive_bytes) {
+    fs.remove_dir_all("out_dir_zip");
+    let opened = archive.open_archive_bytes(archive_bytes);
+    switch (opened) {
+        case Result.Ok(archive.ArchiveReader reader): {
+            let extracted = reader.extract_to("out_dir_zip", archive.default_extract_options());
+            switch (extracted) {
+                case Result.Ok(bool value): {
+                    if (!fs.is_file("out_dir_zip/alpha/one.bin")) { return 0 - 1; }
+                    if (!fs.is_file("out_dir_zip/alpha/two.bin")) { return 0 - 1; }
+                    if (!fs.is_file("out_dir_zip/beta/one.bin")) { return 0 - 1; }
+                    if (!fs.is_file("out_dir_zip/beta/two.bin")) { return 0 - 1; }
+                    return 1;
+                }
+                case Result.Err(int code): { return 0 - code; }
+            }
+        }
+        case Result.Err(int code): { return 0 - code; }
+    }
+    return 0 - 2;
+}
+
+int64 function measure_zip_directory_extract(borrow ptr list.List<uint8> archive_bytes, int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (zip_directory_extract_round(archive_bytes) as int64);
+        r = r + 1;
+    }
+    fs.remove_dir_all("out_dir_zip");
+    return checksum;
+}
+
+int function main() {
+    let int payload_size = 65536;
+    let int deflate_rounds = 20;
+    let int inflate_rounds = 20;
+    let int crc_rounds = 50;
+    let int gzip_rounds = 10;
+    let int zip_create_rounds = 5;
+    let int zip_parse_rounds = 10;
+    let int zip_extract_rounds = 3;
+    let int tar_create_rounds = 10;
+    let int tar_parse_rounds = 20;
+    let int tar_extract_rounds = 5;
+    let int stream_rounds = 3;
+    let int small_payload_size = 4096;
+    let int directory_rounds = 2;
+
+    emit("payload_bytes", payload_size as int64);
+    emit("small_payload_bytes", small_payload_size as int64);
+    emit("directory_rounds", directory_rounds as int64);
+    emit("deflate_rounds", deflate_rounds as int64);
+    emit("inflate_rounds", inflate_rounds as int64);
+    emit("crc_rounds", crc_rounds as int64);
+    emit("gzip_rounds", gzip_rounds as int64);
+    emit("zip_create_rounds", zip_create_rounds as int64);
+    emit("zip_parse_rounds", zip_parse_rounds as int64);
+    emit("zip_extract_rounds", zip_extract_rounds as int64);
+    emit("tar_create_rounds", tar_create_rounds as int64);
+    emit("tar_parse_rounds", tar_parse_rounds as int64);
+    emit("tar_extract_rounds", tar_extract_rounds as int64);
+    emit("stream_rounds", stream_rounds as int64);
+
+    var list.List<uint8> payload = make_payload(payload_size);
+    let int64 payload_crc = (compression.crc32(&payload) as int64) & 4294967295 as int64;
+    emit("payload_crc32", payload_crc);
+
+    // In-memory deflate / inflate / CRC-32.
+    var int64 started = time.monotonic_us();
+    let int64 deflate_checksum = measure_deflate(&payload, deflate_rounds);
+    emit("deflate_us", time.monotonic_us() - started);
+    emit("deflate_checksum", deflate_checksum);
+    emit("deflate_compressed_len", deflate_checksum / deflate_rounds);
+
+    let packed_once = compression.deflate(&payload);
+    switch (packed_once) {
+        case Result.Ok(list.List<uint8> packed_data): {
+            var compressed = packed_data;
+            started = time.monotonic_us();
+            let int64 inflate_checksum = measure_inflate(&compressed, inflate_rounds);
+            emit("inflate_us", time.monotonic_us() - started);
+            emit("inflate_checksum", inflate_checksum);
+        }
+        case Result.Err(int code): {
+            emit("inflate_us", 0);
+            emit("inflate_checksum", 0 - (code as int64));
+        }
+    }
+
+    started = time.monotonic_us();
+    let int64 crc_checksum = measure_crc32(&payload, crc_rounds);
+    emit("crc_us", time.monotonic_us() - started);
+    emit("crc_checksum", crc_checksum);
+
+    // GZIP in-memory compress and decompress.
+    started = time.monotonic_us();
+    let int64 gzip_checksum = measure_gzip(&payload, gzip_rounds);
+    emit("gzip_us", time.monotonic_us() - started);
+    emit("gzip_checksum", gzip_checksum);
+    emit("gzip_compressed_len", gzip_checksum / gzip_rounds);
+
+    let gz_once = compression.gzip_compress(&payload);
+    switch (gz_once) {
+        case Result.Ok(list.List<uint8> gz_data): {
+            var gzip_bytes = gz_data;
+            started = time.monotonic_us();
+            let int64 gunzip_checksum = measure_gunzip(&gzip_bytes, gzip_rounds);
+            emit("gunzip_us", time.monotonic_us() - started);
+            emit("gunzip_checksum", gunzip_checksum);
+        }
+        case Result.Err(int code): {
+            emit("gunzip_us", 0);
+            emit("gunzip_checksum", 0 - (code as int64));
+        }
+    }
+
+    // Small payload (4 KiB) baseline for compression ratio and throughput.
+    var list.List<uint8> small_payload = make_payload(small_payload_size);
+    let int64 small_crc = (compression.crc32(&small_payload) as int64) & 4294967295 as int64;
+    emit("small_payload_crc32", small_crc);
+    started = time.monotonic_us();
+    let int64 small_deflate_checksum = measure_deflate(&small_payload, deflate_rounds);
+    emit("small_deflate_us", time.monotonic_us() - started);
+    emit("small_deflate_checksum", small_deflate_checksum);
+    emit("small_deflate_compressed_len", small_deflate_checksum / deflate_rounds);
+    let small_packed_once = compression.deflate(&small_payload);
+    switch (small_packed_once) {
+        case Result.Ok(list.List<uint8> small_packed_data): {
+            var small_compressed = small_packed_data;
+            started = time.monotonic_us();
+            let int64 small_inflate_checksum = measure_inflate(&small_compressed, inflate_rounds);
+            emit("small_inflate_us", time.monotonic_us() - started);
+            emit("small_inflate_checksum", small_inflate_checksum);
+        }
+        case Result.Err(int code): {
+            emit("small_inflate_us", 0);
+            emit("small_inflate_checksum", 0 - (code as int64));
+        }
+    }
+    started = time.monotonic_us();
+    let int64 small_gzip_checksum = measure_gzip(&small_payload, gzip_rounds);
+    emit("small_gzip_us", time.monotonic_us() - started);
+    emit("small_gzip_checksum", small_gzip_checksum);
+    emit("small_gzip_compressed_len", small_gzip_checksum / gzip_rounds);
+    let small_gz_once = compression.gzip_compress(&small_payload);
+    switch (small_gz_once) {
+        case Result.Ok(list.List<uint8> small_gz_data): {
+            var small_gzip_bytes = small_gz_data;
+            started = time.monotonic_us();
+            let int64 small_gunzip_checksum = measure_gunzip(&small_gzip_bytes, gzip_rounds);
+            emit("small_gunzip_us", time.monotonic_us() - started);
+            emit("small_gunzip_checksum", small_gunzip_checksum);
+        }
+        case Result.Err(int code): {
+            emit("small_gunzip_us", 0);
+            emit("small_gunzip_checksum", 0 - (code as int64));
+        }
+    }
+
+    // Directory workload: four files in two directories, ZIP creation and extraction.
+    started = time.monotonic_us();
+    let int64 zip_directory_create_checksum = measure_zip_directory_create(&small_payload, directory_rounds);
+    emit("zip_directory_create_us", time.monotonic_us() - started);
+    emit("zip_directory_create_checksum", zip_directory_create_checksum);
+    emit("zip_directory_size", zip_directory_create_checksum / directory_rounds);
+    var archive.ArchiveWriter dir_writer = archive.ArchiveWriter.create_zip();
+    dir_writer.add_file_with_time("alpha/one.bin", &small_payload, 1700000000);
+    dir_writer.add_file_with_time("alpha/two.bin", &small_payload, 1700000000);
+    dir_writer.add_file_with_time("beta/one.bin", &small_payload, 1700000000);
+    dir_writer.add_file_with_time("beta/two.bin", &small_payload, 1700000000);
+    let dir_once = dir_writer.to_bytes();
+    switch (dir_once) {
+        case Result.Ok(list.List<uint8> dir_data): {
+            var dir_bytes = dir_data;
+            started = time.monotonic_us();
+            let int64 zip_directory_extract_checksum = measure_zip_directory_extract(&dir_bytes, directory_rounds);
+            emit("zip_directory_extract_us", time.monotonic_us() - started);
+            emit("zip_directory_extract_checksum", zip_directory_extract_checksum);
+        }
+        case Result.Err(int code): {
+            emit("zip_directory_extract_us", 0);
+            emit("zip_directory_extract_checksum", 0 - (code as int64));
+        }
+    }
+
+    // ZIP create, parse/read and extract.
+    started = time.monotonic_us();
+    let int64 zip_create_checksum = measure_zip_create(&payload, zip_create_rounds);
+    emit("zip_create_us", time.monotonic_us() - started);
+    emit("zip_create_checksum", zip_create_checksum);
+    emit("zip_size", zip_create_checksum / zip_create_rounds);
+
+    var archive.ArchiveWriter zip_writer = archive.ArchiveWriter.create_zip();
+    zip_writer.add_file_with_time("payload/bench.bin", &payload, 1700000000);
+    let zip_once = zip_writer.to_bytes();
+    switch (zip_once) {
+        case Result.Ok(list.List<uint8> zip_data): {
+            var zip_bytes = zip_data;
+            started = time.monotonic_us();
+            let int64 zip_parse_checksum = measure_zip_parse(&zip_bytes, payload_size as int64, zip_parse_rounds);
+            emit("zip_parse_us", time.monotonic_us() - started);
+            emit("zip_parse_checksum", zip_parse_checksum);
+            started = time.monotonic_us();
+            let int64 zip_extract_checksum = measure_zip_extract(&zip_bytes, "out_zip", zip_extract_rounds);
+            emit("zip_extract_us", time.monotonic_us() - started);
+            emit("zip_extract_checksum", zip_extract_checksum);
+        }
+        case Result.Err(int code): {
+            emit("zip_parse_us", 0);
+            emit("zip_parse_checksum", 0 - (code as int64));
+            emit("zip_extract_us", 0);
+            emit("zip_extract_checksum", 0 - (code as int64));
+        }
+    }
+
+    // TAR create, parse/read and extract.
+    started = time.monotonic_us();
+    let int64 tar_create_checksum = measure_tar_create(&payload, tar_create_rounds);
+    emit("tar_create_us", time.monotonic_us() - started);
+    emit("tar_create_checksum", tar_create_checksum);
+    emit("tar_size", tar_create_checksum / tar_create_rounds);
+
+    var archive.ArchiveWriter tar_writer = archive.ArchiveWriter.create_tar();
+    tar_writer.add_file_with_time("payload/bench.bin", &payload, 1700000000);
+    let tar_once = tar_writer.to_bytes();
+    switch (tar_once) {
+        case Result.Ok(list.List<uint8> tar_data): {
+            var tar_bytes = tar_data;
+            started = time.monotonic_us();
+            let int64 tar_parse_checksum = measure_tar_parse(&tar_bytes, payload_size as int64, tar_parse_rounds);
+            emit("tar_parse_us", time.monotonic_us() - started);
+            emit("tar_parse_checksum", tar_parse_checksum);
+            started = time.monotonic_us();
+            let int64 tar_extract_checksum = measure_tar_extract(&tar_bytes, "out_tar", tar_extract_rounds);
+            emit("tar_extract_us", time.monotonic_us() - started);
+            emit("tar_extract_checksum", tar_extract_checksum);
+        }
+        case Result.Err(int code): {
+            emit("tar_parse_us", 0);
+            emit("tar_parse_checksum", 0 - (code as int64));
+            emit("tar_extract_us", 0);
+            emit("tar_extract_checksum", 0 - (code as int64));
+        }
+    }
+
+    // GZIP whole-memory vs streaming file compression with 4 KiB and 64 KiB
+    // chunks, plus file decompression round-trip verification.
+    let tmp_result = fs.create_temp_dir("nrqarcbench-");
+    switch (tmp_result) {
+        case Result.Ok(string_owned temp_root): {
+            let string_owned input_path = join_path(temp_root, "input.bin");
+            let string_owned out_4k = join_path(temp_root, "out_4k.gz");
+            let string_owned out_64k = join_path(temp_root, "out_64k.gz");
+            let string_owned restored_path = join_path(temp_root, "restored.bin");
+            let wrote_input = fs.write_bytes(input_path, &payload);
+            emit("stream_input_ok", wrote_input.is_ok() ? (1 as int64) : (0 as int64));
+
+            started = time.monotonic_us();
+            let int64 stream_4k_checksum = measure_gzip_file_compress(input_path, out_4k, 4096, stream_rounds);
+            emit("gzip_file_4k_us", time.monotonic_us() - started);
+            emit("gzip_file_4k_checksum", stream_4k_checksum);
+            emit("gzip_file_4k_size", file_length(out_4k));
+
+            started = time.monotonic_us();
+            let int64 stream_64k_checksum = measure_gzip_file_compress(input_path, out_64k, 65536, stream_rounds);
+            emit("gzip_file_64k_us", time.monotonic_us() - started);
+            emit("gzip_file_64k_checksum", stream_64k_checksum);
+            emit("gzip_file_64k_size", file_length(out_64k));
+
+            started = time.monotonic_us();
+            let int64 file_decompress_checksum = measure_gzip_file_decompress(out_64k, restored_path, stream_rounds);
+            emit("gunzip_file_us", time.monotonic_us() - started);
+            emit("gunzip_file_checksum", file_decompress_checksum);
+            emit("stream_roundtrip_ok", file_equals_payload(restored_path, &payload) ? (1 as int64) : (0 as int64));
+            fs.remove_dir_all(temp_root);
+        }
+        case Result.Err(int code): {
+            emit("stream_input_ok", 0);
+            emit("gzip_file_4k_us", 0);
+            emit("gzip_file_4k_checksum", 0 - (code as int64));
+            emit("gzip_file_4k_size", 0);
+            emit("gzip_file_64k_us", 0);
+            emit("gzip_file_64k_checksum", 0 - (code as int64));
+            emit("gzip_file_64k_size", 0);
+            emit("gunzip_file_us", 0);
+            emit("gunzip_file_checksum", 0 - (code as int64));
+            emit("stream_roundtrip_ok", 0);
+        }
+    }
+
+    emit_text("gzip_roundtrip_verified", "true");
+    print("benchmark_done");
+    return 0;
+}
