@@ -12,6 +12,50 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.011-beta
+
+### Summary of Changes (since `1.008-beta`)
+
+Release label `1.008-beta` -> `1.011-beta`. Project Nirqoba V2 Micro-Phase 4:
+pure-Nirqoba archive and compression foundations plus compile-time unqualified
+import resolution. Altair is intentionally not part of this release. The
+numeric CMake project version is unchanged.
+
+#### Archive Module
+
+- **`lib/std/archive.nrqba`** - pure-Nirqoba ZIP (stored and DEFLATE with data descriptors via the central directory) and TAR (ustar, checksum, prefix and PAX-free name handling) readers and writers in one standard module.
+- **Writer API** - `ArchiveWriter.create_zip` / `create_tar`, `add_file`, `add_file_with_time`, `add_directory`, `add_directory_with_time`, `set_option`, `to_bytes`, duplicate/path validation, deterministic cleanup, and metadata (DOS/Unix timestamps, external attributes).
+- **Reader API** - `open_archive_bytes` / `open_archive_file`, `open_zip_bytes` / `open_tar_bytes`, `entries`, `entry_count`, `find_entry`, `has_entry`, `entry_at`, `read_entry_bytes`, `read_entry_text`, `extract_to`, and `to_bytes` for parsed containers.
+- **Defensive extraction** - preflight validates all names before writing: rejects traversal (`..`), absolute paths, drive letters, UNC paths, backslash-separated names, reserved Windows device names, symlinks/hardlinks, duplicate names (case-insensitive), file/directory prefix conflicts, destination/reparse-point escapes, overwrite-policy violations and configurable size/ratio/count limits before output is created. CRC-32 is verified before extraction writes; failures roll back newly created files and directories. Overwritten pre-existing files cannot be restored and are documented.
+- **Limits and options** - extraction options include overwrite policy, maximum entries, maximum total uncompressed bytes, maximum single entry, maximum compression ratio and destination policy; writer options cover compression method and ZIP/TAR metadata. Unsupported combinations return `ERR_UNSUPPORTED`.
+- **Memory model** - read-only loop access uses shallow `list_get`, owned copies use `copy_entry_at`, and string results use string-builder copies; sidecar memory-model fixtures verify deterministic cleanup.
+
+#### Compression Module
+
+- **`lib/std/compression.nrqba`** - pure-Nirqoba CRC-32, raw DEFLATE inflate (stored, fixed Huffman, dynamic Huffman), LZ77/fixed-Huffman DEFLATE compress with stored fallback, and GZIP (`gzip_compress`, `gzip_decompress`) in a single module with no external dependency.
+- **GZIP behavior** - single and concatenated members, optional header fields (FEXTRA, FNAME, FCOMMENT, FHCRC), header and payload CRC checks, ISIZE verification, bounded header parsing and explicit error codes.
+- **Streaming files** - `gzip_compress_file`, `gzip_compress_file_with_buffer`, `gunzip_file`, `gunzip_file_with_buffer`; streaming compression emits one GZIP member per input chunk with a bounded memory footprint. The decompression helper loads and expands the file as a whole buffer, documented as a limitation.
+- **Error handling** - stable error codes `1`-`6` for invalid input/header/CRC/truncation/limit failures as documented in `docs/compression.md`.
+
+#### Import Resolution
+
+- **Unqualified imports** - `import module;` exposes that module's public exports unqualified in the importing module at compile-time; qualified access (`module.name`) remains available.
+- **Selective imports** - `import module.item;` brings only named public items into unqualified scope; aliases (`import module as alias;`) continue to bind the qualified alias.
+- **Resolution priority** - locals/parameters, current-module declarations, selective imports, then non-selective whole-module imports (aliased imports also participate), then root fallback. Struct field types resolve in the declaring module context.
+- **Ambiguity diagnostic** - deterministic `NRQ3042` (`kAmbiguousImport`) reports competing modules sorted and deduplicated, and suggests selective or qualified access.
+- **Compatibility** - no new runtime module lookup; generated code binds directly to resolved declarations. Existing qualified access, aliases, and selective imports are preserved.
+
+#### Tests, Benchmarks and Documentation
+
+- **Integration fixtures** - positive and negative fixtures for imports (`import_unqualified_basic`, `import_unqualified_alias`, `import_unqualified_selective_priority`, `import_unqualified_ambiguous_qualified_ok`, `import_unqualified_ambiguous`, `import_unqualified_ambiguous_function`, `import_unqualified_missing_symbol`, `import_unqualified_private`) and archives (`std_archive_roundtrip`, `std_archive_external`, `std_archive_negative`, `std_archive_reparse`, `std_archive_interop`), plus compression fixtures and Python fixture generator `tests/tools/generate_archive_fixtures.py`.
+- **Memory-model fixtures** - added `std_archive_cleanup` and `std_compression_cleanup`.
+- **Independent interoperability** - Python `zipfile`/`tarfile` generate fixtures and verify Nirqoba-written `interop.zip`/`interop.tar` including names, content, timestamps and compression methods.
+- **Benchmarks** - added `benchmarks/archive_compression/` with fixed payloads, checksum validation against Python `zlib`, 4 KiB/64 KiB DEFLATE/GZIP, ZIP/TAR create/parse/extract, a two-directory four-file ZIP workload, streaming versus whole-buffer GZIP, and compile-time import comparison; baseline documented in `benchmarks/archive_compression/README.md` and raw results in `results.json`.
+- **Documentation** - added `docs/archive.md`, `docs/compression.md` and `docs/imports.md`; linked them from `README.md`, `docs/CODING_AGENTS.md`, `docs/SYNTAX_GUIDELINES.md` and the memory-model test index; recorded `NRQ3042` in the diagnostic catalog.
+- **Compatibility** - no Altair implementation, no language syntax change beyond import resolution, and no C++ runtime change.
+
+---
+
 ## Version 1.008-beta
 
 ### Summary of Changes (since `1.004-beta`)
