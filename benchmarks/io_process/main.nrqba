@@ -1,0 +1,279 @@
+import env;
+import io;
+import list;
+import process;
+import result;
+import string;
+import time;
+
+// Micro-Phase 6 benchmark for explicit standard-stream writes and process
+// execution. Modes are selected by argv so the Python runner can redirect the
+// measured stream to a file while collecting metrics on the other stream.
+
+void function emit_stdout(string name, int64 value) {
+    print(name);
+    print(value);
+}
+
+void function emit_stderr(string name, int64 value) {
+    var sb = string_builder.new();
+    string_builder.append(sb, name);
+    string_builder.append(sb, "\n");
+    string_builder.append(sb, string.from_int(value as int));
+    string_builder.append(sb, "\n");
+    let string_owned text = string_builder.build(sb);
+    io.write_stderr(text);
+}
+
+string_owned function make_block(string unit, int repeats) {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < repeats) {
+        string_builder.append(sb, unit);
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+int function child_mode(string mode) {
+    if (mode == "child-small") {
+        if (!io.write_stdout("small-out")) { return 2; }
+        if (!io.write_stderr("small-err")) { return 3; }
+        return 0;
+    }
+    if (mode == "child-large") {
+        let string_owned block = make_block("0123456789abcdef", 4096);
+        var int i = 0;
+        while (i < 8) {
+            if (!io.write_stdout(block)) { return 4; }
+            if (!io.write_stderr(block)) { return 5; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    if (mode == "child-exit") {
+        return 17;
+    }
+    return 6;
+}
+
+bool function run_child(borrow ptr process.Command command) {
+    let result.Result<process.Output, process.SpawnError> ran = command.run();
+    switch (ran) {
+        case Result.Ok(process.Output output): { return output.exit_code == 17; }
+        case Result.Err(process.SpawnError error): { return false; }
+    }
+    return false;
+}
+
+int function bench_io_write() {
+    let string small = "0123456789abcdef";
+    let string_owned block = make_block("0123456789abcdef", 4096);
+    // Warm-up: initial page and handle setup are not part of the measurements.
+    var int warm = 0;
+    while (warm < 8) {
+        if (!io.write_stdout(small)) { return 2; }
+        warm = warm + 1;
+    }
+
+    var bool small_ok = true;
+    let int64 small_start = time.monotonic_ms();
+    var int si = 0;
+    while (si < 20000) {
+        if (!io.write_stdout(small)) { small_ok = false; }
+        si = si + 1;
+    }
+    let int64 small_ms = time.monotonic_ms() - small_start;
+    emit_stderr("io_stdout_small_ms", small_ms);
+    emit_stderr("io_stdout_small_calls", 20000 as int64);
+    emit_stderr("io_stdout_small_bytes", (20000 * 16) as int64);
+    emit_stderr("io_stdout_small_ok", small_ok ? (1 as int64) : (0 as int64));
+
+    var bool large_ok = true;
+    let int64 large_start = time.monotonic_ms();
+    var int li = 0;
+    while (li < 256) {
+        if (!io.write_stdout(block)) { large_ok = false; }
+        li = li + 1;
+    }
+    let int64 large_ms = time.monotonic_ms() - large_start;
+    emit_stderr("io_stdout_large_ms", large_ms);
+    emit_stderr("io_stdout_large_calls", 256 as int64);
+    emit_stderr("io_stdout_large_bytes", (256 * 65536) as int64);
+    emit_stderr("io_stdout_large_ok", large_ok ? (1 as int64) : (0 as int64));
+
+    var bool repeat_ok = true;
+    let int64 repeat_start = time.monotonic_ms();
+    var int ri = 0;
+    while (ri < 50000) {
+        if (!io.write_stdout("x")) { repeat_ok = false; }
+        ri = ri + 1;
+    }
+    let int64 repeat_ms = time.monotonic_ms() - repeat_start;
+    emit_stderr("io_stdout_repeat_ms", repeat_ms);
+    emit_stderr("io_stdout_repeat_calls", 50000 as int64);
+    emit_stderr("io_stdout_repeat_bytes", 50000 as int64);
+    emit_stderr("io_stdout_repeat_ok", repeat_ok ? (1 as int64) : (0 as int64));
+    emit_stderr("io_stdout_unbuffered_direct_writes", 1 as int64);
+    return 0;
+}
+
+int function bench_io_stderr() {
+    let string small = "0123456789abcdef";
+    let string_owned block = make_block("0123456789abcdef", 4096);
+    var int warm = 0;
+    while (warm < 8) {
+        if (!io.write_stderr(small)) { return 2; }
+        warm = warm + 1;
+    }
+
+    var bool small_ok = true;
+    let int64 small_start = time.monotonic_ms();
+    var int si = 0;
+    while (si < 20000) {
+        if (!io.write_stderr(small)) { small_ok = false; }
+        si = si + 1;
+    }
+    let int64 small_ms = time.monotonic_ms() - small_start;
+    emit_stdout("io_stderr_small_ms", small_ms);
+    emit_stdout("io_stderr_small_calls", 20000);
+    emit_stdout("io_stderr_small_bytes", (20000 * 16) as int64);
+    emit_stdout("io_stderr_small_ok", small_ok ? (1 as int64) : (0 as int64));
+
+    var bool large_ok = true;
+    let int64 large_start = time.monotonic_ms();
+    var int li = 0;
+    while (li < 256) {
+        if (!io.write_stderr(block)) { large_ok = false; }
+        li = li + 1;
+    }
+    let int64 large_ms = time.monotonic_ms() - large_start;
+    emit_stdout("io_stderr_large_ms", large_ms);
+    emit_stdout("io_stderr_large_calls", 256);
+    emit_stdout("io_stderr_large_bytes", (256 * 65536) as int64);
+    emit_stdout("io_stderr_large_ok", large_ok ? (1 as int64) : (0 as int64));
+
+    var bool repeat_ok = true;
+    let int64 repeat_start = time.monotonic_ms();
+    var int ri = 0;
+    while (ri < 50000) {
+        if (!io.write_stderr("x")) { repeat_ok = false; }
+        ri = ri + 1;
+    }
+    let int64 repeat_ms = time.monotonic_ms() - repeat_start;
+    emit_stdout("io_stderr_repeat_ms", repeat_ms);
+    emit_stdout("io_stderr_repeat_calls", 50000);
+    emit_stdout("io_stderr_repeat_bytes", 50000);
+    emit_stdout("io_stderr_repeat_ok", repeat_ok ? (1 as int64) : (0 as int64));
+    emit_stdout("io_stderr_unbuffered_direct_writes", 1);
+    return 0;
+}
+
+int function bench_process() {
+    let result.Result<string_owned, int> current = process.current_executable();
+    var string_owned exe = "" + "";
+    switch (current) {
+        case Result.Ok(string_owned value): { exe = "" + value; }
+        case Result.Err(int code): { emit_stdout("process_executable_ok", 0); return 2; }
+    }
+
+    // Process startup and exit-code propagation: 40 repeated runs.
+    let result.Result<process.Command, int> exit_made = process.Command.new(exe);
+    switch (exit_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-exit");
+            var bool ok = true;
+            let int64 start = time.monotonic_ms();
+            var int i = 0;
+            while (i < 40) {
+                if (!run_child(&command)) { ok = false; }
+                i = i + 1;
+            }
+            emit_stdout("process_startup_ms", time.monotonic_ms() - start);
+            emit_stdout("process_startup_runs", 40);
+            emit_stdout("process_startup_ok", ok ? (1 as int64) : (0 as int64));
+        }
+        case Result.Err(int code): { emit_stdout("process_startup_ok", 0); }
+    }
+
+    // Small output capture overhead through run(): 40 repeated runs.
+    let result.Result<process.Command, int> small_made = process.Command.new(exe);
+    switch (small_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-small");
+            var bool ok = true;
+            let int64 start = time.monotonic_ms();
+            var int i = 0;
+            while (i < 40) {
+                let result.Result<process.Output, process.SpawnError> ran = command.run();
+                switch (ran) {
+                    case Result.Ok(process.Output output): {
+                        if (output.exit_code != 0 ||
+                            output.stdout != "small-out" ||
+                            output.stderr != "small-err") { ok = false; }
+                    }
+                    case Result.Err(process.SpawnError error): { ok = false; }
+                }
+                i = i + 1;
+            }
+            emit_stdout("process_capture_small_ms", time.monotonic_ms() - start);
+            emit_stdout("process_capture_small_runs", 40);
+            emit_stdout("process_capture_small_ok", ok ? (1 as int64) : (0 as int64));
+        }
+        case Result.Err(int code): { emit_stdout("process_capture_small_ok", 0); }
+    }
+
+    // Large simultaneous stdout/stderr capture: 10 runs of 512 KiB per stream.
+    let result.Result<process.Command, int> large_made = process.Command.new(exe);
+    switch (large_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-large");
+            var bool ok = true;
+            let int64 start = time.monotonic_ms();
+            var int i = 0;
+            while (i < 10) {
+                let result.Result<process.Output, process.SpawnError> ran = command.run();
+                switch (ran) {
+                    case Result.Ok(process.Output output): {
+                        if (output.exit_code != 0 ||
+                            output.stdout.length != 524288 ||
+                            output.stderr.length != 524288) { ok = false; }
+                    }
+                    case Result.Err(process.SpawnError error): { ok = false; }
+                }
+                i = i + 1;
+            }
+            emit_stdout("process_capture_large_ms", time.monotonic_ms() - start);
+            emit_stdout("process_capture_large_runs", 10);
+            emit_stdout("process_capture_large_stdout_bytes", (10 * 524288) as int64);
+            emit_stdout("process_capture_large_stderr_bytes", (10 * 524288) as int64);
+            emit_stdout("process_capture_large_ok", ok ? (1 as int64) : (0 as int64));
+        }
+        case Result.Err(int code): { emit_stdout("process_capture_large_ok", 0); }
+    }
+
+    emit_stdout("process_stderr_separate_capture", 1);
+    return 0;
+}
+
+int function main() {
+    let list.List<string_owned> arguments = env.args();
+    var string_owned mode = "" + "";
+    if (list.list_len<string_owned>(&arguments) > 0) {
+        mode = "" + string.at(&arguments, 0);
+    }
+    if (mode == "child-small" || mode == "child-large" || mode == "child-exit") {
+        return child_mode(mode);
+    }
+    if (mode == "io-write") {
+        return bench_io_write();
+    }
+    if (mode == "io-stderr") {
+        return bench_io_stderr();
+    }
+    if (mode == "process") {
+        return bench_process();
+    }
+    print("missing_mode");
+    return 1;
+}
