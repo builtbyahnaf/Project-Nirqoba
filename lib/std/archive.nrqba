@@ -1,0 +1,2507 @@
+module archive;
+
+import compression;
+import fs;
+import list;
+import result;
+import string;
+import text_codec;
+import time;
+
+// Pure-Nirqoba archive containers: ZIP and TAR creation, inspection and
+// defensive extraction.
+//
+// The module stores compressed ZIP payloads with the pure-Nirqoba DEFLATE
+// implementation in `compression`, writes POSIX ustar TAR archives, and reads
+// both formats from memory or files. Extraction validates every entry before
+// writing anything: absolute paths, drive prefixes, UNC paths, `..` traversal,
+// reserved Windows device names, symlink/hard-link/special entries and resource
+// limits are rejected. See `docs/archive.md` for format scope, security rules
+// and known limitations (including the check-then-open race window).
+//
+// Error codes returned in `Result.Err`:
+//   1: invalid argument or unsupported parameter
+//   2: unsupported archive feature or format
+//   3: malformed archive structure
+//   4: truncated archive or entry
+//   5: unsafe entry path or destination reparse point
+//   6: unsafe entry type (symlink, hard link, special file)
+//   7: configured entry/size/ratio limit exceeded
+//   8: CRC-32 checksum mismatch
+//   9: destination entry already exists and overwrite is disabled
+//  10: operating-system file input/output failure
+//  11: input path does not exist
+
+public const int ERR_INVALID_ARGUMENT = 1;
+public const int ERR_UNSUPPORTED = 2;
+public const int ERR_MALFORMED = 3;
+public const int ERR_TRUNCATED = 4;
+public const int ERR_UNSAFE_PATH = 5;
+public const int ERR_UNSAFE_ENTRY = 6;
+public const int ERR_LIMIT = 7;
+public const int ERR_CHECKSUM = 8;
+public const int ERR_EXISTS = 9;
+public const int ERR_IO = 10;
+public const int ERR_NOT_FOUND = 11;
+
+public const int FORMAT_UNKNOWN = 0;
+public const int FORMAT_ZIP = 1;
+public const int FORMAT_TAR = 2;
+
+public const int METHOD_STORED = 0;
+public const int METHOD_DEFLATE = 8;
+public const int METHOD_AUTO = -1;
+
+public const int ENTRY_FILE = 0;
+public const int ENTRY_DIRECTORY = 1;
+public const int ENTRY_SYMLINK = 2;
+public const int ENTRY_OTHER = 3;
+
+// Default extraction limits: 4096 entries, 256 MiB per entry, 512 MiB total
+// expanded bytes, and a 1000:1 expanded/stored ratio cap. A ratio of 0
+// disables only the ratio check.
+public const int64 DEFAULT_MAX_ENTRIES = 4096;
+public const int64 DEFAULT_MAX_ENTRY_SIZE = 268435456;
+public const int64 DEFAULT_MAX_TOTAL_SIZE = 536870912;
+public const int64 DEFAULT_MAX_COMPRESSION_RATIO = 1000;
+
+// Upper bound used while just parsing metadata. Listing an archive refuses
+// more entries than this even before extraction limits are applied.
+const int64 MAX_PARSE_ENTRIES = 65536;
+
+// Metadata for one archive entry. `name` is the stored UTF-8 name. For ZIP
+// entries `modified_time` is DOS time converted to UTC Unix seconds; for TAR
+// entries it is the header mtime. TAR has no stored per-entry checksum, so
+// `crc32` is computed over the entry payload during parsing for callers and
+// extraction checks. Symlink and special entries are reported by kind and
+// refused by extraction.
+public struct ArchiveEntry {
+    public string_owned name;
+    public int64 size;
+    public int64 compressed_size;
+    public uint32 crc32;
+    public int method;
+    public int kind;
+    public int64 modified_time;
+}
+
+public struct ArchiveInfo {
+    public int format_kind;
+    public list.List<ArchiveEntry> entries;
+}
+
+// Extraction policy. `overwrite` allows replacing existing regular files;
+// existing directories are reused. Limits are checked against metadata before
+// any output is written. With `overwrite` false, any existing file target is
+// an `ERR_EXISTS` conflict.
+public struct ExtractOptions {
+    public bool overwrite;
+    public int64 max_entries;
+    public int64 max_entry_size;
+    public int64 max_total_size;
+    public int64 max_compression_ratio;
+}
+
+public ExtractOptions function default_extract_options() {
+    return ExtractOptions {
+        overwrite: false,
+        max_entries: DEFAULT_MAX_ENTRIES,
+        max_entry_size: DEFAULT_MAX_ENTRY_SIZE,
+        max_total_size: DEFAULT_MAX_TOTAL_SIZE,
+        max_compression_ratio: DEFAULT_MAX_COMPRESSION_RATIO
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Byte, integer and text helpers
+// ---------------------------------------------------------------------------
+
+uint32 function read_u16le(borrow ptr list.List<uint8> data, int64 offset) {
+    let uint32 b0 = (*data).items[offset] as uint32;
+    let uint32 b1 = (*data).items[offset + 1] as uint32;
+    return b0 | (b1 << (8 as uint32));
+}
+
+uint32 function read_u32le(borrow ptr list.List<uint8> data, int64 offset) {
+    let uint32 b0 = (*data).items[offset] as uint32;
+    let uint32 b1 = (*data).items[offset + 1] as uint32;
+    let uint32 b2 = (*data).items[offset + 2] as uint32;
+    let uint32 b3 = (*data).items[offset + 3] as uint32;
+    return b0 | (b1 << (8 as uint32)) | (b2 << (16 as uint32)) | (b3 << (24 as uint32));
+}
+
+void function push_u16le(borrow mut ptr list.List<uint8> out, uint32 value) {
+    list.list_push<uint8>(out, (value & (255 as uint32)) as uint8);
+    list.list_push<uint8>(out, ((value >> (8 as uint32)) & (255 as uint32)) as uint8);
+}
+
+void function push_u32le(borrow mut ptr list.List<uint8> out, uint32 value) {
+    list.list_push<uint8>(out, (value & (255 as uint32)) as uint8);
+    list.list_push<uint8>(out, ((value >> (8 as uint32)) & (255 as uint32)) as uint8);
+    list.list_push<uint8>(out, ((value >> (16 as uint32)) & (255 as uint32)) as uint8);
+    list.list_push<uint8>(out, ((value >> (24 as uint32)) & (255 as uint32)) as uint8);
+}
+
+void function append_bytes(
+    borrow mut ptr list.List<uint8> out,
+    borrow ptr list.List<uint8> data,
+    int64 start,
+    int64 count
+) {
+    var int64 i = 0;
+    while (i < count) {
+        list.list_push<uint8>(out, (*data).items[start + i]);
+        i = i + 1;
+    }
+}
+
+list.List<uint8> function copy_bytes(
+    borrow ptr list.List<uint8> data,
+    int64 start,
+    int64 count
+) {
+    var list.List<uint8> out = list.list_new<uint8>((count as int) > 0 ? (count as int) : 1);
+    append_bytes(&out, data, start, count);
+    return out;
+}
+
+void function push_zeroes(borrow mut ptr list.List<uint8> out, int64 count) {
+    var int64 i = 0;
+    while (i < count) {
+        list.list_push<uint8>(out, 0 as uint8);
+        i = i + 1;
+    }
+}
+
+bool function is_ascii_alpha(int code) {
+    return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+bool function is_ascii_digit_code(int code) {
+    return code >= 48 && code <= 57;
+}
+
+int function ascii_lower_code(int code) {
+    if (code >= 65 && code <= 90) {
+        return code + 32;
+    }
+    return code;
+}
+
+string_owned function bytes_to_string(
+    borrow ptr list.List<uint8> data,
+    int64 start,
+    int64 count
+) {
+    var sb = string_builder.new();
+    var int64 i = 0;
+    while (i < count) {
+        var int value = (*data).items[start + i] as int;
+        if (value == 0) {
+            // Callers reject NUL before conversion; keep the builder free of
+            // dropped bytes by substituting a space when called defensively.
+            value = 32;
+        }
+        text_codec.append_byte(sb, value);
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+list.List<uint8> function string_to_bytes(string text) {
+    var list.List<uint8> out = list.list_new<uint8>(text.length > 0 ? text.length : 1);
+    var int i = 0;
+    while (i < text.length) {
+        let int code = (text[i] as int) & 255;
+        list.list_push<uint8>(&out, code as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+bool function ascii_equal_fold(string a, string b) {
+    if (a.length != b.length) {
+        return false;
+    }
+    var int i = 0;
+    while (i < a.length) {
+        let int ca = (a[i] as int) & 255;
+        let int cb = (b[i] as int) & 255;
+        if (ascii_lower_code(ca) != ascii_lower_code(cb)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool function bytes_equal(
+    borrow ptr list.List<uint8> data,
+    int64 a_start,
+    int64 b_start,
+    int64 count
+) {
+    var int64 i = 0;
+    while (i < count) {
+        if ((*data).items[a_start + i] != (*data).items[b_start + i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Entry-name validation and Windows-safe canonicalisation
+// ---------------------------------------------------------------------------
+
+bool function is_reserved_device_component(borrow ptr list.List<uint8> component) {
+    let int n = list.list_len<uint8>(component);
+    if (n == 0) {
+        return false;
+    }
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < n) {
+        let int code = list.list_get<uint8>(component, i) as int;
+        if (code == 46) {
+            break;
+        }
+        text_codec.append_byte(sb, ascii_lower_code(code));
+        i = i + 1;
+    }
+    let string_owned base = string_builder.build(sb);
+    if (base == "con" || base == "prn" || base == "aux" || base == "nul") {
+        return true;
+    }
+    if (base.length == 4) {
+        let string_owned head = string.slice(base, 0, 3);
+        if (head == "com" || head == "lpt") {
+            let int digit = (base[3] as int) & 255;
+            if (digit >= 49 && digit <= 57) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Validates an archive entry name and returns a canonical relative path using
+// `/` separators, without a trailing slash. Unsafe names return
+// `ERR_UNSAFE_PATH`. The checks cover: empty/NUL/control bytes, absolute or
+// UNC prefixes, drive letters, colons (drive or NTFS alternate streams),
+// Windows-illegal characters, `..` components, components ending in dot or
+// space, and reserved device names. `.` components and duplicate separators
+// are removed. UTF-8 is required.
+public result.Result<string_owned, int> function canonical_entry_name(string raw) {
+    if (raw.length == 0) {
+        return result.err(ERR_UNSAFE_PATH);
+    }
+    if (!text_codec.valid_utf8(raw)) {
+        return result.err(ERR_UNSAFE_PATH);
+    }
+    let int first = (raw[0] as int) & 255;
+    if (first == 47 || first == 92) {
+        return result.err(ERR_UNSAFE_PATH);
+    }
+    if (raw.length >= 2 && is_ascii_alpha(first) && (((raw[1] as int) & 255) == 58)) {
+        return result.err(ERR_UNSAFE_PATH);
+    }
+    var list.List<uint8> component = list.list_new<uint8>(64);
+    var sb = string_builder.new();
+    var bool has_component = false;
+    var int i = 0;
+    while (i <= raw.length) {
+        var int code = 0;
+        if (i < raw.length) {
+            code = (raw[i] as int) & 255;
+        }
+        let bool is_sep = (i == raw.length) || code == 47 || code == 92;
+        if (!is_sep) {
+            if (code < 32) {
+                return result.err(ERR_UNSAFE_PATH);
+            }
+            if (code == 58 || code == 60 || code == 62 || code == 34 ||
+                code == 124 || code == 63 || code == 42) {
+                return result.err(ERR_UNSAFE_PATH);
+            }
+            list.list_push<uint8>(&component, code as uint8);
+        } else {
+            let int clen = list.list_len<uint8>(&component);
+            if (clen > 0) {
+                var bool only_dots = true;
+                var int k = 0;
+                while (k < clen) {
+                    if (list.list_get<uint8>(&component, k) != (46 as uint8)) {
+                        only_dots = false;
+                    }
+                    k = k + 1;
+                }
+                if (only_dots && clen == 2) {
+                    return result.err(ERR_UNSAFE_PATH);
+                }
+                if (only_dots && clen == 1) {
+                    // Skip `.` component.
+                } else {
+                    let int last = list.list_get<uint8>(&component, clen - 1) as int;
+                    if (last == 46 || last == 32) {
+                        return result.err(ERR_UNSAFE_PATH);
+                    }
+                    if (is_reserved_device_component(&component)) {
+                        return result.err(ERR_UNSAFE_PATH);
+                    }
+                    if (has_component) {
+                        string_builder.append(sb, "/");
+                    }
+                    let string_owned piece = bytes_to_string(&component, 0, clen as int64);
+                    string_builder.append(sb, piece);
+                    has_component = true;
+                }
+                list.list_clear<uint8>(&component);
+            }
+        }
+        i = i + 1;
+    }
+    if (!has_component) {
+        return result.err(ERR_UNSAFE_PATH);
+    }
+    let string_owned normalized = string_builder.build(sb);
+    return result.ok(normalized);
+}
+
+public bool function is_safe_entry_name(string raw) {
+    let result.Result<string_owned, int> checked = canonical_entry_name(raw);
+    switch (checked) {
+        case Result.Ok(string_owned canonical): { return true; }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+string_owned function join_entry_path(string root, string relative) {
+    if (root.length == 0) {
+        return "" + relative;
+    }
+    let int last = (root[root.length - 1] as int) & 255;
+    if (last == 47 || last == 92) {
+        return "" + root + relative;
+    }
+    return "" + root + "/" + relative;
+}
+
+// Typed list helpers. The compiler monomorphizes a generic function name once
+// per enclosing function, so mixed element types are isolated in these small
+// wrappers instead of calling `list.list_new`/`list.list_push` with different
+// type arguments in one function body.
+list.List<ArchiveEntry> function new_entry_list(int capacity) {
+    return list.list_new<ArchiveEntry>(capacity);
+}
+void function push_entry(borrow mut ptr list.List<ArchiveEntry> items, ArchiveEntry value) {
+    list.list_push<ArchiveEntry>(items, value);
+}
+int function entry_count_of(borrow ptr list.List<ArchiveEntry> items) {
+    return list.list_len<ArchiveEntry>(items);
+}
+list.List<uint64> function new_i64_list(int capacity) {
+    return list.list_new<uint64>(capacity);
+}
+void function push_i64(borrow mut ptr list.List<uint64> items, int64 value) {
+    list.list_push<uint64>(items, value as uint64);
+}
+int64 function get_i64(borrow ptr list.List<uint64> items, int index) {
+    return list.list_get<uint64>(items, index) as int64;
+}
+
+list.List<string_owned> function new_string_list(int capacity) {
+    return list.list_new<string_owned>(capacity);
+}
+void function push_string(borrow mut ptr list.List<string_owned> items, string_owned value) {
+    list.list_push<string_owned>(items, value);
+}
+string_owned function get_string(borrow ptr list.List<string_owned> items, int index) {
+    var sb = string_builder.new();
+    string_builder.append(sb, (*items).items[index]);
+    return string_builder.build(sb);
+}
+int function string_count(borrow ptr list.List<string_owned> items) {
+    return list.list_len<string_owned>(items);
+}
+
+uint32 function crc32_range(
+    borrow ptr list.List<uint8> data,
+    int64 start,
+    int64 count
+) {
+    var compression.Crc32 ctx = compression.Crc32.create();
+    var int64 i = 0;
+    while (i < count) {
+        ctx.update_byte((*data).items[start + i]);
+        i = i + 1;
+    }
+    return ctx.finalize();
+}
+
+// ---------------------------------------------------------------------------
+// Parsed archive representation
+// ---------------------------------------------------------------------------
+
+struct ParsedArchive {
+    public int format_kind;
+    public list.List<uint8> raw;
+    public list.List<ArchiveEntry> entries;
+    public list.List<uint64> data_offsets;
+    public list.List<uint64> methods;
+}
+
+int64 function days_from_civil(int64 year, int64 month, int64 day) {
+    var int64 y = year;
+    if (month <= 2) {
+        y = y - 1;
+    }
+    let int64 era = (y >= 0 ? y : (y - 399)) / 400;
+    let int64 yoe = y - era * 400;
+    let int64 mp = month + (month > 2 ? -3 : 9);
+    let int64 doy = (153 * mp + 2) / 5 + day - 1;
+    let int64 doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+int64 function dos_datetime_to_unix(uint32 dos_date, uint32 dos_time) {
+    let int64 year = ((dos_date >> (9 as uint32)) & (127 as uint32)) as int64 + 1980;
+    let int64 month = ((dos_date >> (5 as uint32)) & (15 as uint32)) as int64;
+    let int64 day = (dos_date & (31 as uint32)) as int64;
+    let int64 hour = ((dos_time >> (11 as uint32)) & (31 as uint32)) as int64;
+    let int64 minute = ((dos_time >> (5 as uint32)) & (63 as uint32)) as int64;
+    let int64 second = ((dos_time & (31 as uint32)) as int64) * 2;
+    if (month < 1 || month > 12 || day < 1 || day > 31) {
+        return 0;
+    }
+    return days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
+}
+
+bool function has_zero_byte(borrow ptr list.List<uint8> data, int64 start, int64 count) {
+    var int64 i = 0;
+    while (i < count) {
+        if ((*data).items[start + i] == (0 as uint8)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// ZIP container parser
+// ---------------------------------------------------------------------------
+
+// Parses a ZIP archive through its central directory. Supports stored (0) and
+// deflate (8) entries, data descriptors, UTF-8 names, and directory entries.
+// Encrypted entries, multi-disk archives, ZIP64 fields and other compression
+// methods return ERR_UNSUPPORTED. Local headers are cross-checked against the
+// central directory (name bytes, method, and sizes when no data descriptor is
+// present) so overlapping or inconsistent headers are rejected.
+result.Result<ParsedArchive, int> function parse_zip_bytes(
+    borrow ptr list.List<uint8> data
+) {
+    let int64 total = list.list_len<uint8>(data) as int64;
+    if (total < 22) {
+        return result.err(ERR_TRUNCATED);
+    }
+    var int64 eocd = 0 as int64 - 1;
+    var int64 scan = total - 22;
+    var int64 min_scan = total - 22 - 65535;
+    if (min_scan < 0) {
+        min_scan = 0;
+    }
+    while (scan >= min_scan) {
+        if (read_u32le(data, scan) == (0x06054b50 as uint32)) {
+            let uint32 comment_len = read_u16le(data, scan + 20);
+            if (scan + 22 + (comment_len as int64) == total) {
+                eocd = scan;
+                break;
+            }
+        }
+        scan = scan - 1;
+    }
+    if (eocd < 0) {
+        return result.err(ERR_TRUNCATED);
+    }
+    let uint32 disk_number = read_u16le(data, eocd + 4);
+    let uint32 cd_disk = read_u16le(data, eocd + 6);
+    let uint32 disk_entries = read_u16le(data, eocd + 8);
+    let uint32 total_entries = read_u16le(data, eocd + 10);
+    if (disk_number != (0 as uint32) || cd_disk != (0 as uint32) ||
+        disk_entries != total_entries) {
+        return result.err(ERR_UNSUPPORTED);
+    }
+    if ((total_entries as int64) > MAX_PARSE_ENTRIES) {
+        return result.err(ERR_LIMIT);
+    }
+    let uint32 cd_size = read_u32le(data, eocd + 12);
+    let uint32 cd_offset_raw = read_u32le(data, eocd + 16);
+    if (cd_offset_raw == (0xFFFFFFFF as uint32) || cd_size == (0xFFFFFFFF as uint32)) {
+        return result.err(ERR_UNSUPPORTED);
+    }
+    let int64 cd_offset = cd_offset_raw as int64;
+    let int64 cd_end = cd_offset + (cd_size as int64);
+    if (cd_offset < 0 || cd_offset > eocd || cd_end > eocd) {
+        return result.err(ERR_TRUNCATED);
+    }
+    var list.List<ArchiveEntry> entries = new_entry_list((total_entries as int) > 0 ? (total_entries as int) : 1);
+    var list.List<uint64> offsets = new_i64_list((total_entries as int) > 0 ? (total_entries as int) : 1);
+    var list.List<uint64> methods = new_i64_list((total_entries as int) > 0 ? (total_entries as int) : 1);
+    var int64 cursor = cd_offset;
+    var uint32 index = 0 as uint32;
+    while (index < total_entries) {
+        if (cursor + 46 > cd_end) {
+            return result.err(ERR_TRUNCATED);
+        }
+        if (read_u32le(data, cursor) != (0x02014b50 as uint32)) {
+            return result.err(ERR_MALFORMED);
+        }
+        let uint32 flags = read_u16le(data, cursor + 8);
+        let uint32 method = read_u16le(data, cursor + 10);
+        let uint32 dos_time = read_u16le(data, cursor + 12);
+        let uint32 dos_date = read_u16le(data, cursor + 14);
+        let uint32 crc = read_u32le(data, cursor + 16);
+        let uint32 comp_size = read_u32le(data, cursor + 20);
+        let uint32 uncomp_size = read_u32le(data, cursor + 24);
+        let uint32 name_len = read_u16le(data, cursor + 28);
+        let uint32 extra_len = read_u16le(data, cursor + 30);
+        let uint32 comment_len = read_u16le(data, cursor + 32);
+        let uint32 disk_start = read_u16le(data, cursor + 34);
+        let uint32 external_attrs = read_u32le(data, cursor + 38);
+        let uint32 local_offset = read_u32le(data, cursor + 42);
+        if ((flags & (1 as uint32)) != (0 as uint32) ||
+            (flags & (64 as uint32)) != (0 as uint32)) {
+            return result.err(ERR_UNSUPPORTED);
+        }
+        if (method != (0 as uint32) && method != (8 as uint32)) {
+            return result.err(ERR_UNSUPPORTED);
+        }
+        if (comp_size == (0xFFFFFFFF as uint32) ||
+            uncomp_size == (0xFFFFFFFF as uint32) ||
+            local_offset == (0xFFFFFFFF as uint32)) {
+            return result.err(ERR_UNSUPPORTED);
+        }
+        if (disk_start != (0 as uint32)) {
+            return result.err(ERR_UNSUPPORTED);
+        }
+        if (name_len == (0 as uint32) || has_zero_byte(data, cursor + 46, name_len as int64)) {
+            return result.err(ERR_MALFORMED);
+        }
+        let int64 next = cursor + 46 + (name_len as int64) + (extra_len as int64) + (comment_len as int64);
+        if (next > cd_end) {
+            return result.err(ERR_TRUNCATED);
+        }
+        let string_owned name = bytes_to_string(data, cursor + 46, name_len as int64);
+        if (!text_codec.valid_utf8(name)) {
+            return result.err(ERR_MALFORMED);
+        }
+        let int64 local = local_offset as int64;
+        if (local + 30 > total || local + 30 > cd_offset) {
+            return result.err(ERR_TRUNCATED);
+        }
+        if (read_u32le(data, local) != (0x04034b50 as uint32)) {
+            return result.err(ERR_MALFORMED);
+        }
+        let uint32 local_flags = read_u16le(data, local + 6);
+        let uint32 local_method = read_u16le(data, local + 8);
+        if ((local_flags & (1 as uint32)) != (0 as uint32)) {
+            return result.err(ERR_UNSUPPORTED);
+        }
+        if (local_method != method) {
+            return result.err(ERR_MALFORMED);
+        }
+        let uint32 local_name_len = read_u16le(data, local + 26);
+        let uint32 local_extra_len = read_u16le(data, local + 28);
+        if (local_name_len != name_len) {
+            return result.err(ERR_MALFORMED);
+        }
+        let int64 local_name_pos = local + 30;
+        let int64 data_start = local_name_pos + (local_name_len as int64) + (local_extra_len as int64);
+        if (data_start > total || local_name_pos + (name_len as int64) > total) {
+            return result.err(ERR_TRUNCATED);
+        }
+        if (!bytes_equal(data, local_name_pos, cursor + 46, name_len as int64)) {
+            return result.err(ERR_MALFORMED);
+        }
+        if ((local_flags & (8 as uint32)) == (0 as uint32)) {
+            if (read_u32le(data, local + 14) != crc ||
+                read_u32le(data, local + 18) != comp_size ||
+                read_u32le(data, local + 22) != uncomp_size) {
+                return result.err(ERR_MALFORMED);
+            }
+        }
+        let int64 data_end = data_start + (comp_size as int64);
+        if (data_end < data_start || data_end > total || data_end > cd_offset) {
+            return result.err(ERR_TRUNCATED);
+        }
+        var int kind = ENTRY_FILE;
+        let uint32 unix_mode = (external_attrs >> (16 as uint32)) & (0xFFFF as uint32);
+        let uint32 file_type_bits = unix_mode & (0xF000 as uint32);
+        let bool trailing_slash = name.length > 0 && (((name[name.length - 1] as int) & 255) == 47);
+        if (file_type_bits == (0xA000 as uint32)) {
+            kind = ENTRY_SYMLINK;
+        } else if (file_type_bits == (0x4000 as uint32) || trailing_slash ||
+                   (external_attrs & (0x10 as uint32)) != (0 as uint32)) {
+            kind = ENTRY_DIRECTORY;
+        } else if (file_type_bits != (0 as uint32) && file_type_bits != (0x8000 as uint32)) {
+            kind = ENTRY_OTHER;
+        }
+        if (kind == ENTRY_DIRECTORY && (comp_size != (0 as uint32) || uncomp_size != (0 as uint32))) {
+            return result.err(ERR_MALFORMED);
+        }
+        push_entry(&entries, ArchiveEntry {
+            name: "" + name,
+            size: uncomp_size as int64,
+            compressed_size: comp_size as int64,
+            crc32: crc,
+            method: method as int,
+            kind: kind,
+            modified_time: dos_datetime_to_unix(dos_date, dos_time)
+        });
+        push_i64(&offsets, data_start);
+        push_i64(&methods, method as int64);
+        cursor = next;
+        index = index + (1 as uint32);
+    }
+    if (cursor != cd_end) {
+        return result.err(ERR_MALFORMED);
+    }
+    return result.ok(ParsedArchive {
+        format_kind: FORMAT_ZIP,
+        raw: copy_bytes(data, 0, total),
+        entries: entries,
+        data_offsets: offsets,
+        methods: methods
+    });
+}
+
+// ---------------------------------------------------------------------------
+// TAR (POSIX ustar) container parser
+// ---------------------------------------------------------------------------
+
+bool function block_is_zero(borrow ptr list.List<uint8> data, int64 start, int64 count) {
+    var int64 i = 0;
+    while (i < count) {
+        if ((*data).items[start + i] != (0 as uint8)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Parses a fixed-width octal TAR number. Leading spaces are ignored, digits
+// accumulate in base 8, and the field ends at NUL or space; remaining bytes
+// must also be NUL or space. Base-256 (high-bit set) numbers return
+// ERR_UNSUPPORTED. A field with no digits is rejected as malformed.
+result.Result<int64, int> function parse_tar_octal(
+    borrow ptr list.List<uint8> data,
+    int64 start,
+    int64 width
+) {
+    var int64 i = 0;
+    while (i < width) {
+        let int b = (*data).items[start + i] as int;
+        if (b == 32) {
+            i = i + 1;
+        } else {
+            break;
+        }
+    }
+    if (i < width && ((*data).items[start + i] as int) >= 128) {
+        return result.err(ERR_UNSUPPORTED);
+    }
+    var int64 value = 0 as int64;
+    var bool any_digit = false;
+    while (i < width) {
+        let int b = (*data).items[start + i] as int;
+        if (b == 0 || b == 32) {
+            break;
+        }
+        if (b < 48 || b > 55) {
+            return result.err(ERR_MALFORMED);
+        }
+        if (value > 922337203685477580) {
+            return result.err(ERR_MALFORMED);
+        }
+        value = value * 8 + (b - 48) as int64;
+        any_digit = true;
+        i = i + 1;
+    }
+    if (!any_digit) {
+        return result.err(ERR_MALFORMED);
+    }
+    while (i < width) {
+        let int b = (*data).items[start + i] as int;
+        if (b != 0 && b != 32) {
+            return result.err(ERR_MALFORMED);
+        }
+        i = i + 1;
+    }
+    return result.ok(value);
+}
+
+// Reads a NUL-terminated (or full-width) UTF-8 field and validates it.
+result.Result<string_owned, int> function read_tar_text_field(
+    borrow ptr list.List<uint8> data,
+    int64 start,
+    int64 width
+) {
+    var int64 length = 0;
+    while (length < width && (*data).items[start + length] != (0 as uint8)) {
+        length = length + 1;
+    }
+    if (length == 0) {
+        return result.ok("" + "");
+    }
+    let string_owned text = bytes_to_string(data, start, length);
+    if (!text_codec.valid_utf8(text)) {
+        return result.err(ERR_MALFORMED);
+    }
+    return result.ok(text);
+}
+
+string_owned function take_owned_or_empty(result.Result<string_owned, int> value) {
+    switch (value) {
+        case Result.Ok(string_owned text): { return text; }
+        case Result.Err(int code): { return "" + ""; }
+    }
+    return "" + "";
+}
+
+string_owned function canonical_name_or_empty(string raw) {
+    let result.Result<string_owned, int> checked = canonical_entry_name(raw);
+    switch (checked) {
+        case Result.Ok(string_owned text): { return text; }
+        case Result.Err(int code): { return "" + ""; }
+    }
+    return "" + "";
+}
+
+string_owned function join_prefix_name(string prefix, string base_name) {
+    var sb = string_builder.new();
+    if (prefix.length > 0) {
+        string_builder.append(sb, prefix);
+        if (base_name.length > 0) {
+            string_builder.append(sb, "/");
+        }
+    }
+    if (base_name.length > 0) {
+        string_builder.append(sb, base_name);
+    }
+    return string_builder.build(sb);
+}
+
+string_owned function tar_prefix_field(
+    borrow ptr list.List<uint8> data,
+    int64 position
+) {
+    if ((*data).items[position + 257] == (117 as uint8) &&
+        (*data).items[position + 258] == (115 as uint8) &&
+        (*data).items[position + 259] == (116 as uint8) &&
+        (*data).items[position + 260] == (97 as uint8) &&
+        (*data).items[position + 261] == (114 as uint8)) {
+        let result.Result<string_owned, int> prefix_field =
+            read_tar_text_field(data, position + 345, 155);
+        switch (prefix_field) {
+            case Result.Ok(string_owned value): { return value; }
+            case Result.Err(int code): { return "" + ""; }
+        }
+    }
+    return "" + "";
+}
+
+// Parses a POSIX ustar archive. Regular files, directories and symlink
+// headers (flagged for safe rejection during extraction) are recognised.
+// Header checksums are verified against both unsigned and signed historical
+// sums. Trailing zero padding after the two end blocks is accepted only when
+// every remaining byte is zero. Long-name GNU/PAX extension records are parsed
+// as opaque entries and refused by extraction rather than followed.
+result.Result<ParsedArchive, int> function parse_tar_bytes(
+    borrow ptr list.List<uint8> data
+) {
+    let int64 total = list.list_len<uint8>(data) as int64;
+    if (total < 512) {
+        return result.err(ERR_TRUNCATED);
+    }
+    var list.List<ArchiveEntry> entries = new_entry_list(16);
+    var list.List<uint64> offsets = new_i64_list(16);
+    var list.List<uint64> methods = new_i64_list(16);
+    var int64 position = 0;
+    var bool stopped = false;
+    while (position < total && !stopped) {
+        if (position + 512 > total) {
+            return result.err(ERR_TRUNCATED);
+        }
+        if (block_is_zero(data, position, 512)) {
+            stopped = true;
+            position = position + 512;
+            break;
+        }
+        if (entry_count_of(&entries) as int64 >= MAX_PARSE_ENTRIES) {
+            return result.err(ERR_LIMIT);
+        }
+        let result.Result<int64, int> checksum_field = parse_tar_octal(data, position + 148, 8);
+        var int64 stored_checksum = 0;
+        switch (checksum_field) {
+            case Result.Ok(int64 value): { stored_checksum = value; }
+            case Result.Err(int code): { return result.err(code); }
+        }
+        var int64 unsigned_sum = 0;
+        var int64 signed_sum = 0;
+        var int64 k = 0;
+        while (k < 512) {
+            var int b = (*data).items[position + k] as int;
+            if (k >= 148 && k < 156) {
+                b = 32;
+            }
+            unsigned_sum = unsigned_sum + b;
+            signed_sum = signed_sum + (b >= 128 ? b - 256 : b);
+            k = k + 1;
+        }
+        if (stored_checksum != unsigned_sum && stored_checksum != signed_sum) {
+            return result.err(ERR_MALFORMED);
+        }
+        let result.Result<int64, int> size_field = parse_tar_octal(data, position + 124, 12);
+        var int64 entry_size = 0;
+        switch (size_field) {
+            case Result.Ok(int64 value): { entry_size = value; }
+            case Result.Err(int code): { return result.err(code); }
+        }
+        let result.Result<int64, int> mtime_field = parse_tar_octal(data, position + 136, 12);
+        var int64 mtime = 0;
+        switch (mtime_field) {
+            case Result.Ok(int64 value): { mtime = value; }
+            case Result.Err(int code): { return result.err(code); }
+        }
+        let result.Result<string_owned, int> name_field =
+            read_tar_text_field(data, position, 100);
+        let string_owned base_name = take_owned_or_empty(name_field);
+        let string_owned prefix = tar_prefix_field(data, position);
+        let string_owned full_name = join_prefix_name(prefix, base_name);
+        if (full_name.length == 0) {
+            return result.err(ERR_MALFORMED);
+        }
+        let int type_code = (*data).items[position + 156] as int;
+        var int kind = ENTRY_OTHER;
+        if (type_code == 0 || type_code == 48) {
+            kind = ENTRY_FILE;
+        } else if (type_code == 53) {
+            kind = ENTRY_DIRECTORY;
+        } else if (type_code == 50) {
+            kind = ENTRY_SYMLINK;
+        } else if (type_code == 49) {
+            kind = ENTRY_OTHER;
+        }
+        if (entry_size < 0) {
+            return result.err(ERR_MALFORMED);
+        }
+        if (kind == ENTRY_DIRECTORY && entry_size != 0) {
+            return result.err(ERR_MALFORMED);
+        }
+        let int64 data_start = position + 512;
+        var int64 padded = entry_size;
+        let int64 remainder = entry_size % 512;
+        if (remainder != 0) {
+            padded = entry_size + (512 - remainder);
+        }
+        if (padded < entry_size || data_start + padded > total) {
+            return result.err(ERR_TRUNCATED);
+        }
+        push_entry(&entries, ArchiveEntry {
+            name: "" + full_name,
+            size: entry_size,
+            compressed_size: entry_size,
+            crc32: crc32_range(data, data_start, entry_size),
+            method: METHOD_STORED,
+            kind: kind,
+            modified_time: mtime
+        });
+        push_i64(&offsets, data_start);
+        push_i64(&methods, METHOD_STORED as int64);
+        position = data_start + padded;
+    }
+    // Everything after the first zero block must also be zero padding.
+    var int64 tail = position;
+    while (tail < total) {
+        let int64 remaining = total - tail;
+        let int64 check = remaining < 512 ? remaining : 512;
+        if (!block_is_zero(data, tail, check)) {
+            return result.err(ERR_MALFORMED);
+        }
+        tail = tail + check;
+    }
+    return result.ok(ParsedArchive {
+        format_kind: FORMAT_TAR,
+        raw: copy_bytes(data, 0, total),
+        entries: entries,
+        data_offsets: offsets,
+        methods: methods
+    });
+}
+
+// Auto-detects the container and parses it. Files beginning with the ZIP
+// local-header or end-of-central-directory signature use the ZIP parser; all
+// other inputs use the TAR parser.
+result.Result<ParsedArchive, int> function parse_archive_bytes(
+    borrow ptr list.List<uint8> data
+) {
+    let int64 total = list.list_len<uint8>(data) as int64;
+    if (total >= 4 &&
+        (*data).items[0] == (80 as uint8) && (*data).items[1] == (75 as uint8)) {
+        return parse_zip_bytes(data);
+    }
+    return parse_tar_bytes(data);
+}
+
+// ---------------------------------------------------------------------------
+// Entry payload decoding
+// ---------------------------------------------------------------------------
+
+int function map_compression_error(int code) {
+    if (code == compression.ERR_LIMIT) {
+        return ERR_LIMIT;
+    }
+    if (code == compression.ERR_CHECKSUM) {
+        return ERR_CHECKSUM;
+    }
+    if (code == compression.ERR_TRUNCATED) {
+        return ERR_TRUNCATED;
+    }
+    if (code == compression.ERR_INVALID_ARGUMENT) {
+        return ERR_INVALID_ARGUMENT;
+    }
+    return ERR_MALFORMED;
+}
+
+// Extracts and verifies one entry payload. Stored entries check that stored and
+// expanded sizes match before copying and then verify CRC-32. Deflate entries
+// use the bounded pure-Nirqoba inflater, require the exact declared expanded
+// size, and verify CRC-32. Memory use is bounded by the declared entry size
+// limit plus the compressed slice.
+result.Result<list.List<uint8>, int> function decode_entry_data(
+    borrow ptr list.List<uint8> raw,
+    int64 data_offset,
+    int64 compressed_size,
+    int64 uncompressed_size,
+    uint32 expected_crc,
+    int method,
+    int64 max_output
+) {
+    let int64 total = list.list_len<uint8>(raw) as int64;
+    if (data_offset < 0 || compressed_size < 0 || uncompressed_size < 0 ||
+        data_offset > total || compressed_size > total - data_offset) {
+        return result.err(ERR_TRUNCATED);
+    }
+    if (uncompressed_size > max_output) {
+        return result.err(ERR_LIMIT);
+    }
+    if (method == METHOD_STORED) {
+        if (compressed_size != uncompressed_size) {
+            return result.err(ERR_MALFORMED);
+        }
+        var list.List<uint8> out = copy_bytes(raw, data_offset, compressed_size);
+        if (compression.crc32(&out) != expected_crc) {
+            return result.err(ERR_CHECKSUM);
+        }
+        return result.ok(out);
+    }
+    if (method == METHOD_DEFLATE) {
+        var list.List<uint8> compressed = copy_bytes(raw, data_offset, compressed_size);
+        let result.Result<list.List<uint8>, int> inflated =
+            compression.inflate_with_limit(&compressed, max_output);
+        switch (inflated) {
+            case Result.Ok(list.List<uint8> data): {
+                var list.List<uint8> out = data;
+                if ((list.list_len<uint8>(&out) as int64) != uncompressed_size) {
+                    return result.err(ERR_MALFORMED);
+                }
+                if (compression.crc32(&out) != expected_crc) {
+                    return result.err(ERR_CHECKSUM);
+                }
+                return result.ok(out);
+            }
+            case Result.Err(int code): {
+                return result.err(map_compression_error(code));
+            }
+        }
+    }
+    return result.err(ERR_UNSUPPORTED);
+}
+
+// ---------------------------------------------------------------------------
+// Defensive extraction helpers
+// ---------------------------------------------------------------------------
+
+bool function path_starts_with_fold(string path, string prefix) {
+    if (path.length <= prefix.length + 1) {
+        return false;
+    }
+    if (((path[prefix.length] as int) & 255) != 47 &&
+        ((path[prefix.length] as int) & 255) != 92) {
+        return false;
+    }
+    var int i = 0;
+    while (i < prefix.length) {
+        let int a = (path[i] as int) & 255;
+        let int b = (prefix[i] as int) & 255;
+        if (ascii_lower_code(a) != ascii_lower_code(b)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+string_owned function parent_of_entry_name(string canonical) {
+    var int cut = 0 - 1;
+    var int i = canonical.length - 1;
+    while (i >= 0) {
+        let int code = (canonical[i] as int) & 255;
+        if (code == 47 || code == 92) {
+            cut = i;
+            break;
+        }
+        i = i - 1;
+    }
+    if (cut < 0) {
+        return "" + "";
+    }
+    return string.slice(canonical, 0, cut);
+}
+
+// Rejects any existing path prefix that is a reparse point (symlink or
+// junction). Non-final existing prefixes must be directories; the final target
+// is checked separately by the caller so overwrite and directory reuse rules
+// stay explicit.
+int function check_existing_prefixes(string target) {
+    var int i = 1;
+    while (i <= target.length) {
+        let int code = (target[i - 1] as int) & 255;
+        let bool boundary = (i == target.length) || code == 47 || code == 92;
+        if (boundary) {
+            let string_owned prefix = string.slice(target, 0, i);
+            if (fs.exists(prefix)) {
+                let result.Result<fs.FileMetadata, int> info = fs.metadata(prefix);
+                switch (info) {
+                    case Result.Ok(fs.FileMetadata meta): {
+                        if ((meta.attributes & fs.attribute_reparse_point()) != 0) {
+                            return ERR_UNSAFE_PATH;
+                        }
+                        let bool is_dir = (meta.attributes & fs.attribute_directory()) != 0;
+                        if (!is_dir && i < target.length) {
+                            return ERR_EXISTS;
+                        }
+                    }
+                    case Result.Err(int error_code): {
+                        if (i < target.length) {
+                            return ERR_IO;
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+// Creates every missing directory component of `canonical_dir` under `root`.
+// Each existing component must be a real directory (not a reparse point).
+// Newly created directories are appended to `created_dirs` so a failed
+// extraction can remove them in reverse order.
+int function ensure_relative_directories(
+    string root,
+    string canonical_dir,
+    borrow mut ptr list.List<string_owned> created_dirs
+) {
+    if (canonical_dir.length == 0) {
+        return 0;
+    }
+    var string_owned current = "" + root;
+    var int start = 0;
+    var int i = 0;
+    while (i <= canonical_dir.length) {
+        let bool boundary = (i == canonical_dir.length) ||
+                            (((canonical_dir[i] as int) & 255) == 47);
+        if (boundary) {
+            let string_owned piece = string.slice(canonical_dir, start, i);
+            if (piece.length > 0) {
+                let int last_code = (current[current.length - 1] as int) & 255;
+                if (last_code != 47 && last_code != 92) {
+                    current = "" + current + "/" + piece;
+                } else {
+                    current = "" + current + piece;
+                }
+                if (fs.exists(current)) {
+                    let result.Result<fs.FileMetadata, int> info = fs.metadata(current);
+                    switch (info) {
+                        case Result.Ok(fs.FileMetadata meta): {
+                            if ((meta.attributes & fs.attribute_reparse_point()) != 0) {
+                                return ERR_UNSAFE_PATH;
+                            }
+                            if ((meta.attributes & fs.attribute_directory()) == 0) {
+                                return ERR_EXISTS;
+                            }
+                        }
+                        case Result.Err(int code): { return ERR_IO; }
+                    }
+                } else {
+                    let result.Result<bool, int> made = fs.create_dir(current);
+                    switch (made) {
+                        case Result.Ok(bool ok): {
+                            push_string(created_dirs, "" + current);
+                        }
+                        case Result.Err(int code): { return ERR_IO; }
+                    }
+                }
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+void function rollback_extraction(
+    borrow ptr list.List<string_owned> created_files,
+    borrow ptr list.List<string_owned> created_dirs,
+    bool root_created,
+    string destination
+) {
+    var int i = string_count(created_files) - 1;
+    while (i >= 0) {
+        let string_owned path = get_string(created_files, i);
+        fs.remove_file(path);
+        i = i - 1;
+    }
+    i = string_count(created_dirs) - 1;
+    while (i >= 0) {
+        let string_owned path = get_string(created_dirs, i);
+        fs.remove_dir(path);
+        i = i - 1;
+    }
+    if (root_created) {
+        fs.remove_dir(destination);
+    }
+}
+
+// Validates options, entry names and kinds, duplicate/case-folded target
+// conflicts, declared resource limits, destination conflicts and (for files)
+// the payload checksum before any output is written. Results are appended to
+// `canonical_names` and `existed_flags`.
+int function preflight_extraction(
+    borrow ptr list.List<uint8> raw,
+    borrow ptr list.List<ArchiveEntry> entries,
+    borrow ptr list.List<uint64> offsets,
+    borrow ptr list.List<uint64> methods,
+    string destination,
+    ExtractOptions options,
+    borrow mut ptr list.List<string_owned> canonical_names,
+    borrow mut ptr list.List<uint64> existed_flags
+) {
+    if (destination.length == 0) {
+        return ERR_INVALID_ARGUMENT;
+    }
+    if (options.max_entries < 0 || options.max_entry_size < 0 ||
+        options.max_total_size < 0 || options.max_compression_ratio < 0) {
+        return ERR_INVALID_ARGUMENT;
+    }
+    let int destination_prefix = check_existing_prefixes(destination);
+    if (destination_prefix != 0) {
+        return destination_prefix;
+    }
+    if (fs.exists(destination)) {
+        let result.Result<fs.FileMetadata, int> info = fs.metadata(destination);
+        switch (info) {
+            case Result.Ok(fs.FileMetadata meta): {
+                if ((meta.attributes & fs.attribute_reparse_point()) != 0) {
+                    return ERR_UNSAFE_PATH;
+                }
+                if ((meta.attributes & fs.attribute_directory()) == 0) {
+                    return ERR_IO;
+                }
+            }
+            case Result.Err(int code): { return ERR_IO; }
+        }
+    }
+    let int count = entry_count_of(entries);
+    if ((count as int64) > options.max_entries) {
+        return ERR_LIMIT;
+    }
+    var int64 total_size = 0;
+    var int i = 0;
+    while (i < count) {
+        let ArchiveEntry item = list.list_get<ArchiveEntry>(entries, i);
+        if (item.kind != ENTRY_FILE && item.kind != ENTRY_DIRECTORY) {
+            return ERR_UNSAFE_ENTRY;
+        }
+        if (item.size < 0 || item.size > options.max_entry_size) {
+            return ERR_LIMIT;
+        }
+        if (item.size > options.max_total_size - total_size) {
+            return ERR_LIMIT;
+        }
+        total_size = total_size + item.size;
+        if (item.kind == ENTRY_FILE && options.max_compression_ratio > 0 && item.size > 0) {
+            if (item.compressed_size <= 0) {
+                return ERR_LIMIT;
+            }
+            if (item.size / item.compressed_size > options.max_compression_ratio) {
+                return ERR_LIMIT;
+            }
+        }
+        if (item.kind == ENTRY_DIRECTORY && item.size != 0) {
+            return ERR_MALFORMED;
+        }
+        let string_owned name = canonical_name_or_empty(item.name);
+        if (name.length == 0) {
+            return ERR_UNSAFE_PATH;
+        }
+        var int j = 0;
+        while (j < i) {
+            let string_owned other = get_string(canonical_names, j);
+            if (ascii_equal_fold(name, other)) {
+                return ERR_MALFORMED;
+            }
+            let ArchiveEntry previous = list.list_get<ArchiveEntry>(entries, j);
+            if ((previous.kind == ENTRY_FILE && path_starts_with_fold(name, other)) ||
+                (item.kind == ENTRY_FILE && path_starts_with_fold(other, name))) {
+                return ERR_MALFORMED;
+            }
+            j = j + 1;
+        }
+        let string_owned target = join_entry_path(destination, name);
+        let int prefix_status = check_existing_prefixes(target);
+        if (prefix_status != 0) {
+            return prefix_status;
+        }
+        var int64 existed = 0;
+        if (fs.exists(target)) {
+            let result.Result<fs.FileMetadata, int> info = fs.metadata(target);
+            switch (info) {
+                case Result.Ok(fs.FileMetadata meta): {
+                    if ((meta.attributes & fs.attribute_reparse_point()) != 0) {
+                        return ERR_UNSAFE_PATH;
+                    }
+                    let bool is_dir = (meta.attributes & fs.attribute_directory()) != 0;
+                    if (item.kind == ENTRY_DIRECTORY) {
+                        if (!is_dir) {
+                            return ERR_EXISTS;
+                        }
+                    } else {
+                        if (is_dir) {
+                            return ERR_EXISTS;
+                        }
+                        if (!options.overwrite) {
+                            return ERR_EXISTS;
+                        }
+                        if ((meta.attributes & fs.attribute_readonly()) != 0) {
+                            return ERR_IO;
+                        }
+                        existed = 1;
+                    }
+                }
+                case Result.Err(int code): { return ERR_IO; }
+            }
+        }
+        if (item.kind == ENTRY_FILE) {
+            let int64 offset = get_i64(offsets, i);
+            let int method = get_i64(methods, i) as int;
+            let result.Result<list.List<uint8>, int> verified = decode_entry_data(
+                raw, offset, item.compressed_size, item.size, item.crc32,
+                method, options.max_entry_size);
+            switch (verified) {
+                case Result.Ok(list.List<uint8> data): { }
+                case Result.Err(int code): { return code; }
+            }
+        }
+        push_string(canonical_names, "" + name);
+        push_i64(existed_flags, existed);
+        i = i + 1;
+    }
+    return 0;
+}
+
+int function write_decoded_entry(
+    string target,
+    borrow ptr list.List<uint8> raw,
+    int64 offset,
+    int method,
+    int64 stored_size,
+    int64 expanded_size,
+    uint32 expected_crc,
+    int64 max_entry_size
+) {
+    let result.Result<list.List<uint8>, int> decoded = decode_entry_data(
+        raw, offset, stored_size, expanded_size, expected_crc, method, max_entry_size);
+    switch (decoded) {
+        case Result.Ok(list.List<uint8> data): {
+            var list.List<uint8> content = data;
+            let int64 expected = list.list_len<uint8>(&content) as int64;
+            let result.Result<int, int> wrote = fs.write_bytes(target, &content);
+            switch (wrote) {
+                case Result.Ok(int written): {
+                    return (written as int64) == expected ? 0 : ERR_IO;
+                }
+                case Result.Err(int code): { return ERR_IO; }
+            }
+        }
+        case Result.Err(int code): { return code; }
+    }
+    return ERR_IO;
+}
+
+// Extracts a parsed archive into `destination`. Preflight validation and
+// checksum verification complete before any directory or file is created.
+// Newly created files and directories are removed on a write failure. Files
+// that already existed and were replaced under `overwrite` cannot be restored
+// on rollback; this limitation is documented in `docs/archive.md`.
+result.Result<bool, int> function extract_parsed_entries(
+    borrow ptr list.List<uint8> raw,
+    borrow ptr list.List<ArchiveEntry> entries,
+    borrow ptr list.List<uint64> offsets,
+    borrow ptr list.List<uint64> methods,
+    string destination,
+    ExtractOptions options
+) {
+    let int count = entry_count_of(entries);
+    var list.List<string_owned> canonical_names = new_string_list(count > 0 ? count : 1);
+    var list.List<uint64> existed_flags = new_i64_list(count > 0 ? count : 1);
+    let int preflight = preflight_extraction(raw, entries, offsets, methods,
+                                             destination, options,
+                                             &canonical_names, &existed_flags);
+    if (preflight != 0) {
+        return result.err(preflight);
+    }
+    var bool root_created = false;
+    if (!fs.exists(destination)) {
+        let result.Result<bool, int> made_root = fs.create_dir_all(destination);
+        switch (made_root) {
+            case Result.Ok(bool ok): { root_created = true; }
+            case Result.Err(int code): { return result.err(ERR_IO); }
+        }
+    }
+    var list.List<string_owned> created_files = new_string_list(16);
+    var list.List<string_owned> created_dirs = new_string_list(16);
+    var int i = 0;
+    while (i < count) {
+        let ArchiveEntry item = list.list_get<ArchiveEntry>(entries, i);
+        let string_owned name = get_string(&canonical_names, i);
+        let string_owned target = join_entry_path(destination, name);
+        if (item.kind == ENTRY_DIRECTORY) {
+            let int made_dirs = ensure_relative_directories(destination, name, &created_dirs);
+            if (made_dirs != 0) {
+                rollback_extraction(&created_files, &created_dirs, root_created, destination);
+                return result.err(made_dirs);
+            }
+        } else {
+            let string_owned parent = parent_of_entry_name(name);
+            if (parent.length > 0) {
+                let int made_parent = ensure_relative_directories(destination, parent, &created_dirs);
+                if (made_parent != 0) {
+                    rollback_extraction(&created_files, &created_dirs, root_created, destination);
+                    return result.err(made_parent);
+                }
+            }
+            let int64 offset = get_i64(offsets, i);
+            let int method = get_i64(methods, i) as int;
+            let int write_status = write_decoded_entry(target, raw, offset, method,
+                                                      item.compressed_size, item.size,
+                                                      item.crc32, options.max_entry_size);
+            if (write_status != 0) {
+                rollback_extraction(&created_files, &created_dirs, root_created, destination);
+                return result.err(write_status);
+            }
+            let int64 existed = get_i64(&existed_flags, i);
+            if (existed == 0) {
+                push_string(&created_files, "" + target);
+            }
+        }
+        i = i + 1;
+    }
+    return result.ok(true);
+}
+string_owned function trim_trailing_separators(string text) {
+    var int end = text.length;
+    while (end > 0) {
+        let int code = (text[end - 1] as int) & 255;
+        if (code != 47 && code != 92) {
+            break;
+        }
+        end = end - 1;
+    }
+    return string.slice(text, 0, end);
+}
+
+ArchiveEntry function copy_entry_at(borrow ptr list.List<ArchiveEntry> items, int index) {
+    let ArchiveEntry view = list.list_get<ArchiveEntry>(items, index);
+    var sb = string_builder.new();
+    string_builder.append(sb, view.name);
+    return ArchiveEntry {
+        name: string_builder.build(sb),
+        size: view.size,
+        compressed_size: view.compressed_size,
+        crc32: view.crc32,
+        method: view.method,
+        kind: view.kind,
+        modified_time: view.modified_time
+    };
+}
+
+
+// Owned, parsed view of an archive. Construction parses and validates the
+// container metadata; extraction separately validates names, entry kinds and
+// limits against the destination before writing. `raw` holds the archive bytes
+// for the lifetime of the reader so entry extraction does not re-read the file.
+public class ArchiveReader {
+    private int format_kind;
+    private list.List<uint8> raw;
+    private list.List<ArchiveEntry> entries;
+    private list.List<uint64> data_offsets;
+    private list.List<uint64> methods;
+
+    public static function create(
+        int fmt,
+        list.List<uint8> raw_bytes,
+        list.List<ArchiveEntry> entry_list,
+        list.List<uint64> offsets,
+        list.List<uint64> method_list
+    ) -> ArchiveReader {
+        return ArchiveReader {
+            format_kind: fmt,
+            raw: raw_bytes,
+            entries: entry_list,
+            data_offsets: offsets,
+            methods: method_list
+        };
+    }
+
+    // Opens an archive from a file path. Missing paths return ERR_NOT_FOUND,
+    // other read failures ERR_IO. The file is read fully into memory.
+    public static function open(string path) -> result.Result<ArchiveReader, int> {
+        if (!fs.exists(path)) {
+            return result.err(ERR_NOT_FOUND);
+        }
+        let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(path);
+        switch (loaded) {
+            case Result.Ok(list.List<uint8> data): {
+                var list.List<uint8> bytes = data;
+                let result.Result<ParsedArchive, int> parsed = parse_archive_bytes(&bytes);
+                switch (parsed) {
+                    case Result.Ok(ParsedArchive archive_data): {
+                        return result.ok(ArchiveReader {
+                            format_kind: archive_data.format_kind,
+                            raw: archive_data.raw,
+                            entries: archive_data.entries,
+                            data_offsets: archive_data.data_offsets,
+                            methods: archive_data.methods
+                        });
+                    }
+                    case Result.Err(int code): { return result.err(code); }
+                }
+            }
+            case Result.Err(int code): {
+                return result.err(ERR_IO);
+            }
+        }
+        return result.err(ERR_IO);
+    }
+
+    public static function from_bytes(
+        borrow ptr list.List<uint8> data
+    ) -> result.Result<ArchiveReader, int> {
+        let result.Result<ParsedArchive, int> parsed = parse_archive_bytes(data);
+        switch (parsed) {
+            case Result.Ok(ParsedArchive archive_data): {
+                return result.ok(ArchiveReader {
+                    format_kind: archive_data.format_kind,
+                    raw: archive_data.raw,
+                    entries: archive_data.entries,
+                    data_offsets: archive_data.data_offsets,
+                    methods: archive_data.methods
+                });
+            }
+            case Result.Err(int code): { return result.err(code); }
+        }
+        return result.err(ERR_MALFORMED);
+    }
+
+    public int function format() {
+        return self.format_kind;
+    }
+
+    public int function entry_count() {
+        return entry_count_of(&self.entries);
+    }
+
+    public result.Result<ArchiveEntry, int> function entry_at(int index) {
+        let int n = entry_count_of(&self.entries);
+        if (index < 0 || index >= n) {
+            return result.err(ERR_INVALID_ARGUMENT);
+        }
+        return result.ok(copy_entry_at(&self.entries, index));
+    }
+
+    // Copies every entry name into a caller-owned list.
+    public list.List<string_owned> function names() {
+        var list.List<string_owned> out = new_string_list(self.entry_count());
+        var int i = 0;
+        while (i < self.entry_count()) {
+            let ArchiveEntry item = list.list_get<ArchiveEntry>(&self.entries, i);
+            push_string(&out, "" + item.name);
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // True when an entry with this name exists. Trailing `/` or `\` on either
+    // side is ignored, so directory names can be checked with or without it.
+    public bool function contains(string name) {
+        let string_owned wanted = trim_trailing_separators(name);
+        var int i = 0;
+        while (i < self.entry_count()) {
+            let ArchiveEntry item = list.list_get<ArchiveEntry>(&self.entries, i);
+            let string_owned present = trim_trailing_separators(item.name);
+            if (present == wanted) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    // Copies all metadata into an owned ArchiveInfo snapshot.
+    public ArchiveInfo function info() {
+        var list.List<ArchiveEntry> copy = new_entry_list(self.entry_count() > 0 ? self.entry_count() : 1);
+        var int i = 0;
+        while (i < self.entry_count()) {
+            push_entry(&copy, copy_entry_at(&self.entries, i));
+            i = i + 1;
+        }
+        return ArchiveInfo { format_kind: self.format_kind, entries: copy };
+    }
+
+    // Returns the uncompressed bytes of one entry, verifying ZIP size and
+    // CRC-32. `max_output` caps expanded bytes; 0 or negative uses the default
+    // 256 MiB per-entry limit.
+    public result.Result<list.List<uint8>, int> function read_entry(
+        int index,
+        int64 max_output
+    ) {
+        let int n = entry_count_of(&self.entries);
+        if (index < 0 || index >= n) {
+            return result.err(ERR_INVALID_ARGUMENT);
+        }
+        let ArchiveEntry item = list.list_get<ArchiveEntry>(&self.entries, index);
+        if (item.kind != ENTRY_FILE) {
+            return result.err(ERR_UNSAFE_ENTRY);
+        }
+        let int64 offset = get_i64(&self.data_offsets, index);
+        let int method = get_i64(&self.methods, index) as int;
+        var int64 limit = max_output;
+        if (limit <= 0) {
+            limit = DEFAULT_MAX_ENTRY_SIZE;
+        }
+        return decode_entry_data(&self.raw, offset, item.compressed_size, item.size,
+                                 item.crc32, method, limit);
+    }
+
+    public result.Result<bool, int> function extract_to(
+        string destination,
+        ExtractOptions options
+    ) {
+        return extract_parsed_entries(&self.raw, &self.entries, &self.data_offsets,
+                                      &self.methods, destination, options);
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Free reader, listing and extraction functions
+// ---------------------------------------------------------------------------
+
+// Opens an archive file and returns an owned ArchiveReader. Missing paths
+// return ERR_NOT_FOUND.
+public result.Result<ArchiveReader, int> function open_archive(string path) {
+    return ArchiveReader.open(path);
+}
+
+// Parses archive bytes from memory into an owned ArchiveReader.
+public result.Result<ArchiveReader, int> function open_archive_bytes(
+    borrow ptr list.List<uint8> data
+) {
+    return ArchiveReader.from_bytes(data);
+}
+
+// Lists archive metadata from memory without writing anything.
+public result.Result<ArchiveInfo, int> function list_archive_bytes(
+    borrow ptr list.List<uint8> data
+) {
+    let result.Result<ParsedArchive, int> parsed = parse_archive_bytes(data);
+    switch (parsed) {
+        case Result.Ok(ParsedArchive archive_data): {
+            return result.ok(ArchiveInfo {
+                format_kind: archive_data.format_kind,
+                entries: archive_data.entries
+            });
+        }
+        case Result.Err(int code): { return result.err(code); }
+    }
+    return result.err(ERR_MALFORMED);
+}
+
+// Lists archive metadata from a file path. Missing files return ERR_NOT_FOUND.
+public result.Result<ArchiveInfo, int> function list_archive_file(string path) {
+    if (!fs.exists(path)) {
+        return result.err(ERR_NOT_FOUND);
+    }
+    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(path);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> data): {
+            var list.List<uint8> bytes = data;
+            return list_archive_bytes(&bytes);
+        }
+        case Result.Err(int code): { return result.err(ERR_IO); }
+    }
+    return result.err(ERR_IO);
+}
+
+// Extracts archive bytes into `destination` under `options`. All validation
+// and checksum checks complete before any output is written.
+public result.Result<bool, int> function extract_archive_bytes(
+    borrow ptr list.List<uint8> data,
+    string destination,
+    ExtractOptions options
+) {
+    let result.Result<ArchiveReader, int> opened = open_archive_bytes(data);
+    switch (opened) {
+        case Result.Ok(ArchiveReader reader): {
+            return reader.extract_to(destination, options);
+        }
+        case Result.Err(int code): { return result.err(code); }
+    }
+    return result.err(ERR_MALFORMED);
+}
+
+// Extracts an archive file into `destination` under `options`. The container
+// format is detected from the bytes. Missing files return ERR_NOT_FOUND.
+public result.Result<bool, int> function extract_archive_file(
+    string archive_path,
+    string destination,
+    ExtractOptions options
+) {
+    let result.Result<ArchiveReader, int> opened = open_archive(archive_path);
+    switch (opened) {
+        case Result.Ok(ArchiveReader reader): {
+            return reader.extract_to(destination, options);
+        }
+        case Result.Err(int code): { return result.err(code); }
+    }
+    return result.err(ERR_MALFORMED);
+}
+
+// ---------------------------------------------------------------------------
+// Archive writer helpers
+// ---------------------------------------------------------------------------
+
+// One entry recorded by ArchiveWriter. For ZIP, `data_offset` and
+// `data_length` locate the compressed payload in the shared pool; for TAR they
+// locate the raw payload. Directory entries have length zero.
+struct WriterEntry {
+    string_owned name;
+    int64 data_offset;
+    int64 data_length;
+    int64 size;
+    uint32 crc;
+    int method;
+    int kind;
+    int64 modified_time;
+}
+
+list.List<WriterEntry> function new_writer_list(int capacity) {
+    return list.list_new<WriterEntry>(capacity);
+}
+void function push_writer(borrow mut ptr list.List<WriterEntry> items, WriterEntry value) {
+    list.list_push<WriterEntry>(items, value);
+}
+int function writer_count(borrow ptr list.List<WriterEntry> items) {
+    return list.list_len<WriterEntry>(items);
+}
+
+void function set_byte_at(borrow mut ptr list.List<uint8> buffer, int index, uint8 value) {
+    (*buffer).items[index] = value;
+}
+
+void function write_ascii_field(
+    borrow mut ptr list.List<uint8> buffer,
+    int offset,
+    string text
+) {
+    var int i = 0;
+    while (i < text.length) {
+        set_byte_at(buffer, offset + i, ((text[i] as int) & 255) as uint8);
+        i = i + 1;
+    }
+}
+
+// Writes a zero-padded octal field of `width` bytes: `width - 1` digits and a
+// terminating NUL. Values that do not fit return ERR_LIMIT.
+int function write_tar_octal_field(
+    borrow mut ptr list.List<uint8> buffer,
+    int offset,
+    int width,
+    int64 value
+) {
+    var int64 remaining = value;
+    var int i = offset + width - 2;
+    while (i >= offset) {
+        set_byte_at(buffer, i, (48 + (remaining % 8)) as uint8);
+        remaining = remaining / 8;
+        i = i - 1;
+    }
+    if (remaining != 0) {
+        return ERR_LIMIT;
+    }
+    set_byte_at(buffer, offset + width - 1, 0 as uint8);
+    return 0;
+}
+
+list.List<uint8> function make_zero_block() {
+    var list.List<uint8> block = list.list_new<uint8>(512);
+    push_zeroes(&block, 512);
+    return block;
+}
+
+int64 function clamp_seconds_for_dos(int64 seconds) {
+    if (seconds < 0) {
+        return 0;
+    }
+    if (seconds > 4354819199) {
+        return 4354819199;
+    }
+    return seconds;
+}
+
+uint32 function unix_to_dos_date(int64 seconds) {
+    if (seconds <= 0) {
+        return 0x21 as uint32;
+    }
+    let int64 safe = clamp_seconds_for_dos(seconds);
+    let time.DateTime dt = time.from_unix_ms((safe * 1000) as int64);
+    var int year = dt.year as int;
+    if (year < 1980) {
+        return 0x21 as uint32;
+    }
+    if (year > 2107) {
+        year = 2107;
+    }
+    let int month = dt.month as int;
+    let int day = dt.day as int;
+    return ((((year - 1980) << 9) | (month << 5) | day) as uint32);
+}
+
+uint32 function unix_to_dos_time(int64 seconds) {
+    if (seconds <= 0) {
+        return 0 as uint32;
+    }
+    let int64 safe = clamp_seconds_for_dos(seconds);
+    let time.DateTime dt = time.from_unix_ms((safe * 1000) as int64);
+    return ((((dt.hour as int) << 11) | ((dt.minute as int) << 5) |
+             ((dt.second as int) / 2)) as uint32);
+}
+
+// Appends one file payload to the writer pool. ZIP uses deflate when it is
+// smaller (or when requested explicitly) and stored blocks otherwise; TAR
+// always stores bytes. On success writes the stored length and method.
+int function append_file_payload(
+    int format_kind,
+    borrow ptr list.List<uint8> data,
+    int preferred_method,
+    borrow mut ptr list.List<uint8> pool,
+    borrow mut ptr int64 out_stored_length,
+    borrow mut ptr int out_method
+) {
+    *out_stored_length = 0;
+    *out_method = METHOD_STORED;
+    let int64 total = list.list_len<uint8>(data) as int64;
+    if (format_kind == FORMAT_TAR) {
+        if (preferred_method != METHOD_AUTO && preferred_method != METHOD_STORED) {
+            return ERR_UNSUPPORTED;
+        }
+        append_bytes(pool, data, 0, total);
+        *out_stored_length = total;
+        return 0;
+    }
+    if (preferred_method == METHOD_STORED) {
+        append_bytes(pool, data, 0, total);
+        *out_stored_length = total;
+        return 0;
+    }
+    if (preferred_method != METHOD_AUTO && preferred_method != METHOD_DEFLATE) {
+        return ERR_UNSUPPORTED;
+    }
+    let result.Result<list.List<uint8>, int> packed = compression.deflate(data);
+    switch (packed) {
+        case Result.Ok(list.List<uint8> compressed): {
+            var list.List<uint8> bytes = compressed;
+            let int64 clen = list.list_len<uint8>(&bytes) as int64;
+            if (preferred_method == METHOD_AUTO && clen >= total) {
+                append_bytes(pool, data, 0, total);
+                *out_stored_length = total;
+                *out_method = METHOD_STORED;
+            } else {
+                append_bytes(pool, &bytes, 0, clen);
+                *out_stored_length = clen;
+                *out_method = METHOD_DEFLATE;
+            }
+            return 0;
+        }
+        case Result.Err(int code): {
+            if (preferred_method == METHOD_AUTO) {
+                append_bytes(pool, data, 0, total);
+                *out_stored_length = total;
+                *out_method = METHOD_STORED;
+                return 0;
+            }
+            return ERR_UNSUPPORTED;
+        }
+    }
+    return ERR_UNSUPPORTED;
+}
+
+string_owned function archive_entry_name(string name, int kind) {
+    var sb = string_builder.new();
+    string_builder.append(sb, name);
+    if (kind == ENTRY_DIRECTORY && name.length > 0 &&
+        (((name[name.length - 1] as int) & 255) != 47)) {
+        string_builder.append(sb, "/");
+    }
+    return string_builder.build(sb);
+}
+
+int function append_zip_local_entry(
+    string name,
+    int kind,
+    borrow mut ptr list.List<uint8> out,
+    borrow ptr list.List<uint8> pool,
+    int64 data_offset,
+    int64 data_length,
+    int64 size,
+    uint32 crc,
+    int method,
+    int64 modified_time,
+    borrow mut ptr list.List<uint64> local_offsets
+) {
+    let int64 pool_size = list.list_len<uint8>(pool) as int64;
+    if (data_offset < 0 || data_length < 0 ||
+        data_offset > pool_size || data_length > pool_size - data_offset) {
+        return ERR_MALFORMED;
+    }
+    if (size > 0xFFFFFFFF as int64 || data_length > 0xFFFFFFFF as int64) {
+        return ERR_UNSUPPORTED;
+    }
+    let string_owned zip_name = archive_entry_name(name, kind);
+    let list.List<uint8> name_bytes = string_to_bytes(zip_name);
+    let int64 name_len = list.list_len<uint8>(&name_bytes) as int64;
+    if (name_len <= 0 || name_len > 65535) {
+        return ERR_UNSUPPORTED;
+    }
+    let int64 local_offset = list.list_len<uint8>(out) as int64;
+    if (local_offset > 0xFFFFFFFF as int64) {
+        return ERR_UNSUPPORTED;
+    }
+    push_i64(local_offsets, local_offset);
+    let uint32 dos_time_value = unix_to_dos_time(modified_time);
+    let uint32 dos_date_value = unix_to_dos_date(modified_time);
+    let uint32 file_crc = kind == ENTRY_DIRECTORY ? (0 as uint32) : crc;
+    let uint32 filled_method = kind == ENTRY_DIRECTORY ? (0 as uint32) : (method as uint32);
+    let uint32 comp_value = kind == ENTRY_DIRECTORY ? (0 as uint32) : (data_length as uint32);
+    let uint32 uncomp_value = kind == ENTRY_DIRECTORY ? (0 as uint32) : (size as uint32);
+    push_u32le(out, 0x04034b50 as uint32);
+    push_u16le(out, 20 as uint32);
+    push_u16le(out, 0x0800 as uint32);
+    push_u16le(out, filled_method);
+    push_u16le(out, dos_time_value);
+    push_u16le(out, dos_date_value);
+    push_u32le(out, file_crc);
+    push_u32le(out, comp_value);
+    push_u32le(out, uncomp_value);
+    push_u16le(out, name_len as uint32);
+    push_u16le(out, 0 as uint32);
+    append_bytes(out, &name_bytes, 0, name_len);
+    if (comp_value > (0 as uint32)) {
+        append_bytes(out, pool, data_offset, data_length);
+    }
+    return 0;
+}
+
+int function append_zip_central_entry(
+    string name,
+    int kind,
+    borrow mut ptr list.List<uint8> out,
+    int64 data_length,
+    int64 size,
+    uint32 crc,
+    int method,
+    int64 modified_time,
+    int64 local_offset
+) {
+    let string_owned zip_name = archive_entry_name(name, kind);
+    let list.List<uint8> name_bytes = string_to_bytes(zip_name);
+    let int64 name_len = list.list_len<uint8>(&name_bytes) as int64;
+    let uint32 dos_time_value = unix_to_dos_time(modified_time);
+    let uint32 dos_date_value = unix_to_dos_date(modified_time);
+    let uint32 file_crc = kind == ENTRY_DIRECTORY ? (0 as uint32) : crc;
+    let uint32 filled_method = kind == ENTRY_DIRECTORY ? (0 as uint32) : (method as uint32);
+    let uint32 comp_value = kind == ENTRY_DIRECTORY ? (0 as uint32) : (data_length as uint32);
+    let uint32 uncomp_value = kind == ENTRY_DIRECTORY ? (0 as uint32) : (size as uint32);
+    let uint32 external_attrs = kind == ENTRY_DIRECTORY ?
+        (((0x41ED as uint32) << (16 as uint32)) | (0x10 as uint32)) :
+        ((0x81A4 as uint32) << (16 as uint32));
+    push_u32le(out, 0x02014b50 as uint32);
+    push_u16le(out, 20 as uint32);
+    push_u16le(out, 20 as uint32);
+    push_u16le(out, 0x0800 as uint32);
+    push_u16le(out, filled_method);
+    push_u16le(out, dos_time_value);
+    push_u16le(out, dos_date_value);
+    push_u32le(out, file_crc);
+    push_u32le(out, comp_value);
+    push_u32le(out, uncomp_value);
+    push_u16le(out, name_len as uint32);
+    push_u16le(out, 0 as uint32);
+    push_u16le(out, 0 as uint32);
+    push_u16le(out, 0 as uint32);
+    push_u16le(out, 0 as uint32);
+    push_u32le(out, external_attrs);
+    push_u32le(out, local_offset as uint32);
+    append_bytes(out, &name_bytes, 0, name_len);
+    return 0;
+}
+
+// Serialises the writer entries and payload pool as a ZIP archive with local
+// headers, central directory and end-of-central-directory record. All names
+// use UTF-8 flag bit 11. Sizes and offsets above 32-bit limits return
+// ERR_UNSUPPORTED (no ZIP64). Directory entries carry a trailing `/`.
+result.Result<list.List<uint8>, int> function build_zip_bytes(
+    borrow ptr list.List<WriterEntry> items,
+    borrow ptr list.List<uint8> pool
+) {
+    let int count = writer_count(items);
+    if (count > 65535) {
+        return result.err(ERR_UNSUPPORTED);
+    }
+    var list.List<uint8> out = list.list_new<uint8>(1024);
+    var list.List<uint64> local_offsets = new_i64_list(count > 0 ? count : 1);
+    var int i = 0;
+    while (i < count) {
+        let WriterEntry item = list.list_get<WriterEntry>(items, i);
+        let int local_status = append_zip_local_entry(item.name, item.kind,
+            &out, pool, item.data_offset, item.data_length, item.size, item.crc,
+            item.method, item.modified_time, &local_offsets);
+        if (local_status != 0) {
+            return result.err(local_status);
+        }
+        i = i + 1;
+    }
+    let int64 central_offset = list.list_len<uint8>(&out) as int64;
+    if (central_offset > 0xFFFFFFFF as int64) {
+        return result.err(ERR_UNSUPPORTED);
+    }
+    i = 0;
+    while (i < count) {
+        let WriterEntry item = list.list_get<WriterEntry>(items, i);
+        let int64 local_offset = get_i64(&local_offsets, i);
+        let int central_status = append_zip_central_entry(item.name,
+            item.kind, &out, item.data_length, item.size, item.crc, item.method,
+            item.modified_time, local_offset);
+        if (central_status != 0) {
+            return result.err(central_status);
+        }
+        i = i + 1;
+    }
+    let int64 central_size = (list.list_len<uint8>(&out) as int64) - central_offset;
+    if (central_size > 0xFFFFFFFF as int64) {
+        return result.err(ERR_UNSUPPORTED);
+    }
+    push_u32le(&out, 0x06054b50 as uint32);
+    push_u16le(&out, 0 as uint32);
+    push_u16le(&out, 0 as uint32);
+    push_u16le(&out, count as uint32);
+    push_u16le(&out, count as uint32);
+    push_u32le(&out, central_size as uint32);
+    push_u32le(&out, central_offset as uint32);
+    push_u16le(&out, 0 as uint32);
+    return result.ok(out);
+}
+
+int function write_tar_checksum(
+    borrow mut ptr list.List<uint8> header,
+    int64 sum
+) {
+    if (sum > 262143) {
+        return ERR_LIMIT;
+    }
+    var int64 remaining = sum;
+    var int i = 153;
+    while (i >= 148) {
+        set_byte_at(header, i, (48 + (remaining % 8)) as uint8);
+        remaining = remaining / 8;
+        i = i - 1;
+    }
+    set_byte_at(header, 154, 0 as uint8);
+    set_byte_at(header, 155, 32 as uint8);
+    return 0;
+}
+
+int function fill_tar_header(
+    string archive_name,
+    int kind,
+    int64 item_size,
+    int64 item_modified_time,
+    borrow mut ptr list.List<uint8> header
+) {
+    var string_owned prefix = "" + "";
+    var string_owned base = "" + "";
+    let int name_length = archive_name.length;
+    if (name_length <= 100) {
+        base = "" + archive_name;
+    } else {
+        var int start = name_length - 101;
+        if (start < 0) {
+            start = 0;
+        }
+        var int end = name_length - 1;
+        if (end > 155) {
+            end = 155;
+        }
+        var int split = 0 - 1;
+        var int scan = start;
+        while (scan <= end) {
+            if ((((archive_name[scan] as int) & 255) == 47) && split < 0) {
+                split = scan;
+            }
+            scan = scan + 1;
+        }
+        if (split < 0) {
+            return ERR_UNSUPPORTED;
+        }
+        prefix = string.slice(archive_name, 0, split);
+        base = string.slice(archive_name, split + 1, name_length);
+        if (prefix.length > 155 || base.length == 0 || base.length > 100) {
+            return ERR_UNSUPPORTED;
+        }
+    }
+    write_ascii_field(header, 0, base);
+    write_ascii_field(header, 345, prefix);
+    if (kind == ENTRY_DIRECTORY) {
+        write_ascii_field(header, 100, "0000755");
+        set_byte_at(header, 107, 0 as uint8);
+        set_byte_at(header, 156, 53 as uint8);
+    } else {
+        write_ascii_field(header, 100, "0000644");
+        set_byte_at(header, 107, 0 as uint8);
+        set_byte_at(header, 156, 48 as uint8);
+    }
+    write_ascii_field(header, 108, "0000000");
+    set_byte_at(header, 115, 0 as uint8);
+    write_ascii_field(header, 116, "0000000");
+    set_byte_at(header, 123, 0 as uint8);
+    var int64 stored_size = item_size;
+    var int64 stored_mtime = item_modified_time;
+    if (kind == ENTRY_DIRECTORY) {
+        stored_size = 0;
+    }
+    if (stored_mtime < 0) {
+        stored_mtime = 0;
+    }
+    if (stored_size < 0 || stored_size > 8589934591 as int64 ||
+        stored_mtime > 8589934591 as int64) {
+        return ERR_LIMIT;
+    }
+    var int status = write_tar_octal_field(header, 124, 12, stored_size);
+    if (status != 0) {
+        return status;
+    }
+    status = write_tar_octal_field(header, 136, 12, stored_mtime);
+    if (status != 0) {
+        return status;
+    }
+    write_ascii_field(header, 257, "ustar");
+    set_byte_at(header, 262, 0 as uint8);
+    write_ascii_field(header, 263, "00");
+    write_ascii_field(header, 329, "0000000");
+    set_byte_at(header, 336, 0 as uint8);
+    write_ascii_field(header, 337, "0000000");
+    set_byte_at(header, 344, 0 as uint8);
+    var int k = 148;
+    while (k < 156) {
+        set_byte_at(header, k, 32 as uint8);
+        k = k + 1;
+    }
+    var int64 sum = 0;
+    k = 0;
+    while (k < 512) {
+        sum = sum + ((*header).items[k] as int64);
+        k = k + 1;
+    }
+    return write_tar_checksum(header, sum);
+}
+
+int function append_tar_entry(
+    string name,
+    int kind,
+    borrow mut ptr list.List<uint8> out,
+    borrow ptr list.List<uint8> pool,
+    int64 data_offset,
+    int64 data_length,
+    int64 size,
+    int64 modified_time
+) {
+    let int64 pool_size = list.list_len<uint8>(pool) as int64;
+    if (data_offset < 0 || data_length < 0 ||
+        data_offset > pool_size || data_length > pool_size - data_offset) {
+        return ERR_MALFORMED;
+    }
+    let string_owned archive_name = archive_entry_name(name, kind);
+    var list.List<uint8> header = make_zero_block();
+    let int header_status = fill_tar_header(archive_name, kind, size, modified_time, &header);
+    if (header_status != 0) {
+        return header_status;
+    }
+    append_bytes(out, &header, 0, 512);
+    if (kind == ENTRY_DIRECTORY) {
+        return 0;
+    }
+    if (data_length != size) {
+        return ERR_MALFORMED;
+    }
+    append_bytes(out, pool, data_offset, size);
+    let int64 remainder = size % 512;
+    if (remainder != 0) {
+        push_zeroes(out, 512 - remainder);
+    }
+    return 0;
+}
+
+// Serialises writer entries as a POSIX ustar TAR with 512-byte padding after
+// every payload and two zero end blocks. Names longer than 255 bytes or names
+// that cannot be split across the prefix/name fields return ERR_UNSUPPORTED.
+result.Result<list.List<uint8>, int> function build_tar_bytes(
+    borrow ptr list.List<WriterEntry> items,
+    borrow ptr list.List<uint8> pool
+) {
+    let int count = writer_count(items);
+    var list.List<uint8> out = list.list_new<uint8>(1024);
+    var int i = 0;
+    while (i < count) {
+        let WriterEntry item = list.list_get<WriterEntry>(items, i);
+        let int status = append_tar_entry(item.name, item.kind, &out, pool,
+            item.data_offset, item.data_length, item.size, item.modified_time);
+        if (status != 0) {
+            return result.err(status);
+        }
+        i = i + 1;
+    }
+    push_zeroes(&out, 1024);
+    return result.ok(out);
+}
+
+// ---------------------------------------------------------------------------
+// ArchiveWriter
+// ---------------------------------------------------------------------------
+
+bool function writer_exists_fold(
+    borrow ptr list.List<WriterEntry> items,
+    string canonical
+) {
+    let int count = writer_count(items);
+    var int i = 0;
+    while (i < count) {
+        let WriterEntry item = list.list_get<WriterEntry>(items, i);
+        if (ascii_equal_fold(item.name, canonical)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+int function writer_add_directory(
+    borrow mut ptr list.List<WriterEntry> items,
+    int format_kind,
+    string raw_name,
+    int64 modified_time
+) {
+    let result.Result<string_owned, int> checked = canonical_entry_name(raw_name);
+    switch (checked) {
+        case Result.Ok(string_owned name): {
+            if (writer_exists_fold(items, name)) {
+                return ERR_EXISTS;
+            }
+            push_writer(items, WriterEntry {
+                name: name,
+                data_offset: 0,
+                data_length: 0,
+                size: 0,
+                crc: 0 as uint32,
+                method: METHOD_STORED,
+                kind: ENTRY_DIRECTORY,
+                modified_time: modified_time
+            });
+            return 0;
+        }
+        case Result.Err(int code): { return code; }
+    }
+    return ERR_UNSUPPORTED;
+}
+
+int function writer_add_file(
+    borrow mut ptr list.List<WriterEntry> items,
+    borrow mut ptr list.List<uint8> pool,
+    int format_kind,
+    string raw_name,
+    borrow ptr list.List<uint8> data,
+    int64 modified_time,
+    int preferred_method
+) {
+    if (raw_name.length == 0) {
+        return ERR_INVALID_ARGUMENT;
+    }
+    let int last_index = raw_name.length - 1;
+    let int last_code = (raw_name[last_index] as int) & 255;
+    if (last_code == 47 || last_code == 92) {
+        return ERR_INVALID_ARGUMENT;
+    }
+    let result.Result<string_owned, int> checked = canonical_entry_name(raw_name);
+    switch (checked) {
+        case Result.Ok(string_owned name): {
+            if (writer_exists_fold(items, name)) {
+                return ERR_EXISTS;
+            }
+            let int64 data_offset = list.list_len<uint8>(pool) as int64;
+            var int64 stored_length = 0;
+            var int stored_method = METHOD_STORED;
+            let int status = append_file_payload(format_kind, data, preferred_method,
+                                                pool, &stored_length, &stored_method);
+            if (status != 0) {
+                return status;
+            }
+            push_writer(items, WriterEntry {
+                name: name,
+                data_offset: data_offset,
+                data_length: stored_length,
+                size: list.list_len<uint8>(data) as int64,
+                crc: compression.crc32(data),
+                method: stored_method,
+                kind: ENTRY_FILE,
+                modified_time: modified_time
+            });
+            return 0;
+        }
+        case Result.Err(int code): { return code; }
+    }
+    return ERR_UNSUPPORTED;
+}
+
+int function write_archive_file_bytes(
+    string path,
+    borrow ptr list.List<uint8> data
+) {
+    let result.Result<int, int> wrote = fs.write_bytes(path, data);
+    switch (wrote) {
+        case Result.Ok(int count): {
+            return (count as int64) == (list.list_len<uint8>(data) as int64) ? 0 : ERR_IO;
+        }
+        case Result.Err(int code): { return ERR_IO; }
+    }
+    return ERR_IO;
+}
+
+// Builds an archive incrementally in memory and serialises it as ZIP or TAR.
+// Entry names are canonicalised and validated at add time; duplicate names
+// are rejected case-insensitively (ASCII folding) so the result extracts
+// safely on Windows. Payload bytes are compressed or copied into one pool, so
+// adding an entry does not retain a reference to the caller's buffer.
+public class ArchiveWriter {
+    private int format_kind;
+    private list.List<WriterEntry> items;
+    private list.List<uint8> pool;
+
+    public static function create_zip() -> ArchiveWriter {
+        return ArchiveWriter {
+            format_kind: FORMAT_ZIP,
+            items: new_writer_list(8),
+            pool: list.list_new<uint8>(256)
+        };
+    }
+
+    public static function create_tar() -> ArchiveWriter {
+        return ArchiveWriter {
+            format_kind: FORMAT_TAR,
+            items: new_writer_list(8),
+            pool: list.list_new<uint8>(256)
+        };
+    }
+
+    public int function format() {
+        return self.format_kind;
+    }
+
+    public int function entry_count() {
+        return writer_count(&self.items);
+    }
+
+    // True when an entry with this canonical name is already present
+    // (case-insensitive ASCII comparison). Invalid names answer false.
+    public bool function exists(string name) {
+        let result.Result<string_owned, int> checked = canonical_entry_name(name);
+        switch (checked) {
+            case Result.Ok(string_owned canonical): {
+                return writer_exists_fold(&self.items, canonical);
+            }
+            case Result.Err(int code): { return false; }
+        }
+        return false;
+    }
+
+    public result.Result<bool, int> function add_directory(string name) {
+        return self.add_directory_with_time(name, 0);
+    }
+
+    public result.Result<bool, int> function add_directory_with_time(
+        string name,
+        int64 modified_time
+    ) {
+        let int status = writer_add_directory(&self.items, self.format_kind,
+                                              name, modified_time);
+        if (status != 0) {
+            return result.err(status);
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, int> function add_file(
+        string name,
+        borrow ptr list.List<uint8> data
+    ) {
+        return self.add_file_with_options(name, data, 0, METHOD_AUTO);
+    }
+
+    public result.Result<bool, int> function add_file_with_time(
+        string name,
+        borrow ptr list.List<uint8> data,
+        int64 modified_time
+    ) {
+        return self.add_file_with_options(name, data, modified_time, METHOD_AUTO);
+    }
+
+    // Adds a file. `preferred_method` is METHOD_AUTO (deflate when smaller for
+    // ZIP, stored for TAR), METHOD_STORED, or METHOD_DEFLATE (ZIP only).
+    // Explicitly choosing deflate for ZIP stores the deflate stream even when
+    // it is larger than the input; TAR rejects deflate with ERR_UNSUPPORTED.
+    public result.Result<bool, int> function add_file_with_options(
+        string name,
+        borrow ptr list.List<uint8> data,
+        int64 modified_time,
+        int preferred_method
+    ) {
+        let int status = writer_add_file(&self.items, &self.pool, self.format_kind,
+                                         name, data, modified_time, preferred_method);
+        if (status != 0) {
+            return result.err(status);
+        }
+        return result.ok(true);
+    }
+
+    // Reads a filesystem file and adds it under `archive_name`. Missing source
+    // files return ERR_NOT_FOUND; read failures return ERR_IO.
+    public result.Result<bool, int> function add_file_from_path(
+        string archive_name,
+        string source_path
+    ) {
+        if (!fs.exists(source_path)) {
+            return result.err(ERR_NOT_FOUND);
+        }
+        let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(source_path);
+        switch (loaded) {
+            case Result.Ok(list.List<uint8> data): {
+                var list.List<uint8> bytes = data;
+                return self.add_file(archive_name, &bytes);
+            }
+            case Result.Err(int code): { return result.err(ERR_IO); }
+        }
+        return result.err(ERR_IO);
+    }
+
+    // Adds a filesystem file and records its modification time (converted from
+    // milliseconds to Unix seconds) as archive metadata.
+    public result.Result<bool, int> function add_fs_file(
+        string archive_name,
+        string source_path
+    ) {
+        if (!fs.exists(source_path)) {
+            return result.err(ERR_NOT_FOUND);
+        }
+        var int64 modified_seconds = 0;
+        let result.Result<fs.FileMetadata, int> info = fs.metadata(source_path);
+        switch (info) {
+            case Result.Ok(fs.FileMetadata meta): {
+                modified_seconds = meta.modified_time_ms / 1000;
+            }
+            case Result.Err(int code): { modified_seconds = 0; }
+        }
+        let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(source_path);
+        switch (loaded) {
+            case Result.Ok(list.List<uint8> data): {
+                var list.List<uint8> bytes = data;
+                return self.add_file_with_time(archive_name, &bytes, modified_seconds);
+            }
+            case Result.Err(int code): { return result.err(ERR_IO); }
+        }
+        return result.err(ERR_IO);
+    }
+
+    // Produces the complete archive bytes. The writer is unchanged and may be
+    // serialised again after more entries are added.
+    public result.Result<list.List<uint8>, int> function to_bytes() {
+        if (self.format_kind == FORMAT_ZIP) {
+            return build_zip_bytes(&self.items, &self.pool);
+        }
+        if (self.format_kind == FORMAT_TAR) {
+            return build_tar_bytes(&self.items, &self.pool);
+        }
+        return result.err(ERR_UNSUPPORTED);
+    }
+
+    // Writes the archive to `path`, replacing an existing file.
+    public result.Result<bool, int> function write_to_file(string path) {
+        let result.Result<list.List<uint8>, int> produced = self.to_bytes();
+        switch (produced) {
+            case Result.Ok(list.List<uint8> data): {
+                var list.List<uint8> bytes = data;
+                let int status = write_archive_file_bytes(path, &bytes);
+                if (status != 0) {
+                    return result.err(status);
+                }
+                return result.ok(true);
+            }
+            case Result.Err(int code): { return result.err(code); }
+        }
+        return result.err(ERR_MALFORMED);
+    }
+
+    // Writes the archive only when `path` does not already exist. The
+    // existence check and write are separate filesystem calls; use this helper
+    // for cooperative workflows, not as a lock against concurrent writers.
+    public result.Result<bool, int> function write_new_file(string path) {
+        if (fs.exists(path)) {
+            return result.err(ERR_EXISTS);
+        }
+        return self.write_to_file(path);
+    }
+}
