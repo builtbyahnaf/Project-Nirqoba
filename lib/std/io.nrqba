@@ -1,0 +1,47 @@
+module io;
+
+// Explicit standard-stream output.
+//
+// `write_stdout` and `write_stderr` write the exact bytes of `text` to the
+// process's standard output/error stream. They add no newline, prefix or
+// suffix, never invoke a shell, and never interpret text as a command or
+// environment expression. An empty string succeeds as a no-op, even when the
+// stream handle is closed or invalid. The functions return true only when every
+// byte was written and false on any ordinary write failure; they never panic or
+// terminate the process.
+//
+// Buffering and flushing: writes go directly to the OS stream handle through a
+// complete-write loop. There is no user-space buffer to flush; each successful
+// call has already handed every byte to the operating system. Interactive
+// terminals, redirected files, shell pipes and test captured pipes all use the
+// same path.
+//
+// Concurrency: calls to `write_stdout` are serialized against each other and
+// calls to `write_stderr` are serialized against each other (separate locks).
+// One call's bytes are therefore contiguous, not interleaved with another
+// call's bytes. The order between calls that race from different threads is
+// unspecified. The built-in `print`/`panic`/`assert` output paths are not
+// serialized with these calls.
+//
+// Platform contract: Windows writes through the standard Win32 handles with
+// WriteFile; future POSIX backends must use the corresponding standard stream
+// descriptor with the same complete-write, error-return and per-stream
+// serialization semantics.
+
+extern "C" __cdecl int32 function nrq_io_write_stdout(ptr byte data, int64 len);
+extern "C" __cdecl int32 function nrq_io_write_stderr(ptr byte data, int64 len);
+
+// Writes `text` verbatim to standard output. Returns true only when every byte
+// was written; false when the stream is closed/invalid or a write fails after
+// writing some or all bytes. An empty string returns true without touching the
+// stream handle.
+public bool function write_stdout(string text) {
+    let int32 status = nrq_io_write_stdout(text, text.length as int64);
+    return status == (0 as int32);
+}
+
+// Writes `text` verbatim to standard error. Semantics match `write_stdout`.
+public bool function write_stderr(string text) {
+    let int32 status = nrq_io_write_stderr(text, text.length as int64);
+    return status == (0 as int32);
+}
