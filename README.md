@@ -14,7 +14,7 @@
 <p align="center">
   <strong>Current Release:</strong> <code>1.0-stable</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
-  <strong>Verification:</strong> 704/704 Unit Tests &middot; 1,102/1,102 Integration &amp; Memory-Model Tests
+  <strong>Verification:</strong> 742/742 Unit Tests &middot; 1,149/1,149 Integration &amp; Memory-Model Tests
 </p>
 
 <p align="center">
@@ -229,12 +229,12 @@ Project-Nirqoba/
 │   ├── include/             # Public runtime headers (gc.h, allocator.h, env.h, fs_ops.h, scheduler.h, version.h)
 │   └── src/                 # Windows I/O, allocators, generational GC, TLABs, coroutine scheduler
 ├── lib/                     # Nirqoba libraries (.nrqba modules)
-│   ├── std/                 # env, file, fs, glob, hash, json, toml, text_codec, archive, compression, math, math3d, option, path, process, random, result, string, terminal, time, collections/, image/, font/
+│   ├── std/                 # env, file, fs, glob, hash, io, json, toml, text_codec, archive, compression, math, math3d, option, path, process, random, result, string, terminal, time, collections/, image/, font/
 │   ├── sqlite/              # Opt-in SQLite persistence (Database, Statement)
 │   ├── audio/               # Opt-in polyphonic game audio (AudioEngine, Sound)
 │   ├── win32/               # Native Win32 windowing, GDI PixelBuffer, QPC Timer, audio, win32_vulkan bridge
 │   └── vulkan/              # Vulkan 1.x types, dynamic loader, swapchain, SPIR-V pipeline, vulkan-1.lib
-├── tests/                   # Test suites (739 C++ unit tests + 1,145 integration & memory-model cases)
+├── tests/                   # Test suites (742 C++ unit tests + 1,149 integration & memory-model cases)
 │   ├── unit/                # GoogleTest unit test suite
 │   ├── integration/         # End-to-end positive, negative, MLIR, CLI, PGO, and project tests
 │   ├── memory_model/        # Ownership, borrow, arena, pool, shared, manual, and GC contract tests
@@ -278,7 +278,7 @@ Project-Nirqoba/
 # Build compiler and runtime in RelWithDebInfo
 .\scripts\build.ps1 -Configuration RelWithDebInfo
 
-# Run all 739 C++ unit tests and 1,145 integration & memory-model tests
+# Run all 742 C++ unit tests and 1,149 integration & memory-model tests
 .\scripts\test.ps1 -Configuration RelWithDebInfo
 ```
 
@@ -344,7 +344,8 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/SYNTAX_GUIDELINES.md](docs/SYNTAX_GUIDELINES.md)**: Complete Nirqoba syntax, type system, memory model, stdlib, concurrency, FFI, and idioms reference for humans and AI agents.
 - **[docs/CODING_AGENTS.md](docs/CODING_AGENTS.md)**: Concise drop-in instruction guide for AI coding agents generating Nirqoba code.
 - **[docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md](docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md)**: Single-file, repository-derived reference for AI agents working on the `1.0-stable` compiler, runtime, memory model, stdlib, platform packages, diagnostics, tests and release process. Post-1.0 V2 development is intentionally excluded until the V2 documentation pass.
-- **[docs/system-programming.md](docs/system-programming.md)**: Process, environment, filesystem, path and glob APIs added in V2 Micro-Phase 1.
+- **[docs/system-programming.md](docs/system-programming.md)**: Process, environment, filesystem, path and glob APIs added in V2 Micro-Phase 1 and extended with `io`/`process.run` in Micro-Phase 6.
+- **[docs/io.md](docs/io.md)**: Explicit stdout/stderr APIs, one-shot process execution (`Output`, `SpawnError`, `run`), process-module distribution root cause, Altair integration contract, and platform limitations added in V2 Micro-Phase 6.
 - **[docs/serialization.md](docs/serialization.md)**: TOML 1.0.0 and RFC 8259 JSON parsing, document models, serializers, limits and cross-platform contracts added in V2 Micro-Phase 2.
 - **[docs/hashing.md](docs/hashing.md)**: SHA-256 and SHA-512 hashing, incremental and streaming APIs, digest utilities, ownership, security limits, hardware-acceleration investigation and benchmark baseline added in V2 Micro-Phase 3.
 - **[docs/archive.md](docs/archive.md)**: ZIP/TAR archive reader and writer APIs, metadata, defensive extraction, overwrite policy, limits and error codes added in V2 Micro-Phase 4.
@@ -359,6 +360,7 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/memory-model/overview.md](docs/memory-model/overview.md)**: CDMM and hybrid memory model specification.
 - **[docs/KNOWN_DEFECTS.md](docs/KNOWN_DEFECTS.md)**: Defect tracker (including resolved `KD-001` and `KD-002`).
 - **[docs/VERSION_LOG_v1.md](docs/VERSION_LOG_v1.md)** and **[docs/VERSION_LOG_v2.md](docs/VERSION_LOG_v2.md)**: Chronological release logs through `1.0-stable` and the Nirqoba V2 releases.
+- **[TODO.md](TODO.md)**: Recorded missing Linux/macOS runtime backends and validation requirements, installer-rebuild validation gap, and process output text limitations.
 
 ---
 
