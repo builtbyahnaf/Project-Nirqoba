@@ -25,6 +25,7 @@ are included automatically by `tests/run_tests.py`.
 | `hash_context_cleanup` | Returned hash digests hold no owned text; repeated context create/finalize/destroy cycles release their buffers once |
 | `std_archive_cleanup` | Repeated ZIP/TAR archive read/write/extract cycles release owned archive bytes, entry copies, extracted file content and temporary builders; live text count returns to zero |
 | `std_compression_cleanup` | Repeated CRC-32, DEFLATE, GZIP and file compression/decompression cycles release all owned buffers; live text count returns to zero |
+| `std_io_process_cleanup` | Repeated empty `io` writes and repeated self-child `process.run()` capture rounds release all owned output strings and process resources; live text count returns to zero |
 | `defer_rebinding` | A deferred call keeps its captured value while the binding is rebound |
 | `reverse_destruction_order` | Drops follow reverse declaration order in TIR |
 | `borrow_immutable_pair` | Two immutable borrow arguments coexist |

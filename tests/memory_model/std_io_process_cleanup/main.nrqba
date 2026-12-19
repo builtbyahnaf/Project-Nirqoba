@@ -1,0 +1,66 @@
+import env;
+import file;
+import io;
+import list;
+import process;
+import result;
+
+int function child_mode() {
+    if (!io.write_stdout("mem-child")) { return 2; }
+    if (!io.write_stderr("mem-err")) { return 3; }
+    return 0;
+}
+
+bool function process_round() {
+    let result.Result<string_owned, int> current = process.current_executable();
+    switch (current) {
+        case Result.Ok(string_owned exe): {
+            let result.Result<process.Command, int> made = process.Command.new(exe);
+            switch (made) {
+                case Result.Ok(process.Command command): {
+                    command.arg("child");
+                    let result.Result<process.Output, process.SpawnError> ran = command.run();
+                    switch (ran) {
+                        case Result.Ok(process.Output output): {
+                            return output.exit_code == 0 &&
+                                output.stdout == "mem-child" &&
+                                output.stderr == "mem-err";
+                        }
+                        case Result.Err(process.SpawnError error): { return false; }
+                    }
+                }
+                case Result.Err(int code): { return false; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+int function main() {
+    {
+        let list.List<string_owned> arguments = env.args();
+        if (list.list_len<string_owned>(&arguments) > 0) {
+            return child_mode();
+        }
+    }
+
+    var bool io_ok = true;
+    var int empty_round = 0;
+    while (empty_round < 16) {
+        if (!io.write_stdout("")) { io_ok = false; }
+        if (!io.write_stderr("")) { io_ok = false; }
+        empty_round = empty_round + 1;
+    }
+    print(io_ok);
+
+    var bool rounds_ok = true;
+    var int round = 0;
+    while (round < 4) {
+        if (!process_round()) { rounds_ok = false; }
+        round = round + 1;
+    }
+    print(rounds_ok);
+    print(file.text_live_count());
+    return 0;
+}
