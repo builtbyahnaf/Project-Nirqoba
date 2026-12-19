@@ -1,0 +1,352 @@
+# Archive Foundations (`lib/std/archive.nrqba`)
+
+**Author:** Muhammad Tahmid Ahnaf (@builtbyahnaf)
+
+`archive` provides pure-Nirqoba archive creation, inspection, entry reading and
+defensive extraction for ZIP and POSIX ustar TAR containers. It uses the
+pure-Nirqoba CRC-32 and DEFLATE implementation in `lib/std/compression.nrqba`.
+It has no external zip, tar or compression library dependency.
+
+The module was added in V2 Micro-Phase 4 (release `1.011-beta`).
+
+## Format Selection
+
+| Format | Support | Reason |
+|---|---|---|
+| ZIP | Create, list, read entries, extract | Practical package format; supports per-entry DEFLATE and stored methods, central-directory metadata, data-descriptor entries and random-access reading |
+| TAR | Create, list, read entries, extract | Simple POSIX ustar container; no compression itself; useful for source/package payloads and deterministic archives |
+| GZIP | Supported by `compression`; not wrapped as an archive format | GZIP is a single-stream compression container, not a multi-entry archive. It composes with TAR when compressed tarballs are needed |
+
+Supported ZIP subset:
+
+- Stored (`0`) and DEFLATE (`8`) compression methods.
+- Local headers, central directory and end-of-central-directory record.
+- Data-descriptor entries (general-purpose flag bit 3); sizes and CRC are read
+  from the central directory and local headers are cross-checked.
+- UTF-8 names, directories, file metadata (size, compressed size, CRC-32,
+  method, kind, modified time).
+- ZIP64, multi-disk archives, encryption, patched data and other compression
+  methods are rejected as unsupported.
+
+Supported TAR subset:
+
+- POSIX ustar headers with prefix/name splitting and header checksum
+  verification against unsigned and signed historical sums.
+- Regular files and directories; symlink, hard-link and other type flags are
+  reported as unsafe entry kinds and refused by extraction.
+- Writer emits ustar headers only. Names that cannot fit the 100-byte name and
+  155-byte prefix fields return `ERR_UNSUPPORTED`.
+- GNU/PAX extension records are not interpreted as names; they are parsed as
+  opaque entries and refused by extraction rather than followed.
+
+TAR has no stored per-entry checksum. `ArchiveEntry.crc32` for TAR entries is
+computed over the payload during parsing so callers and extraction can verify
+it.
+
+## Public API
+
+### Constants
+
+```nrqoba
+public const int ERR_INVALID_ARGUMENT = 1;
+public const int ERR_UNSUPPORTED = 2;
+public const int ERR_MALFORMED = 3;
+public const int ERR_TRUNCATED = 4;
+public const int ERR_UNSAFE_PATH = 5;
+public const int ERR_UNSAFE_ENTRY = 6;
+public const int ERR_LIMIT = 7;
+public const int ERR_CHECKSUM = 8;
+public const int ERR_EXISTS = 9;
+public const int ERR_IO = 10;
+public const int ERR_NOT_FOUND = 11;
+
+public const int FORMAT_UNKNOWN = 0;
+public const int FORMAT_ZIP = 1;
+public const int FORMAT_TAR = 2;
+
+public const int METHOD_STORED = 0;
+public const int METHOD_DEFLATE = 8;
+public const int METHOD_AUTO = -1;
+
+public const int ENTRY_FILE = 0;
+public const int ENTRY_DIRECTORY = 1;
+public const int ENTRY_SYMLINK = 2;
+public const int ENTRY_OTHER = 3;
+
+public const int64 DEFAULT_MAX_ENTRIES = 4096;
+public const int64 DEFAULT_MAX_ENTRY_SIZE = 268435456;
+public const int64 DEFAULT_MAX_TOTAL_SIZE = 536870912;
+public const int64 DEFAULT_MAX_COMPRESSION_RATIO = 1000;
+```
+
+### Data structures
+
+```nrqoba
+public struct ArchiveEntry {
+    public string_owned name;
+    public int64 size;
+    public int64 compressed_size;
+    public uint32 crc32;
+    public int method;
+    public int kind;
+    public int64 modified_time;
+}
+
+public struct ArchiveInfo {
+    public int format_kind;
+    public list.List<ArchiveEntry> entries;
+}
+
+public struct ExtractOptions {
+    public bool overwrite;
+    public int64 max_entries;
+    public int64 max_entry_size;
+    public int64 max_total_size;
+    public int64 max_compression_ratio;
+}
+
+public ExtractOptions function default_extract_options() {
+    return ExtractOptions {
+        overwrite: false,
+        max_entries: DEFAULT_MAX_ENTRIES,
+        max_entry_size: DEFAULT_MAX_ENTRY_SIZE,
+        max_total_size: DEFAULT_MAX_TOTAL_SIZE,
+        max_compression_ratio: DEFAULT_MAX_COMPRESSION_RATIO
+    };
+}
+```
+
+### Name validation
+
+| Function | Behavior |
+|---|---|
+| `canonical_entry_name(string raw) -> Result<string_owned, int>` | Validates and canonicalizes an entry name to a relative `/`-separated path without a trailing slash; unsafe names return `ERR_UNSAFE_PATH` |
+| `is_safe_entry_name(string raw) -> bool` | Convenience wrapper returning true when canonicalization succeeds |
+
+Rejected names include empty names, NUL/control bytes, invalid UTF-8, leading
+`/` or `\`, UNC prefixes, drive-letter prefixes (`C:`), colons anywhere,
+Windows-illegal characters (`<`, `>`, `"`, `|`, `?`, `*`), `..` components,
+components ending in a dot or space, and Windows reserved device names (`CON`,
+`PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, with or without extension,
+case-insensitive). `.` components and duplicate separators are removed.
+
+### ArchiveWriter
+
+```nrqoba
+var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+let added = writer.add_file("docs/readme.txt", &bytes);
+let result.Result<bool, int> written = writer.write_to_file("package.zip");
+```
+
+| Function | Behavior |
+|---|---|
+| `create_zip() -> ArchiveWriter` | Creates an empty ZIP writer |
+| `create_tar() -> ArchiveWriter` | Creates an empty TAR writer |
+| `format() -> int` | Returns `FORMAT_ZIP` or `FORMAT_TAR` |
+| `entry_count() -> int` | Number of entries added |
+| `exists(string name) -> bool` | Case-insensitive (ASCII) membership test; invalid names answer false |
+| `add_directory(string name)` | Adds an empty directory entry at time 0 |
+| `add_directory_with_time(string name, int64 modified_time)` | Adds a directory entry with Unix-seconds metadata |
+| `add_file(string name, borrow ptr list.List<uint8> data)` | Adds a file with automatic method selection |
+| `add_file_with_time(name, data, modified_time)` | Same with metadata |
+| `add_file_with_options(name, data, modified_time, preferred_method)` | `METHOD_AUTO`, `METHOD_STORED`, or `METHOD_DEFLATE` (ZIP only; TAR returns `ERR_UNSUPPORTED` for DEFLATE) |
+| `add_file_from_path(archive_name, source_path)` | Reads a filesystem file and adds it; missing source returns `ERR_NOT_FOUND` |
+| `add_fs_file(archive_name, source_path)` | Reads a file and records its modification time (milliseconds converted to Unix seconds) |
+| `to_bytes() -> Result<list.List<uint8>, int>` | Serializes the archive; the writer stays usable |
+| `write_to_file(string path)` | Writes the archive, replacing an existing file |
+| `write_new_file(string path)` | Writes only when the path does not exist; the check and write are separate filesystem calls |
+
+`METHOD_AUTO` uses DEFLATE when it makes the ZIP entry smaller and stored
+otherwise. TAR always stores payloads uncompressed. Entry names are
+canonicalized when added; duplicate names are rejected case-insensitively with
+`ERR_EXISTS`. Payload bytes are copied into the writer's pool, so callers may
+release their buffers immediately after adding an entry.
+
+### ArchiveReader
+
+```nrqoba
+let result.Result<archive.ArchiveReader, int> opened = archive.open_archive("package.zip");
+switch (opened) {
+    case Result.Ok(archive.ArchiveReader reader): {
+        print(reader.entry_count());
+        let bytes = reader.read_entry(0, 1048576);
+    }
+    case Result.Err(int code): { /* handle error */ }
+}
+```
+
+| Function | Behavior |
+|---|---|
+| `ArchiveReader.open(string path) -> Result<ArchiveReader, int>` | Reads and parses a ZIP or TAR file; missing path is `ERR_NOT_FOUND` |
+| `ArchiveReader.from_bytes(borrow ptr list.List<uint8> data) -> Result<ArchiveReader, int>` | Parses archive bytes from memory; the reader owns a copy |
+| `create(fmt, raw_bytes, entry_list, offsets, method_list) -> ArchiveReader` | Low-level constructor for already-parsed data |
+| `format() -> int` | Returns `FORMAT_ZIP` or `FORMAT_TAR` |
+| `entry_count() -> int` | Number of entries |
+| `entry_at(int index) -> Result<ArchiveEntry, int>` | Returns an owned metadata copy; invalid index is `ERR_INVALID_ARGUMENT` |
+| `names() -> list.List<string_owned>` | Returns copied entry names |
+| `contains(string name) -> bool` | Trailing `/` and `\` are ignored on both sides; directory names can be tested with or without a trailing slash |
+| `info() -> ArchiveInfo` | Returns an owned metadata snapshot |
+| `read_entry(int index, int64 max_output) -> Result<list.List<uint8>, int>` | Returns the expanded bytes of one file entry after size and CRC-32 verification; `max_output <= 0` uses the default 256 MiB limit |
+| `extract_to(string destination, ExtractOptions options) -> Result<bool, int>` | Extracts all entries into a destination directory |
+
+### Free functions
+
+| Function | Behavior |
+|---|---|
+| `open_archive(path)` | Same as `ArchiveReader.open` |
+| `open_archive_bytes(data)` | Same as `ArchiveReader.from_bytes` |
+| `list_archive_bytes(data)` | Returns owned `ArchiveInfo` from memory |
+| `list_archive_file(path)` | Returns owned `ArchiveInfo` from a file; missing file is `ERR_NOT_FOUND` |
+| `extract_archive_bytes(data, destination, options)` | Lists and extracts archive bytes |
+| `extract_archive_file(archive_path, destination, options)` | Opens and extracts an archive file |
+
+### Errors
+
+| Code | Name | Meaning |
+|---:|---|---|
+| 1 | `ERR_INVALID_ARGUMENT` | Invalid argument, name shape or options |
+| 2 | `ERR_UNSUPPORTED` | Unsupported format feature, method, encryption or TAR deflate request |
+| 3 | `ERR_MALFORMED` | Invalid structure, duplicate/colliding entries, bad TAR checksum or local/central mismatch |
+| 4 | `ERR_TRUNCATED` | Archive or entry ended early |
+| 5 | `ERR_UNSAFE_PATH` | Unsafe entry name, unsafe destination or reparse-point path |
+| 6 | `ERR_UNSAFE_ENTRY` | Symlink, hard link, special entry or directory payload |
+| 7 | `ERR_LIMIT` | Entry count, entry size, total size or compression ratio limit exceeded |
+| 8 | `ERR_CHECKSUM` | ZIP CRC-32 or TAR computed checksum mismatch |
+| 9 | `ERR_EXISTS` | Destination entry or archive name already exists and overwrite is disabled |
+| 10 | `ERR_IO` | Filesystem open, read, write or metadata failure; readonly target |
+| 11 | `ERR_NOT_FOUND` | Input archive or source path does not exist |
+
+## Extraction Safety and Behavior
+
+Extraction has two phases. Preflight runs before any directory or file is
+created:
+
+1. Options are validated; negative limits return `ERR_INVALID_ARGUMENT`.
+2. Destination and existing path prefixes are checked. A destination file (not
+   directory), a destination reparse point, or a reparse point in any existing
+   prefix returns `ERR_UNSAFE_PATH`/`ERR_IO`.
+3. Entry count, per-entry size, total expanded size and compression ratio are
+   checked against `ExtractOptions`.
+4. Every entry kind must be a regular file or directory; symlinks, hard links
+   and other kinds return `ERR_UNSAFE_ENTRY`.
+5. Every entry name is canonicalized; traversal, absolute, drive, UNC, reserved
+   device and other unsafe names return `ERR_UNSAFE_PATH`.
+6. Duplicate names (ASCII case-insensitive) and file/directory prefix conflicts
+   return `ERR_MALFORMED`.
+7. Existing target conflicts follow `options.overwrite`: existing directories
+   are reused, existing files fail with `ERR_EXISTS` unless overwrite is true,
+   and readonly targets fail with `ERR_IO`. Existing path prefixes that are
+   reparse points fail with `ERR_UNSAFE_PATH`.
+8. For every file entry, the payload is decoded and its CRC-32 (and declared
+   size) is verified. TAR entries verify the checksum computed during parse.
+
+Only after preflight succeeds does extraction create the destination root
+(if missing), create parent directories, and write files. If a later directory
+or file write fails, newly created files and directories are removed in reverse
+order. Files that already existed and were replaced under `overwrite` cannot be
+restored; this is a documented rollback limitation.
+
+### Security protections
+
+- Path traversal: `..` in any position, including backslash variants, is
+  refused.
+- Absolute paths, Unix `/`, Windows `\`, UNC `\\server\share`, drive-letter
+  prefixes and colons are refused.
+- Windows device names, illegal characters, trailing dots/spaces and control
+  bytes are refused.
+- Archive symlinks/hard links/special entries are refused, even when a valid
+  entry precedes them.
+- Directory reparse points (junctions and symlinks) in the destination or in an
+  existing path prefix are detected through filesystem attributes and refused
+  before writing.
+- Decompression bombs are bounded by entry count, per-entry size, total size and
+  expanded/stored ratio limits.
+- Entry boundaries and sizes are checked against the archive byte length, and
+  local headers are cross-checked with central-directory metadata.
+- Studio/other format limitations: ZIP64, multi-disk archives, encryption, data
+  encryption, non-0/8 methods, TAR GNU/PAX long names, TAR links and preserving
+  POSIX permissions/ownership/timestamps are not supported.
+
+### Known limitations
+
+- The archive reader holds the whole archive in memory. Archive entry reading
+  and extraction decode each entry into a bounded in-memory buffer.
+- Extraction uses separate check-then-open filesystem calls. A concurrent
+  attacker who can modify the destination between preflight and write can race
+  the checks; use a private destination directory when extracting untrusted
+  content.
+- Filesystem metadata restoration is limited to archive metadata reporting.
+  Extracted files do not receive archived permissions, ownership or timestamps.
+- Long entry paths are subject to the host operating system's path length
+  limits during extraction (for example, Windows path limits on deep fixtures).
+- `write_new_file` is a cooperative existence-check helper, not an atomic lock.
+- ZIP timestamps use DOS 2-second resolution and are converted to UTC Unix
+  seconds.
+
+## Examples
+
+Create a ZIP archive:
+
+```nrqoba
+import archive;
+import list;
+import result;
+
+int function main() {
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    var list.List<uint8> data = list.list_new<uint8>(4);
+    list.list_push<uint8>(&data, 65 as uint8);
+    list.list_push<uint8>(&data, 66 as uint8);
+    let added = writer.add_file("docs/letters.txt", &data);
+    let written = writer.write_to_file("letters.zip");
+    if (added.is_ok() && written.is_ok()) {
+        print("written");
+    }
+    return 0;
+}
+```
+
+List and extract defensively:
+
+```nrqoba
+import archive;
+import result;
+
+int function main() {
+    let result.Result<archive.ArchiveReader, int> opened = archive.open_archive("letters.zip");
+    switch (opened) {
+        case Result.Ok(archive.ArchiveReader reader): {
+            let archive.ArchiveInfo info = reader.info();
+            let result.Result<bool, int> extracted =
+                reader.extract_to("out", archive.default_extract_options());
+        }
+        case Result.Err(int code): { print(code); }
+    }
+    return 0;
+}
+```
+
+## Tests
+
+- `std_archive_roundtrip`: ZIP/TAR round trips, metadata, overwrite policy,
+  writer path validation, empty archives and large payloads.
+- `std_archive_external`: Python-generated ZIP/TAR fixtures, including data
+  descriptors, stored/deflated entries, directories, Unicode names and long
+  names.
+- `std_archive_interop`: Python `zipfile`/`tarfile` independently validate
+  archives created by Nirqoba.
+- `std_archive_negative`: traversal, absolute, drive, UNC, backslash, reserved
+  names, symlinks/hard links, duplicates, prefix conflicts, bad CRC, encrypted
+  and unsupported methods, truncated/corrupt data, bombs and limits.
+- `std_archive_reparse`: refuses directory junctions as destination, as existing
+  destination prefixes, and inside destination paths.
+- `std_archive_cleanup` memory-model test: repeated writer, reader and metadata
+  cycles return live owned text to zero.
+- `tests/tools/generate_archive_fixtures.py` regenerates the deterministic
+  Python fixtures.
+
+## Benchmarks
+
+`benchmarks/archive_compression/` measures ZIP/TAR creation, parsing and
+extraction on a 64 KiB payload together with DEFLATE, CRC-32 and GZIP
+operations. See its README and `results.json` for the recorded baseline.
