@@ -105,6 +105,11 @@ int function main() {
         case Result.Ok(bool ok): { print(false); }
         case Result.Err(int code): { print(code == compression.ERR_IO); }
     }
+    fs.remove_file("out_stream.gz");
+    fs.remove_file("roundtrip.txt");
+    fs.remove_file("out_small.gz");
+    fs.remove_file("small_roundtrip.txt");
+    fs.remove_file("limited.txt");
     print("stream_ok");
     return 0;
 }
