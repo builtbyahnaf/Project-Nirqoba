@@ -1,0 +1,151 @@
+import archive;
+import fs;
+import list;
+import process;
+import result;
+
+list.List<uint8> function bytes_of(string text) {
+    var list.List<uint8> out = list.list_new<uint8>(text.length > 0 ? text.length : 1);
+    var int i = 0;
+    while (i < text.length) {
+        list.list_push<uint8>(&out, ((text[i] as int) & 255) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+string_owned function absolute_path(string relative) {
+    let here = fs.current_dir();
+    switch (here) {
+        case Result.Ok(string_owned base): {
+            var sb = string_builder.new();
+            string_builder.append(sb, base);
+            string_builder.append(sb, "/");
+            string_builder.append(sb, relative);
+            return string_builder.build(sb);
+        }
+        case Result.Err(int code): { return "" + relative; }
+    }
+    return "" + relative;
+}
+
+bool function make_junction(string link_path, string target_path) {
+    let string_owned full_link = absolute_path(link_path);
+    let string_owned full_target = absolute_path(target_path);
+    let result.Result<process.Command, int> made = process.Command.new("cmd.exe");
+    switch (made) {
+        case Result.Ok(process.Command command): {
+            command.arg("/c");
+            command.arg("mklink");
+            command.arg("/J");
+            command.arg(full_link);
+            command.arg(full_target);
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_null());
+            command.set_stdio(process.stream_stderr(), process.stdio_null());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    let waited = child.wait();
+                    if (!waited.is_ok()) { return false; }
+                    let status = child.exit_status();
+                    switch (status) {
+                        case Result.Ok(process.ExitStatus value): { return value.success; }
+                        case Result.Err(int code): { return false; }
+                    }
+                }
+                case Result.Err(int code): { return false; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function is_reparse_point(string path) {
+    let info = fs.metadata(path);
+    switch (info) {
+        case Result.Ok(fs.FileMetadata meta): {
+            return (meta.attributes & fs.attribute_reparse_point()) != 0;
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function extract_code(borrow ptr list.List<uint8> data, string destination, int expected) {
+    let result.Result<bool, int> outcome =
+        archive.extract_archive_bytes(data, destination, archive.default_extract_options());
+    switch (outcome) {
+        case Result.Ok(bool value): { return false; }
+        case Result.Err(int code): { return code == expected; }
+    }
+    return false;
+}
+
+void function cleanup_top() {
+    fs.remove_dir("reparse_dest");
+    fs.remove_dir("reparse_prefix_link");
+    fs.remove_dir("out_parent/linked");
+    fs.remove_dir_all("out_parent");
+    fs.remove_dir_all("reparse_target");
+    fs.remove_dir_all("reparse_target_two");
+    fs.remove_dir_all("reparse_prefix_target");
+}
+
+int function main() {
+    cleanup_top();
+
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    var list.List<uint8> payload = bytes_of("reparse payload");
+    print(writer.add_file("payload.txt", &payload).is_ok());
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> bytes_data): {
+            var list.List<uint8> zip_data = bytes_data;
+
+            // Destination path itself is a junction: extraction must refuse it.
+            print(fs.create_dir_all("reparse_target").is_ok());
+            print(make_junction("reparse_dest", "reparse_target"));
+            print(is_reparse_point("reparse_dest"));
+            print(extract_code(&zip_data, "reparse_dest", archive.ERR_UNSAFE_PATH));
+            print(fs.exists("reparse_target/payload.txt") == false);
+            fs.remove_dir("reparse_dest");
+
+            // An existing junction inside the destination is refused.
+            print(fs.create_dir_all("reparse_target_two").is_ok());
+            print(fs.create_dir_all("out_parent").is_ok());
+            print(make_junction("out_parent/linked", "reparse_target_two"));
+            var archive.ArchiveWriter child_writer = archive.ArchiveWriter.create_zip();
+            var list.List<uint8> child_payload = bytes_of("through junction");
+            print(child_writer.add_file("linked/evil.txt", &child_payload).is_ok());
+            let child_produced = child_writer.to_bytes();
+            switch (child_produced) {
+                case Result.Ok(list.List<uint8> child_data): {
+                    var list.List<uint8> child_zip = child_data;
+                    print(extract_code(&child_zip, "out_parent", archive.ERR_UNSAFE_PATH));
+                }
+                case Result.Err(int code): { print(false); }
+            }
+            print(fs.exists("reparse_target_two/evil.txt") == false);
+            fs.remove_dir("out_parent/linked");
+
+            // A junction in a parent prefix of the destination is refused.
+            print(fs.create_dir_all("reparse_prefix_target").is_ok());
+            print(make_junction("reparse_prefix_link", "reparse_prefix_target"));
+            print(extract_code(&zip_data, "reparse_prefix_link/dest", archive.ERR_UNSAFE_PATH));
+            print(fs.exists("reparse_prefix_target/dest") == false);
+            fs.remove_dir("reparse_prefix_link");
+        }
+        case Result.Err(int code): {
+            print(false); print(false); print(false); print(false); print(false); print(false);
+            print(false); print(false); print(false); print(false); print(false); print(false);
+            print(false); print(false); print(false); print(false); print(false); print(false);
+            print(false);
+        }
+    }
+
+    cleanup_top();
+    print("reparse_ok");
+    return 0;
+}
