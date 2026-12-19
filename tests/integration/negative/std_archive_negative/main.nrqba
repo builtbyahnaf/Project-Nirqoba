@@ -1,0 +1,225 @@
+import archive;
+import fs;
+import list;
+import result;
+
+list.List<uint8> function bytes_of(string text) {
+    var list.List<uint8> out = list.list_new<uint8>(text.length > 0 ? text.length : 1);
+    var int i = 0;
+    while (i < text.length) {
+        list.list_push<uint8>(&out, ((text[i] as int) & 255) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+bool function equal_bytes(borrow ptr list.List<uint8> a, borrow ptr list.List<uint8> b) {
+    if (list.list_len<uint8>(a) != list.list_len<uint8>(b)) { return false; }
+    var int i = 0;
+    while (i < list.list_len<uint8>(a)) {
+        if ((*a).items[i] != (*b).items[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool function file_equals_text(string path, string text) {
+    var list.List<uint8> want = bytes_of(text);
+    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(path);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> data): {
+            var list.List<uint8> got = data;
+            return equal_bytes(&got, &want);
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function open_fails(string path, int expected) {
+    let result.Result<archive.ArchiveReader, int> opened = archive.open_archive(path);
+    switch (opened) {
+        case Result.Ok(archive.ArchiveReader reader): { return false; }
+        case Result.Err(int code): { return code == expected; }
+    }
+    return false;
+}
+
+bool function extract_fails(string path, string dest, archive.ExtractOptions options, int expected) {
+    fs.remove_dir_all(dest);
+    let result.Result<archive.ArchiveReader, int> opened = archive.open_archive(path);
+    switch (opened) {
+        case Result.Ok(archive.ArchiveReader reader): {
+            let result.Result<bool, int> outcome = reader.extract_to(dest, options);
+            switch (outcome) {
+                case Result.Ok(bool value): { return false; }
+                case Result.Err(int code): {
+                    if (code != expected) { return false; }
+                    return fs.exists(dest) == false;
+                }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function open_entries(string path, int expected_count) {
+    let result.Result<archive.ArchiveReader, int> opened = archive.open_archive(path);
+    switch (opened) {
+        case Result.Ok(archive.ArchiveReader reader): { return reader.entry_count() == expected_count; }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+int function archive_error(result.Result<bool, int> outcome) {
+    switch (outcome) {
+        case Result.Ok(bool value): { return 0; }
+        case Result.Err(int code): { return code; }
+    }
+    return 0;
+}
+
+int function main() {
+    let archive.ExtractOptions opts = archive.default_extract_options();
+
+    // Parse-time refusals.
+    print(open_fails("fixtures/zip_encrypted.zip", archive.ERR_UNSUPPORTED));
+    print(open_fails("fixtures/zip_unsupported_method.zip", archive.ERR_UNSUPPORTED));
+    print(open_fails("fixtures/zip_truncated.zip", archive.ERR_TRUNCATED));
+    print(open_fails("fixtures/zip_local_name_mismatch.zip", archive.ERR_MALFORMED));
+    print(open_fails("fixtures/tar_truncated.tar", archive.ERR_TRUNCATED));
+    print(open_fails("fixtures/tar_bad_checksum.tar", archive.ERR_MALFORMED));
+    print(open_fails("fixtures/no_such_archive.zip", archive.ERR_NOT_FOUND));
+
+    // Unsafe path names (ZIP and TAR).
+    print(open_entries("fixtures/zip_traversal.zip", 2));
+    print(extract_fails("fixtures/zip_traversal.zip", "out_traversal", opts, archive.ERR_UNSAFE_PATH));
+    print(extract_fails("fixtures/zip_absolute.zip", "out_absolute", opts, archive.ERR_UNSAFE_PATH));
+    print(extract_fails("fixtures/zip_drive.zip", "out_drive", opts, archive.ERR_UNSAFE_PATH));
+    print(extract_fails("fixtures/zip_unc.zip", "out_unc", opts, archive.ERR_UNSAFE_PATH));
+    print(extract_fails("fixtures/zip_backslash_traversal.zip", "out_backslash", opts, archive.ERR_UNSAFE_PATH));
+    print(extract_fails("fixtures/zip_reserved.zip", "out_reserved", opts, archive.ERR_UNSAFE_PATH));
+    print(extract_fails("fixtures/tar_traversal.tar", "out_tar_traversal", opts, archive.ERR_UNSAFE_PATH));
+    print(fs.exists("out_traversal/good.txt") == false);
+
+    // Unsafe entry kinds: symlinks and hard links, even when a valid entry precedes them.
+    print(extract_fails("fixtures/zip_symlink.zip", "out_zip_symlink", opts, archive.ERR_UNSAFE_ENTRY));
+    print(extract_fails("fixtures/tar_symlink.tar", "out_tar_symlink", opts, archive.ERR_UNSAFE_ENTRY));
+    print(extract_fails("fixtures/tar_hardlink.tar", "out_tar_hardlink", opts, archive.ERR_UNSAFE_ENTRY));
+    let symlink_list = archive.open_archive("fixtures/zip_symlink.zip");
+    switch (symlink_list) {
+        case Result.Ok(archive.ArchiveReader reader): {
+            let archive.ArchiveInfo info = reader.info();
+            let archive.ArchiveEntry e0 = list.list_get<archive.ArchiveEntry>(&info.entries, 0);
+            let archive.ArchiveEntry e1 = list.list_get<archive.ArchiveEntry>(&info.entries, 1);
+            print(e0.kind == archive.ENTRY_FILE);
+            print(e1.kind == archive.ENTRY_SYMLINK);
+            print(e1.name == "link");
+        }
+        case Result.Err(int code): { print(false); print(false); print(false); }
+    }
+
+    // Duplicate/case-folded destinations and file/directory prefix conflicts.
+    print(extract_fails("fixtures/zip_duplicate_case.zip", "out_dup_case", opts, archive.ERR_MALFORMED));
+    print(extract_fails("fixtures/zip_prefix_conflict.zip", "out_prefix", opts, archive.ERR_MALFORMED));
+
+    // CRC failure: preflight rejects before writing the valid first entry.
+    let bad_crc = archive.open_archive("fixtures/zip_bad_crc.zip");
+    switch (bad_crc) {
+        case Result.Ok(archive.ArchiveReader reader): {
+            let first = reader.read_entry(0, 100);
+            let second = reader.read_entry(1, 100);
+            switch (first) {
+                case Result.Ok(list.List<uint8> data): { print(true); }
+                case Result.Err(int code): { print(false); }
+            }
+            switch (second) {
+                case Result.Ok(list.List<uint8> data): { print(false); }
+                case Result.Err(int code): { print(code == archive.ERR_CHECKSUM); }
+            }
+        }
+        case Result.Err(int code): { print(false); print(false); }
+    }
+    print(extract_fails("fixtures/zip_bad_crc.zip", "out_bad_crc", opts, archive.ERR_CHECKSUM));
+    print(fs.exists("out_bad_crc") == false);
+
+    // Limits: bomb ratio, entry size, total size, entry count, invalid options.
+    print(open_entries("fixtures/zip_bomb.zip", 1));
+    let bomb = archive.open_archive("fixtures/zip_bomb.zip");
+    switch (bomb) {
+        case Result.Ok(archive.ArchiveReader reader): {
+            let limited = reader.read_entry(0, 1000);
+            switch (limited) {
+                case Result.Ok(list.List<uint8> data): { print(false); }
+                case Result.Err(int code): { print(code == archive.ERR_LIMIT); }
+            }
+        }
+        case Result.Err(int code): { print(false); }
+    }
+    var archive.ExtractOptions ratio_opts = archive.default_extract_options();
+    ratio_opts.max_compression_ratio = 5;
+    print(extract_fails("fixtures/zip_bomb.zip", "out_bomb_ratio", ratio_opts, archive.ERR_LIMIT));
+    var archive.ExtractOptions size_opts = archive.default_extract_options();
+    size_opts.max_entry_size = 1000;
+    print(extract_fails("fixtures/zip_bomb.zip", "out_bomb_size", size_opts, archive.ERR_LIMIT));
+    var archive.ExtractOptions total_opts = archive.default_extract_options();
+    total_opts.max_total_size = 1000;
+    print(extract_fails("fixtures/zip_bomb.zip", "out_bomb_total", total_opts, archive.ERR_LIMIT));
+    var archive.ExtractOptions count_opts = archive.default_extract_options();
+    count_opts.max_entries = 1;
+    print(extract_fails("fixtures/zip_duplicate_case.zip", "out_count", count_opts, archive.ERR_LIMIT));
+    var archive.ExtractOptions negative_opts = archive.default_extract_options();
+    negative_opts.max_entry_size = -1;
+    print(extract_fails("fixtures/zip_bomb.zip", "out_neg", negative_opts, archive.ERR_INVALID_ARGUMENT));
+    print(extract_fails("fixtures/zip_bomb.zip", "", opts, archive.ERR_INVALID_ARGUMENT));
+
+    // Writer-side path validation.
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    var list.List<uint8> payload = bytes_of("payload");
+    print(archive_error(writer.add_file("/absolute.txt", &payload)) == archive.ERR_UNSAFE_PATH);
+    print(archive_error(writer.add_file("C:/drive.txt", &payload)) == archive.ERR_UNSAFE_PATH);
+    print(archive_error(writer.add_file("\\\\server\\share\\unc.txt", &payload)) == archive.ERR_UNSAFE_PATH);
+    print(archive_error(writer.add_file("CON", &payload)) == archive.ERR_UNSAFE_PATH);
+    print(archive_error(writer.add_file("../escape.txt", &payload)) == archive.ERR_UNSAFE_PATH);
+    print(archive_error(writer.add_file("bad\\..\\escape.txt", &payload)) == archive.ERR_UNSAFE_PATH);
+
+    // Overwrite policy and cleanup of generated output.
+    print(writer.add_file("good.txt", &payload).is_ok());
+    let built = writer.to_bytes();
+    switch (built) {
+        case Result.Ok(list.List<uint8> data): {
+            var list.List<uint8> archive_bytes = data;
+            fs.remove_dir_all("out_over");
+            let ex1 = archive.extract_archive_bytes(&archive_bytes, "out_over", opts);
+            switch (ex1) {
+                case Result.Ok(bool value): { print(true); }
+                case Result.Err(int code): { print(false); }
+            }
+            print(file_equals_text("out_over/good.txt", "payload"));
+            var list.List<uint8> other = bytes_of("other");
+            let wrote = fs.write_bytes("out_over/good.txt", &other);
+            print(wrote.is_ok());
+            print(file_equals_text("out_over/good.txt", "other"));
+            let ex2 = archive.extract_archive_bytes(&archive_bytes, "out_over", opts);
+            switch (ex2) {
+                case Result.Ok(bool value): { print(false); }
+                case Result.Err(int code): { print(code == archive.ERR_EXISTS); }
+            }
+            var archive.ExtractOptions overwrite = opts;
+            overwrite.overwrite = true;
+            let ex3 = archive.extract_archive_bytes(&archive_bytes, "out_over", overwrite);
+            switch (ex3) {
+                case Result.Ok(bool value): { print(true); }
+                case Result.Err(int code): { print(false); }
+            }
+            print(file_equals_text("out_over/good.txt", "payload"));
+        }
+        case Result.Err(int code): { print(false); print(false); print(false); print(false); print(false); print(false); }
+    }
+
+    fs.remove_dir_all("out_over");
+    print("negative_ok");
+    return 0;
+}
