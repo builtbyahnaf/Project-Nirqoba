@@ -1,0 +1,340 @@
+import archive;
+import fs;
+import list;
+import result;
+
+list.List<uint8> function bytes_of(string text) {
+    var list.List<uint8> out = list.list_new<uint8>(text.length > 0 ? text.length : 1);
+    var int i = 0;
+    while (i < text.length) {
+        list.list_push<uint8>(&out, ((text[i] as int) & 255) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+bool function equal_bytes(borrow ptr list.List<uint8> a, borrow ptr list.List<uint8> b) {
+    if (list.list_len<uint8>(a) != list.list_len<uint8>(b)) {
+        return false;
+    }
+    var int i = 0;
+    while (i < list.list_len<uint8>(a)) {
+        if ((*a).items[i] != (*b).items[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool function file_equals_bytes(string path, borrow ptr list.List<uint8> want) {
+    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(path);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> data): {
+            var list.List<uint8> got = data;
+            return equal_bytes(&got, want);
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function file_equals_text(string path, string text) {
+    var list.List<uint8> want = bytes_of(text);
+    return file_equals_bytes(path, &want);
+}
+
+list.List<uint8> function make_large_pattern(int count) {
+    let string phrase = "large archive payload block ";
+    var list.List<uint8> data = list.list_new<uint8>(count);
+    var int i = 0;
+    while (i < count) {
+        list.list_push<uint8>(&data, ((phrase[i % phrase.length] as int) & 255) as uint8);
+        i = i + 1;
+    }
+    return data;
+}
+
+bool function read_entry_equals_bytes(
+    borrow ptr archive.ArchiveReader reader,
+    int index,
+    borrow ptr list.List<uint8> want
+) {
+    let loaded = reader.read_entry(index, 1000000);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> data): {
+            var got = data;
+            return equal_bytes(&got, want);
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function ok_bool(result.Result<bool, int> outcome) {
+    switch (outcome) {
+        case Result.Ok(bool value): { return value; }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function failed_with(result.Result<bool, int> outcome, int code) {
+    switch (outcome) {
+        case Result.Ok(bool value): { return false; }
+        case Result.Err(int error_code): { return error_code == code; }
+    }
+    return false;
+}
+
+int function main() {
+    // ZIP writer: directory, deflated and stored files, filesystem add.
+    var archive.ArchiveWriter zip = archive.ArchiveWriter.create_zip();
+    print(zip.format() == archive.FORMAT_ZIP);
+    var list.List<uint8> text = bytes_of("hello archive world hello archive world hello archive world");
+    print(ok_bool(zip.add_directory_with_time("docs", 1700000000)));
+    print(ok_bool(zip.add_file_with_time("docs/hello.txt", &text, 1700000000)));
+    print(ok_bool(zip.add_file_with_options("raw.bin", &text, 1600000000, archive.METHOD_STORED)));
+    print(ok_bool(zip.add_file_from_path("source/input.txt", "input.txt")));
+    print(failed_with(zip.add_file("DOCS/Hello.txt", &text), archive.ERR_EXISTS));
+    print(failed_with(zip.add_file("../escape.txt", &text), archive.ERR_UNSAFE_PATH));
+    print(failed_with(zip.add_file_from_path("x.txt", "no_such_file.txt"), archive.ERR_NOT_FOUND));
+    print(zip.exists("docs/hello.txt"));
+    print(zip.exists("missing.txt") == false);
+    print(zip.entry_count() == 4);
+    let result.Result<list.List<uint8>, int> zip_bytes = zip.to_bytes();
+    switch (zip_bytes) {
+        case Result.Ok(list.List<uint8> zdata): {
+            var list.List<uint8> data = zdata;
+            print(list.list_len<uint8>(&data) > 100);
+            let result.Result<archive.ArchiveInfo, int> listed = archive.list_archive_bytes(&data);
+            switch (listed) {
+                case Result.Ok(archive.ArchiveInfo info): {
+                    print(info.format_kind == archive.FORMAT_ZIP);
+                    print(list.list_len<archive.ArchiveEntry>(&info.entries) == 4);
+                    let archive.ArchiveEntry first = list.list_get<archive.ArchiveEntry>(&info.entries, 0);
+                    print(first.name == "docs/");
+                    print(first.kind == archive.ENTRY_DIRECTORY);
+                    let archive.ArchiveEntry second = list.list_get<archive.ArchiveEntry>(&info.entries, 1);
+                    print(second.name == "docs/hello.txt");
+                    print(second.method == archive.METHOD_DEFLATE);
+                    print(second.size == 59);
+                    print(second.compressed_size < second.size);
+                    print(second.crc32 == 3299563032 as uint32);
+                    print(second.modified_time == 1700000000);
+                    let archive.ArchiveEntry third = list.list_get<archive.ArchiveEntry>(&info.entries, 2);
+                    print(third.method == archive.METHOD_STORED);
+                    print(third.compressed_size == third.size);
+                }
+                case Result.Err(int c): {
+                    print(false); print(false); print(false); print(false); print(false);
+                    print(false); print(false); print(false); print(false); print(false);
+                    print(false); print(false);
+                }
+            }
+            let result.Result<archive.ArchiveReader, int> opened = archive.open_archive_bytes(&data);
+            switch (opened) {
+                case Result.Ok(archive.ArchiveReader reader): {
+                    print(reader.format() == archive.FORMAT_ZIP);
+                    print(reader.entry_count() == 4);
+                    print(reader.contains("docs/hello.txt"));
+                    print(reader.contains("docs"));
+                    let result.Result<list.List<uint8>, int> entry = reader.read_entry(1, 1000);
+                    switch (entry) {
+                        case Result.Ok(list.List<uint8> ebytes): {
+                            var got = ebytes;
+                            print(equal_bytes(&got, &text));
+                        }
+                        case Result.Err(int c): { print(false); }
+                    }
+                    let result.Result<list.List<uint8>, int> limited = reader.read_entry(1, 10);
+                    switch (limited) {
+                        case Result.Ok(list.List<uint8> ebytes): { print(false); }
+                        case Result.Err(int c): { print(c == archive.ERR_LIMIT); }
+                    }
+                }
+                case Result.Err(int c): { print(false); print(false); print(false); print(false); print(false); }
+            }
+            let result.Result<bool, int> extracted = archive.extract_archive_bytes(&data, "out_zip", archive.default_extract_options());
+            print(ok_bool(extracted));
+            print(file_equals_text("out_zip/docs/hello.txt", "hello archive world hello archive world hello archive world"));
+            print(fs.is_file("out_zip/raw.bin"));
+            print(fs.is_file("out_zip/source/input.txt"));
+            print(failed_with(archive.extract_archive_bytes(&data, "out_zip", archive.default_extract_options()), archive.ERR_EXISTS));
+            var archive.ExtractOptions overwrite = archive.default_extract_options();
+            overwrite.overwrite = true;
+            print(ok_bool(archive.extract_archive_bytes(&data, "out_zip", overwrite)));
+        }
+        case Result.Err(int c): { print(false); print(false); }
+    }
+    print(ok_bool(zip.write_to_file("created.zip")));
+    print(failed_with(zip.write_new_file("created.zip"), archive.ERR_EXISTS));
+    print(fs.is_file("created.zip"));
+    let result.Result<archive.ArchiveInfo, int> zip_file_list = archive.list_archive_file("created.zip");
+    switch (zip_file_list) {
+        case Result.Ok(archive.ArchiveInfo info): {
+            print(info.format_kind == archive.FORMAT_ZIP);
+            print(list.list_len<archive.ArchiveEntry>(&info.entries) == 4);
+        }
+        case Result.Err(int c): { print(false); print(false); }
+    }
+    print(failed_with(archive.extract_archive_file("missing.zip", "out_none", archive.default_extract_options()), archive.ERR_NOT_FOUND));
+
+    // TAR writer and reader round trip, including a long prefix/name split.
+    var archive.ArchiveWriter tar = archive.ArchiveWriter.create_tar();
+    print(tar.format() == archive.FORMAT_TAR);
+    print(ok_bool(tar.add_directory_with_time("docs", 1700000000)));
+    print(ok_bool(tar.add_file_with_time("docs/hello.txt", &text, 1700000000)));
+    print(failed_with(tar.add_file_with_options("bad.bin", &text, 0, archive.METHOD_DEFLATE), archive.ERR_UNSUPPORTED));
+    print(ok_bool(tar.add_file_from_path("source/input.txt", "input.txt")));
+    var list.List<uint8> tiny = bytes_of("long path payload");
+    let string long_name = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.txt";
+    print(ok_bool(tar.add_file_with_time(long_name, &tiny, 1650000000)));
+    print(tar.entry_count() == 4);
+    let result.Result<list.List<uint8>, int> tar_bytes = tar.to_bytes();
+    switch (tar_bytes) {
+        case Result.Ok(list.List<uint8> tdata): {
+            var list.List<uint8> bytes = tdata;
+            let result.Result<archive.ArchiveInfo, int> listed = archive.list_archive_bytes(&bytes);
+            switch (listed) {
+                case Result.Ok(archive.ArchiveInfo info): {
+                    print(info.format_kind == archive.FORMAT_TAR);
+                    print(list.list_len<archive.ArchiveEntry>(&info.entries) == 4);
+                    let archive.ArchiveEntry first = list.list_get<archive.ArchiveEntry>(&info.entries, 0);
+                    print(first.kind == archive.ENTRY_DIRECTORY);
+                    print(first.name == "docs/");
+                    let archive.ArchiveEntry second = list.list_get<archive.ArchiveEntry>(&info.entries, 1);
+                    print(second.name == "docs/hello.txt");
+                    print(second.modified_time == 1700000000);
+                    print(second.method == archive.METHOD_STORED);
+                    print(second.crc32 == 3299563032 as uint32);
+                    let archive.ArchiveEntry fourth = list.list_get<archive.ArchiveEntry>(&info.entries, 3);
+                    print(fourth.name == long_name);
+                    print(fourth.size == 17);
+                }
+                case Result.Err(int c): {
+                    print(false); print(false); print(false); print(false); print(false);
+                    print(false); print(false); print(false); print(false);
+                }
+            }
+            let result.Result<bool, int> textract = archive.extract_archive_bytes(&bytes, "out_tar", archive.default_extract_options());
+            print(ok_bool(textract));
+            print(file_equals_text("out_tar/docs/hello.txt", "hello archive world hello archive world hello archive world"));
+            print(file_equals_bytes("out_tar/source/input.txt", &tiny) == false);
+            let result.Result<list.List<uint8>, int> original = fs.read_bytes("input.txt");
+            switch (original) {
+                case Result.Ok(list.List<uint8> original_data): {
+                    var list.List<uint8> source_bytes = original_data;
+                    print(file_equals_bytes("out_tar/source/input.txt", &source_bytes));
+                }
+                case Result.Err(int c): { print(false); }
+            }
+            print(fs.is_dir("out_tar/source"));
+            print(failed_with(archive.extract_archive_bytes(&bytes, "out_tar", archive.default_extract_options()), archive.ERR_EXISTS));
+        }
+        case Result.Err(int c): { print(false); }
+    }
+    print(ok_bool(tar.write_to_file("created.tar")));
+    { // Verify the TAR file also parses from disk.
+        let result.Result<archive.ArchiveInfo, int> tar_from_file = archive.list_archive_file("created.tar");
+        switch (tar_from_file) {
+            case Result.Ok(archive.ArchiveInfo info): { print(info.format_kind == archive.FORMAT_TAR); }
+            case Result.Err(int c): { print(false); }
+        }
+    }
+    // Empty archives (ZIP end record only, TAR two zero blocks).
+    {
+        var archive.ArchiveWriter empty_zip = archive.ArchiveWriter.create_zip();
+        print(empty_zip.entry_count() == 0);
+        let empty_zip_bytes = empty_zip.to_bytes();
+        switch (empty_zip_bytes) {
+            case Result.Ok(list.List<uint8> zempty): {
+                var ze = zempty;
+                print(list.list_len<uint8>(&ze) == 22);
+                let listed = archive.list_archive_bytes(&ze);
+                switch (listed) {
+                    case Result.Ok(archive.ArchiveInfo info): {
+                        print(info.format_kind == archive.FORMAT_ZIP);
+                        print(list.list_len<archive.ArchiveEntry>(&info.entries) == 0);
+                    }
+                    case Result.Err(int c): { print(false); print(false); }
+                }
+                print(ok_bool(archive.extract_archive_bytes(&ze, "out_empty_zip", archive.default_extract_options())));
+                print(fs.is_dir("out_empty_zip"));
+            }
+            case Result.Err(int c): { print(false); print(false); print(false); print(false); print(false); }
+        }
+        var archive.ArchiveWriter empty_tar = archive.ArchiveWriter.create_tar();
+        let empty_tar_bytes = empty_tar.to_bytes();
+        switch (empty_tar_bytes) {
+            case Result.Ok(list.List<uint8> tempty): {
+                var te = tempty;
+                print(list.list_len<uint8>(&te) == 1024);
+                let listed = archive.list_archive_bytes(&te);
+                switch (listed) {
+                    case Result.Ok(archive.ArchiveInfo info): {
+                        print(info.format_kind == archive.FORMAT_TAR);
+                        print(list.list_len<archive.ArchiveEntry>(&info.entries) == 0);
+                    }
+                    case Result.Err(int c): { print(false); print(false); }
+                }
+                print(ok_bool(archive.extract_archive_bytes(&te, "out_empty_tar", archive.default_extract_options())));
+                print(fs.is_dir("out_empty_tar"));
+            }
+            case Result.Err(int c): { print(false); print(false); print(false); print(false); print(false); }
+        }
+    }
+    // Large binary payload round trip (131072 bytes) through ZIP and TAR.
+    {
+        var list.List<uint8> large = make_large_pattern(131072);
+        var archive.ArchiveWriter large_zip = archive.ArchiveWriter.create_zip();
+        print(ok_bool(large_zip.add_file_with_time("large/payload.bin", &large, 1700000000)));
+        let large_zip_bytes = large_zip.to_bytes();
+        switch (large_zip_bytes) {
+            case Result.Ok(list.List<uint8> lzdata): {
+                var lz = lzdata;
+                let opened = archive.open_archive_bytes(&lz);
+                switch (opened) {
+                    case Result.Ok(archive.ArchiveReader reader): {
+                        print(reader.entry_count() == 1);
+                        print(read_entry_equals_bytes(&reader, 0, &large));
+                        print(ok_bool(reader.extract_to("out_large_zip", archive.default_extract_options())));
+                        print(file_equals_bytes("out_large_zip/large/payload.bin", &large));
+                    }
+                    case Result.Err(int c): { print(false); print(false); print(false); print(false); }
+                }
+            }
+            case Result.Err(int c): { print(false); print(false); print(false); print(false); }
+        }
+        var archive.ArchiveWriter large_tar = archive.ArchiveWriter.create_tar();
+        print(ok_bool(large_tar.add_file_with_time("large/payload.bin", &large, 1700000000)));
+        let large_tar_bytes = large_tar.to_bytes();
+        switch (large_tar_bytes) {
+            case Result.Ok(list.List<uint8> ltdata): {
+                var lt = ltdata;
+                let opened = archive.open_archive_bytes(&lt);
+                switch (opened) {
+                    case Result.Ok(archive.ArchiveReader reader): {
+                        print(reader.entry_count() == 1);
+                        print(read_entry_equals_bytes(&reader, 0, &large));
+                        print(ok_bool(reader.extract_to("out_large_tar", archive.default_extract_options())));
+                        print(file_equals_bytes("out_large_tar/large/payload.bin", &large));
+                    }
+                    case Result.Err(int c): { print(false); print(false); print(false); print(false); }
+                }
+            }
+            case Result.Err(int c): { print(false); print(false); print(false); print(false); }
+        }
+    }
+    // Cleanup generated files/directories.
+    fs.remove_file("created.zip");
+    fs.remove_file("created.tar");
+    fs.remove_dir_all("out_zip");
+    fs.remove_dir_all("out_tar");
+    fs.remove_dir_all("out_empty_zip");
+    fs.remove_dir_all("out_empty_tar");
+    fs.remove_dir_all("out_large_zip");
+    fs.remove_dir_all("out_large_tar");
+    print("archive_ok");
+    return 0;
+}
