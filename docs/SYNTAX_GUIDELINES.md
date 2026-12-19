@@ -5,7 +5,7 @@
 > **Audience:** Human Developers & AI Coding Agents  
 > **Companion Drop-In File:** [docs/CODING_AGENTS.md](CODING_AGENTS.md) | **Implementation & Operations Companion (`1.0-stable`):** [docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md](NIRQOBA_DOCUMENTATION_FOR_AGENTS.md)  
 > **Graphics References:** [docs/win32-api-reference.md](win32-api-reference.md) | [docs/vulkan-reference.md](vulkan-reference.md)  
-> **Verification Status:** Every grammar rule, standard library signature, Win32 & Vulkan binding, diagnostic code, and reference program in this document is verified against the `1.011-beta` compiler (`739/739` unit tests, `1,145/1,145` integration & memory-model tests).
+> **Verification Status:** Every grammar rule, standard library signature, Win32 & Vulkan binding, diagnostic code, and reference program in this document is verified against the `1.014-beta` compiler (`742/742` unit tests, `1,149/1,149` integration & memory-model tests).
 
 ---
 
@@ -2899,17 +2899,18 @@ C math library (`ucrt`/`libm`) bindings and 2D physics primitives:
 - 2D vectors: `struct Vec2 { public double x; public double y; }` with `vec2_new`, `vec2_add`, `vec2_sub`, `vec2_scale`, `vec2_dot`, `vec2_length_sq`, `vec2_length`, `vec2_normalize`.
 
 <a id="s19-14"></a>
-### 19.14 `lib/std/fs.nrqba`, `env`, `path`, `glob`, `process` — System Programming (`import fs;`)
+### 19.14 `lib/std/io.nrqba`, `fs.nrqba`, `env`, `path`, `glob`, `process` — System Programming (`import fs;`)
 
-Windows system-programming foundation backed by UTF-16 Win32 runtime APIs; all public paths, environment values, argv, and captured output are UTF-8 and every fallible operation returns a Win32 error code in `Result<T, int>`.
+Windows system-programming foundation backed by UTF-16 Win32 runtime APIs; all public paths, environment values, argv, and captured output are UTF-8 and every fallible operation returns a Win32 error code in `Result<T, int>` (with structured `SpawnError` for `process.run`).
+- **`io`** (`lib/std/io.nrqba`): `write_stdout(string) -> bool` and `write_stderr(string) -> bool` write exact bytes directly to the current standard handle (unbuffered, no added newline, empty string succeeds as a no-op, returns false on failure without panicking), with per-stream serialization for concurrent calls. See [docs/io.md](io.md).
 
 - **`fs`** (`lib/std/fs.nrqba`): whole-file `read_bytes`, `write_bytes`, `read_text`, `write_text`, `append_text`, `append_bytes`; existence/type `exists`, `is_file`, `is_dir`, `file_size`, `file_type`; directories `create_dir`, `create_dir_all`, `remove_dir`, `remove_dir_all`, `list_dir`, `walk`; file ops `remove_file`, `rename`, `copy_file`, `move_file` with overwrite policies; metadata `FileMetadata`, `WalkEntry`, `metadata`, `modified_time_ms`, `set_readonly`, attribute/open/seek constants; temp helpers `temp_dir`, `create_temp_file`, `create_temp_dir`; `current_dir`, `error_message`; and streaming `fs.File` (`open`, `open_existing`, `read_chunk`, `write_bytes`, `write_text`, `flush`, `seek`, `tell`, `size`, `close`, `Drop`).
 - **`env`** (`lib/std/env.nrqba`): `Entry`, `args`, `exists`, `var` (missing = `Err(203)`), `set`, `remove`, `entries`, `exit`. Process-scoped mutation; child isolation through `process.Command`.
 - **`path`** (`lib/std/path.nrqba`): lexical `is_unc`, `is_absolute`, `drive`, `join`, `join_all`, `normalize` (emits `/`, preserves UNC roots), `absolute`, `dirname`, `basename`, `stem`, `extension`, `with_extension`, `relative`. Normalization is lexical, not filesystem canonicalization.
 - **`glob`** (`lib/std/glob.nrqba`): `matches`, `glob`, `glob_excluding`, `glob_many` with `*`, `?`, whole-component `**`, exclusions, hidden policy, deterministic sorted duplicate-free results, Unicode-aware `?`, and one shared directory-listing cache per request.
-- **`process`** (`lib/std/process.nrqba`): `Command` (`new`, `arg`, `args`, `working_directory`, `inherit_environment`, `set_env`, `remove_env`, `set_stdio`, `spawn`, `Drop`), `Process` (`wait`, `is_running`, `exit_status`, `terminate`, `write_stdin`, `write_stdin_text`, `close_stdin`, `stdout_text`, `stderr_text`, `stdout_bytes`, `stderr_bytes`, `close`, `Drop`), `ExitStatus`, `current_executable`, `error_message`, and stdio/stream constants. Launches directly through `CreateProcessW` without a shell; stdout/stderr pipes are drained by reader threads so concurrent large output does not deadlock.
+- **`process`** (`lib/std/process.nrqba`): `Command` (`new`, `arg`, `args`, `working_directory`, `inherit_environment`, `set_env`, `remove_env`, `set_stdio`, `spawn`, `run`, `Drop`), `Process` (`wait`, `is_running`, `exit_status`, `terminate`, `write_stdin`, `write_stdin_text`, `close_stdin`, `stdout_text`, `stderr_text`, `stdout_bytes`, `stderr_bytes`, `close`, `Drop`), `Output` (`exit_code`, `stdout`, `stderr`), `SpawnError` (`ProgramNotFound`, `PermissionDenied`, `InvalidWorkingDirectory`, `IoError(int)`), free `process.run(borrow ptr Command)`, `ExitStatus`, `current_executable`, `error_message`, and stdio/stream constants. Launches directly through `CreateProcessW` without a shell; stdout/stderr pipes are drained by reader threads so concurrent large output does not deadlock. `run()`/`process.run()` set stdin to the null device and capture separate stdout/stderr text with structured startup errors; non-zero exit codes are successful `Ok(Output)` results.
 
-See [docs/system-programming.md](system-programming.md) for complete signatures, parameters, error behavior, ownership rules, examples, Windows limitations, and future cross-platform contracts.
+See [docs/system-programming.md](system-programming.md) and [docs/io.md](io.md) for complete signatures, parameters, error behavior, ownership rules, examples, Windows limitations, distribution root cause, Altair integration contract, and future cross-platform contracts.
 
 <a id="s19-15"></a>
 ### 19.15 `lib/win32/` Native Windows App & 2D Game Engine Foundation
