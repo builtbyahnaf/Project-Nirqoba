@@ -1,0 +1,96 @@
+import archive;
+import fs;
+import list;
+import process;
+import result;
+
+list.List<uint8> function bytes_of(string text) {
+    var list.List<uint8> out = list.list_new<uint8>(text.length > 0 ? text.length : 1);
+    var int i = 0;
+    while (i < text.length) {
+        list.list_push<uint8>(&out, ((text[i] as int) & 255) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+list.List<uint8> function binary_pattern(int count) {
+    var list.List<uint8> out = list.list_new<uint8>(count > 0 ? count : 1);
+    var int i = 0;
+    while (i < count) {
+        list.list_push<uint8>(&out, ((i * 37 + 11) % 256) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+bool function build_zip(string path) {
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    var list.List<uint8> hello = bytes_of("hello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\n");
+    var list.List<uint8> binary = binary_pattern(512);
+    var list.List<uint8> unicode = bytes_of("unicode name content\n");
+    var list.List<uint8> long_text = bytes_of("long path content\n");
+    let string long_path = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.txt";
+    if (!writer.add_directory_with_time("docs", 1700000000).is_ok()) { return false; }
+    if (!writer.add_file_with_time("docs/hello.txt", &hello, 1700000000).is_ok()) { return false; }
+    if (!writer.add_file_with_options("raw/binary.bin", &binary, 1600000000, archive.METHOD_STORED).is_ok()) { return false; }
+    if (!writer.add_file_with_time("notes/测试.txt", &unicode, 1700000000).is_ok()) { return false; }
+    if (!writer.add_file_with_time(long_path, &long_text, 1650000000).is_ok()) { return false; }
+    return writer.write_to_file(path).is_ok();
+}
+
+bool function build_tar(string path) {
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_tar();
+    var list.List<uint8> hello = bytes_of("hello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\nhello from nirqoba archive\n");
+    var list.List<uint8> binary = binary_pattern(512);
+    var list.List<uint8> unicode = bytes_of("unicode name content\n");
+    var list.List<uint8> long_text = bytes_of("long path content\n");
+    let string long_path = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.txt";
+    if (!writer.add_directory_with_time("docs", 1700000000).is_ok()) { return false; }
+    if (!writer.add_file_with_time("docs/hello.txt", &hello, 1700000000).is_ok()) { return false; }
+    if (!writer.add_file_with_time("raw/binary.bin", &binary, 1600000000).is_ok()) { return false; }
+    if (!writer.add_file_with_time("notes/测试.txt", &unicode, 1700000000).is_ok()) { return false; }
+    if (!writer.add_file_with_time(long_path, &long_text, 1650000000).is_ok()) { return false; }
+    return writer.write_to_file(path).is_ok();
+}
+
+int function main() {
+    fs.remove_file("interop.zip");
+    fs.remove_file("interop.tar");
+    print(build_zip("interop.zip"));
+    print(build_tar("interop.tar"));
+    let result.Result<process.Command, int> made = process.Command.new("python");
+    switch (made) {
+        case Result.Ok(process.Command command): {
+            command.arg("verify_interop.py");
+            command.arg("interop.zip");
+            command.arg("interop.tar");
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+            command.set_stdio(process.stream_stderr(), process.stdio_pipe());
+            let spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    let waited = child.wait();
+                    let status = child.exit_status();
+                    switch (status) {
+                        case Result.Ok(process.ExitStatus value): {
+                            print(waited.is_ok() && value.success);
+                            if (!value.success) {
+                                print(child.stdout_text());
+                                print(child.stderr_text());
+                            }
+                        }
+                        case Result.Err(int code): { print(false); print(child.stderr_text()); }
+                    }
+                }
+                case Result.Err(int code): { print(false); }
+            }
+        }
+        case Result.Err(int code): { print(false); }
+    }
+    fs.remove_file("interop.zip");
+    fs.remove_file("interop.tar");
+    print("interop_ok");
+    return 0;
+}
