@@ -12,6 +12,45 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.014-beta
+
+### Summary of Changes (since `1.011-beta`)
+
+Release label `1.011-beta` -> `1.014-beta`. Project Nirqoba V2
+Micro-Phase 6: explicit standard-stream output, structured one-shot process
+execution, and the process-module distribution fix. Altair is intentionally not
+part of this release. The numeric CMake project version (`0.431.0`) is not
+changed by the release-label bump.
+
+#### Standard-Stream Output (`import io;`)
+
+- **`lib/std/io.nrqba`** - new standard module with `write_stdout(string) -> bool` and `write_stderr(string) -> bool`. Writes exact bytes with no prefix, suffix, or newline; empty string is a successful no-op even on invalid/closed handles; non-empty failures return `false` without panicking or terminating the process; no shell or environment interpretation.
+- **Runtime** - `runtime/include/nirqoba/runtime/io.h` and `runtime/src/io_windows.cpp` add `nrq_io_write_stdout`/`nrq_io_write_stderr`: `GetStdHandle` per call, `WriteFile` complete-write loop with partial-write and zero-progress handling, per-stream mutexes for call-contiguity and independent stdout/stderr locks, direct unbuffered OS writes (no explicit flush needed), and documented Windows behavior.
+- **Semantics and limitations** - redirects, pipes, terminals and invalid handles; concurrent calls on one stream are serialized but racing order is unspecified; built-in `print` output is not serialized with `io` calls. Linux/macOS POSIX backends are not implemented or validated and are recorded in `TODO.md`.
+
+#### Process Execution Extensions (`import process;`)
+
+- **Preserved existing subsystem** - `Command`, `Process`, `ExitStatus`, `current_executable`, `error_message`, stdio/stream constants, and the `CreateProcessW` runtime remain compatible; no duplicate process subsystem was added.
+- **Structured one-shot API** - added `SpawnError` (`ProgramNotFound`, `PermissionDenied`, `InvalidWorkingDirectory`, `IoError(int)`), `Output` (`exit_code`, owned `stdout`/`stderr` text), `Command.run()`, and free `process.run(borrow ptr Command)`.
+- **Semantics** - explicit argv without shell interpretation; stdin null and separate stdout/stderr pipes (overriding prior stdio configuration); waits and propagates actual exit codes as `Ok(Output)` for started processes; maps startup errors 2/3 -> `ProgramNotFound`, 5 -> `PermissionDenied`, 267 -> `InvalidWorkingDirectory`, others -> `IoError(code)`; uses the existing concurrent reader-thread pipe draining so large simultaneous output cannot deadlock; cleans up child/process/pipe resources on all paths.
+- **Output representation** - invalid UTF-8 bytes are preserved without transcoding; text accessors truncate at embedded NUL, with exact bytes available through `Process.stdout_bytes()`/`stderr_bytes()` after `spawn()`. Documented in `docs/io.md` and `TODO.md`.
+
+#### Process-Module Distribution Discrepancy
+
+- **Root cause** - `windows_installer/dist/package` and `windows_installer/assets/nirqoba.exe` were stale from December 12, 2026 (package compiler reported `1.0-stable`); staged `lib/std` predated the December 17 process module and lacked `process.nrqba` plus later standard modules. `stage_package.ps1` already copies all of `lib/std` recursively, so the fix was regenerating/repacking the staged distribution, not adding module registration or duplicating process code.
+- **Verification** - staged package regenerated from the current build and `payload.bin` repacked; the custom UI installer was rebuilt with `build_installer_ui.bat` and its embedded payload verified to contain the current compiler, runtime libraries, `process.nrqba`, and `io.nrqba`; packaged compiler verified from an unrelated working directory that `import process;` and `import io;` compile/run and report the release label. Inno Setup `ISCC.exe` was unavailable, so the separate Inno Setup installer was not rebuilt; recorded in `TODO.md`.
+
+#### Tests, Benchmarks and Documentation
+
+- **Unit tests** - added `tests/unit/io_test.cpp` (`IoTest.*`): exact stdout/stderr bytes including embedded NUL/Unicode, empty/invalid streams, 1 MiB slow-reader pipe partial-write loop, and serialized concurrent writes.
+- **Integration fixtures** - added positive fixtures `std_io_api`, `std_io_redirect` (with independent Python `verify_redirect.py` for redirection, large simultaneous source bytes, closed handles, and task concurrency), and `std_process_run` (successful/non-zero exits, missing/permission/invalid-cwd structured errors, argument boundaries, environment inheritance/overrides, Unicode working directory, large output, stdin EOF, invalid UTF-8 and raw bytes, repeated execution). Existing `std_process_api` remains green.
+- **Memory model** - added `tests/memory_model/std_io_process_cleanup` verifying repeated empty `io` writes and repeated self-child `process.run()` rounds release owned output strings (`file.text_live_count() == 0`).
+- **Benchmark** - added `benchmarks/io_process/` with `run_benchmark.py`, `README.md` and `results.json`: redirected stdout/stderr small/large/repeated write throughput, process startup/exit propagation, small capture overhead, and large simultaneous stdout/stderr capture.
+- **Documentation** - added `docs/io.md`, `TODO.md`; updated `docs/system-programming.md`, `README.md`, `docs/CODING_AGENTS.md`, `docs/SYNTAX_GUIDELINES.md` and `tests/memory_model/README.md`. Package root cause, APIs, Altair integration contract, platform details and limitations are documented. `project_context/AGENTS.md` was not modified.
+- **Compatibility** - Phase 4 archive, compression and import-resolution work preserved; no Altair implementation, build graph, shell engine, or unrelated networking/feature work was added.
+
+---
+
 ## Version 1.011-beta
 
 ### Summary of Changes (since `1.008-beta`)
