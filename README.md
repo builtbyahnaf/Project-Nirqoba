@@ -229,7 +229,7 @@ Project-Nirqoba/
 │   ├── include/             # Public runtime headers (gc.h, allocator.h, env.h, fs_ops.h, scheduler.h, version.h)
 │   └── src/                 # Windows I/O, allocators, generational GC, TLABs, coroutine scheduler
 ├── lib/                     # Nirqoba libraries (.nrqba modules)
-│   ├── std/                 # env, file, fs, glob, hash, json, toml, text_codec, math, math3d, option, path, process, random, result, string, terminal, time, collections/, image/, font/
+│   ├── std/                 # env, file, fs, glob, hash, json, toml, text_codec, archive, compression, math, math3d, option, path, process, random, result, string, terminal, time, collections/, image/, font/
 │   ├── sqlite/              # Opt-in SQLite persistence (Database, Statement)
 │   ├── audio/               # Opt-in polyphonic game audio (AudioEngine, Sound)
 │   ├── win32/               # Native Win32 windowing, GDI PixelBuffer, QPC Timer, audio, win32_vulkan bridge
@@ -239,7 +239,7 @@ Project-Nirqoba/
 │   ├── integration/         # End-to-end positive, negative, MLIR, CLI, PGO, and project tests
 │   ├── memory_model/        # Ownership, borrow, arena, pool, shared, manual, and GC contract tests
 │   └── readiness/           # Historical Phase 6 readiness corpus and microbenchmarks
-├── benchmarks/              # Comparative stress test suites (vs C, C++, Rust, Java, Python, JS)
+├── benchmarks/              # Comparative stress suites (vs C, C++, Rust, Java, Python, JS) and archive/compression/import baselines
 ├── docs/                    # Language reference, AI agent guide, Win32/Vulkan API refs, VERSION_LOG
 │   ├── SYNTAX_GUIDELINES.md # Comprehensive human & AI language/syntax reference (~15,000 lines)
 │   ├── CODING_AGENTS.md     # Drop-in coding guide for AI agents writing Nirqoba
@@ -250,6 +250,9 @@ Project-Nirqoba/
 │   ├── readiness.md         # Prerelease readiness status & historical Phase 6 audit
 │   ├── serialization.md     # TOML 1.0.0 and JSON APIs (V2 Micro-Phase 2)
 │   ├── hashing.md           # SHA-256/SHA-512 APIs, limits and benchmark baseline (V2 Micro-Phase 3)
+│   ├── archive.md           # ZIP/TAR API, defensive extraction and limits (V2 Micro-Phase 4)
+│   ├── compression.md       # CRC-32, DEFLATE and GZIP APIs and limits (V2 Micro-Phase 4)
+│   ├── imports.md           # Unqualified/selective/aliased import resolution (V2 Micro-Phase 4)
 │   └── VERSION_LOG.md       # Complete chronological changelog
 ├── reports/                 # Phase verification and performance engineering reports
 └── scripts/                 # Bootstrap, build (build.ps1), and test (test.ps1) automation
@@ -344,6 +347,9 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/system-programming.md](docs/system-programming.md)**: Process, environment, filesystem, path and glob APIs added in V2 Micro-Phase 1.
 - **[docs/serialization.md](docs/serialization.md)**: TOML 1.0.0 and RFC 8259 JSON parsing, document models, serializers, limits and cross-platform contracts added in V2 Micro-Phase 2.
 - **[docs/hashing.md](docs/hashing.md)**: SHA-256 and SHA-512 hashing, incremental and streaming APIs, digest utilities, ownership, security limits, hardware-acceleration investigation and benchmark baseline added in V2 Micro-Phase 3.
+- **[docs/archive.md](docs/archive.md)**: ZIP/TAR archive reader and writer APIs, metadata, defensive extraction, overwrite policy, limits and error codes added in V2 Micro-Phase 4.
+- **[docs/compression.md](docs/compression.md)**: CRC-32, raw DEFLATE and GZIP compression APIs, streaming file helpers, error codes and limits added in V2 Micro-Phase 4.
+- **[docs/imports.md](docs/imports.md)**: Unqualified, selective and aliased import resolution, priority order and `NRQ3042` ambiguity diagnostics added in V2 Micro-Phase 4.
 - **[docs/win32-game-engine.md](docs/win32-game-engine.md)**: Native Win32 application & 2D game engine walkthrough.
 - **[docs/win32-api-reference.md](docs/win32-api-reference.md)**: Complete Win32 FFI bindings, `@repr(C)` structs, `NativeWindow`, `Timer`, and `PixelBuffer` API reference.
 - **[docs/vulkan-reference.md](docs/vulkan-reference.md)**: Hardware-accelerated Vulkan 1.x 3D foundation, dynamic loader, swapchain, SPIR-V pipeline, and `math3d` API reference.
