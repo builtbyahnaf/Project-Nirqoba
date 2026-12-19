@@ -3,13 +3,15 @@
 **Author:** Muhammad Tahmid Ahnaf (@builtbyahnaf)
 
 This guide documents the system-programming foundation added in Nirqoba V2
-Micro-Phase 1 (`1.003-beta`): process execution, environment variables,
-filesystem operations, lexical path manipulation, and wildcard globbing.
+Micro-Phase 1 (`1.003-beta`) and extended in Micro-Phase 6 (`1.014-beta`):
+process execution, environment variables, filesystem operations, lexical path
+manipulation, wildcard globbing, and explicit standard-stream output.
 
-The four layers are:
+The layers are:
 
 | Layer | Public module | Runtime implementation |
 |---|---|---|
+| Standard streams | `lib/std/io.nrqba` | `runtime/src/io_windows.cpp` |
 | Process execution | `lib/std/process.nrqba` | `runtime/src/process_windows.cpp` |
 | Environment variables | `lib/std/env.nrqba` | `runtime/src/env_windows.cpp` |
 | Filesystem and streaming handles | `lib/std/fs.nrqba` | `runtime/src/fs.cpp`, legacy `runtime/src/file_windows.cpp` |
@@ -100,6 +102,20 @@ public class Command {
     public result.Result<bool, int> function remove_env(string name);
     public result.Result<bool, int> function set_stdio(int stream, int mode);
     public result.Result<Process, int> function spawn();
+    public result.Result<Output, SpawnError> function run();
+}
+
+public enum SpawnError {
+    ProgramNotFound,
+    PermissionDenied,
+    InvalidWorkingDirectory,
+    IoError(int)
+}
+
+public struct Output {
+    public int exit_code;
+    public string_owned stdout;
+    public string_owned stderr;
 }
 ```
 
@@ -133,6 +149,14 @@ public class Command {
   (`ERROR_FILE_NOT_FOUND`), `3` (`ERROR_PATH_NOT_FOUND`), `267`
   (`ERROR_DIRECTORY`), `193` (`ERROR_BAD_EXE_FORMAT`), or `5`
   (`ERROR_ACCESS_DENIED`).
+- **`run()`**: One-shot execution with stdin set to the null device and stdout/stderr captured on separate pipes, overriding previous stdio choices on this builder. Waits for exit and returns `Ok(Output)` for any started process (including non-zero exit codes) or `Err(SpawnError)` for startup/pipe/wait failures. Arguments, working directory, and environment configuration are preserved. See `docs/io.md` for error classification, ownership, and NUL/UTF-8 output details.
+
+`process.run(&command)` is a free convenience function equivalent to
+`command.run()`. `SpawnError` classifies Win32 startup failures as
+`ProgramNotFound` (2/3), `PermissionDenied` (5), `InvalidWorkingDirectory`
+(267), or `IoError(code)` for other failures. `Output` owns its captured text
+fields; drop releases them. `run()` uses the existing concurrent pipe-draining
+`Process` implementation, so large simultaneous output cannot deadlock.
 
 ### 1.5 `process.Process`
 
@@ -795,9 +819,14 @@ int function main() {
     handles, temp entries, and error text.
   - `glob.h` / `glob_windows.cpp`: pattern compiler, request handle, shared
     directory cache, and matching/traversal engine.
+  - `io.h` / `io_windows.cpp`: `nrq_io_write_stdout` and
+    `nrq_io_write_stderr` exact-byte complete-write loops with per-stream
+    serialization, plus existing print/input runtime helpers.
   - `process.h` / `process_windows.cpp`: command builder, `CreateProcessW`
     launch, environment block construction, handle inheritance list, stdio
-    pipes, reader threads, wait/status/terminate, and cleanup.
+    pipes, reader threads, wait/status/terminate, and cleanup. Micro-Phase 6
+    adds only the Nirqoba-level `SpawnError`/`Output`/`run()` wrapper over this
+    existing runtime; no duplicate process subsystem was added.
   - `args.h` / `args_windows.cpp`: entry-wrapper argument bridge; the wrapper
     calls `nrq_args_build_unicode`, which parses `GetCommandLineW()` into
     persistent UTF-8 storage. `nrq_args_build` remains for ABI compatibility and
@@ -816,9 +845,17 @@ int function main() {
 
 ### 6.1 Cross-platform contracts for future backends
 
-A future non-Windows backend must preserve the public module contracts above:
+A future non-Windows backend must preserve the public module contracts above.
+The concrete missing Linux/macOS implementation and validation work is tracked
+in `TODO.md`; those platforms are not implemented or validated in this checkout.
 
-1. **Process**: direct execution without a shell by default; argv-safe argument
+1. **Standard streams**: exact-byte writes with no newline/prefix/suffix; empty
+   string success no-op even on invalid/closed handles; non-empty write returns
+   false on failure without terminating the process; complete-write loop with
+   partial-write and zero-progress handling; direct OS writes with documented
+   buffering/flush; per-stream serialization with contiguous call bytes and
+   independent stdout/stderr locks; no shell or environment interpretation.
+2. **Process**: direct execution without a shell by default; argv-safe argument
    passing with spaces, quotes, Unicode, and metacharacters; explicit working
    directory; child environment inherit/replace/modify; independent stdout/stderr
    capture without deadlocks; stdin pipe feed/close; wait, non-blocking running
@@ -826,29 +863,29 @@ A future non-Windows backend must preserve the public module contracts above:
    configurable stdio inheritance/null/pipe, and cleanup on drop. Error values
    are platform error codes, documented per backend; error code 259 for "still
    running" in `exit_status` is a public contract shared across platforms.
-2. **Environment**: process-scoped read/exists/set/remove/enumerate; Unicode
+3. **Environment**: process-scoped read/exists/set/remove/enumerate; Unicode
    lossless; missing variable reports `Err(203)` or the documented portable
    mapping on other platforms; enumeration sorted and excluding platform-internal
    pseudo-variables; child isolation via `process.Command`; no silent global
    mutation in child setup.
-3. **Filesystem**: existence/type checks; whole-file read/write/append; copy/move
+4. **Filesystem**: existence/type checks; whole-file read/write/append; copy/move
    with explicit overwrite; rename/delete; single and recursive directory
    creation/removal; sorted listing and recursive walk without reparse/cycle
    descent; metadata with portable attribute bits; read-only control; temp file
    and directory creation; chunked streaming handles with explicit close/drop;
    deterministic error reporting and UTF-8 paths. Large-file paths must avoid
    unnecessary full-file copies when streaming.
-4. **Path**: lexical normalization distinct from canonicalization; drive/root
+5. **Path**: lexical normalization distinct from canonicalization; drive/root
    and UNC-equivalent roots handled; `/` output from normalize; parent/basename/
    stem/extension/with_extension; absolute/relative resolution; spaces and
    Unicode preserved; component comparison and case rules documented per
    platform.
-5. **Glob**: `*`, `?`, whole-component `**`; exclusions; deterministic sorted
+6. **Glob**: `*`, `?`, whole-component `**`; exclusions; deterministic sorted
    duplicate-free results; hidden policy documented; UTF-8/code-point `?`;
    pattern-driven traversal with a shared directory listing cache; no following
    of link directories; errors for invalid patterns; missing roots yield empty
    results.
-6. **Ownership**: all returned owned strings/lists/handles are released by the
+7. **Ownership**: all returned owned strings/lists/handles are released by the
    caller's scope or `Drop`; no runtime allocation outlives a call without an
    explicit free path; outputs stay valid until the owning value is dropped.
 
@@ -869,10 +906,25 @@ Implemented and verified on Windows:
 - Glob matching and traversal for single, excluded, and multi-pattern requests
   with deterministic ordering, deduplication, hidden policy, and shared cache.
 
+Micro-Phase 6 (`1.014-beta`) additions verified on Windows:
+
+- `io.write_stdout` / `io.write_stderr` exact bytes, empty-string no-op,
+  invalid/closed handle failure, redirected files, large partial pipe writes,
+  and serialized concurrent calls (unit, integration, and Python verification).
+- `process.Command.run()` / `process.run()` structured `Output` and
+  `SpawnError` results, explicit argv boundaries, environment/working-directory
+  behavior, separate stdout/stderr capture, deadlock-safe large output, exit
+  codes, stdin-null behavior, invalid UTF-8 byte preservation, repeated runs,
+  and deterministic cleanup.
+- Process-module distribution discrepancy fixed by regenerating the staged
+  package; see `docs/io.md` section 3 for root cause and verification.
+
 Not in this phase / future work:
 
-- Non-Windows implementations (Linux/macOS) are intentionally absent; the
-  contracts in section 6.1 are the design target.
+- Non-Windows implementations (Linux/macOS) are intentionally absent. The
+  repository runtime is Windows-only and no POSIX backend exists; exact missing
+  implementation, dependencies, affected APIs, and validation requirements are
+  recorded in `TODO.md`. The contracts in section 6.1 are the design target.
 - True asynchronous process I/O and process-task combinators need a
   language/runtime integration decision beyond blocking `write_stdin` and reader
   threads.
@@ -896,3 +948,10 @@ method and interpretation. Measured values are machine-dependent; the important
 trade-off is that streaming reads keep memory bounded while whole-file reads are
 faster for small files, and `glob_many` avoids repeating directory traversal for
 overlapping patterns.
+
+`benchmarks/io_process/` measures the Micro-Phase 6 standard-stream and process
+facilities: redirected stdout/stderr small, large and repeated write
+throughput, process startup and exit-code propagation, small capture overhead,
+and large simultaneous stdout/stderr capture. It records checksums/flags and
+`benchmarks/io_process/results.json`; see its `README.md` for workload and
+interpretation details. The measured results are machine-dependent.
