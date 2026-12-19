@@ -431,6 +431,8 @@ def run_case(case_dir, compiler_exe, temp_dir):
     # working directory, so a project case runs from the project root and names
     # no source file at all.
     project_cwd = None
+    if "cwd" in spec:
+        project_cwd = str((case_dir / spec["cwd"]).resolve())
     if mode in ("project_build", "project_run", "project_test"):
         project_cwd = str(case_dir / spec.get("project", "."))
 
