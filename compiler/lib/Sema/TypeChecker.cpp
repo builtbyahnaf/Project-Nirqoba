@@ -1718,7 +1718,19 @@ const GenericStructInfo* TypeChecker::find_generic_struct(
     return imported;
   }
   auto it = generic_structs_.find(resolved);
-  return it != generic_structs_.end() ? &it->second : nullptr;
+  if (it != generic_structs_.end()) return &it->second;
+  // Generic arguments substituted across module boundaries may arrive with the
+  // defining module stripped (for example `List<T>` while instantiating a
+  // function in another module). Keep the historical unique-suffix fallback
+  // after the explicit import lookup above handles ambiguity in normal code.
+  const std::string suffix = "." + resolved;
+  for (const auto& entry : generic_structs_) {
+    const std::string& key = entry.first;
+    if (key.size() > suffix.size() &&
+        key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)
+      return &entry.second;
+  }
+  return nullptr;
 }
 
 const GenericEnumInfo* TypeChecker::find_generic_enum(
@@ -1743,7 +1755,15 @@ const GenericEnumInfo* TypeChecker::find_generic_enum(
     return imported;
   }
   auto it = generic_enums_.find(resolved);
-  return it != generic_enums_.end() ? &it->second : nullptr;
+  if (it != generic_enums_.end()) return &it->second;
+  const std::string suffix = "." + resolved;
+  for (const auto& entry : generic_enums_) {
+    const std::string& key = entry.first;
+    if (key.size() > suffix.size() &&
+        key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)
+      return &entry.second;
+  }
+  return nullptr;
 }
 
 const ConstInfo* TypeChecker::find_const(const std::string& name) const {
