@@ -1,0 +1,418 @@
+import env;
+import fs;
+import io;
+import list;
+import path;
+import process;
+import result;
+import string;
+
+int function spawn_error_kind(process.SpawnError error) {
+    return match error {
+        process.SpawnError.ProgramNotFound => 1,
+        process.SpawnError.PermissionDenied => 2,
+        process.SpawnError.InvalidWorkingDirectory => 3,
+        process.SpawnError.IoError(code) => 4
+    };
+}
+
+int function child_mode(string mode, borrow ptr list.List<string_owned> arguments) {
+    if (mode == "child-basic") {
+        if (!io.write_stdout("run-out")) { return 2; }
+        if (!io.write_stderr("run-err")) { return 3; }
+        return 0;
+    }
+    if (mode == "child-exit-9") {
+        io.write_stdout("exiting");
+        io.write_stderr("err-exit");
+        return 9;
+    }
+    if (mode == "child-args") {
+        var sb = string_builder.new();
+        var int i = 1;
+        while (i < list.list_len<string_owned>(arguments)) {
+            string_builder.append(sb, "[");
+            string_builder.append(sb, string.at(arguments, i));
+            string_builder.append(sb, "]");
+            i = i + 1;
+        }
+        let string_owned text = string_builder.build(sb);
+        if (!io.write_stdout(text)) { return 4; }
+        return 0;
+    }
+    if (mode == "child-cwd") {
+        let result.Result<string_owned, int> here = fs.current_dir();
+        switch (here) {
+            case Result.Ok(string_owned value): {
+                if (!io.write_stdout(value)) { return 5; }
+                return 0;
+            }
+            case Result.Err(int code): { return 6; }
+        }
+    }
+    if (mode == "child-env") {
+        var sb = string_builder.new();
+        string_builder.append(sb, "parent=");
+        switch (env.var("NRQ_RUN_PARENT")) {
+            case Result.Ok(string_owned value): { string_builder.append(sb, value); }
+            case Result.Err(int code): { string_builder.append(sb, "missing"); }
+        }
+        string_builder.append(sb, "\nchild=");
+        switch (env.var("NRQ_RUN_CHILD")) {
+            case Result.Ok(string_owned value): { string_builder.append(sb, value); }
+            case Result.Err(int code): { string_builder.append(sb, "missing"); }
+        }
+        string_builder.append(sb, "\nremoved=");
+        switch (env.var("NRQ_RUN_REMOVE")) {
+            case Result.Ok(string_owned value): { string_builder.append(sb, value); }
+            case Result.Err(int code): { string_builder.append(sb, "missing"); }
+        }
+        string_builder.append(sb, "\nunicode=");
+        switch (env.var("NRQ_RUN_UNICODE")) {
+            case Result.Ok(string_owned value): { string_builder.append(sb, value); }
+            case Result.Err(int code): { string_builder.append(sb, "missing"); }
+        }
+        let string_owned text = string_builder.build(sb);
+        if (!io.write_stdout(text)) { return 7; }
+        return 0;
+    }
+    if (mode == "child-big") {
+        var sb = string_builder.new();
+        var int part = 0;
+        while (part < 32) {
+            string_builder.append(sb, "0123456789abcdef");
+            part = part + 1;
+        }
+        let string_owned line = string_builder.build(sb);
+        var int i = 0;
+        while (i < 300) {
+            if (!io.write_stdout(line)) { return 8; }
+            if (!io.write_stderr(line)) { return 9; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    if (mode == "child-binary") {
+        let string_owned bad = "\xFF\xFE" + "ok";
+        if (!io.write_stdout(bad)) { return 10; }
+        if (!io.write_stderr("err")) { return 11; }
+        return 0;
+    }
+    if (mode == "child-eof") {
+        var string_owned line = input();
+        if (line.length == 0) {
+            if (!io.write_stdout("eof")) { return 12; }
+        } else {
+            if (!io.write_stdout("data")) { return 13; }
+        }
+        return 0;
+    }
+    return 14;
+}
+
+int function main() {
+    {
+        let list.List<string_owned> arguments = env.args();
+        if (list.list_len<string_owned>(&arguments) > 0) {
+            return child_mode(string.at(&arguments, 0), &arguments);
+        }
+    }
+
+    var string_owned exe = "" + "";
+    let result.Result<string_owned, int> current = process.current_executable();
+    switch (current) {
+        case Result.Ok(string_owned value): { exe = "" + value; }
+        case Result.Err(int code): { print(false); print("executable_error"); return 1; }
+    }
+
+    // Successful run, separate stdout/stderr capture.
+    let result.Result<process.Command, int> basic_made = process.Command.new(exe);
+    switch (basic_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-basic");
+            let result.Result<process.Output, process.SpawnError> ran = process.run(&command);
+            switch (ran) {
+                case Result.Ok(process.Output output): {
+                    print(output.exit_code == 0);
+                    print(output.stdout == "run-out");
+                    print(output.stderr == "run-err");
+                    print(!string.contains(output.stdout, "run-err"));
+                    print(!string.contains(output.stderr, "run-out"));
+                }
+                case Result.Err(process.SpawnError error): { print(false); print("basic_err"); }
+            }
+        }
+        case Result.Err(int code): { print(false); print("basic_cmd_err"); }
+    }
+
+    // Non-zero exit is a successful execution carrying the actual code.
+    let result.Result<process.Command, int> exit_made = process.Command.new(exe);
+    switch (exit_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-exit-9");
+            let result.Result<process.Output, process.SpawnError> ran = command.run();
+            switch (ran) {
+                case Result.Ok(process.Output output): {
+                    print(output.exit_code == 9);
+                    print(output.stdout == "exiting");
+                    print(output.stderr == "err-exit");
+                }
+                case Result.Err(process.SpawnError error): { print(false); print("exit_err"); }
+            }
+        }
+        case Result.Err(int code): { print(false); print("exit_cmd_err"); }
+    }
+
+    // Argument boundaries including spaces, quotes, backslashes, Unicode, empty
+    // string and shell metacharacters through the run convenience API.
+    let result.Result<process.Command, int> args_made = process.Command.new(exe);
+    switch (args_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-args");
+            var list.List<string_owned> values = list.list_new<string_owned>(8);
+            list.list_push<string_owned>(&values, "" + "two words");
+            list.list_push<string_owned>(&values, "" + "quote\"inside");
+            list.list_push<string_owned>(&values, "" + "backslash\\end\\");
+            list.list_push<string_owned>(&values, "" + "日本語 café 🚀");
+            list.list_push<string_owned>(&values, "" + "semi;colon&amp|pipe>redir");
+            list.list_push<string_owned>(&values, "" + "%PATH%");
+            list.list_push<string_owned>(&values, "" + "");
+            list.list_push<string_owned>(&values, "" + "trailing ");
+            print(command.args(&values).is_ok());
+            let result.Result<process.Output, process.SpawnError> ran = command.run();
+            switch (ran) {
+                case Result.Ok(process.Output output): {
+                    print(output.exit_code == 0);
+                    print(string.contains(output.stdout, "[two words]"));
+                    print(string.contains(output.stdout, "[quote\"inside]"));
+                    print(string.contains(output.stdout, "[backslash\\end\\]"));
+                    print(string.contains(output.stdout, "[日本語 café 🚀]"));
+                    print(string.contains(output.stdout, "[semi;colon&amp|pipe>redir]"));
+                    print(string.contains(output.stdout, "[%PATH%]"));
+                    print(string.contains(output.stdout, "[]"));
+                    print(string.contains(output.stdout, "[trailing ]"));
+                    print(output.stderr.length == 0);
+                }
+                case Result.Err(process.SpawnError error): { print(false); print("args_err"); }
+            }
+        }
+        case Result.Err(int code): { print(false); print("args_cmd_err"); }
+    }
+
+    // Missing executable, permission denied (directory as program), and invalid
+    // working directory map to structured SpawnError categories.
+    let result.Result<process.Command, int> missing_made = process.Command.new("nrq_missing_program_xyz.exe");
+    switch (missing_made) {
+        case Result.Ok(process.Command command): {
+            let result.Result<process.Output, process.SpawnError> ran = command.run();
+            switch (ran) {
+                case Result.Ok(process.Output output): { print(false); print("missing_ok"); }
+                case Result.Err(process.SpawnError error): { print(spawn_error_kind(error) == 1); }
+            }
+        }
+        case Result.Err(int code): { print(false); print("missing_cmd_err"); }
+    }
+    let result.Result<string_owned, int> temp_dir = fs.create_temp_dir("nrqprocperm-");
+    switch (temp_dir) {
+        case Result.Ok(string_owned dir_path): {
+            let result.Result<process.Command, int> denied_made = process.Command.new(dir_path);
+            switch (denied_made) {
+                case Result.Ok(process.Command command): {
+                    let result.Result<process.Output, process.SpawnError> ran = command.run();
+                    switch (ran) {
+                        case Result.Ok(process.Output output): { print(false); print("denied_ok"); }
+                        case Result.Err(process.SpawnError error): { print(spawn_error_kind(error) == 2); }
+                    }
+                }
+                case Result.Err(int code): { print(false); print("denied_cmd_err"); }
+            }
+            print(fs.remove_dir_all(dir_path).is_ok());
+        }
+        case Result.Err(int code): { print(false); print("perm_temp_err"); }
+    }
+    let result.Result<process.Command, int> bad_cwd_made = process.Command.new(exe);
+    switch (bad_cwd_made) {
+        case Result.Ok(process.Command command): {
+            print(command.working_directory("C:/nrq_missing_working_directory_xyz").is_ok());
+            command.arg("child-basic");
+            let result.Result<process.Output, process.SpawnError> ran = command.run();
+            switch (ran) {
+                case Result.Ok(process.Output output): { print(false); print("badcwd_ok"); }
+                case Result.Err(process.SpawnError error): { print(spawn_error_kind(error) == 3); }
+            }
+        }
+        case Result.Err(int code): { print(false); print("badcwd_cmd_err"); }
+    }
+
+    // Working directory with spaces and Unicode.
+    let result.Result<string_owned, int> cwd_temp = fs.create_temp_dir("nrqprocrun-");
+    switch (cwd_temp) {
+        case Result.Ok(string_owned root): {
+            let string_owned unicode_dir = path.join(root, "日本語 dir");
+            print(fs.create_dir(unicode_dir).is_ok());
+            let result.Result<process.Command, int> cwd_made = process.Command.new(exe);
+            switch (cwd_made) {
+                case Result.Ok(process.Command command): {
+                    command.arg("child-cwd");
+                    print(command.working_directory(unicode_dir).is_ok());
+                    let result.Result<process.Output, process.SpawnError> ran = command.run();
+                    switch (ran) {
+                        case Result.Ok(process.Output output): {
+                            print(output.exit_code == 0);
+                            let string_owned normalized_out = path.normalize(output.stdout);
+                            let string_owned normalized_dir = path.normalize(unicode_dir);
+                            print(normalized_out == normalized_dir);
+                        }
+                        case Result.Err(process.SpawnError error): { print(false); print("cwd_err"); }
+                    }
+                }
+                case Result.Err(int code): { print(false); print("cwd_cmd_err"); }
+            }
+            print(fs.remove_dir_all(root).is_ok());
+        }
+        case Result.Err(int code): { print(false); print("cwd_temp_err"); }
+    }
+
+    // Environment inheritance, overrides, removal and parent isolation.
+    print(env.set("NRQ_RUN_PARENT", "run-parent-α").is_ok());
+    print(env.set("NRQ_RUN_REMOVE", "remove-this").is_ok());
+    let result.Result<process.Command, int> env_made = process.Command.new(exe);
+    switch (env_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-env");
+            print(command.set_env("NRQ_RUN_CHILD", "run-child-β").is_ok());
+            print(command.remove_env("NRQ_RUN_REMOVE").is_ok());
+            print(command.set_env("NRQ_RUN_UNICODE", "日本語-🚀").is_ok());
+            let result.Result<process.Output, process.SpawnError> ran = command.run();
+            switch (ran) {
+                case Result.Ok(process.Output output): {
+                    print(output.exit_code == 0);
+                    print(string.contains(output.stdout, "parent=run-parent-α\n"));
+                    print(string.contains(output.stdout, "child=run-child-β\n"));
+                    print(string.contains(output.stdout, "removed=missing\n"));
+                    print(string.contains(output.stdout, "unicode=日本語-🚀"));
+                    print(output.stderr.length == 0);
+                }
+                case Result.Err(process.SpawnError error): { print(false); print("env_err"); }
+            }
+        }
+        case Result.Err(int code): { print(false); print("env_cmd_err"); }
+    }
+    switch (env.var("NRQ_RUN_PARENT")) {
+        case Result.Ok(string_owned value): { print(value == "run-parent-α"); }
+        case Result.Err(int code): { print(false); print("parent_env_err"); }
+    }
+    print(env.remove("NRQ_RUN_PARENT").is_ok());
+    print(env.remove("NRQ_RUN_REMOVE").is_ok());
+
+    // Large simultaneous stdout and stderr capture through run().
+    let result.Result<process.Command, int> big_made = process.Command.new(exe);
+    switch (big_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-big");
+            let result.Result<process.Output, process.SpawnError> ran = command.run();
+            switch (ran) {
+                case Result.Ok(process.Output output): {
+                    print(output.exit_code == 0);
+                    print(output.stdout.length == 153600);
+                    print(output.stderr.length == 153600);
+                    print(string.contains(output.stdout, "0123456789abcdef"));
+                    print(!string.contains(output.stdout, "zzzzzzzz"));
+                }
+                case Result.Err(process.SpawnError error): { print(false); print("big_err"); }
+            }
+        }
+        case Result.Err(int code): { print(false); print("big_cmd_err"); }
+    }
+
+    // run() inherits no interactive stdin: input() sees immediate EOF.
+    let result.Result<process.Command, int> eof_made = process.Command.new(exe);
+    switch (eof_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-eof");
+            let result.Result<process.Output, process.SpawnError> ran = command.run();
+            switch (ran) {
+                case Result.Ok(process.Output output): {
+                    print(output.exit_code == 0);
+                    print(output.stdout == "eof");
+                    print(output.stderr.length == 0);
+                }
+                case Result.Err(process.SpawnError error): { print(false); print("eof_err"); }
+            }
+        }
+        case Result.Err(int code): { print(false); print("eof_cmd_err"); }
+    }
+
+    // Invalid UTF-8 output bytes are preserved by text and raw byte capture.
+    let result.Result<process.Command, int> bin_made = process.Command.new(exe);
+    switch (bin_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-binary");
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+            command.set_stdio(process.stream_stderr(), process.stdio_pipe());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    print(child.wait().is_ok());
+                    let result.Result<list.List<uint8>, int> bytes_res = child.stdout_bytes();
+                    switch (bytes_res) {
+                        case Result.Ok(list.List<uint8> data): {
+                            print(list.list_len<uint8>(&data) == 4);
+                            print((list.list_get<uint8>(&data, 0) as int) == 255);
+                            print((list.list_get<uint8>(&data, 1) as int) == 254);
+                            print(list.list_get<uint8>(&data, 2) == (111 as uint8));
+                            print(list.list_get<uint8>(&data, 3) == (107 as uint8));
+                        }
+                        case Result.Err(int code): { print(false); print("binary_bytes_err"); }
+                    }
+                    print(child.stdout_text().length == 4);
+                    print(child.stderr_text() == "err");
+                }
+                case Result.Err(int code): { print(false); print("binary_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print(false); print("binary_cmd_err"); }
+    }
+    let result.Result<process.Command, int> bin_run_made = process.Command.new(exe);
+    switch (bin_run_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-binary");
+            let result.Result<process.Output, process.SpawnError> ran = command.run();
+            switch (ran) {
+                case Result.Ok(process.Output output): {
+                    print(output.exit_code == 0);
+                    print(output.stdout.length == 4);
+                    print(output.stderr == "err");
+                }
+                case Result.Err(process.SpawnError error): { print(false); print("binary_run_err"); }
+            }
+        }
+        case Result.Err(int code): { print(false); print("binary_run_cmd_err"); }
+    }
+
+    // One Command builder can run repeatedly and release resources each time.
+    let result.Result<process.Command, int> repeat_made = process.Command.new(exe);
+    switch (repeat_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-exit-9");
+            var bool repeat_ok = true;
+            var int cycle = 0;
+            while (cycle < 5) {
+                let result.Result<process.Output, process.SpawnError> ran = command.run();
+                switch (ran) {
+                    case Result.Ok(process.Output output): {
+                        if (output.exit_code != 9) { repeat_ok = false; }
+                    }
+                    case Result.Err(process.SpawnError error): { repeat_ok = false; }
+                }
+                cycle = cycle + 1;
+            }
+            print(repeat_ok);
+        }
+        case Result.Err(int code): { print(false); print("repeat_cmd_err"); }
+    }
+
+    print("process_run_ok");
+    return 0;
+}
