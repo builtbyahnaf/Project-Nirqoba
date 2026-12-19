@@ -114,6 +114,40 @@ public struct ExitStatus {
     public bool abnormal;
 }
 
+// Structured category for a process that could not be started. `IoError`
+// carries the platform error code (for example a Win32 error code on Windows).
+public enum SpawnError {
+    ProgramNotFound,
+    PermissionDenied,
+    InvalidWorkingDirectory,
+    IoError(int)
+}
+
+// One-shot captured result from `Command.run` / `process.run`. `stdout` and
+// `stderr` are owned byte strings copied from the child's separate pipes; no
+// UTF-8 validation or replacement is performed, so invalid UTF-8 bytes are
+// preserved verbatim. Text strings are NUL-terminated, so embedded NUL bytes
+// truncate these text fields; use the `Process` stdout_bytes/stderr_bytes APIs
+// when exact binary output including NUL bytes is required.
+public struct Output {
+    public int exit_code;
+    public string_owned stdout;
+    public string_owned stderr;
+}
+
+// Maps a startup error returned by the runtime into the structured portable
+// categories. Error codes 2/3 mean the executable was not found, 5 means
+// permission denied, and 267 means the working directory is invalid; every
+// other code is reported as `IoError(code)`. Future POSIX backends must map
+// their native failures onto these same runtime codes so this classification
+// stays portable.
+SpawnError function classify_spawn_error(int code) {
+    if (code == 2 || code == 3) { return SpawnError.ProgramNotFound; }
+    if (code == 5) { return SpawnError.PermissionDenied; }
+    if (code == 267) { return SpawnError.InvalidWorkingDirectory; }
+    return SpawnError.IoError(code);
+}
+
 // Stdio mode values for `Command.set_stdio`.
 public int function stdio_inherit() {
     return 0;
@@ -249,6 +283,63 @@ public class Command {
         }
         return result.ok(Process { handle: raw, released: false });
     }
+
+    // Runs the command to completion with stdin set to the null device and
+    // stdout/stderr captured on separate pipes, then returns the exit code and
+    // both output streams. This is the safe default for build/tool invocations:
+    // the child never inherits the caller's interactive stdin. It overrides any
+    // previous stdio selection on this builder; working directory, environment
+    // and arguments configured before the call are kept. Startup failures are
+    // returned as structured `SpawnError` values. Non-zero child exit codes are
+    // successful executions (`Ok(Output)` with that `exit_code`).
+    public result.Result<Output, SpawnError> function run() {
+        let stdin_result = self.set_stdio(stream_stdin(), stdio_null());
+        switch (stdin_result) {
+            case Result.Ok(bool ok): { }
+            case Result.Err(int code): { return result.err(classify_spawn_error(code)); }
+        }
+        let stdout_result = self.set_stdio(stream_stdout(), stdio_pipe());
+        switch (stdout_result) {
+            case Result.Ok(bool ok): { }
+            case Result.Err(int code): { return result.err(classify_spawn_error(code)); }
+        }
+        let stderr_result = self.set_stdio(stream_stderr(), stdio_pipe());
+        switch (stderr_result) {
+            case Result.Ok(bool ok): { }
+            case Result.Err(int code): { return result.err(classify_spawn_error(code)); }
+        }
+        let spawned = self.spawn();
+        switch (spawned) {
+            case Result.Ok(Process child): {
+                let waited = child.wait();
+                switch (waited) {
+                    case Result.Ok(bool ok): { }
+                    case Result.Err(int code): { return result.err(SpawnError.IoError(code)); }
+                }
+                let finished = child.exit_status();
+                var int exit_code = 0;
+                switch (finished) {
+                    case Result.Ok(ExitStatus status): { exit_code = status.code as int; }
+                    case Result.Err(int code): { return result.err(SpawnError.IoError(code)); }
+                }
+                let string_owned captured_out = child.stdout_text();
+                let string_owned captured_err = child.stderr_text();
+                return result.ok(Output {
+                    exit_code: exit_code,
+                    stdout: captured_out,
+                    stderr: captured_err
+                });
+            }
+            case Result.Err(int code): { return result.err(classify_spawn_error(code)); }
+        }
+        return result.err(SpawnError.IoError(0));
+    }
+}
+
+// Runs an already-configured command builder with stdin null and captured
+// stdout/stderr. Equivalent to calling `command.run()` on the builder.
+public result.Result<Output, SpawnError> function run(borrow ptr Command command) {
+    return command.run();
 }
 
 impl Drop for Command {
