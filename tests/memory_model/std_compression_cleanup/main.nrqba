@@ -1,0 +1,72 @@
+import compression;
+import list;
+import result;
+
+list.List<uint8> function bytes_of(string text) {
+    var list.List<uint8> out = list.list_new<uint8>(text.length > 0 ? text.length : 1);
+    var int i = 0;
+    while (i < text.length) {
+        list.list_push<uint8>(&out, ((text[i] as int) & 255) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+bool function equal_bytes(borrow ptr list.List<uint8> a, borrow ptr list.List<uint8> b) {
+    if (list.list_len<uint8>(a) != list.list_len<uint8>(b)) {
+        return false;
+    }
+    var int i = 0;
+    while (i < list.list_len<uint8>(a)) {
+        if (list.list_get<uint8>(a, i) != list.list_get<uint8>(b, i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool function compression_round() {
+    var list.List<uint8> source = bytes_of("compressible buffer cleanup test compressible buffer cleanup test compressible buffer cleanup test");
+    let packed = compression.deflate(&source);
+    switch (packed) {
+        case Result.Ok(list.List<uint8> packed_data): {
+            var list.List<uint8> compressed = packed_data;
+            let inflated = compression.inflate(&compressed);
+            switch (inflated) {
+                case Result.Ok(list.List<uint8> inflated_data): {
+                    var list.List<uint8> output = inflated_data;
+                    if (!equal_bytes(&output, &source)) { return false; }
+                }
+                case Result.Err(int code): { return false; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    let gz = compression.gzip_compress(&source);
+    switch (gz) {
+        case Result.Ok(list.List<uint8> gz_data): {
+            var list.List<uint8> compressed = gz_data;
+            let back = compression.gzip_decompress(&compressed);
+            switch (back) {
+                case Result.Ok(list.List<uint8> back_data): {
+                    var list.List<uint8> output = back_data;
+                    if (!equal_bytes(&output, &source)) { return false; }
+                }
+                case Result.Err(int code): { return false; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return true;
+}
+
+int function main() {
+    var int round = 0;
+    while (round < 4) {
+        print(compression_round());
+        round = round + 1;
+    }
+    print(file.text_live_count());
+    return 0;
+}
