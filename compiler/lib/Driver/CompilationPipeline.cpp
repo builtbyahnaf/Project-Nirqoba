@@ -12,6 +12,8 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 #include "mlir/IR/DialectRegistry.h"
@@ -68,8 +70,17 @@ string get_executable_dir() {
       if (sep != string::npos) return path.substr(0, sep);
     }
   }
-#endif
   return ".";
+#else
+  char buffer[4096] = {};
+  const ssize_t length = ::readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
+  if (length <= 0) return ".";
+  string path(buffer, static_cast<size_t>(length));
+  const size_t sep = path.find_last_of('/');
+  if (sep == string::npos) return ".";
+  if (sep == 0) return "/";
+  return path.substr(0, sep);
+#endif
 }
 
 // The runtime is built in two configurations from one source list; the compiler
@@ -80,6 +91,7 @@ string get_executable_dir() {
 // build cannot pick one without the others.
 string locate_runtime_lib(const string& file_name) {
   const string exe_dir = get_executable_dir();
+#ifdef _WIN32
   const vector<string> candidates = {
     exe_dir + "\\" + file_name,
     exe_dir + "\\..\\lib\\" + file_name,
@@ -91,6 +103,22 @@ string locate_runtime_lib(const string& file_name) {
     "build\\msvc-release\\lib\\" + file_name,
     file_name,
   };
+#else
+  const vector<string> candidates = {
+    exe_dir + "/" + file_name,
+    exe_dir + "/../lib/" + file_name,
+    exe_dir + "/../runtime/" + file_name,
+    exe_dir + "/../linux-runtime/" + file_name,
+    exe_dir + "/../../build/linux-dev/lib/" + file_name,
+    exe_dir + "/../../build/linux-release/lib/" + file_name,
+    exe_dir + "/lib/" + file_name,
+    "lib/" + file_name,
+    "build/linux-dev/lib/" + file_name,
+    "build/linux-release/lib/" + file_name,
+    "build/linux/lib/" + file_name,
+    file_name,
+  };
+#endif
 
   for (const auto& path : candidates) {
     if (file_exists(path)) return path;
@@ -98,12 +126,21 @@ string locate_runtime_lib(const string& file_name) {
   return {};
 }
 
+#ifndef _WIN32
+bool looks_like_llvm_lib_dir(const fs::path& dir) {
+  std::error_code ec;
+  return fs::is_directory(dir, ec) &&
+         (fs::exists(dir / "libLLVM.so", ec) ||
+          fs::exists(dir / "libLLVM-23.so", ec) ||
+          fs::exists(dir / "libLLVMCore.a", ec));
+}
+#endif
+
 // Finds the LLVM profile runtime. The main LLVM SDK ships compiler headers and
 // libraries but not compiler-rt, so PGO builds look in the packaged clang
-// toolchain as well. The search is limited to the expected
-// <toolchain>/<name>/lib/clang/<version>/lib/windows/ layout; iterating the
-// whole toolchain would make every PGO link scan thousands of headers.
+// toolchain as well.
 string locate_profile_runtime_lib() {
+#ifdef _WIN32
   vector<fs::path> roots;
   const fs::path exe_dir = get_executable_dir();
   roots.push_back(exe_dir / ".." / ".." / "toolchain");
@@ -126,6 +163,62 @@ string locate_profile_runtime_lib() {
     }
   }
   return {};
+#else
+  if (const char* explicit_path = std::getenv("NIRQOBA_PROFILE_RUNTIME");
+      explicit_path != nullptr && explicit_path[0] != '\0') {
+    if (file_exists(explicit_path)) return explicit_path;
+    return {};
+  }
+
+#if defined(__aarch64__)
+  const char* arch = "aarch64";
+#elif defined(__x86_64__)
+  const char* arch = "x86_64";
+#else
+  const char* arch = "x86_64";
+#endif
+  const string archive_name = string("libclang_rt.profile-") + arch + ".a";
+
+  vector<fs::path> clang_roots;
+  const fs::path exe_dir = get_executable_dir();
+  clang_roots.push_back(exe_dir / ".." / ".." / "toolchain");
+  clang_roots.push_back(exe_dir / ".." / "lib");
+  clang_roots.push_back(fs::path("toolchain"));
+  clang_roots.push_back(fs::path("/usr/lib/clang"));
+  for (const char* pattern_root : {"/usr/lib", "/usr/local/lib"}) {
+    std::error_code ec;
+    for (const fs::directory_entry& entry :
+         fs::directory_iterator(pattern_root, ec)) {
+      if (!entry.is_directory(ec)) continue;
+      const string name = entry.path().filename().string();
+      if (name.rfind("llvm-", 0) == 0)
+        clang_roots.push_back(entry.path() / "lib" / "clang");
+    }
+  }
+
+  for (const fs::path& root : clang_roots) {
+    std::error_code ec;
+    if (!fs::is_directory(root, ec)) continue;
+    const fs::path direct_linux = root / "lib" / "linux" / archive_name;
+    if (fs::exists(direct_linux, ec)) return direct_linux.string();
+    for (const fs::directory_entry& version :
+         fs::directory_iterator(root, ec)) {
+      if (!version.is_directory(ec)) continue;
+      const fs::path library =
+          version.path() / "lib" / "linux" / archive_name;
+      if (fs::exists(library, ec)) return library.string();
+    }
+  }
+
+  for (const fs::path& root : clang_roots) {
+    std::error_code ec;
+    if (!fs::is_directory(root, ec)) continue;
+    if (looks_like_llvm_lib_dir(root) &&
+        fs::exists(root / archive_name, ec))
+      return (root / archive_name).string();
+  }
+  return {};
+#endif
 }
 
 bool ends_with(string_view str, string_view suffix) {
@@ -503,7 +596,11 @@ int run_pipeline(const PipelineOptions& options,
 
   string obj_file = options.obj_path;
   if (obj_file.empty()) {
+#ifdef _WIN32
     obj_file = options.output_path + ".obj";
+#else
+    obj_file = options.output_path + ".o";
+#endif
   }
 
   if (!emit_object_file(*llvm_module, obj_file, *target_machine, diagnostics)) {
@@ -529,6 +626,7 @@ int run_pipeline(const PipelineOptions& options,
     return fail_with(diagnostics, sources, options);
   }
 
+#ifdef _WIN32
   vector<string> link_args = {
     "/NOLOGO",
     "/SUBSYSTEM:CONSOLE",
@@ -611,6 +709,86 @@ int run_pipeline(const PipelineOptions& options,
       link_args.push_back(lib + ".lib");
     }
   }
+#else
+  vector<string> link_args = {
+    "-o",
+    options.output_path,
+    obj_file,
+    runtime_lib,
+    "-pthread",
+    "-ldl",
+    "-lm",
+  };
+
+  // Instrumented objects reference __llvm_profile_* and the profile runtime
+  // owns the raw-counter buffer and its atexit writer; the C++ driver does not
+  // add compiler-rt's profile archive automatically.
+  if (options.pgo_mode == PgoMode::Generate) {
+    const string profile_runtime = locate_profile_runtime_lib();
+    if (profile_runtime.empty()) {
+      diagnostics.error(
+          diag::kToolchainUnavailable, SourceLocation{},
+          "cannot find libclang_rt.profile archive for --pgo-generate; install "
+          "clang's compiler-rt or set NIRQOBA_PROFILE_RUNTIME to the archive "
+          "path (NRQ5003)");
+      return fail_with(diagnostics, sources, options);
+    }
+    link_args.push_back(profile_runtime);
+  }
+
+  for (const auto& lib_dir : linker_env.lib_dirs) {
+    link_args.push_back("-L" + lib_dir);
+  }
+  // Expose the runtime output directory so opt-in static libraries
+  // (nirqoba_sqlite, nirqoba_image, nirqoba_audio, nirqoba_font) resolve when
+  // requested via Nirqoba.toml `[build] link_libs` or `--link-lib`, without
+  // linking any of them into minimal binaries by default.
+  {
+    std::error_code ec;
+    const fs::path runtime_dir = fs::path(runtime_lib).parent_path();
+    if (!runtime_dir.empty() && fs::is_directory(runtime_dir, ec)) {
+      link_args.push_back(
+          "-L" + fs::weakly_canonical(runtime_dir, ec).string());
+    }
+  }
+  if (const char* vulkan_sdk = std::getenv("VULKAN_SDK");
+      vulkan_sdk != nullptr && vulkan_sdk[0] != '\0') {
+    std::error_code ec;
+    const fs::path sdk_root(vulkan_sdk);
+    for (const fs::path& sdk_lib :
+         {sdk_root / "lib", sdk_root / "lib64"}) {
+      if (fs::is_directory(sdk_lib, ec)) {
+        link_args.push_back("-L" + sdk_lib.string());
+      }
+    }
+  }
+  {
+    const fs::path exe_dir = get_executable_dir();
+    const fs::path vk_candidates[] = {
+        exe_dir / ".." / "lib" / "vulkan",
+        exe_dir / ".." / ".." / "lib" / "vulkan",
+        exe_dir / ".." / ".." / ".." / "lib" / "vulkan",
+    };
+    for (const fs::path& vk_lib_dir : vk_candidates) {
+      std::error_code ec;
+      if (fs::is_directory(vk_lib_dir, ec)) {
+        link_args.push_back("-L" +
+                            fs::weakly_canonical(vk_lib_dir, ec).string());
+        break;
+      }
+    }
+  }
+
+  for (const auto& lib : options.link_libs) {
+    if (!lib.empty() && (lib[0] == '-' || lib.find('/') != string::npos ||
+                         fs::path(lib).has_extension())) {
+      // `--link-lib=-lfoo`, `--link-lib foo.a`, or a path to an archive.
+      link_args.push_back(lib);
+    } else {
+      link_args.push_back("-l" + lib);
+    }
+  }
+#endif
   for (const auto& extra_arg : options.link_args) {
     link_args.push_back(extra_arg);
   }
