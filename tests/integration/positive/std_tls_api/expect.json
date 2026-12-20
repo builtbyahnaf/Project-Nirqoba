@@ -1,0 +1,16 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "tls_api_ok\n",
+  "servers": [
+    [
+      "{python}",
+      "{repo}/tests/tools/networking/test_servers.py",
+      "--cert-dir",
+      "{repo}/tests/integration/fixtures/networking/certs",
+      "--ready-file",
+      "{ready_file}"
+    ]
+  ],
+  "cwd": "../../../.."
+}

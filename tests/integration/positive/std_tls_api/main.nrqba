@@ -1,0 +1,348 @@
+import fs;
+import list;
+import result;
+import string;
+import text_codec;
+import tls;
+
+string_owned function tls_bytes_text(borrow ptr list.List<uint8> data) {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < (*data).len) {
+        text_codec.append_byte(sb, ((*data).items[i] as int) & 255);
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+// state: 0 = EOF, 1 = data, 2 = error.
+string_owned function tls_chunk_text(
+    result.Result<list.List<uint8>, tls.TlsError> chunk,
+    borrow mut ptr int state
+) {
+    switch (chunk) {
+        case Result.Ok(list.List<uint8> bytes): {
+            if (bytes.len == 0) {
+                (*state) = 0;
+                return "" + "";
+            }
+            (*state) = 1;
+            return tls_bytes_text(&bytes);
+        }
+        case Result.Err(tls.TlsError e): {
+            (*state) = 2;
+            return "" + "";
+        }
+    }
+    (*state) = 2;
+    return "" + "";
+}
+
+bool function expect_rejected(
+    string label,
+    string host,
+    int port,
+    borrow ptr tls.ClientConfig cfg,
+    string expected_name,
+    bool require_detail
+) {
+    let result.Result<tls.TlsStream, tls.TlsError> cr =
+        tls.TlsStream.connect(host, port, cfg);
+    switch (cr) {
+        case Result.Ok(tls.TlsStream s): {
+            print("fail: accepted " + label);
+            s.close();
+            return false;
+        }
+        case Result.Err(tls.TlsError e): {
+            let string_owned name = tls.error_name(e);
+            if (name != expected_name) {
+                print("fail: wrong error for " + label);
+                print(name);
+                return false;
+            }
+            if (require_detail && tls.error_detail(e) == 0) {
+                print("fail: zero detail for " + label);
+                return false;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+int function run_tls_tests(borrow ptr tls.ClientConfig config) {
+    var bool ok = true;
+
+    // Valid custom CA certificate with DNS SAN, IPv4 SAN and IP literal host.
+    let result.Result<tls.TlsStream, tls.TlsError> valid =
+        tls.TlsStream.connect("localhost", 19443, config);
+    switch (valid) {
+        case Result.Ok(tls.TlsStream stream): {
+            var tls.TlsStream s = stream;
+            s.set_read_timeout(3000);
+            s.set_write_timeout(3000);
+            let result.Result<int, tls.TlsError> w = s.write_text(
+                "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            );
+            switch (w) {
+                case Result.Ok(int count): { if (count <= 0) { ok = false; } }
+                case Result.Err(tls.TlsError e): { print("fail: tls write"); ok = false; }
+            }
+            var sb = string_builder.new();
+            var bool eof = false;
+            while (!eof) {
+                var int state = 0;
+                let string_owned part = tls_chunk_text(s.read(1024), &state);
+                if (state == 0) {
+                    eof = true;
+                } else if (state == 1) {
+                    string_builder.append(sb, part);
+                } else {
+                    // A peer that closes without close_notify reports a reset;
+                    // the response bytes already received remain valid.
+                    eof = true;
+                }
+            }
+            let string_owned response = string_builder.build(sb);
+            if (!string.contains(response, "200 OK")) { print("fail: tls status"); ok = false; }
+            if (!string.contains(response, "hello world")) { print("fail: tls body"); ok = false; }
+            s.close();
+            s.close();
+            let result.Result<list.List<uint8>, tls.TlsError> after = s.read(16);
+            switch (after) {
+                case Result.Ok(list.List<uint8> b): { print("fail: tls read after close"); ok = false; }
+                case Result.Err(tls.TlsError e): {
+                    if (tls.error_name(e) != "closed") { print("fail: tls closed name"); ok = false; }
+                }
+            }
+        }
+        case Result.Err(tls.TlsError e): {
+            print("fail: valid tls connect");
+            print(tls.error_name(e));
+            print(tls.error_detail(e));
+            ok = false;
+        }
+    }
+    // Verify IP SAN acceptance separately.
+    let result.Result<tls.TlsStream, tls.TlsError> ip_ok =
+        tls.TlsStream.connect("127.0.0.1", 19443, config);
+    switch (ip_ok) {
+        case Result.Ok(tls.TlsStream s): { s.close(); }
+        case Result.Err(tls.TlsError e): {
+            print("fail: ip san rejected");
+            print(tls.error_name(e));
+            print(tls.error_detail(e));
+            ok = false;
+        }
+    }
+
+    // TLS 1.2 server path with the same verified certificate.
+    let result.Result<tls.TlsStream, tls.TlsError> tls12 =
+        tls.TlsStream.connect("localhost", 19448, config);
+    switch (tls12) {
+        case Result.Ok(tls.TlsStream stream): {
+            var tls.TlsStream s = stream;
+            let result.Result<int, tls.TlsError> w =
+                s.write_text("GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            var sb = string_builder.new();
+            var bool done = false;
+            while (!done) {
+                var int state = 0;
+                let string_owned part = tls_chunk_text(s.read(1024), &state);
+                if (state == 1) { string_builder.append(sb, part); }
+                else { done = true; }
+            }
+            let string_owned response = string_builder.build(sb);
+            if (!string.contains(response, "hello world")) { print("fail: tls12 body"); ok = false; }
+            s.close();
+        }
+        case Result.Err(tls.TlsError e): {
+            print("fail: tls12 connect");
+            print(tls.error_name(e));
+            print(tls.error_detail(e));
+            ok = false;
+        }
+    }
+
+    // Large binary write/read over TLS exercises record splitting.
+    let result.Result<tls.TlsStream, tls.TlsError> big =
+        tls.TlsStream.connect("localhost", 19443, config);
+    switch (big) {
+        case Result.Ok(tls.TlsStream stream): {
+            var tls.TlsStream s = stream;
+            s.set_read_timeout(5000);
+            s.set_write_timeout(5000);
+            let int body_len = 40000;
+            let result.Result<int, tls.TlsError> head = s.write_text(
+                "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 40000\r\nConnection: close\r\n\r\n"
+            );
+            var list.List<uint8> body = list.list_new<uint8>(body_len);
+            var int i = 0;
+            while (i < body_len) {
+                list.list_push<uint8>(&body, (97 + (i % 26)) as uint8);
+                i = i + 1;
+            }
+            let result.Result<int, tls.TlsError> sent = s.write(&body);
+            switch (sent) {
+                case Result.Ok(int count): { if (count != body_len) { print("fail: tls big write"); ok = false; } }
+                case Result.Err(tls.TlsError e): { print("fail: tls big write err"); ok = false; }
+            }
+            var int total = 0;
+            var bool done = false;
+            while (!done) {
+                var int state = 0;
+                let string_owned part = tls_chunk_text(s.read(2048), &state);
+                if (state == 1) { total = total + part.length; }
+                else { done = true; }
+            }
+            if (total < body_len) { print("fail: tls big response length"); ok = false; }
+            s.close();
+        }
+        case Result.Err(tls.TlsError e): { print("fail: tls big connect"); ok = false; }
+    }
+
+    // Verification failures must remain enabled under custom and system trust.
+    if (!expect_rejected("wrong host", "localhost", 19444, config,
+                         "certificate_rejected", true)) { ok = false; }
+    if (!expect_rejected("expired", "localhost", 19445, config,
+                         "certificate_rejected", true)) { ok = false; }
+    if (!expect_rejected("untrusted custom store", "localhost", 19446, config,
+                         "certificate_rejected", true)) { ok = false; }
+    if (!expect_rejected("old protocol", "localhost", 19447, config,
+                         "handshake_failed", true)) { ok = false; }
+    if (!expect_rejected("plain http peer", "localhost", 19180, config,
+                         "handshake_failed", true)) { ok = false; }
+
+    let result.Result<tls.ClientConfig, tls.TlsError> default_made =
+        tls.default_config();
+    switch (default_made) {
+        case Result.Ok(tls.ClientConfig d): {
+            if (d.trust_mode != 0 || d.has_custom_ca) {
+                print("fail: default trust config");
+                ok = false;
+            }
+            if (!expect_rejected("system store without root", "localhost", 19443, &d,
+                                 "certificate_rejected", true)) { ok = false; }
+        }
+        case Result.Err(tls.TlsError e): { print("fail: default config"); ok = false; }
+    }
+
+    // Invalid trust configuration and invalid CA material.
+    let result.Result<tls.ClientConfig, tls.TlsError> empty_ca =
+        tls.custom_ca_config("");
+    switch (empty_ca) {
+        case Result.Ok(tls.ClientConfig c): { print("fail: empty ca accepted"); ok = false; }
+        case Result.Err(tls.TlsError e): {
+            if (tls.error_name(e) != "invalid_configuration") { print("fail: empty ca name"); ok = false; }
+        }
+    }
+    let result.Result<tls.ClientConfig, tls.TlsError> bad_ca_made =
+        tls.custom_ca_config("this is not a certificate");
+    switch (bad_ca_made) {
+        case Result.Ok(tls.ClientConfig b): {
+            if (!expect_rejected("invalid ca material", "localhost", 19443, &b,
+                                 "certificate_rejected", true)) { ok = false; }
+        }
+        case Result.Err(tls.TlsError e): { }
+    }
+    let tls.ClientConfig bad_mode = tls.ClientConfig {
+        connect_timeout_ms: 5000,
+        read_timeout_ms: 5000,
+        write_timeout_ms: 5000,
+        trust_mode: 2,
+        has_custom_ca: true,
+        ca_pem: "" + ""
+    };
+    let result.Result<tls.TlsStream, tls.TlsError> bad_mode_result =
+        tls.TlsStream.connect("localhost", 19443, &bad_mode);
+    switch (bad_mode_result) {
+        case Result.Ok(tls.TlsStream s): { print("fail: invalid trust mode"); ok = false; s.close(); }
+        case Result.Err(tls.TlsError e): {
+            if (tls.error_name(e) != "invalid_configuration") { print("fail: invalid trust mode name"); ok = false; }
+        }
+    }
+    let tls.ClientConfig missing_ca = tls.ClientConfig {
+        connect_timeout_ms: 5000,
+        read_timeout_ms: 5000,
+        write_timeout_ms: 5000,
+        trust_mode: 1,
+        has_custom_ca: false,
+        ca_pem: "" + ""
+    };
+    let result.Result<tls.TlsStream, tls.TlsError> missing_ca_result =
+        tls.TlsStream.connect("localhost", 19443, &missing_ca);
+    switch (missing_ca_result) {
+        case Result.Ok(tls.TlsStream s): { print("fail: custom mode without ca"); ok = false; s.close(); }
+        case Result.Err(tls.TlsError e): {
+            if (tls.error_name(e) != "invalid_configuration") { print("fail: custom mode without ca name"); ok = false; }
+        }
+    }
+    let result.Result<tls.TlsStream, tls.TlsError> bad_host =
+        tls.TlsStream.connect("", 19443, config);
+    switch (bad_host) {
+        case Result.Ok(tls.TlsStream s): { print("fail: empty host tls"); ok = false; }
+        case Result.Err(tls.TlsError e): {
+            if (tls.error_name(e) != "invalid_configuration") { print("fail: empty host tls name"); ok = false; }
+        }
+    }
+    let result.Result<tls.TlsStream, tls.TlsError> bad_port =
+        tls.TlsStream.connect("localhost", 0, config);
+    switch (bad_port) {
+        case Result.Ok(tls.TlsStream s): { print("fail: zero port tls"); ok = false; }
+        case Result.Err(tls.TlsError e): {
+            if (tls.error_name(e) != "invalid_configuration") { print("fail: zero port tls name"); ok = false; }
+        }
+    }
+    let result.Result<tls.TlsStream, tls.TlsError> refused =
+        tls.TlsStream.connect("127.0.0.1", 1, config);
+    switch (refused) {
+        case Result.Ok(tls.TlsStream s): { print("fail: refused tls accepted"); ok = false; }
+        case Result.Err(tls.TlsError e): { }
+    }
+
+    // Repeated handshake/close rounds release TLS contexts and sockets.
+    var int round = 0;
+    while (round < 6) {
+        let result.Result<tls.TlsStream, tls.TlsError> r =
+            tls.TlsStream.connect("localhost", 19443, config);
+        switch (r) {
+            case Result.Ok(tls.TlsStream s): {
+                let result.Result<int, tls.TlsError> w = s.write_text("GET /empty HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+                s.close();
+            }
+            case Result.Err(tls.TlsError e): { ok = false; }
+        }
+        round = round + 1;
+    }
+
+    if (!ok) { return 1; }
+    print("tls_api_ok");
+    return 0;
+}
+
+int function main() {
+    let result.Result<string_owned, int> ca_text =
+        fs.read_text("tests/integration/fixtures/networking/certs/test_ca.pem");
+    switch (ca_text) {
+        case Result.Ok(string_owned ca): {
+            let result.Result<tls.ClientConfig, tls.TlsError> made =
+                tls.custom_ca_config(ca);
+            switch (made) {
+                case Result.Ok(tls.ClientConfig config): {
+                    return run_tls_tests(&config);
+                }
+                case Result.Err(tls.TlsError e): {
+                    print("fail: custom ca config");
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(int e): {
+            print("fail: ca read");
+            print(e);
+            return 1;
+        }
+    }
+    return 1;
+}
