@@ -52,9 +52,6 @@ add_executable(nirqoba_unit_tests
   unit/sync_test.cpp
   unit/channel_test.cpp
   unit/async_sync_test.cpp
-  # unit/socket_test.cpp is excluded while the socket runtime is unlinked: the
-  # test links the socket entry points, so it can only build once that runtime
-  # is part of the build again. The file stays in the tree.
   unit/tir_test.cpp
   unit/lifetime_analysis_test.cpp
   unit/borrow_flow_test.cpp
@@ -65,6 +62,7 @@ add_executable(nirqoba_unit_tests
   unit/temporary_artifact_test.cpp
   unit/runtime_args_test.cpp
   unit/io_test.cpp
+  unit/net_test.cpp
   unit/runtime_buffers_test.cpp
   unit/runtime_shutdown_test.cpp
   unit/scheduler_test.cpp
@@ -84,6 +82,10 @@ add_executable(nirqoba_unit_tests
   unit/audio_shim_test.cpp
   unit/font_shim_test.cpp
 )
+
+if(WIN32)
+  target_sources(nirqoba_unit_tests PRIVATE unit/socket_test.cpp)
+endif()
 
 if(EXISTS "${CMAKE_SOURCE_DIR}/windows_installer/src/installer_safety.h")
   target_sources(nirqoba_unit_tests PRIVATE unit/installer_safety_test.cpp)
