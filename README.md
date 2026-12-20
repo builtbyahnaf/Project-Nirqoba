@@ -12,9 +12,9 @@
 </p>
 
 <p align="center">
-  <strong>Current Release:</strong> <code>1.0-stable</code> &nbsp;|&nbsp;
+  <strong>Current Release:</strong> <code>1.018-beta</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
-  <strong>Verification:</strong> 742/742 Unit Tests &middot; 1,149/1,149 Integration &amp; Memory-Model Tests
+  <strong>Verification:</strong> 752/752 Unit Tests &middot; 1,156/1,156 Integration &amp; Memory-Model Tests
 </p>
 
 <p align="center">
@@ -346,6 +346,7 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md](docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md)**: Single-file, repository-derived reference for AI agents working on the `1.0-stable` compiler, runtime, memory model, stdlib, platform packages, diagnostics, tests and release process. Post-1.0 V2 development is intentionally excluded until the V2 documentation pass.
 - **[docs/system-programming.md](docs/system-programming.md)**: Process, environment, filesystem, path and glob APIs added in V2 Micro-Phase 1 and extended with `io`/`process.run` in Micro-Phase 6.
 - **[docs/io.md](docs/io.md)**: Explicit stdout/stderr APIs, one-shot process execution (`Output`, `SpawnError`, `run`), process-module distribution root cause, Altair integration contract, and platform limitations added in V2 Micro-Phase 6.
+- **[docs/networking.md](docs/networking.md)**: Native IPv4/IPv6 addressing, DNS, TCP, UDP, TLS client verification (Schannel), URL parsing, HTTP/1.1, streaming transfers, memory ownership, security limits, platform status and Altair contract added in V2 Micro-Phase 7.
 - **[docs/serialization.md](docs/serialization.md)**: TOML 1.0.0 and RFC 8259 JSON parsing, document models, serializers, limits and cross-platform contracts added in V2 Micro-Phase 2.
 - **[docs/hashing.md](docs/hashing.md)**: SHA-256 and SHA-512 hashing, incremental and streaming APIs, digest utilities, ownership, security limits, hardware-acceleration investigation and benchmark baseline added in V2 Micro-Phase 3.
 - **[docs/archive.md](docs/archive.md)**: ZIP/TAR archive reader and writer APIs, metadata, defensive extraction, overwrite policy, limits and error codes added in V2 Micro-Phase 4.

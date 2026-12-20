@@ -106,3 +106,71 @@ accessors. Exact binary output including NUL is available through
 for a separate Altair task is documented in `docs/io.md` section 4; Altair was
 not modified, no build graph or shell engine was added, and Phase 4 archive,
 compression, and import-resolution work was preserved.
+
+## Networking, TLS, URL and HTTP (Micro-Phase 7 gaps and deferred work)
+
+**Status:** implemented and tested on Windows x64 in `1.018-beta`. The items
+below are not complete and must not be reported as supported.
+
+### Platform coverage
+
+- **Linux backend unvalidated:** `runtime/src/net_linux.cpp` implements POSIX
+  DNS, TCP, listeners, UDP and the legacy socket ABI, but it was not compiled
+  or run on this Windows-only host. Build and run the unit, integration
+  (including all `std_http_*`, `std_net_api`, `std_tls_api`), memory-model and
+  benchmark suites on Linux before claiming support. Verify CMake sources and
+  `-lpthread`/POSIX feature flags as needed.
+- **macOS backend missing:** no Darwin implementation of the portable network
+  ABI exists, and the POSIX file has not been validated for macOS. Implement a
+  native backend (and TLS via Secure Transport or another native facility with
+  verification on by default) before claiming macOS support.
+- **POSIX TLS unsupported:** `net_linux.cpp` returns `nrq_tls_supported() == 0`
+  and `NRQ_NET_ERR_UNSUPPORTED` for TLS. Implement a native verified TLS backend
+  (with system trust store and custom-CA-only mode, chain + hostname
+  verification, TLS 1.2/1.3 minimum, no insecure toggle) and validate it with
+  the existing TLS/HTTPS fixtures before enabling TLS on POSIX.
+
+### Protocol and API limitations
+
+- **Blocking-only, no cancellation:** all DNS, connect, read, write, TLS and
+  HTTP operations are blocking. There is no async runtime integration or
+  cancellation token. Add cancellation/async support only with a defined
+  ownership and shutdown model.
+- **DNS timeout granularity:** resolver calls are synchronous and bounded only
+  by OS resolver behavior; connect/read/write timeouts do not cancel an
+  in-progress DNS lookup. Add interruptible resolution or document a supported
+  timeout strategy if required.
+- **HTTP scope:** HTTP/1.1 only. No HTTP/2, HTTP/3, WebSocket upgrade, proxy
+  support, authentication helpers, cookies, content decompression, or request
+  transfer encoding (client chunked upload). Only `Connection: close`, one
+  connection per request; no keep-alive reuse or connection pooling.
+- **Interim responses:** 1xx responses (including `100 Continue`) are rejected
+  as `ProtocolError`. Support or configurable handling is deferred.
+- **TLS revocation and hardening:** the Windows chain policy does not enable
+  online CRL/OCSP revocation checks; no certificate pinning or client
+  certificates are supported. Add revocation policy and optional pinning only
+  as explicit, verification-preserving APIs.
+- **Default trust configuration:** system trust behavior is documented for
+  Windows only. TLS `ClientConfig` contains owned `ca_pem` text and must be
+  passed by borrow; copying it by value aliases the owned buffer.
+- **UDP datagram limits:** best-effort only; no reliability/order guarantees.
+  Oversized receive payload behavior differs by platform (Windows reports an
+  I/O error). Document or normalize platform behavior if portable truncation
+  reporting is needed.
+- **HTTP limits/error detail:** `Request.create` currently returns
+  `InvalidUrl(0)` rather than preserving the specific `url.UrlError`. Preserve
+  detailed URL error codes in a future revision if callers need them.
+- **Altair:** not implemented. Only the reusable HTTP/streaming/TLS foundation
+  and integration contract in `docs/networking.md` are provided; registry,
+  retries/resume, checksum/signature policy, concurrency and packaging remain
+  future work.
+- **Security assurance:** tests cover controlled local servers and malformed
+  responses, but there is no fuzzing campaign, long-duration stress test, or
+  third-party interoperability matrix yet. Add fuzzing for URL/HTTP parsers and
+  broader negative tests before relying on the stack for hostile networks.
+- **Benchmark validation:** loopback benchmark numbers are single-machine
+  observations with Python test servers and show large run-to-run variance on
+  this host (for example TCP large echo 685 vs 648 MiB/s across two
+  `1.018-beta` runs, and an earlier idle-host run reported 1,045 MiB/s). Use
+  repeated runs or medians and validate on other platforms before quoting
+  performance claims.
