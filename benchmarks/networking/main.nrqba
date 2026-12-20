@@ -1,0 +1,457 @@
+import fs;
+import http;
+import list;
+import net;
+import result;
+import string;
+import time;
+import tls;
+
+// Local-only networking benchmark. It uses controlled loopback endpoints:
+// raw TCP echo (127.0.0.1:19200), UDP echo (127.0.0.1:19201), HTTP test
+// server (127.0.0.1:19180) and verified HTTPS test server (localhost:19443).
+// Metrics are printed as name/value pairs on separate lines for the runner.
+
+extern "C" __cdecl uint64 function nrq_system_used_bytes();
+
+void function emit(string name, int64 value) {
+    print(name);
+    print(value);
+}
+
+list.List<uint8> function make_payload(int size) {
+    var list.List<uint8> out = list.list_new<uint8>(size);
+    var int i = 0;
+    while (i < size) {
+        list.list_push<uint8>(&out, ((i * 31 + 17) % 251) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+bool function read_exact(borrow mut ptr net.TcpStream stream, int want) {
+    var int got = 0;
+    while (got < want) {
+        let result.Result<list.List<uint8>, net.NetError> piece =
+            (*stream).read(want - got);
+        switch (piece) {
+            case Result.Ok(list.List<uint8> data): {
+                if (data.len == 0) { return false; }
+                got = got + data.len;
+            }
+            case Result.Err(net.NetError e): { return false; }
+        }
+    }
+    return true;
+}
+
+bool function write_and_read(
+    borrow mut ptr net.TcpStream stream,
+    borrow ptr list.List<uint8> payload
+) {
+    let result.Result<int, net.NetError> wrote = (*stream).write(payload);
+    switch (wrote) {
+        case Result.Ok(int count): {
+            if (count != (*payload).len) { return false; }
+        }
+        case Result.Err(net.NetError e): { return false; }
+    }
+    return read_exact(stream, (*payload).len);
+}
+
+int64 function tcp_echo_us(int chunk_size, int rounds) {
+    let result.Result<net.TcpStream, net.NetError> connected =
+        net.TcpStream.connect("127.0.0.1", 19200, 5000);
+    switch (connected) {
+        case Result.Ok(net.TcpStream stream): {
+            var net.TcpStream s = stream;
+            s.set_read_timeout(10000);
+            s.set_write_timeout(10000);
+            let list.List<uint8> payload = make_payload(chunk_size);
+            let int64 start = time.monotonic_us();
+            var bool ok = true;
+            var int i = 0;
+            while (i < rounds && ok) {
+                if (!write_and_read(&s, &payload)) { ok = false; }
+                i = i + 1;
+            }
+            let int64 elapsed = time.monotonic_us() - start;
+            s.close();
+            if (!ok) { return 0 - 1; }
+            return elapsed;
+        }
+        case Result.Err(net.NetError e): { return 0 - 1; }
+    }
+    return 0 - 1;
+}
+
+int64 function udp_echo_us(int payload_size, int rounds) {
+    let result.Result<net.UdpSocket, net.NetError> opened = net.UdpSocket.open(4);
+    switch (opened) {
+        case Result.Ok(net.UdpSocket socket_value): {
+            var net.UdpSocket sock = socket_value;
+            let list.List<uint8> payload = make_payload(payload_size);
+            let int64 start = time.monotonic_us();
+            var bool ok = true;
+            var int i = 0;
+            while (i < rounds && ok) {
+                let result.Result<int, net.NetError> sent =
+                    sock.send_to("127.0.0.1", 19201, &payload, 5000);
+                switch (sent) {
+                    case Result.Ok(int count): {
+                        if (count != payload_size) { ok = false; }
+                    }
+                    case Result.Err(net.NetError e): { ok = false; }
+                }
+                if (ok) {
+                    let result.Result<net.UdpDatagram, net.NetError> got =
+                        sock.receive_from(65535, 5000);
+                    switch (got) {
+                        case Result.Ok(net.UdpDatagram datagram): {
+                            if (datagram.data.len != payload_size) { ok = false; }
+                        }
+                        case Result.Err(net.NetError e): { ok = false; }
+                    }
+                }
+                i = i + 1;
+            }
+            let int64 elapsed = time.monotonic_us() - start;
+            sock.close();
+            if (!ok) { return 0 - 1; }
+            return elapsed;
+        }
+        case Result.Err(net.NetError e): { return 0 - 1; }
+    }
+    return 0 - 1;
+}
+
+bool function tls_handshake_once(borrow ptr tls.ClientConfig config) {
+    let result.Result<tls.TlsStream, tls.TlsError> connected =
+        tls.TlsStream.connect("127.0.0.1", 19443, config);
+    switch (connected) {
+        case Result.Ok(tls.TlsStream stream): {
+            var tls.TlsStream s = stream;
+            s.set_read_timeout(5000);
+            s.set_write_timeout(5000);
+            let result.Result<int, tls.TlsError> wrote = s.write_text(
+                "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            );
+            var bool ok = false;
+            switch (wrote) {
+                case Result.Ok(int count): { ok = count > 0; }
+                case Result.Err(tls.TlsError e): { ok = false; }
+            }
+            s.close();
+            return ok;
+        }
+        case Result.Err(tls.TlsError e): { return false; }
+    }
+    return false;
+}
+
+int64 function tls_handshake_us(int rounds) {
+    let result.Result<string_owned, int> ca_text =
+        fs.read_text("tests/integration/fixtures/networking/certs/test_ca.pem");
+    switch (ca_text) {
+        case Result.Ok(string_owned ca): {
+            let result.Result<tls.ClientConfig, tls.TlsError> made =
+                tls.custom_ca_config(ca);
+            switch (made) {
+                case Result.Ok(tls.ClientConfig config): {
+                    let int64 start = time.monotonic_us();
+                    var bool ok = true;
+                    var int i = 0;
+                    while (i < rounds && ok) {
+                        if (!tls_handshake_once(&config)) { ok = false; }
+                        i = i + 1;
+                    }
+                    let int64 elapsed = time.monotonic_us() - start;
+                    if (!ok) { return 0 - 1; }
+                    return elapsed;
+                }
+                case Result.Err(tls.TlsError e): { return 0 - 1; }
+            }
+        }
+        case Result.Err(int code): { return 0 - 1; }
+    }
+    return 0 - 1;
+}
+
+result.Result<http.Response, http.HttpError> function http_get_with(
+    borrow ptr http.Client client,
+    string target
+) {
+    let result.Result<http.Request, http.HttpError> made =
+        http.request_create("GET", target);
+    switch (made) {
+        case Result.Ok(http.Request req): { return client.send(&req); }
+        case Result.Err(http.HttpError e): { return result.err(e); }
+    }
+    return result.err(http.HttpError.InvalidArgument);
+}
+
+int64 function http_get_us(borrow ptr http.Client client, string target, int rounds) {
+    let int64 start = time.monotonic_us();
+    var bool ok = true;
+    var int i = 0;
+    while (i < rounds && ok) {
+        let result.Result<http.Response, http.HttpError> got =
+            http_get_with(client, target);
+        switch (got) {
+            case Result.Ok(http.Response r): {
+                if (r.status != 200 || r.text() != "hello world") { ok = false; }
+            }
+            case Result.Err(http.HttpError e): { ok = false; }
+        }
+        i = i + 1;
+    }
+    let int64 elapsed = time.monotonic_us() - start;
+    if (!ok) { return 0 - 1; }
+    return elapsed;
+}
+
+bool function create_upload_file(string path, string chunk, int chunk_count) {
+    let int flags = fs.open_write() | fs.open_create() | fs.open_truncate();
+    let result.Result<fs.File, int> opened = fs.File.open(path, flags);
+    switch (opened) {
+        case Result.Ok(fs.File file_value): {
+            var fs.File file = file_value;
+            var bool ok = true;
+            var int i = 0;
+            while (i < chunk_count && ok) {
+                let result.Result<int, int> wrote = file.write_text(chunk);
+                switch (wrote) {
+                    case Result.Ok(int count): {
+                        if (count != chunk.length) { ok = false; }
+                    }
+                    case Result.Err(int code): { ok = false; }
+                }
+                i = i + 1;
+            }
+            file.close();
+            return ok;
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+string_owned function temp_dir_text() {
+    let result.Result<string_owned, int> tmp = fs.temp_dir();
+    switch (tmp) {
+        case Result.Ok(string_owned value): { return value; }
+        case Result.Err(int code): { return "" + ""; }
+    }
+    return "" + "";
+}
+
+int64 function download_once(borrow ptr http.Client client, string path, int size) {
+    let result.Result<http.Request, http.HttpError> made =
+        http.request_create("GET", "http://127.0.0.1:19180/large?size=" + string.from_int(size));
+    switch (made) {
+        case Result.Ok(http.Request req): {
+            let int64 start = time.monotonic_us();
+            let result.Result<http.DownloadResult, http.HttpError> dl =
+                http.download_to_file(&req, client, path);
+            let int64 elapsed = time.monotonic_us() - start;
+            switch (dl) {
+                case Result.Ok(http.DownloadResult d): {
+                    if (d.bytes_written != (size as int64)) { return 0 - 1; }
+                    return elapsed;
+                }
+                case Result.Err(http.HttpError e): { return 0 - 1; }
+            }
+        }
+        case Result.Err(http.HttpError e): { return 0 - 1; }
+    }
+    return 0 - 1;
+}
+
+int64 function stream_memory_probe(borrow ptr http.Client client, int size, borrow mut ptr uint64 peak_out) {
+    let result.Result<http.Request, http.HttpError> made =
+        http.request_create("GET", "http://127.0.0.1:19180/large?size=" + string.from_int(size));
+    var uint64 peak = nrq_system_used_bytes();
+    (*peak_out) = peak;
+    switch (made) {
+        case Result.Ok(http.Request req): {
+            let result.Result<http.HttpStream, http.HttpError> opened = http.open_with_client(&req, client);
+            switch (opened) {
+                case Result.Ok(http.HttpStream stream): {
+                    var int64 total = 0 as int64;
+                    var bool failed = false;
+                    while (!stream.is_complete() && !failed) {
+                        let result.Result<list.List<uint8>, http.HttpError> piece =
+                            stream.read_chunk(16384);
+                        switch (piece) {
+                            case Result.Ok(list.List<uint8> data): {
+                                total = total + (data.len as int64);
+                                let uint64 now_used = nrq_system_used_bytes();
+                                if (now_used > peak) { peak = now_used; }
+                            }
+                            case Result.Err(http.HttpError e): { failed = true; }
+                        }
+                    }
+                    stream.finish();
+                    (*peak_out) = peak;
+                    if (failed || total != (size as int64)) { return 0 - 1; }
+                    return total;
+                }
+                case Result.Err(http.HttpError e): { return 0 - 1; }
+            }
+        }
+        case Result.Err(http.HttpError e): { return 0 - 1; }
+    }
+    return 0 - 1;
+}
+
+int function main() {
+    // Warm up the HTTP/TLS path without recording it.
+    let result.Result<http.Response, http.HttpError> warm_http =
+        http.get("http://127.0.0.1:19180/hello");
+    var bool warm_ok = false;
+    switch (warm_http) {
+        case Result.Ok(http.Response r): { warm_ok = r.status == 200; }
+        case Result.Err(http.HttpError e): { warm_ok = false; }
+    }
+
+    let int64 tcp_small_us = tcp_echo_us(64, 500);
+    let int64 tcp_large_us = tcp_echo_us(65536, 16);
+    let int64 tcp_streamed_us = tcp_echo_us(65536, 64);
+    let int64 udp_us = udp_echo_us(1200, 2000);
+    let int64 tls_us = tls_handshake_us(20);
+
+    var int64 http_us = 0 - 1;
+    var int64 https_us = 0 - 1;
+    let http.Client plain_client = http.Client.create();
+    http_us = http_get_us(&plain_client, "http://127.0.0.1:19180/hello", 100);
+
+    let result.Result<string_owned, int> ca_text =
+        fs.read_text("tests/integration/fixtures/networking/certs/test_ca.pem");
+    switch (ca_text) {
+        case Result.Ok(string_owned ca): {
+            let result.Result<http.Client, http.HttpError> made =
+                http.Client.create_with_custom_ca(ca);
+            switch (made) {
+                case Result.Ok(http.Client secure_client): {
+                    https_us = http_get_us(&secure_client, "https://127.0.0.1:19443/hello", 20);
+                }
+                case Result.Err(http.HttpError e): { https_us = 0 - 1; }
+            }
+        }
+        case Result.Err(int code): { https_us = 0 - 1; }
+    }
+
+    let string_owned temp = temp_dir_text();
+    let string_owned download_path = temp + "/nirqoba_netbench_download.bin";
+    let string_owned upload_path = temp + "/nirqoba_netbench_upload.bin";
+    let int download_size = 4194304;
+    let int upload_size = 4194304;
+
+    let uint64 download_ws_before = nrq_system_used_bytes();
+    let int64 download_us = download_once(&plain_client, download_path, download_size);
+    let uint64 download_ws_after = nrq_system_used_bytes();
+
+    var uint64 stream_peak = 0 as uint64;
+    let uint64 stream_ws_before = nrq_system_used_bytes();
+    let int64 stream_bytes = stream_memory_probe(&plain_client, download_size, &stream_peak);
+    let uint64 stream_ws_after = nrq_system_used_bytes();
+
+    var bool upload_setup_ok = false;
+    var sb = string_builder.new();
+    var int ci = 0;
+    while (ci < 4096) {
+        string_builder.append(sb, "0123456789ABCDEF");
+        ci = ci + 1;
+    }
+    let string_owned upload_chunk = string_builder.build(sb);
+    upload_setup_ok = create_upload_file(upload_path, upload_chunk, 64);
+    var int64 upload_us = 0 - 1;
+    var uint64 upload_ws_before = nrq_system_used_bytes();
+    var uint64 upload_ws_after = upload_ws_before;
+    // Only the send is timed; request setup and status checks stay outside the timer.
+    let result.Result<http.Request, http.HttpError> up_req =
+        http.request_create("POST", "http://127.0.0.1:19180/sink");
+    switch (up_req) {
+        case Result.Ok(http.Request req): {
+            var http.Request request = req;
+            request.set_header("Content-Type", "application/octet-stream");
+            let result.Result<bool, http.HttpError> setf = request.set_body_file(upload_path);
+            switch (setf) {
+                case Result.Ok(bool value): {
+                    upload_ws_before = nrq_system_used_bytes();
+                    let int64 start = time.monotonic_us();
+                    let result.Result<http.Response, http.HttpError> sent = plain_client.send(&request);
+                    let int64 elapsed = time.monotonic_us() - start;
+                    upload_ws_after = nrq_system_used_bytes();
+                    switch (sent) {
+                        case Result.Ok(http.Response response): {
+                            if (response.status == 200 && response.text() == "sunk") {
+                                upload_us = elapsed;
+                            }
+                        }
+                        case Result.Err(http.HttpError e): { upload_us = 0 - 1; }
+                    }
+                }
+                case Result.Err(http.HttpError e): { upload_us = 0 - 1; }
+            }
+        }
+        case Result.Err(http.HttpError e): { upload_us = 0 - 1; }
+    }
+
+    let result.Result<int64, int> downloaded_size = fs.file_size(download_path);
+    var bool download_file_size_ok = false;
+    switch (downloaded_size) {
+        case Result.Ok(int64 size): { download_file_size_ok = size == (download_size as int64); }
+        case Result.Err(int code): { download_file_size_ok = false; }
+    }
+    let result.Result<bool, int> rm1 = fs.remove_file(download_path);
+    let result.Result<bool, int> rm2 = fs.remove_file(upload_path);
+    var bool removed_ok = false;
+    switch (rm1) {
+        case Result.Ok(bool value): { removed_ok = !fs.exists(download_path); }
+        case Result.Err(int code): { removed_ok = false; }
+    }
+    switch (rm2) {
+        case Result.Ok(bool value): {
+            if (fs.exists(upload_path)) { removed_ok = false; }
+        }
+        case Result.Err(int code): { removed_ok = false; }
+    }
+
+    emit("warm_ok", warm_ok ? 1 : 0);
+    emit("tcp_small_rounds", 500);
+    emit("tcp_small_payload_bytes", 64);
+    emit("tcp_small_total_us", tcp_small_us);
+    emit("tcp_large_bytes", 1048576);
+    emit("tcp_large_total_us", tcp_large_us);
+    emit("tcp_streamed_bytes", 4194304);
+    emit("tcp_streamed_chunks", 64);
+    emit("tcp_streamed_chunk_bytes", 65536);
+    emit("tcp_streamed_total_us", tcp_streamed_us);
+    emit("udp_datagrams", 2000);
+    emit("udp_payload_bytes", 1200);
+    emit("udp_total_us", udp_us);
+    emit("tls_handshakes", 20);
+    emit("tls_handshake_total_us", tls_us);
+    emit("http_requests", 100);
+    emit("http_request_total_us", http_us);
+    emit("https_requests", 20);
+    emit("https_request_total_us", https_us);
+    emit("download_bytes", download_size);
+    emit("download_total_us", download_us);
+    emit("download_ws_before", download_ws_before as int64);
+    emit("download_ws_after", download_ws_after as int64);
+    emit("download_file_size_ok", download_file_size_ok ? 1 : 0);
+    emit("stream_mem_bytes", stream_bytes);
+    emit("stream_mem_ws_before", stream_ws_before as int64);
+    emit("stream_mem_ws_peak", stream_peak as int64);
+    emit("stream_mem_ws_after", stream_ws_after as int64);
+    emit("upload_bytes", upload_size);
+    emit("upload_setup_ok", upload_setup_ok ? 1 : 0);
+    emit("upload_total_us", upload_us);
+    emit("upload_ws_before", upload_ws_before as int64);
+    emit("upload_ws_after", upload_ws_after as int64);
+    emit("cleanup_ok", removed_ok ? 1 : 0);
+    emit("benchmark_done", 1);
+    return 0;
+}
