@@ -1,0 +1,231 @@
+import fs;
+import http;
+import list;
+import net;
+import result;
+import string;
+import tls;
+
+string_owned function temp_dir_text() {
+    let result.Result<string_owned, int> tmp = fs.temp_dir();
+    switch (tmp) {
+        case Result.Ok(string_owned value): { return value; }
+        case Result.Err(int code): { return "" + ""; }
+    }
+    return "" + "";
+}
+
+bool function net_once() {
+    let result.Result<net.TcpStream, net.NetError> connected =
+        net.TcpStream.connect("127.0.0.1", 19180, 3000);
+    switch (connected) {
+        case Result.Ok(net.TcpStream stream): {
+            var net.TcpStream s = stream;
+            let result.Result<int, net.NetError> written = s.write_text(
+                "GET /hello HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            );
+            var bool wrote = false;
+            switch (written) {
+                case Result.Ok(int count): { wrote = count > 0; }
+                case Result.Err(net.NetError e): { wrote = false; }
+            }
+            let result.Result<list.List<uint8>, net.NetError> got = s.read(512);
+            var bool read_ok = false;
+            switch (got) {
+                case Result.Ok(list.List<uint8> data): { read_ok = data.len > 0; }
+                case Result.Err(net.NetError e): { read_ok = false; }
+            }
+            s.close();
+            return wrote && read_ok;
+        }
+        case Result.Err(net.NetError e): { return false; }
+    }
+    return false;
+}
+
+bool function net_rounds() {
+    var bool ok = true;
+    var int i = 0;
+    while (i < 3) {
+        if (!net_once()) { ok = false; }
+        i = i + 1;
+    }
+    return ok;
+}
+
+bool function tls_round_once(borrow ptr tls.ClientConfig config) {
+    let result.Result<tls.TlsStream, tls.TlsError> connected =
+        tls.TlsStream.connect("localhost", 19443, config);
+    switch (connected) {
+        case Result.Ok(tls.TlsStream stream): {
+            var tls.TlsStream s = stream;
+            let result.Result<int, tls.TlsError> written = s.write_text(
+                "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            );
+            var bool wrote = false;
+            switch (written) {
+                case Result.Ok(int count): { wrote = count > 0; }
+                case Result.Err(tls.TlsError e): { wrote = false; }
+            }
+            var bool read_ok = false;
+            var int rounds = 0;
+            while (rounds < 4 && !read_ok) {
+                let result.Result<list.List<uint8>, tls.TlsError> got = s.read(512);
+                switch (got) {
+                    case Result.Ok(list.List<uint8> data): {
+                        if (data.len > 0) { read_ok = true; }
+                        else { rounds = 4; }
+                    }
+                    case Result.Err(tls.TlsError e): { rounds = 4; }
+                }
+                rounds = rounds + 1;
+            }
+            s.close();
+            return wrote && read_ok;
+        }
+        case Result.Err(tls.TlsError e): { return false; }
+    }
+    return false;
+}
+
+bool function tls_rounds() {
+    let result.Result<string_owned, int> ca_text =
+        fs.read_text("tests/integration/fixtures/networking/certs/test_ca.pem");
+    switch (ca_text) {
+        case Result.Ok(string_owned ca): {
+            let result.Result<tls.ClientConfig, tls.TlsError> made =
+                tls.custom_ca_config(ca);
+            switch (made) {
+                case Result.Ok(tls.ClientConfig config): {
+                    var bool ok = true;
+                    var int i = 0;
+                    while (i < 3) {
+                        if (!tls_round_once(&config)) { ok = false; }
+                        i = i + 1;
+                    }
+                    return ok;
+                }
+                case Result.Err(tls.TlsError e): { return false; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function http_get_once() {
+    let result.Result<http.Response, http.HttpError> hello =
+        http.get("http://127.0.0.1:19180/hello");
+    switch (hello) {
+        case Result.Ok(http.Response r): {
+            return r.status == 200 && r.text() == "hello world";
+        }
+        case Result.Err(http.HttpError e): { return false; }
+    }
+    return false;
+}
+
+bool function http_stream_once() {
+    let result.Result<http.Request, http.HttpError> made =
+        http.request_create("GET", "http://127.0.0.1:19180/large-chunked?size=8192");
+    switch (made) {
+        case Result.Ok(http.Request req): {
+            let result.Result<http.HttpStream, http.HttpError> opened = http.open(&req);
+            switch (opened) {
+                case Result.Ok(http.HttpStream stream): {
+                    var int total = 0;
+                    var bool failed = false;
+                    while (!stream.is_complete() && !failed) {
+                        let result.Result<list.List<uint8>, http.HttpError> piece =
+                            stream.read_chunk(2048);
+                        switch (piece) {
+                            case Result.Ok(list.List<uint8> data): { total = total + data.len; }
+                            case Result.Err(http.HttpError e): { failed = true; }
+                        }
+                    }
+                    stream.finish();
+                    return !failed && total == 8192;
+                }
+                case Result.Err(http.HttpError e): { return false; }
+            }
+        }
+        case Result.Err(http.HttpError e): { return false; }
+    }
+    return false;
+}
+
+bool function http_download_once(string download_path) {
+    let result.Result<http.Request, http.HttpError> made =
+        http.request_create("GET", "http://127.0.0.1:19180/large?size=16384");
+    switch (made) {
+        case Result.Ok(http.Request req): {
+            let http.Client client = http.Client.create();
+            let result.Result<http.DownloadResult, http.HttpError> dl =
+                http.download_to_file(&req, &client, download_path);
+            var bool ok = false;
+            switch (dl) {
+                case Result.Ok(http.DownloadResult d): {
+                    ok = d.bytes_written == (16384 as int64);
+                }
+                case Result.Err(http.HttpError e): { ok = false; }
+            }
+            fs.remove_file(download_path);
+            return ok;
+        }
+        case Result.Err(http.HttpError e): { return false; }
+    }
+    return false;
+}
+
+bool function http_upload_once(string upload_path) {
+    let result.Result<http.Response, http.HttpError> uploaded =
+        http.upload_file("POST", "http://127.0.0.1:19180/echo", upload_path, "x-test/upload");
+    switch (uploaded) {
+        case Result.Ok(http.Response response): {
+            let bool ok = response.status == 200 && response.length() > 0;
+            return ok;
+        }
+        case Result.Err(http.HttpError e): { return false; }
+    }
+    return false;
+}
+
+bool function http_rounds() {
+    let string_owned temp = temp_dir_text();
+    if (temp.length == 0) { return false; }
+    let string_owned upload_path = temp + "/nirqoba_mem_http_upload.bin";
+    let string_owned download_path = temp + "/nirqoba_mem_http_download.bin";
+    let result.Result<bool, int> made = fs.write_text(upload_path, "upload-round-payload");
+    var bool prepared = false;
+    switch (made) {
+        case Result.Ok(bool value): { prepared = value; }
+        case Result.Err(int code): { prepared = false; }
+    }
+    if (!prepared) {
+        fs.remove_file(upload_path);
+        return false;
+    }
+    var bool ok = true;
+    var int i = 0;
+    while (i < 3) {
+        if (!http_get_once()) { ok = false; }
+        if (!http_stream_once()) { ok = false; }
+        if (!http_download_once(download_path)) { ok = false; }
+        if (!http_upload_once(upload_path)) { ok = false; }
+        i = i + 1;
+    }
+    fs.remove_file(upload_path);
+    fs.remove_file(download_path);
+    return ok;
+}
+
+int function main() {
+    let bool net_ok = net_rounds();
+    let bool tls_ok = tls_rounds();
+    let bool http_ok = http_rounds();
+    print(net_ok);
+    print(tls_ok);
+    print(http_ok);
+    print(file.text_live_count());
+    return 0;
+}
