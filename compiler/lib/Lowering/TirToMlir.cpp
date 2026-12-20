@@ -6973,7 +6973,10 @@ class FunctionTranslator {
             // own copy. The C ABI is the one the declaration describes, so the
             // argument is coerced to that shape here: the bytes are copied
             // through a slot and read back as the ABI's value, which is the same
-            // value in the same layout.
+            // value in the same layout. The System V AMD64 ABI used on Linux
+            // classifies aggregates directly from their fields instead, so this
+            // coercion applies only when targeting Windows.
+#ifdef _WIN32
             if (described && op.external_parameter_types[index].is_struct() &&
                 op.external_parameter_types[index].is_repr_c() &&
                 mlir::isa<mlir::LLVM::LLVMStructType>(args[index].getType())) {
@@ -7006,6 +7009,7 @@ class FunctionTranslator {
               if (is_fixed_param) abi_fixed_param_count = abi_parameter_types.size();
               continue;
             }
+#endif
             mlir::Type target = described
                 ? tir_type_to_mlir(op.external_parameter_types[index], ctx_, builder_)
                 : mlir::Type{};

@@ -8,6 +8,8 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace nirq {
@@ -21,7 +23,7 @@ unsigned long process_id() {
 #ifdef _WIN32
   return static_cast<unsigned long>(GetCurrentProcessId());
 #else
-  return 0;
+  return static_cast<unsigned long>(::getpid());
 #endif
 }
 }  // namespace
@@ -187,10 +189,8 @@ bool TemporaryArtifact::publish() {
     return false;
   }
 #else
-  if (fs::exists(final_path_, error)) {
-    fs::remove(final_path_, error);
-    if (error) return false;
-  }
+  // POSIX rename(2) atomically replaces an existing regular file, so publishing
+  // never opens a window in which the destination is absent.
   fs::rename(staged_path_, final_path_, error);
   if (error) return false;
 #endif
@@ -254,6 +254,16 @@ bool ArtifactTransaction::prepare_backup(Entry& entry) {
     entry.had_previous = true;
     return true;
   }
+#else
+  // POSIX hard links preserve the previous artifact without duplicating its
+  // bytes; filesystems without hard links fall back to the copy below.
+  error.clear();
+  fs::create_hard_link(final_path, entry.backup_path, error);
+  if (!error) {
+    entry.had_previous = true;
+    return true;
+  }
+  error.clear();
 #endif
   if (!fs::copy_file(final_path, entry.backup_path,
                      fs::copy_options::overwrite_existing, error) ||

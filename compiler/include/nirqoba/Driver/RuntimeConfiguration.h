@@ -48,8 +48,13 @@ constexpr const char* runtime_abi_symbol(RuntimeConfiguration configuration) {
 // The library file the driver links, resolved through the same search paths for
 // both configurations.
 constexpr const char* runtime_library_name(RuntimeConfiguration configuration) {
+#ifdef _WIN32
   return is_development(configuration) ? "nirqoba_runtime_debug.lib"
                                        : "nirqoba_runtime.lib";
+#else
+  return is_development(configuration) ? "libnirqoba_runtime_debug.a"
+                                       : "libnirqoba_runtime.a";
+#endif
 }
 
 // The CMake target that produces `runtime_library_name`. Spelled here so the

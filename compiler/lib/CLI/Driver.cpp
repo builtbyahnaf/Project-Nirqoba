@@ -407,8 +407,13 @@ static int run_project_tests(const ProjectGraph& project,
 
     PipelineOptions pipe_opts = base_pipeline_options(options);
     pipe_opts.source_paths = {test.string()};
+#ifdef _WIN32
     pipe_opts.output_path = (out_directory / (artifact + ".exe")).string();
     pipe_opts.obj_path = (out_directory / (artifact + ".obj")).string();
+#else
+    pipe_opts.output_path = (out_directory / artifact).string();
+    pipe_opts.obj_path = (out_directory / (artifact + ".o")).string();
+#endif
     pipe_opts.emit = EmitKind::Exe;
 
     DiagnosticEngine diag;
@@ -1073,9 +1078,17 @@ int run_driver(int argc, const char* const* argv) {
   string output_file = options.output_path;
   if (output_file.empty()) {
     if (options.emit == EmitKind::Obj) {
+#ifdef _WIN32
       output_file = (out_directory / (stem + ".obj")).string();
+#else
+      output_file = (out_directory / (stem + ".o")).string();
+#endif
     } else {
+#ifdef _WIN32
       output_file = (out_directory / (stem + ".exe")).string();
+#else
+      output_file = (out_directory / stem).string();
+#endif
     }
   }
 
@@ -1099,7 +1112,11 @@ int run_driver(int argc, const char* const* argv) {
 
   const fs::path object_directory =
       output_parent.empty() ? fs::path(".") : output_parent;
+#ifdef _WIN32
   string obj_file = (object_directory / (stem + ".obj")).string();
+#else
+  string obj_file = (object_directory / (stem + ".o")).string();
+#endif
 
   // `run` owns its executable and object only for the duration of the run.
   // `build` owns them as outputs, but stages each one so a failed compile or
