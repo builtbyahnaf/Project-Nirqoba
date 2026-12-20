@@ -1,0 +1,298 @@
+import fs;
+import http;
+import result;
+import string;
+
+string_owned function load_ca() {
+    let result.Result<string_owned, int> text =
+        fs.read_text("tests/integration/fixtures/networking/certs/test_ca.pem");
+    switch (text) {
+        case Result.Ok(string_owned value): { return value; }
+        case Result.Err(int code): { return "" + ""; }
+    }
+    return "" + "";
+}
+
+result.Result<http.Response, http.HttpError> function send_req(
+    borrow ptr http.Client client,
+    string method,
+    string target,
+    string header_name,
+    string header_value,
+    string body_text
+) {
+    let result.Result<http.Request, http.HttpError> made =
+        http.request_create(method, target);
+    switch (made) {
+        case Result.Ok(http.Request req): {
+            var http.Request request = req;
+            if (header_name.length > 0) {
+                let result.Result<bool, http.HttpError> h =
+                    request.set_header(header_name, header_value);
+                switch (h) {
+                    case Result.Ok(bool value): { }
+                    case Result.Err(http.HttpError e): { return result.err(e); }
+                }
+            }
+            if (body_text.length > 0) {
+                let result.Result<bool, http.HttpError> b =
+                    request.set_body_text(body_text);
+                switch (b) {
+                    case Result.Ok(bool value): { }
+                    case Result.Err(http.HttpError e): { return result.err(e); }
+                }
+            }
+            return client.send(&request);
+        }
+        case Result.Err(http.HttpError e): { return result.err(e); }
+    }
+    return result.err(http.HttpError.InvalidArgument);
+}
+
+bool function expect_rejected(
+    borrow ptr http.Client client,
+    string label,
+    string target,
+    string expected_name
+) {
+    let result.Result<http.Request, http.HttpError> made =
+        http.request_create("GET", target);
+    switch (made) {
+        case Result.Ok(http.Request req): {
+            let result.Result<http.Response, http.HttpError> sent = client.send(&req);
+            switch (sent) {
+                case Result.Ok(http.Response response): {
+                    print("fail: accepted " + label);
+                    return false;
+                }
+                case Result.Err(http.HttpError e): {
+                    let string_owned name = http.error_name(e);
+                    if (name != expected_name) {
+                        print("fail: wrong error for " + label);
+                        print(name);
+                        return false;
+                    }
+                    if (http.error_detail(e) == 0) {
+                        print("fail: zero detail for " + label);
+                        return false;
+                    }
+                    return true;
+                }
+            }
+        }
+        case Result.Err(http.HttpError e): {
+            print("fail: request rejected for " + label);
+            return false;
+        }
+    }
+    return false;
+}
+
+int function run_https_tests(borrow ptr http.Client client) {
+    var bool ok = true;
+
+    // Verified HTTPS GET with DNS name and IP literal.
+    let result.Result<http.Response, http.HttpError> hello =
+        send_req(client, "GET", "https://localhost:19443/hello", "", "", "");
+    switch (hello) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 200 || r.text() != "hello world") {
+                print("fail: https get"); ok = false;
+            }
+            if (r.final_url != "https://localhost:19443/hello") {
+                print("fail: https final_url"); ok = false;
+            }
+            if (r.header("x-test") != "alpha") { print("fail: https header"); ok = false; }
+        }
+        case Result.Err(http.HttpError e): {
+            print("fail: https get send"); print(http.error_name(e)); print(http.error_detail(e)); ok = false;
+        }
+    }
+    let result.Result<http.Response, http.HttpError> ip_get =
+        send_req(client, "GET", "https://127.0.0.1:19443/hello", "", "", "");
+    switch (ip_get) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 200 || r.text() != "hello world") { print("fail: https ip get"); ok = false; }
+        }
+        case Result.Err(http.HttpError e): { print("fail: https ip send"); print(http.error_name(e)); ok = false; }
+    }
+
+    // Verified HTTPS POST with a body.
+    let result.Result<http.Response, http.HttpError> post = send_req(
+        client, "POST", "https://localhost:19443/echo",
+        "Content-Type", "text/plain", "secure payload"
+    );
+    switch (post) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 200 || r.text() != "POST|/echo||text/plain|secure payload") {
+                print("fail: https post"); ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): {
+            print("fail: https post send"); print(http.error_name(e)); ok = false;
+        }
+    }
+
+    // Verified HTTPS chunked response, redirect and 404.
+    let result.Result<http.Response, http.HttpError> chunked =
+        send_req(client, "GET", "https://localhost:19443/chunked", "", "", "");
+    switch (chunked) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 200 || r.text() != "hello chunked world" || !r.was_chunked) {
+                print("fail: https chunked"); ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: https chunked send"); ok = false; }
+    }
+    let result.Result<http.Response, http.HttpError> redir =
+        send_req(client, "GET", "https://localhost:19443/redirect1", "", "", "");
+    switch (redir) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 200 || r.text() != "hello world" || r.redirect_count != 2) {
+                print("fail: https redirect"); ok = false;
+            }
+            if (r.final_url != "https://localhost:19443/hello") {
+                print("fail: https redirect final_url"); ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: https redirect send"); ok = false; }
+    }
+    let result.Result<http.Response, http.HttpError> nf =
+        send_req(client, "GET", "https://localhost:19443/status404", "", "", "");
+    switch (nf) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 404 || r.text() != "not found here") {
+                print("fail: https 404"); ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: https 404 send"); ok = false; }
+    }
+
+    // TLS 1.2 endpoint negotiated with the same verified certificate.
+    let result.Result<http.Response, http.HttpError> tls12 =
+        send_req(client, "GET", "https://localhost:19448/hello", "", "", "");
+    switch (tls12) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 200 || r.text() != "hello world") { print("fail: https tls12"); ok = false; }
+        }
+        case Result.Err(http.HttpError e): {
+            print("fail: https tls12 send"); print(http.error_name(e)); ok = false;
+        }
+    }
+
+    // A 40 KiB HTTPS request and response body exercises TLS record splitting.
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < 2500) {
+        string_builder.append(sb, "0123456789ABCDEF");
+        i = i + 1;
+    }
+    let string_owned payload = string_builder.build(sb);
+    let result.Result<http.Response, http.HttpError> big = send_req(
+        client, "POST", "https://localhost:19443/echo",
+        "Content-Type", "application/octet-stream", payload
+    );
+    switch (big) {
+        case Result.Ok(http.Response r): {
+            let string prefix = "POST|/echo||application/octet-stream|";
+            let string_owned expected = prefix + payload;
+            if (r.status != 200 || r.text() != expected) {
+                print("fail: https large body"); print(r.length()); ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): {
+            print("fail: https large send"); print(http.error_name(e)); print(http.error_detail(e)); ok = false;
+        }
+    }
+
+    // HTTPS read timeout.
+    let result.Result<http.Request, http.HttpError> slow_made =
+        http.request_create("GET", "https://localhost:19443/slow");
+    switch (slow_made) {
+        case Result.Ok(http.Request req): {
+            var http.Request request = req;
+            let result.Result<bool, http.HttpError> to = request.set_timeouts(5000, 300, 5000);
+            let result.Result<http.Response, http.HttpError> sent = client.send(&request);
+            switch (sent) {
+                case Result.Ok(http.Response r): { print("fail: https timeout accepted"); ok = false; }
+                case Result.Err(http.HttpError e): {
+                    if (http.error_name(e) != "timeout") {
+                        print("fail: https timeout error"); print(http.error_name(e)); ok = false;
+                    }
+                }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+
+    // Verification failures: wrong host, expired, untrusted, old protocol,
+    // plaintext peer, and invalid custom CA material.
+    let result.Result<http.Client, http.HttpError> default_made = result.ok(http.Client.create());
+    switch (default_made) {
+        case Result.Ok(http.Client default_client): {
+            if (!expect_rejected(&default_client, "default client untrusted",
+                                 "https://localhost:19443/hello",
+                                 "tls_certificate_rejected")) {
+                ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+    if (!expect_rejected(client, "wrong host", "https://localhost:19444/hello",
+                         "tls_certificate_rejected")) {
+        ok = false;
+    }
+    if (!expect_rejected(client, "expired", "https://localhost:19445/hello",
+                         "tls_certificate_rejected")) {
+        ok = false;
+    }
+    if (!expect_rejected(client, "untrusted", "https://localhost:19446/hello",
+                         "tls_certificate_rejected")) {
+        ok = false;
+    }
+    if (!expect_rejected(client, "old protocol", "https://localhost:19447/hello",
+                         "tls_handshake_failed")) {
+        ok = false;
+    }
+    if (!expect_rejected(client, "plaintext peer", "https://localhost:19180/hello",
+                         "tls_handshake_failed")) {
+        ok = false;
+    }
+    let string bad_ca = "not a certificate";
+    let result.Result<http.Client, http.HttpError> bad_client =
+        http.Client.create_with_custom_ca(bad_ca);
+    switch (bad_client) {
+        case Result.Ok(http.Client bc): {
+            if (!expect_rejected(&bc, "invalid ca material",
+                                 "https://localhost:19443/hello",
+                                 "tls_certificate_rejected")) {
+                ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+    let result.Result<http.Client, http.HttpError> empty_ca =
+        http.Client.create_with_custom_ca("");
+    switch (empty_ca) {
+        case Result.Ok(http.Client ec): { print("fail: empty ca accepted"); ok = false; }
+        case Result.Err(http.HttpError e): {
+            if (http.error_name(e) != "invalid_argument") { print("fail: empty ca error"); ok = false; }
+        }
+    }
+
+    if (!ok) { return 1; }
+    print("http_https_ok");
+    return 0;
+}
+
+int function main() {
+    let string_owned ca = load_ca();
+    if (ca.length == 0) { print("fail: read ca"); return 1; }
+    let result.Result<http.Client, http.HttpError> made =
+        http.Client.create_with_custom_ca(ca);
+    switch (made) {
+        case Result.Ok(http.Client client): { return run_https_tests(&client); }
+        case Result.Err(http.HttpError e): { print("fail: custom ca client"); return 1; }
+    }
+    return 1;
+}
