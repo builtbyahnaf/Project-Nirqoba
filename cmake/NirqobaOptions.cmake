@@ -21,7 +21,7 @@ option(NIRQOBA_ENABLE_ASSERTS
   OFF)
 
 # ---------------------------------------------------------------------------
-# Warning flags — MSVC only in Phase 1 (Windows x64 is the primary target)
+# Warning flags
 # ---------------------------------------------------------------------------
 
 # Collect flags into a list so they compose cleanly with target_compile_options.
@@ -36,8 +36,16 @@ set(NIRQOBA_MSVC_WARNING_FLAGS
   /wd4996         # MLIR 23 marks its OpBuilder::create compatibility API deprecated.
 )
 
+set(NIRQOBA_GNU_WARNING_FLAGS
+  -Wall
+  -Wextra
+  -Wno-unused-parameter
+  -Wno-missing-field-initializers
+)
+
 if(NIRQOBA_WERROR)
   list(APPEND NIRQOBA_MSVC_WARNING_FLAGS /WX)
+  list(APPEND NIRQOBA_GNU_WARNING_FLAGS -Werror)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -55,7 +63,11 @@ set(CMAKE_INSTALL_INCLUDEDIR "include" CACHE STRING "")
 # ---------------------------------------------------------------------------
 
 function(nirqoba_set_target_warnings target)
-  target_compile_options(${target} PRIVATE ${NIRQOBA_MSVC_WARNING_FLAGS})
+  if(MSVC)
+    target_compile_options(${target} PRIVATE ${NIRQOBA_MSVC_WARNING_FLAGS})
+  elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(${target} PRIVATE ${NIRQOBA_GNU_WARNING_FLAGS})
+  endif()
 endfunction()
 
 # ---------------------------------------------------------------------------

@@ -40,7 +40,13 @@ inline constexpr const char* runtime_abi_symbol_name =
 
 // The library file this configuration produces. The driver derives the same name
 // from the compiler's RuntimeConfiguration.
+#ifdef _WIN32
 inline constexpr const char* runtime_library_file_name =
     NRQ_DEBUG_ENABLED ? "nirqoba_runtime_debug.lib" : "nirqoba_runtime.lib";
+#else
+inline constexpr const char* runtime_library_file_name =
+    NRQ_DEBUG_ENABLED ? "libnirqoba_runtime_debug.a"
+                      : "libnirqoba_runtime.a";
+#endif
 
 }  // namespace nirq

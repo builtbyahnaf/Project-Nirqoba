@@ -40,43 +40,89 @@ if(MSVC)
   set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${NIRQOBA_RUNTIME_RELWITHDEBINFO_FLAGS}")
 endif()
 
-set(NIRQOBA_RUNTIME_SOURCES
-  src/io_windows.cpp
-  src/runtime_buffers.cpp
-  src/runtime_buffers.h
-  src/runtime_shutdown.h
-  src/fatal_windows.cpp
-  src/runtime_version.cpp
-  src/runtime_config.h
-  src/win32_utf.h
-  src/runtime_abi.cpp
-  src/math.cpp
-  src/file_windows.cpp
-  src/fs.cpp
-  src/glob_windows.cpp
-  src/process_windows.cpp
-  src/time.cpp
-  src/string_windows.cpp
-  src/array.cpp
-  src/ffi.cpp
-  src/sync_windows.cpp
-  src/scheduler.cpp
-  src/channel.cpp
-  src/async_sync.cpp
-  # src/socket_windows.cpp is deliberately absent: the socket runtime belongs to
-  # a later phase and is unlinked until that phase starts. The source and its
-  # header stay in the tree; nothing in the runtime references them.
-  src/gc.cpp
-  src/gc_debug.cpp
-  src/gc_debug_internal.h
-  src/slot_index.h
-  src/system_windows.cpp
-  src/env_windows.cpp
-  src/args_windows.cpp
-  src/allocator_windows.cpp
-  src/alloc_hint.cpp
-  src/mapping_windows.cpp
-)
+if(WIN32)
+  set(NIRQOBA_RUNTIME_SOURCES
+    src/io_windows.cpp
+    src/runtime_buffers.cpp
+    src/runtime_buffers.h
+    src/runtime_shutdown.h
+    src/fatal_windows.cpp
+    src/runtime_version.cpp
+    src/runtime_config.h
+    src/win32_utf.h
+    src/runtime_abi.cpp
+    src/math.cpp
+    src/file_windows.cpp
+    src/fs.cpp
+    src/glob_windows.cpp
+    src/process_windows.cpp
+    src/time.cpp
+    src/string_windows.cpp
+    src/array.cpp
+    src/ffi.cpp
+    src/sync_windows.cpp
+    src/scheduler.cpp
+    src/channel.cpp
+    src/async_sync.cpp
+    # src/socket_windows.cpp is deliberately absent: the socket runtime belongs to
+    # a later phase and is unlinked until that phase starts. The source and its
+    # header stay in the tree; nothing in the runtime references them.
+    src/gc.cpp
+    src/gc_debug.cpp
+    src/gc_debug_internal.h
+    src/slot_index.h
+    src/system_windows.cpp
+    src/env_windows.cpp
+    src/args_windows.cpp
+    src/allocator_windows.cpp
+    src/alloc_hint.cpp
+    src/mapping_windows.cpp
+  )
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(Threads REQUIRED)
+  set(NIRQOBA_RUNTIME_SOURCES
+    # Linux POSIX platform layer
+    src/posix_errno_win32.h
+    src/posix_errno_win32.cpp
+    src/win32_errors_linux.h
+    src/string_linux.cpp
+    src/sync_linux.cpp
+    src/allocator_linux.cpp
+    src/runtime_buffers.h
+    src/runtime_buffers_linux.cpp
+    src/gc_linux.cpp
+    src/fatal_linux.cpp
+    src/time_linux.cpp
+    src/io_linux.cpp
+    src/env_linux.cpp
+    src/args_linux.cpp
+    src/mapping_linux.cpp
+    src/system_linux.cpp
+    src/file_linux.cpp
+    src/glob_linux.cpp
+    src/process_linux.cpp
+    src/fs_linux.cpp
+    src/gc_debug_linux.cpp
+    src/gc_debug_internal.h
+    src/slot_index.h
+    src/runtime_shutdown.h
+    src/runtime_config.h
+    # Portable sources shared with the Windows runtime
+    src/runtime_version.cpp
+    src/runtime_abi.cpp
+    src/math.cpp
+    src/array.cpp
+    src/ffi.cpp
+    src/scheduler.cpp
+    src/channel.cpp
+    src/async_sync.cpp
+    src/alloc_hint.cpp
+  )
+else()
+  message(FATAL_ERROR
+    "Unsupported target platform '${CMAKE_SYSTEM_NAME}' for nirqoba_runtime "
+    "(supported: Windows, Linux)")
+endif()
 
 # Configures one runtime target from the shared source list. `debug` selects the
 # development configuration; nothing else differs, so a change to the runtime
@@ -103,9 +149,14 @@ function(nirqoba_add_runtime_target target)
     target_compile_definitions(${target} PUBLIC NRQ_RUNTIME_DEBUG_ENABLED=0)
   endif()
   nirqoba_set_target_warnings(${target})
-  # ws2_32 is linked with the socket runtime, which is not built yet; keeping it
-  # here would suggest the library offers sockets when it does not.
-  target_link_libraries(${target} PUBLIC dxgi)
+  if(WIN32)
+    # ws2_32 is linked with the socket runtime, which is not built yet; keeping it
+    # here would suggest the library offers sockets when it does not.
+    target_link_libraries(${target} PUBLIC dxgi)
+  else()
+    set_property(TARGET ${target} PROPERTY POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(${target} PUBLIC Threads::Threads ${CMAKE_DL_LIBS} m)
+  endif()
   set_target_properties(${target} PROPERTIES
     ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
   )
@@ -144,6 +195,15 @@ if(MSVC)
     "${CMAKE_SOURCE_DIR}/third_party/sqlite/sqlite3.c"
     PROPERTIES COMPILE_OPTIONS "/w"
   )
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  set_source_files_properties(
+    "${CMAKE_SOURCE_DIR}/third_party/sqlite/sqlite3.c"
+    PROPERTIES COMPILE_OPTIONS "-w"
+  )
+endif()
+if(NOT WIN32)
+  set_property(TARGET nirqoba_sqlite PROPERTY POSITION_INDEPENDENT_CODE ON)
+  target_link_libraries(nirqoba_sqlite PUBLIC Threads::Threads ${CMAKE_DL_LIBS} m)
 endif()
 set_target_properties(nirqoba_sqlite PROPERTIES
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
@@ -154,6 +214,15 @@ add_library(nirqoba_image STATIC
 )
 set_property(TARGET nirqoba_image PROPERTY CXX_STANDARD 20)
 set_property(TARGET nirqoba_image PROPERTY CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+  set_property(TARGET nirqoba_image PROPERTY POSITION_INDEPENDENT_CODE ON)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(
+      src/image_shim.cpp
+      PROPERTIES COMPILE_OPTIONS "-w"
+    )
+  endif()
+endif()
 target_include_directories(nirqoba_image
   PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -175,7 +244,18 @@ target_include_directories(nirqoba_audio
   PRIVATE
     "${CMAKE_SOURCE_DIR}/third_party/miniaudio"
 )
-target_link_libraries(nirqoba_audio PUBLIC ole32 winmm)
+if(WIN32)
+  target_link_libraries(nirqoba_audio PUBLIC ole32 winmm)
+else()
+  set_property(TARGET nirqoba_audio PROPERTY POSITION_INDEPENDENT_CODE ON)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(
+      src/audio_shim.cpp
+      PROPERTIES COMPILE_OPTIONS "-w"
+    )
+  endif()
+  target_link_libraries(nirqoba_audio PUBLIC Threads::Threads ${CMAKE_DL_LIBS} m)
+endif()
 set_target_properties(nirqoba_audio PROPERTIES
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
 )
@@ -185,6 +265,16 @@ add_library(nirqoba_font STATIC
 )
 set_property(TARGET nirqoba_font PROPERTY CXX_STANDARD 20)
 set_property(TARGET nirqoba_font PROPERTY CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+  set_property(TARGET nirqoba_font PROPERTY POSITION_INDEPENDENT_CODE ON)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(
+      src/font_shim.cpp
+      PROPERTIES COMPILE_OPTIONS "-w"
+    )
+  endif()
+  target_link_libraries(nirqoba_font PUBLIC m)
+endif()
 target_include_directories(nirqoba_font
   PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"

@@ -20,13 +20,24 @@ function(nirqoba_llvm_components result_var)
 endfunction()
 
 # ---------------------------------------------------------------------------
-# Target triple for Phase 1 (Windows x64 native)
+# Default target triple
 # ---------------------------------------------------------------------------
 # Used by ObjectEmitter and the version string. Kept here so cmake/ is the
 # single authority for platform decisions rather than scattering the string
 # across source files.
 
 if(NOT DEFINED NIRQOBA_DEFAULT_TARGET_TRIPLE)
-  set(NIRQOBA_DEFAULT_TARGET_TRIPLE "x86_64-pc-windows-msvc"
+  if(WIN32)
+    set(_nirqoba_default_triple "x86_64-pc-windows-msvc")
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)")
+      set(_nirqoba_default_triple "aarch64-unknown-linux-gnu")
+    else()
+      set(_nirqoba_default_triple "x86_64-unknown-linux-gnu")
+    endif()
+  else()
+    set(_nirqoba_default_triple "x86_64-unknown-linux-gnu")
+  endif()
+  set(NIRQOBA_DEFAULT_TARGET_TRIPLE "${_nirqoba_default_triple}"
       CACHE STRING "Default LLVM target triple for the Nirqoba compiler")
 endif()

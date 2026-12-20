@@ -23,9 +23,13 @@ include(NirqobaLLVMTargets)
 
 # <windows.h> defines min()/max() as macros, which breaks any translation unit
 # that also includes LLVM headers (std::min/std::max become syntax errors).
-# Windows is the only supported host, so this applies to the whole build.
 if(MSVC)
   add_compile_definitions(NOMINMAX)
+endif()
+
+# Expose POSIX/Linux declarations (pipe2, renameat2, MADV_DONTNEED, readlink, ...).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_compile_definitions(_GNU_SOURCE)
 endif()
 
 # ---------------------------------------------------------------------------

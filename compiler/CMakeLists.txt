@@ -32,9 +32,27 @@ add_public_tablegen_target(NrqDialectTableGen)
 # Compiler library
 # ---------------------------------------------------------------------------
 
-# LLVM components the compiler needs for Phase 1.
+# LLVM components the compiler needs.
+if(NOT WIN32)
+  find_package(Threads REQUIRED)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)")
+    set(NIRQOBA_LLVM_TARGET_COMPONENTS
+      aarch64codegen aarch64asmparser aarch64desc aarch64info)
+  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)")
+    set(NIRQOBA_LLVM_TARGET_COMPONENTS
+      x86codegen x86asmparser x86desc x86info)
+  else()
+    message(FATAL_ERROR
+      "Unsupported processor '${CMAKE_SYSTEM_PROCESSOR}' for the Nirqoba compiler build "
+      "(supported: x86_64, aarch64)")
+  endif()
+else()
+  set(NIRQOBA_LLVM_TARGET_COMPONENTS
+    x86codegen x86asmparser x86desc x86info)
+endif()
+
 nirqoba_llvm_components(NIRQOBA_LLVM_LIBS
-  core support target passes ipo x86codegen x86asmparser x86desc x86info
+  core support target passes ipo ${NIRQOBA_LLVM_TARGET_COMPONENTS}
 )
 
 # MLIR libraries needed for the nrq dialect, lowering, and LLVM IR export.
@@ -128,9 +146,23 @@ target_link_libraries(nirqoba_compiler_lib
     ${NIRQOBA_MLIR_LIBS}
     ${NIRQOBA_LLVM_LIBS}
 )
+if(NOT WIN32)
+  target_link_libraries(nirqoba_compiler_lib
+    PUBLIC
+      Threads::Threads
+      ${CMAKE_DL_LIBS}
+      m
+  )
+  if(DEFINED LLVM_SYSTEM_LIBS)
+    target_link_libraries(nirqoba_compiler_lib PUBLIC ${LLVM_SYSTEM_LIBS})
+  endif()
+endif()
 
 set_property(TARGET nirqoba_compiler_lib PROPERTY CXX_STANDARD 20)
 set_property(TARGET nirqoba_compiler_lib PROPERTY CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+  set_property(TARGET nirqoba_compiler_lib PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif()
 nirqoba_set_target_warnings(nirqoba_compiler_lib)
 
 # ---------------------------------------------------------------------------
@@ -141,6 +173,9 @@ add_executable(nirqoba tools/nirqoba/main.cpp)
 
 set_property(TARGET nirqoba PROPERTY CXX_STANDARD 20)
 set_property(TARGET nirqoba PROPERTY CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+  set_property(TARGET nirqoba PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif()
 nirqoba_set_target_warnings(nirqoba)
 
 target_link_libraries(nirqoba

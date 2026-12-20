@@ -30,6 +30,29 @@
         "NIRQOBA_WERROR": "OFF",
         "NIRQOBA_ENABLE_ASSERTS": "ON"
       }
+    },
+    {
+      "name": "linux-release",
+      "displayName": "Linux Release",
+      "description": "Optimised Linux native build using Ninja.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "NIRQOBA_WERROR": "OFF"
+      }
+    },
+    {
+      "name": "linux-dev",
+      "displayName": "Linux RelWithDebInfo (development)",
+      "description": "Linux build with debug info and assertions enabled.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-dev",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "NIRQOBA_WERROR": "OFF",
+        "NIRQOBA_ENABLE_ASSERTS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -40,6 +63,14 @@
     {
       "name": "windows-msvc-dev",
       "configurePreset": "windows-msvc-dev"
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release"
+    },
+    {
+      "name": "linux-dev",
+      "configurePreset": "linux-dev"
     }
   ],
   "testPresets": [
@@ -53,6 +84,20 @@
     {
       "name": "windows-msvc-dev",
       "configurePreset": "windows-msvc-dev",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-dev",
+      "configurePreset": "linux-dev",
       "output": {
         "outputOnFailure": true
       }
