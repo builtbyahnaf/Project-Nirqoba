@@ -1,0 +1,510 @@
+import http;
+import list;
+import result;
+import string;
+
+string_owned function header_of(borrow ptr http.Response r, string name) {
+    return (*r).header(name);
+}
+
+string_owned function text_of(borrow ptr http.Response r) {
+    return (*r).text();
+}
+
+result.Result<http.Response, http.HttpError> function send_request(
+    borrow ptr http.Client client,
+    string method,
+    string target,
+    string header_name,
+    string header_value,
+    string body_text
+) {
+    let result.Result<http.Request, http.HttpError> made =
+        http.request_create(method, target);
+    switch (made) {
+        case Result.Ok(http.Request req): {
+            var http.Request request = req;
+            if (header_name.length > 0) {
+                let result.Result<bool, http.HttpError> h =
+                    request.set_header(header_name, header_value);
+                switch (h) {
+                    case Result.Ok(bool value): { }
+                    case Result.Err(http.HttpError e): { return result.err(e); }
+                }
+            }
+            if (body_text.length > 0) {
+                let result.Result<bool, http.HttpError> b =
+                    request.set_body_text(body_text);
+                switch (b) {
+                    case Result.Ok(bool value): { }
+                    case Result.Err(http.HttpError e): { return result.err(e); }
+                }
+            }
+            return (*client).send(&request);
+        }
+        case Result.Err(http.HttpError e): { return result.err(e); }
+    }
+    return result.err(http.HttpError.InvalidArgument);
+}
+
+uint8 function body_byte(borrow ptr http.Response r, int index) {
+    return (*r).body.items[index];
+}
+
+int function main() {
+    var bool ok = true;
+    var http.Client client = http.Client.create();
+
+    // GET, response metadata, duplicate headers and case-insensitive lookup.
+    let result.Result<http.Response, http.HttpError> hello =
+        http.get("http://127.0.0.1:19180/hello");
+    switch (hello) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 200) { print("fail: hello status"); ok = false; }
+            if (r.status_text != "OK") { print("fail: hello reason"); print(r.status_text); ok = false; }
+            if (!r.is_success()) { print("fail: hello success"); ok = false; }
+            if (r.text() != "hello world") { print("fail: hello body"); ok = false; }
+            if (r.length() != 11) { print("fail: hello length"); ok = false; }
+            if (r.content_length != (11 as int64)) { print("fail: hello content_length"); ok = false; }
+            if (r.was_chunked) { print("fail: hello chunked flag"); ok = false; }
+            if (r.redirect_count != 0 || r.redirect_count < 0) { print("fail: hello redirects"); ok = false; }
+            if (r.final_url != "http://127.0.0.1:19180/hello") { print("fail: hello final_url"); print(r.final_url); ok = false; }
+            if (r.header("x-test") != "alpha") { print("fail: hello x-test"); ok = false; }
+            if (r.header("X-DUP") != "one") { print("fail: hello dup first"); ok = false; }
+            if (!r.has_header("content-length")) { print("fail: hello has cl"); ok = false; }
+            if (r.headers.count() < 4) { print("fail: hello header count"); ok = false; }
+            if (!r.is_success() || r.is_redirect()) { print("fail: hello predicates"); ok = false; }
+        }
+        case Result.Err(http.HttpError e): { print("fail: hello send"); print(http.error_name(e)); ok = false; }
+    }
+
+    // HEAD keeps metadata and sends no body.
+    let result.Result<http.Response, http.HttpError> head =
+        send_request(&client, "HEAD", "http://127.0.0.1:19180/head", "", "", "");
+    switch (head) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 200) { print("fail: head status"); ok = false; }
+            if (r.length() != 0) { print("fail: head body not empty"); ok = false; }
+            if (r.content_length != (42 as int64)) {
+                print("fail: head content_length"); print(r.content_length); ok = false;
+            }
+            if (r.header("x-meta") != "head-value") { print("fail: head x-meta"); ok = false; }
+        }
+        case Result.Err(http.HttpError e): { print("fail: head send"); print(http.error_name(e)); ok = false; }
+    }
+
+    // All methods with body echo.
+    let list.List<string_owned> methods = string.split("POST|PUT|PATCH|DELETE", "|");
+    var int mi = 0;
+    while (mi < list.list_len<string_owned>(&methods)) {
+        let string method = string.at(&methods, mi);
+        let result.Result<http.Response, http.HttpError> sent = send_request(
+            &client, method, "http://127.0.0.1:19180/echo",
+            "X-Custom", "custom-value", "payload-body"
+        );
+        switch (sent) {
+            case Result.Ok(http.Response response): {
+                if (response.status != 200) { print("fail: method status " + method); ok = false; }
+                let string_owned body_text = response.text();
+                let string_owned expected = method + "|/echo|custom-value||payload-body";
+                if (body_text != expected) {
+                    print("fail: method echo " + method);
+                    print(body_text);
+                    ok = false;
+                }
+                let string_owned echoed = response.header("x-request-method");
+                if (echoed != method) { print("fail: method header " + method); ok = false; }
+            }
+            case Result.Err(http.HttpError e): {
+                print("fail: method send " + method);
+                print(http.error_name(e));
+                ok = false;
+            }
+        }
+        mi = mi + 1;
+    }
+
+    // Lowercase method is normalized; unsupported methods and schemes fail.
+    let result.Result<http.Request, http.HttpError> lower =
+        http.request_create("get", "http://127.0.0.1:19180/hello");
+    switch (lower) {
+        case Result.Ok(http.Request r): {
+            if (r.method != "GET") { print("fail: lowercase method"); ok = false; }
+        }
+        case Result.Err(http.HttpError e): { print("fail: lowercase method create"); ok = false; }
+    }
+    let result.Result<http.Request, http.HttpError> bad_method =
+        http.request_create("TRACE", "http://127.0.0.1:19180/hello");
+    switch (bad_method) {
+        case Result.Ok(http.Request r): { print("fail: unsupported method accepted"); ok = false; }
+        case Result.Err(http.HttpError e): {
+            if (http.error_name(e) != "invalid_method") { print("fail: bad method name"); ok = false; }
+        }
+    }
+    let result.Result<http.Request, http.HttpError> bad_scheme =
+        http.request_create("GET", "ftp://example.com/file");
+    switch (bad_scheme) {
+        case Result.Ok(http.Request r): { print("fail: ftp accepted"); ok = false; }
+        case Result.Err(http.HttpError e): {
+            if (http.error_name(e) != "unsupported_scheme") { print("fail: ftp name"); ok = false; }
+        }
+    }
+    let result.Result<http.Request, http.HttpError> bad_url =
+        http.request_create("GET", "http://user@example.com/");
+    switch (bad_url) {
+        case Result.Ok(http.Request r): { print("fail: userinfo accepted"); ok = false; }
+        case Result.Err(http.HttpError e): {
+            if (http.error_name(e) != "invalid_url") { print("fail: bad url name"); ok = false; }
+        }
+    }
+    if (http.is_supported_method("GET") != true || http.is_supported_method("HEAD") != true ||
+        http.is_supported_method("POST") != true || http.is_supported_method("PUT") != true ||
+        http.is_supported_method("PATCH") != true || http.is_supported_method("DELETE") != true ||
+        http.is_supported_method("CONNECT") != false) {
+        print("fail: is_supported_method"); ok = false;
+    }
+
+    // Header validation and builder API.
+    if (http.is_valid_header_name("X-Test_1") != true) { print("fail: valid header name"); ok = false; }
+    if (http.is_valid_header_name("Bad Name") != false) { print("fail: header name space"); ok = false; }
+    if (http.is_valid_header_name("Bad\r\nName") != false) { print("fail: header name crlf"); ok = false; }
+    if (http.is_valid_header_name("") != false) { print("fail: header name empty"); ok = false; }
+    if (http.is_valid_header_value("safe value\twith tab") != true) { print("fail: valid header value"); ok = false; }
+    if (http.is_valid_header_value("bad\r\nInjected: yes") != false) { print("fail: header value crlf"); ok = false; }
+    if (http.is_valid_header_value("bad\nvalue") != false) { print("fail: header value lf"); ok = false; }
+    var http.Headers headers = http.headers_create();
+    let result.Result<bool, http.HttpError> ha = headers.add("X-One", "first");
+    let result.Result<bool, http.HttpError> ha2 = headers.add("X-One", "second");
+    let result.Result<bool, http.HttpError> hs = headers.set("x-one", "replaced");
+    // `set` replaces the first matching entry; `add` may keep duplicates.
+    if (headers.count() != 2) { print("fail: headers set count"); ok = false; }
+    if (headers.get("X-ONE") != "replaced") { print("fail: headers get case"); ok = false; }
+    if (!headers.has("x-one")) { print("fail: headers has"); ok = false; }
+    let result.Result<bool, http.HttpError> hbad = headers.add("Bad Name", "x");
+    switch (hbad) {
+        case Result.Ok(bool v): { print("fail: bad header accepted"); ok = false; }
+        case Result.Err(http.HttpError e): {
+            if (http.error_name(e) != "invalid_header") { print("fail: bad header name"); ok = false; }
+        }
+    }
+    let result.Result<bool, http.HttpError> hbad2 = headers.add("X-Ok", "bad\r\nInjected");
+    switch (hbad2) {
+        case Result.Ok(bool v): { print("fail: injected header accepted"); ok = false; }
+        case Result.Err(http.HttpError e): {
+            if (http.error_name(e) != "invalid_header") { print("fail: injected header name"); ok = false; }
+        }
+    }
+    var http.Headers cloned = headers.clone();
+    cloned.set("X-Two", "two");
+    if (headers.has("X-Two")) { print("fail: header clone isolation"); ok = false; }
+    if (!cloned.has("x-one")) { print("fail: header clone copy"); ok = false; }
+    var sb_long_name = string_builder.new();
+    var int lni = 0;
+    while (lni < 257) { string_builder.append(sb_long_name, "a"); lni = lni + 1; }
+    let string_owned long_name = string_builder.build(sb_long_name);
+    if (http.is_valid_header_name(long_name)) { print("fail: long header name"); ok = false; }
+    var sb_long_value = string_builder.new();
+    var int lvi = 0;
+    while (lvi < 16385) { string_builder.append(sb_long_value, "v"); lvi = lvi + 1; }
+    let string_owned long_value = string_builder.build(sb_long_value);
+    if (http.is_valid_header_value(long_value)) { print("fail: long header value"); ok = false; }
+
+    // Query parameters append and encode name/value.
+    let result.Result<http.Request, http.HttpError> qmade =
+        http.request_create("GET", "http://127.0.0.1:19180/echo?first=1");
+    switch (qmade) {
+        case Result.Ok(http.Request req): {
+            var http.Request qreq = req;
+            let result.Result<bool, http.HttpError> q1 =
+                qreq.add_query("a b", "c&d=é");
+            let result.Result<bool, http.HttpError> q2 =
+                qreq.add_query("second", "two");
+            switch (q1) {
+                case Result.Ok(bool v): { }
+                case Result.Err(http.HttpError e): { print("fail: add_query first"); ok = false; }
+            }
+            switch (q2) {
+                case Result.Ok(bool v): { }
+                case Result.Err(http.HttpError e): { print("fail: add_query second"); ok = false; }
+            }
+            let result.Result<http.Response, http.HttpError> qs = client.send(&qreq);
+            switch (qs) {
+                case Result.Ok(http.Response r): {
+                    let string_owned body = r.text();
+                    let string expected = "GET|/echo?first=1&a%20b=c%26d%3D%C3%A9&second=two|||";
+                    if (body != expected) {
+                        print("fail: add_query body");
+                        print(body);
+                        ok = false;
+                    }
+                }
+                case Result.Err(http.HttpError e): { print("fail: add_query send"); ok = false; }
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: add_query request"); ok = false; }
+    }
+    let result.Result<http.Request, http.HttpError> qempty =
+        http.request_create("GET", "http://127.0.0.1:19180/echo");
+    switch (qempty) {
+        case Result.Ok(http.Request req): {
+            let result.Result<bool, http.HttpError> bad = req.add_query("", "x");
+            switch (bad) {
+                case Result.Ok(bool v): { print("fail: empty query name accepted"); ok = false; }
+                case Result.Err(http.HttpError e): {
+                    if (http.error_name(e) != "invalid_argument") { print("fail: empty query name"); ok = false; }
+                }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+
+    // 4xx and 5xx are successful HTTP responses, not transport errors.
+    let result.Result<http.Response, http.HttpError> nf =
+        http.get("http://127.0.0.1:19180/status404");
+    switch (nf) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 404 || r.is_success() || r.text() != "not found here") {
+                print("fail: 404 response"); ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: 404 transported as error"); ok = false; }
+    }
+    let result.Result<http.Response, http.HttpError> se =
+        http.get("http://127.0.0.1:19180/status500");
+    switch (se) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 500 || r.is_success() || r.text() != "server failure") {
+                print("fail: 500 response"); ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: 500 transported as error"); ok = false; }
+    }
+
+    // Empty responses.
+    let result.Result<http.Response, http.HttpError> empty204 =
+        http.get("http://127.0.0.1:19180/empty");
+    switch (empty204) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 204) { print("fail: 204 status"); ok = false; }
+            if (r.length() != 0) { print("fail: 204 body"); ok = false; }
+            if (r.header("x-empty") != "yes") { print("fail: 204 header"); ok = false; }
+        }
+        case Result.Err(http.HttpError e): { print("fail: 204 send"); ok = false; }
+    }
+    let result.Result<http.Response, http.HttpError> empty200 =
+        http.get("http://127.0.0.1:19180/empty200");
+    switch (empty200) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 200 || r.length() != 0 || r.content_length != (0 as int64)) {
+                print("fail: empty200"); ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: empty200 send"); ok = false; }
+    }
+
+    // Chunked transfer decoding, extensions and trailers.
+    let result.Result<http.Response, http.HttpError> chunked =
+        http.get("http://127.0.0.1:19180/chunked");
+    switch (chunked) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 200) { print("fail: chunked status"); ok = false; }
+            if (r.text() != "hello chunked world") { print("fail: chunked body"); print(r.text()); ok = false; }
+            if (!r.was_chunked) { print("fail: chunked flag"); ok = false; }
+            if (r.content_length != (0 as int64) - (1 as int64)) { print("fail: chunked content_length"); print(r.content_length); ok = false; }
+            if (r.header("x-chunked") != "yes") { print("fail: chunked header"); ok = false; }
+            if (r.header("x-trailer") != "") { print("fail: trailer merged into headers"); ok = false; }
+        }
+        case Result.Err(http.HttpError e): { print("fail: chunked send"); print(http.error_name(e)); print(http.error_detail(e)); ok = false; }
+    }
+    let result.Result<http.Response, http.HttpError> chunked_empty =
+        http.get("http://127.0.0.1:19180/chunked-empty");
+    switch (chunked_empty) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 200 || r.length() != 0 || !r.was_chunked) {
+                print("fail: chunked empty"); ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: chunked empty send"); ok = false; }
+    }
+
+    // Close-delimited response body.
+    let result.Result<http.Response, http.HttpError> closed =
+        http.get("http://127.0.0.1:19180/close");
+    switch (closed) {
+        case Result.Ok(http.Response r): {
+            if (r.text() != "close-delimited-body") { print("fail: close body"); ok = false; }
+            if (r.content_length >= (0 as int64)) { print("fail: close content_length"); ok = false; }
+            if (r.was_chunked) { print("fail: close chunked flag"); ok = false; }
+        }
+        case Result.Err(http.HttpError e): { print("fail: close send"); print(http.error_name(e)); ok = false; }
+    }
+
+    // Binary and UTF-8 response bodies.
+    let result.Result<http.Response, http.HttpError> binary =
+        http.get("http://127.0.0.1:19180/binary");
+    switch (binary) {
+        case Result.Ok(http.Response r): {
+            if (r.length() != 1024) { print("fail: binary length"); ok = false; }
+            if ((body_byte(&r, 0) as int) != 0 || (body_byte(&r, 1) as int) != 1 ||
+                (body_byte(&r, 255) as int) != 255 || (body_byte(&r, 256) as int) != 0) {
+                print("fail: binary bytes"); ok = false;
+            }
+            if (r.header("content-type") != "application/octet-stream") { print("fail: binary content-type"); ok = false; }
+        }
+        case Result.Err(http.HttpError e): { print("fail: binary send"); ok = false; }
+    }
+    let result.Result<http.Response, http.HttpError> unicode =
+        http.get("http://127.0.0.1:19180/unicode");
+    switch (unicode) {
+        case Result.Ok(http.Response r): {
+            if (r.text() != "héllo 日本語 🚀\n") { print("fail: unicode body"); print(r.text()); ok = false; }
+        }
+        case Result.Err(http.HttpError e): { print("fail: unicode send"); ok = false; }
+    }
+
+    // Redirects: chain, absolute, disabled, 303/307/308 method rules.
+    let result.Result<http.Response, http.HttpError> chain =
+        http.get("http://127.0.0.1:19180/redirect1");
+    switch (chain) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 200 || r.text() != "hello world") { print("fail: redirect chain"); ok = false; }
+            if (r.redirect_count != 2) { print("fail: redirect count"); print(r.redirect_count); ok = false; }
+            if (r.final_url != "http://127.0.0.1:19180/hello") { print("fail: redirect final_url"); print(r.final_url); ok = false; }
+        }
+        case Result.Err(http.HttpError e): { print("fail: redirect chain send"); print(http.error_name(e)); ok = false; }
+    }
+    let result.Result<http.Response, http.HttpError> abs_red =
+        http.get("http://127.0.0.1:19180/redirect-abs");
+    switch (abs_red) {
+        case Result.Ok(http.Response r): {
+            if (r.status != 200 || r.redirect_count != 1 || r.final_url != "http://127.0.0.1:19180/hello") {
+                print("fail: absolute redirect"); ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: absolute redirect send"); ok = false; }
+    }
+    let result.Result<http.Request, http.HttpError> nofollow_made =
+        http.request_create("GET", "http://127.0.0.1:19180/redirect1");
+    switch (nofollow_made) {
+        case Result.Ok(http.Request req): {
+            var http.Request rq = req;
+            rq.set_follow_redirects(false);
+            let result.Result<http.Response, http.HttpError> sent = client.send(&rq);
+            switch (sent) {
+                case Result.Ok(http.Response r): {
+                    if (r.status != 302 || !r.is_redirect()) { print("fail: nofollow status"); ok = false; }
+                    if (r.redirect_count != 0) { print("fail: nofollow count"); ok = false; }
+                    if (r.header("location") != "/redirect2") { print("fail: nofollow location"); ok = false; }
+                    if (r.length() != 0) { print("fail: nofollow body"); ok = false; }
+                }
+                case Result.Err(http.HttpError e): { print("fail: nofollow send"); ok = false; }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+    let result.Result<http.Request, http.HttpError> maxred_made =
+        http.request_create("GET", "http://127.0.0.1:19180/redirect1");
+    switch (maxred_made) {
+        case Result.Ok(http.Request req): {
+            var http.Request rq = req;
+            let result.Result<bool, http.HttpError> set = rq.set_max_redirects(1);
+            switch (set) {
+                case Result.Ok(bool v): { }
+                case Result.Err(http.HttpError e): { print("fail: set max redirects"); ok = false; }
+            }
+            let result.Result<http.Response, http.HttpError> sent = client.send(&rq);
+            switch (sent) {
+                case Result.Ok(http.Response r): { print("fail: max redirects accepted"); ok = false; }
+                case Result.Err(http.HttpError e): {
+                    if (http.error_name(e) != "redirect_loop") { print("fail: max redirects name"); print(http.error_name(e)); ok = false; }
+                }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+    let result.Result<http.Request, http.HttpError> loop_made =
+        http.request_create("GET", "http://127.0.0.1:19180/redirect-loop");
+    switch (loop_made) {
+        case Result.Ok(http.Request req): {
+            let result.Result<http.Response, http.HttpError> sent = client.send(&req);
+            switch (sent) {
+                case Result.Ok(http.Response r): { print("fail: redirect loop accepted"); ok = false; }
+                case Result.Err(http.HttpError e): {
+                    if (http.error_name(e) != "redirect_loop") { print("fail: redirect loop name"); ok = false; }
+                }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+    let result.Result<http.Request, http.HttpError> file_made =
+        http.request_create("GET", "http://127.0.0.1:19180/redirect-file");
+    switch (file_made) {
+        case Result.Ok(http.Request req): {
+            let result.Result<http.Response, http.HttpError> sent = client.send(&req);
+            switch (sent) {
+                case Result.Ok(http.Response r): { print("fail: file redirect accepted"); ok = false; }
+                case Result.Err(http.HttpError e): {
+                    if (http.error_name(e) != "redirect_scheme") { print("fail: file redirect name"); print(http.error_name(e)); ok = false; }
+                }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+    // 303 switches POST to GET without the body; 307/308 preserve method/body.
+    let result.Result<http.Response, http.HttpError> r303 = send_request(
+        &client, "POST", "http://127.0.0.1:19180/redirect303", "X-Custom", "v", "drop-me"
+    );
+    switch (r303) {
+        case Result.Ok(http.Response response): {
+            let string_owned t = response.text();
+            if (response.status != 200 || response.redirect_count != 1 || t != "GET|/method|v||") {
+                print("fail: 303 result"); print(t); ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: 303 send"); ok = false; }
+    }
+    let result.Result<http.Response, http.HttpError> r307 = send_request(
+        &client, "POST", "http://127.0.0.1:19180/redirect307", "X-Custom", "v", "keep-me"
+    );
+    switch (r307) {
+        case Result.Ok(http.Response response): {
+            let string_owned t = response.text();
+            if (response.status != 200 || response.redirect_count != 1 || t != "POST|/echo|v||keep-me") {
+                print("fail: 307 result"); print(t); ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: 307 send"); ok = false; }
+    }
+    let result.Result<http.Response, http.HttpError> r308 = send_request(
+        &client, "PUT", "http://127.0.0.1:19180/redirect308", "X-Custom", "v", "keep-put"
+    );
+    switch (r308) {
+        case Result.Ok(http.Response response): {
+            let string_owned t = response.text();
+            if (response.status != 200 || response.redirect_count != 1 || t != "PUT|/echo|v||keep-put") {
+                print("fail: 308 result"); print(t); ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: 308 send"); ok = false; }
+    }
+
+    // set_max_redirects validation.
+    let result.Result<http.Request, http.HttpError> val_made =
+        http.request_create("GET", "http://127.0.0.1:19180/hello");
+    switch (val_made) {
+        case Result.Ok(http.Request req): {
+            let result.Result<bool, http.HttpError> bad = req.set_max_redirects(51);
+            switch (bad) {
+                case Result.Ok(bool v): { print("fail: max redirects 51 accepted"); ok = false; }
+                case Result.Err(http.HttpError e): {
+                    if (http.error_name(e) != "invalid_argument") { print("fail: max redirects 51 name"); ok = false; }
+                }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+
+    if (!ok) { return 1; }
+    print("http_api_ok");
+    return 0;
+}
