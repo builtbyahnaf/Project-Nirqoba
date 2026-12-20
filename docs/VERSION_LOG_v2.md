@@ -12,6 +12,40 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.018-beta
+
+### Summary of Changes (since `1.014-beta`)
+
+Release label `1.014-beta` -> `1.018-beta`. Project Nirqoba V2
+Micro-Phase 7: networking, TLS and HTTP foundations. Altair is intentionally
+not part of this release. The numeric CMake project version (`0.431.0`) is not
+changed by the release-label bump.
+
+#### Network Runtime and Address Module (`import net;`)
+
+- **Portable runtime ABI** - added `runtime/include/nirqoba/runtime/net.h` and `runtime/src/socket_windows.cpp` implementations for the public C ABI (`nrq_net_resolve`, `nrq_net_tcp_*`, `nrq_net_tcp_listen/accept`, `nrq_net_udp_*`, `nrq_tls_*`, text free helpers) plus the legacy `nrq_socket_*` ABI. Handles are opaque registry tokens with native Winsock/Schannel resources and deterministic close.
+- **`lib/std/net.nrqba`** - new standard module: `Ipv4`, `Ipv6`, `IpAddress`, `SocketAddress`, `ResolvedAddress`, `UdpDatagram`, `NetError` with `error_name`/`error_detail`; strict IPv4/IPv6 parsing and formatting with `::` compression and dotted IPv4 tails; blocking `resolve`/`resolve_family`; `TcpStream` (`connect`, read/write plus timeout overrides, `into_raw`, `close`, `Drop`); `TcpListener` (`bind`, `local_port`, `accept`, `close`, `Drop`); `UdpSocket` (`open`, `bind`, datagram send/receive, `close`, `Drop`); convenience `tcp_connect`/`tcp_connect_timeout`. Timeouts are milliseconds (`< 0` no deadline, `0` immediate poll).
+- **TLS client** - `lib/std/tls.nrqba` and Schannel integration in `socket_windows.cpp`. Verification is always enabled: chain plus hostname; `default_config()` uses the Windows system trust store, `custom_ca_config(pem)` uses an exclusive memory root store while keeping chain/hostname checks. No insecure toggle exists. SSLv2/3 and TLS 1.0/1.1 are disabled; TLS 1.2/1.3 are negotiated. Handshake/read/write handling covers two input buffers, `SECBUFFER_EXTRA`, `SECPKG_ATTR_STREAM_SIZES`, four-buffer decrypt, and renegotiation. POSIX backs TLS with an explicit unsupported stub.
+- **POSIX backend (unvalidated)** - added `runtime/src/net_linux.cpp` for POSIX sockets/poll/getaddrinfo with TLS unsupported; not compiled or tested on this Windows-only host.
+
+#### URL and HTTP/1.1 Modules
+
+- **`lib/std/url.nrqba`** - strict hierarchical URL parser/formatter with lowercase scheme, host validation, bracketed/canonical IPv6, port validation, rejection of userinfo (`UnsupportedAuthority`), CR/LF/control/space/backslash/non-ASCII, malformed percent escapes, RFC 3986-style relative `resolve` with dot-segment removal, percent encoders/decoder, and `from_parts`/`clone`/`effective_port` helpers.
+- **`lib/std/http.nrqba`** - blocking HTTP/1.1 client with `Request`, `Headers`, `Response`, `Client`, `HttpStream`, `DownloadResult`, and `HttpError` (`error_name`/`error_detail`). Supports GET/HEAD/POST/PUT/PATCH/DELETE, case-insensitive ordered headers with injection checks, text/byte/file bodies, query encoding, redirects (301/302/303/307/308, loop and scheme checks, default 5/max 50), strict status/header/framing validation, chunked responses and trailers, content-length and close-delimited bodies, header/body limits (64 KiB/64 MiB defaults), timeouts, custom CA clients, incremental `HttpStream`, bounded-memory `download_to_file` (removes partial files on failure), and chunked `upload_file`/`set_body_file`.
+- **Ownership and cleanup** - `TcpStream`, `TcpListener`, `UdpSocket`, `TlsStream` implement `Drop`; `Client` implements `Drop` for owned CA text; field reassignments drop prior owned values with `drop.in_place`; local `url.Url` targets are explicitly dropped after use. The memory-model fixture verifies live owned text returns to zero after repeated cycles.
+
+#### Tests, Benchmarks and Documentation
+
+- **Unit tests** - added `tests/unit/net_test.cpp` (`NetTest.*`) covering address/DNS validation, TCP echo/EOF/timeout, large transfers, accept timeout, refused connections, lifecycle/double close, UDP, legacy ABI, and TLS availability/arguments. Windows socket tests are conditionally registered.
+- **Integration and security fixtures** - added `std_url_api`, `std_net_api`, `std_tls_api`, `std_http_api`, `std_http_security`, `std_http_streaming`, `std_http_https`, plus local-only Python HTTP/HTTPS test servers and fixture certificates. HTTPS cases require verification and cover custom CA trust, TLS 1.2, and rejection of untrusted, wrong-host, expired, old-protocol, plaintext, and invalid-CA cases. No test disables verification or uses public internet.
+- **Memory model** - added `tests/memory_model/std_networking_cleanup` verifying repeated TCP/TLS/HTTP/stream/download/upload/chunked cycles return `file.text_live_count()` to zero.
+- **Test tooling** - `tests/run_tests.py` now expands nested `{repo}`/`{case}`/`{ready_file}` tokens, starts/stops per-case servers, supports fixture `cwd`, and registers server-backed fixtures; test server route `/sink` accepts uploads for correctness and benchmarks.
+- **Benchmark** - added `benchmarks/networking/` (`main.nrqba`, `server.py`, `run_benchmark.py`, `README.md`, `results.json`) covering loopback TCP small/large/streamed echo, UDP echo, verified TLS handshakes, HTTP/HTTPS requests, streaming download/upload, and sampled working-set observations. Environment, methodology, results and limitations are documented in its README.
+- **Documentation** - added `docs/networking.md`; updated `README.md`, `TODO.md`, `tests/memory_model/README.md`, and this log. Recorded limitations include untested Linux/macOS and POSIX TLS stubs, blocking APIs with no cancellation, no HTTP/2/3/WebSocket/proxy/auth/cookies/compression, no connection reuse, rejected 1xx interim responses, no online revocation checking, UDP best-effort semantics, and Windows-only default trust behavior.
+- **Compatibility** - Phase 4 and Phase 6 work preserved; no Altair implementation, package manager, shell workaround, or unrelated features added; protected `AGENTS.md`/`FOR_AGENTS` files untouched.
+
+---
+
 ## Version 1.014-beta
 
 ### Summary of Changes (since `1.011-beta`)
