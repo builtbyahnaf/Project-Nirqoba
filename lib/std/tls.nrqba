@@ -1,0 +1,400 @@
+module tls;
+
+import list;
+import result;
+import string;
+
+// TLS client transport over a new TCP connection.
+//
+// Verification is always enabled: the server certificate chain and hostname
+// are verified. The default configuration uses the platform system trust store;
+// `custom_ca_config` trusts only the supplied PEM/DER CA certificate(s) while
+// still requiring chain and hostname verification. There is no option to
+// disable certificate verification. Protocol policy excludes SSLv2/SSLv3,
+// TLS 1.0 and TLS 1.1; the Windows Schannel backend negotiates TLS 1.2/1.3.
+//
+// All read/write timeouts are milliseconds; a negative timeout waits without a
+// deadline. `TlsStream` owns its native TLS/TCP resources and `Drop` closes
+// them deterministically.
+
+extern "C" __cdecl int32 function nrq_tls_connect(
+    ptr byte host,
+    uint16 port,
+    int32 timeout_ms,
+    int32 verify_mode,
+    ptr byte ca_pem,
+    int64 ca_len,
+    ptr ptr void out_handle,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_tls_read(
+    ptr void handle,
+    ptr byte buffer,
+    int32 capacity,
+    int32 timeout_ms,
+    ptr int32 out_count,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_tls_write(
+    ptr void handle,
+    ptr byte data,
+    int32 length,
+    int32 timeout_ms,
+    ptr int32 out_count,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_tls_close(ptr void handle);
+extern "C" __cdecl int32 function nrq_tls_supported();
+
+public enum TlsError {
+    InvalidConfiguration,
+    ResolveFailed(int),
+    ConnectFailed(int),
+    Timeout,
+    Closed,
+    ConnectionReset,
+    HandshakeFailed(int),
+    CertificateRejected(int),
+    IoError(int),
+    Unsupported
+}
+
+public struct ClientConfig {
+    public int connect_timeout_ms;
+    public int read_timeout_ms;
+    public int write_timeout_ms;
+    public int trust_mode;
+    public bool has_custom_ca;
+    public string_owned ca_pem;
+}
+
+TlsError function error_from_status(int32 status, int32 detail) {
+    if (status == (2 as int32)) { return TlsError.ResolveFailed(detail as int); }
+    if (status == (3 as int32)) { return TlsError.ConnectFailed(detail as int); }
+    if (status == (4 as int32)) { return TlsError.Timeout; }
+    if (status == (5 as int32)) { return TlsError.Closed; }
+    if (status == (6 as int32)) { return TlsError.ConnectionReset; }
+    if (status == (8 as int32)) { return TlsError.Unsupported; }
+    if (status == (9 as int32)) {
+        return TlsError.HandshakeFailed(detail as int);
+    }
+    if (status == (10 as int32)) {
+        return TlsError.CertificateRejected(detail as int);
+    }
+    if (status == (11 as int32)) { return TlsError.IoError(detail as int); }
+    if (status == (1 as int32)) { return TlsError.InvalidConfiguration; }
+    return TlsError.IoError(detail as int);
+}
+
+public int function error_detail(TlsError error) {
+    return match error {
+        TlsError.ResolveFailed(code) => code,
+        TlsError.ConnectFailed(code) => code,
+        TlsError.HandshakeFailed(code) => code,
+        TlsError.CertificateRejected(code) => code,
+        TlsError.IoError(code) => code,
+        TlsError.InvalidConfiguration => 0,
+        TlsError.Timeout => 0,
+        TlsError.Closed => 0,
+        TlsError.ConnectionReset => 0,
+        TlsError.Unsupported => 0
+    };
+}
+
+// Stable textual name for diagnostics and tests.
+public string_owned function error_name(TlsError error) {
+    return match error {
+        TlsError.InvalidConfiguration => "" + "invalid_configuration",
+        TlsError.ResolveFailed(code) => "" + "resolve_failed",
+        TlsError.ConnectFailed(code) => "" + "connect_failed",
+        TlsError.Timeout => "" + "timeout",
+        TlsError.Closed => "" + "closed",
+        TlsError.ConnectionReset => "" + "connection_reset",
+        TlsError.HandshakeFailed(code) => "" + "handshake_failed",
+        TlsError.CertificateRejected(code) => "" + "certificate_rejected",
+        TlsError.IoError(code) => "" + "io_error",
+        TlsError.Unsupported => "" + "unsupported"
+    };
+}
+
+// True when a native TLS backend is available on this platform.
+public bool function is_supported() {
+    return nrq_tls_supported() != (0 as int32);
+}
+
+public result.Result<ClientConfig, TlsError> function default_config() {
+    return result.ok(ClientConfig {
+        connect_timeout_ms: 30000,
+        read_timeout_ms: 30000,
+        write_timeout_ms: 30000,
+        trust_mode: 0,
+        has_custom_ca: false,
+        ca_pem: "" + ""
+    });
+}
+
+// Builds a configuration that trusts only the supplied PEM or DER CA
+// certificate(s). Certificate-chain and hostname verification remain enabled.
+public result.Result<ClientConfig, TlsError> function custom_ca_config(string pem) {
+    if (pem.length == 0) {
+        return result.err(TlsError.InvalidConfiguration);
+    }
+    return result.ok(ClientConfig {
+        connect_timeout_ms: 30000,
+        read_timeout_ms: 30000,
+        write_timeout_ms: 30000,
+        trust_mode: 1,
+        has_custom_ca: true,
+        ca_pem: "" + pem
+    });
+}
+
+result.Result<int, TlsError> function tls_read_into(
+    ptr void handle,
+    borrow mut ptr list.List<uint8> buffer,
+    int max_bytes,
+    int timeout_ms
+) {
+    var int32 count = 0 as int32;
+    var int32 detail = 0 as int32;
+    let int32 status = nrq_tls_read(
+        handle,
+        &(*buffer).items[0],
+        max_bytes as int32,
+        timeout_ms as int32,
+        &count,
+        &detail
+    );
+    if (status != (0 as int32)) {
+        return result.err(error_from_status(status, detail));
+    }
+    return result.ok(count as int);
+}
+
+public class TlsStream {
+    private ptr void handle;
+    private int read_timeout_ms;
+    private int write_timeout_ms;
+
+    public static function connect(
+        string host,
+        int port,
+        borrow ptr ClientConfig config
+    ) -> result.Result<TlsStream, TlsError> {
+        if (port < 1 || port > 65535 || host.length == 0 ||
+            config.connect_timeout_ms < 0) {
+            return result.err(TlsError.InvalidConfiguration);
+        }
+        if (config.trust_mode != 0 && config.trust_mode != 1) {
+            return result.err(TlsError.InvalidConfiguration);
+        }
+        if (config.trust_mode == 1 && !config.has_custom_ca) {
+            return result.err(TlsError.InvalidConfiguration);
+        }
+        @Nullable var ptr void raw = nullptr;
+        var int32 detail = 0 as int32;
+        var int32 status = 0 as int32;
+        if (config.has_custom_ca) {
+            status = nrq_tls_connect(
+                host,
+                port as uint16,
+                config.connect_timeout_ms as int32,
+                config.trust_mode as int32,
+                config.ca_pem,
+                config.ca_pem.length as int64,
+                &raw,
+                &detail
+            );
+        } else {
+            status = nrq_tls_connect(
+                host,
+                port as uint16,
+                config.connect_timeout_ms as int32,
+                config.trust_mode as int32,
+                nullptr,
+                0 as int64,
+                &raw,
+                &detail
+            );
+        }
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(error_from_status(status, detail));
+        }
+        return result.ok(TlsStream {
+            handle: raw,
+            read_timeout_ms: config.read_timeout_ms,
+            write_timeout_ms: config.write_timeout_ms
+        });
+    }
+
+    // Convenience connect with the default system trust store.
+    public static function connect_default(
+        string host,
+        int port
+    ) -> result.Result<TlsStream, TlsError> {
+        let result.Result<ClientConfig, TlsError> made = default_config();
+        switch (made) {
+            case Result.Ok(ClientConfig config): {
+                return TlsStream.connect(host, port, &config);
+            }
+            case Result.Err(TlsError error): { return result.err(error); }
+        }
+        return result.err(TlsError.InvalidConfiguration);
+    }
+
+    public bool function is_open() {
+        return self.handle != nullptr;
+    }
+
+    public void function set_read_timeout(int timeout_ms) {
+        self.read_timeout_ms = timeout_ms;
+    }
+
+    public void function set_write_timeout(int timeout_ms) {
+        self.write_timeout_ms = timeout_ms;
+    }
+
+    public result.Result<list.List<uint8>, TlsError> function read(int max_bytes) {
+        if (self.handle == nullptr) { return result.err(TlsError.Closed); }
+        if (max_bytes <= 0) {
+            return result.err(TlsError.InvalidConfiguration);
+        }
+        var list.List<uint8> buffer = list.list_new<uint8>(max_bytes);
+        let result.Result<int, TlsError> read_result = tls_read_into(
+            self.handle,
+            &buffer,
+            max_bytes,
+            self.read_timeout_ms
+        );
+        switch (read_result) {
+            case Result.Ok(int count): {
+                buffer.len = count;
+                return result.ok(buffer);
+            }
+            case Result.Err(TlsError error): { return result.err(error); }
+        }
+        return result.err(TlsError.IoError(0));
+    }
+
+    public result.Result<list.List<uint8>, TlsError> function read_with_timeout(
+        int max_bytes,
+        int timeout_ms
+    ) {
+        let int saved = self.read_timeout_ms;
+        self.read_timeout_ms = timeout_ms;
+        let result.Result<list.List<uint8>, TlsError> result_value =
+            self.read(max_bytes);
+        self.read_timeout_ms = saved;
+        return result_value;
+    }
+
+    public result.Result<int, TlsError> function write(
+        borrow ptr list.List<uint8> data
+    ) {
+        if (self.handle == nullptr) { return result.err(TlsError.Closed); }
+        let int length = (*data).len;
+        if (length < 0 || length > 2147483647) {
+            return result.err(TlsError.InvalidConfiguration);
+        }
+        var int32 sent = 0 as int32;
+        var int32 detail = 0 as int32;
+        var int32 status = 0 as int32;
+        if (length > 0) {
+            status = nrq_tls_write(
+                self.handle,
+                &(*data).items[0],
+                length as int32,
+                self.write_timeout_ms as int32,
+                &sent,
+                &detail
+            );
+        } else {
+            status = nrq_tls_write(
+                self.handle,
+                nullptr,
+                0 as int32,
+                self.write_timeout_ms as int32,
+                &sent,
+                &detail
+            );
+        }
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status, detail));
+        }
+        return result.ok(sent as int);
+    }
+
+    public result.Result<int, TlsError> function write_with_timeout(
+        borrow ptr list.List<uint8> data,
+        int timeout_ms
+    ) {
+        let int saved = self.write_timeout_ms;
+        self.write_timeout_ms = timeout_ms;
+        let result.Result<int, TlsError> result_value = self.write(data);
+        self.write_timeout_ms = saved;
+        return result_value;
+    }
+
+    public result.Result<int, TlsError> function write_text(string text) {
+        if (self.handle == nullptr) { return result.err(TlsError.Closed); }
+        if (text.length > 2147483647) {
+            return result.err(TlsError.InvalidConfiguration);
+        }
+        var int32 sent = 0 as int32;
+        var int32 detail = 0 as int32;
+        let int32 status = nrq_tls_write(
+            self.handle,
+            text,
+            text.length as int32,
+            self.write_timeout_ms as int32,
+            &sent,
+            &detail
+        );
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status, detail));
+        }
+        return result.ok(sent as int);
+    }
+
+    // Transfers ownership of the native TLS stream handle to the caller.
+    public ptr void function into_raw() {
+        let ptr void raw = self.handle;
+        self.handle = nullptr;
+        return raw;
+    }
+
+    public result.Result<bool, TlsError> function close() {
+        if (self.handle == nullptr) { return result.ok(true); }
+        let int32 status = nrq_tls_close(self.handle);
+        self.handle = nullptr;
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status, 0 as int32));
+        }
+        return result.ok(true);
+    }
+}
+
+impl Drop for TlsStream {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_tls_close(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+// Convenience function using the default verification configuration.
+public result.Result<TlsStream, TlsError> function connect(
+    string host,
+    int port
+) {
+    return TlsStream.connect_default(host, port);
+}
+
+public result.Result<TlsStream, TlsError> function connect_with_config(
+    string host,
+    int port,
+    borrow ptr ClientConfig config
+) {
+    return TlsStream.connect(host, port, config);
+}
