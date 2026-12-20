@@ -1,0 +1,336 @@
+import result;
+import string;
+import url;
+
+bool function one_round() {
+    let result.Result<url.Url, url.UrlError> pr =
+        url.parse("http://127.0.0.1:18080/a/b?x=1#f");
+    switch (pr) {
+        case Result.Ok(url.Url u): {
+            let result.Result<url.Url, url.UrlError> rr = url.resolve(&u, "../c?y=2");
+            switch (rr) {
+                case Result.Ok(url.Url r): {
+                    let string_owned f = url.format(&r);
+                    return f == "http://127.0.0.1:18080/c?y=2";
+                }
+                case Result.Err(url.UrlError e): { return false; }
+            }
+        }
+        case Result.Err(url.UrlError e): { return false; }
+    }
+    return false;
+}
+
+int function main() {
+    var bool ok = true;
+
+    let result.Result<url.Url, url.UrlError> simple =
+        url.parse("HTTP://Example.COM:8080/a/b?x=1#frag");
+    switch (simple) {
+        case Result.Ok(url.Url u): {
+            if (u.scheme != "http") { print("fail: scheme lower"); ok = false; }
+            if (u.host != "Example.COM") { print("fail: host"); ok = false; }
+            if (u.port != 8080) { print("fail: port"); ok = false; }
+            if (u.path != "/a/b") { print("fail: path"); ok = false; }
+            if (u.query != "x=1" || !u.has_query) { print("fail: query"); ok = false; }
+            if (u.fragment != "frag" || !u.has_fragment) { print("fail: fragment"); ok = false; }
+            if (u.is_ipv6_host) { print("fail: ipv6 flag"); ok = false; }
+            let string_owned formatted = url.format(&u);
+            if (formatted != "http://Example.COM:8080/a/b?x=1#frag") {
+                print("fail: format simple"); print(formatted); ok = false;
+            }
+        }
+        case Result.Err(url.UrlError e): { print("fail: parse simple"); ok = false; }
+    }
+
+    let result.Result<url.Url, url.UrlError> no_path = url.parse("https://example.com");
+    switch (no_path) {
+        case Result.Ok(url.Url u): {
+            if (u.path != "/") { print("fail: default path"); ok = false; }
+            if (u.port != 0) { print("fail: default port field"); ok = false; }
+            if (url.effective_port(&u) != 443) { print("fail: https effective"); ok = false; }
+            let string_owned formatted = url.format(&u);
+            if (formatted != "https://example.com/") { print("fail: format no path"); ok = false; }
+        }
+        case Result.Err(url.UrlError e): { print("fail: parse https"); ok = false; }
+    }
+    if (url.default_port("http") != 80 || url.default_port("HTTPS") != 443 ||
+        url.default_port("ftp") != 0) {
+        print("fail: default ports"); ok = false;
+    }
+    let result.Result<url.Url, url.UrlError> custom = url.parse("http://127.0.0.1:18080/x");
+    switch (custom) {
+        case Result.Ok(url.Url u): {
+            if (url.effective_port(&u) != 18080) { print("fail: custom effective"); ok = false; }
+        }
+        case Result.Err(url.UrlError e): { print("fail: parse ipv4"); ok = false; }
+    }
+
+    let result.Result<url.Url, url.UrlError> v6 =
+        url.parse("http://[2001:db8::1]:8443/path?q=1");
+    switch (v6) {
+        case Result.Ok(url.Url u): {
+            if (!u.is_ipv6_host) { print("fail: v6 flag"); ok = false; }
+            if (u.host != "2001:db8::1") { print("fail: v6 host"); ok = false; }
+            if (u.port != 8443) { print("fail: v6 port"); ok = false; }
+            let string_owned formatted = url.format(&u);
+            if (formatted != "http://[2001:db8::1]:8443/path?q=1") {
+                print("fail: v6 format"); print(formatted); ok = false;
+            }
+        }
+        case Result.Err(url.UrlError e): { print("fail: v6 parse"); ok = false; }
+    }
+    let result.Result<url.Url, url.UrlError> loop = url.parse("http://[::1]/");
+    switch (loop) {
+        case Result.Ok(url.Url u): {
+            if (url.format(&u) != "http://[::1]/") { print("fail: loopback v6"); ok = false; }
+        }
+        case Result.Err(url.UrlError e): { print("fail: loopback v6 parse"); ok = false; }
+    }
+    let result.Result<url.Url, url.UrlError> empty_q = url.parse("http://example.com/p?");
+    switch (empty_q) {
+        case Result.Ok(url.Url u): {
+            if (!u.has_query || u.query != "") { print("fail: empty query"); ok = false; }
+            if (url.format(&u) != "http://example.com/p?") { print("fail: empty query format"); ok = false; }
+        }
+        case Result.Err(url.UrlError e): { print("fail: empty query parse"); ok = false; }
+    }
+
+    // Malformed and ambiguous URLs must be rejected with specific errors.
+    let result.Result<url.Url, url.UrlError> e_empty = url.parse("");
+    switch (e_empty) {
+        case Result.Ok(url.Url u): { print("fail: empty accepted"); ok = false; }
+        case Result.Err(url.UrlError e): {
+            if (url.error_name(e) != "empty_url") { print("fail: empty name"); ok = false; }
+        }
+    }
+    let result.Result<url.Url, url.UrlError> e_scheme = url.parse("1http://example.com/");
+    switch (e_scheme) {
+        case Result.Ok(url.Url u): { print("fail: bad scheme accepted"); ok = false; }
+        case Result.Err(url.UrlError e): {
+            if (url.error_name(e) != "invalid_scheme") { print("fail: scheme name"); ok = false; }
+        }
+    }
+    let result.Result<url.Url, url.UrlError> e_missing = url.parse("http://");
+    switch (e_missing) {
+        case Result.Ok(url.Url u): { print("fail: missing host accepted"); ok = false; }
+        case Result.Err(url.UrlError e): {
+            if (url.error_name(e) != "missing_host") { print("fail: missing host name"); ok = false; }
+        }
+    }
+    let result.Result<url.Url, url.UrlError> e_user = url.parse("http://user@example.com/");
+    switch (e_user) {
+        case Result.Ok(url.Url u): { print("fail: userinfo accepted"); ok = false; }
+        case Result.Err(url.UrlError e): {
+            if (url.error_name(e) != "unsupported_authority") { print("fail: userinfo name"); ok = false; }
+        }
+    }
+    let result.Result<url.Url, url.UrlError> e_port = url.parse("http://example.com:70000/");
+    switch (e_port) {
+        case Result.Ok(url.Url u): { print("fail: bad port accepted"); ok = false; }
+        case Result.Err(url.UrlError e): {
+            if (url.error_name(e) != "invalid_port") { print("fail: port name"); ok = false; }
+        }
+    }
+    let result.Result<url.Url, url.UrlError> e_zero = url.parse("http://example.com:0/");
+    switch (e_zero) {
+        case Result.Ok(url.Url u): { print("fail: zero port accepted"); ok = false; }
+        case Result.Err(url.UrlError e): {
+            if (url.error_name(e) != "invalid_port") { print("fail: zero port name"); ok = false; }
+        }
+    }
+    let result.Result<url.Url, url.UrlError> e_space = url.parse("http://exa mple.com/");
+    switch (e_space) {
+        case Result.Ok(url.Url u): { print("fail: space accepted"); ok = false; }
+        case Result.Err(url.UrlError e): {
+            if (url.error_name(e) != "invalid_character") { print("fail: space name"); ok = false; }
+        }
+    }
+    let result.Result<url.Url, url.UrlError> e_bracket = url.parse("http://[2001:db8::1/");
+    switch (e_bracket) {
+        case Result.Ok(url.Url u): { print("fail: bad bracket accepted"); ok = false; }
+        case Result.Err(url.UrlError e): {
+            if (url.error_name(e) != "invalid_host") { print("fail: bracket name"); ok = false; }
+        }
+    }
+    let result.Result<url.Url, url.UrlError> e_unbracketed = url.parse("http://2001:db8::1/");
+    switch (e_unbracketed) {
+        case Result.Ok(url.Url u): { print("fail: unbracketed v6 accepted"); ok = false; }
+        case Result.Err(url.UrlError e): {
+            if (url.error_name(e) != "invalid_host") { print("fail: unbracketed v6 name"); ok = false; }
+        }
+    }
+
+    // Percent encoding and decoding.
+    let string_owned enc = url.percent_encode("a b+c/d?e=f&g");
+    if (enc != "a%20b%2Bc%2Fd%3Fe%3Df%26g") { print("fail: percent_encode"); print(enc); ok = false; }
+    let string_owned enc_u = url.percent_encode("café");
+    if (enc_u != "caf%C3%A9") { print("fail: percent_encode utf8"); ok = false; }
+    let string_owned pass = url.percent_encode("-._~09AZaz");
+    if (pass != "-._~09AZaz") { print("fail: unreserved"); ok = false; }
+    let string_owned enc_path = url.percent_encode_path("/a b/c?d");
+    if (enc_path != "/a%20b/c%3Fd") { print("fail: encode path"); ok = false; }
+    let result.Result<string_owned, url.UrlError> dec = url.percent_decode("a%20b%2Bc%2Fd");
+    switch (dec) {
+        case Result.Ok(string_owned s): {
+            if (s != "a b+c/d") { print("fail: percent_decode"); print(s); ok = false; }
+        }
+        case Result.Err(url.UrlError e): { print("fail: percent_decode err"); ok = false; }
+    }
+    let result.Result<string_owned, url.UrlError> dec_utf8 =
+        url.percent_decode("%E6%97%A5%E6%9C%AC%E8%AA%9E");
+    switch (dec_utf8) {
+        case Result.Ok(string_owned s): {
+            if (s != "日本語") { print("fail: percent_decode utf8"); ok = false; }
+        }
+        case Result.Err(url.UrlError e): { print("fail: percent_decode utf8 err"); ok = false; }
+    }
+    let result.Result<string_owned, url.UrlError> dec_plus = url.percent_decode("a+b");
+    switch (dec_plus) {
+        case Result.Ok(string_owned s): {
+            if (s != "a b") { print("fail: decode plus"); ok = false; }
+        }
+        case Result.Err(url.UrlError e): { print("fail: decode plus err"); ok = false; }
+    }
+    let result.Result<string_owned, url.UrlError> bad_dec1 = url.percent_decode("abc%");
+    switch (bad_dec1) {
+        case Result.Ok(string_owned s): { print("fail: trailing percent accepted"); ok = false; }
+        case Result.Err(url.UrlError e): {
+            if (url.error_name(e) != "invalid_encoding") { print("fail: bad percent name"); ok = false; }
+        }
+    }
+    let result.Result<string_owned, url.UrlError> bad_dec2 = url.percent_decode("%GG");
+    switch (bad_dec2) {
+        case Result.Ok(string_owned s): { print("fail: bad hex accepted"); ok = false; }
+        case Result.Err(url.UrlError e): {
+            if (url.error_name(e) != "invalid_encoding") { print("fail: bad hex name"); ok = false; }
+        }
+    }
+    let result.Result<string_owned, url.UrlError> bad_dec3 = url.percent_decode("%00");
+    switch (bad_dec3) {
+        case Result.Ok(string_owned s): { print("fail: nul accepted"); ok = false; }
+        case Result.Err(url.UrlError e): {
+            if (url.error_name(e) != "invalid_encoding") { print("fail: nul name"); ok = false; }
+        }
+    }
+
+    // Relative resolution.
+    let result.Result<url.Url, url.UrlError> base =
+        url.parse("https://example.com/a/b/page.html?x=1#old");
+    switch (base) {
+        case Result.Ok(url.Url b): {
+            let result.Result<url.Url, url.UrlError> r1 = url.resolve(&b, "c/d?y=2");
+            switch (r1) {
+                case Result.Ok(url.Url r): {
+                    if (url.format(&r) != "https://example.com/a/b/c/d?y=2") {
+                        print("fail: resolve relative"); print(url.format(&r)); ok = false;
+                    }
+                }
+                case Result.Err(url.UrlError e): { print("fail: resolve relative err"); ok = false; }
+            }
+            let result.Result<url.Url, url.UrlError> r2 = url.resolve(&b, "../up?z=3#frag");
+            switch (r2) {
+                case Result.Ok(url.Url r): {
+                    if (url.format(&r) != "https://example.com/a/up?z=3#frag") {
+                        print("fail: resolve dotdot"); print(url.format(&r)); ok = false;
+                    }
+                }
+                case Result.Err(url.UrlError e): { print("fail: resolve dotdot err"); ok = false; }
+            }
+            let result.Result<url.Url, url.UrlError> r3 = url.resolve(&b, "/root");
+            switch (r3) {
+                case Result.Ok(url.Url r): {
+                    if (url.format(&r) != "https://example.com/root") {
+                        print("fail: resolve absolute path"); ok = false;
+                    }
+                }
+                case Result.Err(url.UrlError e): { print("fail: resolve absolute path err"); ok = false; }
+            }
+            let result.Result<url.Url, url.UrlError> r4 = url.resolve(&b, "?only=yes");
+            switch (r4) {
+                case Result.Ok(url.Url r): {
+                    if (url.format(&r) != "https://example.com/a/b/page.html?only=yes") {
+                        print("fail: resolve query only"); print(url.format(&r)); ok = false;
+                    }
+                }
+                case Result.Err(url.UrlError e): { print("fail: resolve query only err"); ok = false; }
+            }
+            let result.Result<url.Url, url.UrlError> r5 = url.resolve(&b, "#new");
+            switch (r5) {
+                case Result.Ok(url.Url r): {
+                    if (url.format(&r) != "https://example.com/a/b/page.html?x=1#new") {
+                        print("fail: resolve fragment only"); print(url.format(&r)); ok = false;
+                    }
+                }
+                case Result.Err(url.UrlError e): { print("fail: resolve fragment only err"); ok = false; }
+            }
+            let result.Result<url.Url, url.UrlError> r6 = url.resolve(&b, "");
+            switch (r6) {
+                case Result.Ok(url.Url r): {
+                    if (url.format(&r) != "https://example.com/a/b/page.html?x=1") {
+                        print("fail: resolve empty"); print(url.format(&r)); ok = false;
+                    }
+                }
+                case Result.Err(url.UrlError e): { print("fail: resolve empty err"); ok = false; }
+            }
+            let result.Result<url.Url, url.UrlError> r7 =
+                url.resolve(&b, "//cdn.example.com/lib.js");
+            switch (r7) {
+                case Result.Ok(url.Url r): {
+                    if (url.format(&r) != "https://cdn.example.com/lib.js") {
+                        print("fail: resolve scheme relative"); print(url.format(&r)); ok = false;
+                    }
+                }
+                case Result.Err(url.UrlError e): { print("fail: resolve scheme relative err"); ok = false; }
+            }
+            let result.Result<url.Url, url.UrlError> r8 =
+                url.resolve(&b, "http://other.example:8080/x");
+            switch (r8) {
+                case Result.Ok(url.Url r): {
+                    if (url.format(&r) != "http://other.example:8080/x") {
+                        print("fail: resolve absolute url"); ok = false;
+                    }
+                }
+                case Result.Err(url.UrlError e): { print("fail: resolve absolute url err"); ok = false; }
+            }
+            let result.Result<url.Url, url.UrlError> r9 =
+                url.resolve(&b, "../../../../top");
+            switch (r9) {
+                case Result.Ok(url.Url r): {
+                    if (url.format(&r) != "https://example.com/top") {
+                        print("fail: resolve clamped dotdot"); ok = false;
+                    }
+                }
+                case Result.Err(url.UrlError e): { print("fail: resolve clamped dotdot err"); ok = false; }
+            }
+            let result.Result<url.Url, url.UrlError> r10 =
+                url.resolve(&b, "file:///etc/passwd");
+            switch (r10) {
+                case Result.Ok(url.Url r): { print("fail: file reference accepted"); ok = false; }
+                case Result.Err(url.UrlError e): { }
+            }
+        }
+        case Result.Err(url.UrlError e): { print("fail: base parse"); ok = false; }
+    }
+
+    let result.Result<url.Url, url.UrlError> parts =
+        url.from_parts("https", "2001:db8::5", 9443, "/p", "a=1");
+    switch (parts) {
+        case Result.Ok(url.Url p): {
+            if (url.format(&p) != "https://[2001:db8::5]:9443/p?a=1") {
+                print("fail: from_parts v6"); print(url.format(&p)); ok = false;
+            }
+        }
+        case Result.Err(url.UrlError e): { print("fail: from_parts"); ok = false; }
+    }
+
+    // Repeated parse/resolve rounds exercise deterministic owned cleanup.
+    var int round = 0;
+    while (round < 64) {
+        if (!one_round()) { ok = false; }
+        round = round + 1;
+    }
+    if (!ok) { return 1; }
+    print("url_api_ok");
+    return 0;
+}
