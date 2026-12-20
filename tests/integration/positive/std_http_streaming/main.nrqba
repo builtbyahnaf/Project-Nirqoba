@@ -1,0 +1,410 @@
+import fs;
+import http;
+import list;
+import result;
+import string;
+
+uint8 function byte_at(borrow ptr list.List<uint8> data, int index) {
+    return (*data).items[index];
+}
+
+string_owned function get_temp_dir() {
+    let result.Result<string_owned, int> tmp_result = fs.temp_dir();
+    switch (tmp_result) {
+        case Result.Ok(string_owned value): { return value; }
+        case Result.Err(int code): { return "" + ""; }
+    }
+    return "" + "";
+}
+
+int function main() {
+    var bool ok = true;
+    var http.Client client = http.Client.create();
+    let string_owned temp = get_temp_dir();
+    if (temp.length == 0) { print("fail: temp_dir"); return 1; }
+    let string_owned download_path = temp + "/nirqoba_http_download.bin";
+    let string_owned download_redirect_path = temp + "/nirqoba_http_download_redirect.bin";
+    let string_owned download_chunked_path = temp + "/nirqoba_http_download_chunked.bin";
+    let string_owned download_error_path = temp + "/nirqoba_http_download_error.bin";
+    let string_owned upload_path = temp + "/nirqoba_http_upload.bin";
+
+    // Download a fixed-length large body to a file.
+    let result.Result<http.Request, http.HttpError> dl_made =
+        http.request_create("GET", "http://127.0.0.1:19180/large?size=200000");
+    switch (dl_made) {
+        case Result.Ok(http.Request req): {
+            var http.Request request = req;
+            let result.Result<http.DownloadResult, http.HttpError> dl =
+                http.download_to_file(&request, &client, download_path);
+            switch (dl) {
+                case Result.Ok(http.DownloadResult d): {
+                    if (d.status != 200 || !d.is_success()) { print("fail: download status"); ok = false; }
+                    if (d.bytes_written != (200000 as int64)) {
+                        print("fail: download bytes"); print(d.bytes_written); ok = false;
+                    }
+                    if (d.header("content-type") != "application/octet-stream") {
+                        print("fail: download content-type"); ok = false;
+                    }
+                    if (d.final_url != "http://127.0.0.1:19180/large?size=200000" || d.redirect_count != 0) {
+                        print("fail: download metadata"); ok = false;
+                    }
+                }
+                case Result.Err(http.HttpError e): {
+                    print("fail: download send"); print(http.error_name(e)); ok = false;
+                }
+            }
+            let result.Result<int64, int> sz = fs.file_size(download_path);
+            switch (sz) {
+                case Result.Ok(int64 size): {
+                    if (size != (200000 as int64)) { print("fail: download file size"); print(size); ok = false; }
+                }
+                case Result.Err(int code): { print("fail: download file stat"); ok = false; }
+            }
+            let result.Result<list.List<uint8>, int> bytes = fs.read_bytes(download_path);
+            switch (bytes) {
+                case Result.Ok(list.List<uint8> data): {
+                    if (data.len != 200000) { print("fail: download read len"); ok = false; }
+                    if ((byte_at(&data, 0) as int) != 48 || (byte_at(&data, 1) as int) != 49) {
+                        print("fail: download content"); ok = false;
+                    }
+                }
+                case Result.Err(int code): { print("fail: download read bytes"); ok = false; }
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: download request"); ok = false; }
+    }
+
+    // Download follows redirects and reports the final metadata.
+    let result.Result<http.Request, http.HttpError> dr_made =
+        http.request_create("GET", "http://127.0.0.1:19180/redirect1");
+    switch (dr_made) {
+        case Result.Ok(http.Request req): {
+            let result.Result<http.DownloadResult, http.HttpError> dl =
+                http.download_to_file(&req, &client, download_redirect_path);
+            switch (dl) {
+                case Result.Ok(http.DownloadResult d): {
+                    if (d.status != 200 || d.bytes_written != (11 as int64)) {
+                        print("fail: download redirect status/bytes"); ok = false;
+                    }
+                    if (d.redirect_count != 2 || d.final_url != "http://127.0.0.1:19180/hello") {
+                        print("fail: download redirect metadata"); print(d.final_url); ok = false;
+                    }
+                }
+                case Result.Err(http.HttpError e): { print("fail: download redirect"); print(http.error_name(e)); ok = false; }
+            }
+            let result.Result<string_owned, int> txt = fs.read_text(download_redirect_path);
+            switch (txt) {
+                case Result.Ok(string_owned body): {
+                    if (body != "hello world") { print("fail: download redirect body"); ok = false; }
+                }
+                case Result.Err(int code): { print("fail: download redirect read"); ok = false; }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+
+    // Download a large chunked body to a file.
+    let result.Result<http.Request, http.HttpError> dc_made =
+        http.request_create("GET", "http://127.0.0.1:19180/large-chunked?size=131072");
+    switch (dc_made) {
+        case Result.Ok(http.Request req): {
+            let result.Result<http.DownloadResult, http.HttpError> dl =
+                http.download_to_file(&req, &client, download_chunked_path);
+            switch (dl) {
+                case Result.Ok(http.DownloadResult d): {
+                    if (d.status != 200 || d.bytes_written != (131072 as int64)) {
+                        print("fail: download chunked"); ok = false;
+                    }
+                }
+                case Result.Err(http.HttpError e): {
+                    print("fail: download chunked send"); print(http.error_name(e)); ok = false;
+                }
+            }
+            let result.Result<int64, int> sz = fs.file_size(download_chunked_path);
+            switch (sz) {
+                case Result.Ok(int64 size): {
+                    if (size != (131072 as int64)) { print("fail: download chunked size"); ok = false; }
+                }
+                case Result.Err(int code): { print("fail: download chunked stat"); ok = false; }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+
+    // A 404 response is still downloaded as a valid HTTP response.
+    let result.Result<http.Request, http.HttpError> nf_made =
+        http.request_create("GET", "http://127.0.0.1:19180/status404");
+    switch (nf_made) {
+        case Result.Ok(http.Request req): {
+            let result.Result<http.DownloadResult, http.HttpError> dl =
+                http.download_to_file(&req, &client, download_redirect_path);
+            switch (dl) {
+                case Result.Ok(http.DownloadResult d): {
+                    if (d.status != 404 || d.is_success() || d.bytes_written != (14 as int64)) {
+                        print("fail: download 404"); ok = false;
+                    }
+                }
+                case Result.Err(http.HttpError e): { print("fail: download 404 send"); ok = false; }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+
+    // Failed downloads remove partial files (and pre-existing stale content).
+    let result.Result<bool, int> pre = fs.write_text(download_error_path, "stale");
+    let result.Result<http.Request, http.HttpError> de_made =
+        http.request_create("GET", "http://127.0.0.1:19180/close-early");
+    switch (de_made) {
+        case Result.Ok(http.Request req): {
+            let result.Result<http.DownloadResult, http.HttpError> dl =
+                http.download_to_file(&req, &client, download_error_path);
+            switch (dl) {
+                case Result.Ok(http.DownloadResult d): { print("fail: truncated download accepted"); ok = false; }
+                case Result.Err(http.HttpError e): {
+                    if (http.error_name(e) != "protocol_error") { print("fail: truncated download error"); ok = false; }
+                }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+    if (fs.exists(download_error_path)) {
+        print("fail: failed download left partial file");
+        fs.remove_file(download_error_path);
+        ok = false;
+    }
+
+    let result.Result<bool, int> pre2 = fs.write_text(download_error_path, "stale");
+    let result.Result<http.Request, http.HttpError> dt_made =
+        http.request_create("GET", "http://127.0.0.1:19180/slow");
+    switch (dt_made) {
+        case Result.Ok(http.Request req): {
+            var http.Request request = req;
+            request.set_timeouts(5000, 300, 5000);
+            let result.Result<http.DownloadResult, http.HttpError> dl =
+                http.download_to_file(&request, &client, download_error_path);
+            switch (dl) {
+                case Result.Ok(http.DownloadResult d): { print("fail: timeout download accepted"); ok = false; }
+                case Result.Err(http.HttpError e): {
+                    if (http.error_name(e) != "timeout") { print("fail: timeout download error"); print(http.error_name(e)); ok = false; }
+                }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+    if (fs.exists(download_error_path)) {
+        print("fail: timeout download left partial file");
+        fs.remove_file(download_error_path);
+        ok = false;
+    }
+
+    // Incremental fixed-length stream reading.
+    let result.Result<http.Request, http.HttpError> st_made =
+        http.request_create("GET", "http://127.0.0.1:19180/large?size=100000");
+    switch (st_made) {
+        case Result.Ok(http.Request req): {
+            let result.Result<http.HttpStream, http.HttpError> opened = http.open_with_client(&req, &client);
+            switch (opened) {
+                case Result.Ok(http.HttpStream stream): {
+                    if (stream.status_code() != 200) { print("fail: stream status"); ok = false; }
+                    if (stream.content_length_value() != (100000 as int64) || stream.is_chunked()) {
+                        print("fail: stream metadata"); ok = false;
+                    }
+                    if (stream.is_complete()) { print("fail: stream initially complete"); ok = false; }
+                    if (stream.header("content-type") != "application/octet-stream") {
+                        print("fail: stream header"); ok = false;
+                    }
+                    var int total = 0;
+                    var bool stream_failed = false;
+                    while (!stream.is_complete() && !stream_failed) {
+                        let result.Result<list.List<uint8>, http.HttpError> piece = stream.read_chunk(8192);
+                        switch (piece) {
+                            case Result.Ok(list.List<uint8> bytes): {
+                                total = total + bytes.len;
+                            }
+                            case Result.Err(http.HttpError e): { stream_failed = true; ok = false; }
+                        }
+                    }
+                    if (stream_failed) { print("fail: stream read error"); }
+                    if (total != 100000) { print("fail: stream total"); print(total); ok = false; }
+                    if (stream.bytes_received() != (100000 as int64)) { print("fail: stream received"); ok = false; }
+                    if (!stream.is_complete()) { print("fail: stream completion"); ok = false; }
+                    if (stream.header_count() < 2) { print("fail: stream headers"); ok = false; }
+                    let http.Headers copy = stream.headers_copy();
+                    if (!copy.has("content-type")) { print("fail: stream headers copy"); ok = false; }
+                    stream.finish();
+                    if (!stream.is_complete()) { print("fail: stream finish"); ok = false; }
+                }
+                case Result.Err(http.HttpError e): { print("fail: stream open"); print(http.error_name(e)); ok = false; }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+
+    // Incremental chunked stream reading.
+    let result.Result<http.Request, http.HttpError> sc_made =
+        http.request_create("GET", "http://127.0.0.1:19180/large-chunked?size=65536");
+    switch (sc_made) {
+        case Result.Ok(http.Request req): {
+            let result.Result<http.HttpStream, http.HttpError> opened = http.open_with_client(&req, &client);
+            switch (opened) {
+                case Result.Ok(http.HttpStream stream): {
+                    if (!stream.is_chunked()) { print("fail: chunked stream flag"); ok = false; }
+                    if (stream.content_length_value() != (0 as int64) - (1 as int64)) {
+                        print("fail: chunked stream content_length"); ok = false;
+                    }
+                    var int total = 0;
+                    var bool stream_failed = false;
+                    while (!stream.is_complete() && !stream_failed) {
+                        let result.Result<list.List<uint8>, http.HttpError> piece = stream.read_chunk(4096);
+                        switch (piece) {
+                            case Result.Ok(list.List<uint8> bytes): { total = total + bytes.len; }
+                            case Result.Err(http.HttpError e): { stream_failed = true; ok = false; }
+                        }
+                    }
+                    if (stream_failed) { print("fail: chunked stream read error"); }
+                    if (total != 65536) { print("fail: chunked stream total"); print(total); ok = false; }
+                    if (!stream.is_complete()) { print("fail: chunked stream completion"); ok = false; }
+                    stream.finish();
+                }
+                case Result.Err(http.HttpError e): { print("fail: chunked stream open"); print(http.error_name(e)); ok = false; }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+
+    // Stream-level protocol error is reported by read_chunk.
+    let result.Result<http.Request, http.HttpError> sb_made =
+        http.request_create("GET", "http://127.0.0.1:19180/bad-chunk-size");
+    switch (sb_made) {
+        case Result.Ok(http.Request req): {
+            let result.Result<http.HttpStream, http.HttpError> opened = http.open_with_client(&req, &client);
+            switch (opened) {
+                case Result.Ok(http.HttpStream stream): {
+                    let result.Result<list.List<uint8>, http.HttpError> piece = stream.read_chunk(1024);
+                    switch (piece) {
+                        case Result.Ok(list.List<uint8> bytes): { print("fail: bad chunk stream accepted"); ok = false; }
+                        case Result.Err(http.HttpError e): {
+                            if (http.error_name(e) != "protocol_error") { print("fail: bad chunk stream error"); ok = false; }
+                        }
+                    }
+                    stream.finish();
+                }
+                case Result.Err(http.HttpError e): { print("fail: bad chunk stream open"); ok = false; }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+
+    // Prepare a 64 KiB upload payload.
+    var sb = string_builder.new();
+    var int ui = 0;
+    while (ui < 4096) {
+        string_builder.append(sb, "0123456789ABCDEF");
+        ui = ui + 1;
+    }
+    let string_owned payload = string_builder.build(sb);
+    let result.Result<bool, int> written = fs.write_text(upload_path, payload);
+    switch (written) {
+        case Result.Ok(bool value): { }
+        case Result.Err(int code): { print("fail: upload setup"); return 1; }
+    }
+
+    // Streaming request body from a file through set_body_file.
+    let result.Result<http.Request, http.HttpError> up_made =
+        http.request_create("POST", "http://127.0.0.1:19180/echo");
+    switch (up_made) {
+        case Result.Ok(http.Request req): {
+            var http.Request request = req;
+            request.set_header("Content-Type", "application/octet-stream");
+            request.set_header("X-Custom", "streamed");
+            let result.Result<bool, http.HttpError> bf = request.set_body_file(upload_path);
+            switch (bf) {
+                case Result.Ok(bool value): { }
+                case Result.Err(http.HttpError e): { print("fail: set_body_file"); ok = false; }
+            }
+            if (request.has_body || !request.has_body_file || request.body_size() != 0) {
+                print("fail: set_body_file state"); ok = false;
+            }
+            let result.Result<int64, http.HttpError> blen = request.body_file_length();
+            switch (blen) {
+                case Result.Ok(int64 length): {
+                    if (length != (65536 as int64)) { print("fail: body_file_length"); ok = false; }
+                }
+                case Result.Err(http.HttpError e): { print("fail: body_file_length error"); ok = false; }
+            }
+            let result.Result<http.Response, http.HttpError> sent = client.send(&request);
+            switch (sent) {
+                case Result.Ok(http.Response response): {
+                    let string prefix = "POST|/echo|streamed|application/octet-stream|";
+                    let string_owned expected = prefix + payload;
+                    let string_owned actual = response.text();
+                    if (response.status != 200) { print("fail: upload response status"); ok = false; }
+                    if (actual != expected) {
+                        print("fail: upload response body");
+                        print(response.length());
+                        ok = false;
+                    }
+                }
+                case Result.Err(http.HttpError e): {
+                    print("fail: upload send"); print(http.error_name(e)); ok = false;
+                }
+            }
+        }
+        case Result.Err(http.HttpError e): { ok = false; }
+    }
+
+    // Convenience upload_file wrapper preserves method, content type and bytes.
+    let result.Result<http.Response, http.HttpError> up2 =
+        http.upload_file("PUT", "http://127.0.0.1:19180/echo", upload_path, "application/octet-stream");
+    switch (up2) {
+        case Result.Ok(http.Response response): {
+            let string_owned expected = "PUT|/echo||application/octet-stream|" + payload;
+            let string_owned actual = response.text();
+            if (response.status != 200 || actual != expected) {
+                print("fail: upload_file wrapper"); ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): {
+            print("fail: upload_file wrapper send"); print(http.error_name(e)); ok = false;
+        }
+    }
+    let result.Result<http.Response, http.HttpError> up3 =
+        http.upload_file("POST", "http://127.0.0.1:19180/echo", upload_path + ".missing", "text/plain");
+    switch (up3) {
+        case Result.Ok(http.Response response): { print("fail: missing upload file accepted"); ok = false; }
+        case Result.Err(http.HttpError e): {
+            if (http.error_name(e) != "io_error") { print("fail: missing upload file error"); print(http.error_name(e)); ok = false; }
+        }
+    }
+    let result.Result<http.Response, http.HttpError> up4 =
+        http.upload_file("TRACE", "http://127.0.0.1:19180/echo", upload_path, "text/plain");
+    switch (up4) {
+        case Result.Ok(http.Response response): { print("fail: invalid upload method accepted"); ok = false; }
+        case Result.Err(http.HttpError e): {
+            if (http.error_name(e) != "invalid_method") { print("fail: invalid upload method error"); ok = false; }
+        }
+    }
+
+    // post_text convenience function.
+    let result.Result<http.Response, http.HttpError> post =
+        http.post_text("http://127.0.0.1:19180/echo", "text/plain", "hello-post");
+    switch (post) {
+        case Result.Ok(http.Response response): {
+            if (response.status != 200 || response.text() != "POST|/echo||text/plain|hello-post") {
+                print("fail: post_text"); ok = false;
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: post_text send"); print(http.error_name(e)); ok = false; }
+    }
+
+    // Clean temporary files.
+    fs.remove_file(download_path);
+    fs.remove_file(download_redirect_path);
+    fs.remove_file(download_chunked_path);
+    fs.remove_file(download_error_path);
+    fs.remove_file(upload_path);
+
+    if (!ok) { return 1; }
+    print("http_streaming_ok");
+    return 0;
+}
