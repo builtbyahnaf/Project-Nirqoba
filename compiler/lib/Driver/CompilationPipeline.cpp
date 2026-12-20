@@ -643,6 +643,9 @@ int run_pipeline(const PipelineOptions& options,
     "vcruntime.lib",
     "kernel32.lib",
     "dxgi.lib",
+    "ws2_32.lib",
+    "crypt32.lib",
+    "secur32.lib",
   };
 
   // Instrumented objects reference __llvm_profile_* and the profile runtime

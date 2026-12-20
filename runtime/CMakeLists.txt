@@ -64,9 +64,7 @@ if(WIN32)
     src/scheduler.cpp
     src/channel.cpp
     src/async_sync.cpp
-    # src/socket_windows.cpp is deliberately absent: the socket runtime belongs to
-    # a later phase and is unlinked until that phase starts. The source and its
-    # header stay in the tree; nothing in the runtime references them.
+    src/socket_windows.cpp
     src/gc.cpp
     src/gc_debug.cpp
     src/gc_debug_internal.h
@@ -101,6 +99,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/file_linux.cpp
     src/glob_linux.cpp
     src/process_linux.cpp
+    src/net_linux.cpp
     src/fs_linux.cpp
     src/gc_debug_linux.cpp
     src/gc_debug_internal.h
@@ -150,9 +149,9 @@ function(nirqoba_add_runtime_target target)
   endif()
   nirqoba_set_target_warnings(${target})
   if(WIN32)
-    # ws2_32 is linked with the socket runtime, which is not built yet; keeping it
-    # here would suggest the library offers sockets when it does not.
-    target_link_libraries(${target} PUBLIC dxgi)
+    # Winsock for sockets/DNS, Crypt32 for certificate-chain verification, and
+    # Secur32 for Schannel TLS credentials/handshakes.
+    target_link_libraries(${target} PUBLIC dxgi ws2_32 crypt32 secur32)
   else()
     set_property(TARGET ${target} PROPERTY POSITION_INDEPENDENT_CODE ON)
     target_link_libraries(${target} PUBLIC Threads::Threads ${CMAKE_DL_LIBS} m)
