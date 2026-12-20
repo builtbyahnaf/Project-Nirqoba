@@ -146,3 +146,74 @@ jobs:
           Add-Content -Path $out -Value '```'
           Add-Content -Path $out -Value '</details>'
         }
+
+  build-and-test-linux:
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install build dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ninja-build zstd
+
+    - name: Cache Linux LLVM/MLIR SDK
+      id: cache-llvm-linux
+      uses: actions/cache@v4
+      with:
+        path: toolchain/llvm-23.1.4-linux
+        key: llvm-linux-23.1.4-2026.10.28-${{ hashFiles('toolchain/versions.lock.json') }}
+
+    - name: Download Linux LLVM/MLIR SDK
+      if: steps.cache-llvm-linux.outputs.cache-hit != 'true'
+      run: |
+        mkdir -p toolchain/downloads toolchain/llvm-23.1.4-linux
+        curl -fL --retry 3 \
+          "https://github.com/munich-quantum-software/portable-mlir-toolchain/releases/download/2026.10.28/llvm-mlir_llvmorg-23.1.4_x86_64-unknown-linux-gnu_noassert.tar.zst" \
+          -o toolchain/downloads/llvm-linux.tar.zst
+        zstd -d -f toolchain/downloads/llvm-linux.tar.zst -o toolchain/downloads/llvm-linux.tar
+        mkdir -p toolchain/downloads/staging
+        tar -xf toolchain/downloads/llvm-linux.tar -C toolchain/downloads/staging
+        mlir_cfg=$(find toolchain/downloads/staging -name MLIRConfig.cmake -print -quit)
+        test -n "$mlir_cfg"
+        sdk_root=$(dirname "$(dirname "$(dirname "$(dirname "$mlir_cfg")")")")
+        cp -a "$sdk_root"/. toolchain/llvm-23.1.4-linux/
+        rm -rf toolchain/downloads
+
+    - name: Configure and build Nirqoba (Linux RelWithDebInfo)
+      run: |
+        set -euo pipefail
+        mkdir -p build/logs
+        mlir_cfg=$(find toolchain/llvm-23.1.4-linux -name MLIRConfig.cmake -print -quit)
+        llvm_cfg=$(find toolchain/llvm-23.1.4-linux -name LLVMConfig.cmake -print -quit)
+        cmake --preset linux-dev \
+          -DMLIR_DIR="$(dirname "$mlir_cfg")" \
+          -DLLVM_DIR="$(dirname "$llvm_cfg")"
+        cmake --build --preset linux-dev --parallel "$(nproc)" | tee build/logs/build-linux-dev.log
+        python3 scripts/check_runtime_check_parity.py
+
+    - name: Run Unit Tests (Linux)
+      run: |
+        set -o pipefail
+        ctest --preset linux-dev --output-on-failure | tee build/logs/ctest-linux.log
+
+    - name: Run Integration Suite (Linux)
+      run: |
+        set -o pipefail
+        python3 tests/run_tests.py \
+          --compiler build/linux-dev/bin/nirqoba \
+          --configuration RelWithDebInfo | tee build/logs/integration-linux.log
+
+    - name: Upload Linux Test Logs
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: test-logs-linux
+        path: build/logs/
