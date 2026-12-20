@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -415,18 +416,106 @@ def run_pgo_sample(case_dir, source_file, compiler_exe, temp_dir, spec):
     return check_outputs(spec, run_out, run_err, "sample-profile run")
 
 
+def _stop_servers(servers):
+    for process, _marker in servers:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+    for _process, marker in servers:
+        try:
+            marker.unlink()
+        except OSError:
+            pass
+
+
+def _start_servers(case_dir, temp_dir, spec):
+    """Starts controlled local servers declared in an expect.json spec.
+
+    Each entry is a command list. The tokens {python}, {repo}, {case} and
+    {ready_file} are expanded, and the runner waits for the server to write
+    its ready file before compiling or running the fixture. Servers are always
+    terminated in the run_case wrapper's finally block.
+    """
+    repo_root = Path(__file__).parent.parent.resolve()
+    servers = []
+    for index, entry in enumerate(spec.get("servers", [])):
+        command = entry.get("command", []) if isinstance(entry, dict) else entry
+        if not command:
+            continue
+        marker = temp_dir / f"server_ready_{index}.txt"
+        resolved = []
+        for token in command:
+            if token == "{python}":
+                resolved.append(sys.executable)
+            else:
+                expanded = token.replace("{repo}", str(repo_root))
+                expanded = expanded.replace("{case}", str(case_dir.resolve()))
+                expanded = expanded.replace("{ready_file}", str(marker))
+                resolved.append(expanded)
+        process = subprocess.Popen(
+            resolved,
+            cwd=str(case_dir),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        servers.append((process, marker))
+        deadline = time.monotonic() + 20.0
+        ready = False
+        while time.monotonic() < deadline:
+            if marker.exists():
+                ready = True
+                break
+            code = process.poll()
+            if code is not None:
+                out, err = process.communicate()
+                _stop_servers(servers)
+                raise RuntimeError(
+                    f"local server '{' '.join(resolved)}' exited with {code}.\n"
+                    f"Stdout: {out}\nStderr: {err}"
+                )
+            time.sleep(0.05)
+        if not ready:
+            _stop_servers(servers)
+            raise RuntimeError(
+                f"local server '{' '.join(resolved)}' did not become ready"
+            )
+    return servers
+
+
 def run_case(case_dir, compiler_exe, temp_dir):
     expect_path = case_dir / "expect.json"
     if not expect_path.exists():
         return True, "No expect.json, skipping"
 
-    with open(expect_path, "r", encoding="utf-8") as f:        spec = json.load(f)
+    with open(expect_path, "r", encoding="utf-8") as f:
+        spec = json.load(f)
     allowed_platforms = spec.get("platforms")
     if allowed_platforms is not None and sys.platform not in allowed_platforms:
         return None, f"skipped: fixture targets {allowed_platforms}, host is {sys.platform}"
 
     if "{version}" in json.dumps(spec):
         spec = expand_version_tokens(spec, compiler_runtime_version(compiler_exe))
+    servers = []
+    try:
+        servers = _start_servers(case_dir, temp_dir, spec)
+        return run_case_with_spec(case_dir, compiler_exe, temp_dir, spec)
+    except RuntimeError as error:
+        return False, str(error)
+    finally:
+        _stop_servers(servers)
+
+
+def run_case_with_spec(case_dir, compiler_exe, temp_dir, spec):
     mode = spec.get("mode", "build_and_run")
     extra_args = spec.get("args", [])
     # A fixture that spans modules keeps its companion modules in a directory of
