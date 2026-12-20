@@ -42,3 +42,5 @@ __pycache__/
 windows_installer/*
 windows_installer/
 build/
+linux_installer/*
+linux_installer/
