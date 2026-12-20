@@ -1,0 +1,125 @@
+name: Compiler Quality Check
+
+on:
+  push:
+    branches: [ "**" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  static-checks:
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Runtime configuration invariant parity
+      run: |
+        python3 scripts/check_runtime_check_parity.py
+
+    - name: Python tooling syntax check
+      run: |
+        python3 -m py_compile \
+          tests/run_tests.py \
+          scripts/check_runtime_check_parity.py \
+          scripts/compare_configuration_equivalence.py \
+          scripts/ab_benchmark.py \
+          scripts/stress2_build_timing.py
+
+    - name: Check for conflict markers and trailing whitespace issues
+      run: |
+        ! git grep -n -E '^(<<<<<<<|=======|>>>>>>>)( |$)' -- ':!.github/workflows/*'
+
+    - name: Audit Linux runtime sources for Windows headers or #error stubs
+      run: |
+        ! grep -rn -E 'windows\.h|#\s*error\b' runtime/src/*_linux.cpp runtime/src/*_linux.h runtime/src/posix_errno_win32.* runtime/src/win32_errors_linux.h
+
+  strict-werror-linux:
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install build dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ninja-build zstd
+
+    - name: Cache Linux LLVM/MLIR SDK
+      id: cache-llvm-linux
+      uses: actions/cache@v4
+      with:
+        path: toolchain/llvm-23.1.4-linux
+        key: llvm-linux-23.1.4-2026.10.28-${{ hashFiles('toolchain/versions.lock.json') }}
+
+    - name: Download Linux LLVM/MLIR SDK
+      if: steps.cache-llvm-linux.outputs.cache-hit != 'true'
+      run: |
+        mkdir -p toolchain/downloads toolchain/llvm-23.1.4-linux
+        curl -fL --retry 3 \
+          "https://github.com/munich-quantum-software/portable-mlir-toolchain/releases/download/2026.10.28/llvm-mlir_llvmorg-23.1.4_x86_64-unknown-linux-gnu_noassert.tar.zst" \
+          -o toolchain/downloads/llvm-linux.tar.zst
+        zstd -d -f toolchain/downloads/llvm-linux.tar.zst -o toolchain/downloads/llvm-linux.tar
+        mkdir -p toolchain/downloads/staging
+        tar -xf toolchain/downloads/llvm-linux.tar -C toolchain/downloads/staging
+        mlir_cfg=$(find toolchain/downloads/staging -name MLIRConfig.cmake -print -quit)
+        test -n "$mlir_cfg"
+        sdk_root=$(dirname "$(dirname "$(dirname "$(dirname "$mlir_cfg")")")")
+        cp -a "$sdk_root"/. toolchain/llvm-23.1.4-linux/
+        rm -rf toolchain/downloads
+
+    - name: Build Linux Release with -Werror
+      run: |
+        set -euo pipefail
+        mlir_cfg=$(find toolchain/llvm-23.1.4-linux -name MLIRConfig.cmake -print -quit)
+        llvm_cfg=$(find toolchain/llvm-23.1.4-linux -name LLVMConfig.cmake -print -quit)
+        cmake --preset linux-release \
+          -DNIRQOBA_WERROR=ON \
+          -DMLIR_DIR="$(dirname "$mlir_cfg")" \
+          -DLLVM_DIR="$(dirname "$llvm_cfg")"
+        cmake --build --preset linux-release --parallel "$(nproc)"
+
+  strict-werror-windows:
+    runs-on: windows-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Cache LLVM/MLIR SDK
+      uses: actions/cache@v4
+      with:
+        path: toolchain/llvm-23.1.4
+        key: llvm-23.1.4-${{ hashFiles('toolchain/versions.lock.json') }}
+
+    - name: Install Ninja
+      run: |
+        py -m pip install ninja
+
+    - name: Bootstrap toolchain
+      shell: powershell
+      run: |
+        .\scripts\bootstrap.ps1
+
+    - name: Build Windows Release with /WX
+      shell: powershell
+      run: |
+        .\scripts\build.ps1 -Configuration Release
