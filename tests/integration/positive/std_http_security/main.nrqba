@@ -1,0 +1,140 @@
+import http;
+import result;
+import string;
+
+string_owned function probe(
+    borrow ptr http.Client client,
+    string target,
+    int header_limit,
+    int64 body_limit,
+    int timeout_ms
+) {
+    let result.Result<http.Request, http.HttpError> made =
+        http.request_create("GET", target);
+    switch (made) {
+        case Result.Ok(http.Request req): {
+            var http.Request request = req;
+            if (header_limit > 0 || body_limit > 0) {
+                request.set_limits(header_limit, body_limit);
+            }
+            if (timeout_ms > 0) {
+                let result.Result<bool, http.HttpError> set =
+                    request.set_timeouts(timeout_ms, timeout_ms, timeout_ms);
+                switch (set) {
+                    case Result.Ok(bool value): { }
+                    case Result.Err(http.HttpError e): { return "" + "timeout_config_failed"; }
+                }
+            }
+            let result.Result<http.Response, http.HttpError> sent =
+                client.send(&request);
+            switch (sent) {
+                case Result.Ok(http.Response response): {
+                    let string_owned text = response.text();
+                    if (text == "hello" && response.status == 200) {
+                        return "" + "ok_hello";
+                    }
+                    return "" + "ok";
+                }
+                case Result.Err(http.HttpError e): {
+                    return http.error_name(e);
+                }
+            }
+        }
+        case Result.Err(http.HttpError e): { return http.error_name(e); }
+    }
+    return "" + "unreachable";
+}
+
+bool function expect_probe(
+    borrow ptr http.Client client,
+    string label,
+    string target,
+    int header_limit,
+    int64 body_limit,
+    int timeout_ms,
+    string expected
+) {
+    let string_owned actual = probe(client, target, header_limit, body_limit, timeout_ms);
+    if (actual != expected) {
+        print("fail: " + label);
+        print(actual);
+        return false;
+    }
+    return true;
+}
+
+int function main() {
+    var bool ok = true;
+    var http.Client client = http.Client.create();
+
+    // Malformed response status lines and headers fail closed.
+    ok = expect_probe(&client, "malformed status", "http://127.0.0.1:19180/malformed-status", 0, 0, 5000, "protocol_error") && ok;
+    ok = expect_probe(&client, "malformed status line", "http://127.0.0.1:19180/malformed-status-line", 0, 0, 5000, "protocol_error") && ok;
+    ok = expect_probe(&client, "malformed header", "http://127.0.0.1:19180/malformed-header", 0, 0, 5000, "protocol_error") && ok;
+    ok = expect_probe(&client, "lf only", "http://127.0.0.1:19180/lf-only", 0, 0, 5000, "protocol_error") && ok;
+    ok = expect_probe(&client, "interim 1xx status", "http://127.0.0.1:19180/status-1xx", 0, 0, 5000, "protocol_error") && ok;
+
+    // Content-Length validation.
+    ok = expect_probe(&client, "invalid content-length", "http://127.0.0.1:19180/invalid-cl", 0, 0, 5000, "protocol_error") && ok;
+    ok = expect_probe(&client, "negative content-length", "http://127.0.0.1:19180/negative-cl", 0, 0, 5000, "protocol_error") && ok;
+    ok = expect_probe(&client, "conflicting content-length", "http://127.0.0.1:19180/conflicting-cl", 0, 0, 5000, "protocol_error") && ok;
+    ok = expect_probe(&client, "identical duplicate content-length", "http://127.0.0.1:19180/same-cl", 0, 0, 5000, "ok_hello") && ok;
+
+    // Transfer-Encoding validation and framing conflicts.
+    ok = expect_probe(&client, "conflicting content-length and transfer-encoding", "http://127.0.0.1:19180/conflicting-framing", 0, 0, 5000, "protocol_error") && ok;
+    ok = expect_probe(&client, "invalid transfer-encoding", "http://127.0.0.1:19180/invalid-te", 0, 0, 5000, "unsupported") && ok;
+    ok = expect_probe(&client, "duplicate transfer-encoding", "http://127.0.0.1:19180/duplicate-te", 0, 0, 5000, "protocol_error") && ok;
+
+    // Chunked encoding malformed and truncated bodies.
+    ok = expect_probe(&client, "bad chunk size", "http://127.0.0.1:19180/bad-chunk-size", 0, 0, 5000, "protocol_error") && ok;
+    ok = expect_probe(&client, "bad chunk line ending", "http://127.0.0.1:19180/bad-chunk-lf", 0, 0, 5000, "protocol_error") && ok;
+    ok = expect_probe(&client, "truncated chunk", "http://127.0.0.1:19180/truncated-chunk", 0, 0, 5000, "protocol_error") && ok;
+    ok = expect_probe(&client, "missing chunk end", "http://127.0.0.1:19180/missing-chunk-end", 0, 0, 5000, "protocol_error") && ok;
+    ok = expect_probe(&client, "bad chunk trailer", "http://127.0.0.1:19180/bad-trailer", 0, 0, 5000, "protocol_error") && ok;
+    ok = expect_probe(&client, "truncated content-length body", "http://127.0.0.1:19180/close-early", 0, 0, 5000, "protocol_error") && ok;
+
+    // Resource limits.
+    ok = expect_probe(&client, "header limit", "http://127.0.0.1:19180/huge-header", 1024, 0, 5000, "header_too_large") && ok;
+    ok = expect_probe(&client, "body limit", "http://127.0.0.1:19180/huge-body", 65536, 1024, 5000, "body_too_large") && ok;
+    ok = expect_probe(&client, "body limit chunked", "http://127.0.0.1:19180/large-chunked?size=8192", 65536, 1024, 5000, "body_too_large") && ok;
+
+    // Timeouts on slow headers and slow body reads.
+    ok = expect_probe(&client, "headers timeout", "http://127.0.0.1:19180/slow-headers", 0, 0, 300, "timeout") && ok;
+    ok = expect_probe(&client, "body timeout", "http://127.0.0.1:19180/slow", 0, 0, 300, "timeout") && ok;
+
+    // Connection failures and request-side validation.
+    ok = expect_probe(&client, "connection refused", "http://127.0.0.1:1/hello", 0, 0, 5000, "connect_failed") && ok;
+    ok = expect_probe(&client, "invalid port", "http://127.0.0.1:99999/hello", 0, 0, 5000, "invalid_url") && ok;
+    ok = expect_probe(&client, "request target injection crlf", "http://127.0.0.1:19180/hello\r\nX-Evil: 1", 0, 0, 5000, "invalid_url") && ok;
+    ok = expect_probe(&client, "request target space", "http://127.0.0.1:19180/hello world", 0, 0, 5000, "invalid_url") && ok;
+
+    // Timeout configuration validation.
+    let result.Result<http.Request, http.HttpError> tm =
+        http.request_create("GET", "http://127.0.0.1:19180/hello");
+    switch (tm) {
+        case Result.Ok(http.Request req): {
+            var http.Request request = req;
+            let result.Result<bool, http.HttpError> bad =
+                request.set_timeouts(-1, 1000, 1000);
+            switch (bad) {
+                case Result.Ok(bool value): { print("fail: negative timeout accepted"); ok = false; }
+                case Result.Err(http.HttpError e): {
+                    if (http.error_name(e) != "invalid_argument") {
+                        print("fail: negative timeout error name"); ok = false;
+                    }
+                }
+            }
+            let result.Result<bool, http.HttpError> bad2 =
+                request.set_timeouts(1000, -1, 1000);
+            switch (bad2) {
+                case Result.Ok(bool value): { print("fail: negative read timeout accepted"); ok = false; }
+                case Result.Err(http.HttpError e): { }
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: request create"); ok = false; }
+    }
+
+    if (!ok) { return 1; }
+    print("http_security_ok");
+    return 0;
+}
