@@ -1,0 +1,2311 @@
+module http;
+
+import fs;
+import list;
+import net;
+import result;
+import string;
+import text_codec;
+import tls;
+import url;
+
+// HTTP/1.1 client for Nirqoba.
+//
+// Transport stack: `url` -> `net` (TCP) / `tls` (verified TLS) -> `http`.
+// Only HTTP/1.1 over cleartext HTTP and HTTPS is implemented. HTTP/2, HTTP/3,
+// proxying, request transfer encodings, connection reuse, and WebSocket
+// upgrades are deliberately unsupported. Every request sends
+// `Connection: close`.
+//
+// All APIs are blocking with explicit millisecond timeouts. A timeout of 0
+// polls once; a negative timeout waits without a deadline. Response bodies can
+// be read incrementally with `HttpStream.read_chunk` or downloaded directly to
+// a file with `download_to_file`, so large transfers do not need to fit in
+// memory. Buffered `Client.send` enforces `Request.max_body_bytes` (default
+// 64 MiB). Response header bytes are bounded by
+// `Request.max_response_header_bytes` (default 64 KiB).
+
+extern "C" __cdecl int32 function nrq_net_tcp_read(
+    ptr void handle,
+    ptr byte buffer,
+    int32 capacity,
+    int32 timeout_ms,
+    ptr int32 out_count,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_net_tcp_write(
+    ptr void handle,
+    ptr byte data,
+    int32 length,
+    int32 timeout_ms,
+    ptr int32 out_count,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_net_tcp_close(ptr void handle);
+extern "C" __cdecl int32 function nrq_tls_read(
+    ptr void handle,
+    ptr byte buffer,
+    int32 capacity,
+    int32 timeout_ms,
+    ptr int32 out_count,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_tls_write(
+    ptr void handle,
+    ptr byte data,
+    int32 length,
+    int32 timeout_ms,
+    ptr int32 out_count,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_tls_close(ptr void handle);
+
+public enum HttpError {
+    InvalidMethod,
+    InvalidUrl(int),
+    UnsupportedScheme,
+    InvalidArgument,
+    InvalidHeader,
+    ResolveFailed(int),
+    ConnectFailed(int),
+    Timeout,
+    TlsHandshakeFailed(int),
+    TlsCertificateRejected(int),
+    TlsIoFailed(int),
+    TlsUnsupported,
+    ConnectionClosed,
+    ProtocolError(int),
+    HeaderTooLarge(int),
+    BodyTooLarge(int),
+    Unsupported,
+    RedirectLoop,
+    RedirectScheme,
+    IoError(int)
+}
+
+public int function error_detail(HttpError error) {
+    return match error {
+        HttpError.InvalidUrl(code) => code,
+        HttpError.ResolveFailed(code) => code,
+        HttpError.ConnectFailed(code) => code,
+        HttpError.TlsHandshakeFailed(code) => code,
+        HttpError.TlsCertificateRejected(code) => code,
+        HttpError.TlsIoFailed(code) => code,
+        HttpError.ProtocolError(code) => code,
+        HttpError.HeaderTooLarge(code) => code,
+        HttpError.BodyTooLarge(code) => code,
+        HttpError.IoError(code) => code,
+        HttpError.InvalidMethod => 0,
+        HttpError.UnsupportedScheme => 0,
+        HttpError.InvalidArgument => 0,
+        HttpError.InvalidHeader => 0,
+        HttpError.Timeout => 0,
+        HttpError.TlsUnsupported => 0,
+        HttpError.ConnectionClosed => 0,
+        HttpError.Unsupported => 0,
+        HttpError.RedirectLoop => 0,
+        HttpError.RedirectScheme => 0
+    };
+}
+
+public string_owned function error_name(HttpError error) {
+    return match error {
+        HttpError.InvalidMethod => "" + "invalid_method",
+        HttpError.InvalidUrl(code) => "" + "invalid_url",
+        HttpError.UnsupportedScheme => "" + "unsupported_scheme",
+        HttpError.InvalidArgument => "" + "invalid_argument",
+        HttpError.InvalidHeader => "" + "invalid_header",
+        HttpError.ResolveFailed(code) => "" + "resolve_failed",
+        HttpError.ConnectFailed(code) => "" + "connect_failed",
+        HttpError.Timeout => "" + "timeout",
+        HttpError.TlsHandshakeFailed(code) => "" + "tls_handshake_failed",
+        HttpError.TlsCertificateRejected(code) => "" + "tls_certificate_rejected",
+        HttpError.TlsIoFailed(code) => "" + "tls_io_failed",
+        HttpError.TlsUnsupported => "" + "tls_unsupported",
+        HttpError.ConnectionClosed => "" + "connection_closed",
+        HttpError.ProtocolError(code) => "" + "protocol_error",
+        HttpError.HeaderTooLarge(code) => "" + "header_too_large",
+        HttpError.BodyTooLarge(code) => "" + "body_too_large",
+        HttpError.Unsupported => "" + "unsupported",
+        HttpError.RedirectLoop => "" + "redirect_loop",
+        HttpError.RedirectScheme => "" + "redirect_scheme",
+        HttpError.IoError(code) => "" + "io_error"
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Headers
+// ---------------------------------------------------------------------------
+
+public class Headers {
+    private list.List<string_owned> names;
+    private list.List<string_owned> values;
+
+    public static function create() -> Headers {
+        return Headers {
+            names: list.list_new<string_owned>(8),
+            values: list.list_new<string_owned>(8)
+        };
+    }
+
+    public int function count() {
+        return list.list_len<string_owned>(&self.names);
+    }
+
+    public string function name_at(int index) {
+        return string.at(&self.names, index);
+    }
+
+    public string function value_at(int index) {
+        return string.at(&self.values, index);
+    }
+
+    public result.Result<bool, HttpError> function add(
+        string name,
+        string value
+    ) {
+        if (!is_valid_header_name(name) || !is_valid_header_value(value)) {
+            return result.err(HttpError.InvalidHeader);
+        }
+        list.list_push<string_owned>(&self.names, "" + name);
+        list.list_push<string_owned>(&self.values, "" + value);
+        return result.ok(true);
+    }
+
+    public result.Result<bool, HttpError> function set(
+        string name,
+        string value
+    ) {
+        if (!is_valid_header_name(name) || !is_valid_header_value(value)) {
+            return result.err(HttpError.InvalidHeader);
+        }
+        let int count = list.list_len<string_owned>(&self.names);
+        var int i = 0;
+        while (i < count) {
+            let string current = string.at(&self.names, i);
+            if (string.to_lower(current) == string.to_lower(name)) {
+                list.list_set<string_owned>(&self.values, i, "" + value);
+                return result.ok(true);
+            }
+            i = i + 1;
+        }
+        list.list_push<string_owned>(&self.names, "" + name);
+        list.list_push<string_owned>(&self.values, "" + value);
+        return result.ok(true);
+    }
+
+    public bool function has(string name) {
+        let int count = list.list_len<string_owned>(&self.names);
+        var int i = 0;
+        while (i < count) {
+            if (string.to_lower(string.at(&self.names, i)) ==
+                string.to_lower(name)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public string_owned function get(string name) {
+        let int count = list.list_len<string_owned>(&self.names);
+        var int i = 0;
+        while (i < count) {
+            if (string.to_lower(string.at(&self.names, i)) ==
+                string.to_lower(name)) {
+                return "" + string.at(&self.values, i);
+            }
+            i = i + 1;
+        }
+        return "" + "";
+    }
+
+    public Headers function clone() {
+        var out = Headers.create();
+        let int count = list.list_len<string_owned>(&self.names);
+        var int i = 0;
+        while (i < count) {
+            list.list_push<string_owned>(
+                &out.names, "" + string.at(&self.names, i)
+            );
+            list.list_push<string_owned>(
+                &out.values, "" + string.at(&self.values, i)
+            );
+            i = i + 1;
+        }
+        return out;
+    }
+}
+
+bool function is_token_char(int code) {
+    if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90) ||
+        (code >= 97 && code <= 122)) {
+        return true;
+    }
+    if (code == 33 || code == 35 || code == 36 || code == 37 || code == 38 ||
+        code == 39 || code == 42 || code == 43 || code == 45 || code == 46 ||
+        code == 94 || code == 95 || code == 96 || code == 124 || code == 126) {
+        return true;
+    }
+    return false;
+}
+
+public bool function is_valid_header_name(string name) {
+    if (name.length == 0 || name.length > 256) { return false; }
+    var int i = 0;
+    while (i < name.length) {
+        let int code = (name[i] as int) & 255;
+        if (!is_token_char(code)) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+public bool function is_valid_header_value(string value) {
+    if (value.length > 16384) { return false; }
+    var int i = 0;
+    while (i < value.length) {
+        let int code = (value[i] as int) & 255;
+        if (code == 13 || code == 10 || code == 0) { return false; }
+        if (code < 32 && code != 9) { return false; }
+        if (code == 127) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+public Headers function headers_create() {
+    return Headers.create();
+}
+
+// ---------------------------------------------------------------------------
+// Request and client configuration
+// ---------------------------------------------------------------------------
+
+public class Request {
+    public string_owned method;
+    public url.Url target;
+    public Headers headers;
+    public list.List<uint8> body;
+    public bool has_body;
+    public string_owned body_file;
+    public bool has_body_file;
+    public bool follow_redirects;
+    public int max_redirects;
+    public int max_response_header_bytes;
+    public int64 max_body_bytes;
+    public int connect_timeout_ms;
+    public int read_timeout_ms;
+    public int write_timeout_ms;
+
+    public static function create(
+        string method,
+        string url_text
+    ) -> result.Result<Request, HttpError> {
+        let string_owned upper = string.to_upper(method);
+        if (!is_supported_method(upper)) {
+            return result.err(HttpError.InvalidMethod);
+        }
+        let result.Result<url.Url, url.UrlError> parsed = url.parse(url_text);
+        switch (parsed) {
+            case Result.Ok(url.Url target): {
+                let string_owned scheme = string.to_lower(target.scheme);
+                if (scheme != "http" && scheme != "https") {
+                    return result.err(HttpError.UnsupportedScheme);
+                }
+                return result.ok(Request {
+                    method: upper,
+                    target: target,
+                    headers: Headers.create(),
+                    body: list.list_new<uint8>(16),
+                    has_body: false,
+                    body_file: "" + "",
+                    has_body_file: false,
+                    follow_redirects: true,
+                    max_redirects: 5,
+                    max_response_header_bytes: 65536,
+                    max_body_bytes: 67108864,
+                    connect_timeout_ms: 30000,
+                    read_timeout_ms: 30000,
+                    write_timeout_ms: 30000
+                });
+            }
+            case Result.Err(url.UrlError error): {
+                return result.err(HttpError.InvalidUrl(0));
+            }
+        }
+        return result.err(HttpError.InvalidUrl(0));
+    }
+
+    public url.Url function clone_target() {
+        return url.clone(&self.target);
+    }
+
+    public int function body_size() {
+        return self.body.len;
+    }
+
+    public list.List<uint8> function copy_body() {
+        var list.List<uint8> out = list.list_new<uint8>(16);
+        var int i = 0;
+        while (i < self.body.len) {
+            list.list_push<uint8>(&out, self.body.items[i]);
+            i = i + 1;
+        }
+        return out;
+    }
+
+    public result.Result<int64, HttpError> function body_file_length() {
+        let result.Result<int64, int> size = fs.file_size(self.body_file);
+        switch (size) {
+            case Result.Ok(int64 value): { return result.ok(value); }
+            case Result.Err(int code): {
+                return result.err(HttpError.IoError(code));
+            }
+        }
+        return result.err(HttpError.IoError(0));
+    }
+
+    public result.Result<fs.File, HttpError> function open_body_file() {
+        let result.Result<fs.File, int> opened =
+            fs.File.open_existing(self.body_file);
+        switch (opened) {
+            case Result.Ok(fs.File file): { return result.ok(file); }
+            case Result.Err(int code): {
+                return result.err(HttpError.IoError(code));
+            }
+        }
+        return result.err(HttpError.IoError(0));
+    }
+
+    public result.Result<bool, HttpError> function set_header(
+        string name,
+        string value
+    ) {
+        return self.headers.set(name, value);
+    }
+
+    public result.Result<bool, HttpError> function add_header(
+        string name,
+        string value
+    ) {
+        return self.headers.add(name, value);
+    }
+
+    public bool function has_header(string name) {
+        return self.headers.has(name);
+    }
+
+    public string_owned function header_value(string name) {
+        return self.headers.get(name);
+    }
+
+    public int function header_count() {
+        return self.headers.count();
+    }
+
+    public string function header_name_at(int index) {
+        return self.headers.name_at(index);
+    }
+
+    public string function header_value_at(int index) {
+        return self.headers.value_at(index);
+    }
+
+    public result.Result<bool, HttpError> function set_body_text(string text) {
+        list.list_clear<uint8>(&self.body);
+        var int i = 0;
+        while (i < text.length) {
+            list.list_push<uint8>(&self.body, (text[i] as uint8));
+            i = i + 1;
+        }
+        self.has_body = true;
+        self.has_body_file = false;
+        drop.in_place<string_owned>(&self.body_file);
+        self.body_file = "" + "";
+        return result.ok(true);
+    }
+
+    public result.Result<bool, HttpError> function set_body_bytes(
+        borrow ptr list.List<uint8> data
+    ) {
+        list.list_clear<uint8>(&self.body);
+        let int count = (*data).len;
+        var int i = 0;
+        while (i < count) {
+            list.list_push<uint8>(&self.body, (*data).items[i]);
+            i = i + 1;
+        }
+        self.has_body = true;
+        self.has_body_file = false;
+        drop.in_place<string_owned>(&self.body_file);
+        self.body_file = "" + "";
+        return result.ok(true);
+    }
+
+    // Configures a streaming request body read from a file. The file is opened
+    // only during sending and is never loaded into memory as a whole.
+    public result.Result<bool, HttpError> function set_body_file(string path) {
+        let result.Result<int64, int> size = fs.file_size(path);
+        var int64 actual = 0 as int64;
+        switch (size) {
+            case Result.Ok(int64 value): { actual = value; }
+            case Result.Err(int code): { return result.err(HttpError.IoError(code)); }
+        }
+        list.list_clear<uint8>(&self.body);
+        self.has_body = false;
+        self.has_body_file = true;
+        drop.in_place<string_owned>(&self.body_file);
+        self.body_file = "" + path;
+        return result.ok(true);
+    }
+
+    // Appends a query parameter using percent encoding for both name and value.
+    public result.Result<bool, HttpError> function add_query(
+        string name,
+        string value
+    ) {
+        if (name.length == 0) { return result.err(HttpError.InvalidArgument); }
+        let string_owned encoded_name = url.percent_encode(name);
+        let string_owned encoded_value = url.percent_encode(value);
+        var sb = string_builder.new();
+        if (self.target.has_query && self.target.query.length > 0) {
+            string_builder.append(sb, self.target.query);
+            string_builder.append(sb, "&");
+        }
+        string_builder.append(sb, encoded_name);
+        string_builder.append(sb, "=");
+        string_builder.append(sb, encoded_value);
+        drop.in_place<string_owned>(&self.target.query);
+        self.target.query = string_builder.build(sb);
+        self.target.has_query = true;
+        return result.ok(true);
+    }
+
+    public void function set_follow_redirects(bool follow) {
+        self.follow_redirects = follow;
+    }
+
+    public result.Result<bool, HttpError> function set_max_redirects(
+        int max_redirects
+    ) {
+        if (max_redirects < 0 || max_redirects > 50) {
+            return result.err(HttpError.InvalidArgument);
+        }
+        self.max_redirects = max_redirects;
+        return result.ok(true);
+    }
+
+    public void function set_limits(
+        int max_header_bytes,
+        int64 max_body_bytes
+    ) {
+        self.max_response_header_bytes = max_header_bytes;
+        self.max_body_bytes = max_body_bytes;
+    }
+
+    public result.Result<bool, HttpError> function set_timeouts(
+        int connect_timeout_ms,
+        int read_timeout_ms,
+        int write_timeout_ms
+    ) {
+        if (connect_timeout_ms < 0 || read_timeout_ms < 0 ||
+            write_timeout_ms < 0) {
+            return result.err(HttpError.InvalidArgument);
+        }
+        self.connect_timeout_ms = connect_timeout_ms;
+        self.read_timeout_ms = read_timeout_ms;
+        self.write_timeout_ms = write_timeout_ms;
+        return result.ok(true);
+    }
+}
+
+public bool function is_supported_method(string method) {
+    return method == "GET" || method == "HEAD" || method == "POST" ||
+        method == "PUT" || method == "PATCH" || method == "DELETE";
+}
+
+public result.Result<Request, HttpError> function request_create(
+    string method,
+    string url_text
+) {
+    return Request.create(method, url_text);
+}
+
+public class Client {
+    public int trust_mode;
+    public bool has_custom_ca;
+    public string_owned ca_pem;
+
+    public static function create() -> Client {
+        return Client {
+            trust_mode: 0,
+            has_custom_ca: false,
+            ca_pem: "" + ""
+        };
+    }
+
+    public static function create_with_custom_ca(
+        string pem
+    ) -> result.Result<Client, HttpError> {
+        if (pem.length == 0) {
+            return result.err(HttpError.InvalidArgument);
+        }
+        return result.ok(Client {
+            trust_mode: 1,
+            has_custom_ca: true,
+            ca_pem: "" + pem
+        });
+    }
+
+    public result.Result<Response, HttpError> function send(
+        borrow ptr Request request
+    ) {
+        let result.Result<HttpStream, HttpError> opened =
+            HttpStream.open(request, self);
+        switch (opened) {
+            case Result.Ok(HttpStream stream): {
+                let result.Result<list.List<uint8>, HttpError> body =
+                    stream.read_all();
+                switch (body) {
+                    case Result.Ok(list.List<uint8> bytes): {
+                        let Response response = Response {
+                            status: stream.status_code(),
+                            status_text: stream.reason_phrase(),
+                            headers: stream.headers_copy(),
+                            body: bytes,
+                            final_url: stream.final_url_text(),
+                            redirect_count: stream.redirects_followed(),
+                            content_length: stream.content_length_value(),
+                            was_chunked: stream.is_chunked()
+                        };
+                        stream.finish();
+                        return result.ok(response);
+                    }
+                    case Result.Err(HttpError error): {
+                        stream.finish();
+                        return result.err(error);
+                    }
+                }
+            }
+            case Result.Err(HttpError error): { return result.err(error); }
+        }
+        return result.err(HttpError.ConnectionClosed);
+    }
+}
+
+impl Drop for Client {
+    void function drop() {
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Response
+// ---------------------------------------------------------------------------
+
+public class Response {
+    public int status;
+    public string_owned status_text;
+    public Headers headers;
+    public list.List<uint8> body;
+    public string_owned final_url;
+    public int redirect_count;
+    public int64 content_length;
+    public bool was_chunked;
+
+    public bool function is_success() {
+        return self.status >= 200 && self.status < 300;
+    }
+
+    public bool function is_redirect() {
+        return self.status == 301 || self.status == 302 || self.status == 303 ||
+            self.status == 307 || self.status == 308;
+    }
+
+    public string_owned function header(string name) {
+        return self.headers.get(name);
+    }
+
+    public bool function has_header(string name) {
+        return self.headers.has(name);
+    }
+
+    public string_owned function text() {
+        return bytes_to_text(&self.body);
+    }
+
+    public int function length() {
+        return self.body.len;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Low-level transport transport used by HTTP streams
+// ---------------------------------------------------------------------------
+
+result.Result<int, HttpError> function transport_tcp_read_into(
+    ptr void handle,
+    borrow mut ptr list.List<uint8> buffer,
+    int max_bytes,
+    int timeout_ms
+) {
+    var int32 count = 0 as int32;
+    var int32 detail = 0 as int32;
+    let int32 status = nrq_net_tcp_read(
+        handle,
+        &(*buffer).items[0],
+        max_bytes as int32,
+        timeout_ms as int32,
+        &count,
+        &detail
+    );
+    if (status != (0 as int32)) {
+        return result.err(net_error_for_http(status, detail));
+    }
+    return result.ok(count as int);
+}
+
+result.Result<int, HttpError> function transport_tls_read_into(
+    ptr void handle,
+    borrow mut ptr list.List<uint8> buffer,
+    int max_bytes,
+    int timeout_ms
+) {
+    var int32 count = 0 as int32;
+    var int32 detail = 0 as int32;
+    let int32 status = nrq_tls_read(
+        handle,
+        &(*buffer).items[0],
+        max_bytes as int32,
+        timeout_ms as int32,
+        &count,
+        &detail
+    );
+    if (status != (0 as int32)) {
+        return result.err(tls_error_for_http(status, detail));
+    }
+    return result.ok(count as int);
+}
+
+HttpError function net_error_for_http(int32 status, int32 detail) {
+    if (status == (2 as int32)) { return HttpError.ResolveFailed(detail as int); }
+    if (status == (3 as int32)) { return HttpError.ConnectFailed(detail as int); }
+    if (status == (4 as int32)) { return HttpError.Timeout; }
+    if (status == (5 as int32)) { return HttpError.ConnectionClosed; }
+    if (status == (6 as int32)) { return HttpError.ConnectionClosed; }
+    if (status == (7 as int32)) { return HttpError.IoError(detail as int); }
+    if (status == (8 as int32)) { return HttpError.Unsupported; }
+    return HttpError.IoError(detail as int);
+}
+
+HttpError function tls_error_for_http(int32 status, int32 detail) {
+    if (status == (2 as int32)) { return HttpError.ResolveFailed(detail as int); }
+    if (status == (3 as int32)) { return HttpError.ConnectFailed(detail as int); }
+    if (status == (4 as int32)) { return HttpError.Timeout; }
+    if (status == (5 as int32) || status == (6 as int32)) {
+        return HttpError.ConnectionClosed;
+    }
+    if (status == (8 as int32)) { return HttpError.TlsUnsupported; }
+    if (status == (9 as int32)) {
+        return HttpError.TlsHandshakeFailed(detail as int);
+    }
+    if (status == (10 as int32)) {
+        return HttpError.TlsCertificateRejected(detail as int);
+    }
+    if (status == (11 as int32)) {
+        return HttpError.TlsIoFailed(detail as int);
+    }
+    if (status == (1 as int32)) { return HttpError.InvalidArgument; }
+    return HttpError.TlsIoFailed(detail as int);
+}
+
+class NetChannel {
+    public bool secure;
+    public ptr void handle;
+    public int read_timeout_ms;
+    public int write_timeout_ms;
+
+    public static function connect(
+        string host,
+        int port,
+        bool secure,
+        int connect_timeout_ms,
+        int read_timeout_ms,
+        int write_timeout_ms,
+        int trust_mode,
+        bool has_custom_ca,
+        string ca_pem
+    ) -> result.Result<NetChannel, HttpError> {
+        if (secure) {
+            if (!tls.is_supported()) {
+                return result.err(HttpError.TlsUnsupported);
+            }
+            let tls.ClientConfig config = tls.ClientConfig {
+                connect_timeout_ms: connect_timeout_ms,
+                read_timeout_ms: read_timeout_ms,
+                write_timeout_ms: write_timeout_ms,
+                trust_mode: trust_mode,
+                has_custom_ca: has_custom_ca,
+                ca_pem: "" + ca_pem
+            };
+            let result.Result<tls.TlsStream, tls.TlsError> connected =
+                tls.TlsStream.connect(host, port, &config);
+            switch (connected) {
+                case Result.Ok(tls.TlsStream stream): {
+                    let ptr void raw = stream.into_raw();
+                    return result.ok(NetChannel {
+                        secure: true,
+                        handle: raw,
+                        read_timeout_ms: read_timeout_ms,
+                        write_timeout_ms: write_timeout_ms
+                    });
+                }
+                case Result.Err(tls.TlsError error): {
+                    return result.err(NetChannel.tls_error_to_http(error));
+                }
+            }
+        }
+        let result.Result<net.TcpStream, net.NetError> connected =
+            net.TcpStream.connect(host, port, connect_timeout_ms);
+        switch (connected) {
+            case Result.Ok(net.TcpStream stream): {
+                let ptr void raw = stream.into_raw();
+                return result.ok(NetChannel {
+                    secure: false,
+                    handle: raw,
+                    read_timeout_ms: read_timeout_ms,
+                    write_timeout_ms: write_timeout_ms
+                });
+            }
+            case Result.Err(net.NetError error): {
+                return result.err(NetChannel.net_error_to_http(error));
+            }
+        }
+    }
+
+    public static function net_error_to_http(net.NetError error) -> HttpError {
+        return match error {
+            net.NetError.ResolveFailed(code) => HttpError.ResolveFailed(code),
+            net.NetError.ConnectFailed(code) => HttpError.ConnectFailed(code),
+            net.NetError.Timeout => HttpError.Timeout,
+            net.NetError.Closed => HttpError.ConnectionClosed,
+            net.NetError.ConnectionReset => HttpError.ConnectionClosed,
+            net.NetError.IoError(code) => HttpError.IoError(code),
+            net.NetError.Unsupported => HttpError.Unsupported,
+            net.NetError.InvalidAddress => HttpError.InvalidArgument,
+            net.NetError.InvalidPort => HttpError.InvalidArgument,
+            net.NetError.InvalidArgument => HttpError.InvalidArgument,
+            net.NetError.BindFailed(code) => HttpError.ConnectFailed(code),
+            net.NetError.AcceptFailed(code) => HttpError.ConnectFailed(code)
+        };
+    }
+
+    public static function tls_error_to_http(tls.TlsError error) -> HttpError {
+        return match error {
+            tls.TlsError.InvalidConfiguration => HttpError.InvalidArgument,
+            tls.TlsError.ResolveFailed(code) => HttpError.ResolveFailed(code),
+            tls.TlsError.ConnectFailed(code) => HttpError.ConnectFailed(code),
+            tls.TlsError.Timeout => HttpError.Timeout,
+            tls.TlsError.Closed => HttpError.ConnectionClosed,
+            tls.TlsError.ConnectionReset => HttpError.ConnectionClosed,
+            tls.TlsError.HandshakeFailed(code) =>
+                HttpError.TlsHandshakeFailed(code),
+            tls.TlsError.CertificateRejected(code) =>
+                HttpError.TlsCertificateRejected(code),
+            tls.TlsError.IoError(code) => HttpError.TlsIoFailed(code),
+            tls.TlsError.Unsupported => HttpError.TlsUnsupported
+        };
+    }
+
+    private bool function is_open() {
+        return self.handle != nullptr;
+    }
+
+    private result.Result<list.List<uint8>, HttpError> function read(
+        int max_bytes
+    ) {
+        if (self.handle == nullptr) {
+            return result.err(HttpError.ConnectionClosed);
+        }
+        if (max_bytes <= 0) { return result.err(HttpError.InvalidArgument); }
+        var list.List<uint8> buffer = list.list_new<uint8>(max_bytes);
+        var result.Result<int, HttpError> got = result.err(
+            HttpError.IoError(0)
+        );
+        if (self.secure) {
+            got = transport_tls_read_into(
+                self.handle, &buffer, max_bytes, self.read_timeout_ms
+            );
+        } else {
+            got = transport_tcp_read_into(
+                self.handle, &buffer, max_bytes, self.read_timeout_ms
+            );
+        }
+        switch (got) {
+            case Result.Ok(int count): {
+                buffer.len = count;
+                return result.ok(buffer);
+            }
+            case Result.Err(HttpError error): { return result.err(error); }
+        }
+        return result.err(HttpError.IoError(0));
+    }
+
+    private result.Result<int, HttpError> function write_text(string text) {
+        if (self.handle == nullptr) {
+            return result.err(HttpError.ConnectionClosed);
+        }
+        if (text.length > 2147483647) {
+            return result.err(HttpError.InvalidArgument);
+        }
+        var int32 sent = 0 as int32;
+        var int32 detail = 0 as int32;
+        var int32 status = 0 as int32;
+        if (self.secure) {
+            status = nrq_tls_write(
+                self.handle, text, text.length as int32,
+                self.write_timeout_ms as int32, &sent, &detail
+            );
+        } else {
+            status = nrq_net_tcp_write(
+                self.handle, text, text.length as int32,
+                self.write_timeout_ms as int32, &sent, &detail
+            );
+        }
+        if (status != (0 as int32)) {
+            if (self.secure) {
+                return result.err(tls_error_for_http(status, detail));
+            }
+            return result.err(net_error_for_http(status, detail));
+        }
+        return result.ok(sent as int);
+    }
+
+    private result.Result<int, HttpError> function write_bytes(
+        borrow ptr list.List<uint8> data
+    ) {
+        if (self.handle == nullptr) {
+            return result.err(HttpError.ConnectionClosed);
+        }
+        let int length = (*data).len;
+        if (length < 0 || length > 2147483647) {
+            return result.err(HttpError.InvalidArgument);
+        }
+        if (length == 0) { return result.ok(0); }
+        var int32 sent = 0 as int32;
+        var int32 detail = 0 as int32;
+        var int32 status = 0 as int32;
+        if (self.secure) {
+            status = nrq_tls_write(
+                self.handle, &(*data).items[0], length as int32,
+                self.write_timeout_ms as int32, &sent, &detail
+            );
+        } else {
+            status = nrq_net_tcp_write(
+                self.handle, &(*data).items[0], length as int32,
+                self.write_timeout_ms as int32, &sent, &detail
+            );
+        }
+        if (status != (0 as int32)) {
+            if (self.secure) {
+                return result.err(tls_error_for_http(status, detail));
+            }
+            return result.err(net_error_for_http(status, detail));
+        }
+        return result.ok(sent as int);
+    }
+
+    public void function close() {
+        if (self.handle != nullptr) {
+            if (self.secure) {
+                nrq_tls_close(self.handle);
+            } else {
+                nrq_net_tcp_close(self.handle);
+            }
+            self.handle = nullptr;
+        }
+    }
+}
+
+impl Drop for NetChannel {
+    void function drop() {
+        if (self.handle != nullptr) {
+            if (self.secure) {
+                nrq_tls_close(self.handle);
+            } else {
+                nrq_net_tcp_close(self.handle);
+            }
+            self.handle = nullptr;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Small byte/string helpers
+// ---------------------------------------------------------------------------
+
+public string_owned function bytes_to_text(borrow ptr list.List<uint8> data) {
+    var sb = string_builder.new();
+    let int count = (*data).len;
+    var int i = 0;
+    while (i < count) {
+        let int value = (*data).items[i] as int;
+        if (value >= 1 && value <= 255) {
+            text_codec.append_byte(sb, value);
+        }
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+string_owned function bytes_range_to_text(
+    borrow ptr list.List<uint8> data,
+    int start,
+    int end
+) {
+    var sb = string_builder.new();
+    var int i = start;
+    while (i < end) {
+        let int value = (*data).items[i] as int;
+        if (value >= 1 && value <= 255) {
+            text_codec.append_byte(sb, value);
+        }
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+string_owned function trim_ows(string text) {
+    var int start = 0;
+    var int end = text.length;
+    while (start < end && (text[start] == ' ' || text[start] == '\t')) {
+        start = start + 1;
+    }
+    while (end > start && (text[end - 1] == ' ' || text[end - 1] == '\t')) {
+        end = end - 1;
+    }
+    return string.substring(text, start, end);
+}
+
+int function hex_digit_value(int code) {
+    if (code >= 48 && code <= 57) { return code - 48; }
+    if (code >= 65 && code <= 70) { return code - 55; }
+    if (code >= 97 && code <= 102) { return code - 87; }
+    return 0 - 1;
+}
+
+string_owned function normalized_target(borrow ptr url.Url target) {
+    var sb = string_builder.new();
+    if ((*target).path.length == 0) {
+        string_builder.append(sb, "/");
+    } else {
+        string_builder.append(sb, (*target).path);
+    }
+    if ((*target).has_query) {
+        string_builder.append(sb, "?");
+        string_builder.append(sb, (*target).query);
+    }
+    return string_builder.build(sb);
+}
+
+bool function path_is_safe_for_request(string target) {
+    var int i = 0;
+    while (i < target.length) {
+        let int code = (target[i] as int) & 255;
+        if (code <= 32 || code >= 127) { return false; }
+        i = i + 1;
+    }
+    return target.length > 0 && target[0] == '/';
+}
+
+int64 function parse_content_length(string text) {
+    if (text.length == 0 || text.length > 18) { return 0 - 1; }
+    var int64 value = 0 as int64;
+    var int i = 0;
+    while (i < text.length) {
+        let int code = (text[i] as int) & 255;
+        if (code < 48 || code > 57) { return 0 - 1; }
+        let int digit = code - 48;
+        if (value > (9223372036854775807 as int64 - (digit as int64)) / 10) {
+            return 0 - 1;
+        }
+        value = value * 10 + (digit as int64);
+        i = i + 1;
+    }
+    return value;
+}
+
+// ---------------------------------------------------------------------------
+// Request serialization
+// ---------------------------------------------------------------------------
+
+result.Result<int64, HttpError> function request_body_length(
+    borrow ptr Request request,
+    bool include_body
+) {
+    if (!include_body) { return result.ok(0 as int64); }
+    if ((*request).has_body_file) {
+        return (*request).body_file_length();
+    }
+    if ((*request).has_body) {
+        return result.ok((*request).body_size() as int64);
+    }
+    return result.ok(0 as int64);
+}
+
+result.Result<string_owned, HttpError> function build_request_head(
+    borrow ptr Request request,
+    string method,
+    borrow ptr url.Url target,
+    bool include_body,
+    int64 body_length
+) {
+    let string_owned target_text = normalized_target(target);
+    if (!path_is_safe_for_request(target_text)) {
+        return result.err(HttpError.InvalidUrl(0));
+    }
+    var sb = string_builder.new();
+    string_builder.append(sb, method);
+    string_builder.append(sb, " ");
+    string_builder.append(sb, target_text);
+    string_builder.append(sb, " HTTP/1.1\r\n");
+
+    let bool needs_body_header = include_body ||
+        method == "POST" || method == "PUT" || method == "PATCH";
+    var bool has_host = false;
+    var bool has_connection = false;
+    var bool has_content_length = false;
+    let int header_count = (*request).header_count();
+    var int i = 0;
+    while (i < header_count) {
+        let string name = (*request).header_name_at(i);
+        let string value = (*request).header_value_at(i);
+        if (!is_valid_header_name(name) || !is_valid_header_value(value)) {
+            return result.err(HttpError.InvalidHeader);
+        }
+        let string_owned lower = string.to_lower(name);
+        if (lower == "transfer-encoding") {
+            return result.err(HttpError.Unsupported);
+        }
+        if (lower == "host") {
+            if (has_host) { return result.err(HttpError.InvalidHeader); }
+            if (string.find(value, " ") >= 0 || string.find(value, "\t") >= 0 ||
+                value.length == 0) {
+                return result.err(HttpError.InvalidHeader);
+            }
+            has_host = true;
+        }
+        if (lower == "connection") { has_connection = true; }
+        if (lower == "content-length") {
+            if (has_content_length) { return result.err(HttpError.InvalidHeader); }
+            let int64 given = parse_content_length(value);
+            if (given < 0 || given != body_length) {
+                return result.err(HttpError.InvalidHeader);
+            }
+            has_content_length = true;
+        }
+        string_builder.append(sb, name);
+        string_builder.append(sb, ": ");
+        string_builder.append(sb, value);
+        string_builder.append(sb, "\r\n");
+        i = i + 1;
+    }
+    if (!has_host) {
+        string_builder.append(sb, "Host: ");
+        if ((*target).is_ipv6_host) {
+            string_builder.append(sb, "[");
+            string_builder.append(sb, (*target).host);
+            string_builder.append(sb, "]");
+        } else {
+            string_builder.append(sb, (*target).host);
+        }
+        let int port = url.effective_port(target);
+        let int default_port = url.default_port((*target).scheme);
+        if (port > 0 && port != default_port) {
+            string_builder.append(sb, ":");
+            string_builder.append(sb, string.from_int(port));
+        }
+        string_builder.append(sb, "\r\n");
+    }
+    if (!has_connection) {
+        string_builder.append(sb, "Connection: close\r\n");
+    }
+    if (!(*request).has_header("accept")) {
+        string_builder.append(sb, "Accept: */*\r\n");
+    }
+    if (!(*request).has_header("user-agent")) {
+        string_builder.append(sb, "User-Agent: Nirqoba-HTTP/1.0\r\n");
+    }
+    if (needs_body_header && !has_content_length) {
+        string_builder.append(sb, "Content-Length: ");
+        string_builder.append(sb, string.from_int(body_length as int));
+        string_builder.append(sb, "\r\n");
+    }
+    string_builder.append(sb, "\r\n");
+    return result.ok(string_builder.build(sb));
+}
+
+result.Result<int, HttpError> function send_file_chunk(
+    borrow mut ptr NetChannel transport,
+    result.Result<list.List<uint8>, int> piece
+) {
+    switch (piece) {
+        case Result.Ok(list.List<uint8> bytes): {
+            if (bytes.len == 0) { return result.ok(0); }
+            let result.Result<int, HttpError> written =
+                (*transport).write_bytes(&bytes);
+            switch (written) {
+                case Result.Ok(int count): { return result.ok(count); }
+                case Result.Err(HttpError error): {
+                    return result.err(error);
+                }
+            }
+        }
+        case Result.Err(int code): {
+            return result.err(HttpError.IoError(code));
+        }
+    }
+    return result.ok(0);
+}
+
+result.Result<bool, HttpError> function send_request_body(
+    borrow mut ptr NetChannel transport,
+    borrow ptr Request request,
+    bool include_body,
+    int64 body_length
+) {
+    if (!include_body) { return result.ok(true); }
+    if ((*request).has_body_file) {
+        let result.Result<fs.File, HttpError> opened =
+            (*request).open_body_file();
+        switch (opened) {
+            case Result.Ok(fs.File file): {
+                var int64 sent_total = 0 as int64;
+                var bool ok = true;
+                var bool done_reading = false;
+                var HttpError failure = HttpError.ConnectionClosed;
+                while (ok && !done_reading) {
+                    let result.Result<int, HttpError> sent = send_file_chunk(
+                        transport, file.read_chunk(16384)
+                    );
+                    switch (sent) {
+                        case Result.Ok(int sent_count): {
+                            if (sent_count == 0) {
+                                done_reading = true;
+                            } else {
+                                sent_total = sent_total + (sent_count as int64);
+                            }
+                        }
+                        case Result.Err(HttpError error): {
+                            ok = false;
+                            failure = error;
+                        }
+                    }
+                }
+                file.close();
+                if (!ok) { return result.err(failure); }
+                if (sent_total != body_length) {
+                    return result.err(HttpError.IoError(0));
+                }
+                return result.ok(true);
+            }
+            case Result.Err(HttpError error): { return result.err(error); }
+        }
+        return result.err(HttpError.IoError(0));
+    }
+    if ((*request).has_body && body_length > 0) {
+        var list.List<uint8> body = (*request).copy_body();
+        let result.Result<int, HttpError> written =
+            transport.write_bytes(&body);
+        switch (written) {
+            case Result.Ok(int count): { return result.ok(true); }
+            case Result.Err(HttpError error): { return result.err(error); }
+        }
+    }
+    return result.ok(true);
+}
+
+result.Result<int, HttpError> function append_response_chunk(
+    borrow mut ptr list.List<uint8> out,
+    result.Result<list.List<uint8>, HttpError> piece
+) {
+    switch (piece) {
+        case Result.Ok(list.List<uint8> bytes): {
+            let int count = list.list_len<uint8>(&bytes);
+            var int i = 0;
+            while (i < count) {
+                list.list_push<uint8>(
+                    out, list.list_get<uint8>(&bytes, i)
+                );
+                i = i + 1;
+            }
+            return result.ok(count);
+        }
+        case Result.Err(HttpError error): { return result.err(error); }
+    }
+    return result.ok(0);
+}
+
+result.Result<int, HttpError> function write_response_chunk_to_file(
+    borrow mut ptr fs.File file,
+    result.Result<list.List<uint8>, HttpError> piece
+) {
+    switch (piece) {
+        case Result.Ok(list.List<uint8> bytes): {
+            if (bytes.len == 0) { return result.ok(0); }
+            let result.Result<int, int> written = (*file).write_bytes(&bytes);
+            switch (written) {
+                case Result.Ok(int count): { return result.ok(count); }
+                case Result.Err(int code): {
+                    return result.err(HttpError.IoError(code));
+                }
+            }
+        }
+        case Result.Err(HttpError error): { return result.err(error); }
+    }
+    return result.ok(0);
+}
+
+// ---------------------------------------------------------------------------
+// HttpStream: response head parsing, redirects, and incremental body reads
+// ---------------------------------------------------------------------------
+
+public class HttpStream {
+    public NetChannel transport;
+    public list.List<uint8> buffer;
+    public int buffer_pos;
+    public bool eof_reached;
+    public int status;
+    public string_owned status_text;
+    public Headers headers;
+    public int body_mode;
+    public int64 remaining;
+    public int64 received;
+    public int64 chunk_remaining;
+    public int chunk_state;
+    public bool complete;
+    public int64 max_body_bytes;
+    public int max_header_bytes;
+    public int header_bytes_total;
+    public int64 content_length;
+    public bool chunked;
+    public bool request_was_head;
+    public string_owned final_url;
+    public int redirects;
+
+    public static function open(
+        borrow ptr Request request,
+        borrow ptr Client client
+    ) -> result.Result<HttpStream, HttpError> {
+        if (!(*request).follow_redirects && (*request).max_redirects < 0) {
+            return result.err(HttpError.InvalidArgument);
+        }
+        if ((*request).max_response_header_bytes <= 0 ||
+            (*request).max_body_bytes < 0) {
+            return result.err(HttpError.InvalidArgument);
+        }
+        let bool include_body = (*request).has_body ||
+            (*request).has_body_file;
+        var url.Url target = (*request).clone_target();
+        let result.Result<HttpStream, HttpError> opened =
+            HttpStream.open_attempt(
+                request, client, (*request).method, &target, include_body, 0
+            );
+        drop.in_place<url.Url>(&target);
+        return opened;
+    }
+
+    private static function open_attempt(
+        borrow ptr Request request,
+        borrow ptr Client client,
+        string method,
+        borrow ptr url.Url target,
+        bool include_body,
+        int redirects
+    ) -> result.Result<HttpStream, HttpError> {
+        let string_owned scheme = string.to_lower((*target).scheme);
+        if (scheme != "http" && scheme != "https") {
+            return result.err(HttpError.UnsupportedScheme);
+        }
+        let bool secure = scheme == "https";
+        let int port = url.effective_port(target);
+        if (port <= 0 || port > 65535) {
+            return result.err(HttpError.InvalidUrl(0));
+        }
+        let result.Result<NetChannel, HttpError> connected = NetChannel.connect(
+            (*target).host,
+            port,
+            secure,
+            (*request).connect_timeout_ms,
+            (*request).read_timeout_ms,
+            (*request).write_timeout_ms,
+            (*client).trust_mode,
+            (*client).has_custom_ca,
+            (*client).ca_pem
+        );
+        switch (connected) {
+            case Result.Ok(NetChannel connected_value): {
+                var NetChannel transport = connected_value;
+                let result.Result<int64, HttpError> body_length_result =
+                    request_body_length(request, include_body);
+                var int64 body_length = 0 as int64;
+                switch (body_length_result) {
+                    case Result.Ok(int64 value): { body_length = value; }
+                    case Result.Err(HttpError error): {
+                        transport.close();
+                        return result.err(error);
+                    }
+                }
+                let result.Result<string_owned, HttpError> head =
+                    build_request_head(
+                        request, method, target, include_body, body_length
+                    );
+                var string_owned head_text = "" + "";
+                switch (head) {
+                    case Result.Ok(string_owned value): {
+                        drop.in_place<string_owned>(&head_text);
+                        head_text = "" + value;
+                    }
+                    case Result.Err(HttpError error): {
+                        transport.close();
+                        return result.err(error);
+                    }
+                }
+                let result.Result<int, HttpError> head_sent =
+                    transport.write_text(head_text);
+                switch (head_sent) {
+                    case Result.Ok(int count): { }
+                    case Result.Err(HttpError error): {
+                        transport.close();
+                        return result.err(error);
+                    }
+                }
+                let result.Result<bool, HttpError> body_sent = send_request_body(
+                    &transport, request, include_body, body_length
+                );
+                switch (body_sent) {
+                    case Result.Ok(bool value): { }
+                    case Result.Err(HttpError error): {
+                        transport.close();
+                        return result.err(error);
+                    }
+                }
+                var HttpStream stream = HttpStream {
+                    transport: transport,
+                    buffer: list.list_new<uint8>(16384),
+                    buffer_pos: 0,
+                    eof_reached: false,
+                    status: 0,
+                    status_text: "" + "",
+                    headers: Headers.create(),
+                    body_mode: 0,
+                    remaining: 0 as int64,
+                    received: 0 as int64,
+                    chunk_remaining: 0 as int64,
+                    chunk_state: 0,
+                    complete: false,
+                    max_body_bytes: (*request).max_body_bytes,
+                    max_header_bytes: (*request).max_response_header_bytes,
+                    header_bytes_total: 0,
+                    content_length: 0 - 1,
+                    chunked: false,
+                    request_was_head: method == "HEAD",
+                    final_url: "" + "",
+                    redirects: redirects
+                };
+                let result.Result<bool, HttpError> parsed =
+                    stream.parse_response_head();
+                switch (parsed) {
+                    case Result.Ok(bool value): { }
+                    case Result.Err(HttpError error): {
+                        stream.finish();
+                        return result.err(error);
+                    }
+                }
+                let bool is_redir_status = stream.status == 301 ||
+                    stream.status == 302 || stream.status == 303 ||
+                    stream.status == 307 || stream.status == 308;
+                if (is_redir_status && (*request).follow_redirects) {
+                    let string_owned location = stream.header("location");
+                    if (location.length > 0) {
+                        if (redirects >= (*request).max_redirects) {
+                            stream.finish();
+                            return result.err(HttpError.RedirectLoop);
+                        }
+                        let string_owned location_trimmed = trim_ows(location);
+                        let int redirect_status = stream.status;
+                        let result.Result<url.Url, url.UrlError> resolved =
+                            url.resolve(target, location_trimmed);
+                        switch (resolved) {
+                            case Result.Ok(url.Url next): {
+                                let string_owned next_scheme =
+                                    string.to_lower(next.scheme);
+                                if (next_scheme != "http" &&
+                                    next_scheme != "https") {
+                                    stream.finish();
+                                    return result.err(HttpError.RedirectScheme);
+                                }
+                                let bool switch_to_get = redirect_status == 303 ||
+                                    ((redirect_status == 301 ||
+                                      redirect_status == 302) &&
+                                     method != "GET" && method != "HEAD");
+                                stream.finish();
+                                if (switch_to_get) {
+                                    return HttpStream.open_attempt(
+                                        request, client, "GET", &next, false,
+                                        redirects + 1
+                                    );
+                                }
+                                return HttpStream.open_attempt(
+                                    request, client, method, &next,
+                                    include_body, redirects + 1
+                                );
+                            }
+                            case Result.Err(url.UrlError error): {
+                                stream.finish();
+                                if (url.error_name(error) == "invalid_scheme") {
+                                    return result.err(HttpError.RedirectScheme);
+                                }
+                                let int scheme_end = string.find(location_trimmed, "://");
+                                if (scheme_end > 0) {
+                                    let string_owned redirect_scheme = string.to_lower(
+                                        string.substring(location_trimmed, 0, scheme_end)
+                                    );
+                                    if (redirect_scheme != "http" && redirect_scheme != "https") {
+                                        return result.err(HttpError.RedirectScheme);
+                                    }
+                                }
+                                return result.err(HttpError.ProtocolError(3));
+                            }
+                        }
+                    }
+                }
+                drop.in_place<string_owned>(&stream.final_url);
+                stream.final_url = url.format(target);
+                stream.redirects = redirects;
+                return result.ok(stream);
+            }
+            case Result.Err(HttpError error): { return result.err(error); }
+        }
+        return result.err(HttpError.ConnectionClosed);
+    }
+
+    private void function compact_buffer() {
+        if (self.buffer_pos <= 0) { return; }
+        let int remaining_count = self.buffer.len - self.buffer_pos;
+        var int i = 0;
+        while (i < remaining_count) {
+            self.buffer.items[i] = self.buffer.items[self.buffer_pos + i];
+            i = i + 1;
+        }
+        self.buffer.len = remaining_count;
+        self.buffer_pos = 0;
+    }
+
+    private result.Result<int, HttpError> function read_more() {
+        if (self.eof_reached) { return result.ok(0); }
+        self.compact_buffer();
+        let result.Result<list.List<uint8>, HttpError> got =
+            self.transport.read(16384);
+        switch (got) {
+            case Result.Ok(list.List<uint8> bytes): {
+                if (bytes.len == 0) {
+                    self.eof_reached = true;
+                    return result.ok(0);
+                }
+                var int i = 0;
+                while (i < bytes.len) {
+                    list.list_push<uint8>(
+                        &self.buffer, list.list_get<uint8>(&bytes, i)
+                    );
+                    i = i + 1;
+                }
+                return result.ok(bytes.len);
+            }
+            case Result.Err(HttpError error): { return result.err(error); }
+        }
+        return result.ok(0);
+    }
+
+    private result.Result<bool, HttpError> function ensure_available(int count) {
+        while (self.buffer.len - self.buffer_pos < count) {
+            let result.Result<int, HttpError> more = self.read_more();
+            switch (more) {
+                case Result.Ok(int value): {
+                    if (value == 0) { return result.ok(false); }
+                }
+                case Result.Err(HttpError error): {
+                    return result.err(error);
+                }
+            }
+        }
+        return result.ok(true);
+    }
+
+    // Reads one CRLF-terminated line, without the CRLF. A bare LF or CR inside
+    // the line is a protocol error.
+    private result.Result<string_owned, HttpError> function read_line(
+        int max_line
+    ) {
+        while (true) {
+            var int i = self.buffer_pos;
+            var bool found = false;
+            while (i < self.buffer.len) {
+                if ((self.buffer.items[i] as int) == 10) {
+                    found = true;
+                    break;
+                }
+                i = i + 1;
+            }
+            if (found) {
+                if (i == self.buffer_pos ||
+                    (self.buffer.items[i - 1] as int) != 13) {
+                    return result.err(HttpError.ProtocolError(1));
+                }
+                let int line_length = i - 1 - self.buffer_pos;
+                if (line_length > max_line) {
+                    return result.err(HttpError.HeaderTooLarge(line_length));
+                }
+                var int j = self.buffer_pos;
+                while (j < i - 1) {
+                    if ((self.buffer.items[j] as int) == 13) {
+                        return result.err(HttpError.ProtocolError(1));
+                    }
+                    j = j + 1;
+                }
+                let string_owned line = bytes_range_to_text(
+                    &self.buffer, self.buffer_pos, i - 1
+                );
+                self.buffer_pos = i + 1;
+                self.header_bytes_total = self.header_bytes_total +
+                    line_length + 2;
+                if (self.header_bytes_total > self.max_header_bytes) {
+                    return result.err(HttpError.HeaderTooLarge(
+                        self.header_bytes_total
+                    ));
+                }
+                return result.ok(line);
+            }
+            let int pending = self.buffer.len - self.buffer_pos;
+            if (pending > max_line + 2) {
+                return result.err(HttpError.HeaderTooLarge(pending));
+            }
+            let result.Result<int, HttpError> more = self.read_more();
+            switch (more) {
+                case Result.Ok(int value): {
+                    if (value == 0) {
+                        return result.err(HttpError.ProtocolError(2));
+                    }
+                }
+                case Result.Err(HttpError error): {
+                    return result.err(error);
+                }
+            }
+        }
+        return result.err(HttpError.ProtocolError(2));
+    }
+
+    private result.Result<bool, HttpError> function consume_header_line(
+        result.Result<string_owned, HttpError> piece
+    ) {
+        switch (piece) {
+            case Result.Ok(string_owned hline): {
+                if (hline.length == 0) { return result.ok(true); }
+                if (self.headers.count() >= 256) {
+                    return result.err(HttpError.HeaderTooLarge(256));
+                }
+                if (hline[0] == ' ' || hline[0] == '\t') {
+                    return result.err(HttpError.ProtocolError(13));
+                }
+                let int colon = string.find(hline, ":");
+                if (colon <= 0) {
+                    return result.err(HttpError.ProtocolError(13));
+                }
+                let string_owned name = string.substring(hline, 0, colon);
+                let string_owned raw_value = string.substring(
+                    hline, colon + 1, hline.length
+                );
+                let string_owned value = trim_ows(raw_value);
+                if (!is_valid_header_name(name) ||
+                    !is_valid_header_value(value)) {
+                    return result.err(HttpError.ProtocolError(13));
+                }
+                let result.Result<bool, HttpError> added =
+                    self.headers.add(name, value);
+                switch (added) {
+                    case Result.Ok(bool value_ok): {
+                        return result.ok(false);
+                    }
+                    case Result.Err(HttpError error): {
+                        return result.err(error);
+                    }
+                }
+            }
+            case Result.Err(HttpError error): { return result.err(error); }
+        }
+        return result.err(HttpError.ProtocolError(13));
+    }
+
+    private result.Result<bool, HttpError> function consume_trailer_line(
+        result.Result<string_owned, HttpError> piece
+    ) {
+        switch (piece) {
+            case Result.Ok(string_owned line): {
+                if (line.length == 0) { return result.ok(true); }
+                let int colon = string.find(line, ":");
+                if (colon <= 0) {
+                    return result.err(HttpError.ProtocolError(52));
+                }
+                let string_owned name = string.substring(line, 0, colon);
+                let string_owned value = trim_ows(
+                    string.substring(line, colon + 1, line.length)
+                );
+                if (!is_valid_header_name(name) ||
+                    !is_valid_header_value(value)) {
+                    return result.err(HttpError.ProtocolError(52));
+                }
+                return result.ok(false);
+            }
+            case Result.Err(HttpError error): { return result.err(error); }
+        }
+        return result.err(HttpError.ProtocolError(52));
+    }
+
+    private result.Result<bool, HttpError> function parse_response_head() {
+        self.header_bytes_total = 0;
+        let result.Result<string_owned, HttpError> status_line =
+            self.read_line(8192);
+        var string_owned line = "" + "";
+        switch (status_line) {
+            case Result.Ok(string_owned value): {
+                drop.in_place<string_owned>(&line);
+                line = "" + value;
+            }
+            case Result.Err(HttpError error): { return result.err(error); }
+        }
+        let int first_space = string.find(line, " ");
+        if (first_space < 0) {
+            return result.err(HttpError.ProtocolError(10));
+        }
+        let string_owned version = string.substring(line, 0, first_space);
+        let bool version_ok = version == "HTTP/1.1" || version == "HTTP/1.0";
+        if (!version_ok) {
+            return result.err(HttpError.ProtocolError(10));
+        }
+        var int pos = first_space + 1;
+        while (pos < line.length && line[pos] == ' ') { pos = pos + 1; }
+        if (pos + 3 > line.length) {
+            return result.err(HttpError.ProtocolError(11));
+        }
+        let int d0 = (line[pos] as int) & 255;
+        let int d1 = (line[pos + 1] as int) & 255;
+        let int d2 = (line[pos + 2] as int) & 255;
+        if (d0 < 48 || d0 > 57 || d1 < 48 || d1 > 57 || d2 < 48 || d2 > 57) {
+            return result.err(HttpError.ProtocolError(11));
+        }
+        self.status = (d0 - 48) * 100 + (d1 - 48) * 10 + (d2 - 48);
+        // Interim 1xx responses are not supported; only final statuses
+        // in the 200..599 range are accepted.
+        if (self.status < 200 || self.status > 599) {
+            return result.err(HttpError.ProtocolError(11));
+        }
+        pos = pos + 3;
+        if (pos < line.length && line[pos] != ' ') {
+            return result.err(HttpError.ProtocolError(11));
+        }
+        while (pos < line.length && line[pos] == ' ') { pos = pos + 1; }
+        drop.in_place<string_owned>(&self.status_text);
+        self.status_text = string.substring(line, pos, line.length);
+        var int j = 0;
+        while (j < self.status_text.length) {
+            let int code = (self.status_text[j] as int) & 255;
+            if (code == 13 || code == 10 || code == 0 || code == 127) {
+                return result.err(HttpError.ProtocolError(12));
+            }
+            j = j + 1;
+        }
+
+        var bool headers_done = false;
+        while (!headers_done) {
+            let result.Result<bool, HttpError> step =
+                self.consume_header_line(self.read_line(16384));
+            switch (step) {
+                case Result.Ok(bool done): { headers_done = done; }
+                case Result.Err(HttpError error): {
+                    return result.err(error);
+                }
+            }
+        }
+
+        // Framing validation.
+        var bool has_cl = false;
+        var int64 declared_cl = 0 as int64;
+        var bool has_te = false;
+        var bool te_chunked = false;
+        let int count = self.headers.count();
+        var int i = 0;
+        while (i < count) {
+            let string name = self.headers.name_at(i);
+            let string value = self.headers.value_at(i);
+            let string_owned lower = string.to_lower(name);
+            if (lower == "content-length") {
+                let int64 parsed_cl = parse_content_length(trim_ows(value));
+                if (parsed_cl < 0) {
+                    return result.err(HttpError.ProtocolError(20));
+                }
+                if (has_cl && declared_cl != parsed_cl) {
+                    return result.err(HttpError.ProtocolError(20));
+                }
+                has_cl = true;
+                declared_cl = parsed_cl;
+            }
+            if (lower == "transfer-encoding") {
+                if (has_te) {
+                    return result.err(HttpError.ProtocolError(21));
+                }
+                has_te = true;
+                let string_owned lowered = string.to_lower(trim_ows(value));
+                if (lowered == "chunked") {
+                    te_chunked = true;
+                } else {
+                    return result.err(HttpError.Unsupported);
+                }
+            }
+            i = i + 1;
+        }
+        if (has_cl && has_te) {
+            return result.err(HttpError.ProtocolError(22));
+        }
+
+        self.body_mode = 0;
+        self.complete = true;
+        self.content_length = 0 - 1;
+        self.chunked = false;
+        let bool no_body_status = self.status == 204 || self.status == 304 ||
+            (self.status >= 100 && self.status < 200);
+        if (self.request_was_head || no_body_status) {
+            self.body_mode = 0;
+            self.complete = true;
+            if (has_cl) { self.content_length = declared_cl; }
+            return result.ok(true);
+        }
+        if (has_te && te_chunked) {
+            self.chunked = true;
+            self.body_mode = 2;
+            self.complete = false;
+            self.chunk_state = 0;
+            self.chunk_remaining = 0 as int64;
+            self.content_length = 0 - 1;
+            return result.ok(true);
+        }
+        if (has_cl) {
+            self.content_length = declared_cl;
+            self.remaining = declared_cl;
+            self.body_mode = 1;
+            self.complete = declared_cl == 0;
+            if (declared_cl > 0 && self.max_body_bytes > 0 &&
+                declared_cl > self.max_body_bytes) {
+                return result.err(HttpError.BodyTooLarge(0));
+            }
+            return result.ok(true);
+        }
+        self.body_mode = 3;
+        self.complete = false;
+        self.content_length = 0 - 1;
+        return result.ok(true);
+    }
+
+    private result.Result<bool, HttpError> function consume_crlf() {
+        let result.Result<bool, HttpError> ready = self.ensure_available(2);
+        switch (ready) {
+            case Result.Ok(bool value): {
+                if (!value) {
+                    return result.err(HttpError.ProtocolError(30));
+                }
+            }
+            case Result.Err(HttpError error): { return result.err(error); }
+        }
+        if ((self.buffer.items[self.buffer_pos] as int) != 13 ||
+            (self.buffer.items[self.buffer_pos + 1] as int) != 10) {
+            return result.err(HttpError.ProtocolError(31));
+        }
+        self.buffer_pos = self.buffer_pos + 2;
+        return result.ok(true);
+    }
+
+    private result.Result<int64, HttpError> function read_chunk_size_line() {
+        let result.Result<string_owned, HttpError> got =
+            self.read_line(256);
+        var string_owned line = "" + "";
+        switch (got) {
+            case Result.Ok(string_owned value): {
+                drop.in_place<string_owned>(&line);
+                line = "" + value;
+            }
+            case Result.Err(HttpError error): { return result.err(error); }
+        }
+        var int i = 0;
+        var int64 size = 0 as int64;
+        var bool any = false;
+        while (i < line.length) {
+            let int code = (line[i] as int) & 255;
+            if (code == 59) { break; } // chunk extension
+            let int digit = hex_digit_value(code);
+            if (digit < 0) {
+                return result.err(HttpError.ProtocolError(40));
+            }
+            any = true;
+            if (size > (1152921504606846975 as int64 - (digit as int64)) / 16) {
+                return result.err(HttpError.ProtocolError(41));
+            }
+            size = size * 16 + (digit as int64);
+            i = i + 1;
+        }
+        if (!any) { return result.err(HttpError.ProtocolError(42)); }
+        // A chunk extension, when present, must not contain control bytes.
+        while (i < line.length) {
+            let int code = (line[i] as int) & 255;
+            if (code < 32 || code == 127) {
+                return result.err(HttpError.ProtocolError(43));
+            }
+            i = i + 1;
+        }
+        if (size > 1152921504606846975 as int64) {
+            return result.err(HttpError.ProtocolError(41));
+        }
+        return result.ok(size);
+    }
+
+    // Reads the next body chunk. An empty Ok list means the body is complete.
+    // The result errors on truncation, malformed framing, timeouts, or limits.
+    public result.Result<list.List<uint8>, HttpError> function read_chunk(
+        int max_bytes
+    ) {
+        if (max_bytes <= 0) {
+            return result.err(HttpError.InvalidArgument);
+        }
+        if (self.complete) {
+            return result.ok(list.list_new<uint8>(1));
+        }
+        if (self.body_mode == 1) {
+            if (self.remaining <= 0) {
+                self.complete = true;
+                return result.ok(list.list_new<uint8>(1));
+            }
+            var int want = max_bytes;
+            if (self.remaining < (want as int64)) {
+                want = self.remaining as int;
+            }
+            let result.Result<bool, HttpError> ready =
+                self.ensure_available(want);
+            var bool available = false;
+            switch (ready) {
+                case Result.Ok(bool value): { available = value; }
+                case Result.Err(HttpError error): { return result.err(error); }
+            }
+            var list.List<uint8> out = list.list_new<uint8>(want);
+            if (available) {
+                var int i = 0;
+                while (i < want) {
+                    list.list_push<uint8>(
+                        &out,
+                        self.buffer.items[self.buffer_pos + i]
+                    );
+                    i = i + 1;
+                }
+                self.buffer_pos = self.buffer_pos + want;
+            } else {
+                // Content-length bodies are complete only at the declared byte
+                // count; EOF before that is truncation.
+                return result.err(HttpError.ProtocolError(50));
+            }
+            self.remaining = self.remaining - (want as int64);
+            self.received = self.received + (want as int64);
+            if (self.max_body_bytes > 0 &&
+                self.received > self.max_body_bytes) {
+                return result.err(HttpError.BodyTooLarge(
+                    self.received as int
+                ));
+            }
+            if (self.remaining == 0) { self.complete = true; }
+            return result.ok(out);
+        }
+        if (self.body_mode == 3) {
+            // Close-delimited body: EOF is the only end marker.
+            var list.List<uint8> out = list.list_new<uint8>(max_bytes);
+            var int available_count = self.buffer.len - self.buffer_pos;
+            if (available_count == 0) {
+                let result.Result<int, HttpError> more = self.read_more();
+                switch (more) {
+                    case Result.Ok(int value): {
+                        if (value == 0) {
+                            self.complete = true;
+                            return result.ok(list.list_new<uint8>(1));
+                        }
+                    }
+                    case Result.Err(HttpError error): {
+                        return result.err(error);
+                    }
+                }
+                available_count = self.buffer.len - self.buffer_pos;
+            }
+            var int take = available_count;
+            if (take > max_bytes) { take = max_bytes; }
+            var int j = 0;
+            while (j < take) {
+                list.list_push<uint8>(
+                    &out, self.buffer.items[self.buffer_pos + j]
+                );
+                j = j + 1;
+            }
+            self.buffer_pos = self.buffer_pos + take;
+            self.received = self.received + (take as int64);
+            if (self.max_body_bytes > 0 &&
+                self.received > self.max_body_bytes) {
+                return result.err(HttpError.BodyTooLarge(
+                    self.received as int
+                ));
+            }
+            return result.ok(out);
+        }
+        if (self.body_mode == 2) {
+            return self.read_chunked_piece(max_bytes);
+        }
+        self.complete = true;
+        return result.ok(list.list_new<uint8>(1));
+    }
+
+    private result.Result<list.List<uint8>, HttpError> function
+        read_chunked_piece(int max_bytes) {
+        while (true) {
+            if (self.chunk_state == 0) {
+                let result.Result<int64, HttpError> size_result =
+                    self.read_chunk_size_line();
+                var int64 size = 0 as int64;
+                switch (size_result) {
+                    case Result.Ok(int64 value): { size = value; }
+                    case Result.Err(HttpError error): {
+                        return result.err(error);
+                    }
+                }
+                if (size == 0) {
+                    self.chunk_state = 3;
+                } else {
+                    if (self.max_body_bytes > 0 &&
+                        self.received + size > self.max_body_bytes) {
+                        return result.err(HttpError.BodyTooLarge(
+                            (self.received + size) as int
+                        ));
+                    }
+                    self.chunk_remaining = size;
+                    self.chunk_state = 1;
+                }
+            } else if (self.chunk_state == 1) {
+                var int want = max_bytes;
+                if (self.chunk_remaining < (want as int64)) {
+                    want = self.chunk_remaining as int;
+                }
+                let result.Result<bool, HttpError> ready =
+                    self.ensure_available(want);
+                var bool available = false;
+                switch (ready) {
+                    case Result.Ok(bool value): { available = value; }
+                    case Result.Err(HttpError error): {
+                        return result.err(error);
+                    }
+                }
+                if (!available) {
+                    return result.err(HttpError.ProtocolError(51));
+                }
+                var list.List<uint8> out = list.list_new<uint8>(want);
+                var int i = 0;
+                while (i < want) {
+                    list.list_push<uint8>(
+                        &out,
+                        self.buffer.items[self.buffer_pos + i]
+                    );
+                    i = i + 1;
+                }
+                self.buffer_pos = self.buffer_pos + want;
+                self.chunk_remaining = self.chunk_remaining - (want as int64);
+                self.received = self.received + (want as int64);
+                if (self.chunk_remaining == 0) { self.chunk_state = 2; }
+                return result.ok(out);
+            } else if (self.chunk_state == 2) {
+                let result.Result<bool, HttpError> crlf = self.consume_crlf();
+                switch (crlf) {
+                    case Result.Ok(bool value): { }
+                    case Result.Err(HttpError error): {
+                        return result.err(error);
+                    }
+                }
+                self.chunk_state = 0;
+            } else if (self.chunk_state == 3) {
+                // Trailer section ends at an empty line. Trailer values are
+                // consumed but not merged into response headers.
+                var bool trailers_done = false;
+                var int trailer_count = 0;
+                while (!trailers_done) {
+                    trailer_count = trailer_count + 1;
+                    if (trailer_count > 128) {
+                        return result.err(HttpError.HeaderTooLarge(
+                            trailer_count
+                        ));
+                    }
+                    let result.Result<bool, HttpError> step =
+                        self.consume_trailer_line(self.read_line(16384));
+                    switch (step) {
+                        case Result.Ok(bool done): { trailers_done = done; }
+                        case Result.Err(HttpError error): {
+                            return result.err(error);
+                        }
+                    }
+                }
+                self.complete = true;
+                return result.ok(list.list_new<uint8>(1));
+            } else {
+                return result.err(HttpError.ProtocolError(53));
+            }
+        }
+        return result.err(HttpError.ProtocolError(53));
+    }
+
+    public result.Result<list.List<uint8>, HttpError> function read_all() {
+        var list.List<uint8> out = list.list_new<uint8>(16384);
+        var int64 total = 0 as int64;
+        var bool failed = false;
+        while (!self.complete && !failed) {
+            let result.Result<int, HttpError> added = append_response_chunk(
+                &out, self.read_chunk(16384)
+            );
+            switch (added) {
+                case Result.Ok(int count): {
+                    total = total + (count as int64);
+                    if (self.max_body_bytes > 0 &&
+                        total > self.max_body_bytes) {
+                        return result.err(HttpError.BodyTooLarge(
+                            total as int
+                        ));
+                    }
+                }
+                case Result.Err(HttpError error): {
+                    failed = true;
+                    return result.err(error);
+                }
+            }
+        }
+        return result.ok(out);
+    }
+
+    public int function status_code() { return self.status; }
+    public string_owned function reason_phrase() { return "" + self.status_text; }
+    public Headers function headers_copy() { return self.headers.clone(); }
+    public int function header_count() { return self.headers.count(); }
+    public string function header_name_at(int index) {
+        return self.headers.name_at(index);
+    }
+    public string function header_value_at(int index) {
+        return self.headers.value_at(index);
+    }
+    public string_owned function header(string name) {
+        return self.headers.get(name);
+    }
+    public int64 function content_length_value() { return self.content_length; }
+    public bool function is_chunked() { return self.chunked; }
+    public int64 function bytes_received() { return self.received; }
+    public bool function is_complete() { return self.complete; }
+    public string_owned function final_url_text() { return "" + self.final_url; }
+    public int function redirects_followed() { return self.redirects; }
+
+    public void function finish() {
+        self.transport.close();
+        self.complete = true;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Convenience functions
+// ---------------------------------------------------------------------------
+
+public result.Result<Response, HttpError> function send(
+    borrow ptr Request request
+) {
+    let Client client = Client.create();
+    return client.send(request);
+}
+
+public result.Result<Response, HttpError> function get(string url_text) {
+    let result.Result<Request, HttpError> made = request_create("GET", url_text);
+    switch (made) {
+        case Result.Ok(Request request): { return send(&request); }
+        case Result.Err(HttpError error): { return result.err(error); }
+    }
+    return result.err(HttpError.InvalidArgument);
+}
+
+public result.Result<Response, HttpError> function post_text(
+    string url_text,
+    string content_type,
+    string text
+) {
+    let result.Result<Request, HttpError> made =
+        request_create("POST", url_text);
+    switch (made) {
+        case Result.Ok(Request request): {
+            let result.Result<bool, HttpError> header_set =
+                request.set_header("Content-Type", content_type);
+            switch (header_set) {
+                case Result.Ok(bool value): { }
+                case Result.Err(HttpError error): {
+                    return result.err(error);
+                }
+            }
+            let result.Result<bool, HttpError> body_set =
+                request.set_body_text(text);
+            switch (body_set) {
+                case Result.Ok(bool value): { }
+                case Result.Err(HttpError error): {
+                    return result.err(error);
+                }
+            }
+            return send(&request);
+        }
+        case Result.Err(HttpError error): { return result.err(error); }
+    }
+    return result.err(HttpError.InvalidArgument);
+}
+
+public result.Result<HttpStream, HttpError> function open(
+    borrow ptr Request request
+) {
+    let Client client = Client.create();
+    return HttpStream.open(request, &client);
+}
+
+public result.Result<HttpStream, HttpError> function open_with_client(
+    borrow ptr Request request,
+    borrow ptr Client client
+) {
+    return HttpStream.open(request, client);
+}
+
+public class DownloadResult {
+    public int status;
+    public Headers headers;
+    public string_owned final_url;
+    public int redirect_count;
+    public int64 bytes_written;
+
+    public bool function is_success() {
+        return self.status >= 200 && self.status < 300;
+    }
+
+    public string_owned function header(string name) {
+        return self.headers.get(name);
+    }
+}
+
+// Streams the response body to `path`. The destination is written through a
+// reusable 16 KiB buffer, so memory use stays bounded regardless of body size.
+// On any transport, protocol, timeout, or write failure the partial file is
+// removed and an error is returned.
+public result.Result<DownloadResult, HttpError> function download_to_file(
+    borrow ptr Request request,
+    borrow ptr Client client,
+    string path
+) {
+    let result.Result<HttpStream, HttpError> opened =
+        HttpStream.open(request, client);
+    switch (opened) {
+        case Result.Ok(HttpStream hstream): {
+            let int flags = fs.open_write() | fs.open_create() |
+                fs.open_truncate();
+            let result.Result<fs.File, int> file_opened =
+                fs.File.open(path, flags);
+            switch (file_opened) {
+                case Result.Ok(fs.File file_value): {
+                    var fs.File file = file_value;
+                    var int64 total = 0 as int64;
+                    var bool failed = false;
+                    var HttpError failure = HttpError.ConnectionClosed;
+                    while (!failed && !hstream.is_complete()) {
+                        let result.Result<int, HttpError> written =
+                            write_response_chunk_to_file(
+                                &file, hstream.read_chunk(16384)
+                            );
+                        switch (written) {
+                            case Result.Ok(int count): {
+                                total = total + (count as int64);
+                            }
+                            case Result.Err(HttpError error): {
+                                failed = true;
+                                failure = error;
+                            }
+                        }
+                    }
+                    file.close();
+                    if (failed) {
+                        hstream.finish();
+                        fs.remove_file(path);
+                        return result.err(failure);
+                    }
+                    if (!hstream.is_complete()) {
+                        hstream.finish();
+                        fs.remove_file(path);
+                        return result.err(HttpError.ProtocolError(60));
+                    }
+                    let DownloadResult result_value = DownloadResult {
+                        status: hstream.status_code(),
+                        headers: hstream.headers_copy(),
+                        final_url: hstream.final_url_text(),
+                        redirect_count: hstream.redirects_followed(),
+                        bytes_written: total
+                    };
+                    hstream.finish();
+                    return result.ok(result_value);
+                }
+                case Result.Err(int code): {
+                    hstream.finish();
+                    return result.err(HttpError.IoError(code));
+                }
+            }
+        }
+        case Result.Err(HttpError error): { return result.err(error); }
+    }
+    return result.err(HttpError.IoError(0));
+}
+
+// Streams a file as the request body to `url`. This is a convenience wrapper
+// around `request_set_body_file` plus `Client.send`.
+public result.Result<Response, HttpError> function upload_file(
+    string method,
+    string url_text,
+    string file_path,
+    string content_type
+) {
+    let result.Result<Request, HttpError> made =
+        request_create(method, url_text);
+    switch (made) {
+        case Result.Ok(Request request): {
+            let result.Result<bool, HttpError> header_set =
+                request.set_header("Content-Type", content_type);
+            switch (header_set) {
+                case Result.Ok(bool value): { }
+                case Result.Err(HttpError error): {
+                    return result.err(error);
+                }
+            }
+            let result.Result<bool, HttpError> body_set =
+                request.set_body_file(file_path);
+            switch (body_set) {
+                case Result.Ok(bool value): { }
+                case Result.Err(HttpError error): {
+                    return result.err(error);
+                }
+            }
+            return send(&request);
+        }
+        case Result.Err(HttpError error): { return result.err(error); }
+    }
+    return result.err(HttpError.InvalidArgument);
+}
