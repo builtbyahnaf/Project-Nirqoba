@@ -1,0 +1,1061 @@
+module net;
+
+import list;
+import result;
+import string;
+import text_codec;
+
+// Network addressing, DNS resolution, TCP and UDP sockets.
+//
+// All addresses cross this module as Nirqoba values (`Ipv4`, `Ipv6`,
+// `SocketAddress`) and all text is UTF-8. The runtime backends implement DNS,
+// sockets and timeouts with native OS facilities; no shell is used. Timeouts
+// are in milliseconds. A negative timeout means no deadline; zero means an
+// immediate poll where the underlying operation supports it.
+//
+// Ownership: `TcpStream`, `TcpListener` and `UdpSocket` own runtime handles;
+// `Drop` closes an unclosed handle. Returned lists, text and datagrams are
+// owned by the caller and released by scope cleanup.
+
+extern "C" __cdecl int32 function nrq_net_resolve(
+    ptr byte host,
+    int32 family,
+    ptr ptr void out_text,
+    ptr int32 out_detail
+);
+extern "C" __cdecl string function nrq_net_cstr_view(ptr void buffer);
+extern "C" __cdecl void function nrq_net_free_text(ptr void buffer);
+extern "C" __cdecl int32 function nrq_net_tcp_connect(
+    ptr byte host,
+    uint16 port,
+    int32 timeout_ms,
+    ptr ptr void out_handle,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_net_tcp_read(
+    ptr void handle,
+    ptr byte buffer,
+    int32 capacity,
+    int32 timeout_ms,
+    ptr int32 out_count,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_net_tcp_write(
+    ptr void handle,
+    ptr byte data,
+    int32 length,
+    int32 timeout_ms,
+    ptr int32 out_count,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_net_tcp_close(ptr void handle);
+extern "C" __cdecl int32 function nrq_net_tcp_listen(
+    ptr byte host,
+    uint16 port,
+    int32 backlog,
+    ptr ptr void out_listener,
+    ptr uint16 out_port,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_net_tcp_accept(
+    ptr void listener,
+    int32 timeout_ms,
+    ptr ptr void out_handle,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_net_tcp_listener_close(ptr void listener);
+extern "C" __cdecl int32 function nrq_net_udp_open(
+    int32 family,
+    ptr ptr void out_handle,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_net_udp_bind(
+    ptr void handle,
+    ptr byte host,
+    uint16 port,
+    ptr uint16 out_port,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_net_udp_send_to(
+    ptr void handle,
+    ptr byte host,
+    uint16 port,
+    ptr byte data,
+    int32 length,
+    int32 timeout_ms,
+    ptr int32 out_sent,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_net_udp_receive_from(
+    ptr void handle,
+    ptr byte buffer,
+    int32 capacity,
+    int32 timeout_ms,
+    ptr int32 out_length,
+    ptr ptr void out_address,
+    ptr uint16 out_port,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_net_udp_close(ptr void handle);
+
+public enum NetError {
+    InvalidAddress,
+    InvalidPort,
+    ResolveFailed(int),
+    ConnectFailed(int),
+    Timeout,
+    Closed,
+    ConnectionReset,
+    IoError(int),
+    BindFailed(int),
+    AcceptFailed(int),
+    Unsupported,
+    InvalidArgument
+}
+
+public struct Ipv4 {
+    public uint8 a;
+    public uint8 b;
+    public uint8 c;
+    public uint8 d;
+}
+
+public struct Ipv6 {
+    public uint16[8] groups;
+}
+
+public enum IpAddress {
+    V4(Ipv4),
+    V6(Ipv6)
+}
+
+public struct SocketAddress {
+    public IpAddress address;
+    public int port;
+}
+
+public struct ResolvedAddress {
+    public IpAddress address;
+    public int family;
+}
+
+public struct UdpDatagram {
+    public string_owned address;
+    public int port;
+    public list.List<uint8> data;
+}
+
+NetError function error_from_status(int32 status, int32 detail) {
+    if (status == (2 as int32)) { return NetError.ResolveFailed(detail as int); }
+    if (status == (3 as int32)) { return NetError.ConnectFailed(detail as int); }
+    if (status == (4 as int32)) { return NetError.Timeout; }
+    if (status == (5 as int32)) { return NetError.Closed; }
+    if (status == (6 as int32)) { return NetError.ConnectionReset; }
+    if (status == (8 as int32)) { return NetError.Unsupported; }
+    if (status == (12 as int32)) { return NetError.BindFailed(detail as int); }
+    if (status == (13 as int32)) { return NetError.AcceptFailed(detail as int); }
+    if (status == (1 as int32)) { return NetError.InvalidArgument; }
+    return NetError.IoError(detail as int);
+}
+
+// Returns the native platform error detail carried by a `NetError`, or 0.
+public int function error_detail(NetError error) {
+    return match error {
+        NetError.ResolveFailed(code) => code,
+        NetError.ConnectFailed(code) => code,
+        NetError.IoError(code) => code,
+        NetError.BindFailed(code) => code,
+        NetError.AcceptFailed(code) => code,
+        NetError.InvalidAddress => 0,
+        NetError.InvalidPort => 0,
+        NetError.Timeout => 0,
+        NetError.Closed => 0,
+        NetError.ConnectionReset => 0,
+        NetError.Unsupported => 0,
+        NetError.InvalidArgument => 0
+    };
+}
+
+// Stable textual name for diagnostics and tests.
+public string_owned function error_name(NetError error) {
+    return match error {
+        NetError.InvalidAddress => "" + "invalid_address",
+        NetError.InvalidPort => "" + "invalid_port",
+        NetError.ResolveFailed(code) => "" + "resolve_failed",
+        NetError.ConnectFailed(code) => "" + "connect_failed",
+        NetError.Timeout => "" + "timeout",
+        NetError.Closed => "" + "closed",
+        NetError.ConnectionReset => "" + "connection_reset",
+        NetError.IoError(code) => "" + "io_error",
+        NetError.BindFailed(code) => "" + "bind_failed",
+        NetError.AcceptFailed(code) => "" + "accept_failed",
+        NetError.Unsupported => "" + "unsupported",
+        NetError.InvalidArgument => "" + "invalid_argument"
+    };
+}
+
+bool function is_digit_byte(int code) {
+    return code >= 48 && code <= 57;
+}
+
+int function hex_byte(int code) {
+    if (code >= 48 && code <= 57) { return code - 48; }
+    if (code >= 65 && code <= 70) { return code - 55; }
+    if (code >= 97 && code <= 102) { return code - 87; }
+    return 0 - 1;
+}
+
+bool function has_dot(string text) {
+    var int i = 0;
+    while (i < text.length) {
+        if (((text[i] as int) & 255) == 46) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+// Parses a strict dotted-decimal IPv4 address. Leading zeros, empty octets,
+// whitespace and values above 255 are rejected.
+public result.Result<Ipv4, NetError> function parse_ipv4(string text) {
+    if (text.length == 0) { return result.err(NetError.InvalidAddress); }
+    let list.List<string_owned> parts = string.split(text, ".");
+    if (list.list_len<string_owned>(&parts) != 4) {
+        return result.err(NetError.InvalidAddress);
+    }
+    var uint8[4] octets = [0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8];
+    var int i = 0;
+    while (i < 4) {
+        let string part = string.at(&parts, i);
+        let int len = part.length;
+        if (len < 1 || len > 3) { return result.err(NetError.InvalidAddress); }
+        if (len > 1 && ((part[0] as int) & 255) == 48) {
+            return result.err(NetError.InvalidAddress);
+        }
+        var int value = 0;
+        var int j = 0;
+        while (j < len) {
+            let int code = (part[j] as int) & 255;
+            if (!is_digit_byte(code)) { return result.err(NetError.InvalidAddress); }
+            value = value * 10 + (code - 48);
+            j = j + 1;
+        }
+        if (value > 255) { return result.err(NetError.InvalidAddress); }
+        octets[i] = value as uint8;
+        i = i + 1;
+    }
+    return result.ok(Ipv4 {
+        a: octets[0],
+        b: octets[1],
+        c: octets[2],
+        d: octets[3]
+    });
+}
+
+// Formats an IPv4 address in dotted-decimal form.
+public string_owned function format_ipv4(Ipv4 ip) {
+    var sb = string_builder.new();
+    string_builder.append(sb, string.from_int((ip.a as int) & 255));
+    string_builder.append(sb, ".");
+    string_builder.append(sb, string.from_int((ip.b as int) & 255));
+    string_builder.append(sb, ".");
+    string_builder.append(sb, string.from_int((ip.c as int) & 255));
+    string_builder.append(sb, ".");
+    string_builder.append(sb, string.from_int((ip.d as int) & 255));
+    return string_builder.build(sb);
+}
+
+result.Result<list.List<uint16>, NetError> function parse_ipv6_side(
+    string side,
+    bool allow_ipv4_tail
+) {
+    var list.List<uint16> parts = list.list_new<uint16>(1);
+    if (side.length == 0) { return result.ok(parts); }
+    let list.List<string_owned> pieces = string.split(side, ":");
+    let int count = list.list_len<string_owned>(&pieces);
+    var int i = 0;
+    while (i < count) {
+        let string piece = string.at(&pieces, i);
+        if (piece.length == 0) { return result.err(NetError.InvalidAddress); }
+        if (has_dot(piece)) {
+            if (!allow_ipv4_tail || i != count - 1) {
+                return result.err(NetError.InvalidAddress);
+            }
+            let result.Result<Ipv4, NetError> v4 = parse_ipv4(piece);
+            switch (v4) {
+                case Result.Ok(Ipv4 value): {
+                    list.list_push<uint16>(
+                        &parts,
+                        ((value.a as uint16) << (8 as uint16)) | (value.b as uint16)
+                    );
+                    list.list_push<uint16>(
+                        &parts,
+                        ((value.c as uint16) << (8 as uint16)) | (value.d as uint16)
+                    );
+                }
+                case Result.Err(NetError error): { return result.err(NetError.InvalidAddress); }
+            }
+        } else {
+            if (piece.length > 4) { return result.err(NetError.InvalidAddress); }
+            var int value = 0;
+            var int j = 0;
+            while (j < piece.length) {
+                let int digit = hex_byte((piece[j] as int) & 255);
+                if (digit < 0) { return result.err(NetError.InvalidAddress); }
+                value = value * 16 + digit;
+                j = j + 1;
+            }
+            list.list_push<uint16>(&parts, value as uint16);
+        }
+        i = i + 1;
+    }
+    return result.ok(parts);
+}
+
+// Parses an IPv6 literal. Supports `::` compression, full eight-group form,
+// and a dotted IPv4 tail in the final 32 bits. Zone identifiers are rejected.
+public result.Result<Ipv6, NetError> function parse_ipv6(string text) {
+    if (text.length < 2 || text.length > 45) {
+        return result.err(NetError.InvalidAddress);
+    }
+    var int i = 0;
+    while (i < text.length) {
+        let int code = (text[i] as int) & 255;
+        if (code == 37 || code == 32 || code == 9) {
+            return result.err(NetError.InvalidAddress);
+        }
+        i = i + 1;
+    }
+    // Locate "::". Any second occurrence or a lone ":" group is rejected by
+    // the side parser.
+    var int double_at = 0 - 1;
+    i = 0;
+    while (i + 1 < text.length) {
+        if (((text[i] as int) & 255) == 58 &&
+            ((text[i + 1] as int) & 255) == 58) {
+            if (double_at >= 0) { return result.err(NetError.InvalidAddress); }
+            double_at = i;
+            i = i + 2;
+        } else {
+            if (((text[i] as int) & 255) == 58 && i == 0) {
+                return result.err(NetError.InvalidAddress);
+            }
+            i = i + 1;
+        }
+    }
+    if (text.length > 0 && ((text[text.length - 1] as int) & 255) == 58 &&
+        double_at < 0) {
+        return result.err(NetError.InvalidAddress);
+    }
+    var uint16[8] groups = [
+        0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16,
+        0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16
+    ];
+    if (double_at < 0) {
+        let result.Result<list.List<uint16>, NetError> parsed =
+            parse_ipv6_side(text, true);
+        switch (parsed) {
+            case Result.Ok(list.List<uint16> parts): {
+                if (list.list_len<uint16>(&parts) != 8) {
+                    return result.err(NetError.InvalidAddress);
+                }
+                var int p = 0;
+                while (p < 8) {
+                    groups[p] = list.list_get<uint16>(&parts, p);
+                    p = p + 1;
+                }
+            }
+            case Result.Err(NetError error): { return result.err(NetError.InvalidAddress); }
+        }
+    } else {
+        let string_owned left_text = string.substring(text, 0, double_at);
+        let string_owned right_text = string.substring(
+            text, double_at + 2, text.length
+        );
+        var int left_count = 0;
+        let result.Result<list.List<uint16>, NetError> left =
+            parse_ipv6_side(left_text, false);
+        switch (left) {
+            case Result.Ok(list.List<uint16> parts): {
+                left_count = list.list_len<uint16>(&parts);
+                var int p = 0;
+                while (p < left_count) {
+                    groups[p] = list.list_get<uint16>(&parts, p);
+                    p = p + 1;
+                }
+            }
+            case Result.Err(NetError error): { return result.err(NetError.InvalidAddress); }
+        }
+        let result.Result<list.List<uint16>, NetError> right =
+            parse_ipv6_side(right_text, true);
+        switch (right) {
+            case Result.Ok(list.List<uint16> parts): {
+                let int right_count = list.list_len<uint16>(&parts);
+                if (left_count + right_count >= 8) {
+                    return result.err(NetError.InvalidAddress);
+                }
+                var int r = 0;
+                while (r < right_count) {
+                    groups[8 - right_count + r] = list.list_get<uint16>(&parts, r);
+                    r = r + 1;
+                }
+            }
+            case Result.Err(NetError error): { return result.err(NetError.InvalidAddress); }
+        }
+    }
+    return result.ok(Ipv6 { groups: groups });
+}
+
+void function append_hex_group(borrow mut ptr byte sb, uint16 value) {
+    let string digits = "0123456789abcdef";
+    var int started = 0;
+    var int nibble = 12;
+    while (nibble >= 0) {
+        let int digit = ((value as int) >> nibble) & 15;
+        if (digit != 0 || started == 1 || nibble == 0) {
+            started = 1;
+            let string_owned one = string.slice(digits, digit, digit + 1);
+            string_builder.append(sb, one);
+        }
+        nibble = nibble - 4;
+    }
+}
+
+// Formats an IPv6 address using canonical RFC 5952 rules: lower-case hex,
+// no leading zeros, and the longest zero run (length >= 2) replaced by `::`.
+public string_owned function format_ipv6(Ipv6 ip) {
+    var int best_start = 0 - 1;
+    var int best_length = 0;
+    var int i = 0;
+    while (i < 8) {
+        if (ip.groups[i] == (0 as uint16)) {
+            var int j = i;
+            while (j < 8 && ip.groups[j] == (0 as uint16)) { j = j + 1; }
+            let int run = j - i;
+            if (run > best_length && run >= 2) {
+                best_start = i;
+                best_length = run;
+            }
+            i = j;
+        } else {
+            i = i + 1;
+        }
+    }
+    var sb = string_builder.new();
+    i = 0;
+    while (i < 8) {
+        if (best_start >= 0 && i == best_start) {
+            string_builder.append(sb, "::");
+            i = i + best_length;
+        } else {
+            if (i > 0) {
+                let bool after_compression = best_start >= 0 &&
+                    i == best_start + best_length;
+                if (!after_compression) {
+                    string_builder.append(sb, ":");
+                }
+            }
+            append_hex_group(sb, ip.groups[i]);
+            i = i + 1;
+        }
+    }
+    return string_builder.build(sb);
+}
+
+public string_owned function format_ip(IpAddress address) {
+    switch (address) {
+        case IpAddress.V4(Ipv4 v4): { return format_ipv4(v4); }
+        case IpAddress.V6(Ipv6 v6): { return format_ipv6(v6); }
+    }
+    return "" + "";
+}
+
+public result.Result<IpAddress, NetError> function parse_ip(string text) {
+    if (string.contains(text, ":")) {
+        let result.Result<Ipv6, NetError> v6 = parse_ipv6(text);
+        switch (v6) {
+            case Result.Ok(Ipv6 value): { return result.ok(IpAddress.V6(value)); }
+            case Result.Err(NetError error): { return result.err(error); }
+        }
+    }
+    let result.Result<Ipv4, NetError> v4 = parse_ipv4(text);
+    switch (v4) {
+        case Result.Ok(Ipv4 value): { return result.ok(IpAddress.V4(value)); }
+        case Result.Err(NetError error): { return result.err(error); }
+    }
+    return result.err(NetError.InvalidAddress);
+}
+
+// Parses an address and validates a TCP/UDP port (1..65535).
+public result.Result<SocketAddress, NetError> function parse_socket_address(
+    string host,
+    int port
+) {
+    if (port < 1 || port > 65535) { return result.err(NetError.InvalidPort); }
+    let result.Result<IpAddress, NetError> ip = parse_ip(host);
+    switch (ip) {
+        case Result.Ok(IpAddress address): {
+            return result.ok(SocketAddress { address: address, port: port });
+        }
+        case Result.Err(NetError error): { return result.err(error); }
+    }
+    return result.err(NetError.InvalidAddress);
+}
+
+// Resolves a hostname to IPv4/IPv6 addresses (family 0), IPv4 only (4), or
+// IPv6 only (6). Results preserve the resolver's address order and omit
+// duplicate text forms.
+public result.Result<list.List<ResolvedAddress>, NetError> function resolve_family(
+    string host,
+    int family
+) {
+    if (host.length == 0 || (family != 0 && family != 4 && family != 6)) {
+        return result.err(NetError.InvalidAddress);
+    }
+    var list.List<ResolvedAddress> out = list.list_new<ResolvedAddress>(1);
+    @Nullable var ptr void raw = nullptr;
+    var int32 detail = 0 as int32;
+    let int32 status = nrq_net_resolve(
+        host, family as int32, &raw, &detail
+    );
+    if (status != (0 as int32) || raw == nullptr) {
+        return result.err(error_from_status(status, detail));
+    }
+    let string_owned text = "" + nrq_net_cstr_view(raw);
+    nrq_net_free_text(raw);
+    var list.List<string_owned> lines = string.split(text, "\n");
+    let int count = list.list_len<string_owned>(&lines);
+    var int i = 0;
+    while (i < count) {
+        let string line = string.at(&lines, i);
+        let int separator = string.find(line, "|");
+        if (line.length > 2 && separator == 1) {
+            let string_owned family_text = string.substring(line, 0, 1);
+            let string_owned address_text = string.substring(
+                line, separator + 1, line.length
+            );
+            var int entry_family = 0;
+            if (family_text == "4") { entry_family = 4; }
+            if (family_text == "6") { entry_family = 6; }
+            if (entry_family != 0) {
+                let result.Result<IpAddress, NetError> parsed =
+                    parse_ip(address_text);
+                switch (parsed) {
+                    case Result.Ok(IpAddress address): {
+                        list.list_push<ResolvedAddress>(&out, ResolvedAddress {
+                            address: address,
+                            family: entry_family
+                        });
+                    }
+                    case Result.Err(NetError error): { }
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return result.ok(out);
+}
+
+public result.Result<list.List<ResolvedAddress>, NetError> function resolve(
+    string host
+) {
+    return resolve_family(host, 0);
+}
+
+result.Result<int, NetError> function tcp_read_into(
+    ptr void handle,
+    borrow mut ptr list.List<uint8> buffer,
+    int max_bytes,
+    int timeout_ms
+) {
+    var int32 count = 0 as int32;
+    var int32 detail = 0 as int32;
+    let int32 status = nrq_net_tcp_read(
+        handle,
+        &(*buffer).items[0],
+        max_bytes as int32,
+        timeout_ms as int32,
+        &count,
+        &detail
+    );
+    if (status != (0 as int32)) {
+        return result.err(error_from_status(status, detail));
+    }
+    return result.ok(count as int);
+}
+
+result.Result<int, NetError> function udp_receive_into(
+    ptr void handle,
+    borrow mut ptr list.List<uint8> buffer,
+    int max_bytes,
+    int timeout_ms,
+    borrow mut ptr uint16 out_port,
+    borrow mut ptr ptr void out_address
+) {
+    var int32 length = 0 as int32;
+    var int32 detail = 0 as int32;
+    let int32 status = nrq_net_udp_receive_from(
+        handle,
+        &(*buffer).items[0],
+        max_bytes as int32,
+        timeout_ms as int32,
+        &length,
+        out_address,
+        out_port,
+        &detail
+    );
+    if (status != (0 as int32)) {
+        return result.err(error_from_status(status, detail));
+    }
+    return result.ok(length as int);
+}
+
+// TCP stream with independent receive/send serialization and per-stream
+// timeouts. Runtime calls complete all bytes or report an error.
+public class TcpStream {
+    private ptr void handle;
+    private int read_timeout_ms;
+    private int write_timeout_ms;
+
+    public static function connect(
+        string host,
+        int port,
+        int timeout_ms
+    ) -> result.Result<TcpStream, NetError> {
+        if (port < 1 || port > 65535) { return result.err(NetError.InvalidPort); }
+        @Nullable var ptr void raw = nullptr;
+        var int32 detail = 0 as int32;
+        let int32 status = nrq_net_tcp_connect(
+            host,
+            port as uint16,
+            timeout_ms as int32,
+            &raw,
+            &detail
+        );
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(error_from_status(status, detail));
+        }
+        return result.ok(TcpStream {
+            handle: raw,
+            read_timeout_ms: timeout_ms,
+            write_timeout_ms: timeout_ms
+        });
+    }
+
+    public bool function is_open() {
+        return self.handle != nullptr;
+    }
+
+    public void function set_read_timeout(int timeout_ms) {
+        self.read_timeout_ms = timeout_ms;
+    }
+
+    public void function set_write_timeout(int timeout_ms) {
+        self.write_timeout_ms = timeout_ms;
+    }
+
+    // Reads up to `max_bytes`; an empty Ok list means the peer closed
+    // cleanly (EOF). Err reports timeout, reset, or I/O failure.
+    public result.Result<list.List<uint8>, NetError> function read(int max_bytes) {
+        if (self.handle == nullptr) { return result.err(NetError.Closed); }
+        if (max_bytes <= 0) { return result.err(NetError.InvalidArgument); }
+        var list.List<uint8> buffer = list.list_new<uint8>(max_bytes);
+        let result.Result<int, NetError> read_result = tcp_read_into(
+            self.handle,
+            &buffer,
+            max_bytes,
+            self.read_timeout_ms
+        );
+        switch (read_result) {
+            case Result.Ok(int count): {
+                buffer.len = count;
+                return result.ok(buffer);
+            }
+            case Result.Err(NetError error): { return result.err(error); }
+        }
+        return result.err(NetError.IoError(0));
+    }
+
+    public result.Result<list.List<uint8>, NetError> function read_with_timeout(
+        int max_bytes,
+        int timeout_ms
+    ) {
+        let int saved = self.read_timeout_ms;
+        self.read_timeout_ms = timeout_ms;
+        let result.Result<list.List<uint8>, NetError> result_value =
+            self.read(max_bytes);
+        self.read_timeout_ms = saved;
+        return result_value;
+    }
+
+    // Writes every byte of `data` before returning success.
+    public result.Result<int, NetError> function write(
+        borrow ptr list.List<uint8> data
+    ) {
+        if (self.handle == nullptr) { return result.err(NetError.Closed); }
+        let int length = (*data).len;
+        if (length < 0 || length > 2147483647) {
+            return result.err(NetError.InvalidArgument);
+        }
+        var int32 sent = 0 as int32;
+        var int32 detail = 0 as int32;
+        var int32 status = 0 as int32;
+        if (length > 0) {
+            status = nrq_net_tcp_write(
+                self.handle,
+                &(*data).items[0],
+                length as int32,
+                self.write_timeout_ms as int32,
+                &sent,
+                &detail
+            );
+        } else {
+            status = nrq_net_tcp_write(
+                self.handle,
+                nullptr,
+                0 as int32,
+                self.write_timeout_ms as int32,
+                &sent,
+                &detail
+            );
+        }
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status, detail));
+        }
+        return result.ok(sent as int);
+    }
+
+    public result.Result<int, NetError> function write_with_timeout(
+        borrow ptr list.List<uint8> data,
+        int timeout_ms
+    ) {
+        let int saved = self.write_timeout_ms;
+        self.write_timeout_ms = timeout_ms;
+        let result.Result<int, NetError> result_value = self.write(data);
+        self.write_timeout_ms = saved;
+        return result_value;
+    }
+
+    // Writes all bytes of `text` as UTF-8.
+    public result.Result<int, NetError> function write_text(string text) {
+        if (self.handle == nullptr) { return result.err(NetError.Closed); }
+        if (text.length > 2147483647) {
+            return result.err(NetError.InvalidArgument);
+        }
+        var int32 sent = 0 as int32;
+        var int32 detail = 0 as int32;
+        let int32 status = nrq_net_tcp_write(
+            self.handle,
+            text,
+            text.length as int32,
+            self.write_timeout_ms as int32,
+            &sent,
+            &detail
+        );
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status, detail));
+        }
+        return result.ok(sent as int);
+    }
+
+    // Transfers ownership of the native stream handle to the caller. The
+    // stream becomes closed and Drop will not close the handle again.
+    public ptr void function into_raw() {
+        let ptr void raw = self.handle;
+        self.handle = nullptr;
+        return raw;
+    }
+
+    // Closes the stream. Calling close twice succeeds. Drop closes an
+    // unclosed handle.
+    public result.Result<bool, NetError> function close() {
+        if (self.handle == nullptr) { return result.ok(true); }
+        let int32 status = nrq_net_tcp_close(self.handle);
+        self.handle = nullptr;
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status, 0 as int32));
+        }
+        return result.ok(true);
+    }
+}
+
+impl Drop for TcpStream {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_net_tcp_close(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+// Minimal TCP listener for local servers and tests.
+public class TcpListener {
+    private ptr void handle;
+    private int bound_port;
+
+    public static function bind(
+        string host,
+        int port,
+        int backlog
+    ) -> result.Result<TcpListener, NetError> {
+        if (port < 0 || port > 65535) { return result.err(NetError.InvalidPort); }
+        @Nullable var ptr void raw = nullptr;
+        var uint16 actual_port = 0 as uint16;
+        var int32 detail = 0 as int32;
+        let int32 status = nrq_net_tcp_listen(
+            host,
+            port as uint16,
+            backlog as int32,
+            &raw,
+            &actual_port,
+            &detail
+        );
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(error_from_status(status, detail));
+        }
+        return result.ok(TcpListener {
+            handle: raw,
+            bound_port: actual_port as int
+        });
+    }
+
+    public int function local_port() {
+        return self.bound_port;
+    }
+
+    public bool function is_open() {
+        return self.handle != nullptr;
+    }
+
+    public result.Result<TcpStream, NetError> function accept(int timeout_ms) {
+        if (self.handle == nullptr) { return result.err(NetError.Closed); }
+        @Nullable var ptr void raw = nullptr;
+        var int32 detail = 0 as int32;
+        let int32 status = nrq_net_tcp_accept(
+            self.handle, timeout_ms as int32, &raw, &detail
+        );
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(error_from_status(status, detail));
+        }
+        return result.ok(TcpStream {
+            handle: raw,
+            read_timeout_ms: timeout_ms,
+            write_timeout_ms: timeout_ms
+        });
+    }
+
+    public result.Result<bool, NetError> function close() {
+        if (self.handle == nullptr) { return result.ok(true); }
+        let int32 status = nrq_net_tcp_listener_close(self.handle);
+        self.handle = nullptr;
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status, 0 as int32));
+        }
+        return result.ok(true);
+    }
+}
+
+impl Drop for TcpListener {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_net_tcp_listener_close(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+// UDP datagram socket. Delivery is not guaranteed by UDP; datagram boundaries
+// are preserved up to the platform UDP payload limit (65507 bytes for IPv4).
+public class UdpSocket {
+    private ptr void handle;
+    private int bound_port;
+    private int family;
+
+    public static function open(int family) -> result.Result<UdpSocket, NetError> {
+        if (family != 4 && family != 6) {
+            return result.err(NetError.InvalidArgument);
+        }
+        @Nullable var ptr void raw = nullptr;
+        var int32 detail = 0 as int32;
+        let int32 status = nrq_net_udp_open(family as int32, &raw, &detail);
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(error_from_status(status, detail));
+        }
+        return result.ok(UdpSocket {
+            handle: raw,
+            bound_port: 0,
+            family: family
+        });
+    }
+
+    public static function bind(
+        string host,
+        int port,
+        int family
+    ) -> result.Result<UdpSocket, NetError> {
+        if (port < 0 || port > 65535 || (family != 4 && family != 6)) {
+            return result.err(NetError.InvalidPort);
+        }
+        @Nullable var ptr void raw = nullptr;
+        var int32 open_detail = 0 as int32;
+        let int32 open_status = nrq_net_udp_open(
+            family as int32, &raw, &open_detail
+        );
+        if (open_status != (0 as int32) || raw == nullptr) {
+            return result.err(error_from_status(open_status, open_detail));
+        }
+        var uint16 chosen_port = 0 as uint16;
+        var int32 bind_detail = 0 as int32;
+        let int32 bind_status = nrq_net_udp_bind(
+            raw,
+            host,
+            port as uint16,
+            &chosen_port,
+            &bind_detail
+        );
+        if (bind_status != (0 as int32)) {
+            nrq_net_udp_close(raw);
+            return result.err(error_from_status(bind_status, bind_detail));
+        }
+        return result.ok(UdpSocket {
+            handle: raw,
+            bound_port: chosen_port as int,
+            family: family
+        });
+    }
+
+    public int function local_port() {
+        return self.bound_port;
+    }
+
+    public result.Result<int, NetError> function send_to(
+        string host,
+        int port,
+        borrow ptr list.List<uint8> data,
+        int timeout_ms
+    ) {
+        if (self.handle == nullptr) { return result.err(NetError.Closed); }
+        let int length = (*data).len;
+        if (length < 0 || length > 65507) {
+            return result.err(NetError.InvalidArgument);
+        }
+        var int32 sent = 0 as int32;
+        var int32 detail = 0 as int32;
+        var int32 status = 0 as int32;
+        if (length > 0) {
+            status = nrq_net_udp_send_to(
+                self.handle,
+                host,
+                port as uint16,
+                &(*data).items[0],
+                length as int32,
+                timeout_ms as int32,
+                &sent,
+                &detail
+            );
+        } else {
+            status = nrq_net_udp_send_to(
+                self.handle,
+                host,
+                port as uint16,
+                nullptr,
+                0 as int32,
+                timeout_ms as int32,
+                &sent,
+                &detail
+            );
+        }
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status, detail));
+        }
+        return result.ok(sent as int);
+    }
+
+    public result.Result<int, NetError> function send_text_to(
+        string host,
+        int port,
+        string text,
+        int timeout_ms
+    ) {
+        var list.List<uint8> bytes = list.list_new<uint8>(
+            text.length > 0 ? text.length : 1
+        );
+        var int i = 0;
+        while (i < text.length) {
+            list.list_push<uint8>(&bytes, (text[i] as uint8));
+            i = i + 1;
+        }
+        return self.send_to(host, port, &bytes, timeout_ms);
+    }
+
+    public result.Result<UdpDatagram, NetError> function receive_from(
+        int max_bytes,
+        int timeout_ms
+    ) {
+        if (self.handle == nullptr) { return result.err(NetError.Closed); }
+        if (max_bytes <= 0 || max_bytes > 65535) {
+            return result.err(NetError.InvalidArgument);
+        }
+        var list.List<uint8> buffer = list.list_new<uint8>(max_bytes);
+        @Nullable var ptr void address_raw = nullptr;
+        var uint16 port = 0 as uint16;
+        let result.Result<int, NetError> received = udp_receive_into(
+            self.handle,
+            &buffer,
+            max_bytes,
+            timeout_ms,
+            &port,
+            &address_raw
+        );
+        var int length = 0;
+        switch (received) {
+            case Result.Ok(int count): { length = count; }
+            case Result.Err(NetError error): { return result.err(error); }
+        }
+        if (address_raw == nullptr) {
+            return result.err(NetError.IoError(0));
+        }
+        let string_owned address = "" + nrq_net_cstr_view(address_raw);
+        nrq_net_free_text(address_raw);
+        buffer.len = length;
+        return result.ok(UdpDatagram {
+            address: address,
+            port: port as int,
+            data: buffer
+        });
+    }
+
+    public result.Result<bool, NetError> function close() {
+        if (self.handle == nullptr) { return result.ok(true); }
+        let int32 status = nrq_net_udp_close(self.handle);
+        self.handle = nullptr;
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status, 0 as int32));
+        }
+        return result.ok(true);
+    }
+}
+
+impl Drop for UdpSocket {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_net_udp_close(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+// Convenience wrappers using the conventional 30-second timeout.
+public result.Result<TcpStream, NetError> function tcp_connect(
+    string host,
+    int port
+) {
+    return TcpStream.connect(host, port, 30000);
+}
+
+public result.Result<TcpStream, NetError> function tcp_connect_timeout(
+    string host,
+    int port,
+    int timeout_ms
+) {
+    return TcpStream.connect(host, port, timeout_ms);
+}
