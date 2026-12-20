@@ -1,0 +1,696 @@
+module url;
+
+import list;
+import net;
+import result;
+import string;
+import text_codec;
+
+// Structured HTTP/HTTPS-style URL parser and formatter.
+//
+// Only hierarchical URLs with an authority (`scheme://host[:port]/...`) are
+// accepted. User information (`user@host`) is rejected instead of silently
+// ignored. IPv6 literals must be enclosed in brackets. Relative resolution
+// implements RFC 3986 dot-segment removal and handles absolute paths, paths
+// relative to the base directory, scheme-relative references, and query-only
+// or fragment-only references.
+
+public enum UrlError {
+    Empty,
+    InvalidScheme,
+    MissingHost,
+    InvalidHost,
+    InvalidPort,
+    InvalidCharacter,
+    InvalidEncoding,
+    UnsupportedAuthority,
+    Malformed
+}
+
+public struct Url {
+    public string_owned scheme;
+    public string_owned host;
+    public int port;
+    public string_owned path;
+    public string_owned query;
+    public string_owned fragment;
+    public bool has_query;
+    public bool has_fragment;
+    public bool is_ipv6_host;
+}
+
+public string_owned function error_name(UrlError error) {
+    return match error {
+        UrlError.Empty => "" + "empty_url",
+        UrlError.InvalidScheme => "" + "invalid_scheme",
+        UrlError.MissingHost => "" + "missing_host",
+        UrlError.InvalidHost => "" + "invalid_host",
+        UrlError.InvalidPort => "" + "invalid_port",
+        UrlError.InvalidCharacter => "" + "invalid_character",
+        UrlError.InvalidEncoding => "" + "invalid_encoding",
+        UrlError.UnsupportedAuthority => "" + "unsupported_authority",
+        UrlError.Malformed => "" + "malformed_url"
+    };
+}
+
+int function lower_alpha(int code) {
+    if (code >= 65 && code <= 90) { return code + 32; }
+    return code;
+}
+
+bool function is_alpha(int code) {
+    return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+bool function is_digit(int code) {
+    return code >= 48 && code <= 57;
+}
+
+bool function is_scheme_char(int code) {
+    return is_alpha(code) || is_digit(code) || code == 43 || code == 45 ||
+        code == 46;
+}
+
+bool function is_unreserved(int code) {
+    return is_alpha(code) || is_digit(code) || code == 45 || code == 46 ||
+        code == 95 || code == 126;
+}
+
+public string_owned function default_scheme_port(string scheme) {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < scheme.length) {
+        let int code = (scheme[i] as int) & 255;
+        text_codec.append_byte(sb, lower_alpha(code));
+        i = i + 1;
+    }
+    let string_owned lower = string_builder.build(sb);
+    if (lower == "http") { return "" + "80"; }
+    if (lower == "https") { return "" + "443"; }
+    return "" + "";
+}
+
+public int function default_port(string scheme) {
+    let string_owned text = default_scheme_port(scheme);
+    if (text == "80") { return 80; }
+    if (text == "443") { return 443; }
+    return 0;
+}
+
+public int function effective_port(borrow ptr Url value) {
+    if ((*value).port > 0) { return (*value).port; }
+    return default_port((*value).scheme);
+}
+
+public string_owned function percent_encode(string input) {
+    var sb = string_builder.new();
+    const string HEX = "0123456789ABCDEF";
+    var int i = 0;
+    while (i < input.length) {
+        let int code = (input[i] as int) & 255;
+        if (is_unreserved(code)) {
+            text_codec.append_byte(sb, code);
+        } else {
+            string_builder.append(sb, "%");
+            let int high = (code >> 4) & 15;
+            let int low = code & 15;
+            string_builder.append(sb, string.slice(HEX, high, high + 1));
+            string_builder.append(sb, string.slice(HEX, low, low + 1));
+        }
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+public string_owned function percent_encode_path(string input) {
+    var sb = string_builder.new();
+    const string HEX = "0123456789ABCDEF";
+    var int i = 0;
+    while (i < input.length) {
+        let int code = (input[i] as int) & 255;
+        if (is_unreserved(code) || code == 47) {
+            text_codec.append_byte(sb, code);
+        } else {
+            string_builder.append(sb, "%");
+            let int high = (code >> 4) & 15;
+            let int low = code & 15;
+            string_builder.append(sb, string.slice(HEX, high, high + 1));
+            string_builder.append(sb, string.slice(HEX, low, low + 1));
+        }
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+public string_owned function percent_encode_query(string input) {
+    var sb = string_builder.new();
+    const string HEX = "0123456789ABCDEF";
+    var int i = 0;
+    while (i < input.length) {
+        let int code = (input[i] as int) & 255;
+        if (is_unreserved(code)) {
+            text_codec.append_byte(sb, code);
+        } else {
+            string_builder.append(sb, "%");
+            let int high = (code >> 4) & 15;
+            let int low = code & 15;
+            string_builder.append(sb, string.slice(HEX, high, high + 1));
+            string_builder.append(sb, string.slice(HEX, low, low + 1));
+        }
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+public result.Result<string_owned, UrlError> function percent_decode(string input) {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < input.length) {
+        let int code = (input[i] as int) & 255;
+        if (code == 37) {
+            if (i + 2 >= input.length) {
+                return result.err(UrlError.InvalidEncoding);
+            }
+            let int high = text_codec.hex_value(input[i + 1]);
+            let int low = text_codec.hex_value(input[i + 2]);
+            if (high < 0 || low < 0) {
+                return result.err(UrlError.InvalidEncoding);
+            }
+            let int decoded = (high << 4) | low;
+            if (decoded == 0) {
+                return result.err(UrlError.InvalidEncoding);
+            }
+            text_codec.append_byte(sb, decoded);
+            i = i + 3;
+        } else if (code == 43) {
+            string_builder.append(sb, " ");
+            i = i + 1;
+        } else if (code < 32 || code == 127) {
+            return result.err(UrlError.InvalidEncoding);
+        } else {
+            text_codec.append_byte(sb, code);
+            i = i + 1;
+        }
+    }
+    return result.ok(string_builder.build(sb));
+}
+
+int function parse_port_text(string text) {
+    if (text.length == 0 || text.length > 5) { return 0 - 1; }
+    var int value = 0;
+    var int i = 0;
+    while (i < text.length) {
+        let int code = (text[i] as int) & 255;
+        if (!is_digit(code)) { return 0 - 1; }
+        value = value * 10 + (code - 48);
+        if (value > 65535) { return 0 - 1; }
+        i = i + 1;
+    }
+    if (value < 1) { return 0 - 1; }
+    return value;
+}
+
+bool function is_valid_hostname(string host) {
+    if (host.length == 0 || host.length > 253) { return false; }
+    var int i = 0;
+    while (i < host.length) {
+        let int code = (host[i] as int) & 255;
+        if (!(is_alpha(code) || is_digit(code) || code == 45 ||
+            code == 46 || code == 95)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    var int label_start = 0;
+    i = 0;
+    while (i <= host.length) {
+        var bool boundary = i == host.length;
+        if (!boundary) {
+            let int code = (host[i] as int) & 255;
+            boundary = code == 46;
+        }
+        if (boundary) {
+            let int label_len = i - label_start;
+            if (label_len == 0 || label_len > 63) { return false; }
+            if (host[label_start] == '-') { return false; }
+            if (host[i - 1] == '-') { return false; }
+            label_start = i + 1;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool function looks_numeric_ipv4(string host) {
+    var int i = 0;
+    var int dots = 0;
+    while (i < host.length) {
+        let int code = (host[i] as int) & 255;
+        if (code == 46) {
+            dots = dots + 1;
+        } else if (!is_digit(code)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return dots == 3 && host.length >= 7;
+}
+
+public bool function is_valid_host(string host) {
+    if (host.length == 0) { return false; }
+    if (looks_numeric_ipv4(host)) {
+        let result.Result<net.Ipv4, net.NetError> parsed = net.parse_ipv4(host);
+        return match parsed { Result.Ok(net.Ipv4 v) => true, Result.Err(net.NetError e) => false };
+    }
+    return is_valid_hostname(host);
+}
+
+public result.Result<Url, UrlError> function parse(string input) {
+    if (input.length == 0) { return result.err(UrlError.Empty); }
+    var int scheme_end = 0 - 1;
+    var int i = 0;
+    while (i < input.length) {
+        let int code = (input[i] as int) & 255;
+        if (code == 58) { scheme_end = i; break; }
+        if (code <= 32 || code >= 127) {
+            return result.err(UrlError.InvalidCharacter);
+        }
+        if (i == 0 && !is_alpha(code)) {
+            return result.err(UrlError.InvalidScheme);
+        }
+        if (!is_scheme_char(code)) {
+            return result.err(UrlError.InvalidScheme);
+        }
+        i = i + 1;
+    }
+    if (scheme_end <= 0) { return result.err(UrlError.InvalidScheme); }
+    if (scheme_end + 2 >= input.length ||
+        input[scheme_end + 1] != '/' || input[scheme_end + 2] != '/') {
+        return result.err(UrlError.InvalidScheme);
+    }
+    // Lower-case the scheme into an owned string.
+    var scheme_sb = string_builder.new();
+    i = 0;
+    while (i < scheme_end) {
+        let int code = (input[i] as int) & 255;
+        text_codec.append_byte(scheme_sb, lower_alpha(code));
+        i = i + 1;
+    }
+    let string_owned scheme = string_builder.build(scheme_sb);
+
+    var int authority_start = scheme_end + 3;
+    var int authority_end = input.length;
+    var int query_start = 0 - 1;
+    var int fragment_start = 0 - 1;
+    i = authority_start;
+    while (i < input.length) {
+        let int code = (input[i] as int) & 255;
+        if (code == 47 || code == 63 || code == 35) {
+            authority_end = i;
+            break;
+        }
+        if (code <= 32 || code >= 127) {
+            return result.err(UrlError.InvalidCharacter);
+        }
+        i = i + 1;
+    }
+    if (authority_end == authority_start) {
+        return result.err(UrlError.MissingHost);
+    }
+    let string_owned authority = string.substring(
+        input, authority_start, authority_end
+    );
+    if (string.find(authority, "@") >= 0) {
+        return result.err(UrlError.UnsupportedAuthority);
+    }
+    if (string.find(authority, "\\") >= 0) {
+        return result.err(UrlError.InvalidCharacter);
+    }
+
+    var int port = 0;
+    var string_owned host = "" + "";
+    var bool ipv6 = false;
+    if (authority[0] == '[') {
+        let int closing = string.find(authority, "]");
+        if (closing <= 1) { return result.err(UrlError.InvalidHost); }
+        let string_owned inner = string.substring(authority, 1, closing);
+        let result.Result<net.Ipv6, net.NetError> parsed =
+            net.parse_ipv6(inner);
+        switch (parsed) {
+            case Result.Ok(net.Ipv6 address): {
+                host = "" + net.format_ipv6(address);
+            }
+            case Result.Err(net.NetError error): {
+                return result.err(UrlError.InvalidHost);
+            }
+        }
+        ipv6 = true;
+        if (closing + 1 < authority.length) {
+            if (authority[closing + 1] != ':') {
+                return result.err(UrlError.InvalidPort);
+            }
+            let string_owned port_text = string.substring(
+                authority, closing + 2, authority.length
+            );
+            port = parse_port_text(port_text);
+            if (port < 0) { return result.err(UrlError.InvalidPort); }
+        }
+    } else {
+        let int colon = string.find(authority, ":");
+        if (colon >= 0) {
+            // Unbracketed IPv6 is invalid; reject a second colon explicitly.
+            let string_owned after_colon = string.substring(
+                authority, colon + 1, authority.length
+            );
+            if (string.find(after_colon, ":") >= 0) {
+                return result.err(UrlError.InvalidHost);
+            }
+            host = "" + string.substring(authority, 0, colon);
+            let string_owned port_text = string.substring(
+                authority, colon + 1, authority.length
+            );
+            port = parse_port_text(port_text);
+            if (port < 0) { return result.err(UrlError.InvalidPort); }
+        } else {
+            host = "" + authority;
+        }
+        if (!is_valid_host(host)) {
+            return result.err(UrlError.InvalidHost);
+        }
+    }
+    if (host.length == 0) { return result.err(UrlError.MissingHost); }
+
+    // Split the remaining reference into path, query, and fragment.
+    i = authority_end;
+    var int path_end = input.length;
+    while (i < input.length) {
+        let int code = (input[i] as int) & 255;
+        if (code == 63 || code == 35) {
+            path_end = i;
+            break;
+        }
+        if (code <= 32 || code >= 127 || code == 92) {
+            return result.err(UrlError.InvalidCharacter);
+        }
+        i = i + 1;
+    }
+    var string_owned path = string.substring(input, authority_end, path_end);
+    if (path.length == 0) {
+        drop.in_place<string_owned>(&path);
+        path = "" + "/";
+    }
+    var string_owned query = "" + "";
+    var bool has_query = false;
+    var string_owned fragment = "" + "";
+    var bool has_fragment = false;
+    i = path_end;
+    if (i < input.length && input[i] == '?') {
+        has_query = true;
+        let int q_start = i + 1;
+        let int q_end = string.find(input, "#");
+        if (q_end >= 0 && q_end >= q_start) {
+            query = "" + string.substring(input, q_start, q_end);
+            i = q_end;
+        } else {
+            query = "" + string.substring(input, q_start, input.length);
+            i = input.length;
+        }
+        var int j = q_start;
+        while (j < input.length && input[j] != '#') {
+            let int code = (input[j] as int) & 255;
+            if (code <= 32 || code >= 127 || code == 92) {
+                return result.err(UrlError.InvalidCharacter);
+            }
+            j = j + 1;
+        }
+    }
+    if (i < input.length && input[i] == '#') {
+        has_fragment = true;
+        fragment = "" + string.substring(input, i + 1, input.length);
+        var int j = i + 1;
+        while (j < input.length) {
+            let int code = (input[j] as int) & 255;
+            if (code <= 32 || code >= 127 || code == 92) {
+                return result.err(UrlError.InvalidCharacter);
+            }
+            j = j + 1;
+        }
+    }
+    return result.ok(Url {
+        scheme: scheme,
+        host: host,
+        port: port,
+        path: path,
+        query: query,
+        fragment: fragment,
+        has_query: has_query,
+        has_fragment: has_fragment,
+        is_ipv6_host: ipv6
+    });
+}
+
+public string_owned function format(borrow ptr Url value) {
+    var sb = string_builder.new();
+    string_builder.append(sb, (*value).scheme);
+    string_builder.append(sb, "://");
+    if ((*value).is_ipv6_host) {
+        string_builder.append(sb, "[");
+        string_builder.append(sb, (*value).host);
+        string_builder.append(sb, "]");
+    } else {
+        string_builder.append(sb, (*value).host);
+    }
+    if ((*value).port > 0) {
+        string_builder.append(sb, ":");
+        string_builder.append(sb, string.from_int((*value).port));
+    }
+    if ((*value).path.length == 0) {
+        string_builder.append(sb, "/");
+    } else {
+        string_builder.append(sb, (*value).path);
+    }
+    if ((*value).has_query) {
+        string_builder.append(sb, "?");
+        string_builder.append(sb, (*value).query);
+    }
+    if ((*value).has_fragment) {
+        string_builder.append(sb, "#");
+        string_builder.append(sb, (*value).fragment);
+    }
+    return string_builder.build(sb);
+}
+
+public Url function clone(borrow ptr Url value) {
+    return Url {
+        scheme: "" + (*value).scheme,
+        host: "" + (*value).host,
+        port: (*value).port,
+        path: "" + (*value).path,
+        query: "" + (*value).query,
+        fragment: "" + (*value).fragment,
+        has_query: (*value).has_query,
+        has_fragment: (*value).has_fragment,
+        is_ipv6_host: (*value).is_ipv6_host
+    };
+}
+
+string_owned function normalize_path(string path) {
+    var list.List<string_owned> segments = list.list_new<string_owned>(4);
+    var int start = 0;
+    var int i = 0;
+    var int count = 0;
+    var bool had_trailing_slash = false;
+    if (path.length > 0 && path[path.length - 1] == '/') {
+        had_trailing_slash = true;
+    }
+    while (i <= path.length) {
+        let bool at_end = i == path.length;
+        let bool slash = !at_end && path[i] == '/';
+        if (at_end || slash) {
+            let string_owned segment = string.substring(path, start, i);
+            if (segment.length > 0 && segment != ".") {
+                if (segment == "..") {
+                    if (count > 0) {
+                        count = count - 1;
+                    }
+                } else {
+                    let int stored = list.list_len<string_owned>(&segments);
+                    if (count < stored) {
+                        list.list_set<string_owned>(
+                            &segments, count, "" + segment
+                        );
+                    } else {
+                        list.list_push<string_owned>(&segments, "" + segment);
+                    }
+                    count = count + 1;
+                }
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    var sb = string_builder.new();
+    if (count == 0) {
+        return string_builder.build(sb) + "";
+    }
+    var int idx = 0;
+    while (idx < count) {
+        string_builder.append(sb, "/");
+        string_builder.append(sb, string.at(&segments, idx));
+        idx = idx + 1;
+    }
+    if (had_trailing_slash) {
+        string_builder.append(sb, "/");
+    }
+    return string_builder.build(sb);
+}
+
+public result.Result<Url, UrlError> function resolve(
+    borrow ptr Url base,
+    string reference
+) {
+    if (reference.length == 0) {
+        var out = clone(base);
+        out.has_fragment = false;
+        out.fragment = "" + "";
+        return result.ok(out);
+    }
+    // Absolute URL.
+    var int first_slash = string.find(reference, "/");
+    var int scheme_marker = string.find(reference, "://");
+    if (scheme_marker >= 0) {
+        return parse(reference);
+    }
+    var int colon = string.find(reference, ":");
+    if (colon > 0) {
+        var int j = 0;
+        var bool scheme_like = true;
+        while (j < colon) {
+            let int code = (reference[j] as int) & 255;
+            if (j == 0 && !is_alpha(code)) { scheme_like = false; }
+            if (!is_scheme_char(code)) { scheme_like = false; }
+            j = j + 1;
+        }
+        if (scheme_like) {
+            // Non-hierarchical or unknown-scheme references are unsupported.
+            return result.err(UrlError.InvalidScheme);
+        }
+    }
+    // Scheme-relative.
+    if (reference.length >= 2 && reference[0] == '/' &&
+        reference[1] == '/') {
+        return parse((*base).scheme + ":" + reference);
+    }
+    // Split reference into path, query, fragment.
+    var int fragment_pos = string.find(reference, "#");
+    var int before_fragment_end = reference.length;
+    if (fragment_pos >= 0) { before_fragment_end = fragment_pos; }
+    let string_owned before_fragment = string.substring(
+        reference, 0, before_fragment_end
+    );
+    var int query_pos = string.find(before_fragment, "?");
+    var string_owned ref_path = "" + before_fragment;
+    if (query_pos >= 0) {
+        drop.in_place<string_owned>(&ref_path);
+        ref_path = string.substring(before_fragment, 0, query_pos);
+    }
+    var string_owned ref_query = "" + "";
+    var bool ref_has_query = false;
+    if (query_pos >= 0) {
+        ref_has_query = true;
+        ref_query = "" + string.substring(
+            before_fragment, query_pos + 1, before_fragment.length
+        );
+    }
+    var string_owned merged_path = "" + "";
+    if (ref_path.length == 0) {
+        drop.in_place<string_owned>(&merged_path);
+        merged_path = "" + (*base).path;
+    } else if (ref_path[0] == '/') {
+        drop.in_place<string_owned>(&merged_path);
+        merged_path = normalize_path(ref_path);
+    } else {
+        let string_owned base_path = (*base).path;
+        var int last_slash = 0 - 1;
+        var int k = 0;
+        while (k < base_path.length) {
+            if (base_path[k] == '/') { last_slash = k; }
+            k = k + 1;
+        }
+        var string_owned directory = "" + "";
+        if (last_slash >= 0) {
+            drop.in_place<string_owned>(&directory);
+            directory = "" + string.substring(base_path, 0, last_slash + 1);
+        } else {
+            drop.in_place<string_owned>(&directory);
+            directory = "" + "/";
+        }
+        drop.in_place<string_owned>(&merged_path);
+        merged_path = normalize_path(directory + ref_path);
+    }
+    if (merged_path.length == 0) { merged_path = "" + "/"; }
+    var string_owned final_query = "" + "";
+    var bool final_has_query = false;
+    if (ref_has_query) {
+        final_has_query = true;
+        final_query = "" + ref_query;
+    } else if (ref_path.length == 0) {
+        final_has_query = (*base).has_query;
+        final_query = "" + (*base).query;
+    }
+    var string_owned final_fragment = "" + "";
+    var bool final_has_fragment = false;
+    if (fragment_pos >= 0) {
+        final_has_fragment = true;
+        final_fragment = "" + string.substring(
+            reference, fragment_pos + 1, reference.length
+        );
+    }
+    return result.ok(Url {
+        scheme: "" + (*base).scheme,
+        host: "" + (*base).host,
+        port: (*base).port,
+        path: merged_path,
+        query: final_query,
+        fragment: final_fragment,
+        has_query: final_has_query,
+        has_fragment: final_has_fragment,
+        is_ipv6_host: (*base).is_ipv6_host
+    });
+}
+
+// Builds a URL string from parts. The host must be a valid hostname or IPv4
+// literal; IPv6 hosts are stored without brackets and formatted with them.
+public result.Result<Url, UrlError> function from_parts(
+    string scheme,
+    string host,
+    int port,
+    string path,
+    string query
+) {
+    var sb = string_builder.new();
+    string_builder.append(sb, scheme);
+    string_builder.append(sb, "://");
+    let bool ipv6 = string.find(host, ":") >= 0;
+    if (ipv6) {
+        string_builder.append(sb, "[");
+        string_builder.append(sb, host);
+        string_builder.append(sb, "]");
+    } else {
+        string_builder.append(sb, host);
+    }
+    if (port > 0) {
+        string_builder.append(sb, ":");
+        string_builder.append(sb, string.from_int(port));
+    }
+    if (path.length == 0) {
+        string_builder.append(sb, "/");
+    } else {
+        string_builder.append(sb, path);
+    }
+    if (query.length > 0) {
+        string_builder.append(sb, "?");
+        string_builder.append(sb, query);
+    }
+    return parse(string_builder.build(sb));
+}
