@@ -1,5 +1,6 @@
 {
   "mode": "build_and_run",
+  "platforms": ["win32"],
   "args": ["--link-lib", "user32", "--link-arg", "/NOLOGO"],
   "expect_exit": 0,
   "expect_stdout": "true\n"

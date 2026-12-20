@@ -123,11 +123,30 @@ def vulkan_driver_available():
         destroy_instance(instance, None)
 
 
+def platform_exe_suffix():
+    return ".exe" if sys.platform == "win32" else ""
+
+
+def platform_obj_suffix():
+    return ".obj" if sys.platform == "win32" else ".o"
+
+
+def map_platform_artifact_name(name):
+    if sys.platform == "win32":
+        return name
+    if name.endswith(".exe"):
+        return name[:-4]
+    if name.endswith(".obj"):
+        return name[:-4] + ".o"
+    return name
+
+
 def find_llvm_profdata(compiler_exe):
     """Locates llvm-profdata next to the compiler or in the packaged toolchain."""
+    exe_name = "llvm-profdata" + platform_exe_suffix()
     candidates = [
-        compiler_exe.parent / "llvm-profdata.exe",
-        compiler_exe.resolve().parents[3] / "toolchain" / "llvm-23.1.4" / "bin" / "llvm-profdata.exe",
+        compiler_exe.parent / exe_name,
+        compiler_exe.resolve().parents[3] / "toolchain" / "llvm-23.1.4" / "bin" / exe_name,
     ]
     on_path = shutil.which("llvm-profdata")
     if on_path:
@@ -140,9 +159,10 @@ def find_llvm_profdata(compiler_exe):
 
 def find_llvm_objdump(compiler_exe):
     """Locates llvm-objdump next to the compiler or in the packaged toolchain."""
+    exe_name = "llvm-objdump" + platform_exe_suffix()
     candidates = [
-        compiler_exe.parent / "llvm-objdump.exe",
-        compiler_exe.resolve().parents[3] / "toolchain" / "llvm-23.1.4" / "bin" / "llvm-objdump.exe",
+        compiler_exe.parent / exe_name,
+        compiler_exe.resolve().parents[3] / "toolchain" / "llvm-23.1.4" / "bin" / exe_name,
     ]
     on_path = shutil.which("llvm-objdump")
     if on_path:
@@ -270,7 +290,7 @@ def run_pgo_roundtrip(case_dir, source_file, compiler_exe, temp_dir, spec):
                 "toolchain/<name>/lib/clang/<version>/lib/windows/ to run it")
         return False, f"Instrumented build failed with exit {code}.\nStderr: {err}\nStdout: {out}"
 
-    executable = pgo_dir / f"{source_file.stem}.exe"
+    executable = pgo_dir / f"{source_file.stem}{platform_exe_suffix()}"
     if not executable.exists():
         return False, f"Instrumented build did not produce '{executable}'"
 
@@ -381,7 +401,7 @@ def run_pgo_sample(case_dir, source_file, compiler_exe, temp_dir, spec):
             f"Stderr: {err}\nStdout: {out}"
         )
 
-    executable = sample_dir / f"{source_file.stem}.exe"
+    executable = sample_dir / f"{source_file.stem}{platform_exe_suffix()}"
     if not executable.exists():
         return False, f"Sample-profile build did not produce '{executable}'"
 
@@ -401,6 +421,10 @@ def run_case(case_dir, compiler_exe, temp_dir):
         return True, "No expect.json, skipping"
 
     with open(expect_path, "r", encoding="utf-8") as f:        spec = json.load(f)
+    allowed_platforms = spec.get("platforms")
+    if allowed_platforms is not None and sys.platform not in allowed_platforms:
+        return None, f"skipped: fixture targets {allowed_platforms}, host is {sys.platform}"
+
     if "{version}" in json.dumps(spec):
         spec = expand_version_tokens(spec, compiler_runtime_version(compiler_exe))
     mode = spec.get("mode", "build_and_run")
@@ -602,18 +626,18 @@ def run_case(case_dir, compiler_exe, temp_dir):
     # Compiler-owned temporary artifacts: `run` normally removes the
     # executable and object it generated. `build` publishes them.
     for name in spec.get("expect_no_files", []):
-        candidate = temp_dir / name
+        candidate = temp_dir / map_platform_artifact_name(name)
         if candidate.exists():
             return False, f"Expected temporary artifact '{candidate}' to be removed"
     for name in spec.get("expect_files", []):
-        candidate = temp_dir / name
+        candidate = temp_dir / map_platform_artifact_name(name)
         if not candidate.exists():
             return False, f"Expected artifact '{candidate}' was not produced"
 
     # Special check for COFF object header if requested
-    if spec.get("check_coff_header", False):
+    if spec.get("check_coff_header", False) and sys.platform == "win32":
         stem = source_file.stem
-        obj_file = temp_dir / f"{stem}.obj"
+        obj_file = temp_dir / f"{stem}{platform_obj_suffix()}"
         if not obj_file.exists():
             return False, f"Expected object file '{obj_file}' was not produced"
         valid, msg = check_coff_header(obj_file)
@@ -624,7 +648,7 @@ def run_case(case_dir, compiler_exe, temp_dir):
     # selection. Portable must stay on the baseline; explicit wides must use
     # the wider registers they requested.
     if mode in ("assembly_check", "target_assembly"):
-        obj_file = temp_dir / f"{source_file.stem}.obj"
+        obj_file = temp_dir / f"{source_file.stem}{platform_obj_suffix()}"
         if not obj_file.exists():
             return False, f"Expected object file '{obj_file}' was not produced"
 
