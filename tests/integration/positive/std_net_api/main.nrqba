@@ -1,0 +1,529 @@
+import list;
+import net;
+import result;
+import string;
+import text_codec;
+
+string_owned function bytes_text(borrow ptr list.List<uint8> data) {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < (*data).len) {
+        text_codec.append_byte(sb, ((*data).items[i] as int) & 255);
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+// state: 0 = EOF, 1 = data, 2 = error. Passing the Result by value avoids
+// borrowing a pattern binding across a loop back-edge.
+string_owned function chunk_text(
+    result.Result<list.List<uint8>, net.NetError> chunk,
+    borrow mut ptr int state
+) {
+    switch (chunk) {
+        case Result.Ok(list.List<uint8> bytes): {
+            if (bytes.len == 0) {
+                (*state) = 0;
+                return "" + "";
+            }
+            (*state) = 1;
+            return bytes_text(&bytes);
+        }
+        case Result.Err(net.NetError e): {
+            (*state) = 2;
+            return "" + "";
+        }
+    }
+    (*state) = 2;
+    return "" + "";
+}
+
+int function main() {
+    var bool ok = true;
+
+    // IPv4 parsing and formatting.
+    let result.Result<net.Ipv4, net.NetError> v4 = net.parse_ipv4("127.0.0.1");
+    switch (v4) {
+        case Result.Ok(net.Ipv4 ip): {
+            if (net.format_ipv4(ip) != "127.0.0.1") { print("fail: ipv4 format"); ok = false; }
+        }
+        case Result.Err(net.NetError e): { print("fail: ipv4 parse"); ok = false; }
+    }
+    let result.Result<net.Ipv4, net.NetError> v4max = net.parse_ipv4("255.255.255.255");
+    switch (v4max) {
+        case Result.Ok(net.Ipv4 ip): {
+            if (net.format_ipv4(ip) != "255.255.255.255") { print("fail: ipv4 max"); ok = false; }
+        }
+        case Result.Err(net.NetError e): { print("fail: ipv4 max parse"); ok = false; }
+    }
+    let list.List<string_owned> bad_v4 = string.split(
+        "256.1.1.1|1.2.3|1.2.3.4.5|1.2.3.|.1.2.3|1.2.3.4a|1..2.3|01.2.3.4|1.2.3.4 ", "|"
+    );
+    var int vi = 0;
+    while (vi < list.list_len<string_owned>(&bad_v4)) {
+        let result.Result<net.Ipv4, net.NetError> bad =
+            net.parse_ipv4(string.at(&bad_v4, vi));
+        switch (bad) {
+            case Result.Ok(net.Ipv4 ip): {
+                print("fail: bad ipv4 accepted");
+                print(string.at(&bad_v4, vi));
+                ok = false;
+            }
+            case Result.Err(net.NetError e): { }
+        }
+        vi = vi + 1;
+    }
+
+    // IPv6 parsing, formatting and compression.
+    let list.List<string_owned> v6_inputs = string.split(
+        "2001:0db8:0000:0000:0000:0000:0000:0001|2001:db8::1|::|::1|fe80::|2001:db8:0:0:1:0:0:1|2001:db8::1:0:0:1",
+        "|"
+    );
+    let list.List<string_owned> v6_expected = string.split(
+        "2001:db8::1|2001:db8::1|::|::1|fe80::|2001:db8::1:0:0:1|2001:db8::1:0:0:1",
+        "|"
+    );
+    var int sixteen = 0;
+    while (sixteen < list.list_len<string_owned>(&v6_inputs)) {
+        let result.Result<net.Ipv6, net.NetError> parsed =
+            net.parse_ipv6(string.at(&v6_inputs, sixteen));
+        switch (parsed) {
+            case Result.Ok(net.Ipv6 ip): {
+                let string_owned formatted = net.format_ipv6(ip);
+                if (formatted != string.at(&v6_expected, sixteen)) {
+                    print("fail: ipv6 format");
+                    print(string.at(&v6_inputs, sixteen));
+                    print(formatted);
+                    ok = false;
+                }
+            }
+            case Result.Err(net.NetError e): {
+                print("fail: ipv6 parse");
+                print(string.at(&v6_inputs, sixteen));
+                ok = false;
+            }
+        }
+        sixteen = sixteen + 1;
+    }
+    let list.List<string_owned> bad_v6 = string.split(
+        ":::|1:2:3:4:5:6:7:8:9|1:2:3:4:5:6:7|gggg::1|2001:db8::1::2|2001:db8:1:2:3:4:5|:1:2:3:4:5:6:7|1:2:3:4:5:6:7:|12345::1|",
+        "|"
+    );
+    var int bi = 0;
+    while (bi < list.list_len<string_owned>(&bad_v6)) {
+        let result.Result<net.Ipv6, net.NetError> bad =
+            net.parse_ipv6(string.at(&bad_v6, bi));
+        switch (bad) {
+            case Result.Ok(net.Ipv6 ip): {
+                print("fail: bad ipv6 accepted");
+                print(string.at(&bad_v6, bi));
+                ok = false;
+            }
+            case Result.Err(net.NetError e): { }
+        }
+        bi = bi + 1;
+    }
+    let result.Result<net.SocketAddress, net.NetError> sa =
+        net.parse_socket_address("2001:db8::1", 443);
+    switch (sa) {
+        case Result.Ok(net.SocketAddress a): {
+            if (a.port != 443) { ok = false; }
+            if (net.format_ip(a.address) != "2001:db8::1") { print("fail: sockaddr format"); ok = false; }
+        }
+        case Result.Err(net.NetError e): { print("fail: sockaddr parse"); ok = false; }
+    }
+    let result.Result<net.SocketAddress, net.NetError> bad_sa =
+        net.parse_socket_address("127.0.0.1", 70000);
+    switch (bad_sa) {
+        case Result.Ok(net.SocketAddress a): { print("fail: bad sockaddr port"); ok = false; }
+        case Result.Err(net.NetError e): {
+            if (net.error_detail(e) != 0) { ok = false; }
+        }
+    }
+
+    // DNS resolution.
+    let result.Result<list.List<net.ResolvedAddress>, net.NetError> v4s =
+        net.resolve_family("localhost", 4);
+    switch (v4s) {
+        case Result.Ok(list.List<net.ResolvedAddress> addresses): {
+            if (addresses.len < 1) { print("fail: dns localhost v4 empty"); ok = false; }
+            var bool found_loopback = false;
+            var int ai = 0;
+            while (ai < addresses.len) {
+                let net.ResolvedAddress entry = list.list_get<net.ResolvedAddress>(&addresses, ai);
+                if (entry.family != 4) { print("fail: dns family filter"); ok = false; }
+                if (net.format_ip(entry.address) == "127.0.0.1") { found_loopback = true; }
+                ai = ai + 1;
+            }
+            if (!found_loopback) { print("fail: dns localhost 127.0.0.1 missing"); ok = false; }
+        }
+        case Result.Err(net.NetError e): { print("fail: dns localhost v4"); ok = false; }
+    }
+    let result.Result<list.List<net.ResolvedAddress>, net.NetError> literal =
+        net.resolve_family("127.0.0.1", 4);
+    switch (literal) {
+        case Result.Ok(list.List<net.ResolvedAddress> addresses): {
+            if (addresses.len != 1) { print("fail: dns literal count"); ok = false; }
+            let net.ResolvedAddress entry = list.list_get<net.ResolvedAddress>(&addresses, 0);
+            if (net.format_ip(entry.address) != "127.0.0.1") { print("fail: dns literal format"); ok = false; }
+        }
+        case Result.Err(net.NetError e): { print("fail: dns literal"); ok = false; }
+    }
+    let result.Result<list.List<net.ResolvedAddress>, net.NetError> dnserr =
+        net.resolve_family("not a valid host name", 0);
+    switch (dnserr) {
+        case Result.Ok(list.List<net.ResolvedAddress> addresses): { print("fail: bad dns accepted"); ok = false; }
+        case Result.Err(net.NetError e): {
+            if (net.error_detail(e) == 0) { print("fail: dns detail zero"); ok = false; }
+            let string_owned name = net.error_name(e);
+            if (name != "resolve_failed") { print("fail: dns name"); print(name); ok = false; }
+        }
+    }
+    let result.Result<list.List<net.ResolvedAddress>, net.NetError> empty_host =
+        net.resolve_family("", 0);
+    switch (empty_host) {
+        case Result.Ok(list.List<net.ResolvedAddress> addresses): { print("fail: empty host accepted"); ok = false; }
+        case Result.Err(net.NetError e): {
+            let string_owned name = net.error_name(e);
+            if (name != "invalid_address") { print("fail: empty host name"); print(name); ok = false; }
+        }
+    }
+
+    // TCP against the controlled local HTTP server (port 19180).
+    let result.Result<net.TcpStream, net.NetError> connected =
+        net.TcpStream.connect("127.0.0.1", 19180, 3000);
+    switch (connected) {
+        case Result.Ok(net.TcpStream stream): {
+            var net.TcpStream s = stream;
+            let result.Result<int, net.NetError> wrote = s.write_text(
+                "GET /hello HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            );
+            switch (wrote) {
+                case Result.Ok(int count): { if (count <= 0) { ok = false; } }
+                case Result.Err(net.NetError e): { print("fail: tcp write"); ok = false; }
+            }
+            var sb = string_builder.new();
+            var bool eof = false;
+            while (!eof) {
+                var int state = 0;
+                let string_owned part = chunk_text(s.read(1024), &state);
+                if (state == 0) {
+                    eof = true;
+                } else if (state == 1) {
+                    string_builder.append(sb, part);
+                } else {
+                    print("fail: tcp read");
+                    ok = false;
+                    eof = true;
+                }
+            }
+            let string_owned response = string_builder.build(sb);
+            if (!string.contains(response, "200 OK")) { print("fail: tcp response status"); ok = false; }
+            if (!string.contains(response, "hello world")) { print("fail: tcp response body"); ok = false; }
+            let result.Result<bool, net.NetError> closed = s.close();
+            switch (closed) {
+                case Result.Ok(bool value): { if (!value) { ok = false; } }
+                case Result.Err(net.NetError e): { print("fail: tcp close"); ok = false; }
+            }
+            let result.Result<bool, net.NetError> closed_again = s.close();
+            switch (closed_again) {
+                case Result.Ok(bool value): { if (!value) { ok = false; } }
+                case Result.Err(net.NetError e): { print("fail: tcp close twice"); ok = false; }
+            }
+            let result.Result<list.List<uint8>, net.NetError> after =
+                s.read(16);
+            switch (after) {
+                case Result.Ok(list.List<uint8> bytes): { print("fail: read after close"); ok = false; }
+                case Result.Err(net.NetError e): {
+                    if (net.error_name(e) != "closed") { print("fail: closed name"); ok = false; }
+                }
+            }
+        }
+        case Result.Err(net.NetError e): { print("fail: tcp connect"); print(net.error_detail(e)); ok = false; }
+    }
+
+    // Large binary request body and partial-response reads.
+    let result.Result<net.TcpStream, net.NetError> big_conn =
+        net.TcpStream.connect("127.0.0.1", 19180, 3000);
+    switch (big_conn) {
+        case Result.Ok(net.TcpStream stream): {
+            var net.TcpStream s = stream;
+            let int body_len = 32768;
+            let result.Result<int, net.NetError> head = s.write_text(
+                "POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 32768\r\nConnection: close\r\n\r\n"
+            );
+            var list.List<uint8> body = list.list_new<uint8>(body_len);
+            var int i = 0;
+            while (i < body_len) {
+                list.list_push<uint8>(&body, (65 + (i % 26)) as uint8);
+                i = i + 1;
+            }
+            let result.Result<int, net.NetError> sent = s.write(&body);
+            switch (sent) {
+                case Result.Ok(int count): { if (count != body_len) { print("fail: tcp big write count"); ok = false; } }
+                case Result.Err(net.NetError e): { print("fail: tcp big write"); ok = false; }
+            }
+            var int total = 0;
+            var bool big_eof = false;
+            while (!big_eof) {
+                var int state = 0;
+                let string_owned part = chunk_text(s.read(1024), &state);
+                if (state == 0) {
+                    big_eof = true;
+                } else if (state == 1) {
+                    total = total + part.length;
+                } else {
+                    print("fail: tcp big read");
+                    ok = false;
+                    big_eof = true;
+                }
+            }
+            if (total < body_len) { print("fail: tcp big response length"); ok = false; }
+            s.close();
+        }
+        case Result.Err(net.NetError e): { print("fail: tcp big connect"); ok = false; }
+    }
+
+    // Read timeout and peer closure on idle connections.
+    let result.Result<net.TcpStream, net.NetError> idle_conn =
+        net.TcpStream.connect("127.0.0.1", 19180, 3000);
+    switch (idle_conn) {
+        case Result.Ok(net.TcpStream stream): {
+            var net.TcpStream s = stream;
+            s.set_read_timeout(80);
+            let result.Result<list.List<uint8>, net.NetError> timed = s.read(16);
+            switch (timed) {
+                case Result.Ok(list.List<uint8> bytes): { print("fail: idle read accepted"); ok = false; }
+                case Result.Err(net.NetError e): {
+                    let string_owned name = net.error_name(e);
+                    if (name != "timeout") { print("fail: idle read name"); print(name); ok = false; }
+                }
+            }
+            let result.Result<int, net.NetError> wrote = s.write_text(
+                "GET /close HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            );
+            var int read_total = 0;
+            var bool done = false;
+            while (!done) {
+                var int state = 0;
+                let string_owned part = chunk_text(s.read(256), &state);
+                if (state == 0) {
+                    done = true;
+                } else if (state == 1) {
+                    read_total = read_total + part.length;
+                } else {
+                    print("fail: close read");
+                    ok = false;
+                    done = true;
+                }
+            }
+            if (read_total <= 0) { print("fail: close read empty"); ok = false; }
+            s.close();
+        }
+        case Result.Err(net.NetError e): { print("fail: idle connect"); ok = false; }
+    }
+
+    // Listener accept, echo and timeout.
+    let result.Result<net.TcpListener, net.NetError> bound =
+        net.TcpListener.bind("127.0.0.1", 0, 8);
+    switch (bound) {
+        case Result.Ok(net.TcpListener listener): {
+            var net.TcpListener l = listener;
+            let int port = l.local_port();
+            if (port <= 0) { print("fail: listener port"); ok = false; }
+            let result.Result<net.TcpStream, net.NetError> accept_timeout = l.accept(80);
+            switch (accept_timeout) {
+                case Result.Ok(net.TcpStream c): { print("fail: accept timeout accepted"); ok = false; }
+                case Result.Err(net.NetError e): {
+                    if (net.error_name(e) != "timeout") { print("fail: accept timeout name"); ok = false; }
+                }
+            }
+            let result.Result<net.TcpStream, net.NetError> client =
+                net.TcpStream.connect("127.0.0.1", port, 2000);
+            switch (client) {
+                case Result.Ok(net.TcpStream cs): {
+                    var net.TcpStream c = cs;
+                    let result.Result<net.TcpStream, net.NetError> accepted = l.accept(2000);
+                    switch (accepted) {
+                        case Result.Ok(net.TcpStream ss): {
+                            var net.TcpStream server = ss;
+                            let result.Result<int, net.NetError> w = c.write_text("ping");
+                            var list.List<uint8> buf = list.list_new<uint8>(16);
+                            let result.Result<list.List<uint8>, net.NetError> r = server.read(4);
+                            switch (r) {
+                                case Result.Ok(list.List<uint8> bytes): {
+                                    if (bytes.len != 4) { print("fail: echo read len"); ok = false; }
+                                    let string_owned echo = bytes_text(&bytes);
+                                    if (echo != "ping") { print("fail: echo data"); ok = false; }
+                                }
+                                case Result.Err(net.NetError e): { print("fail: echo read"); ok = false; }
+                            }
+                            let result.Result<int, net.NetError> back = server.write_text("pong");
+                            let result.Result<list.List<uint8>, net.NetError> c2 = c.read(16);
+                            switch (c2) {
+                                case Result.Ok(list.List<uint8> bytes): {
+                                    if (bytes_text(&bytes) != "pong") { print("fail: echo response"); ok = false; }
+                                }
+                                case Result.Err(net.NetError e): { print("fail: echo response read"); ok = false; }
+                            }
+                            server.close();
+                            c.close();
+                        }
+                        case Result.Err(net.NetError e): { print("fail: accept"); ok = false; }
+                    }
+                    c.close();
+                }
+                case Result.Err(net.NetError e): { print("fail: listener connect"); ok = false; }
+            }
+            l.close();
+            l.close();
+        }
+        case Result.Err(net.NetError e): { print("fail: listener bind"); ok = false; }
+    }
+
+    // Connection refused produces a structured ConnectFailed code.
+    let result.Result<net.TcpListener, net.NetError> temp_listener =
+        net.TcpListener.bind("127.0.0.1", 0, 1);
+    var int dead_port = 0;
+    switch (temp_listener) {
+        case Result.Ok(net.TcpListener l): {
+            dead_port = l.local_port();
+            l.close();
+        }
+        case Result.Err(net.NetError e): { print("fail: temp listener"); ok = false; }
+    }
+    let result.Result<net.TcpStream, net.NetError> refused =
+        net.TcpStream.connect("127.0.0.1", dead_port, 5000);
+    switch (refused) {
+        case Result.Ok(net.TcpStream s): { print("fail: refused accepted"); ok = false; }
+        case Result.Err(net.NetError e): {
+            let string_owned name = net.error_name(e);
+            if (name != "connect_failed") { print("fail: refused name"); print(name); ok = false; }
+            if (net.error_detail(e) == 0) { print("fail: refused detail"); ok = false; }
+        }
+    }
+
+    // UDP datagrams, timeout, truncation and size validation.
+    let result.Result<net.UdpSocket, net.NetError> recv_bound =
+        net.UdpSocket.bind("127.0.0.1", 0, 4);
+    switch (recv_bound) {
+        case Result.Ok(net.UdpSocket receiver): {
+            var net.UdpSocket r = receiver;
+            let int rport = r.local_port();
+            let result.Result<net.UdpSocket, net.NetError> send_open =
+                net.UdpSocket.bind("127.0.0.1", 0, 4);
+            switch (send_open) {
+                case Result.Ok(net.UdpSocket sender): {
+                    var net.UdpSocket s = sender;
+                    let int sport = s.local_port();
+                    var list.List<uint8> payload = list.list_new<uint8>(16);
+                    list.list_push<uint8>(&payload, 100 as uint8);
+                    list.list_push<uint8>(&payload, 97 as uint8);
+                    list.list_push<uint8>(&payload, 116 as uint8);
+                    list.list_push<uint8>(&payload, 97 as uint8);
+                    let result.Result<int, net.NetError> sent =
+                        s.send_to("127.0.0.1", rport, &payload, 1000);
+                    switch (sent) {
+                        case Result.Ok(int count): { if (count != 4) { ok = false; } }
+                        case Result.Err(net.NetError e): { print("fail: udp send"); ok = false; }
+                    }
+                    let result.Result<net.UdpDatagram, net.NetError> got =
+                        r.receive_from(128, 1000);
+                    switch (got) {
+                        case Result.Ok(net.UdpDatagram d): {
+                            if (d.address != "127.0.0.1") { print("fail: udp address"); ok = false; }
+                            if (d.port != sport) { print("fail: udp source port"); ok = false; }
+                            if (d.data.len != 4) { print("fail: udp length"); ok = false; }
+                            if (bytes_text(&d.data) != "data") { print("fail: udp data"); ok = false; }
+                        }
+                        case Result.Err(net.NetError e): { print("fail: udp receive"); ok = false; }
+                    }
+                    let result.Result<net.UdpDatagram, net.NetError> timeout =
+                        r.receive_from(128, 80);
+                    switch (timeout) {
+                        case Result.Ok(net.UdpDatagram d): { print("fail: udp timeout accepted"); ok = false; }
+                        case Result.Err(net.NetError e): {
+                            if (net.error_name(e) != "timeout") { print("fail: udp timeout name"); ok = false; }
+                        }
+                    }
+                    let result.Result<int, net.NetError> sent2 =
+                        s.send_text_to("127.0.0.1", rport, "hello", 1000);
+                    switch (sent2) {
+                        case Result.Ok(int count): { if (count != 5) { ok = false; } }
+                        case Result.Err(net.NetError e): { print("fail: udp text send"); ok = false; }
+                    }
+                    // Platform datagram truncation policy differs: POSIX returns
+                    // the prefix, while Winsock discards the datagram and reports
+                    // WSAEMSGSIZE. Both outcomes are accepted; a silent success
+                    // with a larger length or a zero detail error is rejected.
+                    let result.Result<net.UdpDatagram, net.NetError> trunc =
+                        r.receive_from(3, 1000);
+                    switch (trunc) {
+                        case Result.Ok(net.UdpDatagram d): {
+                            if (d.data.len != 3) { print("fail: udp truncation"); ok = false; }
+                        }
+                        case Result.Err(net.NetError e): {
+                            if (net.error_name(e) != "io_error" || net.error_detail(e) == 0) {
+                                print("fail: udp trunc read");
+                                ok = false;
+                            }
+                        }
+                    }
+                    var list.List<uint8> huge = list.list_new<uint8>(65508);
+                    var int hi = 0;
+                    while (hi < 65508) {
+                        list.list_push<uint8>(&huge, 1 as uint8);
+                        hi = hi + 1;
+                    }
+                    let result.Result<int, net.NetError> too_big =
+                        s.send_to("127.0.0.1", rport, &huge, 1000);
+                    switch (too_big) {
+                        case Result.Ok(int count): { print("fail: oversized udp accepted"); ok = false; }
+                        case Result.Err(net.NetError e): {
+                            if (net.error_name(e) != "invalid_argument") { print("fail: udp size name"); ok = false; }
+                        }
+                    }
+                    s.close();
+                    s.close();
+                    let result.Result<int, net.NetError> after_close =
+                        s.send_text_to("127.0.0.1", rport, "x", 100);
+                    switch (after_close) {
+                        case Result.Ok(int count): { print("fail: udp send after close"); ok = false; }
+                        case Result.Err(net.NetError e): {
+                            if (net.error_name(e) != "closed") { print("fail: udp closed name"); ok = false; }
+                        }
+                    }
+                }
+                case Result.Err(net.NetError e): { print("fail: udp sender bind"); ok = false; }
+            }
+            r.close();
+        }
+        case Result.Err(net.NetError e): { print("fail: udp receiver bind"); ok = false; }
+    }
+
+    // Repeated connection creation/destruction with automatic Drop cleanup.
+    var int round = 0;
+    while (round < 8) {
+        let result.Result<net.TcpStream, net.NetError> repeated =
+            net.TcpStream.connect("127.0.0.1", 19180, 3000);
+        switch (repeated) {
+            case Result.Ok(net.TcpStream s): {
+                let result.Result<int, net.NetError> w = s.write_text(
+                    "GET /empty HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+                );
+                var bool loop_done = false;
+                while (!loop_done) {
+                    var int state = 0;
+                    let string_owned part = chunk_text(s.read(256), &state);
+                    if (state != 1) { loop_done = true; }
+                }
+            }
+            case Result.Err(net.NetError e): { ok = false; }
+        }
+        round = round + 1;
+    }
+
+    if (!ok) { return 1; }
+    print("net_api_ok");
+    return 0;
+}
