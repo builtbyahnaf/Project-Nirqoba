@@ -94,6 +94,11 @@ class TirBuilder {
   void set_drop_live_flag(const tir::Value& owner_slot, bool live,
                           tir::Function& function, SourceLocation location);
   tir::Value lower_expression(const Expr& expr, tir::Function& function);
+  // Materializes a Sema-folded constant (scalar or aggregate) as TIR values.
+  tir::Value lower_folded_constant(const FoldedConstant& constant,
+                                   const Type& type,
+                                   const SourceLocation& location,
+                                   tir::Function& function);
   // The discriminator check of an `is` test over an already-lowered subject, so an
   // `if` that also projects the payload evaluates the subject exactly once.
   // `or_slots` persists the alternative selectors an `|` pattern wrote during the

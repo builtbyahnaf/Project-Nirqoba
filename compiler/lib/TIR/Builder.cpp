@@ -404,6 +404,9 @@ void TirBuilder::lower_module(const string& symbol_prefix, const Program& progra
     // produced for its call sites are ordinary functions beside it and are lowered
     // here like any other.
     if (function->is_generic()) continue;
+    // A `comptime` function runs inside the compiler: its values are produced
+    // during semantic analysis, so there is no run-time frame to emit.
+    if (function->is_comptime()) continue;
     // The entry point is emitted as `main` and must not be prefixed, otherwise
     // the MSVC CRT would not find it. A monomorphized instance carries the symbol
     // it was registered under: its name belongs to the module that declared the
@@ -5639,6 +5642,190 @@ tir::Value TirBuilder::lower_is_test(
   return equal;
 }
 
+tir::Value TirBuilder::lower_folded_constant(const FoldedConstant& fc,
+                                             const Type& type,
+                                             const SourceLocation& location,
+                                             tir::Function& function) {
+  if (fc.kind == FoldedConstant::Kind::None) return tir::Value{};
+  const Type value_type = type.is_valid() ? type : Type::int_type();
+  switch (fc.kind) {
+    case FoldedConstant::Kind::Int:
+    case FoldedConstant::Kind::Bool:
+    case FoldedConstant::Kind::Char: {
+      tir::Value result = function.allocate_value(value_type);
+      tir::Op op;
+      op.kind = tir::OpKind::ConstantInt;
+      op.location = location;
+      op.result = result;
+      op.integer_value = fc.kind == FoldedConstant::Kind::Int
+                             ? fc.int_value
+                             : fc.kind == FoldedConstant::Kind::Bool
+                                   ? (fc.bool_value ? 1 : 0)
+                                   : static_cast<long long>(fc.char_value);
+      function.add_operation(std::move(op));
+      return result;
+    }
+    case FoldedConstant::Kind::Float: {
+      tir::Value result = function.allocate_value(value_type);
+      tir::Op op;
+      op.kind = tir::OpKind::ConstantFloat;
+      op.location = location;
+      op.result = result;
+      op.float_value = fc.float_value;
+      function.add_operation(std::move(op));
+      return result;
+    }
+    case FoldedConstant::Kind::String: {
+      tir::Value result = function.allocate_value(value_type);
+      tir::Op op;
+      op.kind = tir::OpKind::ConstantString;
+      op.location = location;
+      op.result = result;
+      op.string_value = fc.string_value;
+      function.add_operation(std::move(op));
+      return result;
+    }
+    case FoldedConstant::Kind::Array: {
+      const Type array_type =
+          value_type.is_array()
+              ? value_type
+              : Type::array_type(Type::int_type(), fc.elements.size());
+      tir::Value slot = function.allocate_value(array_type);
+      {
+        tir::Op alloca;
+        alloca.kind = tir::OpKind::ArrayAlloca;
+        alloca.location = location;
+        alloca.result = slot;
+        alloca.slot_name = "$const_array";
+        alloca.integer_value = static_cast<long long>(fc.elements.size());
+        function.add_operation(std::move(alloca));
+      }
+      const Type elem_type =
+          array_type.is_array() ? array_type.element_type() : Type{};
+      for (std::size_t i = 0; i < fc.elements.size(); ++i) {
+        const tir::Value elem_val = lower_folded_constant(
+            fc.elements[i], elem_type, location, function);
+        if (!elem_val.is_valid()) continue;
+        tir::Value idx_val = function.allocate_value(Type::int_type());
+        {
+          tir::Op idx_op;
+          idx_op.kind = tir::OpKind::ConstantInt;
+          idx_op.location = location;
+          idx_op.result = idx_val;
+          idx_op.integer_value = static_cast<long long>(i);
+          function.add_operation(std::move(idx_op));
+        }
+        if (elem_type.is_valid() && elem_type.is_bit_packed_element()) {
+          tir::Op packed;
+          packed.kind = tir::OpKind::PackedArrayStore;
+          packed.location = location;
+          packed.lhs = slot;
+          packed.operand = idx_val;
+          packed.rhs = elem_val;
+          packed.result = slot;
+          packed.packed_bit_width = elem_type.packed_bit_width();
+          packed.packed_signed = elem_type.is_signed_integer() ? 1 : 0;
+          function.add_operation(std::move(packed));
+          continue;
+        }
+        tir::Value elem_ptr = function.allocate_value(elem_type);
+        {
+          tir::Op gep;
+          gep.kind = tir::OpKind::GetElementPtr;
+          gep.location = location;
+          gep.lhs = slot;
+          gep.operand = idx_val;
+          gep.field_index = static_cast<int>(i);
+          gep.result = elem_ptr;
+          function.add_operation(std::move(gep));
+        }
+        tir::Op store;
+        store.kind = tir::OpKind::Store;
+        store.location = location;
+        store.lhs = elem_ptr;
+        store.operand = elem_val;
+        store.result = elem_ptr;
+        function.add_operation(std::move(store));
+      }
+      tir::Value loaded = function.allocate_value(array_type);
+      tir::Op load;
+      load.kind = tir::OpKind::Load;
+      load.location = location;
+      load.lhs = slot;
+      load.result = loaded;
+      function.add_operation(std::move(load));
+      return loaded;
+    }
+    case FoldedConstant::Kind::Tuple:
+    case FoldedConstant::Kind::Struct: {
+      const bool is_tuple = fc.kind == FoldedConstant::Kind::Tuple;
+      std::vector<Type> element_types;
+      if (is_tuple) {
+        element_types = value_type.tuple_elements();
+      } else {
+        for (const auto& field : value_type.struct_fields())
+          element_types.push_back(field.second);
+      }
+      std::vector<tir::Value> elements;
+      elements.reserve(fc.elements.size());
+      for (std::size_t i = 0; i < fc.elements.size(); ++i) {
+        const Type element_type =
+            i < element_types.size() ? element_types[i] : Type{};
+        elements.push_back(lower_folded_constant(fc.elements[i], element_type,
+                                                 location, function));
+      }
+      tir::Value result = function.allocate_value(value_type);
+      tir::Op pack;
+      pack.kind = tir::OpKind::AggregatePack;
+      pack.location = location;
+      pack.aggregate_elements = std::move(elements);
+      if (!is_tuple) {
+        pack.slot_name = value_type.is_struct() ? value_type.struct_name()
+                                                : fc.type_name;
+        pack.drop_callee = destructor_symbol_for(value_type);
+      }
+      pack.result = result;
+      function.add_operation(std::move(pack));
+      return result;
+    }
+    case FoldedConstant::Kind::EnumVariant: {
+      int tag = fc.variant_tag;
+      std::vector<Type> payload_types;
+      if (value_type.is_adt()) {
+        for (const AdtVariant& variant : value_type.adt_variants()) {
+          const bool matches =
+              fc.variant_tag >= 0 ? variant.tag == fc.variant_tag
+                                  : variant.name == fc.variant_name;
+          if (!matches) continue;
+          tag = variant.tag;
+          payload_types = variant.payload_types;
+          break;
+        }
+      }
+      std::vector<tir::Value> payload;
+      payload.reserve(fc.elements.size());
+      for (std::size_t i = 0; i < fc.elements.size(); ++i) {
+        const Type payload_type =
+            i < payload_types.size() ? payload_types[i] : Type{};
+        payload.push_back(lower_folded_constant(fc.elements[i], payload_type,
+                                                location, function));
+      }
+      tir::Value result = function.allocate_value(value_type);
+      tir::Op construct;
+      construct.kind = tir::OpKind::AdtConstruct;
+      construct.location = location;
+      construct.integer_value = tag;
+      construct.aggregate_elements = std::move(payload);
+      construct.result = result;
+      function.add_operation(std::move(construct));
+      return result;
+    }
+    case FoldedConstant::Kind::None:
+      return tir::Value{};
+  }
+  return tir::Value{};
+}
+
 tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& function) {
   tir::Function::LocationScope expr_loc(function, expr.location());
   switch (expr.kind()) {
@@ -5707,36 +5894,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       if (name.folded_constant().is_valid()) {
         const FoldedConstant& fc = name.folded_constant();
         Type const_type = name.type().is_valid() ? name.type() : Type::int_type();
-        tir::Value result = function.allocate_value(const_type);
-        tir::Op op;
-        op.location = name.location();
-        op.result = result;
-        switch (fc.kind) {
-          case FoldedConstant::Kind::Int:
-            op.kind = tir::OpKind::ConstantInt;
-            op.integer_value = fc.int_value;
-            break;
-          case FoldedConstant::Kind::Float:
-            op.kind = tir::OpKind::ConstantFloat;
-            op.float_value = fc.float_value;
-            break;
-          case FoldedConstant::Kind::Bool:
-            op.kind = tir::OpKind::ConstantInt;
-            op.integer_value = fc.bool_value ? 1 : 0;
-            break;
-          case FoldedConstant::Kind::Char:
-            op.kind = tir::OpKind::ConstantInt;
-            op.integer_value = fc.char_value;
-            break;
-          case FoldedConstant::Kind::String:
-            op.kind = tir::OpKind::ConstantString;
-            op.string_value = fc.string_value;
-            break;
-          case FoldedConstant::Kind::None:
-            return tir::Value{};
-        }
-        function.add_operation(std::move(op));
-        return result;
+        return lower_folded_constant(fc, const_type, name.location(), function);
       }
       if (name.degrades_to_c_fn_ptr()) {
         tir::Value result = function.allocate_value(name.type());
@@ -6390,19 +6548,68 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         borrow_scopes_.pop_back();
         return result;
       }
-      // `sizeof(T)` is a constant by construction: the checker resolved the type
-      // and the layout has already been computed for it, so lowering folds the
-      // byte count into the instruction stream instead of calling anything.
-      if (call.callee() == "sizeof" && call.has_generic_argument()) {
-        tir::Value measured = function.allocate_value(Type::int_type());
-        tir::Op op;
-        op.kind = tir::OpKind::ConstantInt;
-        op.location = call.location();
-        op.result = measured;
-        op.integer_value =
-            static_cast<long long>(nirq::type_size(call.generic_argument()));
-        function.add_operation(std::move(op));
-        return measured;
+      // `static_assert` was decided during semantic analysis; no run-time
+      // instruction remains.
+      if (call.callee() == "static_assert") return tir::Value{};
+      // Type-introspection builtins are constants by construction: the checker
+      // resolved the type, so lowering folds the answer into the instruction
+      // stream instead of calling anything.
+      if (call.has_generic_argument()) {
+        const std::string& callee = call.callee();
+        const Type measured = call.generic_argument();
+        if (callee == "sizeof" || callee == "alignof") {
+          tir::Value result = function.allocate_value(Type::int_type());
+          tir::Op op;
+          op.kind = tir::OpKind::ConstantInt;
+          op.location = call.location();
+          op.result = result;
+          op.integer_value = static_cast<long long>(
+              callee == "sizeof" ? nirq::type_size(measured)
+                                 : nirq::type_alignment(measured));
+          function.add_operation(std::move(op));
+          return result;
+        }
+        if (callee == "type_name") {
+          tir::Value result = function.allocate_value(Type::string_type());
+          tir::Op op;
+          op.kind = tir::OpKind::ConstantString;
+          op.location = call.location();
+          op.result = result;
+          op.string_value = measured.to_string();
+          function.add_operation(std::move(op));
+          return result;
+        }
+        bool predicate = false;
+        bool recognised = true;
+        if (callee == "is_integer_type") {
+          predicate = measured.is_integer() && !measured.is_enum();
+        } else if (callee == "is_float_type") {
+          predicate = measured.is_float();
+        } else if (callee == "is_bool_type") {
+          predicate = measured.is_bool();
+        } else if (callee == "is_pointer_type") {
+          predicate = measured.is_pointer() || measured.is_managed_pointer();
+        } else if (callee == "is_array_type") {
+          predicate = measured.is_array();
+        } else if (callee == "is_struct_type") {
+          predicate = measured.is_struct();
+        } else if (callee == "is_enum_type") {
+          predicate = measured.is_enum() || measured.is_adt();
+        } else if (callee == "is_unsigned_type") {
+          predicate = measured.is_unsigned_integer();
+        } else {
+          recognised = false;
+        }
+        if (recognised) {
+          tir::Value result = function.allocate_value(Type::bool_type());
+          tir::Op op;
+          op.kind = tir::OpKind::ConstantInt;
+          op.location = call.location();
+          op.result = result;
+          op.integer_value = predicate ? 1 : 0;
+          function.add_operation(std::move(op));
+          return result;
+        }
       }
       // `drop.in_place<T>(&value)`: full in-place teardown on storage the
       // caller keeps. Runs `T`'s user `Drop::drop` (if any), walks owned
@@ -7357,36 +7564,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       if (mem.folded_constant().is_valid()) {
         const FoldedConstant& fc = mem.folded_constant();
         Type const_type = expr.type().is_valid() ? expr.type() : Type::int_type();
-        tir::Value constant = function.allocate_value(const_type);
-        tir::Op op;
-        op.location = mem.location();
-        op.result = constant;
-        switch (fc.kind) {
-          case FoldedConstant::Kind::Int:
-            op.kind = tir::OpKind::ConstantInt;
-            op.integer_value = fc.int_value;
-            break;
-          case FoldedConstant::Kind::Float:
-            op.kind = tir::OpKind::ConstantFloat;
-            op.float_value = fc.float_value;
-            break;
-          case FoldedConstant::Kind::Bool:
-            op.kind = tir::OpKind::ConstantInt;
-            op.integer_value = fc.bool_value ? 1 : 0;
-            break;
-          case FoldedConstant::Kind::Char:
-            op.kind = tir::OpKind::ConstantInt;
-            op.integer_value = fc.char_value;
-            break;
-          case FoldedConstant::Kind::String:
-            op.kind = tir::OpKind::ConstantString;
-            op.string_value = fc.string_value;
-            break;
-          case FoldedConstant::Kind::None:
-            return tir::Value{};
-        }
-        function.add_operation(std::move(op));
-        return constant;
+        return lower_folded_constant(fc, const_type, mem.location(), function);
       }
       // `ps[i].field` addresses one column element: the column base is scaled by the
       // element count, which only the lowering can read, so the pair is one op.
