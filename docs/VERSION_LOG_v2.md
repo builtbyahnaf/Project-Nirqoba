@@ -12,6 +12,32 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.035-beta
+
+### Summary of Changes (since `1.032-beta`)
+
+Release label `1.032-beta` -> `1.035-beta`. Project Nirqoba V2 Micro-Phase 11:
+recursive pattern matching and destructuring. The numeric CMake project
+version (`0.431.0`) is not changed by the release-label bump.
+
+#### Pattern Language and Semantics
+
+- **Unified recursive pattern AST** - one `Pattern` representation (`Wildcard`, `Binding`, `Literal`, `Range`, `Variant`, `Struct`, `Tuple`, `Array`, `Or`, `Rest`) is shared by the parser, Sema, generic instantiation cloning, AST printing, async/closure rewrites, and TIR lowering, replacing earlier tag-specific pattern paths with a canonical foundation.
+- **Pattern forms** - wildcard `_`; binding `name`, typed `Type name`, and at-binding `name @ pattern`; signed integer, float, char, string, bool, constant, and enum-label literals; inclusive and exclusive integer/char ranges with constant bounds; OR alternatives requiring identical binding names/types; qualified and inferred variant patterns with recursive payloads; struct patterns with shorthand, explicit fields, and `..`; tuple patterns with grouping; fixed-array patterns with one `..` rest at any position, mapped from the left and right; and `case Pattern if guard:` / `Pattern if guard =>` guards.
+- **`is` tests** - `is` accepts a full pattern syntactically on ADT subjects, with top-level variant/literal/binding patterns and nested variant payloads. Numeric and other non-ADT subjects are rejected with a focused diagnostic; null comparisons remain ordinary binary expressions.
+- **Exhaustiveness and diagnostics** - closed-type `switch`/`match` coverage accounts for concrete generic enum names, bools, and guarded arms that cannot establish coverage. Sema reports missing variants, duplicate cases/arms/bindings, unreachable arms and wildcard tails, OR binding mismatches, empty/mixed/non-integer/float ranges, non-bool guards, rest misuse, unknown/duplicate/missing struct fields, numeric `is` subjects, refutable destructuring, resource/array-view destructuring restrictions, and resource-owning `@` bindings.
+
+#### Ownership, Lowering and Compatibility
+
+- **Ownership-aware matching** - consuming `match`/`switch` arms move owned payloads into bindings and register deterministic cleanups (including user `Drop` and nested destructors); guarded arms test with borrowed materialization and commit ownership only on success; wildcard or unbound payloads in selected arms are released through the shared cleanup path. `if ... is` bindings are borrowed and never move or drop the subject. Destructuring declarations are irrefutable and non-consuming, rejecting resource-bearing aggregates, owned element types, and borrowed array views.
+- **TIR lowering** - shared `Builder.cpp` helpers emit ordered branch tests and projections, share one binding slot across OR alternatives, precompute subject tags where applicable, avoid materializing logical-and/or chains for ranges/OR/guards, and reuse legacy tag-only paths where no pattern is present. TIR remains verifiable with existing ownership, lifetime, and HMMM/CDMM behavior preserved; Linux and concurrency work was not modified.
+- **Tests** - added 8 Sema unit tests and 7 TIR lowering unit tests (nested variant tags/projections, branch chains, shared OR slots, guarded fallthrough, `if ... is`, struct/tuple/array lowering, destructuring slot uniqueness). Unit suite: `816/816` passed. Full Windows integration and memory-model suite: `1,218` total, `1,216` passed, `0` failed, `2` skipped (pre-existing PGO toolchain fixtures). Added 5 positive fixtures (`patterns_nested_destructuring`, `patterns_switch_ranges_or_literals`, `patterns_guards_and_order`, `patterns_nested_variants`, `patterns_match_struct_tuple_array`), 26 negative diagnostic fixtures, and memory-model fixture `pattern_owned_payload_drop` covering owned payload drops, wildcard release, guarded fallthrough, and borrowed nested `is` live-text accounting.
+- **Benchmark** - added `benchmarks/patterns/` with deterministic workload, runner, baseline results, and README. Recorded `1.035-beta` medians: dense switch `0.5440` cycles/iteration, range/OR/guard match `3.0048`, nested variant match `0.5567`, struct destructuring `0.3416`, struct/tuple aggregate match `0.3414`; checksum `226021625000`. No universal speedup is claimed.
+- **Documentation** - added `docs/patterns.md` with syntax, semantics, ownership/lifetime rules, lowering, diagnostics, fixtures, benchmark, and limitations; expanded `docs/SYNTAX_GUIDELINES.md`; updated `TODO.md`, `README.md`, and this log.
+- **Limitations** - range bounds are integer/char constants only; `is` is restricted to ADT subjects and top-level variant/literal/binding patterns; destructuring is non-consuming and rejects resource/owned/array-view subjects; `@` cannot bind a whole resource-owning aggregate; lowering is structural without a dedicated jump-table strategy; Windows x64 was the only platform validated for this phase.
+
+---
+
 ## Version 1.032-beta
 
 ### Summary of Changes (since `1.029-beta`)
