@@ -1,10 +1,11 @@
-// A generic function has no callable declaration of its own, so a call that leaves
-// the type arguments out cannot be resolved: there is nothing to lay out.
-T function identity<T>(T value) {
-    return value;
+// A generic function has no callable declaration of its own. When no argument or
+// expected result mentions the type parameter there is nothing to infer, so the
+// call has to name the type it is written for.
+T function make<T>() {
+    return 0;
 }
 
 int function main() {
-    print(identity(5));
+    print(make());
     return 0;
 }

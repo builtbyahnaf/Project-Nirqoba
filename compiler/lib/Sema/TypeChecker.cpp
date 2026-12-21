@@ -258,9 +258,19 @@ static bool type_has_shared_pointer_capture(const Type& type) {
   return type_has_shared_pointer_capture(type, active);
 }
 
-static bool unify_generic_type(const Type& pattern, const Type& actual,
-                               const unordered_set<string>& params,
-                               unordered_map<string, Type>& inferred) {
+// Detailed result for call-site type argument deduction. A conflict names the
+// parameter and both concrete spellings so the diagnostic can explain which two
+// arguments disagree; a shape mismatch leaves `parameter` empty.
+struct GenericInferenceConflict {
+  string parameter;
+  Type first;
+  Type second;
+};
+
+static bool unify_generic_type_impl(const Type& pattern, const Type& actual,
+                                    const unordered_set<string>& params,
+                                    unordered_map<string, Type>& inferred,
+                                    GenericInferenceConflict* conflict) {
   if (!pattern.is_valid() || !actual.is_valid()) return false;
   if (pattern.is_struct() && !pattern.has_type_arguments() &&
       pattern.struct_fields().empty() &&
@@ -271,45 +281,99 @@ static bool unify_generic_type(const Type& pattern, const Type& actual,
       inferred.emplace(pname, actual);
       return true;
     }
-    return it->second == actual;
-  }
-  if (pattern.has_type_arguments()) {
-    if (actual.generic_base_name() == pattern.generic_base_name() &&
-        actual.type_arguments().size() == pattern.type_arguments().size()) {
-      for (size_t i = 0; i < pattern.type_arguments().size(); ++i) {
-        unify_generic_type(pattern.type_arguments()[i],
-                           actual.type_arguments()[i], params, inferred);
-      }
-      return true;
+    if (it->second == actual) return true;
+    if (conflict != nullptr && conflict->parameter.empty()) {
+      conflict->parameter = pname;
+      conflict->first = it->second;
+      conflict->second = actual;
     }
     return false;
   }
-  if (pattern.is_pointer() && actual.is_pointer())
-    return unify_generic_type(pattern.element_type(), actual.element_type(),
-                              params, inferred);
-  if (pattern.is_managed_pointer() && actual.is_managed_pointer())
-    return unify_generic_type(pattern.element_type(), actual.element_type(),
-                              params, inferred);
-  if (pattern.is_array() && actual.is_array())
-    return unify_generic_type(pattern.element_type(), actual.element_type(),
-                              params, inferred);
-  if (pattern.is_dynamic_array() && actual.is_dynamic_array())
-    return unify_generic_type(pattern.element_type(), actual.element_type(),
-                              params, inferred);
-  if (pattern.is_owned_array() && actual.is_owned_array())
-    return unify_generic_type(pattern.element_type(), actual.element_type(),
-                              params, inferred);
-  if (pattern.is_array_view() && actual.is_array_view())
-    return unify_generic_type(pattern.element_type(), actual.element_type(),
-                              params, inferred);
-  if (pattern.is_tuple() && actual.is_tuple() &&
-      pattern.tuple_elements().size() == actual.tuple_elements().size()) {
+  if (pattern.has_type_arguments()) {
+    if (actual.generic_base_name() != pattern.generic_base_name() ||
+        actual.type_arguments().size() != pattern.type_arguments().size())
+      return false;
+    for (size_t i = 0; i < pattern.type_arguments().size(); ++i)
+      if (!unify_generic_type_impl(pattern.type_arguments()[i],
+                                   actual.type_arguments()[i], params,
+                                   inferred, conflict))
+        return false;
+    return true;
+  }
+  // Qualifiers and ownership are part of the shape, not decoration: a generic
+  // parameter written as `T` under an owned pointer has to deduce from an owned
+  // pointer, and a readonly reference accepts the address of the element type.
+  if (pattern.is_readonly_reference()) {
+    if (!actual.is_pointer() || actual.is_c_function_pointer()) return false;
+    return unify_generic_type_impl(pattern.element_type(), actual.element_type(),
+                                   params, inferred, conflict);
+  }
+  if (pattern.is_owned_pointer()) {
+    if (!actual.is_owned_pointer() ||
+        pattern.resource_domain() != actual.resource_domain())
+      return false;
+    return unify_generic_type_impl(pattern.element_type(), actual.element_type(),
+                                   params, inferred, conflict);
+  }
+  if (pattern.is_shared_pointer()) {
+    if (!actual.is_shared_pointer()) return false;
+    return unify_generic_type_impl(pattern.element_type(), actual.element_type(),
+                                   params, inferred, conflict);
+  }
+  if (pattern.is_pointer()) {
+    if (!actual.is_pointer() || actual.is_owned_pointer() ||
+        actual.is_shared_pointer() || actual.is_readonly_reference())
+      return false;
+    if (pattern.is_c_function_pointer() || actual.is_c_function_pointer())
+      return pattern == actual;
+    return unify_generic_type_impl(pattern.element_type(), actual.element_type(),
+                                   params, inferred, conflict);
+  }
+  if (pattern.is_managed_pointer()) {
+    if (!actual.is_managed_pointer()) return false;
+    return unify_generic_type_impl(pattern.element_type(), actual.element_type(),
+                                   params, inferred, conflict);
+  }
+  if (pattern.is_array()) {
+    if (!actual.is_array() ||
+        pattern.array_length() != actual.array_length())
+      return false;
+    return unify_generic_type_impl(pattern.element_type(), actual.element_type(),
+                                   params, inferred, conflict);
+  }
+  if (pattern.is_dynamic_array()) {
+    if (!actual.is_dynamic_array()) return false;
+    return unify_generic_type_impl(pattern.element_type(), actual.element_type(),
+                                   params, inferred, conflict);
+  }
+  if (pattern.is_owned_array()) {
+    if (!actual.is_owned_array()) return false;
+    return unify_generic_type_impl(pattern.element_type(), actual.element_type(),
+                                   params, inferred, conflict);
+  }
+  if (pattern.is_array_view()) {
+    if (!actual.is_array_view()) return false;
+    return unify_generic_type_impl(pattern.element_type(), actual.element_type(),
+                                   params, inferred, conflict);
+  }
+  if (pattern.is_tuple()) {
+    if (!actual.is_tuple() ||
+        pattern.tuple_elements().size() != actual.tuple_elements().size())
+      return false;
     for (size_t i = 0; i < pattern.tuple_elements().size(); ++i)
-      unify_generic_type(pattern.tuple_elements()[i],
-                         actual.tuple_elements()[i], params, inferred);
+      if (!unify_generic_type_impl(pattern.tuple_elements()[i],
+                                   actual.tuple_elements()[i], params,
+                                   inferred, conflict))
+        return false;
     return true;
   }
   return pattern == actual;
+}
+
+static bool unify_generic_type(const Type& pattern, const Type& actual,
+                               const unordered_set<string>& params,
+                               unordered_map<string, Type>& inferred) {
+  return unify_generic_type_impl(pattern, actual, params, inferred, nullptr);
 }
 
 static bool contains_owned_array(const Type& type,
@@ -11001,10 +11065,19 @@ FunctionSignature TypeChecker::make_signature(const FunctionDecl& function,
   return signature;
 }
 
-std::string TypeChecker::instantiate_generic_call(CallExpr& call,
-                                                  const GenericFunctionInfo& info) {
+std::string TypeChecker::instantiate_generic_call(
+    CallExpr& call, const GenericFunctionInfo& info,
+    std::vector<Type>* prechecked_arguments) {
   const std::vector<std::string>& parameters = info.type_parameters;
+  const Type expected_result = expected_value_type_;
+  std::string spelled;
+  for (size_t i = 0; i < parameters.size(); ++i) {
+    if (i != 0) spelled += ", ";
+    spelled += parameters[i];
+  }
+  bool arguments_checked = false;
   const auto check_written_arguments = [&]() {
+    if (arguments_checked) return;
     for (const ExprPtr& argument : call.arguments())
       check_expression(const_cast<Expr&>(*argument));
   };
@@ -11013,56 +11086,152 @@ std::string TypeChecker::instantiate_generic_call(CallExpr& call,
   // mangling, cloning or signature resolution, so a polymorphic recursion that
   // grows its own argument cannot allocate its way past this point.
   SynchronousInstantiationGuard instantiation_guard(instantiation_depth_);
-  if (!admit_instantiation(info.symbol, call.type_arguments(), call.location(),
+
+  std::vector<Type> type_arguments;
+  type_arguments.reserve(parameters.size());
+  if (call.type_arguments().empty()) {
+    // Infer from the argument types. Each argument is checked exactly once here
+    // and its type is handed back to the caller, so the ordinary argument rules
+    // (ownership, borrows and interface coercion) run against the deduced
+    // signature without evaluating the expression a second time.
+    std::vector<Type> local_checked;
+    std::vector<Type>& checked =
+        prechecked_arguments != nullptr ? *prechecked_arguments : local_checked;
+    checked.clear();
+    checked.reserve(call.arguments().size());
+    bool arguments_ok = true;
+    for (const ExprPtr& argument : call.arguments()) {
+      const Type actual = check_expression(const_cast<Expr&>(*argument));
+      checked.push_back(actual);
+      if (!actual.is_valid()) arguments_ok = false;
+    }
+    arguments_checked = true;
+    if (!arguments_ok) return {};
+
+    const std::unordered_set<std::string> parameter_set(
+        parameters.begin(), parameters.end());
+    std::unordered_map<std::string, Type> inferred;
+    bool deduction_failed = false;
+    const size_t declared_count =
+        info.declaration != nullptr ? info.declaration->parameters().size() : 0;
+    const size_t argument_count = std::min(checked.size(), declared_count);
+    for (size_t i = 0; i < argument_count; ++i) {
+      GenericInferenceConflict conflict;
+      const Type& pattern = info.declaration->parameters()[i].type;
+      if (!unify_generic_type_impl(pattern, checked[i], parameter_set, inferred,
+                                   &conflict)) {
+        if (!conflict.parameter.empty()) {
+          diagnostics_.error(
+              diag::kTypeMismatch, call.arguments()[i]->location(),
+              "cannot infer type argument for '" + conflict.parameter +
+                  "' in call to '" + info.name + "': it would have to be both '" +
+                  conflict.first.to_string() + "' and '" +
+                  conflict.second.to_string() + "'");
+        } else {
+          diagnostics_.error(
+              diag::kTypeMismatch, call.arguments()[i]->location(),
+              "cannot infer the type arguments of '" + info.name +
+                  "' from argument " + to_string(i + 1) + " of type '" +
+                  checked[i].to_string() + "'");
+        }
+        deduction_failed = true;
+        break;
+      }
+    }
+
+    // A parameter that appears only in the result can still be deduced when the
+    // surrounding context supplies an expected result type (`let n: int = zero()`).
+    bool unresolved = false;
+    for (const std::string& parameter : parameters)
+      if (inferred.count(parameter) == 0) unresolved = true;
+    if (!deduction_failed && unresolved && info.declaration != nullptr &&
+        expected_result.is_valid() && !expected_result.is_void()) {
+      const Type& returned = info.declaration->return_type();
+      if (returned.is_valid() && !returned.is_void()) {
+        GenericInferenceConflict conflict;
+        if (!unify_generic_type_impl(returned, expected_result, parameter_set,
+                                     inferred, &conflict)) {
+          if (!conflict.parameter.empty()) {
+            diagnostics_.error(
+                diag::kTypeMismatch, call.location(),
+                "cannot infer type argument for '" + conflict.parameter +
+                    "' in call to '" + info.name +
+                    "': the arguments require '" + conflict.first.to_string() +
+                    "' but the expected result requires '" +
+                    conflict.second.to_string() + "'");
+            deduction_failed = true;
+          }
+        }
+      }
+    }
+    if (deduction_failed) return {};
+
+    size_t unresolved_count = 0;
+    std::string missing;
+    for (const std::string& parameter : parameters) {
+      if (inferred.count(parameter) != 0) continue;
+      if (!missing.empty()) missing += ", ";
+      missing += "'" + parameter + "'";
+      ++unresolved_count;
+    }
+    if (unresolved_count != 0) {
+      diagnostics_.error(
+          diag::kTypeMismatch, call.location(),
+          "cannot infer type argument" + std::string(unresolved_count == 1 ? "" : "s") +
+              " " + missing + " for '" + info.name + "': " +
+              (unresolved_count == 1 ? "it does not" : "they do not") +
+              " appear in the argument types; name the types this call is written for: '" +
+              info.name + "<" + spelled + ">(...)'");
+      return {};
+    }
+    for (const std::string& parameter : parameters) {
+      const Type inferred_type = inferred[parameter];
+      if (inferred_type.is_void() || inferred_type.is_function() ||
+          inferred_type.is_c_function_pointer()) {
+        diagnostics_.error(
+            diag::kTypeMismatch, call.location(),
+            "'" + inferred_type.to_string() +
+                "' cannot be a type argument: an instance has to be able to store "
+                "and return a value of it");
+        return {};
+      }
+      type_arguments.push_back(inferred_type);
+    }
+  } else {
+    if (call.type_arguments().size() != parameters.size()) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "generic function '" + info.name + "' expects " +
+                             to_string(parameters.size()) + " type argument" +
+                             (parameters.size() == 1 ? "" : "s") + ", found " +
+                             to_string(call.type_arguments().size()));
+      check_written_arguments();
+      return {};
+    }
+
+    // The written types belong to the caller's scope. A generic caller has already
+    // been instantiated, so its own type variables are concrete by this point.
+    for (const Type& written : call.type_arguments()) {
+      const Type resolved = resolve_aggregate_type(written);
+      if (!resolved.is_valid()) {
+        check_written_arguments();
+        return {};
+      }
+      if (resolved.is_void() || resolved.is_function() ||
+          resolved.is_c_function_pointer()) {
+        diagnostics_.error(diag::kTypeMismatch, call.location(),
+                           "'" + resolved.to_string() +
+                               "' cannot be a type argument: an instance has to be able "
+                               "to store and return a value of it");
+        check_written_arguments();
+        return {};
+      }
+      type_arguments.push_back(resolved);
+    }
+  }
+  if (!admit_instantiation(info.symbol, type_arguments, call.location(),
                            /*charge=*/false)) {
     check_written_arguments();
     return {};
-  }
-
-  // The types this call is written for are part of the call site, not of the
-  // declaration: there is no way to lay out or type the body without them.
-  if (call.type_arguments().empty()) {
-    std::string spelled;
-    for (size_t i = 0; i < parameters.size(); ++i) {
-      if (i != 0) spelled += ", ";
-      spelled += parameters[i];
-    }
-    diagnostics_.error(diag::kTypeMismatch, call.location(),
-                       "'" + info.name +
-                           "' is a generic function; name the types this call is "
-                           "written for: '" + info.name + "<" + spelled + ">(...)'");
-    check_written_arguments();
-    return {};
-  }
-  if (call.type_arguments().size() != parameters.size()) {
-    diagnostics_.error(diag::kPrintArity, call.location(),
-                       "generic function '" + info.name + "' expects " +
-                           to_string(parameters.size()) + " type argument" +
-                           (parameters.size() == 1 ? "" : "s") + ", found " +
-                           to_string(call.type_arguments().size()));
-    check_written_arguments();
-    return {};
-  }
-
-  // The written types belong to the caller's scope. A generic caller has already
-  // been instantiated, so its own type variables are concrete by this point.
-  std::vector<Type> type_arguments;
-  type_arguments.reserve(parameters.size());
-  for (const Type& written : call.type_arguments()) {
-    const Type resolved = resolve_aggregate_type(written);
-    if (!resolved.is_valid()) {
-      check_written_arguments();
-      return {};
-    }
-    if (resolved.is_void() || resolved.is_function() || resolved.is_c_function_pointer()) {
-      diagnostics_.error(diag::kTypeMismatch, call.location(),
-                         "'" + resolved.to_string() +
-                             "' cannot be a type argument: an instance has to be able "
-                             "to store and return a value of it");
-      check_written_arguments();
-      return {};
-    }
-    type_arguments.push_back(resolved);
   }
   // Canonical spellings travel with the call, so a later stage reads the types the
   // instance was actually built for.
@@ -13204,6 +13373,9 @@ Type TypeChecker::check_call(CallExpr& call) {
   if (call.callee_expr() != nullptr) {
     return check_indirect_call(call);
   }
+  // Generic calls with omitted type arguments check their arguments once while
+  // deducing the types; the ordinary argument pass below reuses those types.
+  std::vector<Type> prechecked_arguments;
   // `static_assert(condition, "message")`: evaluated while checking, producing
   // no run-time call. Statement form arrives here as an ordinary call.
   if (call.callee() == "static_assert") {
@@ -17145,7 +17317,8 @@ Type TypeChecker::check_call(CallExpr& call) {
   const FunctionSignature* resolved = find_function(call.callee());
   if (resolved == nullptr) {
     if (const GenericFunctionInfo* generic = find_generic_function(call.callee())) {
-      const std::string instance = instantiate_generic_call(call, *generic);
+      const std::string instance =
+          instantiate_generic_call(call, *generic, &prechecked_arguments);
       if (instance.empty()) return Type::error();
       call.set_resolved_symbol(instance);
       resolved = find_function(instance);
@@ -17195,12 +17368,18 @@ Type TypeChecker::check_call(CallExpr& call) {
   if (sig.is_external) return check_external_call(call, sig);
 
   const size_t count = min(call.arguments().size(), sig.parameter_types.size());
+  const bool arguments_prechecked =
+      !call.arguments().empty() &&
+      prechecked_arguments.size() == call.arguments().size();
   vector<uint64_t> ownership_transfers;
   const size_t active_borrow_base = active_call_borrows_.size();
   for (size_t i = 0; i < count; ++i) {
     const Type outer_expected = expected_value_type_;
     expected_value_type_ = sig.parameter_types[i];
-    const Type arg_type = check_expression(const_cast<Expr&>(*call.arguments()[i]));
+    const Type arg_type =
+        arguments_prechecked
+            ? prechecked_arguments[i]
+            : check_expression(const_cast<Expr&>(*call.arguments()[i]));
     expected_value_type_ = outer_expected;
     merge_callee_effects(sig, i, *call.arguments()[i]);
     if (contains_borrowed_field(arg_type) &&
@@ -17601,7 +17780,8 @@ Type TypeChecker::check_call(CallExpr& call) {
   }
 
   for (size_t i = count; i < call.arguments().size(); ++i) {
-    check_expression(const_cast<Expr&>(*call.arguments()[i]));
+    if (!arguments_prechecked)
+      check_expression(const_cast<Expr&>(*call.arguments()[i]));
   }
 
   active_call_borrows_.resize(active_borrow_base);

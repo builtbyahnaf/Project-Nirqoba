@@ -381,7 +381,8 @@ class TypeChecker {
   // signature, returning the instance's link symbol (empty when the call cannot
   // be instantiated; a diagnostic has then been emitted).
   std::string instantiate_generic_call(CallExpr& call,
-                                       const GenericFunctionInfo& info);
+                                       const GenericFunctionInfo& info,
+                                       std::vector<Type>* prechecked_arguments = nullptr);
   // Validates a declaration's `where` clause once, where it is written: each
   // constrained name has to be one of the declaration's type parameters, each
   // listed trait has to exist, and a parameter starts only one clause (`+`
