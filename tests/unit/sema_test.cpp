@@ -5,6 +5,7 @@
 #include "nirqoba/Frontend/SourceFile.h"
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
 #include "nirqoba/Sema/TypeChecker.h"
+#include "nirqoba/Sema/GenericInstantiation.h"
 
 using namespace nirq;
 using namespace std;
@@ -674,4 +675,42 @@ TEST(SemaTest, AcceptsGuardedSwitchFallthroughAndBorrowedNestedIs) {
   TypeChecker checker(diag);
   ASSERT_TRUE(checker.check(*prog));
   ASSERT_FALSE(diag.has_errors());
+}
+
+TEST(SemaTest, SubstitutionPreservesQualifiersAndResolvedShapes) {
+  const TypeSubstitution int_for_t{{"T", Type::int_type()}};
+
+  // `readonly T[3]&` keeps its readonly qualifier and array length while the
+  // element becomes concrete.
+  const Type readonly_array = Type::readonly_reference_type(
+      Type::array_type(Type::struct_type("T"), 3));
+  const Type concrete_array = substitute_type_variables(readonly_array, int_for_t);
+  ASSERT_TRUE(concrete_array.is_readonly_reference());
+  ASSERT_TRUE(concrete_array.element_type().is_array());
+  ASSERT_EQ(concrete_array.element_type().array_length(), static_cast<std::size_t>(3));
+  ASSERT_TRUE(concrete_array.element_type().element_type().is_int());
+
+  // A resolved generic struct stays a struct with its fields and generic shape
+  // instead of collapsing back to an unresolved placeholder.
+  const Type boxed = Type::struct_type("Box<int>", {{"value", Type::int_type()}},
+                                       "Box", {Type::int_type()});
+  const Type concrete_box =
+      substitute_type_variables(Type::owned_pointer_type(boxed), int_for_t);
+  ASSERT_TRUE(concrete_box.is_owned_pointer());
+  ASSERT_TRUE(concrete_box.element_type().is_struct());
+  ASSERT_EQ(concrete_box.element_type().struct_fields().size(), static_cast<std::size_t>(1));
+  ASSERT_EQ(concrete_box.element_type().struct_fields()[0].first, std::string("value"));
+
+  // An ADT keeps its variants, and an owned pointer keeps its resource domain.
+  AdtVariant some;
+  some.name = "Some";
+  const Type adt = Type::adt_type("Option<int>", {some}, "Option", {Type::int_type()});
+  const Type concrete_adt = substitute_type_variables(adt, int_for_t);
+  ASSERT_TRUE(concrete_adt.is_adt());
+  ASSERT_EQ(concrete_adt.adt_variants().size(), static_cast<std::size_t>(1));
+  ASSERT_EQ(concrete_adt.adt_variants()[0].name, std::string("Some"));
+  const Type owned = substitute_type_variables(
+      Type::owned_pointer_type(Type::struct_type("T"), "network"), int_for_t);
+  ASSERT_TRUE(owned.is_owned_pointer());
+  ASSERT_EQ(owned.resource_domain(), std::string("network"));
 }

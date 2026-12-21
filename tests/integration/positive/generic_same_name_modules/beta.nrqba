@@ -1,0 +1,28 @@
+module beta;
+
+// Same template names as alpha, with a different layout and a different body.
+public struct Box<T> {
+    public T value;
+    public int tag;
+}
+
+public enum Option<T> {
+    Some(T),
+    None
+}
+
+public class Holder<T> {
+    private T item;
+
+    public static function new(T item) -> Holder<T> {
+        return Holder<T> { item: item };
+    }
+
+    public function get() -> T {
+        return self.item + self.item;
+    }
+}
+
+public T function unwrap<T>(Box<T> box) {
+    return box.value;
+}

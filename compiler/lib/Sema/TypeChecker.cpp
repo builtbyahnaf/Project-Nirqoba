@@ -863,33 +863,12 @@ bool is_async_state_struct(const std::string& name) {
 }  // namespace
 
 namespace {
-// Replaces each interface type parameter with the argument the impl supplied.
-// Only the shapes an interface signature can name are rebuilt; anything else is
-// left alone, so a plain type is unchanged.
+// Interface signatures and generic declarations use the same substitution
+// rules, including readonly references, ownership qualifiers and every
+// aggregate shape. Keeping one implementation prevents the two paths drifting.
 Type substitute_interface_type(const Type& type,
                                const std::unordered_map<std::string, Type>& substitutions) {
-  if (!type.is_valid()) return type;
-  if (type.is_struct() && !type.has_type_arguments()) {
-    const auto found = substitutions.find(type.struct_name());
-    return found == substitutions.end() ? type : found->second;
-  }
-  if (type.is_struct() && type.has_type_arguments()) {
-    std::vector<Type> arguments;
-    for (const Type& argument : type.type_arguments())
-      arguments.push_back(substitute_interface_type(argument, substitutions));
-    return Type::generic_type(type.generic_base_name(), std::move(arguments));
-  }
-  if (type.is_pointer())
-    return Type::pointer_type(
-        substitute_interface_type(type.element_type(), substitutions));
-  if (type.is_array())
-    return Type::array_type(
-        substitute_interface_type(type.element_type(), substitutions),
-        type.array_length());
-  if (type.is_dynamic_array())
-    return Type::dynamic_array_type(
-        substitute_interface_type(type.element_type(), substitutions));
-  return type;
+  return substitute_type_variables(type, substitutions);
 }
 }  // namespace
 
@@ -1194,41 +1173,11 @@ void TypeChecker::check_impls(Program& program) {
     }
     const InterfaceInfo* iface = find_interface(impl->interface_name());
     if (iface == nullptr && !impl->interface_arguments().empty()) {
-      // `impl Into<int> for Meters` instantiates the template: each parameter
-      // is replaced by the argument at its position, and the methods that
-      // result are the ones the block is checked against.
-      const auto templ = interface_templates_.find(impl->interface_base_name());
-      if (templ != interface_templates_.end() &&
-          templ->second.type_parameters.size() ==
-              impl->interface_arguments().size()) {
-        std::unordered_map<std::string, Type> substitutions;
-        for (std::size_t i = 0; i < templ->second.type_parameters.size(); ++i)
-          substitutions[templ->second.type_parameters[i]] =
-              impl->interface_arguments()[i];
-        InterfaceInfo specialized;
-        specialized.name = impl->interface_name();
-        specialized.location = impl->location();
-        specialized.operator_trait = templ->second.operator_trait;
-        for (const FunctionDecl* signature : templ->second.methods) {
-          std::vector<Parameter> parameters;
-          for (const Parameter& written : signature->parameters()) {
-            Parameter parameter = written;
-            parameter.type =
-                substitute_interface_type(written.type, substitutions);
-            parameters.push_back(std::move(parameter));
-          }
-          auto clone = std::make_shared<FunctionDecl>(
-              substitute_interface_type(signature->return_type(), substitutions),
-              signature->name(), std::move(parameters), nullptr,
-              signature->location());
-          specialized.method_index[clone->name()] = specialized.methods.size();
-          specialized.methods.push_back(clone.get());
-          specialized.clones.push_back(std::move(clone));
-        }
-        iface = &interfaces_
-                     .emplace(specialized.name, std::move(specialized))
-                     .first->second;
-      }
+      // `impl Into<int> for Meters` instantiates the template through the same
+      // path an annotation uses, so both name and method shapes agree.
+      const Type written = Type::generic_type(impl->interface_base_name(),
+                                              impl->interface_arguments());
+      iface = instantiate_interface(written);
     }
     if (iface == nullptr) {
       if (find_struct(impl->interface_name()) != nullptr) {
@@ -10034,7 +9983,11 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
                                              unordered_set<string>& active,
                                              bool behind_pointer) {
   SynchronousInstantiationGuard instantiation_guard(instantiation_depth_);
-  if (!admit_instantiation(info.name, type_args, location,
+  const string canonical_base =
+      (info.module_name.empty() || info.module_name == entry_module_)
+          ? info.name
+          : info.module_name + "." + info.name;
+  if (!admit_instantiation(canonical_base, type_args, location,
                            /*charge=*/instantiation_depth_ > 1))
     return Type::error();
   if (type_args.size() != info.type_parameters.size()) {
@@ -10045,7 +9998,7 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
                            to_string(type_args.size()));
     return Type::error();
   }
-  string canonical = info.name + "<";
+  string canonical = canonical_base + "<";
   for (size_t i = 0; i < type_args.size(); ++i) {
     if (i > 0) canonical += ", ";
     canonical += type_args[i].to_string();
@@ -10064,7 +10017,7 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
                                "' has infinite size without pointer indirection");
         return Type::error();
       }
-      return Type::struct_type(canonical, {}, info.name, type_args, info.repr_c);
+      return Type::struct_type(canonical, {}, canonical_base, type_args, info.repr_c);
     }
     vector<pair<string, Type>> fields;
     fields.reserve(existing->fields.size());
@@ -10074,7 +10027,7 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
                           resolve_aggregate_type(field.type, active, false));
     }
     active.erase(canonical);
-    return Type::struct_type(canonical, move(fields), info.name, type_args,
+    return Type::struct_type(canonical, move(fields), canonical_base, type_args,
                              info.repr_c);
   }
 
@@ -10085,7 +10038,7 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
                              "' has infinite size without pointer indirection");
       return Type::error();
     }
-    return Type::struct_type(canonical, {}, info.name, type_args);
+    return Type::struct_type(canonical, {}, canonical_base, type_args);
   }
 
   instantiating_structs_.insert(canonical);
@@ -10123,9 +10076,6 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
   active.erase(canonical);
   instantiating_structs_.erase(canonical);
 
-  if (!inst.module_name.empty()) {
-    structs_.emplace(inst.module_name + "." + canonical, inst);
-  }
   structs_.emplace(canonical, move(inst));
   struct_field_table_[canonical] = field_pairs;
   // Generic impl blocks are cloned per concrete target, and this is the list of
@@ -10144,7 +10094,7 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
     owner.module_name = info.module_name;
     for (const FunctionDecl* source : info.methods) {
       if (source == nullptr) continue;
-      const std::string instance_name = info.name + "_" + source->name();
+      const std::string instance_name = canonical_base + "_" + source->name();
       const std::string symbol = mangle_generic_symbol(instance_name, type_args);
       if (!reserve_generic_instance(instance_name, info.location)) continue;
       std::unique_ptr<FunctionDecl> instance =
@@ -10172,12 +10122,6 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
       // node `owner` refers to. Reaching it through the map again on every use
       // keeps the write inside the live table instead of into freed storage.
       classes_[canonical].methods[source->name()] = instance.get();
-      if (!info.module_name.empty()) {
-        ClassInfo& qual_owner = classes_[info.module_name + "." + canonical];
-        qual_owner.name = canonical;
-        qual_owner.module_name = info.module_name;
-        qual_owner.methods[source->name()] = instance.get();
-      }
       PendingGenericImplMethod pending;
       pending.declaration = std::move(instance);
       pending.receiver = canonical;
@@ -10192,7 +10136,7 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
                              struct_field_table_)) {
     cyclic_structs_.insert(canonical);
   }
-  return Type::struct_type(canonical, move(field_pairs), info.name, type_args,
+  return Type::struct_type(canonical, move(field_pairs), canonical_base, type_args,
                            info.repr_c);
 }
 
@@ -10202,7 +10146,11 @@ Type TypeChecker::instantiate_generic_enum(const GenericEnumInfo& info,
                                            unordered_set<string>& active,
                                            bool behind_pointer) {
   SynchronousInstantiationGuard instantiation_guard(instantiation_depth_);
-  if (!admit_instantiation(info.name, type_args, location,
+  const string canonical_base =
+      (info.module_name.empty() || info.module_name == entry_module_)
+          ? info.name
+          : info.module_name + "." + info.name;
+  if (!admit_instantiation(canonical_base, type_args, location,
                            /*charge=*/instantiation_depth_ > 1))
     return Type::error();
   if (type_args.size() != info.type_parameters.size()) {
@@ -10213,7 +10161,7 @@ Type TypeChecker::instantiate_generic_enum(const GenericEnumInfo& info,
                            to_string(type_args.size()));
     return Type::error();
   }
-  string canonical = info.name + "<";
+  string canonical = canonical_base + "<";
   for (size_t i = 0; i < type_args.size(); ++i) {
     if (i > 0) canonical += ", ";
     canonical += type_args[i].to_string();
@@ -10229,9 +10177,9 @@ Type TypeChecker::instantiate_generic_enum(const GenericEnumInfo& info,
                                "' has infinite size without pointer indirection");
         return Type::error();
       }
-      return Type::adt_type(canonical, {}, info.name, type_args);
+      return Type::adt_type(canonical, {}, canonical_base, type_args);
     }
-    return Type::adt_type(canonical, existing->variants, info.name, type_args);
+    return Type::adt_type(canonical, existing->variants, canonical_base, type_args);
   }
 
   if (instantiating_adts_.count(canonical) != 0) {
@@ -10241,7 +10189,7 @@ Type TypeChecker::instantiate_generic_enum(const GenericEnumInfo& info,
                              "' has infinite size without pointer indirection");
       return Type::error();
     }
-    return Type::adt_type(canonical, {}, info.name, type_args);
+    return Type::adt_type(canonical, {}, canonical_base, type_args);
   }
 
   instantiating_adts_.insert(canonical);
@@ -10256,7 +10204,7 @@ Type TypeChecker::instantiate_generic_enum(const GenericEnumInfo& info,
   inst.location = info.location;
   inst.module_name = info.module_name;
   inst.visibility = info.visibility;
-  inst.generic_base_name = info.name;
+  inst.generic_base_name = canonical_base;
   inst.type_arguments = type_args;
   int next_tag = 0;
   for (const GenericEnumVariant& tv : info.variants) {
@@ -10282,11 +10230,8 @@ Type TypeChecker::instantiate_generic_enum(const GenericEnumInfo& info,
   instantiating_adts_.erase(canonical);
 
   vector<AdtVariant> variants = inst.variants;
-  if (!inst.module_name.empty()) {
-    adts_.emplace(inst.module_name + "." + canonical, inst);
-  }
   adts_.emplace(canonical, move(inst));
-  return Type::adt_type(canonical, move(variants), info.name, type_args);
+  return Type::adt_type(canonical, move(variants), canonical_base, type_args);
 }
 
 Type TypeChecker::resolve_aggregate_type(const Type& type) {
@@ -10992,10 +10937,14 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
       entry.target_name = canonical;
       cataloged = impls_.emplace(impl_key, std::move(entry)).first;
     }
+    const std::string target_base =
+        canonical.find('<') == std::string::npos
+            ? canonical
+            : canonical.substr(0, canonical.find('<'));
     for (const FunctionDecl* source : info.methods) {
       if (source == nullptr) continue;
       const std::string instance_name =
-          base + "_" + info.interface_name + "_" + source->name();
+          target_base + "_" + info.interface_name + "_" + source->name();
       const std::string symbol = mangle_generic_symbol(instance_name, type_args);
       std::unique_ptr<FunctionDecl> instance =
           instantiate_generic_function(*source, symbol, substitution);

@@ -1,0 +1,49 @@
+// An interface template's method signatures go through the same substitution
+// as generic functions and impls. `Box<T>` is resolved to the concrete generic
+// struct and `readonly T&` keeps its qualifier, so the impl signature matches
+// the specialized interface signature.
+interface Maker<T> {
+    Box<T> function wrap(T value);
+}
+
+struct Box<T> {
+    T value;
+}
+
+struct Shifter {
+    int offset;
+}
+
+impl Maker<int> for Shifter {
+    Box<int> function wrap(int value) {
+        return Box<int> { value: value + self.offset };
+    }
+}
+
+interface Viewer<T> {
+    int function measure(readonly T& value);
+}
+
+struct Watcher {
+    int bias;
+}
+
+impl Viewer<int> for Watcher {
+    int function measure(readonly int& value) {
+        return *value + self.bias;
+    }
+}
+
+int function main() {
+    let Shifter s = Shifter { offset: 10 };
+    let Maker<int> m = s;
+    let Box<int> b = m.wrap(5);
+    print(b.value);
+
+    var int n = 7;
+    readonly int& r = n;
+    let Watcher w = Watcher { bias: 3 };
+    let Viewer<int> v = w;
+    print(v.measure(r));
+    return 0;
+}

@@ -1,0 +1,37 @@
+// A generic body can use the readonly forms the same way a hand-written one
+// does: `T working = readonly source` clones `source` with the concrete type
+// substituted, and a `readonly T[3]&` parameter keeps both its array length and
+// its readonly qualifier after the type variable is replaced.
+struct Point {
+    int x;
+    int y;
+}
+
+T function copy_of<T>(T source) {
+    T working = readonly source;
+    return working;
+}
+
+T function first_of<T>(readonly T[3]& values) {
+    return values[0];
+}
+
+int function main() {
+    var Point p = Point { x: 4, y: 9 };
+    Point q = copy_of<Point>(p);
+    p.x = 7;
+    print(q.x);
+    print(q.y);
+
+    var int[3] a = [4, 5, 6];
+    readonly int[3]& ar = a;
+    a[0] = 12;
+    print(first_of<int>(ar));
+
+    var Point[3] ps = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }, Point { x: 5, y: 6 }];
+    readonly Point[3]& pr = ps;
+    Point got = first_of<Point>(pr);
+    print(got.x);
+    print(got.y);
+    return 0;
+}

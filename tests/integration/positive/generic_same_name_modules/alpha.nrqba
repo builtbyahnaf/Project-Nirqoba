@@ -1,0 +1,29 @@
+module alpha;
+
+// Two modules may declare templates with the same names. Each instance is keyed
+// by its declaring module, so alpha's `Box<T>`, `Option<T>` and `Holder<T>` do
+// not collide with beta's.
+public struct Box<T> {
+    public T value;
+}
+
+public enum Option<T> {
+    Some(T),
+    None
+}
+
+public class Holder<T> {
+    private T item;
+
+    public static function new(T item) -> Holder<T> {
+        return Holder<T> { item: item };
+    }
+
+    public function get() -> T {
+        return self.item;
+    }
+}
+
+public T function unwrap<T>(Box<T> box) {
+    return box.value;
+}

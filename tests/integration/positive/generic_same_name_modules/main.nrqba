@@ -1,0 +1,27 @@
+import alpha;
+import beta;
+
+int function main() {
+    let alpha.Box<int> a = alpha.Box<int> { value: 11 };
+    let beta.Box<int> b = beta.Box<int> { value: 22, tag: 7 };
+    print(alpha.unwrap<int>(a));
+    print(beta.unwrap<int>(b));
+    print(b.tag);
+
+    let alpha.Option<int> ao = alpha.Option<int>.Some(33);
+    let beta.Option<int> bo = beta.Option<int>.Some(44);
+    switch (ao) {
+        case alpha.Option<int>.Some(v): { print(v); }
+        case alpha.Option<int>.None: { print(-1); }
+    }
+    switch (bo) {
+        case beta.Option<int>.Some(v): { print(v); }
+        case beta.Option<int>.None: { print(-1); }
+    }
+
+    let alpha.Holder<int> ah = alpha.Holder<int>.new(55);
+    let beta.Holder<int> bh = beta.Holder<int>.new(66);
+    print(ah.get());
+    print(bh.get());
+    return 0;
+}

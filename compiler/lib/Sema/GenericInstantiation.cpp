@@ -23,6 +23,22 @@ Type substitute_type_variables(const Type& type, const TypeSubstitution& substit
     new_args.reserve(type.type_arguments().size());
     for (const Type& argument : type.type_arguments())
       new_args.push_back(substitute_type_variables(argument, substitution));
+    // An enum instance carries its kind and payload variants; only a generic
+    // spelling waiting for resolution is rebuilt as a placeholder.
+    if (type.is_adt())
+      return Type::adt_type(type.adt_name(), type.adt_variants(),
+                            type.generic_base_name(), std::move(new_args));
+    if (type.is_struct() && !type.struct_fields().empty()) {
+      std::vector<std::pair<std::string, Type>> fields;
+      fields.reserve(type.struct_fields().size());
+      for (const auto& field : type.struct_fields()) {
+        fields.emplace_back(
+            field.first, substitute_type_variables(field.second, substitution));
+      }
+      return Type::struct_type(type.struct_name(), std::move(fields),
+                               type.generic_base_name(), std::move(new_args),
+                               type.is_repr_c());
+    }
     return Type::generic_type(type.generic_base_name(), std::move(new_args));
   }
   if (type.is_array())
@@ -47,8 +63,12 @@ Type substitute_type_variables(const Type& type, const TypeSubstitution& substit
   if (type.is_array_view())
     return Type::array_view_type(
         substitute_type_variables(type.element_type(), substitution));
-  if (type.is_pointer())
-    return Type::pointer_type(substitute_type_variables(type.element_type(), substitution));
+  if (type.is_pointer()) {
+    const Type element = substitute_type_variables(type.element_type(), substitution);
+    return type.is_readonly_reference()
+               ? Type::readonly_reference_type(element)
+               : Type::pointer_type(element);
+  }
   if (type.is_managed_pointer())
     return Type::managed_pointer_type(
         substitute_type_variables(type.element_type(), substitution));
@@ -329,6 +349,11 @@ ExprPtr clone_expression(const Expr& source, const Substitution& substitution) {
     case Expr::Kind::Name: {
       const auto& name = static_cast<const NameExpr&>(source);
       return std::make_unique<NameExpr>(location, name.name());
+    }
+    case Expr::Kind::Readonly: {
+      const auto& readonly = static_cast<const ReadonlyExpr&>(source);
+      return std::make_unique<ReadonlyExpr>(
+          location, clone_expression(readonly.operand(), substitution));
     }
     case Expr::Kind::Call: {
       const auto& call = static_cast<const CallExpr&>(source);
