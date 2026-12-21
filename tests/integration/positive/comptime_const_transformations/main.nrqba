@@ -1,0 +1,106 @@
+// Compile-time functions build and transform aggregate values: array
+// parameters and results, in-place mutation of local copies, loops over arrays,
+// struct results and nested field writes inside an array of structs.
+struct Pair {
+    int sum;
+    int product;
+}
+
+struct Entry {
+    int key;
+    bool even;
+}
+
+comptime int[8] function squares() {
+    var int[8] values = [1, 1, 1, 1, 1, 1, 1, 1];
+    for (var int i = 0; i < 8; i += 1) {
+        values[i] = (i + 1) * (i + 1);
+    }
+    return values;
+}
+
+comptime int[5] function reversed(int[5] input) {
+    var int[5] output = [0, 0, 0, 0, 0];
+    for (var int i = 0; i < 5; i += 1) {
+        output[i] = input[4 - i];
+    }
+    return output;
+}
+
+comptime int[6] function insertion_sorted(int[6] input) {
+    var int[6] a = input;
+    for (var int i = 1; i < 6; i += 1) {
+        let int key = a[i];
+        var int j = i - 1;
+        while (j >= 0 && a[j] > key) {
+            a[j + 1] = a[j];
+            j -= 1;
+        }
+        a[j + 1] = key;
+    }
+    return a;
+}
+
+comptime int function sum_array(int[8] values) {
+    int total = 0;
+    for v in values {
+        total += v;
+    }
+    return total;
+}
+
+comptime Pair function summarize(int[5] values) {
+    var int total = 0;
+    var int product = 1;
+    for v in values {
+        total += v;
+        product *= v;
+    }
+    return Pair { sum: total, product: product };
+}
+
+comptime Entry[4] function entries() {
+    var Entry[4] list = [
+        Entry { key: 0, even: false },
+        Entry { key: 0, even: false },
+        Entry { key: 0, even: false },
+        Entry { key: 0, even: false }
+    ];
+    for (var int i = 0; i < 4; i += 1) {
+        list[i].key = i * i;
+        list[i].even = (i % 2) == 0;
+    }
+    return list;
+}
+
+const int[8] SQUARES = squares();
+const int[5] REVERSED = reversed([10, 20, 30, 40, 50]);
+const int[6] SORTED = insertion_sorted([9, 3, 7, 1, 8, 2]);
+const int TOTAL = sum_array(SQUARES);
+const Pair SUMMARY = summarize(REVERSED);
+const Entry[4] ENTRIES = entries();
+
+static_assert(SQUARES[7] == 64, "eighth square");
+static_assert(SORTED[0] == 1 && SORTED[5] == 9, "sorted ends");
+static_assert(TOTAL == 204, "sum of squares");
+
+int function main() {
+    print(SQUARES[0]);
+    print(SQUARES[4]);
+    print(REVERSED[0]);
+    print(REVERSED[4]);
+    print(SORTED[0]);
+    print(SORTED[1]);
+    print(SORTED[2]);
+    print(SORTED[3]);
+    print(SORTED[4]);
+    print(SORTED[5]);
+    print(TOTAL);
+    print(SUMMARY.sum);
+    print(SUMMARY.product);
+    print(ENTRIES[3].key);
+    print(ENTRIES[3].even);
+    print(ENTRIES[2].key);
+    print(ENTRIES[2].even);
+    return 0;
+}
