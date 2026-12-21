@@ -38,6 +38,7 @@
   - [2.4 String Literals & Escape Sequences](#s2-4)
   - [2.5 Boolean Literals](#s2-5)
   - [2.6 Compile-Time Constant Expressions (`const`)](#s2-6)
+  - [2.7 Compile-Time Functions, `static_assert`, and Introspection](#s2-7)
 - **[Part 3: Complete Primitive & Quantized Type System](#part-3)**
   - [3.1 Standard & Machine-Word Integer Types](#s3-1)
   - [3.2 Sub-Byte, Non-Power-of-2, and 1.58-Bit Ternary Types](#s3-2)
@@ -392,6 +393,8 @@ Contextual keywords have special meaning in their syntactic positions:
 | `launch` | Spawns a CPU-pool `Task<T>` inside a `task_scope`. |
 | `launch_io` | Spawns an I/O-pool `Task<T>` inside a `task_scope`. |
 | `with_timeout` | Bounds an async block by a millisecond deadline (`with_timeout(ms) { ... }`). |
+| `comptime` | Marks a function as compile-time-only (`comptime T function name(...) { ... }`); it cannot be called at run time. |
+| `static_assert` | Compile-time assertion builtin at module scope or statement level (`static_assert(cond, "message");`). |
 | `sizeof` | Compile-time byte size operator (`sizeof(T)`). |
 | `drop` | Namespace for `drop.in_place<T>(&slot)` in custom `Drop` implementations. |
 | `@repr(C)` | Attribute enforcing C ABI field ordering and alignment on a `struct`. |
@@ -549,7 +552,7 @@ The only boolean literals are `true` and `false` (type `bool`). Integers do **no
 <a id="s2-6"></a>
 ### 2.6 Compile-Time Constant Expressions (`const`)
 
-`const` declarations require an initializer that folds at compile time from literals, other `const` values, and pure constant arithmetic/logical/bitwise expressions. Non-constant initializers emit `NRQ3019`, and division/modulo by constant zero emits `NRQ3021`.
+`const` declarations require an initializer that folds at compile time from literals, other `const` values, pure constant arithmetic/logical/bitwise expressions, supported compile-time function calls, aggregate constructors and compile-time-only builtins. Constants are evaluated lazily with cycle detection, so forward references and cross-module constants work. Non-constant initializers emit `NRQ3019`, and division/modulo by constant zero emits `NRQ3021`.
 
 ```nirqoba
 const int BUFFER_LEN = 1024;
@@ -563,6 +566,33 @@ int function main() {
     return 0;
 }
 ```
+
+<a id="s2-7"></a>
+### 2.7 Compile-Time Functions, `static_assert`, and Introspection
+
+`comptime` is a contextual keyword placed before the return type of a function. A `comptime` function is interpreted during compilation and is never lowered to runtime code. It may call other `comptime` functions and compile-time-only builtins, but not runtime functions; runtime code cannot call a `comptime` function.
+
+```nirqoba
+comptime int[4] function squares() {
+    var int[4] values = [1, 1, 1, 1];
+    for (var int i = 0; i < 4; i += 1) {
+        values[i] = (i + 1) * (i + 1);
+    }
+    return values;
+}
+
+const int[4] TABLE = squares();
+const int TABLE_SIZE = TABLE.length;
+static_assert(TABLE[3] == 16, "fourth square");
+```
+
+- Compile-time functions support local `let`/`var`, assignment, `if`/`else`, `while`, C-style `for`, `for ... in` over fixed arrays, `break`, `continue`, `return`, direct `comptime` calls, enum/ADT constructors, structural equality, supported scalar casts, static string/char operations, and compile-time `static_assert`.
+- Supported folded constant types are integers, floats, bool, char, static `string`, fixed arrays, tuples, structs, enums and ADTs whose fields/payloads recursively use supported types. `string_owned`, pointers, borrowed views, tasks, channels and resource-owning aggregates are not compile-time values.
+- `static_assert(cond)` or `static_assert(cond, "message")` is checked during compilation and emits no runtime work. Module-level assertions run after declaration registration and may use forward references; statement-level assertions are builtin calls and cannot read runtime locals.
+- Introspection builtins: `sizeof(T)`, `alignof(T)`, `type_name(T)`, `is_integer_type(T)`, `is_unsigned_type(T)`, `is_float_type(T)`, `is_bool_type(T)`, `is_pointer_type(T)`, `is_array_type(T)`, `is_struct_type(T)`, `is_enum_type(T)`. Unknown types and types without fixed layout (such as `void` or `array_view<T>` for `sizeof`/`alignof`) are rejected with focused diagnostics.
+- Evaluation is deterministic and bounded: 100,000 expressions, 200,000 steps, call depth 64 and 1,024 aggregate elements per evaluation. There is no host I/O, time, randomness, process, filesystem or network access at compile time.
+- No `match`, `switch`, `goto`, `defer`, `async`, `attempt`, method/indirect calls or generic `comptime` functions are supported in compile-time evaluation yet. Runtime `.length` on a folded string constant and `.length` on fixed-array fields are not folded at runtime use sites; assign a module-level `const int` when a folded length is needed.
+- See `docs/comptime.md` for the full language guide, ownership rules, diagnostics, fixtures, benchmark baseline and limitations.
 
 ---
 
@@ -14904,14 +14934,16 @@ TopLevelDecl    ::= FuncDecl
                   | ImplDecl
                   | TypeAliasDecl
                   | ConstDecl
+                  | StaticAssertDecl
 
 Visibility      ::= 'public' | 'private' | 'protected'
 GenericParams   ::= '<' Identifier (',' Identifier)* '>'
 WhereClause     ::= 'where' GenericBound (',' GenericBound)*
 GenericBound    ::= Identifier ':' Type
 
-FuncDecl        ::= Visibility? 'async'? Type 'function' Identifier GenericParams?
+FuncDecl        ::= Visibility? 'comptime'? 'async'? Type 'function' Identifier GenericParams?
                     '(' ParamList? ')' WhereClause? Block
+StaticAssertDecl ::= 'static_assert' '(' Expr (',' StringLiteral)? ')' ';'
 ExternDecl      ::= 'extern' AbiString? CallConv? ReturnType CallConv? 'function' CallConv? Identifier
                     '(' ParamList? (',' '...')? ')' ';'
 ParamList       ::= Param (',' Param)*
@@ -14963,8 +14995,10 @@ Stmt            ::= VarDecl
                   | TaskScopeStmt
                   | WithTimeoutStmt
                   | AwaitForStmt
+                  | StaticAssertStmt
                   | Expr ';'
                   | Block
+StaticAssertStmt ::= 'static_assert' '(' Expr (',' Expr)? ')' ';'
 
 VarDecl         ::= 'register'? ('let' | 'var') Type? Identifier ('=' Expr)? ';'
 ConstDecl       ::= 'const' Type Identifier '=' ConstExpr ';'
