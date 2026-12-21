@@ -1,5 +1,7 @@
-// Top-level `const` only accepts scalar and borrowed `string` types.
-const int[2] BAD = [1, 2];
+// Top-level `const` accepts compile-time constructible types: scalars, borrowed
+// `string`, fixed arrays, tuples, structs, enums and ADTs. Raw pointers and
+// other run-time resources cannot be built during compilation.
+const ptr int BAD = nullptr;
 
 int function main() {
     return 0;

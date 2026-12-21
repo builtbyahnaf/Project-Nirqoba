@@ -24967,7 +24967,7 @@ Count: **994**.
 | `tests/integration/negative/top_level_const_assign` | `check` | `` | `1` | `` | stderr has "cannot assign to module constant 'LIMIT'" |
 | `tests/integration/negative/top_level_const_compound_assign` | `check` | `` | `1` | `` | stderr has "cannot assign to module constant 'LIMIT'" |
 | `tests/integration/negative/top_level_const_increment` | `check` | `` | `1` | `` | stderr has "cannot mutate module constant 'LIMIT'" |
-| `tests/integration/negative/top_level_const_invalid_type` | `check` | `` | `1` | `` | stderr has "module-level 'const' requires a scalar or 'string' type" |
+| `tests/integration/negative/top_level_const_invalid_type` | `check` | `` | `1` | `` | stderr has "has a type that cannot be constructed at compile time" |
 | `tests/integration/negative/top_level_const_non_literal` | `check` | `` | `1` | `` | stderr has "must be initialized with a compile-time constant" |
 | `tests/integration/negative/type_alias_cycle` | `check` | `` | `1` | `` | stderr has "refers to itself" |
 | `tests/integration/negative/type_error` | `build` | `` | `1` | `` | stderr has "[NRQ3015]" |

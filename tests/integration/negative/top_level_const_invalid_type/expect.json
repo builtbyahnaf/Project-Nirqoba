@@ -1,5 +1,5 @@
 {
   "mode": "check",
   "expect_exit": 1,
-  "expect_stderr_contains": "module-level 'const' requires a scalar or 'string' type"
+  "expect_stderr_contains": "has a type that cannot be constructed at compile time"
 }
