@@ -1,0 +1,888 @@
+// runtime/src/sync.cpp
+// Portable native synchronization primitives: mutex, read-write lock,
+// condition variable, counting semaphore, barrier, and once.
+//
+// All primitives wait on condition variables with no spinning. Every resource
+// is reached through an opaque generation token and validated on each call.
+// The same code serves Windows and Linux; no OS handle table is involved, so
+// deterministic destroy and runtime shutdown are ordinary C++ state machines.
+
+#include "nirqoba/runtime/sync.h"
+#include "nirqoba/runtime/fatal.h"
+
+#include "runtime_shutdown.h"
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+std::mutex registry_mutex;
+uint32_t next_generation = 1;
+
+bool decode_token(void* handle, uint32_t& index, uint32_t& generation) {
+  const uintptr_t raw = reinterpret_cast<uintptr_t>(handle);
+  const uint32_t encoded_index = static_cast<uint32_t>(raw & 0xffffffffu);
+  generation = static_cast<uint32_t>(raw >> 32);
+  if (encoded_index == 0 || generation == 0) return false;
+  index = encoded_index - 1;
+  return true;
+}
+
+// One token registry per resource type. The token layout matches the original
+// mutex registry: low 32 bits are the slot index plus one, high 32 bits are a
+// process-unique generation handed out under registry_mutex.
+template <typename Resource>
+struct Registry {
+  std::vector<std::shared_ptr<Resource>> slots;
+  std::vector<uint32_t> generations;
+
+  void* insert(std::shared_ptr<Resource> resource) {
+    std::lock_guard<std::mutex> lock(registry_mutex);
+    size_t index = 0;
+    while (index < slots.size() && slots[index]) ++index;
+    if (index == slots.size()) {
+      slots.emplace_back();
+      generations.push_back(0);
+    }
+    if (next_generation == 0) next_generation = 1;
+    generations[index] = next_generation++;
+    slots[index] = std::move(resource);
+    const uint64_t raw = (static_cast<uint64_t>(generations[index]) << 32) |
+                         (static_cast<uint64_t>(index) + 1);
+    return reinterpret_cast<void*>(static_cast<uintptr_t>(raw));
+  }
+
+  std::shared_ptr<Resource> find(void* handle) {
+    uint32_t index = 0;
+    uint32_t generation = 0;
+    if (!decode_token(handle, index, generation)) return nullptr;
+    std::lock_guard<std::mutex> lock(registry_mutex);
+    if (index >= slots.size() || generations[index] != generation) return nullptr;
+    return slots[index];
+  }
+
+  // Removes the token from the registry and returns what it named. The caller
+  // performs every resource-state check after this under the resource's own
+  // lock, so a concurrent waiter that already looked it up still holds a
+  // shared_ptr and observes the closing flag.
+  std::shared_ptr<Resource> take(void* handle) {
+    uint32_t index = 0;
+    uint32_t generation = 0;
+    if (!decode_token(handle, index, generation)) return nullptr;
+    std::lock_guard<std::mutex> lock(registry_mutex);
+    if (index >= slots.size() || generations[index] != generation) return nullptr;
+    return std::exchange(slots[index], nullptr);
+  }
+
+  void drain(std::vector<std::shared_ptr<Resource>>& out) {
+    std::lock_guard<std::mutex> lock(registry_mutex);
+    for (auto& slot : slots) {
+      if (slot) out.push_back(std::move(slot));
+    }
+    slots.clear();
+  }
+
+  bool try_drain(std::vector<std::shared_ptr<Resource>>& out) {
+    // The `wait=false` (termination) path skips a registry whose lock another
+    // thread holds: the OS reclaims it at process exit.
+    std::unique_lock<std::mutex> lock(registry_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    for (auto& slot : slots) {
+      if (slot) out.push_back(std::move(slot));
+    }
+    slots.clear();
+    return true;
+  }
+};
+
+Clock::time_point deadline_from(int64_t milliseconds) {
+  if (milliseconds < 0) milliseconds = 0;
+  const Clock::time_point now = Clock::now();
+  const int64_t limit = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            Clock::time_point::max() - now)
+                            .count();
+  if (milliseconds > limit) milliseconds = limit;
+  return now + std::chrono::milliseconds(milliseconds);
+}
+
+// ---- Mutex ---------------------------------------------------------------
+
+struct MutexResource {
+  std::mutex state;
+  std::condition_variable changed;
+  std::thread::id owner;
+  bool locked = false;
+  bool closing = false;
+};
+
+Registry<MutexResource> mutexes;
+
+std::shared_ptr<MutexResource> find_mutex(void* handle) {
+  auto resource = mutexes.find(handle);
+  if (!resource) nrq_runtime_fatal("mutex operation received an invalid or destroyed mutex");
+  return resource;
+}
+
+void mutex_lock_impl(MutexResource& resource) {
+  std::unique_lock<std::mutex> lock(resource.state);
+  if (resource.closing) nrq_runtime_fatal("mutex.lock received a destroyed mutex");
+  if (resource.locked && resource.owner == std::this_thread::get_id())
+    nrq_runtime_fatal("mutex.lock is not recursive");
+  resource.changed.wait(lock, [&] { return !resource.locked || resource.closing; });
+  if (resource.closing) nrq_runtime_fatal("mutex.lock received a destroyed mutex");
+  resource.locked = true;
+  resource.owner = std::this_thread::get_id();
+}
+
+bool mutex_try_lock_impl(MutexResource& resource) {
+  std::lock_guard<std::mutex> lock(resource.state);
+  if (resource.closing) nrq_runtime_fatal("mutex.try_lock received a destroyed mutex");
+  if (resource.locked) {
+    if (resource.owner == std::this_thread::get_id())
+      nrq_runtime_fatal("mutex.try_lock is not recursive");
+    return false;
+  }
+  resource.locked = true;
+  resource.owner = std::this_thread::get_id();
+  return true;
+}
+
+bool mutex_lock_for_impl(MutexResource& resource, int64_t milliseconds) {
+  std::unique_lock<std::mutex> lock(resource.state);
+  if (resource.closing) nrq_runtime_fatal("mutex.lock_for received a destroyed mutex");
+  if (resource.locked && resource.owner == std::this_thread::get_id())
+    nrq_runtime_fatal("mutex.lock is not recursive");
+  if (milliseconds == 0) {
+    if (resource.locked) return false;
+    resource.locked = true;
+    resource.owner = std::this_thread::get_id();
+    return true;
+  }
+  const Clock::time_point deadline = deadline_from(milliseconds);
+  const bool acquired = resource.changed.wait_until(
+      lock, deadline, [&] { return !resource.locked || resource.closing; });
+  if (resource.closing) nrq_runtime_fatal("mutex.lock_for received a destroyed mutex");
+  if (!acquired || resource.locked) return false;
+  resource.locked = true;
+  resource.owner = std::this_thread::get_id();
+  return true;
+}
+
+void mutex_unlock_impl(MutexResource& resource) {
+  {
+    std::lock_guard<std::mutex> lock(resource.state);
+    if (!resource.locked || resource.owner != std::this_thread::get_id())
+      nrq_runtime_fatal("mutex.unlock must be called by the owning thread");
+    resource.locked = false;
+    resource.owner = {};
+  }
+  resource.changed.notify_one();
+}
+
+// ---- Read-write lock -----------------------------------------------------
+
+struct RWLockResource {
+  std::mutex state;
+  std::condition_variable changed;
+  // Per-thread read hold counts. Tracking the thread that took each read lock
+  // lets read_unlock reject an unlock from a thread that never held it.
+  std::vector<std::pair<std::thread::id, int64_t>> reader_counts;
+  std::thread::id writer;
+  int64_t readers = 0;
+  int64_t waiting_writers = 0;
+  bool writing = false;
+  bool closing = false;
+
+  int64_t* reader_entry(std::thread::id id, bool create) {
+    for (auto& entry : reader_counts)
+      if (entry.first == id) return &entry.second;
+    if (!create) return nullptr;
+    reader_counts.emplace_back(id, 0);
+    return &reader_counts.back().second;
+  }
+
+  void remove_empty_readers() {
+    reader_counts.erase(
+        std::remove_if(reader_counts.begin(), reader_counts.end(),
+                       [](const std::pair<std::thread::id, int64_t>& entry) {
+                         return entry.second == 0;
+                       }),
+        reader_counts.end());
+  }
+};
+
+Registry<RWLockResource> rwlocks;
+
+std::shared_ptr<RWLockResource> find_rwlock(void* handle) {
+  auto resource = rwlocks.find(handle);
+  if (!resource) nrq_runtime_fatal("rwlock operation received an invalid or destroyed lock");
+  return resource;
+}
+
+void rwlock_read_lock_impl(RWLockResource& resource) {
+  std::unique_lock<std::mutex> lock(resource.state);
+  if (resource.closing) nrq_runtime_fatal("rwlock.read_lock received a destroyed lock");
+  resource.changed.wait(lock, [&] {
+    return resource.closing || (!resource.writing && resource.waiting_writers == 0);
+  });
+  if (resource.closing) nrq_runtime_fatal("rwlock.read_lock received a destroyed lock");
+  ++resource.readers;
+  ++*resource.reader_entry(std::this_thread::get_id(), true);
+}
+
+bool rwlock_try_read_lock_impl(RWLockResource& resource) {
+  std::lock_guard<std::mutex> lock(resource.state);
+  if (resource.closing) nrq_runtime_fatal("rwlock.try_read_lock received a destroyed lock");
+  if (resource.writing || resource.waiting_writers != 0) return false;
+  ++resource.readers;
+  ++*resource.reader_entry(std::this_thread::get_id(), true);
+  return true;
+}
+
+bool rwlock_read_lock_for_impl(RWLockResource& resource, int64_t milliseconds) {
+  std::unique_lock<std::mutex> lock(resource.state);
+  if (resource.closing) nrq_runtime_fatal("rwlock.read_lock_for received a destroyed lock");
+  auto ready = [&] { return !resource.writing && resource.waiting_writers == 0; };
+  if (!ready()) {
+    if (milliseconds == 0) return false;
+    const bool woke = resource.changed.wait_until(
+        lock, deadline_from(milliseconds), [&] { return resource.closing || ready(); });
+    if (resource.closing) nrq_runtime_fatal("rwlock.read_lock_for received a destroyed lock");
+    if (!woke || !ready()) return false;
+  }
+  ++resource.readers;
+  ++*resource.reader_entry(std::this_thread::get_id(), true);
+  return true;
+}
+
+void rwlock_read_unlock_impl(RWLockResource& resource) {
+  std::lock_guard<std::mutex> lock(resource.state);
+  if (resource.closing) nrq_runtime_fatal("rwlock.read_unlock received a destroyed lock");
+  int64_t* count = resource.reader_entry(std::this_thread::get_id(), false);
+  if (count == nullptr || *count == 0)
+    nrq_runtime_fatal("rwlock.read_unlock must be called by a thread holding a read lock");
+  --*count;
+  --resource.readers;
+  if (*count == 0) resource.remove_empty_readers();
+  if (resource.readers == 0 && !resource.writing) resource.changed.notify_all();
+}
+
+void rwlock_write_lock_impl(RWLockResource& resource) {
+  std::unique_lock<std::mutex> lock(resource.state);
+  if (resource.closing) nrq_runtime_fatal("rwlock.write_lock received a destroyed lock");
+  if (resource.writing && resource.writer == std::this_thread::get_id())
+    nrq_runtime_fatal("rwlock.write_lock is not recursive");
+  int64_t* own_reads = resource.reader_entry(std::this_thread::get_id(), false);
+  if (own_reads != nullptr && *own_reads != 0)
+    nrq_runtime_fatal("rwlock.write_lock cannot upgrade a held read lock");
+  ++resource.waiting_writers;
+  resource.changed.wait(lock, [&] {
+    return resource.closing || (!resource.writing && resource.readers == 0);
+  });
+  --resource.waiting_writers;
+  if (resource.closing) nrq_runtime_fatal("rwlock.write_lock received a destroyed lock");
+  resource.writing = true;
+  resource.writer = std::this_thread::get_id();
+}
+
+bool rwlock_try_write_lock_impl(RWLockResource& resource) {
+  std::lock_guard<std::mutex> lock(resource.state);
+  if (resource.closing) nrq_runtime_fatal("rwlock.try_write_lock received a destroyed lock");
+  if (resource.writing && resource.writer == std::this_thread::get_id())
+    nrq_runtime_fatal("rwlock.try_write_lock is not recursive");
+  int64_t* own_reads = resource.reader_entry(std::this_thread::get_id(), false);
+  if (own_reads != nullptr && *own_reads != 0)
+    nrq_runtime_fatal("rwlock.try_write_lock cannot upgrade a held read lock");
+  if (resource.writing || resource.readers != 0) return false;
+  resource.writing = true;
+  resource.writer = std::this_thread::get_id();
+  return true;
+}
+
+bool rwlock_write_lock_for_impl(RWLockResource& resource, int64_t milliseconds) {
+  std::unique_lock<std::mutex> lock(resource.state);
+  if (resource.closing) nrq_runtime_fatal("rwlock.write_lock_for received a destroyed lock");
+  if (resource.writing && resource.writer == std::this_thread::get_id())
+    nrq_runtime_fatal("rwlock.write_lock_for is not recursive");
+  int64_t* own_reads = resource.reader_entry(std::this_thread::get_id(), false);
+  if (own_reads != nullptr && *own_reads != 0)
+    nrq_runtime_fatal("rwlock.write_lock_for cannot upgrade a held read lock");
+  auto ready = [&] { return !resource.writing && resource.readers == 0; };
+  if (!ready()) {
+    if (milliseconds == 0) return false;
+    ++resource.waiting_writers;
+    const bool woke = resource.changed.wait_until(
+        lock, deadline_from(milliseconds), [&] { return resource.closing || ready(); });
+    --resource.waiting_writers;
+    // A timed-out writer may have been the only reason new readers were held
+    // back; let them in before returning.
+    resource.changed.notify_all();
+    if (resource.closing) nrq_runtime_fatal("rwlock.write_lock_for received a destroyed lock");
+    if (!woke || !ready()) return false;
+  }
+  resource.writing = true;
+  resource.writer = std::this_thread::get_id();
+  return true;
+}
+
+void rwlock_write_unlock_impl(RWLockResource& resource) {
+  {
+    std::lock_guard<std::mutex> lock(resource.state);
+    if (resource.closing) nrq_runtime_fatal("rwlock.write_unlock received a destroyed lock");
+    if (!resource.writing || resource.writer != std::this_thread::get_id())
+      nrq_runtime_fatal("rwlock.write_unlock must be called by the owning thread");
+    resource.writing = false;
+    resource.writer = {};
+  }
+  resource.changed.notify_all();
+}
+
+// ---- Condition variable --------------------------------------------------
+
+struct CondvarResource;
+
+// Adapter that lets std::condition_variable_any release and reacquire the
+// native mutex resource atomically around a wait.
+struct MutexAdapter {
+  MutexResource* resource = nullptr;
+
+  void lock() { mutex_lock_impl(*resource); }
+  void unlock() { mutex_unlock_impl(*resource); }
+};
+
+struct CondvarResource {
+  std::mutex state;
+  std::condition_variable_any cv;
+  int64_t waiters = 0;
+  bool closing = false;
+};
+
+Registry<CondvarResource> condvars;
+
+std::shared_ptr<CondvarResource> find_condvar(void* handle) {
+  auto resource = condvars.find(handle);
+  if (!resource) nrq_runtime_fatal("condvar operation received an invalid or destroyed condvar");
+  return resource;
+}
+
+int32_t condvar_wait_impl(CondvarResource& condvar, MutexResource& mutex,
+                          bool timed, int64_t milliseconds) {
+  {
+    std::lock_guard<std::mutex> lock(mutex.state);
+    if (!mutex.locked || mutex.owner != std::this_thread::get_id())
+      nrq_runtime_fatal("condvar.wait requires the calling thread to hold the mutex");
+  }
+  {
+    std::lock_guard<std::mutex> lock(condvar.state);
+    if (condvar.closing) nrq_runtime_fatal("condvar.wait received a destroyed condvar");
+    ++condvar.waiters;
+  }
+  MutexAdapter adapter{&mutex};
+  int32_t result = 1;
+  if (timed) {
+    if (milliseconds < 0) {
+      // Negative timeout means wait without a deadline.
+      condvar.cv.wait(adapter);
+    } else {
+      const Clock::time_point deadline = deadline_from(milliseconds);
+      const std::cv_status status = condvar.cv.wait_until(adapter, deadline);
+      // `timeout` with the mutex reacquired still means the deadline passed.
+      result = status == std::cv_status::timeout ? 0 : 1;
+    }
+  } else {
+    condvar.cv.wait(adapter);
+  }
+  {
+    std::lock_guard<std::mutex> lock(condvar.state);
+    --condvar.waiters;
+    if (condvar.closing) nrq_runtime_fatal("condvar.wait resumed on a destroyed condvar");
+  }
+  return result;
+}
+
+// ---- Counting semaphore --------------------------------------------------
+
+struct SemaphoreResource {
+  std::mutex state;
+  std::condition_variable changed;
+  int64_t count = 0;
+  bool closing = false;
+};
+
+Registry<SemaphoreResource> semaphores;
+
+std::shared_ptr<SemaphoreResource> find_semaphore(void* handle) {
+  auto resource = semaphores.find(handle);
+  if (!resource) nrq_runtime_fatal("semaphore operation received an invalid or destroyed semaphore");
+  return resource;
+}
+
+bool semaphore_acquire_for_impl(SemaphoreResource& resource, bool timed,
+                                int64_t milliseconds) {
+  std::unique_lock<std::mutex> lock(resource.state);
+  if (resource.closing) nrq_runtime_fatal("semaphore.acquire received a destroyed semaphore");
+  auto ready = [&] { return resource.count > 0 || resource.closing; };
+  if (!ready()) {
+    if (timed && milliseconds == 0) return false;
+    if (timed) {
+      resource.changed.wait_until(lock, deadline_from(milliseconds), ready);
+    } else {
+      resource.changed.wait(lock, ready);
+    }
+  }
+  if (resource.closing) nrq_runtime_fatal("semaphore.acquire received a destroyed semaphore");
+  if (resource.count == 0) return false;
+  --resource.count;
+  return true;
+}
+
+// ---- Barrier -------------------------------------------------------------
+
+struct BarrierResource {
+  std::mutex state;
+  std::condition_variable changed;
+  int64_t parties = 0;
+  int64_t arrived = 0;
+  uint64_t generation = 0;
+  bool closing = false;
+};
+
+Registry<BarrierResource> barriers;
+
+std::shared_ptr<BarrierResource> find_barrier(void* handle) {
+  auto resource = barriers.find(handle);
+  if (!resource) nrq_runtime_fatal("barrier operation received an invalid or destroyed barrier");
+  return resource;
+}
+
+// ---- Once ----------------------------------------------------------------
+
+struct OnceResource {
+  std::mutex state;
+  std::condition_variable changed;
+  bool initializing = false;
+  bool done = false;
+  bool closing = false;
+};
+
+Registry<OnceResource> once_flags;
+
+std::shared_ptr<OnceResource> find_once(void* handle) {
+  auto resource = once_flags.find(handle);
+  if (!resource) nrq_runtime_fatal("once operation received an invalid or destroyed once");
+  return resource;
+}
+
+}  // namespace
+
+namespace nirq::runtime {
+
+void release_mutex_resources(bool wait) noexcept {
+  // Retire every synchronization registry. Resources that have waiters are
+  // marked closing under their own state lock and notified, so a thread parked
+  // in a wait wakes and reports the destroyed resource instead of hanging.
+  // Each registry is spelled out so the closing flag is set under the right
+  // resource lock and the right condition variable is notified.
+  {
+    std::vector<std::shared_ptr<MutexResource>> doomed;
+    if (wait || mutexes.try_drain(doomed)) {
+      if (wait) { doomed.clear(); mutexes.drain(doomed); }
+      for (auto& resource : doomed) {
+        { std::lock_guard<std::mutex> lock(resource->state); resource->closing = true; }
+        resource->changed.notify_all();
+      }
+    }
+  }
+  {
+    std::vector<std::shared_ptr<RWLockResource>> doomed;
+    if (wait || rwlocks.try_drain(doomed)) {
+      if (wait) { doomed.clear(); rwlocks.drain(doomed); }
+      for (auto& resource : doomed) {
+        { std::lock_guard<std::mutex> lock(resource->state); resource->closing = true; }
+        resource->changed.notify_all();
+      }
+    }
+  }
+  {
+    std::vector<std::shared_ptr<CondvarResource>> doomed;
+    if (wait || condvars.try_drain(doomed)) {
+      if (wait) { doomed.clear(); condvars.drain(doomed); }
+      for (auto& resource : doomed) {
+        { std::lock_guard<std::mutex> lock(resource->state); resource->closing = true; }
+        resource->cv.notify_all();
+      }
+    }
+  }
+  {
+    std::vector<std::shared_ptr<SemaphoreResource>> doomed;
+    if (wait || semaphores.try_drain(doomed)) {
+      if (wait) { doomed.clear(); semaphores.drain(doomed); }
+      for (auto& resource : doomed) {
+        { std::lock_guard<std::mutex> lock(resource->state); resource->closing = true; }
+        resource->changed.notify_all();
+      }
+    }
+  }
+  {
+    std::vector<std::shared_ptr<BarrierResource>> doomed;
+    if (wait || barriers.try_drain(doomed)) {
+      if (wait) { doomed.clear(); barriers.drain(doomed); }
+      for (auto& resource : doomed) {
+        { std::lock_guard<std::mutex> lock(resource->state); resource->closing = true; }
+        resource->changed.notify_all();
+      }
+    }
+  }
+  {
+    std::vector<std::shared_ptr<OnceResource>> doomed;
+    if (wait || once_flags.try_drain(doomed)) {
+      if (wait) { doomed.clear(); once_flags.drain(doomed); }
+      for (auto& resource : doomed) {
+        { std::lock_guard<std::mutex> lock(resource->state); resource->closing = true; }
+        resource->changed.notify_all();
+      }
+    }
+  }
+}
+
+}  // namespace nirq::runtime
+
+extern "C" {
+
+// ---- Mutex ---------------------------------------------------------------
+
+void* nrq_mutex_create(void) {
+  try {
+    return mutexes.insert(std::make_shared<MutexResource>());
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+void nrq_mutex_lock(void* handle) {
+  auto resource = find_mutex(handle);
+  mutex_lock_impl(*resource);
+}
+
+int32_t nrq_mutex_try_lock(void* handle) {
+  auto resource = find_mutex(handle);
+  return mutex_try_lock_impl(*resource) ? 1 : 0;
+}
+
+int32_t nrq_mutex_lock_for(void* handle, int64_t milliseconds) {
+  auto resource = find_mutex(handle);
+  return mutex_lock_for_impl(*resource, milliseconds) ? 1 : 0;
+}
+
+void nrq_mutex_unlock(void* handle) {
+  auto resource = find_mutex(handle);
+  mutex_unlock_impl(*resource);
+}
+
+int32_t nrq_mutex_is_locked(void* handle) {
+  auto resource = find_mutex(handle);
+  std::lock_guard<std::mutex> lock(resource->state);
+  if (resource->closing) nrq_runtime_fatal("mutex.is_locked received a destroyed mutex");
+  return resource->locked ? 1 : 0;
+}
+
+void nrq_mutex_destroy(void* handle) {
+  // Compiler-generated cleanup runs after moves and explicit destruction with
+  // the owning slot cleared. Treat that null sentinel as an already-released
+  // owner while continuing to diagnose stale non-null tokens.
+  if (!handle) return;
+  auto resource = mutexes.take(handle);
+  if (!resource) nrq_runtime_fatal("mutex.destroy received an invalid or destroyed mutex");
+  {
+    std::lock_guard<std::mutex> lock(resource->state);
+    if (resource->locked) nrq_runtime_fatal("mutex.destroy cannot destroy a locked mutex");
+    resource->closing = true;
+  }
+  resource->changed.notify_all();
+}
+
+// ---- Read-write lock -----------------------------------------------------
+
+void* nrq_rwlock_create(void) {
+  try {
+    return rwlocks.insert(std::make_shared<RWLockResource>());
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+void nrq_rwlock_read_lock(void* handle) {
+  auto resource = find_rwlock(handle);
+  rwlock_read_lock_impl(*resource);
+}
+
+int32_t nrq_rwlock_try_read_lock(void* handle) {
+  auto resource = find_rwlock(handle);
+  return rwlock_try_read_lock_impl(*resource) ? 1 : 0;
+}
+
+int32_t nrq_rwlock_read_lock_for(void* handle, int64_t milliseconds) {
+  auto resource = find_rwlock(handle);
+  return rwlock_read_lock_for_impl(*resource, milliseconds) ? 1 : 0;
+}
+
+void nrq_rwlock_read_unlock(void* handle) {
+  auto resource = find_rwlock(handle);
+  rwlock_read_unlock_impl(*resource);
+}
+
+void nrq_rwlock_write_lock(void* handle) {
+  auto resource = find_rwlock(handle);
+  rwlock_write_lock_impl(*resource);
+}
+
+int32_t nrq_rwlock_try_write_lock(void* handle) {
+  auto resource = find_rwlock(handle);
+  return rwlock_try_write_lock_impl(*resource) ? 1 : 0;
+}
+
+int32_t nrq_rwlock_write_lock_for(void* handle, int64_t milliseconds) {
+  auto resource = find_rwlock(handle);
+  return rwlock_write_lock_for_impl(*resource, milliseconds) ? 1 : 0;
+}
+
+void nrq_rwlock_write_unlock(void* handle) {
+  auto resource = find_rwlock(handle);
+  rwlock_write_unlock_impl(*resource);
+}
+
+void nrq_rwlock_destroy(void* handle) {
+  if (!handle) return;
+  auto resource = rwlocks.take(handle);
+  if (!resource) nrq_runtime_fatal("rwlock.destroy received an invalid or destroyed lock");
+  {
+    std::lock_guard<std::mutex> lock(resource->state);
+    if (resource->writing || resource->readers != 0 || resource->waiting_writers != 0)
+      nrq_runtime_fatal("rwlock.destroy cannot destroy a held or contended lock");
+    resource->closing = true;
+  }
+  resource->changed.notify_all();
+}
+
+// ---- Condition variable --------------------------------------------------
+
+void* nrq_condvar_create(void) {
+  try {
+    return condvars.insert(std::make_shared<CondvarResource>());
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+int32_t nrq_condvar_wait(void* condvar_handle, void* mutex_handle) {
+  auto condvar = find_condvar(condvar_handle);
+  auto mutex = find_mutex(mutex_handle);
+  return condvar_wait_impl(*condvar, *mutex, false, 0);
+}
+
+int32_t nrq_condvar_wait_for(void* condvar_handle, void* mutex_handle,
+                             int64_t milliseconds) {
+  auto condvar = find_condvar(condvar_handle);
+  auto mutex = find_mutex(mutex_handle);
+  return condvar_wait_impl(*condvar, *mutex, true, milliseconds);
+}
+
+void nrq_condvar_notify_one(void* handle) {
+  auto resource = find_condvar(handle);
+  resource->cv.notify_one();
+}
+
+void nrq_condvar_notify_all(void* handle) {
+  auto resource = find_condvar(handle);
+  resource->cv.notify_all();
+}
+
+void nrq_condvar_destroy(void* handle) {
+  if (!handle) return;
+  auto resource = condvars.take(handle);
+  if (!resource) nrq_runtime_fatal("condvar.destroy received an invalid or destroyed condvar");
+  {
+    std::lock_guard<std::mutex> lock(resource->state);
+    if (resource->waiters != 0)
+      nrq_runtime_fatal("condvar.destroy cannot destroy a condvar with waiters");
+    resource->closing = true;
+  }
+  resource->cv.notify_all();
+}
+
+// ---- Counting semaphore --------------------------------------------------
+
+void* nrq_sem_create(int64_t permits) {
+  if (permits < 0) nrq_runtime_fatal("semaphore.create requires a non-negative permit count");
+  try {
+    auto resource = std::make_shared<SemaphoreResource>();
+    resource->count = permits;
+    return semaphores.insert(std::move(resource));
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+void nrq_sem_acquire(void* handle) {
+  auto resource = find_semaphore(handle);
+  semaphore_acquire_for_impl(*resource, false, 0);
+}
+
+int32_t nrq_sem_try_acquire(void* handle) {
+  auto resource = find_semaphore(handle);
+  return semaphore_acquire_for_impl(*resource, true, 0) ? 1 : 0;
+}
+
+int32_t nrq_sem_acquire_for(void* handle, int64_t milliseconds) {
+  auto resource = find_semaphore(handle);
+  return semaphore_acquire_for_impl(*resource, true, milliseconds < 0 ? 0 : milliseconds) ? 1 : 0;
+}
+
+void nrq_sem_release(void* handle) {
+  auto resource = find_semaphore(handle);
+  {
+    std::lock_guard<std::mutex> lock(resource->state);
+    if (resource->closing) nrq_runtime_fatal("semaphore.release received a destroyed semaphore");
+    if (resource->count == INT64_MAX)
+      nrq_runtime_fatal("semaphore.release would overflow the permit count");
+    ++resource->count;
+  }
+  resource->changed.notify_one();
+}
+
+int64_t nrq_sem_count(void* handle) {
+  auto resource = find_semaphore(handle);
+  std::lock_guard<std::mutex> lock(resource->state);
+  if (resource->closing) nrq_runtime_fatal("semaphore.count received a destroyed semaphore");
+  return resource->count;
+}
+
+void nrq_sem_destroy(void* handle) {
+  if (!handle) return;
+  auto resource = semaphores.take(handle);
+  if (!resource) nrq_runtime_fatal("semaphore.destroy received an invalid or destroyed semaphore");
+  {
+    std::lock_guard<std::mutex> lock(resource->state);
+    if (resource->closing) nrq_runtime_fatal("semaphore.destroy received an invalid or destroyed semaphore");
+    resource->closing = true;
+  }
+  resource->changed.notify_all();
+}
+
+// ---- Barrier -------------------------------------------------------------
+
+void* nrq_barrier_create(int64_t parties) {
+  if (parties < 1) nrq_runtime_fatal("barrier.create requires at least one party");
+  try {
+    auto resource = std::make_shared<BarrierResource>();
+    resource->parties = parties;
+    return barriers.insert(std::move(resource));
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+int32_t nrq_barrier_wait(void* handle) {
+  auto resource = find_barrier(handle);
+  std::unique_lock<std::mutex> lock(resource->state);
+  if (resource->closing) nrq_runtime_fatal("barrier.wait received a destroyed barrier");
+  const uint64_t generation = resource->generation;
+  ++resource->arrived;
+  if (resource->arrived == resource->parties) {
+    resource->arrived = 0;
+    ++resource->generation;
+    resource->changed.notify_all();
+    return 1;
+  }
+  resource->changed.wait(lock, [&] {
+    return resource->closing || resource->generation != generation;
+  });
+  if (resource->closing) nrq_runtime_fatal("barrier.wait received a destroyed barrier");
+  return 0;
+}
+
+int64_t nrq_barrier_parties(void* handle) {
+  auto resource = find_barrier(handle);
+  std::lock_guard<std::mutex> lock(resource->state);
+  return resource->parties;
+}
+
+void nrq_barrier_destroy(void* handle) {
+  if (!handle) return;
+  auto resource = barriers.take(handle);
+  if (!resource) nrq_runtime_fatal("barrier.destroy received an invalid or destroyed barrier");
+  {
+    std::lock_guard<std::mutex> lock(resource->state);
+    if (resource->arrived != 0)
+      nrq_runtime_fatal("barrier.destroy cannot destroy a barrier with waiting parties");
+    resource->closing = true;
+  }
+  resource->changed.notify_all();
+}
+
+// ---- Once ----------------------------------------------------------------
+
+void* nrq_once_create(void) {
+  try {
+    return once_flags.insert(std::make_shared<OnceResource>());
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+int32_t nrq_once_enter(void* handle) {
+  auto resource = find_once(handle);
+  std::unique_lock<std::mutex> lock(resource->state);
+  if (resource->closing) nrq_runtime_fatal("once.enter received a destroyed once");
+  resource->changed.wait(lock, [&] {
+    return resource->closing || resource->done || !resource->initializing;
+  });
+  if (resource->closing) nrq_runtime_fatal("once.enter received a destroyed once");
+  if (resource->done) return 0;
+  resource->initializing = true;
+  return 1;
+}
+
+void nrq_once_finish(void* handle) {
+  auto resource = find_once(handle);
+  {
+    std::lock_guard<std::mutex> lock(resource->state);
+    if (resource->closing) nrq_runtime_fatal("once.finish received a destroyed once");
+    if (!resource->initializing)
+      nrq_runtime_fatal("once.finish called without a matching successful once.enter");
+    resource->initializing = false;
+    resource->done = true;
+  }
+  resource->changed.notify_all();
+}
+
+int32_t nrq_once_is_done(void* handle) {
+  auto resource = find_once(handle);
+  std::lock_guard<std::mutex> lock(resource->state);
+  return resource->done ? 1 : 0;
+}
+
+void nrq_once_destroy(void* handle) {
+  if (!handle) return;
+  auto resource = once_flags.take(handle);
+  if (!resource) nrq_runtime_fatal("once.destroy received an invalid or destroyed once");
+  {
+    std::lock_guard<std::mutex> lock(resource->state);
+    if (resource->initializing)
+      nrq_runtime_fatal("once.destroy cannot destroy a once while it is initializing");
+    resource->closing = true;
+  }
+  resource->changed.notify_all();
+}
+
+}  // extern "C"

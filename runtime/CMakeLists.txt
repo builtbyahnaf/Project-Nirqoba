@@ -60,7 +60,7 @@ if(WIN32)
     src/string_windows.cpp
     src/array.cpp
     src/ffi.cpp
-    src/sync_windows.cpp
+    src/sync.cpp
     src/thread.cpp
     src/scheduler.cpp
     src/channel.cpp
@@ -86,7 +86,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/posix_errno_win32.cpp
     src/win32_errors_linux.h
     src/string_linux.cpp
-    src/sync_linux.cpp
+    src/sync.cpp
     src/thread.cpp
     src/allocator_linux.cpp
     src/runtime_buffers.h
