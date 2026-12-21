@@ -8,7 +8,10 @@
 
 namespace nirq {
 
-Type substitute_type_variables(const Type& type, const TypeSubstitution& substitution) {
+namespace {
+
+Type substitute_type_impl(const Type& type, const TypeSubstitution& substitution,
+                          const ValueSubstitution& value_substitution) {
   if (!type.is_valid()) return type;
   // A type variable is a bare named type: the parser cannot tell `T` from a struct
   // it has not seen yet, and both reach Sema as a struct type with no arguments and
@@ -22,7 +25,7 @@ Type substitute_type_variables(const Type& type, const TypeSubstitution& substit
     std::vector<Type> new_args;
     new_args.reserve(type.type_arguments().size());
     for (const Type& argument : type.type_arguments())
-      new_args.push_back(substitute_type_variables(argument, substitution));
+      new_args.push_back(substitute_type_impl(argument, substitution, value_substitution));
     // An enum instance carries its kind and payload variants; only a generic
     // spelling waiting for resolution is rebuilt as a placeholder.
     if (type.is_adt())
@@ -33,7 +36,7 @@ Type substitute_type_variables(const Type& type, const TypeSubstitution& substit
       fields.reserve(type.struct_fields().size());
       for (const auto& field : type.struct_fields()) {
         fields.emplace_back(
-            field.first, substitute_type_variables(field.second, substitution));
+            field.first, substitute_type_impl(field.second, substitution, value_substitution));
       }
       return Type::struct_type(type.struct_name(), std::move(fields),
                                type.generic_base_name(), std::move(new_args),
@@ -41,73 +44,95 @@ Type substitute_type_variables(const Type& type, const TypeSubstitution& substit
     }
     return Type::generic_type(type.generic_base_name(), std::move(new_args));
   }
-  if (type.is_array())
-    return Type::array_type(substitute_type_variables(type.element_type(), substitution),
-                            type.array_length());
+  if (type.is_array()) {
+    const Type element = substitute_type_impl(type.element_type(), substitution,
+                                              value_substitution);
+    if (type.is_symbolic_array()) {
+      const auto found = value_substitution.find(type.array_length_symbol());
+      if (found != value_substitution.end() && found->second >= 0)
+        return Type::array_type(element, static_cast<std::size_t>(found->second));
+      return Type::symbolic_array_type(element, type.array_length_symbol());
+    }
+    return Type::array_type(element, type.array_length());
+  }
   if (type.is_dynamic_array())
     return Type::dynamic_array_type(
-        substitute_type_variables(type.element_type(), substitution));
+        substitute_type_impl(type.element_type(), substitution, value_substitution));
   if (type.is_owned_array())
     return Type::owned_array_type(
-        substitute_type_variables(type.element_type(), substitution));
+        substitute_type_impl(type.element_type(), substitution, value_substitution));
   if (type.is_owned_pointer())
     return type.resource_domain().empty()
                ? Type::owned_pointer_type(
-                     substitute_type_variables(type.element_type(), substitution))
+                     substitute_type_impl(type.element_type(), substitution, value_substitution))
                : Type::owned_pointer_type(
-                     substitute_type_variables(type.element_type(), substitution),
+                     substitute_type_impl(type.element_type(), substitution, value_substitution),
                      type.resource_domain());
   if (type.is_shared_pointer())
     return Type::shared_pointer_type(
-        substitute_type_variables(type.element_type(), substitution));
+        substitute_type_impl(type.element_type(), substitution, value_substitution));
   if (type.is_array_view())
     return Type::array_view_type(
-        substitute_type_variables(type.element_type(), substitution));
+        substitute_type_impl(type.element_type(), substitution, value_substitution));
   if (type.is_pointer()) {
-    const Type element = substitute_type_variables(type.element_type(), substitution);
+    const Type element = substitute_type_impl(type.element_type(), substitution, value_substitution);
     return type.is_readonly_reference()
                ? Type::readonly_reference_type(element)
                : Type::pointer_type(element);
   }
   if (type.is_managed_pointer())
     return Type::managed_pointer_type(
-        substitute_type_variables(type.element_type(), substitution));
+        substitute_type_impl(type.element_type(), substitution, value_substitution));
   if (type.is_soa())
-    return Type::soa_type(substitute_type_variables(type.element_type(), substitution));
+    return Type::soa_type(substitute_type_impl(type.element_type(), substitution, value_substitution));
   if (type.is_task())
-    return Type::task_type(substitute_type_variables(type.element_type(), substitution));
+    return Type::task_type(substitute_type_impl(type.element_type(), substitution, value_substitution));
   if (type.is_channel())
-    return Type::channel_type(substitute_type_variables(type.element_type(), substitution));
+    return Type::channel_type(substitute_type_impl(type.element_type(), substitution, value_substitution));
   if (type.is_stream())
-    return Type::stream_type(substitute_type_variables(type.element_type(), substitution));
+    return Type::stream_type(substitute_type_impl(type.element_type(), substitution, value_substitution));
   if (type.is_tuple()) {
     std::vector<Type> elements;
     elements.reserve(type.tuple_elements().size());
     for (const Type& element : type.tuple_elements())
-      elements.push_back(substitute_type_variables(element, substitution));
+      elements.push_back(substitute_type_impl(element, substitution, value_substitution));
     return Type::tuple_type(std::move(elements));
   }
   if (type.is_function() && !type.is_any_function()) {
     std::vector<Type> parameters;
     parameters.reserve(type.function_parameters().size());
     for (const Type& parameter : type.function_parameters())
-      parameters.push_back(substitute_type_variables(parameter, substitution));
+      parameters.push_back(substitute_type_impl(parameter, substitution, value_substitution));
     return Type::function_type(
         std::move(parameters),
-        substitute_type_variables(type.function_return_type(), substitution));
+        substitute_type_impl(type.function_return_type(), substitution, value_substitution));
   }
   return type;
+}
+}  // namespace
+
+Type substitute_type_variables(const Type& type, const TypeSubstitution& substitution) {
+  static const ValueSubstitution kNoValues;
+  return substitute_type_impl(type, substitution, kNoValues);
+}
+
+Type substitute_type_variables(const Type& type, const TypeSubstitution& substitution,
+                               const ValueSubstitution& value_substitution) {
+  return substitute_type_impl(type, substitution, value_substitution);
 }
 
 namespace {
 
-using Substitution = TypeSubstitution;
+struct Substitution {
+  const TypeSubstitution& types;
+  const ValueSubstitution& values;
+};
 
 StmtPtr clone_statement(const Stmt& source, const Substitution& substitution);
 ExprPtr clone_expression(const Expr& source, const Substitution& substitution);
 
 Type clone_type(const Type& type, const Substitution& substitution) {
-  return substitute_type_variables(type, substitution);
+  return substitute_type_impl(type, substitution.types, substitution.values);
 }
 
 std::vector<Parameter> clone_parameters(const std::vector<Parameter>& source,
@@ -268,6 +293,24 @@ std::unique_ptr<CallExpr> clone_call_as_call(const CallExpr& source,
   return std::unique_ptr<CallExpr>(static_cast<CallExpr*>(cloned.release()));
 }
 
+void copy_call_metadata(CallExpr& copy, const CallExpr& source,
+                        const Substitution& substitution) {
+  if (source.has_generic_argument())
+    copy.set_generic_argument(clone_type(source.generic_argument(), substitution));
+  std::vector<Type> type_arguments;
+  type_arguments.reserve(source.type_arguments().size());
+  for (const Type& argument : source.type_arguments())
+    type_arguments.push_back(clone_type(argument, substitution));
+  copy.set_type_arguments(std::move(type_arguments));
+  std::vector<Type> method_type_arguments;
+  method_type_arguments.reserve(source.method_type_arguments().size());
+  for (const Type& argument : source.method_type_arguments())
+    method_type_arguments.push_back(clone_type(argument, substitution));
+  copy.set_method_type_arguments(std::move(method_type_arguments));
+  copy.set_value_arguments(clone_expressions(source.value_arguments(), substitution));
+  copy.set_generic_argument_order(source.generic_argument_order());
+}
+
 ExprPtr clone_expression(const Expr& source, const Substitution& substitution) {
   const SourceLocation& location = source.location();
   switch (source.kind()) {
@@ -348,6 +391,9 @@ ExprPtr clone_expression(const Expr& source, const Substitution& substitution) {
     }
     case Expr::Kind::Name: {
       const auto& name = static_cast<const NameExpr&>(source);
+      const auto found = substitution.values.find(name.name());
+      if (found != substitution.values.end())
+        return std::make_unique<IntegerLiteralExpr>(location, found->second);
       return std::make_unique<NameExpr>(location, name.name());
     }
     case Expr::Kind::Readonly: {
@@ -360,24 +406,17 @@ ExprPtr clone_expression(const Expr& source, const Substitution& substitution) {
       std::vector<ExprPtr> arguments =
           clone_expressions(call.arguments(), substitution);
       if (call.is_indirect_call() && call.callee_expr() != nullptr) {
-        return std::make_unique<CallExpr>(
+        auto copy = std::make_unique<CallExpr>(
             location, clone_expression(*call.callee_expr(), substitution),
             std::move(arguments));
+        copy_call_metadata(*copy, call, substitution);
+        return copy;
       }
       if (call.receiver() != nullptr) {
         auto copy = std::make_unique<CallExpr>(
             location, clone_expression(*call.receiver(), substitution), call.callee(),
             std::move(arguments));
-        std::vector<Type> receiver_type_arguments;
-        receiver_type_arguments.reserve(call.type_arguments().size());
-        for (const Type& argument : call.type_arguments())
-          receiver_type_arguments.push_back(clone_type(argument, substitution));
-        copy->set_type_arguments(std::move(receiver_type_arguments));
-        std::vector<Type> receiver_method_arguments;
-        receiver_method_arguments.reserve(call.method_type_arguments().size());
-        for (const Type& argument : call.method_type_arguments())
-          receiver_method_arguments.push_back(clone_type(argument, substitution));
-        copy->set_method_type_arguments(std::move(receiver_method_arguments));
+        copy_call_metadata(*copy, call, substitution);
         return copy;
       }
       auto copy = std::make_unique<CallExpr>(location, call.callee(),
@@ -385,18 +424,7 @@ ExprPtr clone_expression(const Expr& source, const Substitution& substitution) {
       // `memory.allocate<T>(n)` and `sizeof(T)` carry their type as a generic
       // argument; a call inside a generic body has to substitute it like any other
       // written type, or the instance would allocate a type variable's storage.
-      if (call.has_generic_argument())
-        copy->set_generic_argument(clone_type(call.generic_argument(), substitution));
-      std::vector<Type> type_arguments;
-      type_arguments.reserve(call.type_arguments().size());
-      for (const Type& argument : call.type_arguments())
-        type_arguments.push_back(clone_type(argument, substitution));
-      copy->set_type_arguments(std::move(type_arguments));
-      std::vector<Type> method_type_arguments;
-      method_type_arguments.reserve(call.method_type_arguments().size());
-      for (const Type& argument : call.method_type_arguments())
-        method_type_arguments.push_back(clone_type(argument, substitution));
-      copy->set_method_type_arguments(std::move(method_type_arguments));
+      copy_call_metadata(*copy, call, substitution);
       return copy;
     }
     case Expr::Kind::Unary: {
@@ -658,7 +686,9 @@ StmtPtr clone_statement(const Stmt& source, const Substitution& substitution) {
 
 std::unique_ptr<FunctionDecl> instantiate_generic_function(
     const FunctionDecl& source, std::string instance_name,
-    const TypeSubstitution& substitution) {
+    const TypeSubstitution& type_substitution,
+    const ValueSubstitution& value_substitution) {
+  const Substitution substitution{type_substitution, value_substitution};
   auto instance = std::make_unique<FunctionDecl>(
       clone_type(source.return_type(), substitution), std::move(instance_name),
       clone_parameters(source.parameters(), substitution),
@@ -666,11 +696,19 @@ std::unique_ptr<FunctionDecl> instantiate_generic_function(
       source.location(), source.visibility(), source.returns_shared(),
       source.return_resource_domain(), source.return_borrow_parameter(),
       source.returns_mutable_borrow(), source.is_external());
-  // The copy is concrete: it declares no type variables and carries no bounds, so
-  // every later stage treats it as a function somebody wrote by hand.
+  // The copy is concrete: it declares no type or value variables and carries no
+  // bounds, so every later stage treats it as a function somebody wrote by hand.
   instance->set_async(source.is_async());
   instance->set_comptime(source.is_comptime());
   return instance;
+}
+
+std::unique_ptr<FunctionDecl> instantiate_generic_function(
+    const FunctionDecl& source, std::string instance_name,
+    const TypeSubstitution& substitution) {
+  static const ValueSubstitution kNoValues;
+  return instantiate_generic_function(source, std::move(instance_name), substitution,
+                                      kNoValues);
 }
 
 }  // namespace nirq

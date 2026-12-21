@@ -24,12 +24,18 @@ namespace nirq {
 
 // The concrete type each type variable of one declaration stands for.
 using TypeSubstitution = std::unordered_map<std::string, Type>;
+// The compile-time integer value each value parameter of one declaration stands
+// for (`const N: int`). Values are substituted into expressions and into the
+// symbolic lengths of fixed arrays such as `T[N]`.
+using ValueSubstitution = std::unordered_map<std::string, long long>;
 
 // Replaces every type variable named by `substitution` with its concrete type,
 // through pointers, arrays, containers, tuples, function types and generic
 // arguments. A type variable is spelled as a bare named type (`T`), which is what
 // the parser produces for an identifier that is not a keyword at that point.
 Type substitute_type_variables(const Type& type, const TypeSubstitution& substitution);
+Type substitute_type_variables(const Type& type, const TypeSubstitution& substitution,
+                               const ValueSubstitution& value_substitution);
 
 // Copies `source` as an ordinary function named `instance_name`: parameters,
 // return type, local annotations, casts, constructed aggregates, closure
@@ -40,5 +46,9 @@ Type substitute_type_variables(const Type& type, const TypeSubstitution& substit
 std::unique_ptr<FunctionDecl> instantiate_generic_function(
     const FunctionDecl& source, std::string instance_name,
     const TypeSubstitution& substitution);
+std::unique_ptr<FunctionDecl> instantiate_generic_function(
+    const FunctionDecl& source, std::string instance_name,
+    const TypeSubstitution& substitution,
+    const ValueSubstitution& value_substitution);
 
 }  // namespace nirq
