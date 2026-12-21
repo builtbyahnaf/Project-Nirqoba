@@ -1,0 +1,100 @@
+{
+  "compiler": "D:\\Actual Project Files\\Project Nirqoba\\build\\msvc-dev\\bin\\nirqoba.exe",
+  "version": "1.035-beta",
+  "optimization": "-O2",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "timer": "time.cycles() around the language workload only",
+  "runs": 7,
+  "workload": {
+    "iterations": 500000,
+    "nested_iterations": 200000,
+    "dense_literals": 8,
+    "range_modulus": 32
+  },
+  "metrics": {
+    "switch_dense_cycles": {
+      "median_cycles": 271975,
+      "min_cycles": 261621,
+      "max_cycles": 281618,
+      "samples": [
+        281618,
+        278427,
+        278321,
+        271975,
+        261621,
+        261737,
+        263716
+      ]
+    },
+    "match_range_or_cycles": {
+      "median_cycles": 1502391,
+      "min_cycles": 1428121,
+      "max_cycles": 1517689,
+      "samples": [
+        1496269,
+        1502391,
+        1504894,
+        1510448,
+        1517689,
+        1428121,
+        1487202
+      ]
+    },
+    "match_nested_adt_cycles": {
+      "median_cycles": 111345,
+      "min_cycles": 110817,
+      "max_cycles": 112332,
+      "samples": [
+        111232,
+        111056,
+        111465,
+        111345,
+        111715,
+        110817,
+        112332
+      ]
+    },
+    "destructure_struct_cycles": {
+      "median_cycles": 170824,
+      "min_cycles": 166873,
+      "max_cycles": 171135,
+      "samples": [
+        171036,
+        171135,
+        170824,
+        170796,
+        170647,
+        166873,
+        171110
+      ]
+    },
+    "aggregate_match_cycles": {
+      "median_cycles": 170678,
+      "min_cycles": 168527,
+      "max_cycles": 172837,
+      "samples": [
+        172553,
+        170930,
+        170178,
+        170678,
+        172837,
+        168527,
+        170584
+      ]
+    }
+  },
+  "cycles_per_iteration": {
+    "switch_dense": 0.544,
+    "match_range_or": 3.0048,
+    "match_nested_adt": 0.5567,
+    "destructure_struct": 0.3416,
+    "aggregate_match": 0.3414
+  },
+  "ratios": {
+    "range_vs_dense": 5.524,
+    "nested_vs_dense": 1.0235,
+    "destructure_vs_dense": 0.6281,
+    "aggregate_vs_dense": 0.6276
+  },
+  "checksum": 226021625000
+}
