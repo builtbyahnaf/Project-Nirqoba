@@ -1,0 +1,73 @@
+{
+  "compiler": "D:\\Actual Project Files\\Project Nirqoba\\build\\msvc-dev\\bin\\nirqoba.exe",
+  "version": "1.039-beta",
+  "optimization": "-O2",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "timer": "time.perf_counter() around each compiler invocation; time.cycles() around the runtime loop",
+  "runs": 7,
+  "workload": {
+    "iterations": 500000,
+    "table_size": 64,
+    "generated_tables": 2,
+    "compile_repetitions_per_source": 7,
+    "runtime_runs": 7
+  },
+  "compile_time": {
+    "comptime_main": {
+      "median_ms": 222.42,
+      "min_ms": 211.773,
+      "max_ms": 227.32,
+      "samples_ms": [
+        211.773,
+        222.328,
+        224.725,
+        222.42,
+        222.452,
+        227.32,
+        219.365
+      ]
+    },
+    "ordinary_baseline": {
+      "median_ms": 205.746,
+      "min_ms": 201.054,
+      "max_ms": 220.543,
+      "samples_ms": [
+        205.174,
+        205.358,
+        201.054,
+        217.052,
+        220.099,
+        220.543,
+        205.746
+      ]
+    },
+    "delta_median_ms": 16.674,
+    "ratio": 1.081
+  },
+  "metrics": {
+    "folded_table_lookup_cycles": {
+      "median_cycles": 32917795,
+      "min_cycles": 29900731,
+      "max_cycles": 33841819,
+      "samples": [
+        29900731,
+        32917795,
+        32316474,
+        33841819,
+        33057291,
+        32981562,
+        31290196
+      ]
+    }
+  },
+  "deterministic_output": {
+    "iterations": 500000,
+    "table_size": 64,
+    "table_sum": 2035311,
+    "table_evens": 27,
+    "int_size": 8
+  },
+  "checksum": 668786,
+  "baseline_checksum": 668786,
+  "checksum_match": true
+}
