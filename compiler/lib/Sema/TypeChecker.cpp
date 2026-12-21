@@ -1803,221 +1803,6 @@ const ConstInfo* TypeChecker::find_const(const std::string& name) const {
   return it != consts_.end() ? &it->second : nullptr;
 }
 
-bool TypeChecker::evaluate_const_expr(const Expr& expr,
-                                       const Type& expected_type,
-                                       FoldedConstant& out) {
-  switch (expr.kind()) {
-    case Expr::Kind::IntegerLiteral: {
-      const auto& lit = static_cast<const IntegerLiteralExpr&>(expr);
-      if (lit.is_null_pointer() || !expected_type.is_integer()) return false;
-      if (!lit.suffix().empty()) {
-        Type suffix_type = Type::error();
-        if (lit.suffix() == "i8") suffix_type = Type::i8_type();
-        else if (lit.suffix() == "i16") suffix_type = Type::i16_type();
-        else if (lit.suffix() == "i32") suffix_type = Type::i32_type();
-        else if (lit.suffix() == "i64") suffix_type = Type::i64_type();
-        else if (lit.suffix() == "u8") suffix_type = Type::u8_type();
-        else if (lit.suffix() == "u16") suffix_type = Type::u16_type();
-        else if (lit.suffix() == "u32") suffix_type = Type::u32_type();
-        else if (lit.suffix() == "u64") suffix_type = Type::u64_type();
-        if (suffix_type.is_valid() && suffix_type != expected_type) return false;
-      }
-      out.kind = FoldedConstant::Kind::Int;
-      out.int_value = lit.value();
-      return true;
-    }
-    case Expr::Kind::FloatLiteral: {
-      const auto& lit = static_cast<const FloatLiteralExpr&>(expr);
-      if (!expected_type.is_float()) return false;
-      if (!lit.suffix().empty()) {
-        Type suffix_type = lit.suffix() == "f32" ? Type::f32_type() : Type::f64_type();
-        if (suffix_type != expected_type) return false;
-      }
-      out.kind = FoldedConstant::Kind::Float;
-      out.float_value = lit.value();
-      return true;
-    }
-    case Expr::Kind::BoolLiteral: {
-      if (!expected_type.is_bool()) return false;
-      out.kind = FoldedConstant::Kind::Bool;
-      out.bool_value = static_cast<const BoolLiteralExpr&>(expr).value();
-      return true;
-    }
-    case Expr::Kind::CharLiteral: {
-      if (!expected_type.is_char()) return false;
-      out.kind = FoldedConstant::Kind::Char;
-      out.char_value = static_cast<const CharLiteralExpr&>(expr).value();
-      return true;
-    }
-    case Expr::Kind::StringLiteral: {
-      if (!expected_type.is_string() || expected_type.is_owned_string()) return false;
-      out.kind = FoldedConstant::Kind::String;
-      out.string_value = static_cast<const StringLiteralExpr&>(expr).value();
-      return true;
-    }
-    case Expr::Kind::Name: {
-      const auto& name = static_cast<const NameExpr&>(expr);
-      const ConstInfo* ref = find_const(name.name());
-      if (!ref || ref->type != expected_type) return false;
-      out = ref->value;
-      return out.is_valid();
-    }
-    case Expr::Kind::MemberAccess: {
-      const auto& mem = static_cast<const MemberAccessExpr&>(expr);
-      if (mem.is_tuple_access() || mem.base().kind() != Expr::Kind::Name) return false;
-      const std::string& base_name = static_cast<const NameExpr&>(mem.base()).name();
-      if (const EnumInfo* info = find_enum(base_name)) {
-        if (!expected_type.is_integer()) return false;
-        if (expected_type.is_enum() && expected_type.enum_name() != info->name) return false;
-        for (const auto& variant : info->variants) {
-          if (variant.first == mem.member()) {
-            out.kind = FoldedConstant::Kind::Int;
-            out.int_value = variant.second;
-            return true;
-          }
-        }
-        return false;
-      }
-      if (const ConstInfo* ref = find_const(base_name + "." + mem.member())) {
-        if (ref->type != expected_type) return false;
-        out = ref->value;
-        return out.is_valid();
-      }
-      return false;
-    }
-    case Expr::Kind::Unary: {
-      const auto& unary = static_cast<const UnaryExpr&>(expr);
-      FoldedConstant operand;
-      if (!evaluate_const_expr(unary.operand(), expected_type, operand)) return false;
-      switch (unary.op()) {
-        case UnaryOp::Plus:
-          if (operand.kind != FoldedConstant::Kind::Int &&
-              operand.kind != FoldedConstant::Kind::Float) return false;
-          out = operand;
-          return true;
-        case UnaryOp::Negate:
-          if (operand.kind == FoldedConstant::Kind::Int) {
-            out = operand;
-            out.int_value = -operand.int_value;
-            return true;
-          }
-          if (operand.kind == FoldedConstant::Kind::Float) {
-            out = operand;
-            out.float_value = -operand.float_value;
-            return true;
-          }
-          return false;
-        case UnaryOp::LogicalNot:
-          if (operand.kind != FoldedConstant::Kind::Bool) return false;
-          out = operand;
-          out.bool_value = !operand.bool_value;
-          return true;
-        case UnaryOp::BitwiseNot:
-          if (operand.kind != FoldedConstant::Kind::Int) return false;
-          out = operand;
-          out.int_value = ~operand.int_value;
-          return true;
-        default:
-          return false;
-      }
-    }
-    case Expr::Kind::Binary: {
-      const auto& bin = static_cast<const BinaryExpr&>(expr);
-      FoldedConstant lhs, rhs;
-      if (!evaluate_const_expr(bin.lhs(), expected_type, lhs)) return false;
-      if (!evaluate_const_expr(bin.rhs(), expected_type, rhs)) return false;
-      if (lhs.kind == FoldedConstant::Kind::Int && rhs.kind == FoldedConstant::Kind::Int) {
-        out.kind = FoldedConstant::Kind::Int;
-        switch (bin.op()) {
-          case BinaryOp::Add: out.int_value = lhs.int_value + rhs.int_value; return true;
-          case BinaryOp::Subtract: out.int_value = lhs.int_value - rhs.int_value; return true;
-          case BinaryOp::Multiply: out.int_value = lhs.int_value * rhs.int_value; return true;
-          case BinaryOp::Divide:
-            if (rhs.int_value == 0) return false;
-            out.int_value = lhs.int_value / rhs.int_value;
-            return true;
-          case BinaryOp::Remainder:
-            if (rhs.int_value == 0) return false;
-            out.int_value = lhs.int_value % rhs.int_value;
-            return true;
-          case BinaryOp::BitwiseAnd: out.int_value = lhs.int_value & rhs.int_value; return true;
-          case BinaryOp::BitwiseOr: out.int_value = lhs.int_value | rhs.int_value; return true;
-          case BinaryOp::BitwiseXor: out.int_value = lhs.int_value ^ rhs.int_value; return true;
-          case BinaryOp::ShiftLeft: out.int_value = lhs.int_value << rhs.int_value; return true;
-          case BinaryOp::ShiftRight: out.int_value = lhs.int_value >> rhs.int_value; return true;
-          default: return false;
-        }
-      }
-      if (lhs.kind == FoldedConstant::Kind::Float && rhs.kind == FoldedConstant::Kind::Float) {
-        out.kind = FoldedConstant::Kind::Float;
-        switch (bin.op()) {
-          case BinaryOp::Add: out.float_value = lhs.float_value + rhs.float_value; return true;
-          case BinaryOp::Subtract: out.float_value = lhs.float_value - rhs.float_value; return true;
-          case BinaryOp::Multiply: out.float_value = lhs.float_value * rhs.float_value; return true;
-          case BinaryOp::Divide:
-            if (rhs.float_value == 0.0) return false;
-            out.float_value = lhs.float_value / rhs.float_value;
-            return true;
-          default: return false;
-        }
-      }
-      if (lhs.kind == FoldedConstant::Kind::Bool && rhs.kind == FoldedConstant::Kind::Bool) {
-        out.kind = FoldedConstant::Kind::Bool;
-        switch (bin.op()) {
-          case BinaryOp::LogicalAnd: out.bool_value = lhs.bool_value && rhs.bool_value; return true;
-          case BinaryOp::LogicalOr: out.bool_value = lhs.bool_value || rhs.bool_value; return true;
-          default: return false;
-        }
-      }
-      return false;
-    }
-    default:
-      return false;
-  }
-}
-
-void TypeChecker::register_consts(Program& program, bool register_bare) {
-  for (const auto& decl : program.consts()) {
-    const Type resolved = resolve_aggregate_type(decl->type());
-    decl->set_type(resolved);
-    const bool valid_const_type =
-        resolved.is_integer() || resolved.is_float() || resolved.is_bool() ||
-        resolved.is_char() || (resolved.is_string() && !resolved.is_owned_string());
-    if (!valid_const_type) {
-      diagnostics_.error(
-          diag::kTypeMismatch, decl->location(),
-          "module-level 'const' requires a scalar or 'string' type, not '" +
-              resolved.to_string() + "'");
-      continue;
-    }
-    FoldedConstant folded;
-    if (!evaluate_const_expr(decl->value(), resolved, folded)) {
-      diagnostics_.error(
-          diag::kTypeMismatch, decl->value().location(),
-          "module-level 'const' '" + decl->name() +
-              "' must be initialized with a compile-time constant of type '" +
-              resolved.to_string() + "'");
-      continue;
-    }
-    ConstInfo info;
-    info.name = decl->name();
-    info.type = resolved;
-    info.value = std::move(folded);
-    info.location = decl->location();
-    info.module_name = current_module_;
-    info.visibility = decl->visibility();
-
-    const std::string key =
-        current_module_.empty() ? decl->name() : current_module_ + "." + decl->name();
-    if (!consts_.emplace(key, info).second) {
-      diagnostics_.error(diag::kDuplicateName, decl->location(),
-                         "constant '" + decl->name() + "' is already defined");
-    } else if (register_bare && key != decl->name()) {
-      consts_.emplace(decl->name(), std::move(info));
-    }
-  }
-}
-
 std::string TypeChecker::canonical_struct_name(const StructInfo& info) const {
   if (info.module_name.empty() || info.module_name == entry_module_) {
     return info.name;
@@ -2269,7 +2054,6 @@ bool TypeChecker::check(Program& program) {
   // Enums first: a field or a parameter may name one, and the type it resolves to
   // has to be the enum rather than a struct that no declaration introduced.
   register_enums(program, /*register_bare=*/true);
-  register_consts(program, /*register_bare=*/true);
   register_classes(program, /*register_bare=*/true);
   register_interfaces(program);
   register_async_links(program, /*register_bare=*/true);
@@ -2330,6 +2114,10 @@ bool TypeChecker::check(Program& program) {
 
   resolve_non_generic_adts(program, current_module_, /*register_bare=*/true);
 
+  // Module constants are declared after structs and ADTs exist, then evaluated
+  // after function signatures so initializers can call comptime functions.
+  declare_consts_in_module(program, /*register_bare=*/true);
+
   for (const auto& decl : program.structs()) {
     if (!decl->type_parameters().empty()) continue;
     validate_struct_field_contracts(decl->fields(), diagnostics_, decl->is_repr_c());
@@ -2384,6 +2172,8 @@ bool TypeChecker::check(Program& program) {
     sig.returns_mutable_borrow = function->returns_mutable_borrow();
     sig.is_external = function->is_external();
     sig.is_variadic = function->is_external() && function->is_variadic();
+    sig.is_comptime = function->is_comptime();
+    sig.declaration = function.get();
     sig.calling_convention = function->calling_convention();
     for (const Parameter& param : function->parameters()) {
       sig.parameter_borrowed.push_back(param.borrowed);
@@ -2419,6 +2209,11 @@ bool TypeChecker::check(Program& program) {
       main_function = function.get();
     }
   }
+
+  // Every constant initializer and module-scope assertion sees the complete
+  // struct and function-signature catalogs at this point.
+  evaluate_pending_consts();
+  evaluate_static_asserts(program);
 
   // Entry point validation.
   if (main_count == 0) {
@@ -2663,7 +2458,6 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     if (!unit || !unit->ast) continue;
     current_module_ = unit->name;
     register_enums(*unit->ast, unit.get() == entry_unit);
-    register_consts(*unit->ast, unit.get() == entry_unit);
     register_classes(*unit->ast, unit.get() == entry_unit);
     register_interfaces(*unit->ast);
     register_async_links(*unit->ast, unit.get() == entry_unit);
@@ -2683,6 +2477,14 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
                              "borrowed array views cannot be stored in aggregates");
       }
     }
+  }
+
+  // Module constants are declared once every module's structs and ADTs exist;
+  // their initializers run after all function signatures are registered.
+  for (const auto& unit : modules) {
+    if (!unit || !unit->ast) continue;
+    current_module_ = unit->name;
+    declare_consts_in_module(*unit->ast, unit.get() == entry_unit);
   }
 
   // Register per-module import bindings before `check_impls` and declaration
@@ -2801,6 +2603,8 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
               sig.returns_mutable_borrow = function->returns_mutable_borrow();
         sig.is_external = function->is_external();
         sig.is_variadic = function->is_external() && function->is_variadic();
+        sig.is_comptime = function->is_comptime();
+        sig.declaration = function.get();
         sig.calling_convention = function->calling_convention();
         for (const Parameter& param : function->parameters()) {
         sig.parameter_borrowed.push_back(param.borrowed);
@@ -2843,6 +2647,10 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
       }
     }
   }
+
+  // All signatures exist, so constant initializers can now be evaluated across
+  // modules; selective imports below copy their finished values.
+  evaluate_pending_consts();
 
   // Pass 2: apply selective imports. Aliased module imports are already bound
   // per-importing-module in `module_import_bindings_`.
@@ -2963,6 +2771,14 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     }
   }
 
+  // Module-scope compile-time assertions see finalized imports and constants.
+  for (const auto& unit : modules) {
+    if (!unit || !unit->ast) continue;
+    current_module_ = unit->name;
+    checked_module_ = unit->name;
+    evaluate_static_asserts(*unit->ast);
+  }
+
   // Entry point validation.
   if (main_count == 0) {
     diagnostics_.error(diag::kMissingMain, SourceLocation{},
@@ -3051,6 +2867,7 @@ void TypeChecker::check_function(FunctionDecl& function) {
   // A foreign declaration has no body. Its parameters are a C ABI, not a
   // Nirqoba scope, so there is no scope to open and no cleanup to prove.
   if (function.is_external()) return;
+  checking_comptime_function_ = function.is_comptime();
   if (function.return_type().is_readonly_reference()) {
     diagnostics_.error(
         diag::kTypeMismatch, function.location(),
@@ -11290,6 +11107,7 @@ TypeChecker::FunctionStateSnapshot TypeChecker::capture_function_state() const {
   state.enclosing_frames = enclosing_frames_;
   state.active_closures = active_closures_;
   state.current_module = current_module_;
+  state.checking_comptime_function = checking_comptime_function_;
   return state;
 }
 
@@ -11326,6 +11144,7 @@ void TypeChecker::restore_function_state(FunctionStateSnapshot& state) {
   enclosing_frames_ = std::move(state.enclosing_frames);
   active_closures_ = std::move(state.active_closures);
   current_module_ = std::move(state.current_module);
+  checking_comptime_function_ = state.checking_comptime_function;
 }
 
 Type TypeChecker::check_array_literal(ArrayLiteralExpr& expr) {
@@ -13014,6 +12833,60 @@ Type TypeChecker::check_call(CallExpr& call) {
   if (call.callee_expr() != nullptr) {
     return check_indirect_call(call);
   }
+  // `static_assert(condition, "message")`: evaluated while checking, producing
+  // no run-time call. Statement form arrives here as an ordinary call.
+  if (call.callee() == "static_assert") {
+    check_static_assert_call(call);
+    return Type::void_type();
+  }
+  // Type-introspection builtins are constants: `sizeof(T)`, `alignof(T)`,
+  // `type_name(T)`, and the `is_*_type(T)` predicates.
+  {
+    const std::string& callee = call.callee();
+    const bool introspection =
+        callee == "sizeof" || callee == "alignof" || callee == "type_name" ||
+        callee == "is_integer_type" || callee == "is_float_type" ||
+        callee == "is_bool_type" || callee == "is_pointer_type" ||
+        callee == "is_array_type" || callee == "is_struct_type" ||
+        callee == "is_enum_type" || callee == "is_unsigned_type";
+    if (introspection) {
+      if (!check_comptime_introspection(call)) return Type::error();
+      if (callee == "type_name") return Type::string_type();
+      if (callee.rfind("is_", 0) == 0) return Type::bool_type();
+      return Type::int_type();
+    }
+  }
+  // Compile-time functions are not callable at run time and may only call other
+  // comptime functions or pure compile-time builtins. Enforce that boundary
+  // before any runtime builtin dispatch runs.
+  if (checking_comptime_function_) {
+    const std::string& callee = call.callee();
+    const bool pure_builtin =
+        callee == "static_assert" || callee == "sizeof" || callee == "alignof" ||
+        callee == "type_name" || callee == "is_integer_type" ||
+        callee == "is_float_type" || callee == "is_bool_type" ||
+        callee == "is_pointer_type" || callee == "is_array_type" ||
+        callee == "is_struct_type" || callee == "is_enum_type" ||
+        callee == "is_unsigned_type";
+    bool enum_constructor = false;
+    if (const std::size_t dot = callee.rfind('.'); dot != std::string::npos) {
+      const std::string prefix = callee.substr(0, dot);
+      enum_constructor = find_adt(prefix) != nullptr ||
+                         find_enum(prefix) != nullptr ||
+                         find_generic_enum(prefix) != nullptr;
+    }
+    const FunctionSignature* callee_sig = find_function(callee);
+    const bool user_comptime = callee_sig != nullptr && callee_sig->is_comptime;
+    if (!pure_builtin && !enum_constructor && !user_comptime) {
+      diagnostics_.error(
+          diag::kTypeMismatch, call.location(),
+          "comptime function may only call comptime functions and compile-time "
+          "builtins, not '" + callee + "'");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::error();
+    }
+  }
   // A call written on a bare working binding arrives as a dotted callee
   // (`w.commit`). Split the head off and resolve it to the tracked working
   // operations before ordinary method/function lookup sees it.
@@ -13945,48 +13818,6 @@ Type TypeChecker::check_call(CallExpr& call) {
                          "not '" + member + "'");
       return Type::error();
     }
-  }
-
-  // `sizeof(T)` is a byte count computed from the layout, so it is a constant
-  // expression: nothing about it is evaluated at run time. The written type is a
-  // name; it is resolved here so that a struct arrives at the lowering with its
-  // fields, which is what makes a padded struct measure its padded size rather
-  // than a guess. Types whose size is not a fixed property of the declaration
-  // (text, views, containers) are rejected instead of reporting a storage size a
-  // program would then allocate.
-  if (call.callee() == "sizeof") {
-    if (!call.has_generic_argument()) {
-      diagnostics_.error(diag::kTypeMismatch, call.location(),
-                         "'sizeof' takes a type: write 'sizeof(T)'");
-      return Type::error();
-    }
-    const Type measured = resolve_aggregate_type(call.generic_argument());
-    if (!measured.is_valid()) {
-      diagnostics_.error(diag::kTypeMismatch, call.location(),
-                         "'sizeof' was given a type it cannot measure");
-      return Type::error();
-    }
-    // A fixed array has a fixed layout: its element's size times its length,
-    // and a sub-byte element packs densely, so `sizeof(int4[4])` is two bytes.
-    if (measured.is_array()) {
-      const Type element = measured.element_type();
-      const bool fixed_element = element.is_struct() || element.is_tuple() ||
-                                 element.byte_size() != 0;
-      if (!fixed_element) {
-        diagnostics_.error(diag::kTypeMismatch, call.location(),
-                           "'sizeof' needs a type with a fixed layout, found " +
-                               measured.to_string());
-        return Type::error();
-      }
-    } else if (measured.is_array_view() || measured.is_soa() ||
-               measured.is_dynamic_array()) {
-      diagnostics_.error(diag::kTypeMismatch, call.location(),
-                         "'sizeof' needs a type with a fixed layout, found " +
-                             measured.to_string());
-      return Type::error();
-    }
-    const_cast<CallExpr&>(call).set_generic_argument(measured);
-    return Type::int_type();
   }
 
   // The only way to obtain a dynamic array. It starts empty: capacity 0 is the
@@ -16942,6 +16773,11 @@ Type TypeChecker::check_call(CallExpr& call) {
   }
 
   const FunctionSignature& sig = *resolved;
+  if (sig.is_comptime && !checking_comptime_function_) {
+    diagnostics_.error(diag::kTypeMismatch, call.location(),
+                       "comptime function '" + call.callee() +
+                           "' cannot be called at run time");
+  }
   if (!current_module_.empty() && !sig.module_name.empty() &&
       current_module_ != sig.module_name && sig.visibility == Visibility::Private) {
     diagnostics_.error(diag::kPrivateAccessViolation, call.location(),

@@ -94,6 +94,7 @@ add_library(nirqoba_compiler_lib STATIC
   lib/Sema/SymbolTable.cpp
   lib/Sema/GenericInstantiation.cpp
   lib/Sema/TypeChecker.cpp
+  lib/Sema/Comptime.cpp
 
   # TIR
   lib/TIR/IR.cpp

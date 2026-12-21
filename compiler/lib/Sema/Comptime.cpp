@@ -1,0 +1,1952 @@
+// Compile-time evaluation: comptime function execution, constant folding of
+// aggregate values, type introspection and static assertions.
+//
+// The evaluator is a small, deterministic interpreter over the checked AST. It
+// has no access to the host file system, process environment, clock or random
+// sources, and every loop iteration and call spends a bounded budget so a
+// non-terminating program is reported instead of hanging the compiler.
+
+#include "nirqoba/Sema/TypeChecker.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "nirqoba/Lowering/DataLayout.h"
+
+namespace nirq {
+
+namespace {
+
+// Evaluation budgets. Chosen to let ordinary compile-time construction,
+// tables and loops finish comfortably while stopping a runaway interpreter in
+// a fraction of a second.
+constexpr long long kMaxSteps = 200000;
+constexpr long long kMaxNodes = 100000;
+constexpr int kMaxCallDepth = 64;
+constexpr std::size_t kMaxElements = 1024;
+
+bool is_introspection_builtin(const std::string& name) {
+  return name == "sizeof" || name == "alignof" || name == "type_name" ||
+         name == "is_integer_type" || name == "is_float_type" ||
+         name == "is_bool_type" || name == "is_pointer_type" ||
+         name == "is_array_type" || name == "is_struct_type" ||
+         name == "is_enum_type" || name == "is_unsigned_type";
+}
+
+// A type whose storage size and alignment are fixed properties of the
+// declaration. Direct uses of `sizeof`/`alignof` reject container handles
+// (views, SoA, dynamic arrays) the same way the runtime allocator helpers do:
+// they have no source-level byte size to hand out as an allocation size.
+// Stored inside another aggregate their header still occupies its known bytes,
+// so the aggregate keeps a fixed layout. Strings and pointers are 8-byte
+// values and stay measurable.
+bool has_fixed_layout(const Type& type, bool nested = false, int depth = 0) {
+  if (depth > 64 || !type.is_valid()) return false;
+  if (type.is_array_view() || type.is_soa() || type.is_dynamic_array())
+    return nested;
+  if (type.is_string() || type.is_pointer() || type.is_managed_pointer())
+    return true;
+  if (type.is_array()) {
+    if (type.array_length() > 1000000) return false;
+    return has_fixed_layout(type.element_type(), true, depth + 1);
+  }
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements()) {
+      if (!has_fixed_layout(element, true, depth + 1)) return false;
+    }
+    return true;
+  }
+  if (type.is_struct()) {
+    for (const auto& field : type.struct_fields()) {
+      if (!has_fixed_layout(field.second, true, depth + 1)) return false;
+    }
+    return true;
+  }
+  if (type.is_adt()) {
+    for (const AdtVariant& variant : type.adt_variants()) {
+      for (const Type& payload : variant.payload_types) {
+        if (!has_fixed_layout(payload, true, depth + 1)) return false;
+      }
+    }
+    return true;
+  }
+  return type.byte_size() != 0 || type.is_function() || type.is_task() ||
+         type.is_channel() || type.is_stream() || type.is_owned_array();
+}
+
+// Computes the value of one type-introspection builtin for an already
+// resolved type. Shared by Sema (which validates the written type) and the
+// evaluator (which folds the same expression inside a comptime initializer).
+bool compute_introspection(const std::string& callee, const Type& measured,
+                           FoldedConstant& out, std::string& error) {
+  if (callee == "type_name") {
+    out = FoldedConstant{};
+    out.kind = FoldedConstant::Kind::String;
+    out.string_value = measured.to_string();
+    return true;
+  }
+  if (callee == "sizeof" || callee == "alignof") {
+    if (!measured.is_valid() || measured.is_void() ||
+        !has_fixed_layout(measured)) {
+      error = "'" + callee +
+              "' needs a type with a fixed layout, found " +
+              measured.to_string();
+      return false;
+    }
+    const uint64_t value =
+        callee == "sizeof" ? nirq::type_size(measured)
+                           : nirq::type_alignment(measured);
+    out = FoldedConstant{};
+    out.kind = FoldedConstant::Kind::Int;
+    out.int_value = static_cast<long long>(value);
+    return true;
+  }
+  bool result = false;
+  if (callee == "is_integer_type") {
+    result = measured.is_integer() && !measured.is_enum();
+  } else if (callee == "is_float_type") {
+    result = measured.is_float();
+  } else if (callee == "is_bool_type") {
+    result = measured.is_bool();
+  } else if (callee == "is_pointer_type") {
+    result = measured.is_pointer() || measured.is_managed_pointer();
+  } else if (callee == "is_array_type") {
+    result = measured.is_array();
+  } else if (callee == "is_struct_type") {
+    result = measured.is_struct();
+  } else if (callee == "is_enum_type") {
+    result = measured.is_enum() || measured.is_adt();
+  } else if (callee == "is_unsigned_type") {
+    result = measured.is_unsigned_integer();
+  } else {
+    error = "unknown compile-time builtin '" + callee + "'";
+    return false;
+  }
+  out = FoldedConstant{};
+  out.kind = FoldedConstant::Kind::Bool;
+  out.bool_value = result;
+  return true;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// TypeChecker::ComptimeEvaluator
+// ---------------------------------------------------------------------------
+
+class TypeChecker::ComptimeEvaluator {
+ public:
+  explicit ComptimeEvaluator(TypeChecker& checker) : checker_(checker) {}
+
+  bool evaluate_expression(const Expr& expr, const Type& expected,
+                           FoldedConstant& out) {
+    Value value;
+    if (!eval_expr(expr, expected, value)) return false;
+    if (!assignable(expected, value.type)) {
+      error_ = "expected a value of type '" + expected.to_string() +
+               "', found '" + value.type.to_string() + "'";
+      return false;
+    }
+    out = value.constant;
+    return true;
+  }
+
+  const std::string& error() const { return error_; }
+
+ private:
+  struct Value {
+    Type type;
+    FoldedConstant constant;
+  };
+
+  struct Local {
+    Value value;
+    bool assignable = false;
+  };
+
+  struct Flow {
+    enum class Kind { Normal, Break, Continue, Return };
+    Kind kind = Kind::Normal;
+    Value value;
+  };
+
+  TypeChecker& checker_;
+  std::string error_;
+  long long steps_ = 0;
+  long long nodes_ = 0;
+  int call_depth_ = 0;
+  int loop_depth_ = 0;
+  std::vector<std::unordered_map<std::string, Local>> scopes_;
+  std::vector<Type> return_types_;
+
+  bool charge_node() {
+    if (++nodes_ > kMaxNodes) {
+      error_ = "compile-time evaluation exceeded the expression limit (" +
+               std::to_string(kMaxNodes) + ")";
+      return false;
+    }
+    return charge_step();
+  }
+
+  bool charge_step() {
+    if (++steps_ > kMaxSteps) {
+      error_ = "compile-time evaluation exceeded the step limit (" +
+               std::to_string(kMaxSteps) + ")";
+      return false;
+    }
+    return true;
+  }
+
+  bool fail(std::string message) {
+    if (error_.empty()) error_ = std::move(message);
+    return false;
+  }
+
+  // -- type classification helpers -----------------------------------------
+
+  bool assignable(const Type& target, const Type& value) const {
+    if (!target.is_valid()) return true;
+    if (!value.is_valid()) return false;
+    return target == value;
+  }
+
+  bool is_scalar(const Type& type) const {
+    return type.is_integer() || type.is_float() || type.is_bool() ||
+           type.is_char() || type.is_string();
+  }
+
+  Value make_int(long long value, const Type& type,
+                 FoldedConstant::Kind kind = FoldedConstant::Kind::Int) {
+    Value out;
+    out.type = type.is_valid() ? type : Type::int_type();
+    out.constant.kind = kind;
+    out.constant.int_value = value;
+    return out;
+  }
+
+  // -- local environment ----------------------------------------------------
+
+  Local* lookup_local_mut(const std::string& name) {
+    for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
+      auto found = it->find(name);
+      if (found != it->end()) return &found->second;
+    }
+    return nullptr;
+  }
+
+  bool declare_local(const std::string& name, const Value& value,
+                     bool assignable_flag) {
+    if (scopes_.empty()) {
+      error_ = "internal: no compile-time scope";
+      return false;
+    }
+    auto& scope = scopes_.back();
+    if (scope.find(name) != scope.end()) {
+      error_ = "compile-time variable '" + name + "' is already declared";
+      return false;
+    }
+    Local local;
+    local.value = value;
+    local.assignable = assignable_flag;
+    scope.emplace(name, std::move(local));
+    return true;
+  }
+
+  // -- constant catalog access ---------------------------------------------
+
+  bool lookup_const(const ConstInfo* info, Value& out) {
+    if (info == nullptr) return fail("unknown compile-time constant");
+    const std::string key = info->module_name.empty()
+                                ? info->name
+                                : info->module_name + "." + info->name;
+    if (!checker_.ensure_const_evaluated(key)) {
+      return fail("constant '" + info->name +
+                  "' could not be evaluated at compile time");
+    }
+    const auto stored = checker_.consts_.find(key);
+    if (stored == checker_.consts_.end() ||
+        !stored->second.value.is_valid()) {
+      return fail("constant '" + info->name + "' has no compile-time value");
+    }
+    out.type = stored->second.type;
+    out.constant = stored->second.value;
+    return true;
+  }
+
+  // -- structural equality --------------------------------------------------
+
+  bool deep_equal(const FoldedConstant& lhs, const FoldedConstant& rhs) const {
+    if (lhs.kind != rhs.kind) return false;
+    switch (lhs.kind) {
+      case FoldedConstant::Kind::None:
+        return true;
+      case FoldedConstant::Kind::Int:
+        return lhs.int_value == rhs.int_value;
+      case FoldedConstant::Kind::Float:
+        return lhs.float_value == rhs.float_value;
+      case FoldedConstant::Kind::Bool:
+        return lhs.bool_value == rhs.bool_value;
+      case FoldedConstant::Kind::Char:
+        return lhs.char_value == rhs.char_value;
+      case FoldedConstant::Kind::String:
+        return lhs.string_value == rhs.string_value;
+      case FoldedConstant::Kind::EnumVariant:
+        if (lhs.variant_tag != rhs.variant_tag ||
+            lhs.variant_name != rhs.variant_name ||
+            lhs.elements.size() != rhs.elements.size())
+          return false;
+        for (std::size_t i = 0; i < lhs.elements.size(); ++i) {
+          if (!deep_equal(lhs.elements[i], rhs.elements[i])) return false;
+        }
+        return true;
+      case FoldedConstant::Kind::Array:
+      case FoldedConstant::Kind::Tuple:
+      case FoldedConstant::Kind::Struct: {
+        if (lhs.kind == FoldedConstant::Kind::Struct &&
+            lhs.type_name != rhs.type_name)
+          return false;
+        if (lhs.elements.size() != rhs.elements.size()) return false;
+        for (std::size_t i = 0; i < lhs.elements.size(); ++i) {
+          if (!deep_equal(lhs.elements[i], rhs.elements[i])) return false;
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // -- binary/unary scalar evaluation --------------------------------------
+
+  bool apply_binary(BinaryOp op, const Value& left, const Value& right,
+                    const Type& expected, Value& out) {
+    // Logical operators expect bool operands.
+    if (op == BinaryOp::LogicalAnd || op == BinaryOp::LogicalOr) {
+      if (left.constant.kind != FoldedConstant::Kind::Bool ||
+          right.constant.kind != FoldedConstant::Kind::Bool)
+        return fail("logical operators require boolean compile-time operands");
+      out = Value{};
+      out.type = Type::bool_type();
+      out.constant.kind = FoldedConstant::Kind::Bool;
+      out.constant.bool_value = op == BinaryOp::LogicalAnd
+                                    ? (left.constant.bool_value &&
+                                       right.constant.bool_value)
+                                    : (left.constant.bool_value ||
+                                       right.constant.bool_value);
+      return true;
+    }
+
+    // Equality over scalars and aggregates.
+    if (op == BinaryOp::Equal || op == BinaryOp::NotEqual) {
+      bool equal = deep_equal(left.constant, right.constant);
+      if (left.constant.kind == FoldedConstant::Kind::Char &&
+          right.constant.kind == FoldedConstant::Kind::Char)
+        equal = left.constant.char_value == right.constant.char_value;
+      out = Value{};
+      out.type = Type::bool_type();
+      out.constant.kind = FoldedConstant::Kind::Bool;
+      out.constant.bool_value = op == BinaryOp::Equal ? equal : !equal;
+      return true;
+    }
+
+    const bool ordering = op == BinaryOp::Less || op == BinaryOp::LessEqual ||
+                          op == BinaryOp::Greater ||
+                          op == BinaryOp::GreaterEqual;
+
+    if (left.constant.kind == FoldedConstant::Kind::String &&
+        right.constant.kind == FoldedConstant::Kind::String) {
+      if (op == BinaryOp::Add) {
+        out = Value{};
+        out.type = Type::string_type();
+        out.constant.kind = FoldedConstant::Kind::String;
+        out.constant.string_value =
+            left.constant.string_value + right.constant.string_value;
+        return true;
+      }
+      if (ordering) {
+        const int cmp = left.constant.string_value.compare(
+            right.constant.string_value);
+        out = Value{};
+        out.type = Type::bool_type();
+        out.constant.kind = FoldedConstant::Kind::Bool;
+        switch (op) {
+          case BinaryOp::Less: out.constant.bool_value = cmp < 0; break;
+          case BinaryOp::LessEqual: out.constant.bool_value = cmp <= 0; break;
+          case BinaryOp::Greater: out.constant.bool_value = cmp > 0; break;
+          default: out.constant.bool_value = cmp >= 0; break;
+        }
+        return true;
+      }
+      return fail("operator is not supported on strings at compile time");
+    }
+
+    if ((left.constant.kind == FoldedConstant::Kind::Char ||
+         left.constant.kind == FoldedConstant::Kind::Int) &&
+        (right.constant.kind == FoldedConstant::Kind::Char ||
+         right.constant.kind == FoldedConstant::Kind::Int)) {
+      const long long lhs = left.constant.kind == FoldedConstant::Kind::Char
+                                ? static_cast<long long>(
+                                      left.constant.char_value)
+                                : left.constant.int_value;
+      const long long rhs = right.constant.kind == FoldedConstant::Kind::Char
+                                ? static_cast<long long>(
+                                      right.constant.char_value)
+                                : right.constant.int_value;
+      if (ordering) {
+        out = Value{};
+        out.type = Type::bool_type();
+        out.constant.kind = FoldedConstant::Kind::Bool;
+        switch (op) {
+          case BinaryOp::Less: out.constant.bool_value = lhs < rhs; break;
+          case BinaryOp::LessEqual: out.constant.bool_value = lhs <= rhs; break;
+          case BinaryOp::Greater: out.constant.bool_value = lhs > rhs; break;
+          default: out.constant.bool_value = lhs >= rhs; break;
+        }
+        return true;
+      }
+      if (left.constant.kind == FoldedConstant::Kind::Char &&
+          right.constant.kind == FoldedConstant::Kind::Char &&
+          op == BinaryOp::Add) {
+        // Text-facing code rarely adds characters; refuse rather than pick a
+        // surprising numeric meaning.
+        return fail("arithmetic on 'char' is not supported at compile time");
+      }
+      long long result = 0;
+      switch (op) {
+        case BinaryOp::Add: result = lhs + rhs; break;
+        case BinaryOp::Subtract: result = lhs - rhs; break;
+        case BinaryOp::Multiply: result = lhs * rhs; break;
+        case BinaryOp::Divide:
+          if (rhs == 0) return fail("division by zero in compile-time expression");
+          if (lhs == std::numeric_limits<long long>::min() && rhs == -1)
+            return fail("overflow in compile-time division");
+          result = lhs / rhs;
+          break;
+        case BinaryOp::Remainder:
+          if (rhs == 0)
+            return fail("remainder by zero in compile-time expression");
+          if (lhs == std::numeric_limits<long long>::min() && rhs == -1)
+            result = 0;
+          else
+            result = lhs % rhs;
+          break;
+        case BinaryOp::BitwiseAnd: result = lhs & rhs; break;
+        case BinaryOp::BitwiseOr: result = lhs | rhs; break;
+        case BinaryOp::BitwiseXor: result = lhs ^ rhs; break;
+        case BinaryOp::ShiftLeft:
+          if (rhs < 0 || rhs >= 63)
+            return fail("shift amount is out of range at compile time");
+          result = lhs << rhs;
+          break;
+        case BinaryOp::ShiftRight:
+          if (rhs < 0 || rhs >= 63)
+            return fail("shift amount is out of range at compile time");
+          result = lhs >> rhs;
+          break;
+        case BinaryOp::Exponentiate: {
+          if (rhs < 0)
+            return fail("negative exponent is not an integer compile-time result");
+          result = 1;
+          long long base = lhs;
+          long long exp = rhs;
+          while (exp > 0) {
+            if (!charge_step()) return false;
+            if (exp & 1) result *= base;
+            exp >>= 1;
+            if (exp > 0) base *= base;
+          }
+          break;
+        }
+        default:
+          return fail("operator is not supported on integers at compile time");
+      }
+      const Type result_type =
+          left.constant.kind == FoldedConstant::Kind::Char &&
+                  right.constant.kind == FoldedConstant::Kind::Char
+              ? Type::char_type()
+              : (left.type.is_integer() ? left.type
+                                        : (expected.is_integer()
+                                               ? expected
+                                               : Type::int_type()));
+      out = make_int(result, result_type);
+      return true;
+    }
+
+    if (left.constant.kind == FoldedConstant::Kind::Float &&
+        right.constant.kind == FoldedConstant::Kind::Float) {
+      const double lhs = left.constant.float_value;
+      const double rhs = right.constant.float_value;
+      if (ordering) {
+        out = Value{};
+        out.type = Type::bool_type();
+        out.constant.kind = FoldedConstant::Kind::Bool;
+        switch (op) {
+          case BinaryOp::Less: out.constant.bool_value = lhs < rhs; break;
+          case BinaryOp::LessEqual: out.constant.bool_value = lhs <= rhs; break;
+          case BinaryOp::Greater: out.constant.bool_value = lhs > rhs; break;
+          default: out.constant.bool_value = lhs >= rhs; break;
+        }
+        return true;
+      }
+      double result = 0.0;
+      switch (op) {
+        case BinaryOp::Add: result = lhs + rhs; break;
+        case BinaryOp::Subtract: result = lhs - rhs; break;
+        case BinaryOp::Multiply: result = lhs * rhs; break;
+        case BinaryOp::Divide:
+          if (rhs == 0.0)
+            return fail("division by zero in compile-time expression");
+          result = lhs / rhs;
+          break;
+        case BinaryOp::Exponentiate: result = std::pow(lhs, rhs); break;
+        default:
+          return fail("operator is not supported on floats at compile time");
+      }
+      out = Value{};
+      out.type = left.type.is_float() ? left.type : Type::f64_type();
+      out.constant.kind = FoldedConstant::Kind::Float;
+      out.constant.float_value = result;
+      return true;
+    }
+
+    if (left.constant.kind == FoldedConstant::Kind::Bool &&
+        right.constant.kind == FoldedConstant::Kind::Bool) {
+      // Only equality and logical operators make sense on bools; ordering is
+      // rejected for clarity.
+      return fail("operator is not supported on booleans at compile time");
+    }
+
+    return fail("compile-time operands have incompatible types '" +
+                left.type.to_string() + "' and '" + right.type.to_string() +
+                "'");
+  }
+
+  // -- expression evaluation ------------------------------------------------
+
+  bool eval_expr(const Expr& expr, const Type& expected, Value& out) {
+    if (!charge_node()) return false;
+    switch (expr.kind()) {
+      case Expr::Kind::IntegerLiteral: {
+        const auto& lit = static_cast<const IntegerLiteralExpr&>(expr);
+        if (lit.is_null_pointer())
+          return fail("'nullptr' is not a compile-time constant value");
+        Type type = expected.is_integer() ? expected : Type::int_type();
+        out = make_int(lit.value(), type);
+        return true;
+      }
+      case Expr::Kind::FloatLiteral: {
+        const auto& lit = static_cast<const FloatLiteralExpr&>(expr);
+        Type type = expected.is_float() ? expected : Type::f64_type();
+        if (!lit.suffix().empty()) {
+          type = lit.suffix() == "f32" ? Type::f32_type() : Type::f64_type();
+        }
+        out = Value{};
+        out.type = type;
+        out.constant.kind = FoldedConstant::Kind::Float;
+        out.constant.float_value = lit.value();
+        return true;
+      }
+      case Expr::Kind::BoolLiteral: {
+        out = Value{};
+        out.type = Type::bool_type();
+        out.constant.kind = FoldedConstant::Kind::Bool;
+        out.constant.bool_value =
+            static_cast<const BoolLiteralExpr&>(expr).value();
+        return true;
+      }
+      case Expr::Kind::CharLiteral: {
+        out = Value{};
+        out.type = Type::char_type();
+        out.constant.kind = FoldedConstant::Kind::Char;
+        out.constant.char_value =
+            static_cast<const CharLiteralExpr&>(expr).value();
+        return true;
+      }
+      case Expr::Kind::StringLiteral: {
+        out = Value{};
+        out.type = Type::string_type();
+        out.constant.kind = FoldedConstant::Kind::String;
+        out.constant.string_value =
+            static_cast<const StringLiteralExpr&>(expr).value();
+        return true;
+      }
+      case Expr::Kind::Name: {
+        const auto& name = static_cast<const NameExpr&>(expr);
+        if (Local* local = lookup_local_mut(name.name())) {
+          out = local->value;
+          return true;
+        }
+        if (const ConstInfo* info = checker_.find_const(name.name()))
+          return lookup_const(info, out);
+        return fail("unknown name '" + name.name() +
+                    "' in compile-time expression");
+      }
+      case Expr::Kind::ArrayLiteral: {
+        const auto& literal = static_cast<const ArrayLiteralExpr&>(expr);
+        if (literal.elements().size() > kMaxElements)
+          return fail("compile-time array exceeds the element limit (" +
+                      std::to_string(kMaxElements) + ")");
+        Type array_type = expected.is_array() ? expected : Type{};
+        Type element_type =
+            array_type.is_array() ? array_type.element_type() : Type{};
+        FoldedConstant folded;
+        folded.kind = FoldedConstant::Kind::Array;
+        folded.type_name = array_type.is_array() ? array_type.to_string() : "";
+        for (const ExprPtr& element : literal.elements()) {
+          Value value;
+          if (!eval_expr(*element, element_type, value)) return false;
+          if (!element_type.is_valid()) {
+            element_type = value.type;
+          } else if (!assignable(element_type, value.type)) {
+            return fail("array element has type '" + value.type.to_string() +
+                        "', expected '" + element_type.to_string() + "'");
+          }
+          folded.elements.push_back(value.constant);
+        }
+        if (array_type.is_array()) {
+          if (folded.elements.size() != array_type.array_length())
+            return fail("array literal has " +
+                        std::to_string(folded.elements.size()) +
+                        " elements but its type requires " +
+                        std::to_string(array_type.array_length()));
+        } else {
+          if (!element_type.is_valid())
+            return fail("cannot infer the element type of an empty array");
+          array_type = Type::array_type(element_type, folded.elements.size());
+        }
+        out = Value{};
+        out.type = array_type;
+        out.constant = std::move(folded);
+        return true;
+      }
+      case Expr::Kind::TupleLiteral: {
+        const auto& literal = static_cast<const TupleLiteralExpr&>(expr);
+        if (literal.elements().size() > kMaxElements)
+          return fail("compile-time tuple exceeds the element limit (" +
+                      std::to_string(kMaxElements) + ")");
+        const Type tuple_type =
+            expected.is_tuple() ? expected : Type{};
+        if (tuple_type.is_tuple() &&
+            tuple_type.tuple_elements().size() != literal.elements().size())
+          return fail("tuple literal has " +
+                      std::to_string(literal.elements().size()) +
+                      " elements but its type requires " +
+                      std::to_string(tuple_type.tuple_elements().size()));
+        FoldedConstant folded;
+        folded.kind = FoldedConstant::Kind::Tuple;
+        std::vector<Type> element_types;
+        for (std::size_t i = 0; i < literal.elements().size(); ++i) {
+          Type element_expected =
+              tuple_type.is_tuple() ? tuple_type.tuple_elements()[i] : Type{};
+          Value value;
+          if (!eval_expr(*literal.elements()[i], element_expected, value))
+            return false;
+          if (element_expected.is_valid() &&
+              !assignable(element_expected, value.type))
+            return fail("tuple element has type '" + value.type.to_string() +
+                        "', expected '" + element_expected.to_string() + "'");
+          element_types.push_back(value.type);
+          folded.elements.push_back(value.constant);
+        }
+        out = Value{};
+        out.type = tuple_type.is_tuple()
+                       ? tuple_type
+                       : Type::tuple_type(std::move(element_types));
+        out.constant = std::move(folded);
+        return true;
+      }
+      case Expr::Kind::Index: {
+        const auto& index = static_cast<const IndexExpr&>(expr);
+        Value base;
+        if (!eval_expr(index.base(), Type{}, base)) return false;
+        Value idx;
+        if (!eval_expr(index.index(), Type::int_type(), idx)) return false;
+        if (idx.constant.kind != FoldedConstant::Kind::Int)
+          return fail("compile-time index must be an integer");
+        const long long position = idx.constant.int_value;
+        if (base.constant.kind == FoldedConstant::Kind::Array ||
+            base.constant.kind == FoldedConstant::Kind::Tuple) {
+          if (position < 0 ||
+              static_cast<std::size_t>(position) >=
+                  base.constant.elements.size())
+            return fail("compile-time index " + std::to_string(position) +
+                        " is out of range");
+          out = Value{};
+          out.constant =
+              base.constant.elements[static_cast<std::size_t>(position)];
+          if (base.type.is_array())
+            out.type = base.type.element_type();
+          else if (base.type.is_tuple())
+            out.type =
+                base.type.tuple_elements()[static_cast<std::size_t>(position)];
+          return true;
+        }
+        if (base.constant.kind == FoldedConstant::Kind::String) {
+          if (position < 0 ||
+              static_cast<std::size_t>(position) >=
+                  base.constant.string_value.size())
+            return fail("compile-time string index " + std::to_string(position) +
+                        " is out of range");
+          out = Value{};
+          out.type = Type::char_type();
+          out.constant.kind = FoldedConstant::Kind::Char;
+          out.constant.char_value = static_cast<unsigned char>(
+              base.constant.string_value[static_cast<std::size_t>(position)]);
+          return true;
+        }
+        return fail("indexing is only supported on arrays, tuples and "
+                    "strings at compile time");
+      }
+      case Expr::Kind::MemberAccess: {
+        const auto& mem = static_cast<const MemberAccessExpr&>(expr);
+        if (mem.base().kind() == Expr::Kind::Name) {
+          const std::string& base_name =
+              static_cast<const NameExpr&>(mem.base()).name();
+          if (const EnumInfo* info = checker_.find_enum(base_name)) {
+            for (const auto& variant : info->variants) {
+              if (variant.first != mem.member()) continue;
+              out = make_int(variant.second, Type::enum_type(info->name));
+              return true;
+            }
+            return fail("enum '" + info->name + "' has no enumerator '" +
+                        mem.member() + "'");
+          }
+          Type adt_type;
+          if (resolve_adt_type(base_name, mem.type_arguments(), Type{},
+                               adt_type)) {
+            for (const AdtVariant& variant : adt_type.adt_variants()) {
+              if (variant.name != mem.member()) continue;
+              if (variant.has_payload())
+                return fail("variant '" + mem.member() +
+                            "' requires arguments");
+              out = Value{};
+              out.type = adt_type;
+              out.constant.kind = FoldedConstant::Kind::EnumVariant;
+              out.constant.type_name = adt_type.adt_name();
+              out.constant.variant_name = variant.name;
+              out.constant.variant_tag = variant.tag;
+              return true;
+            }
+            return fail("enum '" + adt_type.adt_name() +
+                        "' has no variant '" + mem.member() + "'");
+          }
+          if (const ConstInfo* info =
+                  checker_.find_const(base_name + "." + mem.member()))
+            return lookup_const(info, out);
+        }
+
+        Value base;
+        if (!eval_expr(mem.base(), Type{}, base)) return false;
+        if (mem.is_tuple_access()) {
+          return extract_index(base, mem.tuple_index(), out);
+        }
+        if (base.constant.kind == FoldedConstant::Kind::Tuple &&
+            !mem.member().empty() &&
+            std::all_of(mem.member().begin(), mem.member().end(),
+                        [](char c) { return c >= '0' && c <= '9'; })) {
+          return extract_index(base,
+                               std::stoi(mem.member()), out);
+        }
+        if (base.constant.kind == FoldedConstant::Kind::Struct) {
+          for (std::size_t i = 0; i < base.type.struct_fields().size(); ++i) {
+            if (base.type.struct_fields()[i].first != mem.member()) continue;
+            if (i >= base.constant.elements.size())
+              return fail("compile-time struct value is incomplete");
+            out = Value{};
+            out.type = base.type.struct_fields()[i].second;
+            out.constant = base.constant.elements[i];
+            return true;
+          }
+          return fail("struct '" + base.type.struct_name() +
+                      "' has no field '" + mem.member() + "'");
+        }
+        if (mem.member() == "length" &&
+            (base.constant.kind == FoldedConstant::Kind::Array ||
+             base.constant.kind == FoldedConstant::Kind::String)) {
+          long long length = 0;
+          if (base.constant.kind == FoldedConstant::Kind::Array)
+            length = static_cast<long long>(base.constant.elements.size());
+          else
+            length = static_cast<long long>(base.constant.string_value.size());
+          out = make_int(length, Type::int_type());
+          return true;
+        }
+        return fail("member access '." + mem.member() +
+                    "' is not supported on this compile-time value");
+      }
+      case Expr::Kind::Unary: {
+        const auto& unary = static_cast<const UnaryExpr&>(expr);
+        Value operand;
+        if (!eval_expr(unary.operand(), expected, operand)) return false;
+        switch (unary.op()) {
+          case UnaryOp::Plus:
+            if (operand.constant.kind != FoldedConstant::Kind::Int &&
+                operand.constant.kind != FoldedConstant::Kind::Float)
+              return fail("unary '+' requires a numeric compile-time operand");
+            out = operand;
+            return true;
+          case UnaryOp::Negate:
+            if (operand.constant.kind == FoldedConstant::Kind::Int) {
+              if (operand.constant.int_value ==
+                  std::numeric_limits<long long>::min())
+                return fail("overflow in compile-time negation");
+              out = operand;
+              out.constant.int_value = -operand.constant.int_value;
+              return true;
+            }
+            if (operand.constant.kind == FoldedConstant::Kind::Float) {
+              out = operand;
+              out.constant.float_value = -operand.constant.float_value;
+              return true;
+            }
+            return fail("unary '-' requires a numeric compile-time operand");
+          case UnaryOp::LogicalNot:
+            if (operand.constant.kind != FoldedConstant::Kind::Bool)
+              return fail("'!' requires a boolean compile-time operand");
+            out = operand;
+            out.constant.bool_value = !operand.constant.bool_value;
+            return true;
+          case UnaryOp::BitwiseNot:
+            if (operand.constant.kind != FoldedConstant::Kind::Int)
+              return fail("'~' requires an integer compile-time operand");
+            out = operand;
+            out.constant.int_value = ~operand.constant.int_value;
+            return true;
+          default:
+            return fail("this unary operator is not supported at compile time");
+        }
+      }
+      case Expr::Kind::Binary: {
+        const auto& binary = static_cast<const BinaryExpr&>(expr);
+        if (binary.op() == BinaryOp::LogicalAnd ||
+            binary.op() == BinaryOp::LogicalOr) {
+          Value left;
+          if (!eval_expr(binary.lhs(), Type::bool_type(), left)) return false;
+          if (left.constant.kind != FoldedConstant::Kind::Bool)
+            return fail("logical operators require boolean operands");
+          const bool short_circuit =
+              binary.op() == BinaryOp::LogicalAnd ? !left.constant.bool_value
+                                                  : left.constant.bool_value;
+          if (short_circuit) {
+            out = Value{};
+            out.type = Type::bool_type();
+            out.constant.kind = FoldedConstant::Kind::Bool;
+            out.constant.bool_value = left.constant.bool_value;
+            return true;
+          }
+          Value right;
+          if (!eval_expr(binary.rhs(), Type::bool_type(), right)) return false;
+          return apply_binary(binary.op(), left, right, expected, out);
+        }
+        const bool ordering =
+            binary.op() == BinaryOp::Equal || binary.op() == BinaryOp::NotEqual ||
+            binary.op() == BinaryOp::Less || binary.op() == BinaryOp::LessEqual ||
+            binary.op() == BinaryOp::Greater ||
+            binary.op() == BinaryOp::GreaterEqual;
+        Type left_expected;
+        if (!ordering && (expected.is_integer() || expected.is_float() ||
+                          expected.is_string()))
+          left_expected = expected;
+        Value left;
+        if (!eval_expr(binary.lhs(), left_expected, left)) return false;
+        Type right_expected;
+        if (binary.op() == BinaryOp::ShiftLeft ||
+            binary.op() == BinaryOp::ShiftRight) {
+          right_expected = Type::int_type();
+        } else if (!ordering && left_expected.is_valid()) {
+          right_expected = left_expected;
+        } else if (left.constant.kind == FoldedConstant::Kind::Int ||
+                   left.constant.kind == FoldedConstant::Kind::Float ||
+                   left.constant.kind == FoldedConstant::Kind::String ||
+                   left.constant.kind == FoldedConstant::Kind::Char) {
+          right_expected = left.type;
+        }
+        Value right;
+        if (!eval_expr(binary.rhs(), right_expected, right)) return false;
+        return apply_binary(binary.op(), left, right, expected, out);
+      }
+      case Expr::Kind::Conditional: {
+        const auto& conditional = static_cast<const ConditionalExpr&>(expr);
+        Value condition;
+        if (!eval_expr(conditional.condition(), Type::bool_type(), condition))
+          return false;
+        if (condition.constant.kind != FoldedConstant::Kind::Bool)
+          return fail("conditional condition must be a boolean");
+        return eval_expr(condition.constant.bool_value
+                             ? conditional.then_value()
+                             : conditional.else_value(),
+                         expected, out);
+      }
+      case Expr::Kind::Cast: {
+        const auto& cast = static_cast<const CastExpr&>(expr);
+        Value operand;
+        if (!eval_expr(cast.operand(), Type{}, operand)) return false;
+        const Type target =
+            checker_.resolve_aggregate_type(cast.target_type());
+        return convert_value(operand, target, out);
+      }
+      case Expr::Kind::StructInit:
+        return eval_struct_init(static_cast<const StructInitExpr&>(expr),
+                                expected, out);
+      case Expr::Kind::Call:
+        return eval_call(static_cast<const CallExpr&>(expr), expected, out);
+      default:
+        return fail("this expression is not supported in compile-time "
+                    "evaluation");
+    }
+  }
+
+  bool extract_index(const Value& base, int index, Value& out) {
+    if (base.constant.kind != FoldedConstant::Kind::Tuple &&
+        base.constant.kind != FoldedConstant::Kind::Array)
+      return fail("tuple/array element access requires a tuple or array");
+    if (index < 0 ||
+        static_cast<std::size_t>(index) >= base.constant.elements.size())
+      return fail("compile-time element index " + std::to_string(index) +
+                  " is out of range");
+    out = Value{};
+    out.constant = base.constant.elements[static_cast<std::size_t>(index)];
+    if (base.type.is_tuple() &&
+        static_cast<std::size_t>(index) < base.type.tuple_elements().size())
+      out.type = base.type.tuple_elements()[static_cast<std::size_t>(index)];
+    else if (base.type.is_array())
+      out.type = base.type.element_type();
+    return true;
+  }
+
+  bool convert_value(const Value& operand, const Type& target, Value& out) {
+    if (!target.is_valid()) return fail("invalid cast target type");
+    if (target == operand.type) {
+      out = operand;
+      return true;
+    }
+    if (target.is_bool()) {
+      if (operand.constant.kind == FoldedConstant::Kind::Int)
+        return set_bool(operand.constant.int_value != 0, out);
+      if (operand.constant.kind == FoldedConstant::Kind::Bool) {
+        out = operand;
+        out.type = target;
+        return true;
+      }
+      return fail("cannot cast this compile-time value to bool");
+    }
+    if (target.is_float()) {
+      double value = 0.0;
+      if (operand.constant.kind == FoldedConstant::Kind::Int)
+        value = static_cast<double>(operand.constant.int_value);
+      else if (operand.constant.kind == FoldedConstant::Kind::Float)
+        value = operand.constant.float_value;
+      else if (operand.constant.kind == FoldedConstant::Kind::Char)
+        value = static_cast<double>(operand.constant.char_value);
+      else
+        return fail("cannot cast this compile-time value to a float");
+      out = Value{};
+      out.type = target;
+      out.constant.kind = FoldedConstant::Kind::Float;
+      out.constant.float_value = value;
+      return true;
+    }
+    if (target.is_integer()) {
+      long long value = 0;
+      if (operand.constant.kind == FoldedConstant::Kind::Int ||
+          operand.constant.kind == FoldedConstant::Kind::Char) {
+        value = operand.constant.kind == FoldedConstant::Kind::Char
+                    ? static_cast<long long>(operand.constant.char_value)
+                    : operand.constant.int_value;
+      } else if (operand.constant.kind == FoldedConstant::Kind::Bool) {
+        value = operand.constant.bool_value ? 1 : 0;
+      } else if (operand.constant.kind == FoldedConstant::Kind::Float) {
+        value = static_cast<long long>(operand.constant.float_value);
+      } else {
+        return fail("cannot cast this compile-time value to an integer");
+      }
+      if (target.is_unsigned_integer() && target.bit_width() < 64) {
+        const long long mask = (1LL << target.bit_width()) - 1;
+        value &= mask;
+      } else if (target.is_signed_integer() && target.bit_width() < 64) {
+        const long long mask = (1LL << target.bit_width()) - 1;
+        value &= mask;
+        const long long sign = 1LL << (target.bit_width() - 1);
+        if (value & sign) value -= (1LL << target.bit_width());
+      }
+      out = Value{};
+      out.type = target;
+      out.constant.kind = FoldedConstant::Kind::Int;
+      out.constant.int_value = value;
+      return true;
+    }
+    if (target.is_char()) {
+      long long value = 0;
+      if (operand.constant.kind == FoldedConstant::Kind::Int ||
+          operand.constant.kind == FoldedConstant::Kind::Char)
+        value = operand.constant.kind == FoldedConstant::Kind::Char
+                    ? static_cast<long long>(operand.constant.char_value)
+                    : operand.constant.int_value;
+      else
+        return fail("cannot cast this compile-time value to char");
+      out = Value{};
+      out.type = target;
+      out.constant.kind = FoldedConstant::Kind::Char;
+      out.constant.char_value =
+          static_cast<uint32_t>(value & 0xFFFFFFFFLL);
+      return true;
+    }
+    return fail("cast from '" + operand.type.to_string() + "' to '" +
+                target.to_string() + "' is not supported at compile time");
+  }
+
+  bool set_bool(bool value, Value& out) {
+    out = Value{};
+    out.type = Type::bool_type();
+    out.constant.kind = FoldedConstant::Kind::Bool;
+    out.constant.bool_value = value;
+    return true;
+  }
+
+  bool resolve_adt_type(const std::string& base,
+                        const std::vector<Type>& type_arguments,
+                        const Type& expected, Type& out) {
+    if (!type_arguments.empty()) {
+      const Type resolved = checker_.resolve_aggregate_type(
+          Type::generic_type(base, type_arguments));
+      if (resolved.is_adt()) {
+        out = resolved;
+        return true;
+      }
+    }
+    if (const AdtInfo* info = checker_.find_adt(base)) {
+      out = Type::adt_type(info->name, info->variants,
+                           info->generic_base_name, info->type_arguments);
+      return true;
+    }
+    if (const GenericEnumInfo* generic = checker_.find_generic_enum(base)) {
+      if (expected.is_adt() &&
+          (expected.generic_base_name() == generic->name ||
+           expected.generic_base_name() == base)) {
+        out = expected;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool eval_struct_init(const StructInitExpr& init, const Type& expected,
+                        Value& out) {
+    if (init.is_uninitialized())
+      return fail("an uninitialized struct is not a compile-time constant");
+    Type struct_type = expected.is_struct() ? expected : Type{};
+    if (!struct_type.is_struct()) {
+      if (!init.type_arguments().empty()) {
+        const GenericStructInfo* generic =
+            checker_.find_generic_struct(init.struct_name());
+        if (generic == nullptr)
+          return fail("unknown generic struct '" + init.struct_name() + "'");
+        std::unordered_set<std::string> active;
+        struct_type = checker_.instantiate_generic_struct(
+            *generic, init.type_arguments(), init.location(), active, false);
+      } else {
+        struct_type = checker_.resolve_aggregate_type(
+            Type::struct_type(init.struct_name()));
+      }
+    }
+    if (!struct_type.is_struct())
+      return fail("unknown struct '" + init.struct_name() +
+                  "' in compile-time expression");
+    const auto& fields = struct_type.struct_fields();
+    if (fields.size() > kMaxElements)
+      return fail("compile-time struct exceeds the field limit");
+    FoldedConstant folded;
+    folded.kind = FoldedConstant::Kind::Struct;
+    folded.type_name = struct_type.struct_name();
+    folded.elements.resize(fields.size());
+    std::vector<bool> initialized(fields.size(), false);
+    auto assign_field = [&](std::size_t position, const Expr& expression) {
+      if (position >= fields.size()) {
+        return fail("struct '" + struct_type.struct_name() +
+                    "' has no field at position " +
+                    std::to_string(position));
+      }
+      if (initialized[position])
+        return fail("field '" + fields[position].first +
+                    "' is initialized more than once");
+      Value value;
+      if (!eval_expr(expression, fields[position].second, value))
+        return false;
+      if (!assignable(fields[position].second, value.type))
+        return fail("field '" + fields[position].first + "' has type '" +
+                    value.type.to_string() + "', expected '" +
+                    fields[position].second.to_string() + "'");
+      folded.elements[position] = value.constant;
+      initialized[position] = true;
+      return true;
+    };
+    if (init.is_positional()) {
+      if (init.positional_inits().size() != fields.size())
+        return fail("positional struct initializer has " +
+                    std::to_string(init.positional_inits().size()) +
+                    " values for a struct with " +
+                    std::to_string(fields.size()) + " fields");
+      for (std::size_t i = 0; i < fields.size(); ++i) {
+        if (!assign_field(i, *init.positional_inits()[i])) return false;
+      }
+    } else {
+      for (const auto& entry : init.field_inits()) {
+        std::size_t position = fields.size();
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+          if (fields[i].first == entry.first) {
+            position = i;
+            break;
+          }
+        }
+        if (position == fields.size())
+          return fail("struct '" + struct_type.struct_name() +
+                      "' has no field '" + entry.first + "'");
+        if (!assign_field(position, *entry.second)) return false;
+      }
+      for (std::size_t i = 0; i < fields.size(); ++i) {
+        if (!initialized[i])
+          return fail("field '" + fields[i].first +
+                      "' is missing from compile-time struct initializer");
+      }
+    }
+    out = Value{};
+    out.type = struct_type;
+    out.constant = std::move(folded);
+    return true;
+  }
+
+  bool eval_call(const CallExpr& call, const Type& expected, Value& out) {
+    if (call.is_indirect_call() || call.receiver() != nullptr)
+      return fail("indirect and method calls are not supported in "
+                  "compile-time evaluation");
+    const std::string& callee = call.callee();
+
+    if (is_introspection_builtin(callee)) {
+      if (!call.has_generic_argument())
+        return fail("'" + callee + "' requires a type argument");
+      const Type measured =
+          checker_.resolve_aggregate_type(call.generic_argument());
+      if (!measured.is_valid())
+        return fail("'" + callee + "' was given a type it cannot resolve");
+      FoldedConstant folded;
+      if (!compute_introspection(callee, measured, folded, error_))
+        return false;
+      out = Value{};
+      out.constant = std::move(folded);
+      if (callee == "type_name")
+        out.type = Type::string_type();
+      else if (callee.rfind("is_", 0) == 0)
+        out.type = Type::bool_type();
+      else
+        out.type = Type::int_type();
+      return true;
+    }
+
+    if (callee == "static_assert") {
+      if (call.arguments().empty())
+        return fail("'static_assert' requires a condition");
+      Value condition;
+      if (!eval_expr(*call.arguments()[0], Type::bool_type(), condition))
+        return false;
+      if (condition.constant.kind != FoldedConstant::Kind::Bool)
+        return fail("'static_assert' condition must be a boolean");
+      std::string message = "static assertion failed";
+      if (call.arguments().size() > 1) {
+        Value text;
+        if (!eval_expr(*call.arguments()[1], Type::string_type(), text))
+          return false;
+        if (text.constant.kind != FoldedConstant::Kind::String)
+          return fail("'static_assert' message must be a string");
+        message = text.constant.string_value;
+      }
+      if (!condition.constant.bool_value) return fail(message);
+      out = Value{};
+      out.type = Type::void_type();
+      return true;
+    }
+
+    // Enum and ADT constructors, spelled `Type.Variant(...)`.
+    const std::size_t dot = callee.rfind('.');
+    if (dot != std::string::npos && dot > 0) {
+      const std::string base = callee.substr(0, dot);
+      const std::string variant_name = callee.substr(dot + 1);
+      if (const EnumInfo* info = checker_.find_enum(base)) {
+        if (!call.arguments().empty())
+          return fail("enumerator '" + callee + "' takes no arguments");
+        for (const auto& variant : info->variants) {
+          if (variant.first != variant_name) continue;
+          out = make_int(variant.second, Type::enum_type(info->name));
+          return true;
+        }
+        return fail("enum '" + info->name + "' has no enumerator '" +
+                    variant_name + "'");
+      }
+      Type adt_type;
+      if (resolve_adt_type(base, call.type_arguments(), expected, adt_type)) {
+        for (const AdtVariant& variant : adt_type.adt_variants()) {
+          if (variant.name != variant_name) continue;
+          if (call.arguments().size() != variant.payload_types.size())
+            return fail("variant '" + callee + "' takes " +
+                        std::to_string(variant.payload_types.size()) +
+                        " payload values, found " +
+                        std::to_string(call.arguments().size()));
+          FoldedConstant folded;
+          folded.kind = FoldedConstant::Kind::EnumVariant;
+          folded.type_name = adt_type.adt_name();
+          folded.variant_name = variant.name;
+          folded.variant_tag = variant.tag;
+          if (folded.elements.size() + variant.payload_types.size() >
+              kMaxElements)
+            return fail("compile-time variant payload exceeds the element limit");
+          for (std::size_t i = 0; i < call.arguments().size(); ++i) {
+            Value payload;
+            if (!eval_expr(*call.arguments()[i], variant.payload_types[i],
+                           payload))
+              return false;
+            if (!assignable(variant.payload_types[i], payload.type))
+              return fail("payload " + std::to_string(i) + " of '" + callee +
+                          "' has type '" + payload.type.to_string() +
+                          "', expected '" +
+                          variant.payload_types[i].to_string() + "'");
+            folded.elements.push_back(payload.constant);
+          }
+          out = Value{};
+          out.type = adt_type;
+          out.constant = std::move(folded);
+          return true;
+        }
+        return fail("enum '" + adt_type.adt_name() + "' has no variant '" +
+                    variant_name + "'");
+      }
+    }
+
+    // A user-declared comptime function.
+    const FunctionSignature* signature = checker_.find_function(callee);
+    if (signature == nullptr)
+      return fail("function '" + callee +
+                  "' is not available during compile-time evaluation");
+    if (!signature->is_comptime)
+      return fail("runtime function '" + callee +
+                  "' cannot be called at compile time");
+    if (signature->declaration == nullptr)
+      return fail("comptime function '" + callee + "' has no body");
+    if (signature->declaration->is_generic())
+      return fail("generic comptime functions are not supported in "
+                  "compile-time evaluation");
+    const FunctionDecl& function = *signature->declaration;
+    if (call.arguments().size() != function.parameters().size())
+      return fail("comptime function '" + callee + "' expects " +
+                  std::to_string(function.parameters().size()) +
+                  " arguments, found " +
+                  std::to_string(call.arguments().size()));
+    std::vector<Value> arguments;
+    arguments.reserve(function.parameters().size());
+    for (std::size_t i = 0; i < function.parameters().size(); ++i) {
+      const Type parameter_type =
+          checker_.resolve_aggregate_type(function.parameters()[i].type);
+      if (!checker_.comptime_type_supported(parameter_type))
+        return fail("parameter type '" + parameter_type.to_string() +
+                    "' of comptime function '" + callee +
+                    "' is not supported at compile time");
+      Value argument;
+      if (!eval_expr(*call.arguments()[i], parameter_type, argument))
+        return false;
+      if (!assignable(parameter_type, argument.type))
+        return fail("argument " + std::to_string(i) + " of '" + callee +
+                    "' has type '" + argument.type.to_string() +
+                    "', expected '" + parameter_type.to_string() + "'");
+      argument.type = parameter_type;
+      arguments.push_back(std::move(argument));
+    }
+    return call_comptime_function(function, arguments, out);
+  }
+
+  // -- statements -----------------------------------------------------------
+
+  bool exec_block(const BlockStmt& block, Flow& flow) {
+    scopes_.emplace_back();
+    const bool ok = exec_statements(block.statements(), flow);
+    scopes_.pop_back();
+    return ok;
+  }
+
+  bool exec_statements(const std::vector<StmtPtr>& statements, Flow& flow) {
+    for (const StmtPtr& statement : statements) {
+      if (!statement) continue;
+      if (!exec_statement(*statement, flow)) return false;
+      if (flow.kind != Flow::Kind::Normal) return true;
+    }
+    return true;
+  }
+
+  bool eval_condition(const Expr& expression, bool& result) {
+    Value condition;
+    if (!eval_expr(expression, Type::bool_type(), condition)) return false;
+    if (condition.constant.kind != FoldedConstant::Kind::Bool)
+      return fail("condition must be a boolean at compile time");
+    result = condition.constant.bool_value;
+    return true;
+  }
+
+  bool exec_statement(const Stmt& statement, Flow& flow) {
+    if (!charge_node()) return false;
+    switch (statement.kind()) {
+      case Stmt::Kind::Block:
+        return exec_block(static_cast<const BlockStmt&>(statement), flow);
+      case Stmt::Kind::VariableDeclaration: {
+        const auto& decl =
+            static_cast<const VariableDeclarationStmt&>(statement);
+        Type annotated;
+        if (decl.has_annotation())
+          annotated = checker_.resolve_aggregate_type(decl.annotation());
+        Value value;
+        if (!eval_expr(decl.initializer(), annotated, value)) return false;
+        if (annotated.is_valid()) {
+          if (!assignable(annotated, value.type))
+            return fail("variable '" + decl.name() + "' is annotated '" +
+                        annotated.to_string() + "' but initialized with '" +
+                        value.type.to_string() + "'");
+          value.type = annotated;
+        }
+        if (!checker_.comptime_type_supported(value.type))
+          return fail("compile-time variable '" + decl.name() + "' has "
+                      "unsupported type '" + value.type.to_string() + "'");
+        return declare_local(decl.name(), value,
+                             decl.binding() == BindingKind::Var);
+      }
+      case Stmt::Kind::Assignment: {
+        const auto& assignment =
+            static_cast<const AssignmentStmt&>(statement);
+        return assign_target(assignment.target(), assignment.value(), flow);
+      }
+      case Stmt::Kind::CompoundAssignment: {
+        const auto& assignment =
+            static_cast<const CompoundAssignmentStmt&>(statement);
+        Cell target;
+        if (!resolve_cell(assignment.target(), true, target)) return false;
+        Value rhs;
+        if (!eval_expr(assignment.value(), target.type, rhs)) return false;
+        Value left{target.type, *target.constant};
+        Value result;
+        if (!apply_binary(assignment.op(), left, rhs, target.type, result))
+          return false;
+        if (!assignable(target.type, result.type))
+          return fail("compound assignment result has type '" +
+                      result.type.to_string() + "', expected '" +
+                      target.type.to_string() + "'");
+        result.type = target.type;
+        *target.constant = result.constant;
+        return true;
+      }
+      case Stmt::Kind::Expression: {
+        const auto& expr = static_cast<const ExprStmt&>(statement);
+        Value ignored;
+        return eval_expr(expr.expr(), Type{}, ignored);
+      }
+      case Stmt::Kind::If: {
+        const auto& branch = static_cast<const IfStmt&>(statement);
+        bool condition = false;
+        if (!eval_condition(branch.condition(), condition)) return false;
+        if (condition) return exec_block(branch.then_branch(), flow);
+        if (branch.has_else()) {
+          if (branch.else_branch()->kind() == Stmt::Kind::Block)
+            return exec_block(
+                static_cast<const BlockStmt&>(*branch.else_branch()), flow);
+          return exec_statement(*branch.else_branch(), flow);
+        }
+        return true;
+      }
+      case Stmt::Kind::While: {
+        const auto& loop = static_cast<const WhileStmt&>(statement);
+        ++loop_depth_;
+        while (true) {
+          if (!charge_step()) {
+            --loop_depth_;
+            return false;
+          }
+          bool condition = false;
+          if (!eval_condition(loop.condition(), condition)) {
+            --loop_depth_;
+            return false;
+          }
+          if (!condition) break;
+          Flow body_flow;
+          if (!exec_block(loop.body(), body_flow)) {
+            --loop_depth_;
+            return false;
+          }
+          if (body_flow.kind == Flow::Kind::Break) break;
+          if (body_flow.kind == Flow::Kind::Return) {
+            flow = std::move(body_flow);
+            break;
+          }
+          // Continue and Normal both start the next iteration.
+        }
+        --loop_depth_;
+        return true;
+      }
+      case Stmt::Kind::For: {
+        const auto& loop = static_cast<const ForStmt&>(statement);
+        scopes_.emplace_back();
+        ++loop_depth_;
+        Flow ignored;
+        if (loop.has_initializer() &&
+            !exec_statement(*loop.initializer(), ignored)) {
+          --loop_depth_;
+          scopes_.pop_back();
+          return false;
+        }
+        if (ignored.kind != Flow::Kind::Normal) {
+          flow = std::move(ignored);
+          --loop_depth_;
+          scopes_.pop_back();
+          return true;
+        }
+        bool ok = true;
+        while (true) {
+          if (!charge_step()) {
+            ok = false;
+            break;
+          }
+          if (loop.has_condition()) {
+            bool condition = false;
+            if (!eval_condition(*loop.condition(), condition)) {
+              ok = false;
+              break;
+            }
+            if (!condition) break;
+          }
+          Flow body_flow;
+          if (!exec_block(loop.body(), body_flow)) {
+            ok = false;
+            break;
+          }
+          if (body_flow.kind == Flow::Kind::Break) break;
+          if (body_flow.kind == Flow::Kind::Return) {
+            flow = std::move(body_flow);
+            break;
+          }
+          if (loop.has_step()) {
+            Flow step_flow;
+            if (!exec_statement(*loop.step(), step_flow)) {
+              ok = false;
+              break;
+            }
+            if (step_flow.kind == Flow::Kind::Return) {
+              flow = std::move(step_flow);
+              break;
+            }
+            if (step_flow.kind == Flow::Kind::Break) break;
+          }
+        }
+        --loop_depth_;
+        scopes_.pop_back();
+        return ok;
+      }
+      case Stmt::Kind::ForIn: {
+        const auto& loop = static_cast<const ForInStmt&>(statement);
+        Value container;
+        if (!eval_expr(loop.container(), Type{}, container)) return false;
+        Type element_type;
+        std::vector<FoldedConstant> elements;
+        if (container.constant.kind == FoldedConstant::Kind::Array ||
+            container.constant.kind == FoldedConstant::Kind::Tuple) {
+          elements = container.constant.elements;
+          if (container.type.is_array())
+            element_type = container.type.element_type();
+          else if (container.type.is_tuple() &&
+                   !container.type.tuple_elements().empty())
+            element_type = container.type.tuple_elements().front();
+        } else if (container.constant.kind == FoldedConstant::Kind::String) {
+          element_type = Type::char_type();
+          for (unsigned char c : container.constant.string_value) {
+            if (!charge_step()) return false;
+            FoldedConstant ch;
+            ch.kind = FoldedConstant::Kind::Char;
+            ch.char_value = c;
+            elements.push_back(ch);
+          }
+        } else {
+          return fail("for-in at compile time requires an array, tuple or "
+                      "string");
+        }
+        ++loop_depth_;
+        bool ok = true;
+        for (const FoldedConstant& element : elements) {
+          if (!charge_step()) {
+            ok = false;
+            break;
+          }
+          scopes_.emplace_back();
+          Value item;
+          item.type = element_type;
+          item.constant = element;
+          Flow body_flow;
+          if (!declare_local(loop.item_name(), item, false) ||
+              !exec_block(loop.body(), body_flow)) {
+            scopes_.pop_back();
+            ok = false;
+            break;
+          }
+          scopes_.pop_back();
+          if (body_flow.kind == Flow::Kind::Break) break;
+          if (body_flow.kind == Flow::Kind::Return) {
+            flow = std::move(body_flow);
+            break;
+          }
+        }
+        --loop_depth_;
+        return ok;
+      }
+      case Stmt::Kind::Break: {
+        if (loop_depth_ == 0) return fail("'break' outside a loop");
+        flow.kind = Flow::Kind::Break;
+        return true;
+      }
+      case Stmt::Kind::Continue: {
+        if (loop_depth_ == 0) return fail("'continue' outside a loop");
+        flow.kind = Flow::Kind::Continue;
+        return true;
+      }
+      case Stmt::Kind::Return: {
+        const auto& ret = static_cast<const ReturnStmt&>(statement);
+        if (return_types_.empty())
+          return fail("'return' outside a compile-time function");
+        const Type return_type = return_types_.back();
+        Value value;
+        if (ret.has_value()) {
+          if (!eval_expr(*ret.value(), return_type, value)) return false;
+          if (return_type.is_valid() &&
+              !assignable(return_type, value.type))
+            return fail("returned value has type '" +
+                        value.type.to_string() + "', expected '" +
+                        return_type.to_string() + "'");
+          if (return_type.is_valid()) value.type = return_type;
+        } else {
+          if (!return_type.is_void())
+            return fail("compile-time function must return a value");
+          value.type = Type::void_type();
+        }
+        flow.kind = Flow::Kind::Return;
+        flow.value = std::move(value);
+        return true;
+      }
+      default:
+        return fail("this statement is not supported in compile-time "
+                    "evaluation");
+    }
+  }
+
+  struct Cell {
+    FoldedConstant* constant = nullptr;
+    Type type;
+  };
+
+  // Resolves an assignable lvalue to the constant slot behind it.
+  bool resolve_cell(const Expr& target, bool require_assignable, Cell& cell) {
+    if (target.kind() == Expr::Kind::Name) {
+      const auto& name = static_cast<const NameExpr&>(target);
+      Local* local = lookup_local_mut(name.name());
+      if (local == nullptr)
+        return fail("cannot assign to '" + name.name() +
+                    "' at compile time: it is not a local variable");
+      if (require_assignable && !local->assignable)
+        return fail("compile-time variable '" + name.name() +
+                    "' is immutable");
+      cell.constant = &local->value.constant;
+      cell.type = local->value.type;
+      return true;
+    }
+    if (target.kind() == Expr::Kind::Index) {
+      const auto& index = static_cast<const IndexExpr&>(target);
+      Cell base;
+      if (!resolve_cell(index.base(), require_assignable, base))
+        return false;
+      Value position;
+      if (!eval_expr(index.index(), Type::int_type(), position)) return false;
+      if (position.constant.kind != FoldedConstant::Kind::Int)
+        return fail("compile-time index must be an integer");
+      const long long at = position.constant.int_value;
+      if (base.constant == nullptr ||
+          (base.constant->kind != FoldedConstant::Kind::Array &&
+           base.constant->kind != FoldedConstant::Kind::Tuple))
+        return fail("indexed assignment requires an array or tuple");
+      if (at < 0 ||
+          static_cast<std::size_t>(at) >= base.constant->elements.size())
+        return fail("compile-time index " + std::to_string(at) +
+                    " is out of range");
+      cell.constant = &base.constant->elements[static_cast<std::size_t>(at)];
+      if (base.type.is_array())
+        cell.type = base.type.element_type();
+      else if (base.type.is_tuple() &&
+               static_cast<std::size_t>(at) < base.type.tuple_elements().size())
+        cell.type = base.type.tuple_elements()[static_cast<std::size_t>(at)];
+      return true;
+    }
+    if (target.kind() == Expr::Kind::MemberAccess) {
+      const auto& mem = static_cast<const MemberAccessExpr&>(target);
+      Cell base;
+      if (!resolve_cell(mem.base(), require_assignable, base)) return false;
+      if (base.constant == nullptr ||
+          base.constant->kind != FoldedConstant::Kind::Struct)
+        return fail("member assignment requires a struct value");
+      const std::size_t count = base.type.struct_fields().size();
+      for (std::size_t i = 0; i < count; ++i) {
+        if (base.type.struct_fields()[i].first != mem.member()) continue;
+        if (i >= base.constant->elements.size())
+          return fail("compile-time struct value is incomplete");
+        cell.constant = &base.constant->elements[i];
+        cell.type = base.type.struct_fields()[i].second;
+        return true;
+      }
+      return fail("struct '" + base.type.struct_name() +
+                  "' has no field '" + mem.member() + "'");
+    }
+    return fail("this assignment target is not supported at compile time");
+  }
+
+  bool assign_target(const Expr& target_expr, const Expr& value_expr,
+                     Flow& flow) {
+    (void)flow;
+    Cell cell;
+    if (!resolve_cell(target_expr, true, cell)) return false;
+    Value value;
+    if (!eval_expr(value_expr, cell.type, value)) return false;
+    if (!assignable(cell.type, value.type))
+      return fail("assigned value has type '" + value.type.to_string() +
+                  "', expected '" + cell.type.to_string() + "'");
+    *cell.constant = value.constant;
+    return true;
+  }
+
+  // -- comptime function calls ---------------------------------------------
+
+  bool call_comptime_function(const FunctionDecl& function,
+                              const std::vector<Value>& arguments,
+                              Value& out) {
+    if (!function.has_body())
+      return fail("comptime function '" + function.name() +
+                  "' has no body");
+    if (call_depth_ + 1 > kMaxCallDepth)
+      return fail("compile-time recursion depth limit (" +
+                  std::to_string(kMaxCallDepth) +
+                  ") exceeded while calling '" + function.name() + "'");
+    const Type return_type =
+        checker_.resolve_aggregate_type(function.return_type());
+    if (!checker_.comptime_type_supported(return_type) &&
+        !return_type.is_void())
+      return fail("return type '" + return_type.to_string() +
+                  "' of comptime function '" + function.name() +
+                  "' is not supported at compile time");
+
+    ++call_depth_;
+    scopes_.emplace_back();
+    return_types_.push_back(return_type);
+    auto cleanup = [&]() {
+      return_types_.pop_back();
+      scopes_.pop_back();
+      --call_depth_;
+    };
+
+    for (std::size_t i = 0; i < function.parameters().size(); ++i) {
+      const Parameter& parameter = function.parameters()[i];
+      Value bound;
+      bound.type = checker_.resolve_aggregate_type(parameter.type);
+      if (i >= arguments.size() ||
+          !assignable(bound.type, arguments[i].type)) {
+        cleanup();
+        return fail("argument type mismatch calling '" + function.name() +
+                    "'");
+      }
+      bound.constant = arguments[i].constant;
+      if (!declare_local(parameter.name, bound, false)) {
+        cleanup();
+        return false;
+      }
+    }
+
+    Flow flow;
+    const bool ok = exec_statements(function.body().statements(), flow);
+    if (!ok) {
+      cleanup();
+      return false;
+    }
+    if (flow.kind == Flow::Kind::Return) {
+      out = flow.value;
+      cleanup();
+      return true;
+    }
+    if (return_type.is_void()) {
+      out = Value{};
+      out.type = Type::void_type();
+      cleanup();
+      return true;
+    }
+    cleanup();
+    return fail("comptime function '" + function.name() +
+                "' finished without returning a value");
+  }
+};
+
+// ---------------------------------------------------------------------------
+// TypeChecker glue
+// ---------------------------------------------------------------------------
+
+namespace {
+
+bool comptime_aggregate_type_supported(const Type& type, int depth = 0) {
+  if (depth > 64 || !type.is_valid()) return false;
+  if (type.is_integer() || type.is_float() || type.is_bool() ||
+      type.is_char() || (type.is_string() && !type.is_owned_string()))
+    return true;
+  if (type.is_array()) {
+    if (type.array_length() > kMaxElements) return false;
+    return comptime_aggregate_type_supported(type.element_type(), depth + 1);
+  }
+  if (type.is_tuple()) {
+    if (type.tuple_elements().size() > kMaxElements) return false;
+    for (const Type& element : type.tuple_elements()) {
+      if (!comptime_aggregate_type_supported(element, depth + 1)) return false;
+    }
+    return true;
+  }
+  if (type.is_struct()) {
+    if (type.struct_fields().size() > kMaxElements) return false;
+    for (const auto& field : type.struct_fields()) {
+      if (!comptime_aggregate_type_supported(field.second, depth + 1))
+        return false;
+    }
+    return true;
+  }
+  if (type.is_enum()) return true;
+  if (type.is_adt()) {
+    for (const AdtVariant& variant : type.adt_variants()) {
+      if (variant.payload_types.size() > kMaxElements) return false;
+      for (const Type& payload : variant.payload_types) {
+        if (!comptime_aggregate_type_supported(payload, depth + 1))
+          return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+bool TypeChecker::comptime_type_supported(const Type& type) const {
+  return comptime_aggregate_type_supported(type);
+}
+
+void TypeChecker::declare_consts_in_module(Program& program,
+                                           bool register_bare) {
+  for (const auto& decl_ptr : program.consts()) {
+    ConstDecl* decl = decl_ptr.get();
+    const Type resolved = resolve_aggregate_type(decl->type());
+    decl->set_type(resolved);
+    const std::string primary =
+        current_module_.empty() ? decl->name()
+                                : current_module_ + "." + decl->name();
+    ConstInfo info;
+    info.name = decl->name();
+    info.type = resolved;
+    info.location = decl->location();
+    info.module_name = current_module_;
+    info.visibility = decl->visibility();
+
+    if (!consts_.emplace(primary, info).second) {
+      diagnostics_.error(diag::kDuplicateName, decl->location(),
+                         "constant '" + decl->name() + "' is already defined");
+      continue;
+    }
+    PendingConstInfo pending;
+    pending.decl = decl;
+    pending.module_name = current_module_;
+    pending.keys.push_back(primary);
+    pending_const_alias_[primary] = primary;
+    if (register_bare && primary != decl->name()) {
+      if (consts_.emplace(decl->name(), info).second) {
+        pending.keys.push_back(decl->name());
+        pending_const_alias_[decl->name()] = primary;
+      }
+    }
+    if (!comptime_aggregate_type_supported(resolved)) {
+      pending.state = PendingConstInfo::State::Failed;
+      diagnostics_.error(
+          diag::kTypeMismatch, decl->location(),
+          "module-level 'const' '" + decl->name() +
+              "' has a type that cannot be constructed at compile time: '" +
+              resolved.to_string() + "'");
+    }
+    pending_consts_.emplace(primary, std::move(pending));
+  }
+}
+
+bool TypeChecker::ensure_const_evaluated(const std::string& qualified_key) {
+  std::string primary = qualified_key;
+  const auto alias = pending_const_alias_.find(qualified_key);
+  if (alias != pending_const_alias_.end()) primary = alias->second;
+  const auto it = pending_consts_.find(primary);
+  if (it == pending_consts_.end()) return false;
+  PendingConstInfo& pending = it->second;
+  if (pending.state == PendingConstInfo::State::Done) return true;
+  if (pending.state == PendingConstInfo::State::Failed) return false;
+  if (pending.state == PendingConstInfo::State::Evaluating) {
+    pending.state = PendingConstInfo::State::Failed;
+    diagnostics_.error(
+        diag::kTypeMismatch, pending.decl->location(),
+        "cyclic compile-time constant definition involving '" +
+            pending.decl->name() + "'");
+    return false;
+  }
+  pending.state = PendingConstInfo::State::Evaluating;
+
+  const std::string saved_module = current_module_;
+  const std::string saved_checked = checked_module_;
+  current_module_ = pending.module_name;
+  checked_module_ = pending.module_name;
+
+  ComptimeEvaluator evaluator(*this);
+  FoldedConstant value;
+  const Type expected = pending.decl->type();
+  const bool ok =
+      evaluator.evaluate_expression(pending.decl->value(), expected, value);
+
+  current_module_ = saved_module;
+  checked_module_ = saved_checked;
+
+  if (!ok) {
+    pending.state = PendingConstInfo::State::Failed;
+    std::string message =
+        "module-level 'const' '" + pending.decl->name() +
+        "' must be initialized with a compile-time constant of type '" +
+        expected.to_string() + "'";
+    if (!evaluator.error().empty())
+      message += ": " + evaluator.error();
+    diagnostics_.error(diag::kTypeMismatch,
+                       pending.decl->value().location(), message);
+    return false;
+  }
+
+  pending.state = PendingConstInfo::State::Done;
+  for (const std::string& key : pending.keys) {
+    auto stored = consts_.find(key);
+    if (stored != consts_.end()) stored->second.value = value;
+  }
+  return true;
+}
+
+void TypeChecker::evaluate_pending_consts() {
+  std::vector<std::string> keys;
+  keys.reserve(pending_consts_.size());
+  for (const auto& entry : pending_consts_) keys.push_back(entry.first);
+  std::sort(keys.begin(), keys.end());
+  for (const std::string& key : keys) ensure_const_evaluated(key);
+}
+
+void TypeChecker::evaluate_static_asserts(Program& program) {
+  for (const StaticAssertDecl& assertion : program.static_asserts()) {
+    if (!assertion.condition) continue;
+    ComptimeEvaluator evaluator(*this);
+    FoldedConstant value;
+    if (!evaluator.evaluate_expression(*assertion.condition,
+                                       Type::bool_type(), value)) {
+      std::string message =
+          "static_assert condition is not a compile-time boolean";
+      if (!evaluator.error().empty())
+        message += ": " + evaluator.error();
+      diagnostics_.error(diag::kTypeMismatch, assertion.location, message);
+      continue;
+    }
+    if (!value.bool_value) {
+      std::string message = "static_assert failed";
+      if (assertion.has_message) message += ": " + assertion.message;
+      diagnostics_.error(diag::kTypeMismatch, assertion.location, message);
+    }
+  }
+}
+
+bool TypeChecker::eval_comptime_expression(const Expr& expr,
+                                           const Type& expected,
+                                           FoldedConstant& out,
+                                           std::string& error) {
+  ComptimeEvaluator evaluator(*this);
+  const bool ok = evaluator.evaluate_expression(expr, expected, out);
+  error = evaluator.error();
+  return ok;
+}
+
+void TypeChecker::check_static_assert_call(CallExpr& call) {
+  call.set_type(Type::void_type());
+  if (call.arguments().empty()) {
+    diagnostics_.error(diag::kPrintArity, call.location(),
+                       "'static_assert' requires a condition");
+    return;
+  }
+  if (call.arguments().size() > 2) {
+    diagnostics_.error(diag::kPrintArity, call.location(),
+                       "'static_assert' takes a condition and an optional "
+                       "message string");
+    return;
+  }
+  if (checking_comptime_function_)
+    return;  // evaluated when the comptime function actually runs
+  ComptimeEvaluator evaluator(*this);
+  FoldedConstant condition;
+  if (!evaluator.evaluate_expression(*call.arguments()[0], Type::bool_type(),
+                                     condition)) {
+    std::string message =
+        "'static_assert' condition is not a compile-time boolean";
+    if (!evaluator.error().empty()) message += ": " + evaluator.error();
+    diagnostics_.error(diag::kTypeMismatch, call.location(), message);
+    return;
+  }
+  std::string text = "static assertion failed";
+  if (call.arguments().size() == 2) {
+    FoldedConstant message_value;
+    if (!evaluator.evaluate_expression(*call.arguments()[1],
+                                       Type::string_type(), message_value) ||
+        message_value.kind != FoldedConstant::Kind::String) {
+      diagnostics_.error(diag::kTypeMismatch,
+                         call.arguments()[1]->location(),
+                         "'static_assert' message must be a compile-time "
+                         "string");
+      return;
+    }
+    text = message_value.string_value;
+  }
+  if (!condition.bool_value)
+    diagnostics_.error(diag::kTypeMismatch, call.location(), text);
+}
+
+bool TypeChecker::check_comptime_introspection(CallExpr& call) {
+  const std::string& callee = call.callee();
+  if (!call.has_generic_argument()) {
+    diagnostics_.error(diag::kTypeMismatch, call.location(),
+                       "'" + callee + "' takes a type: write '" + callee +
+                           "(T)'");
+    return false;
+  }
+  const Type measured = resolve_aggregate_type(call.generic_argument());
+  if (!measured.is_valid()) {
+    diagnostics_.error(diag::kTypeMismatch, call.location(),
+                       "'" + callee + "' was given a type it cannot resolve");
+    return false;
+  }
+  FoldedConstant value;
+  std::string error;
+  if (!compute_introspection(callee, measured, value, error)) {
+    diagnostics_.error(diag::kTypeMismatch, call.location(), error);
+    return false;
+  }
+  call.set_generic_argument(measured);
+  return true;
+}
+
+}  // namespace nirq

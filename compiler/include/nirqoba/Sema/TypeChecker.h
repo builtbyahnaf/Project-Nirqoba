@@ -67,6 +67,11 @@ struct FunctionSignature {
   // the call site supplies the rest, each with the type it was written with.
   bool is_variadic = false;
   CallingConvention calling_convention = CallingConvention::Default;
+  // `comptime` functions are compile-time only: they are never lowered and a
+  // runtime call is rejected. The declaration pointer lets the evaluator bind
+  // arguments and run their bodies.
+  bool is_comptime = false;
+  const FunctionDecl* declaration = nullptr;
 };
 
 struct TypeAliasInfo {
@@ -819,8 +824,32 @@ class TypeChecker {
   // older source) declared by hand.
   bool is_drop_interface(const std::string& name) const;
   const FunctionDecl* find_destructor(const std::string& type_name) const;
-  bool evaluate_const_expr(const Expr& expr, const Type& expected_type,
-                           FoldedConstant& out);
+  // Compile-time evaluation and static assertions (implemented in Comptime.cpp).
+  // The evaluator is a nested class so it can read the checker's catalogs while
+  // keeping its budgets and call stack local to one evaluation.
+  class ComptimeEvaluator;
+  struct PendingConstInfo {
+    const ConstDecl* decl = nullptr;
+    std::string module_name;
+    std::vector<std::string> keys;
+    enum class State { Pending, Evaluating, Done, Failed } state = State::Pending;
+  };
+  std::unordered_map<std::string, PendingConstInfo> pending_consts_;
+  // Maps both the qualified key and the bare entry-module alias to the primary
+  // pending key, so evaluation is shared between the two spellings.
+  std::unordered_map<std::string, std::string> pending_const_alias_;
+  bool checking_comptime_function_ = false;
+  // Registers a module's const declarations without evaluating them yet; values
+  // are produced on demand so forward and cross-module references work.
+  void declare_consts_in_module(Program& program, bool register_bare);
+  bool ensure_const_evaluated(const std::string& qualified_key);
+  void evaluate_pending_consts();
+  void evaluate_static_asserts(Program& program);
+  void check_static_assert_call(CallExpr& call);
+  bool comptime_type_supported(const Type& type) const;
+  bool check_comptime_introspection(CallExpr& call);
+  bool eval_comptime_expression(const Expr& expr, const Type& expected,
+                                FoldedConstant& out, std::string& error);
   StructFieldTable struct_field_table_;
   std::unordered_set<std::string> cyclic_structs_;
 
@@ -898,6 +927,7 @@ class TypeChecker {
     std::vector<EnclosingFrame> enclosing_frames;
     std::vector<ActiveClosure> active_closures;
     std::string current_module;
+    bool checking_comptime_function = false;
   };
   FunctionStateSnapshot capture_function_state() const;
   void restore_function_state(FunctionStateSnapshot& state);
