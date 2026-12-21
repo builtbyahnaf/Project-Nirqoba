@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <limits>
 #include <string>
 #include <unordered_map>
@@ -183,7 +184,11 @@ class TypeChecker::ComptimeEvaluator {
   long long nodes_ = 0;
   int call_depth_ = 0;
   int loop_depth_ = 0;
-  std::vector<std::unordered_map<std::string, Local>> scopes_;
+  // A cell points at a local's constant while the right-hand side is still
+  // being evaluated, and that evaluation may enter a nested comptime call.
+  // A deque never relocates its scopes on push, so those pointers keep
+  // addressing the caller's frame across the call.
+  std::deque<std::unordered_map<std::string, Local>> scopes_;
   std::vector<Type> return_types_;
 
   bool charge_node() {
