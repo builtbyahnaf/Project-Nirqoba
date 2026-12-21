@@ -1,0 +1,43 @@
+// Folded compile-time constants materialize as ordinary runtime values without
+// creating ownership obligations: a folded string is static text, and a
+// runtime-owned string built beside it keeps its own lifecycle.
+struct Plan {
+    int[3] steps;
+    int total;
+}
+
+comptime int[3] function steps_for(int base) {
+    var int[3] s = [base, base * 2, base + 5];
+    var int i = 0;
+    while (i < 3) {
+        s[i] = s[i] + 1;
+        i += 1;
+    }
+    return s;
+}
+
+const Plan PLAN = Plan { steps: steps_for(3), total: 20 };
+const string LABEL = "plan" + ":" + "folded";
+
+void function scope() {
+    var int acc = 0;
+    for (var int i = 0; i < 3; i += 1) {
+        acc += PLAN.steps[i];
+    }
+    print(acc);
+    let owned = LABEL + "-" + string.from_int(acc);
+    print(owned.length);
+    print(file.text_live_count());
+}
+
+int function main() {
+    print(PLAN.total);
+    print(PLAN.steps[2]);
+    print(LABEL.length);
+    scope();
+    print(file.text_live_count());
+    let text = "runtime" + "-copy";
+    print(text);
+    print(file.text_live_count());
+    return 0;
+}
