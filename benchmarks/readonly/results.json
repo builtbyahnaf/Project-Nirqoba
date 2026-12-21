@@ -1,0 +1,85 @@
+{
+  "compiler": "D:\\Actual Project Files\\Project Nirqoba\\build\\msvc-dev\\bin\\nirqoba.exe",
+  "version": "1.029-beta",
+  "optimization": "-O2",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "timer": "time.cycles() around the language workload only",
+  "runs": 7,
+  "workload": {
+    "reads_per_loop": 1000000,
+    "array_elements": 256,
+    "array_bytes": 2048,
+    "cow_commit_rounds": 500
+  },
+  "metrics": {
+    "direct_read_cycles": {
+      "median_cycles": 625414,
+      "min_cycles": 625379,
+      "max_cycles": 760811,
+      "samples": [
+        760811,
+        625406,
+        632775,
+        625393,
+        625379,
+        625414,
+        635247
+      ]
+    },
+    "readonly_borrow_cycles": {
+      "median_cycles": 635568,
+      "min_cycles": 625377,
+      "max_cycles": 760847,
+      "samples": [
+        760847,
+        625891,
+        625377,
+        638145,
+        625412,
+        635568,
+        647317
+      ]
+    },
+    "working_clean_read_cycles": {
+      "median_cycles": 1459735,
+      "min_cycles": 1360736,
+      "max_cycles": 4590824,
+      "samples": [
+        4590824,
+        1360736,
+        1459622,
+        1459735,
+        1536037,
+        1459349,
+        1525248
+      ]
+    },
+    "cow_commit_rounds_cycles": {
+      "median_cycles": 226043,
+      "min_cycles": 214445,
+      "max_cycles": 329928,
+      "samples": [
+        329928,
+        226043,
+        214445,
+        225662,
+        214931,
+        233854,
+        310107
+      ]
+    }
+  },
+  "ratios": {
+    "readonly_borrow_vs_direct": 1.0162,
+    "working_clean_read_vs_direct": 2.334,
+    "cow_cycles_per_round": 452.09
+  },
+  "memory": {
+    "clean_peak_owned_bytes": 0,
+    "cow_peak_owned_bytes": 2048,
+    "live_handles_after": 0,
+    "live_owned_bytes_after": 0,
+    "array_bytes": 2048,
+    "checksum": 3156181255
+  }
+}

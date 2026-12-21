@@ -1,0 +1,109 @@
+// Focused source-aware readonly benchmark.
+// - direct_read_cycles: plain reads through the source array.
+// - readonly_borrow_cycles: zero-copy `readonly T&` reads.
+// - working_clean_read_cycles: clean working reads (shared source bytes,
+//   through the runtime handle, no private copy).
+// - cow_commit_rounds_cycles: create a working value, make the first local
+//   write (one lazy copy), and commit back to the source.
+// Peak owned bytes stays at one array (1024 bytes) and returns to zero.
+extern int64 function nrq_ro_live_handles();
+extern int64 function nrq_ro_live_owned_bytes();
+
+int function main() {
+    var int[256] source = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    source[0] = 1;
+    source[255] = 7;
+
+    var int reads = 1000000;
+    var int sum = 0;
+    var uint64 start = time.cycles();
+    for (var int i = 0; i < reads; i += 1) {
+        sum += source[i & 255];
+    }
+    var uint64 direct_cycles = time.cycles() - start;
+
+    readonly int[256]& view = source;
+    var int borrow_sum = 0;
+    start = time.cycles();
+    for (var int i = 0; i < reads; i += 1) {
+        borrow_sum += view[i & 255];
+    }
+    var uint64 borrow_cycles = time.cycles() - start;
+
+    var int clean_sum = 0;
+    var uint64 clean_read_cycles = time.cycles();
+    var int clean_peak = 0;
+    {
+        int[256] working = readonly source;
+        start = time.cycles();
+        for (var int i = 0; i < reads; i += 1) {
+            clean_sum += working[i & 255];
+        }
+        clean_read_cycles = time.cycles() - start;
+        clean_peak = nrq_ro_live_owned_bytes();
+        working.refresh();
+    }
+
+    var int rounds = 500;
+    var int committed = 0;
+    var int peak_owned = 0;
+    start = time.cycles();
+    for (var int round = 0; round < rounds; round += 1) {
+        {
+            int[256] cow = readonly source;
+            cow[1] = round;
+            var int current_owned = nrq_ro_live_owned_bytes();
+            if (current_owned > peak_owned) {
+                peak_owned = current_owned;
+            }
+            if (cow.commit()) {
+                committed += 1;
+            }
+        }
+    }
+    var uint64 cow_cycles = time.cycles() - start;
+
+    print("direct_read_cycles");
+    print(direct_cycles);
+    print("readonly_borrow_cycles");
+    print(borrow_cycles);
+    print("working_clean_read_cycles");
+    print(clean_read_cycles);
+    print("cow_commit_rounds_cycles");
+    print(cow_cycles);
+    print("cow_commit_rounds");
+    print(rounds);
+    print("cow_committed");
+    print(committed);
+    print("array_bytes");
+    print(2048);
+    print("clean_peak_owned_bytes");
+    print(clean_peak);
+    print("cow_peak_owned_bytes");
+    print(peak_owned);
+    print("live_handles");
+    print(nrq_ro_live_handles());
+    print("live_owned_bytes");
+    print(nrq_ro_live_owned_bytes());
+    print("checksum");
+    print(sum * 100000 + borrow_sum * 1000 + clean_sum + committed + source[1] + source[255]);
+    print("benchmark_done");
+    return 0;
+}
