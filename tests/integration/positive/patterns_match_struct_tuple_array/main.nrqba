@@ -1,0 +1,107 @@
+// Struct, tuple and fixed-array patterns work as `match` subjects and as
+// `switch` cases. Literal elements test individual fields or slots, `..`
+// ignores the unmatched remainder, and guards can reject a structurally
+// matched value before its bindings commit.
+struct Point {
+    int x;
+    int y;
+}
+
+int function classify_point(Point p) {
+    return match p {
+        Point { x: 0, y: 0 } => 0,
+        Point { x: 0, y } => y,
+        Point { x, y: 0 } => x,
+        Point { x, y } if x == y => 100 + x,
+        Point { x, y, .. } => x * 10 + y
+    };
+}
+
+int function classify_pair((int, int) pair) {
+    return match pair {
+        (0, 0) => 0,
+        (0, b) => b,
+        (a, 0) => a,
+        (a, b) if a == b => 100 + a,
+        (a, b) => a * 10 + b
+    };
+}
+
+int function classify_array(int[4] values) {
+    return match values {
+        [0, 0, 0, 0] => 0,
+        [1, b, c, d] => b * 100 + c * 10 + d,
+        [a, .., last] if a == last => a * 1000 + last,
+        [a, .., last] => a * 100 + last
+    };
+}
+
+int function switch_point(Point p) {
+    switch (p) {
+        case Point { x: 0, y: 0 }: { return 0; }
+        case Point { x: 0, y }: { return y; }
+        case Point { x, y } if x == y: { return 200 + x; }
+        case Point { x, y, .. }: { return x * 10 + y; }
+    }
+    return -1;
+}
+
+int function switch_pair((int, int) pair) {
+    switch (pair) {
+        case (0, 0): { return 0; }
+        case (0, b): { return b; }
+        case (a, 0): { return a; }
+        case (a, b) if a == b: { return 300 + a; }
+        case (a, b): { return a * 10 + b; }
+    }
+    return -1;
+}
+
+int function switch_array(int[4] values) {
+    switch (values) {
+        case [0, 0, 0, 0]: { return 0; }
+        case [1, b, c, d]: { return b * 100 + c * 10 + d; }
+        case [a, .., last] if a == last: { return 400 + a; }
+        case [a, .., last]: { return a * 10 + last; }
+        default: { return 9; }
+    }
+}
+
+int function main() {
+    print(classify_point(Point { x: 0, y: 0 }));
+    print(classify_point(Point { x: 0, y: 5 }));
+    print(classify_point(Point { x: 6, y: 0 }));
+    print(classify_point(Point { x: 3, y: 3 }));
+    print(classify_point(Point { x: 4, y: 7 }));
+
+    print(classify_pair((0, 0)));
+    print(classify_pair((0, 5)));
+    print(classify_pair((6, 0)));
+    print(classify_pair((3, 3)));
+    print(classify_pair((4, 7)));
+
+    let int[4] zeros = [0, 0, 0, 0];
+    let int[4] prefix = [1, 2, 3, 4];
+    let int[4] edges = [5, 6, 7, 5];
+    let int[4] wide = [2, 6, 7, 8];
+    print(classify_array(zeros));
+    print(classify_array(prefix));
+    print(classify_array(edges));
+    print(classify_array(wide));
+
+    print(switch_point(Point { x: 0, y: 0 }));
+    print(switch_point(Point { x: 0, y: 5 }));
+    print(switch_point(Point { x: 3, y: 3 }));
+    print(switch_point(Point { x: 4, y: 7 }));
+
+    print(switch_pair((0, 0)));
+    print(switch_pair((0, 5)));
+    print(switch_pair((3, 3)));
+    print(switch_pair((4, 7)));
+
+    print(switch_array(zeros));
+    print(switch_array(prefix));
+    print(switch_array(edges));
+    print(switch_array(wide));
+    return 0;
+}
