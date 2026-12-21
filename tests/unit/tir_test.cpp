@@ -944,3 +944,182 @@ TEST(TirTest, LowersOrPatternBindingsIntoSingleSharedSlot) {
   // Both alternatives bind `k`; lowering allocates one slot shared by the OR.
   ASSERT_EQ(k_slots, 1);
 }
+
+TEST(TirTest, LowersIfIsNestedBorrowedPattern) {
+  DiagnosticEngine diag;
+  SourceFile src("tir_if_is_nested.nrqba",
+                 "enum Option<T> { Some(T), None }\n"
+                 "int function main() {\n"
+                 "  let Option<Option<int>> nested = Option.Some(Option.Some(7));\n"
+                 "  var int total = 0;\n"
+                 "  if (nested is Option.Some(Option.Some(int v))) {\n"
+                 "    total = v + 1;\n"
+                 "  }\n"
+                 "  return total;\n"
+                 "}");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+  const tir::Function* main_fn = find_function(*module, "main");
+  ASSERT_TRUE(main_fn != nullptr);
+  int tags = 0;
+  int projections = 0;
+  int branches = 0;
+  for (const tir::Op& op : main_fn->operations()) {
+    if (op.kind == tir::OpKind::AdtTag) ++tags;
+    if (op.kind == tir::OpKind::AdtProject) ++projections;
+    if (op.kind == tir::OpKind::BranchCond) ++branches;
+  }
+  ASSERT_TRUE(tags >= 2);
+  ASSERT_TRUE(projections >= 1);
+  ASSERT_TRUE(branches >= 1);
+}
+
+TEST(TirTest, LowersStructTupleAndArrayPatterns) {
+  DiagnosticEngine diag;
+  SourceFile src("tir_aggregate_patterns.nrqba",
+                 "struct Point { int x; int y; }\n"
+                 "int function classify(Point p) {\n"
+                 "  return match p {\n"
+                 "    Point { x: 0, y: 0 } => 0,\n"
+                 "    Point { x, y } if x == y => 1,\n"
+                 "    Point { x, y, .. } => x + y\n"
+                 "  };\n"
+                 "}\n"
+                 "int function pick(int[3] values) {\n"
+                 "  return match values {\n"
+                 "    [0, 0, 0] => 0,\n"
+                 "    [a, .., c] => a * 10 + c\n"
+                 "  };\n"
+                 "}\n"
+                 "int function pair((int, int) value) {\n"
+                 "  return match value {\n"
+                 "    (0, 0) => 0,\n"
+                 "    (a, b) => a + b\n"
+                 "  };\n"
+                 "}\n"
+                 "int function main() {\n"
+                 "  let Point p = Point { x: 1, y: 2 };\n"
+                 "  let int[3] arr = [1, 2, 3];\n"
+                 "  return classify(p) + pick(arr) + pair((4, 5));\n"
+                 "}");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+  const tir::Function* classify = find_function(*module, "classify");
+  const tir::Function* pick = find_function(*module, "pick");
+  const tir::Function* pair = find_function(*module, "pair");
+  ASSERT_TRUE(classify != nullptr);
+  ASSERT_TRUE(pick != nullptr);
+  ASSERT_TRUE(pair != nullptr);
+  int classify_branches = 0;
+  for (const tir::Op& op : classify->operations())
+    if (op.kind == tir::OpKind::BranchCond) ++classify_branches;
+  int pick_branches = 0;
+  int pick_extracts = 0;
+  for (const tir::Op& op : pick->operations()) {
+    if (op.kind == tir::OpKind::BranchCond) ++pick_branches;
+    if (op.kind == tir::OpKind::GetElementPtr ||
+        op.kind == tir::OpKind::AggregateExtract)
+      ++pick_extracts;
+  }
+  int pair_branches = 0;
+  int pair_extracts = 0;
+  for (const tir::Op& op : pair->operations()) {
+    if (op.kind == tir::OpKind::BranchCond) ++pair_branches;
+    if (op.kind == tir::OpKind::GetElementPtr ||
+        op.kind == tir::OpKind::AggregateExtract)
+      ++pair_extracts;
+  }
+  ASSERT_TRUE(classify_branches >= 2);
+  ASSERT_TRUE(pick_branches >= 1);
+  ASSERT_TRUE(pick_extracts >= 1);
+  ASSERT_TRUE(pair_branches >= 1);
+  ASSERT_TRUE(pair_extracts >= 1);
+}
+
+TEST(TirTest, LowersGuardedMatchFallthroughForAdtPayload) {
+  DiagnosticEngine diag;
+  SourceFile src("tir_match_guard_fallthrough.nrqba",
+                 "enum Option<T> { Some(T), None }\n"
+                 "int function classify(Option<int> o) {\n"
+                 "  return match o {\n"
+                 "    Option.Some(v) if v > 5 => 1,\n"
+                 "    Option.Some(v) => 2,\n"
+                 "    Option.None => 0\n"
+                 "  };\n"
+                 "}\n"
+                 "int function main() { return classify(Option<int>.Some(9)); }");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+  const tir::Function* classify = find_function(*module, "classify");
+  ASSERT_TRUE(classify != nullptr);
+  int branches = 0;
+  int tags = 0;
+  int projections = 0;
+  for (const tir::Op& op : classify->operations()) {
+    if (op.kind == tir::OpKind::BranchCond) ++branches;
+    if (op.kind == tir::OpKind::AdtTag) ++tags;
+    if (op.kind == tir::OpKind::AdtProject) ++projections;
+  }
+  ASSERT_TRUE(branches >= 2);
+  ASSERT_TRUE(tags >= 1);
+  // One projection feeds the guarded arm's borrowed binding; the unguarded
+  // fallback projects the payload again once its arm commits.
+  ASSERT_TRUE(projections >= 2);
+}
+
+TEST(TirTest, LowersTupleDestructuringIntoPatternBindingSlots) {
+  DiagnosticEngine diag;
+  SourceFile src("tir_tuple_destructuring.nrqba",
+                 "int function main() {\n"
+                 "  let (a, (b, c)) = (1, (2, 3));\n"
+                 "  return a + b + c;\n"
+                 "}");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+  const tir::Function* main_fn = find_function(*module, "main");
+  ASSERT_TRUE(main_fn != nullptr);
+  int a_slots = 0;
+  int b_slots = 0;
+  int c_slots = 0;
+  for (const tir::Op& op : main_fn->operations()) {
+    if (op.kind != tir::OpKind::Alloca) continue;
+    if (op.slot_name == "a") ++a_slots;
+    if (op.slot_name == "b") ++b_slots;
+    if (op.slot_name == "c") ++c_slots;
+  }
+  ASSERT_EQ(a_slots, 1);
+  ASSERT_EQ(b_slots, 1);
+  ASSERT_EQ(c_slots, 1);
+}
