@@ -1,0 +1,84 @@
+// Compile-time functions execute during compilation with recursion,
+// conditionals, loops, early exits and calls to other comptime functions.
+comptime int function fib(int n) {
+    if (n < 2) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+comptime bool function is_even(int n) {
+    if (n == 0) { return true; }
+    return is_odd(n - 1);
+}
+
+comptime bool function is_odd(int n) {
+    if (n == 0) { return false; }
+    return is_even(n - 1);
+}
+
+comptime int function collatz_steps(int start) {
+    int n = start;
+    int steps = 0;
+    while (n != 1) {
+        if ((n % 2) == 0) {
+            n = n / 2;
+        } else {
+            n = 3 * n + 1;
+        }
+        steps += 1;
+        if (steps > 200) { break; }
+    }
+    return steps;
+}
+
+comptime int function count_even(int limit) {
+    int total = 0;
+    int i = 0;
+    while (i < limit) {
+        i += 1;
+        if ((i % 2) != 0) { continue; }
+        total += 1;
+    }
+    return total;
+}
+
+comptime int function sum_until_break() {
+    int total = 0;
+    for (var int i = 0; i < 100; i += 1) {
+        if (i == 6) { break; }
+        total += i;
+    }
+    return total;
+}
+
+comptime int function classify(int n) {
+    return n < 0 ? -1 : (n == 0 ? 0 : 1);
+}
+
+comptime int function shifted(int value) {
+    return ((value << 3) | 5) ^ 1;
+}
+
+const int FIB12 = fib(12);
+const int EVEN_10 = is_even(10) ? 1 : 0;
+const int ODD_7 = is_odd(7) ? 1 : 0;
+const int COLLATZ_27 = collatz_steps(27);
+const int EVENS = count_even(20);
+const int SUMMED = sum_until_break();
+const int SIGN = fib(0) + classify(-5) + classify(0) + classify(9);
+const int SHIFTED = shifted(6);
+
+static_assert(FIB12 == 144, "fib(12)");
+static_assert(collatz_steps(1) == 0, "already at one");
+static_assert(fib(8) + fib(7) == fib(9), "fib identity");
+
+int function main() {
+    print(FIB12);
+    print(EVEN_10);
+    print(ODD_7);
+    print(COLLATZ_27);
+    print(EVENS);
+    print(SUMMED);
+    print(SIGN);
+    print(SHIFTED);
+    return 0;
+}
