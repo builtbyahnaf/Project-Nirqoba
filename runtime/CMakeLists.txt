@@ -59,6 +59,7 @@ if(WIN32)
     src/time.cpp
     src/string_windows.cpp
     src/array.cpp
+    src/readonly.cpp
     src/ffi.cpp
     src/sync.cpp
     src/thread.cpp
@@ -119,6 +120,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/runtime_abi.cpp
     src/math.cpp
     src/array.cpp
+    src/readonly.cpp
     src/ffi.cpp
     src/scheduler.cpp
     src/channel.cpp
