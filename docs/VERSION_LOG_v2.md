@@ -12,6 +12,29 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.032-beta
+
+### Summary of Changes (since `1.029-beta`)
+
+Release label `1.029-beta` -> `1.032-beta`. Project Nirqoba V2
+documentation and version closeout for Micro-Phases 8 and 9. The numeric CMake
+project version (`0.431.0`) is not changed by the release-label bump.
+
+#### Version History and Documentation Accuracy
+
+- **Missing release entries** - added the `1.021-beta` (Phase 8: Linux POSIX networking backend and OpenSSL TLS) and `1.025-beta` (Phase 9: native concurrency runtime and builtins) sections to this log, and updated the `1.029-beta` entry to record its changes since `1.025-beta`.
+- **Concurrency docs** - committed `docs/concurrency.md` covering native threads, synchronization primitives, atomics, futures/cancellation, the work-stealing scheduler, task groups, shutdown order, limits and tests.
+- **Corrected Linux Phase 9 status** - documentation records Linux x86_64 as build-only/unvalidated for Phase 9: the runtime/compiler build succeeded, but the focused Linux concurrency test run did not complete under the Ubuntu 24.04 QEMU TCG VM. No Linux validation is claimed for Phase 9; Windows x64 is the only validated platform, macOS is unsupported, and the networking benchmark was not rerun on Linux.
+- **README, TODO and version label** - refreshed current release and test totals, corrected stale `1.0-stable` active-release prose, added documentation index entries for concurrency/readonly, added the Phase 8/9 limitation sections to `TODO.md`, and bumped the release label to `1.032-beta`.
+
+#### Validation
+
+- **Windows x64** - the full Windows regression run after the Phase 10 code changes passed: unit tests `801/801`; integration and memory-model suite `1,184/1,186` passed, `0` failed, `2` skipped (pre-existing PGO toolchain fixtures). This closeout changes documentation and version metadata only; no code or test behavior changed.
+- **Linux** - no new Linux validation for this closeout. Phase 8 networking/TLS results remain as recorded in `1.021-beta`; Phase 9 remains build-only/unvalidated.
+- **macOS** - unsupported; not claimed.
+
+---
+
 ## Version 1.029-beta
 
 ### Summary of Changes (since `1.025-beta`)
@@ -37,6 +60,80 @@ Micro-Phase 10: source-aware readonly. The numeric CMake project version
 - **Benchmark** - added `benchmarks/readonly/` (`main.nrqba`, `run_benchmark.py`, `README.md`, `results.json`) measuring direct reads, zero-copy readonly borrow reads, clean working reads, COW plus commit rounds and peak owned bytes. Recorded baseline: borrow reads `1.0162x` direct (same generated access; difference is scheduling noise), clean working reads `2.3340x` direct, `452.09` cycles per 2,048-byte COW commit round, zero clean owned bytes and zero leaks.
 - **Documentation** - added `docs/readonly.md` with syntax, semantics, conflict rules, diagnostics, ownership, benchmarks and limitations; updated `TODO.md`, `README.md` and this log.
 - **Limitations** - tracking is limited to mutable local plain value types and is not synchronized for concurrent access; working struct user methods are not dispatched through the working binding; readonly references cannot escape returns; Linux-specific validation was not performed for this phase.
+
+---
+
+## Version 1.025-beta
+
+### Summary of Changes (since `1.021-beta`)
+
+Release label `1.021-beta` -> `1.025-beta`. Project Nirqoba V2
+Micro-Phase 9: native concurrency runtime and language builtins. The numeric
+CMake project version (`0.431.0`) is not changed by the release-label bump.
+
+#### Native Threads, Synchronization Primitives and Atomics
+
+- **OS threads (`thread.*`)** - `spawn` (capture-free `fn() -> void` or single-integer-argument entry), `join`, `detach`, `is_finished`, `id`/`current_id` (process-unique, never reused), `hardware_concurrency`, `sleep_ms`, `yield`, and `live_count`. Thread bodies enter/leave the GC mutator protocol so managed allocations from native threads need no per-object overhead.
+- **Synchronization primitives** - unified native primitives over C++20: `mutex.*` (non-recursive, owner-checked, `try_lock`, `lock_for`), `rwlock.*` (shared readers, exclusive writer, writer-preferring), `condvar.*` (`wait`, timed `wait_for`, `notify_one`/`notify_all`), `sem.*` (counting, timed acquire), `barrier.*` (reusable generations), and `once.*`. Blocking waits park on condition variables; handles are generation tokens validated on every operation, and double-retire, use-while-in-use, re-lock or stale-token operations are runtime fatal errors.
+- **Atomics (`atomic.*`)** - `load`, `store`, `exchange`, `compare_exchange`, `fetch_add`/`sub`/`and`/`or`/`xor`, `is_lock_free(width)`, and `fence` over aligned 1-, 2-, 4-, or 8-byte integer/char storage through a pointer. `consume` is accepted and strengthened to `acquire`. Invalid width, misalignment, null address or invalid ordering is fatal.
+
+#### Futures, Cancellation Tokens and Scheduler
+
+- **One-shot futures (`future.*`)** - first-settle-wins `complete`/`fail`/`cancel`, status codes `0` pending / `1` completed / `2` failed / `3` cancelled, `wait(f, timeout_ms)`, `get`, `is_ready`, `status`, `error`, `live_count`, and `then` continuations (run once on the settling thread or immediately if already settled; only the most recent pending continuation is kept).
+- **Cooperative cancellation tokens (`cancel.*`)** - `create`, idempotent `cancel`, `is_cancelled`, `wait` with optional timeout, `on_cancel` (single replaceable callback, immediate if already cancelled), `destroy`, `live_count`. Independent of coroutine task cancellation (`task.cancel`/task scopes).
+- **Work-stealing scheduler** - `async` tasks run on lazily created CPU and I/O worker pools (`task.configure`). Each worker owns per-priority-lane deques (`0` low, `1` normal, `2` high) popped LIFO locally and stolen FIFO, plus a separate FIFO injector queue; idle workers sleep on a condition variable. Added `task.set_priority`, `task.priority`, `task.set_current_priority`; priorities are best-effort hints that do not preempt running tasks.
+- **Task groups (`group.*`)** - `create`, `add`, `wait` (workers help run queued CPU work while blocked), `cancel`, `count`, `destroy`. Duplicate adds of pending tasks are not double-counted; finished tasks return `false`.
+- **Deterministic shutdown** - `nrq_runtime_shutdown` stops the scheduler and timer reactor, retires/joins threads, releases cancellation tokens and futures, then drains finalizers and remaining resource registries in order; `system.exit` uses the same order non-blockingly.
+
+#### Compiler Builtins and Ownership
+
+- **Compiler** - parser, type checker, TIR, and MLIR lowering support for the `thread.*`, `mutex.*`, `rwlock.*`, `condvar.*`, `sem.*`, `barrier.*`, `once.*`, `atomic.*`, `future.*`, `cancel.*`, and `group.*` builtins. Handles are opaque `ptr byte` tokens or inferred `let` values.
+- **Ownership** - native concurrency handles are not registered for automatic type-checker destroy insertion; callers explicitly destroy/join/detach them, and leftovers are retired at shutdown. Existing CDMM teardown for task frames (`nrq_task_spawn_owning`) is preserved, including for tasks cancelled before their body runs.
+
+#### Tests and Documentation
+
+- **Unit tests** - added `ThreadTest`, `AtomicTest`, `FutureTest`, `CancelTest`, `SyncTest` (including `AsyncSyncTest`) and `SchedulerTest` covering handle lifecycle, stale/double-retire fatal paths, atomic widths/orderings and contention, first-settle semantics, continuation replacement, cancellation callback once-only/replacement, cross-thread timeouts and wakeups, barrier generations, work stealing across 600 yielding tasks, priorities, dynamic group membership and cancellation, worker helping, and scheduler shutdown/reinitialization. Focused Windows x64 suites passed: `ThreadTest` 6, `AtomicTest` 6, `FutureTest` 8, `CancelTest` 7, `SyncTest` 18, `SchedulerTest` 29.
+- **Integration fixtures** - added `std_thread_api`, `std_sync_api`, `std_atomic_api`, `std_future_api`, `std_cancel_api`, and `task_group_api`.
+- **Memory model** - added `tests/memory_model/concurrency_cleanup`, which leaves live thread, future, cancellation, sync and group handles for runtime shutdown.
+- **Documentation** - added `docs/concurrency.md` describing runtime APIs, builtins, guarantees, shutdown order and limitations.
+- **Validation status** - Windows x64 is the only platform with passing concurrency test runs. The compiler/runtime build and link succeeded on Linux x86_64 (Ubuntu 24.04 VM), but the focused Linux concurrency test run did not complete (stopped under QEMU TCG emulation); Linux is therefore **build-only/unvalidated** for this phase and no Linux pass is claimed. macOS has no native backend and is not supported or claimed.
+- **Limitations** - no automatic destroy insertion for native handles, capture-free thread entry closures (owned strings captured by thread bodies are not retained), one pending continuation per future, 64-bit future results only, atomics limited to 8 bytes with no atomic pointers, scheduler active-count semantics include suspended pending tokens and settle asynchronously, no dedicated concurrency benchmark, and no async I/O reactor.
+
+---
+
+## Version 1.021-beta
+
+### Summary of Changes (since `1.018-beta`)
+
+Release label `1.018-beta` -> `1.021-beta`. Project Nirqoba V2
+Micro-Phase 8: validated Linux POSIX networking backend and OpenSSL TLS. The
+numeric CMake project version (`0.431.0`) is not changed by the release-label
+bump.
+
+#### Linux POSIX Networking Backend
+
+- **`runtime/src/net_linux.cpp`** - added the POSIX networking backend over POSIX sockets, `poll`, and `getaddrinfo`: DNS resolution, nonblocking TCP with deadlines, listeners with ephemeral ports, UDP (including validation hardening for payload/`max_bytes` arguments), the legacy socket ABI, and deterministic close. Descriptor state is atomic and closing a socket from another thread wakes a blocked read/accept/receive with `Closed`.
+- **Opaque handles** - the public network ABI and `net`/`tls` wrappers are unchanged; sockets remain opaque registry tokens with idempotent `close()` and `Drop` cleanup.
+
+#### OpenSSL TLS Backend
+
+- **`runtime/src/tls_openssl.cpp`** - added the Linux TLS client backend behind `lib/std/tls.nrqba` and `tls` runtime calls. Verification is always enabled: certificate-chain, expiry, trust-anchor and hostname/IP verification performed during `SSL_connect`. SNI is sent for DNS hostnames and omitted for IP literals. There is no insecure mode or plaintext fallback.
+- **Trust stores** - system trust uses OpenSSL's default verify paths. Custom CA mode uses an exclusive verify store accepting PEM certificates or a single raw DER certificate; trailing bytes after a DER certificate are rejected.
+- **Protocol policy** - TLS 1.2 minimum with compression disabled; TLS 1.2 and TLS 1.3 are negotiated.
+- **Timeouts, close, and error mapping** - nonblocking sockets with monotonic deadlines for connect/read/write, a custom BIO using `MSG_NOSIGNAL`, abrupt peer close without `close_notify` mapped to `ConnectionReset`, and close-from-another-thread waking a blocked infinite-timeout read or write with `Closed`.
+
+#### Build and Platform Fixes
+
+- **Linux build** - LLVM-derived units compile without RTTI on Linux, `<algorithm>` is included for `find_if` in semantic analysis, and Windows-only socket/filesystem/process unit tests are conditionally registered so portable helpers and networking tests build on Linux.
+- **Validation environment** - Linux validation ran in a QEMU-hosted Ubuntu 24.04 x86_64 VM (kernel 6.8, GCC 13, OpenSSL 3.0.13, LLVM/MLIR 23.1.4).
+
+#### Tests, Documentation and Limitations
+
+- **Unit tests** - on Linux all 14 `NetTest` tests pass, including an in-process OpenSSL test server and TLS tests covering PEM and DER custom CA round trips with DNS and IP hosts, timeout/close semantics, verification failures, close waking a blocked infinite read, descriptor cleanup and malformed CA rejection. On Windows all 9 `NetTest` tests pass.
+- **Integration fixtures** - `std_url_api`, `std_net_api`, `std_tls_api`, `std_http_api`, `std_http_security`, `std_http_streaming`, and `std_http_https` pass on Windows and on Linux using controlled local servers and fixture certificates.
+- **Memory model** - `tests/memory_model/std_networking_cleanup` passes on Windows and Linux.
+- **Documentation** - updated `docs/networking.md` with platform status, Linux POSIX/OpenSSL behavior, trust stores and limits; updated `TODO.md` with Linux validation results and remaining gaps.
+- **Limitations** - the networking benchmark was not rerun on Linux, so benchmark numbers remain Windows-only observations. Only Ubuntu 24.04 with OpenSSL 3.0.13 was validated; other distributions and OpenSSL versions are untested. macOS has no backend and is unsupported. Pre-existing Linux unit failures in 6 non-networking tests remain recorded in `TODO.md`.
 
 ---
 

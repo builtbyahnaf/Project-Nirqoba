@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <strong>Current Release:</strong> <code>1.029-beta</code> &nbsp;|&nbsp;
+  <strong>Current Release:</strong> <code>1.032-beta</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
   <strong>Verification:</strong> 801/801 Unit Tests &middot; 1,184/1,186 Integration &amp; Memory-Model Tests (2 PGO skips)
 </p>
@@ -64,9 +64,9 @@ Nirqoba is developed around five fundamental principles:
 
 ---
 
-## Current Architectural Reality (`1.0-stable`)
+## Current Architectural Reality (`1.032-beta`)
 
-| Area | Current Status (`1.0-stable`) |
+| Area | Current Status (`1.032-beta`) |
 |---|---|
 | **Language Surface** | Feature-complete stable release: generics, interfaces, `impl` blocks, OOP encapsulation (`public`/`private`), cross-module structs/classes/type aliases, path import aliasing (`import "path/to/module" as alias;`) with same-stem disambiguation, algebraic data types (`enum` with payloads + exhaustive `switch`/`match`), closures, `attempt` error handling, `Result<T, E>`, `Option<T>`, `Drop` destructors, modules & multi-file projects (`Nirqoba.toml` with `[build] link_libs`). |
 | **Numerics & HPC** | Full signed/unsigned integers (`int4`..`int64`, `uint4`..`uint64`), floating-point widths (`float4`, `float8`, `float12`, `float16`, `float24`, `float`, `double`), native 1.58-bit ternary and 4/8/16-bit quantization, and pure-SSA `register` bindings. |
@@ -195,7 +195,7 @@ Nirqoba follows a predictable, CPU-first model:
 
 ## Development Status & Roadmap
 
-Current active release: **`1.0-stable`** (First stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`).
+Current active release: **`1.032-beta`** (V2 Micro-Phase 10 closeout; see `docs/VERSION_LOG_v2.md` and `docs/readonly.md`). The `1.0-stable` release was the first stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`.
 
 | Milestone | Scope | Status |
 |---|---|---|
@@ -213,6 +213,7 @@ Current active release: **`1.0-stable`** (First stable release: the language, ru
 | **0.997-prerelease** | SQLite, JSON, image decoding, polyphonic audio, TrueType fonts, path/fs/string/time/random stdlib, opt-in static libraries | Completed |
 | **0.998-prerelease** | Whole-codebase audit correctness pass across parser, Sema, TIR, lowering, runtime, stdlib, installer, and Vulkan (hardened uninstaller/installer, Vulkan handle rollback and minimized-window swapchain recovery) | Completed |
 | **1.0-stable** | Audit closure pass (borrow flow, verifier), 704 unit + 1,102 integration tests, Windows installer | **Released** |
+| **V2 Micro-Phases 1-10 (1.003-1.032-beta)** | System/io, serialization, hashing, archive/compression/imports, GC hardening, networking/TLS/HTTP, Linux networking validation, native concurrency runtime/builtins, source-aware readonly; Windows full-suite validated, Linux networking/TLS validated, Linux Phase 9 concurrency build-only | Completed |
 | **Post-v1.0** | Native CodeView/PDB emission, tensors & autodiff graphs, GPU compute runtime, Linux/macOS targets | Planned |
 
 ---
@@ -221,7 +222,7 @@ Current active release: **`1.0-stable`** (First stable release: the language, ru
 
 ```text
 Project-Nirqoba/
-├── CMakeLists.txt           # Root build configuration (version 1.0-stable)
+├── CMakeLists.txt           # Root build configuration (version 1.032-beta)
 ├── compiler/                # Frontend, AST, Sema, TIR, MLIR lowering, LLVM codegen, CLI Driver
 │   ├── include/nirqoba/     # Public compiler headers
 │   └── lib/                 # Frontend, Sema, TIR, Lowering, Backend (LLVMEmitter, ObjectEmitter), Driver, CLI
@@ -253,7 +254,13 @@ Project-Nirqoba/
 │   ├── archive.md           # ZIP/TAR API, defensive extraction and limits (V2 Micro-Phase 4)
 │   ├── compression.md       # CRC-32, DEFLATE and GZIP APIs and limits (V2 Micro-Phase 4)
 │   ├── imports.md           # Unqualified/selective/aliased import resolution (V2 Micro-Phase 4)
-│   └── VERSION_LOG.md       # Complete chronological changelog
+│   ├── concurrency.md       # Native threads, sync, atomics, futures/cancellation and scheduler (V2 Micro-Phase 9)
+│   ├── readonly.md          # Source-aware readonly borrows and tracked working values (V2 Micro-Phase 10)
+│   ├── networking.md        # Network, TLS, URL and HTTP client APIs (V2 Micro-Phase 7/8)
+│   ├── system-programming.md # Process, env, filesystem, path and glob APIs (V2 Micro-Phase 1/6)
+│   ├── io.md                # Explicit stdout/stderr and one-shot process execution (V2 Micro-Phase 6)
+│   ├── VERSION_LOG_v1.md    # Release log through 1.0-stable
+│   └── VERSION_LOG_v2.md    # Complete chronological V2 changelog
 ├── reports/                 # Phase verification and performance engineering reports
 └── scripts/                 # Bootstrap, build (build.ps1), and test (test.ps1) automation
 ```
@@ -346,7 +353,8 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md](docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md)**: Single-file, repository-derived reference for AI agents working on the `1.0-stable` compiler, runtime, memory model, stdlib, platform packages, diagnostics, tests and release process. Post-1.0 V2 development is intentionally excluded until the V2 documentation pass.
 - **[docs/system-programming.md](docs/system-programming.md)**: Process, environment, filesystem, path and glob APIs added in V2 Micro-Phase 1 and extended with `io`/`process.run` in Micro-Phase 6.
 - **[docs/io.md](docs/io.md)**: Explicit stdout/stderr APIs, one-shot process execution (`Output`, `SpawnError`, `run`), process-module distribution root cause, Altair integration contract, and platform limitations added in V2 Micro-Phase 6.
-- **[docs/networking.md](docs/networking.md)**: Native IPv4/IPv6 addressing, DNS, TCP, UDP, TLS client verification (Schannel), URL parsing, HTTP/1.1, streaming transfers, memory ownership, security limits, platform status and Altair contract added in V2 Micro-Phase 7.
+- **[docs/networking.md](docs/networking.md)**: Native IPv4/IPv6 addressing, DNS, TCP, UDP, TLS client verification (Schannel), URL parsing, HTTP/1.1, streaming transfers, memory ownership, security limits, platform status and Altair contract added in V2 Micro-Phase 7/8.
+- **[docs/concurrency.md](docs/concurrency.md)**: Native threads, synchronization primitives, atomics, futures and cancellation tokens, work-stealing pools, priorities and task groups added in V2 Micro-Phase 9 (Windows validated; Linux build-only for concurrency).
 - **[docs/serialization.md](docs/serialization.md)**: TOML 1.0.0 and RFC 8259 JSON parsing, document models, serializers, limits and cross-platform contracts added in V2 Micro-Phase 2.
 - **[docs/hashing.md](docs/hashing.md)**: SHA-256 and SHA-512 hashing, incremental and streaming APIs, digest utilities, ownership, security limits, hardware-acceleration investigation and benchmark baseline added in V2 Micro-Phase 3.
 - **[docs/readonly.md](docs/readonly.md)**: Source-aware `readonly T&` borrows and tracked working values (`T working = readonly source`) with lazy copy-on-write, conflict handling, detach, diagnostics, ownership, benchmarks and limitations added in V2 Micro-Phase 10.
@@ -362,7 +370,7 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/memory-model/overview.md](docs/memory-model/overview.md)**: CDMM and hybrid memory model specification.
 - **[docs/KNOWN_DEFECTS.md](docs/KNOWN_DEFECTS.md)**: Defect tracker (including resolved `KD-001` and `KD-002`).
 - **[docs/VERSION_LOG_v1.md](docs/VERSION_LOG_v1.md)** and **[docs/VERSION_LOG_v2.md](docs/VERSION_LOG_v2.md)**: Chronological release logs through `1.0-stable` and the Nirqoba V2 releases.
-- **[TODO.md](TODO.md)**: Recorded missing Linux/macOS runtime backends and validation requirements, installer-rebuild validation gap, and process output text limitations.
+- **[TODO.md](TODO.md)**: Recorded Linux/macOS backend and validation gaps (including build-only Linux concurrency), installer-rebuild validation gap, process output text limitations, and networking, concurrency and readonly limitations.
 
 ---
 

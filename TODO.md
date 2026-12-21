@@ -30,7 +30,9 @@ still has 6 pre-existing failures in non-networking tests:
 The bullets below are retained as the original Windows-only record and as the
 macOS gap list; Linux equivalents for the items marked POSIX are in the
 `*_linux.cpp` backends and are not described as validated outside networking
-and the integration suite above.
+and the integration suite above. Micro-Phase 9 concurrency builds and links on
+Linux x86_64 but its tests did not complete there; see the concurrency
+limitations section below.
 
 **Original missing implementation record (Windows-only baseline):**
 
@@ -93,8 +95,11 @@ reproducible test procedures.
 
 **Status:** the staged package, `payload.bin`, and the custom UI installer
 (`build_installer_ui.bat` -> `NirqobaSetup.exe` / `NirqobaSetup_x86_64.exe`)
-were regenerated and verified from the current `1.014-beta` compiler build. The
-packed payload embeds the current compiler, runtime libraries,
+were last regenerated and verified from the `1.014-beta` compiler build; they
+have not been rebuilt for the later `1.021-beta`, `1.025-beta`, `1.029-beta` or
+`1.032-beta` releases, so the packaged compiler and standard modules are stale
+relative to the `1.032-beta` source tree. The
+packed payload embeds the compiler, runtime libraries,
 `process.nrqba`, and `io.nrqba` byte-for-byte. The separate Inno Setup script
 (`windows_installer/build_scripts/build_installer.bat` ->
 `nirqoba-setup.exe`) was not rebuilt because `ISCC.exe` (Inno Setup 6) is not
@@ -196,6 +201,45 @@ The items below are not complete and must not be reported as supported.
   `1.018-beta` runs, and an earlier idle-host run reported 1,045 MiB/s). Use
   repeated runs or medians and validate on other platforms before quoting
   performance claims.
+
+## Concurrency (Micro-Phase 9) limitations
+
+**Status:** implemented in `1.025-beta` and validated on Windows x64 with
+focused unit, integration and memory-model suites plus the full Windows suite;
+see `docs/concurrency.md`. The compiler/runtime builds on Linux x86_64, but the
+focused Linux concurrency test run did not complete (stopped under QEMU TCG),
+so Linux validation is not claimed. macOS is unsupported.
+
+- **Linux validation is build-only:** concurrency tests have not completed on
+  Linux x86_64 (Ubuntu 24.04 VM); rerun the focused concurrency suites on bare
+  metal or a non-TCG environment before claiming Linux support.
+  Timing-sensitive stress tests will also be slower under emulation.
+- **No automatic destroy insertion:** native thread, mutex, rwlock, condvar,
+  sem, barrier, once, atomic, future, cancel and group handles require explicit
+  destroy/join/detach calls for deterministic release; runtime shutdown retires
+  leftovers, and stale or double-retired handles are fatal.
+- **Capture-free thread entries:** `thread.spawn` supports a capture-free
+  `fn() -> void` or a single integer argument; owned strings captured by native
+  thread bodies are not automatically retained.
+- **Single continuation:** only the most recent pending continuation is kept
+  per future (registering replaces the previous one), and destroying a future
+  from inside its own callback is forbidden. Results are 64-bit values with a
+  separate error code; there is no typed payload.
+- **Atomic limits:** only aligned 1/2/4/8-byte integer/char storage; no 16-byte
+  operations and no atomic pointer type. `consume` is strengthened to
+  `acquire`; lock-freedom is reported per width by the platform, never assumed.
+- **Scheduler counters:** `nrq_scheduler_active_task_count()` includes
+  suspended pending tokens and may settle asynchronously after completion;
+  compare against a captured baseline rather than absolute zero. Task
+  priorities are best-effort lane hints, not OS priorities, and do not preempt
+  a running task.
+- **No async I/O reactor:** `task.io_work`/`task.sleep` stay timer-backed and
+  native sockets/files stay blocking; cancellation tokens do not interrupt an
+  in-progress blocking syscall.
+- **No dedicated concurrency benchmark:** only functional and stress tests
+  exist; existing networking benchmark numbers are unrelated to this runtime.
+- **macOS unsupported:** no native backend or validation; Darwin integration
+  is untested.
 
 ## Source-aware readonly (Micro-Phase 10) limitations
 

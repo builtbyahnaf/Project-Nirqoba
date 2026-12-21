@@ -1,0 +1,301 @@
+# Concurrency Runtime and Language Builtins
+
+**Status:** implemented and validated on Windows x64 in `1.025-beta`. The
+Linux x86_64 build compiles and links, but the focused Linux concurrency test
+run did not complete under the Ubuntu 24.04 QEMU TCG VM, so Linux concurrency
+support is not claimed. macOS has no native backend and is not claimed. This
+document describes the runtime APIs, the language-level builtins, the
+guarantees the implementations actually provide, and the remaining limits.
+
+## Overview
+
+Nirqoba has two cooperating layers of concurrency:
+
+1. **The existing coroutine task runtime** (`async`/`await`, `launch`,
+   `task_scope`, `task.configure`, channels, async sync primitives), extended
+   with a work-stealing worker pool, three scheduling priority lanes and task
+   groups.
+2. **Native concurrency primitives** exposed as `thread.*`, `mutex.*`,
+   `rwlock.*`, `condvar.*`, `sem.*`, `barrier.*`, `once.*`, `atomic.*`,
+   `future.*`, `cancel.*` and `group.*` builtins. These are ordinary runtime
+   calls over C++20 `std::thread`, `std::mutex`, `std::condition_variable` and
+   C++20 atomics; they do not depend on language-only wrappers.
+
+All handles are opaque values (`ptr byte` in the type checker, or inferred
+with `let h = ...;`). Native sync, future, cancel and thread handles are
+generation tokens into runtime registries, not raw pointers to OS resources.
+A stale, already-retired token is diagnosed with a runtime fatal error instead
+of being dereferenced. Program code normally calls the matching destroy/join
+function, but runtime shutdown also retires every live handle deterministically.
+
+## Native Threads (`thread.*`)
+
+A thread runs an ordinary C-ABI entry function on its own OS thread. The
+runtime wrapper calls `nrq_gc_mutator_enter()` before the body and
+`nrq_gc_mutator_leave()` after it, so a Nirqoba thread body can allocate and
+publish managed values through the existing collector mutator registry with no
+per-object registration or extra header.
+
+- `thread.spawn(fn ...)` returns a thread handle (or a null handle when the OS
+  refuses to create the thread). A capture-free `fn() -> void` lowers to the
+  no-argument entry form; a `fn(value: int) -> void` body receives its integer
+  argument.
+- `thread.join(handle)` waits for the thread to finish, then retires the handle.
+  Joining the current thread, joining twice, or joining a detached handle is a
+  runtime fatal error.
+- `thread.detach(handle)` releases the handle without waiting; the detached OS
+  thread owns itself and is reclaimed when its body returns. Detaching twice or
+  detaching a joined handle is a runtime fatal error.
+- `thread.is_finished(handle)` is non-blocking.
+- `thread.id(handle)` and `thread.current_id()` return process-unique positive
+  identities that are never reused. `thread.id` on a retired handle is fatal.
+- `thread.hardware_concurrency()` reports the OS-reported CPU count.
+- `thread.sleep_ms(ms)` blocks without polling (negative values act as zero);
+  `thread.yield()` offers the remainder of the time slice.
+- `thread.live_count()` counts registered threads (running or
+  finished-but-unjoined) for diagnostics.
+
+## Synchronization Primitives
+
+Every blocking primitive parks on a condition variable; none spins, polls or
+busy-waits. Every token is validated on every operation, and destroying a
+resource that is still in use is a fatal error rather than a use-after-free.
+
+### Mutex (`mutex.*`)
+
+Exclusive, non-recursive, owner-checked. `mutex.create`, `mutex.lock`,
+`mutex.try_lock` (bool), `mutex.lock_for(handle, ms)` (bool; negative waits
+without a deadline), `mutex.unlock`, `mutex.is_locked` (bool), `mutex.destroy`.
+Re-locking from the thread that already holds the mutex is a fatal error.
+
+### Read-write lock (`rwlock.*`)
+
+Shared readers, exclusive writer, writer-preferring so waiting writers are not
+starved by new readers. Non-recursive and not upgradable. `rwlock.create`,
+`rwlock.read_lock`, `rwlock.try_read_lock`, `rwlock.read_lock_for`,
+`rwlock.write_lock`, `rwlock.try_write_lock`, `rwlock.write_lock_for`,
+`rwlock.read_unlock`, `rwlock.write_unlock`, `rwlock.destroy`.
+
+### Condition variable (`condvar.*`)
+
+`condvar.create`, `condvar.wait(cond, mutex)`,
+`condvar.wait_for(cond, mutex, ms)` (returns `true` when notified, `false` on
+timeout), `condvar.notify_one`, `condvar.notify_all`, `condvar.destroy`. The
+mutex must be held by the caller; `wait` atomically releases it and reacquires
+it before returning. Spurious wakeups are permitted, so callers re-check their
+predicate in a loop.
+
+### Semaphore (`sem.*`)
+
+Counting semaphore. `sem.create(permits)` (non-negative), `sem.acquire`,
+`sem.try_acquire` (bool), `sem.acquire_for(handle, ms)` (bool), `sem.release`,
+`sem.count`, `sem.destroy`. Acquiring blocks only while the count is zero.
+
+### Barrier (`barrier.*`)
+
+`barrier.create(parties)` (`parties >= 1`), `barrier.wait` (returns `true` for
+the one thread whose arrival tripped the barrier, `false` for the rest),
+`barrier.parties`, `barrier.destroy`. The barrier is reusable across
+generations: every generation releases all parties together.
+
+### One-time initialization (`once.*`)
+
+`once.create`, `once.enter` (returns `true` for exactly one caller, which must
+then call `once.finish`; other callers block until that happens),
+`once.is_done`, `once.finish`, `once.destroy`.
+
+## Atomics (`atomic.*`)
+
+Operations work on aligned 1-, 2-, 4- or 8-byte integer/char storage through a
+pointer. Memory orderings use the same numeric values as the runtime enum:
+`relaxed=0, consume=1, acquire=2, release=3, acq_rel=4, seq_cst=5`; `consume`
+is accepted and treated as `acquire`. Invalid widths, misalignment, null
+addresses and invalid orderings are runtime fatal errors.
+
+- `atomic.load(address, order)` and `atomic.store(address, value, order)`.
+- `atomic.exchange(address, value, order)`.
+- `atomic.compare_exchange(address, expected, desired, success_order,
+  failure_order)` returns the value observed; the exchange happened exactly
+  when the returned raw bits equal `expected`. The failure ordering may not be
+  release/acq_rel or stronger than the success ordering.
+- `atomic.fetch_add`, `fetch_sub`, `fetch_and`, `fetch_or`, `fetch_xor` each
+  return the previous value.
+- `atomic.is_lock_free(width)` reports the truth for the running machine;
+  on x86-64 Windows and Linux 1/2/4/8-byte operations are lock-free.
+- `atomic.fence(order)` orders memory without touching a location.
+
+Modifying operations return raw zero-extended bits in the runtime C ABI; the
+language-level result keeps the width of the addressed location. Lock-freedom
+is a property of the target, not a promise of this layer, and the runtime does
+not claim lock-freedom for anything it cannot verify with `is_lock_free`.
+
+## Futures and Cancellation Tokens
+
+### One-shot futures (`future.*`)
+
+A future starts pending and is settled exactly once: `future.complete(f, value)`,
+`future.fail(f, code)` or `future.cancel(f)`. The first settle wins and returns
+`true`; later attempts return `false` and change nothing. Status values match
+the runtime constants: `0` pending, `1` completed, `2` failed, `3` cancelled.
+`future.wait(f, timeout_ms)` returns the observed status (`0` on timeout);
+`future.get(f)` blocks and returns the result (`0` for failed or cancelled).
+`future.is_ready`, `future.status`, `future.error` and `future.live_count`
+complete the surface.
+
+`future.then(f, fn(value: int) -> void { ... })` registers a continuation that
+runs exactly once when the future settles: on the settling thread, or
+immediately on the registering thread when the future is already settled. A
+failed or cancelled future passes `0`. Only the most recently registered
+pending callback is kept; registering replaces the previous one. A continuation
+must not destroy the future from inside the callback. Destroying a pending
+future or one with blocked waiters is a fatal error; settle or cancel it first.
+
+### Cooperative cancellation tokens (`cancel.*`)
+
+A token carries one monotonic bit. `cancel.create`, `cancel.cancel` (idempotent;
+returns `true` only for the call that performed the cancellation),
+`cancel.is_cancelled`, `cancel.wait(token, timeout_ms)` (`true` when cancelled,
+`false` on timeout; negative waits without a deadline),
+`cancel.on_cancel(token, fn() -> void { ... })`, `cancel.destroy` and
+`cancel.live_count`.
+
+`cancel.on_cancel` registers a callback that runs once on the cancelling thread,
+or immediately on the calling thread when the token is already cancelled; it
+replaces a previous callback that has not run yet. Destroying the token drops
+any callback that has not fired. Token waiters are woken on a condition
+variable, never by polling.
+
+Cancellation tokens are independent of coroutine task cancellation
+(`task.cancel`, task scopes, `task.is_cancelled`); a program can use either or
+both.
+
+## Worker Pools, Priorities and Task Groups
+
+`async` tasks are scheduled on two lazily created worker pools configured with
+`task.configure(cpu_workers, io_workers)`:
+
+- **Work-stealing deques.** Each worker has a deque with one lane per priority
+  level (`0` low, `1` normal, `2` high, exposed as `task.set_priority`,
+  `task.priority`, `task.set_current_priority`, with constants low/normal/high).
+  A worker pops its own lane from the back (LIFO so recently yielded work stays
+  hot); thieves pop from the front (FIFO, oldest task first); tasks injected
+  from outside the pool enter a separate FIFO injector queue. A worker always
+  takes the highest non-empty priority lane first.
+- **No busy-waiting.** Idle workers sleep on a condition variable guarded by a
+  work-sequence counter; a pusher enqueues, bumps the sequence and signals under
+  the wait mutex, and a worker re-checks the queues before sleeping so a push
+  racing the sleep cannot be lost. The timer reactor uses the same condition
+  variable pattern with a priority queue of deadlines.
+- **Priorities.** Spawning uses normal priority by default; setting priority on
+  a queued task moves it between lanes under the deque lock, while on a running
+  or suspended task it takes effect on the next enqueue. An out-of-range value
+  is a fatal error. `task.set_current_priority` sets the executing coroutine's
+  priority and returns the previous one (`1` outside a coroutine).
+- **Task groups (`group.*`).** `group.create`, `group.add(group, task)`,
+  `group.wait`, `group.cancel`, `group.count`, `group.destroy`. A group is a
+  join point over a dynamic set of tasks: it keeps each added active task
+  pending until that task reaches a terminal state. Adding an already-finished
+  task is allowed and returns `false` without making it pending again;
+  duplicate adds of a still-pending task are ignored without double counting.
+  `group.wait` blocks on a condition variable while worker threads help run
+  queued CPU work instead of stalling the pool; `group.cancel` cancels every
+  still-pending member; `group.destroy` cancels and waits for pending members
+  before releasing the group.
+
+Task frames generated for owning state still use the compiler's frame-drop
+hook (`nrq_task_spawn_owning`), so CDMM field teardown runs before a task's
+bytes are freed, including tasks cancelled before their body runs.
+
+## Memory Management Integration
+
+- New native concurrency handles are **not** registered for automatic
+  type-checker insertion of destroy calls. Callers explicitly destroy/join/detach
+  them; handles left live at exit are retired by runtime shutdown.
+- Thread bodies participate in the GC mutator protocol, so managed allocations
+  from native threads require no per-object overhead or special object headers.
+- Coroutine task frames keep the existing CDMM teardown path; the scheduler
+  only owns the raw frame bytes and invokes the generated drop hook.
+- The portable sync/future/cancel registries are independent of the GC.
+
+## Deterministic Shutdown
+
+At normal program return, `nrq_runtime_shutdown` runs these steps in order:
+
+1. `shutdown_scheduler(true)` - stops and joins the timer reactor and both
+   worker pools, cancels/drains any unexecuted queued tasks so frames leak
+   nothing, and resets scheduler state.
+2. `release_thread_resources(true)` - retires remaining thread handles and
+   joins still-joinable threads so no user thread outlives the runtime it may
+   allocate from. A thread that is itself shutting the runtime down is detached
+   instead of joined, and handles already detached earlier are no longer in the
+   registry.
+3. `release_cancel_resources(true)` - drops unreleased cancellation tokens and
+   pending callbacks.
+4. `release_future_resources(true)` - settles/retires remaining futures and
+   releases waiters.
+5. `drain_gc_finalizers(true)`.
+6. `release_file_resources(true)`, `release_mapping_resources(true)` and
+   `release_mutex_resources(true)`.
+
+The `system.exit` path uses the same order with `wait = false`: each registry
+uses `try_lock` and is skipped if another thread holds it, because process
+termination must not block on a thread parked in a blocking operation. The OS
+reclaims skipped handles.
+
+## Platform Status and Limitations
+
+- **Windows x64 validated; Linux x86_64 build only:** the portable C++20
+  implementations compile and link on both platforms, and the focused unit and
+  integration suites pass on Windows x64. On Linux x86_64 (Ubuntu 24.04 VM
+  under QEMU TCG emulation) the build succeeds, but the focused concurrency
+  tests did not finish; Linux concurrency behavior and timing remain
+  unvalidated and must be re-run on bare metal or a faster VM before claiming
+  support. Do not rely on Linux concurrency in production.
+- **macOS:** no native backend or validation; not supported and not claimed.
+  The portable C++20 implementations should be a starting point, but Darwin
+  integration is untested.
+- **No async I/O completion ports/reactor:** `task.io_work`/`task.sleep` remain
+  timer-backed; native sockets and files stay blocking. Cancellation tokens can
+  wake a parked waiter, but they do not interrupt an in-progress blocking
+  syscall by themselves.
+- **Native concurrency handles and ownership:** there is no automatic destroy
+  insertion for the new handle types yet; explicit destroy/join/detach is
+  required for deterministic resource release before exit, though shutdown
+  retires leftovers. Owned strings captured by native thread bodies are not
+  automatically retained; keep thread entry closures capture-free as supported
+  by `thread.spawn`.
+- **Future continuations:** only one pending continuation is retained per
+  future, callbacks run on the settling thread or immediately if already
+  settled, and destroying a future from inside its own continuation is
+  forbidden. Results are 64-bit values with a separate error code; there are no
+  typed payloads.
+- **Task priorities are best-effort scheduling hints** between lanes of a
+  deque; they are not OS thread priorities and do not preempt a running task.
+- **Scheduler counters:** `nrq_scheduler_active_task_count()` includes
+  suspended pending tokens from async primitives. A worker may release its task
+  reference shortly after completion is published, so active counts settle
+  asynchronously. Tests should compare against a captured baseline rather than
+  assuming absolute zero.
+- **Atomics:** only 1/2/4/8-byte aligned integer/char storage. There is no
+  atomic pointer type, no 16-byte operation, and `consume` is strengthened to
+  `acquire`. Lock-freedom is reported per width by the platform, never assumed
+  for wider or unaligned storage.
+- **Performance:** no dedicated concurrency benchmark suite has been added yet;
+  existing networking benchmark numbers are unrelated to this runtime.
+
+## Tests
+
+- Unit suites: `ThreadTest`, `AtomicTest`, `FutureTest`, `CancelTest`,
+  `SyncTest` (including `AsyncSyncTest`) and `SchedulerTest` in
+  `tests/unit/`. They cover handle lifecycle, stale/double-retire fatal paths,
+  widths and memory orderings, concurrent fetch/CAS contention, first-settle
+  semantics, continuation replacement, cancellation callback once-only and
+  replacement, cross-thread timeouts and wakeups, barrier generations, work
+  stealing across 600 yielding tasks, priority queries/moves/per-task
+  priorities, dynamic group membership, group cancellation/destroy, worker
+  helping while a group wait blocks, and scheduler shutdown/reinitialization.
+- Integration fixtures: `tests/integration/positive/std_thread_api`,
+  `std_sync_api`, `std_atomic_api`, `std_future_api`, `std_cancel_api` and
+  `task_group_api`.
+- Memory model: `tests/memory_model/concurrency_cleanup` leaves live thread,
+  future, cancellation, sync and group handles for runtime shutdown.
