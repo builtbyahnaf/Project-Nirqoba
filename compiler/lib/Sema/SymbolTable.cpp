@@ -1,5 +1,6 @@
 #include "nirqoba/Sema/SymbolTable.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace nirq {
