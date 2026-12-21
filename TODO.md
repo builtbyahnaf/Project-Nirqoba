@@ -280,3 +280,32 @@ so Linux validation is not claimed. macOS is unsupported.
   runtime source is portable C++ listed for both Windows and Linux builds, but
   no Linux-specific compiler/runtime validation was performed and no Altair
   integration exists.
+
+## Pattern matching and destructuring (Micro-Phase 11) limitations
+
+**Status:** implemented and validated on Windows x64 in `1.035-beta`; see
+`docs/patterns.md` and `benchmarks/patterns/`. Linux and concurrency work was
+not modified, no Linux validation is claimed, and macOS remains unsupported.
+
+- **Range bounds:** range patterns accept only integer or char constant
+  bounds. Float, string, enum-label, and non-constant range bounds are
+  rejected; use OR-separated literals or guards instead.
+- **Restricted `is` patterns:** `is` tests require an ADT subject and a
+  top-level variant, literal, or binding pattern. Variant payloads nest full
+  patterns, but standalone struct, tuple, array, range, and OR patterns are
+  only available in `switch`, `match`, and destructuring.
+- **Non-consuming destructuring only:** `let`/`var` destructuring is
+  irrefutable and copies/projects plain values. Resource-bearing aggregates,
+  owned element types, and borrowed array views cannot be destructured; match
+  the whole value or access fields explicitly instead.
+- **No `@` on owning aggregates:** an at-binding cannot bind a whole
+  resource-owning aggregate while also destructuring its fields, because that
+  would create two owners. Bind either the whole value or its fields.
+- **Structural lowering:** patterns lower to ordered branch tests and
+  projections, leaving dense switch optimization to the backend; there is no
+  dedicated jump-table pattern strategy in this phase.
+- **Fixed-array rest:** an array pattern must match the exact fixed length of
+  its subject. One `..` absorbs unnamed positions; dynamic arrays are not
+  pattern-matched.
+- **Platform validation:** only Windows x64 was validated for this phase; no
+  Linux or macOS pattern-matching validation is claimed.
