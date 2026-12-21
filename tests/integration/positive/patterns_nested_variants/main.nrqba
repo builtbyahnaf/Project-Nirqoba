@@ -1,0 +1,102 @@
+// Variant patterns nest through generic payloads, structs, tuples and arrays.
+// A bare variant name resolves through the expected enum type, the same shape
+// works in `match`, `switch` and `if ... is`, and nested literal patterns test
+// payload values without binding them.
+enum Option<T> {
+    Some(T),
+    None
+}
+
+enum Inner {
+    Empty,
+    Value(int)
+}
+
+struct Pair {
+    int left;
+    int right;
+}
+
+enum Payload {
+    Data(Pair),
+    Tag(Inner, int),
+    Marker
+}
+
+enum Trio {
+    Three(int, int, int)
+}
+
+enum Wrapped {
+    Wrap((int, int))
+}
+
+enum Packed {
+    Arr(int[3])
+}
+
+int function main() {
+    let Option<Option<int>> nested = Option.Some(Option.Some(9));
+    let int deep = match nested {
+        Option.Some(Option.Some(int n)) => n,
+        Option.Some(Option.None) => 1,
+        Option.None => 0
+    };
+    print(deep);
+
+    let Option<int> flat = Option<int>.Some(4);
+    print(match flat {
+        Some(x) => x + 10,
+        None => 0
+    });
+
+    let Inner inner = Inner.Value(7);
+    print(match inner {
+        Value(v) => v,
+        Empty => 0
+    });
+
+    let Payload data = Payload.Data(Pair { left: 2, right: 3 });
+    print(match data {
+        Payload.Data(Pair { left, right }) => left * 10 + right,
+        Payload.Tag(Inner.Value(v), k) => v + k,
+        Payload.Tag(Inner.Empty, k) => k,
+        Payload.Marker => 0
+    });
+
+    if (nested is Option.Some(Option.Some(int value))) {
+        print(value + 100);
+    }
+    if (flat is Option.Some(4)) {
+        print("four");
+    }
+    if (flat is Option.None) {
+        print("unexpected");
+    } else {
+        print("not none");
+    }
+
+    let Trio trio = Trio.Three(4, 5, 6);
+    print(match trio {
+        Trio.Three(a, b, c) => a * 100 + b * 10 + c
+    });
+
+    let Wrapped wrap = Wrapped.Wrap((8, 9));
+    print(match wrap {
+        Wrapped.Wrap((a, b)) => a * 10 + b
+    });
+
+    let Packed packed = Packed.Arr([1, 2, 3]);
+    print(match packed {
+        Packed.Arr([a, b, c]) => a * 100 + b * 10 + c
+    });
+
+    let Payload tag = Payload.Tag(Inner.Value(3), 4);
+    switch (tag) {
+        case Payload.Tag(Inner.Value(v), k): { print(v + k); }
+        case Payload.Tag(Inner.Empty, k): { print(k); }
+        case Payload.Data(Pair { left, right }): { print(left + right); }
+        case Payload.Marker: { print(0); }
+    }
+    return 0;
+}
