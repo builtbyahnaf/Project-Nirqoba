@@ -1,0 +1,10 @@
+// Two parameters share one type variable, so the call's arguments have to agree
+// on what that variable is.
+T function same<T>(T first, T second) {
+    return first;
+}
+
+int function main() {
+    print(same(1, 2.5));
+    return 0;
+}

@@ -1010,3 +1010,89 @@ TEST(SemaTest, GenericImplInterfaceTemplatesAndEnumTargets) {
     ASSERT_TRUE(reported);
   }
 }
+
+TEST(SemaTest, GenericFunctionCallSiteInference) {
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "struct Box<T> { T value; }\n"
+        "struct Pair<A, B> { A first; B second; }\n"
+        "Pair<A, B> function pair<A, B>(A first, B second) {\n"
+        "  return Pair<A, B> { first: first, second: second };\n"
+        "}\n"
+        "T function unwrap<T>(Box<T> box) { return box.value; }\n"
+        "T function zero<T>() { return 0; }\n"
+        "T function first_of<T>(readonly T[3]& values) { return values[0]; }\n"
+        "T function through<T>(T value) { return pair(value, 1).first; }\n"
+        "int function main() {\n"
+        "  let Box<Box<int>> nested =\n"
+        "      Box<Box<int>> { value: Box<int> { value: 9 } };\n"
+        "  let both = pair(3, \"three\");\n"
+        "  let int sum = zero();\n"
+        "  var int[3] a = [4, 5, 6];\n"
+        "  readonly int[3]& ar = a;\n"
+        "  return unwrap(nested).value + both.first + sum + first_of(ar) +\n"
+        "         through(11);\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_TRUE(checker.check(*prog));
+    ASSERT_FALSE(diag.has_errors());
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "T function same<T>(T first, T second) { return first; }\n"
+        "int function main() { return same(1, 2.5); }",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    bool reported = false;
+    for (const auto& d : diag.diagnostics()) {
+      if (d.message.find(
+              "cannot infer type argument for 'T' in call to 'same': it would "
+              "have to be both 'int' and 'double'") != std::string::npos)
+        reported = true;
+    }
+    ASSERT_TRUE(reported);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "T function make<T>() { return 0; }\n"
+        "int function main() { print(make()); return 0; }",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    bool reported = false;
+    for (const auto& d : diag.diagnostics()) {
+      if (d.message.find(
+              "name the types this call is written for: 'make<T>(...)'") !=
+          std::string::npos)
+        reported = true;
+    }
+    ASSERT_TRUE(reported);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "struct Box<T> { T value; }\n"
+        "T function unwrap<T>(Box<T> box) { return box.value; }\n"
+        "int function main() { return unwrap(4); }",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    bool reported = false;
+    for (const auto& d : diag.diagnostics()) {
+      if (d.message.find(
+              "cannot infer the type arguments of 'unwrap' from argument 1 of "
+              "type 'int'") != std::string::npos)
+        reported = true;
+    }
+    ASSERT_TRUE(reported);
+  }
+}

@@ -1,0 +1,14 @@
+// The argument is not shaped like the declared parameter pattern, so there is no
+// way to read a type argument out of it.
+struct Box<T> {
+    T value;
+}
+
+T function unwrap<T>(Box<T> box) {
+    return box.value;
+}
+
+int function main() {
+    print(unwrap(4));
+    return 0;
+}

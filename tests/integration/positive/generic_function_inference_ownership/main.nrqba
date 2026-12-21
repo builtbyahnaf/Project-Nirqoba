@@ -1,0 +1,43 @@
+// Inference checks each argument once and hands the deduced signature to the
+// ordinary ownership pass: allocation moves, drop walks and borrowed parameters
+// behave the same as when the type arguments are written out.
+struct Record {
+    int id;
+    string_owned label;
+}
+
+struct Node {
+    int value;
+}
+
+Record function make_record<T>(T seed) {
+    print(seed);
+    let Record record = Record { id: 3, label: "gamma" + "-three" };
+    return record;
+}
+
+void function exercise<T>(T seed) {
+    let Record record = Record { id: 1, label: "alpha" + "-one" };
+    print(record.label);
+    let string_owned local = "beta" + "-two";
+    print(local);
+    print(seed);
+}
+
+void function consume<T>(ptr T node) {
+    print(node.value);
+    memory.deallocate(node);
+}
+
+int function main() {
+    exercise(9);
+    print(file.text_live_count());
+
+    let Record made = make_record(4);
+    print(made.label);
+
+    var cell = memory.allocate<Node>(sizeof(Node));
+    *cell = Node { value: 11 };
+    consume(cell);
+    return 0;
+}

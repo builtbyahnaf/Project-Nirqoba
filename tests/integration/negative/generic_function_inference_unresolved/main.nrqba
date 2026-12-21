@@ -1,0 +1,10 @@
+// A type parameter that appears in no argument and no expected result has no
+// concrete type to instantiate the call with, so the call must name it.
+T function make<T>() {
+    return 0;
+}
+
+int function main() {
+    print(make());
+    return 0;
+}

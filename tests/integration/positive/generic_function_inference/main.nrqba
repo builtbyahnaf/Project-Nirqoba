@@ -1,0 +1,86 @@
+// A generic call that omits its type arguments deduces them from the argument
+// types, and from the expected result when a parameter appears only in the return
+// type. The deduced types are ordinary concrete instances, so nested aggregates,
+// readonly references and inference inside a generic body all share one path.
+struct Box<T> {
+    T value;
+}
+
+struct Pair<A, B> {
+    A first;
+    B second;
+}
+
+struct Point {
+    int x;
+    int y;
+}
+
+Pair<A, B> function pair<A, B>(A first, B second) {
+    return Pair<A, B> { first: first, second: second };
+}
+
+T function identity<T>(T value) {
+    return value;
+}
+
+T function unwrap<T>(Box<T> box) {
+    return box.value;
+}
+
+T function zero<T>() {
+    return 0;
+}
+
+T function first_of<T>(readonly T[3]& values) {
+    return values[0];
+}
+
+T function copy_of<T>(T source) {
+    T working = readonly source;
+    return working;
+}
+
+void function show<T>(T value) {
+    print(value);
+}
+
+T function through<T>(T value) {
+    return pair(value, 1).first;
+}
+
+int function main() {
+    let number = identity(21);
+    print(number);
+    let text = identity("inferred");
+    print(text);
+
+    let both = pair(3, "three");
+    print(both.first);
+    print(both.second);
+
+    let nested = Box<Box<int>> { value: Box<int> { value: 9 } };
+    let inner = unwrap(nested);
+    print(inner.value);
+
+    let int sum = zero();
+    print(sum);
+
+    var int[3] a = [4, 5, 6];
+    readonly int[3]& ar = a;
+    print(first_of(ar));
+    var Point[3] ps = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }, Point { x: 5, y: 6 }];
+    readonly Point[3]& pr = ps;
+    let got = first_of(pr);
+    print(got.x);
+    print(got.y);
+
+    var Point p = Point { x: 7, y: 8 };
+    let q = copy_of(p);
+    p.x = 42;
+    print(q.x);
+
+    show(through(11));
+    show("done");
+    return 0;
+}
