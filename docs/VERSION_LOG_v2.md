@@ -12,6 +12,39 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.039-beta
+
+### Summary of Changes (since `1.035-beta`)
+
+Release label `1.035-beta` -> `1.039-beta`. Project Nirqoba V2 Micro-Phase 12:
+compile-time programming and evaluation. The numeric CMake project version
+(`0.431.0`) is not changed by the release-label bump.
+
+#### Compile-Time Language and Evaluation
+
+- **Comptime functions** - added contextual `comptime <type> function ...` declarations (`FunctionDecl::is_comptime_`, preserved through generic cloning). Compile-time functions execute over the checked AST during compilation, may call other `comptime` functions and compile-time-only builtins, and are never lowered to runtime functions or call targets.
+- **Lazy constants and folding** - module constants are registered after type/declaration setup and evaluated lazily on demand with direct/mutual cycle detection, supporting forward references and cross-module constants and functions. `FoldedConstant` now carries `Array`, `Tuple`, `Struct`, and `EnumVariant` kinds with element values, type name, variant name and tag, alongside scalar and static-string constants.
+- **Supported computation** - compile-time blocks, local declarations, assignment/compound assignment, `if`/`else`, `while`, C-style `for`, `for ... in`, `break`, `continue`, `return`, direct calls, aggregate/struct/tuple/array constructors, enum/ADT variants, indexing/member access, unary/binary/conditional operators, structural equality, string/chars and scalar casts, and folded fixed-array/string `.length`.
+- **Static assertions** - module-level `static_assert(cond)` / `static_assert(cond, "literal")` declarations collected in `Program::static_asserts()` and evaluated after declaration registration, plus statement-level `static_assert` builtin calls. Passing assertions emit no runtime work; failures report the supplied message.
+- **Type introspection** - added `sizeof`, `alignof`, `type_name`, `is_integer_type`, `is_unsigned_type`, `is_float_type`, `is_bool_type`, `is_pointer_type`, `is_array_type`, `is_struct_type`, and `is_enum_type` builtins. Type arguments are resolved recursively; unknown/undeclared types and unmeasurable `sizeof`/`alignof` types such as `void` or `array_view<T>` are rejected with focused diagnostics.
+
+#### Limits, Determinism, Ownership and Lowering
+
+- **Deterministic bounded evaluator** - `compiler/lib/Sema/Comptime.cpp` implements a deterministic interpreter with no host I/O, clock, randomness, environment, process, filesystem or network access. Limits are 100,000 expressions, 200,000 steps, call depth 64 and 1,024 aggregate elements; bounds checks, division/modulo by zero, missing returns, unsupported expressions and invalid casts report diagnostics instead of hanging or silently skipping.
+- **Strict boundary separation** - runtime code cannot call `comptime` functions; compile-time code cannot call runtime functions; module `const` initializers must be compile-time expressions. Folded constants materialize only at use sites in TIR (`ConstantInt`/`ConstantString`, `ArrayAlloca` + stores, aggregate construction, ADT construction), while `static_assert` and introspection produce no runtime calls.
+- **Frame stability** - evaluator call scopes are stored in a `std::deque` so a caller's local constant pointer (resolved as an assignment target before evaluating the right-hand side) remains valid when nested `comptime` calls push frames; this fixes intermittent crashes/corruption during aggregate element assignment.
+- **Ownership compatibility** - folded compile-time values create no runtime ownership obligations or allocations. HMMM/CDMM ownership, borrow checking, `Drop`, arenas/pools/manual/GC behavior and runtime ownership checks are preserved; runtime-owned strings coexist with folded constants, and `string_owned` is rejected as a compile-time constant type. Linux and concurrency work was not modified.
+
+#### Tests, Benchmark and Documentation
+
+- **Unit tests** - added 16 Sema/evaluator tests in `tests/unit/comptime_test.cpp` and 4 TIR lowering tests in `tests/unit/comptime_tir_test.cpp` covering parsing, folded function/aggregate/enum/string/cast results, introspection, passing/failing assertions, boundary violations, cycles, invalid expressions, recursion/expression limits, oversized aggregates, unknown/unmeasurable types, deterministic repeated folding, nested-call frame stability, forward references, disabled lowering of comptime functions, folded aggregate materialization, assertion/introspection disappearance and folded string constants. Unit suite: `836/836` passed.
+- **Integration and memory-model tests** - added 9 positive fixtures (`comptime_functions_control_flow`, `comptime_const_aggregates`, `comptime_const_transformations`, `comptime_constants_forward_refs`, `comptime_strings_and_casts`, `comptime_static_asserts`, `comptime_type_introspection`, `comptime_determinism`, `comptime_cross_module`), 24 negative diagnostic fixtures, and memory-model fixtures `comptime_folded_payload_and_owned_text` and `comptime_const_string_owned`. Full Windows integration and memory-model suite: `1,253` total, `1,251` passed, `0` failed, `2` skipped (pre-existing PGO toolchain fixtures).
+- **Benchmark** - added `benchmarks/comptime/` with a comptime-heavy table-generation/sorting/reversal/summary workload, an equivalent hard-coded baseline, compile-time measurement runner and README. Recorded `1.039-beta` medians: comptime-heavy compile `222.420 ms` vs ordinary baseline `205.746 ms` (`+16.674 ms`, `1.0810x`), folded table lookup `32,917,795` cycles over 500,000 iterations (`65.8356` cycles/iteration), deterministic checksum `668786` matching the baseline. No universal speedup or fixed compile overhead is claimed.
+- **Documentation** - added `docs/comptime.md` with syntax, semantics, introspection, limits, ownership rules, lowering, diagnostics, fixtures, benchmark and limitations; expanded `docs/SYNTAX_GUIDELINES.md` with contextual keywords, a compile-time programming section and EBNF updates; recorded limitations in `TODO.md`; refreshed `README.md` and this log.
+- **Limitations** - no `match`, `switch`, `goto`, `defer`, `async`, `attempt`, method/indirect calls or generic `comptime` functions in compile-time evaluation; Sema string concatenation yields `string_owned` so comptime functions cannot assign/return concatenated strings as static `string`; statement-level `static_assert` cannot inspect runtime locals; runtime aggregate equality remains rejected by MLIR lowering; fixed-array fields have no runtime `.length` and runtime `.length` on folded string constants is not folded in TIR; infinite loops normally hit the expression limit before the step limit; Windows x64 was the only platform validated for this phase.
+
+---
+
 ## Version 1.035-beta
 
 ### Summary of Changes (since `1.032-beta`)
