@@ -1,0 +1,5 @@
+int function main() {
+    int n = 5;
+    if (n is 5) { print("x"); }
+    return 0;
+}

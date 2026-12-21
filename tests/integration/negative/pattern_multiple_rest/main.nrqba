@@ -1,0 +1,8 @@
+int function main() {
+    let int[3] arr = [1, 2, 3];
+    int r = match arr {
+        [.., ..] => 1,
+        _ => 0
+    };
+    return r;
+}
