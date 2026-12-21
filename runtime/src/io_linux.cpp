@@ -229,6 +229,7 @@ void nrq_runtime_shutdown(void) {
     std::lock_guard<std::mutex> shutdown_lock(shutdown_mutex);
 
     nirq::runtime::shutdown_scheduler(true);
+    nirq::runtime::release_thread_resources(true);
     nirq::runtime::drain_gc_finalizers(true);
     nirq::runtime::release_file_resources(true);
     nirq::runtime::release_mapping_resources(true);
@@ -239,6 +240,7 @@ void nrq_runtime_shutdown(void) {
 // by another thread; the OS reclaims anything still busy.
 extern "C" void nrq_runtime_shutdown_for_exit(void) {
     nirq::runtime::shutdown_scheduler(false);
+    nirq::runtime::release_thread_resources(false);
     nirq::runtime::release_file_resources(false);
     nirq::runtime::release_mapping_resources(false);
     nirq::runtime::release_mutex_resources(false);
