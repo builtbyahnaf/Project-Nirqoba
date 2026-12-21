@@ -1,0 +1,127 @@
+// Focused recursive-pattern benchmark for V2 Micro-Phase 11.
+// - switch_dense_cycles: integer switch over contiguous literal cases.
+// - match_range_or_cycles: match over inclusive ranges, OR alternatives, and a guard.
+// - match_nested_adt_cycles: nested variant matching with payload projection.
+// - destructure_struct_cycles: struct destructuring inside a loop.
+// - aggregate_match_cycles: struct and tuple pattern tests with a guard.
+// Every workload is timed with time.cycles() around the language loop only.
+
+enum Option<T> {
+    Some(T),
+    None
+}
+
+struct Point {
+    int x;
+    int y;
+}
+
+int function classify_dense(int n) {
+    switch (n) {
+        case 0: { return 1; }
+        case 1: { return 2; }
+        case 2: { return 3; }
+        case 3: { return 4; }
+        case 4: { return 5; }
+        case 5: { return 6; }
+        case 6: { return 7; }
+        case 7: { return 8; }
+        default: { return 0; }
+    }
+}
+
+int function classify_range(int n) {
+    return match n {
+        0..=3 => 1,
+        4..=7 | 12..=15 => 2,
+        k if k > 20 => 3,
+        _ => 0
+    };
+}
+
+int function classify_nested(Option<Option<int>> value) {
+    return match value {
+        Option.Some(Option.Some(int v)) => v + 1,
+        Option.Some(Option.None) => 1,
+        Option.None => 0
+    };
+}
+
+int function classify_point(Point p) {
+    return match p {
+        Point { x: 0, y: 0 } => 0,
+        Point { x, y } if x == y => x,
+        Point { x, y, .. } => x * 10 + y
+    };
+}
+
+int function classify_pair((int, int) value) {
+    return match value {
+        (0, 0) => 0,
+        (0, b) => b,
+        (a, b) if a == b => a * 100,
+        (a, b) => a * 10 + b
+    };
+}
+
+int function main() {
+    var int iterations = 500000;
+    var int sum = 0;
+    var uint64 start = time.cycles();
+    for (var int i = 0; i < iterations; i += 1) {
+        sum += classify_dense(i & 7);
+    }
+    var uint64 dense_cycles = time.cycles() - start;
+
+    var int range_sum = 0;
+    start = time.cycles();
+    for (var int i = 0; i < iterations; i += 1) {
+        range_sum += classify_range(i & 31);
+    }
+    var uint64 range_cycles = time.cycles() - start;
+
+    var int nested_iterations = 200000;
+    var int nested_sum = 0;
+    start = time.cycles();
+    for (var int i = 0; i < nested_iterations; i += 1) {
+        let Option<Option<int>> nested = Option.Some(Option.Some(i & 7));
+        nested_sum += classify_nested(nested);
+    }
+    var uint64 nested_cycles = time.cycles() - start;
+
+    let Point point = Point { x: 3, y: 4 };
+    var int structure_sum = 0;
+    start = time.cycles();
+    for (var int i = 0; i < iterations; i += 1) {
+        let Point { x, y } = point;
+        structure_sum += x * 10 + y + (i & 1);
+    }
+    var uint64 structure_cycles = time.cycles() - start;
+
+    var int aggregate_sum = 0;
+    let (int, int) pair = (3, 3);
+    start = time.cycles();
+    for (var int i = 0; i < iterations; i += 1) {
+        aggregate_sum += classify_point(point) + classify_pair(pair) + (i & 1);
+    }
+    var uint64 aggregate_cycles = time.cycles() - start;
+
+    print("switch_dense_cycles");
+    print(dense_cycles);
+    print("match_range_or_cycles");
+    print(range_cycles);
+    print("match_nested_adt_cycles");
+    print(nested_cycles);
+    print("destructure_struct_cycles");
+    print(structure_cycles);
+    print("aggregate_match_cycles");
+    print(aggregate_cycles);
+    print("iterations");
+    print(iterations);
+    print("nested_iterations");
+    print(nested_iterations);
+    print("checksum");
+    print(sum * 100000 + range_sum * 1000 + nested_sum * 10 + structure_sum + aggregate_sum);
+    print("benchmark_done");
+    return 0;
+}
