@@ -107,6 +107,24 @@ const Symbol* SymbolTable::lookup(const string& name) const {
   return nullptr;
 }
 
+Symbol* SymbolTable::lookup_mut(const string& name) {
+  for (auto scope = scopes_.rbegin(); scope != scopes_.rend(); ++scope) {
+    auto found = scope->find(name);
+    if (found != scope->end()) return &found->second;
+  }
+  return nullptr;
+}
+
+bool SymbolTable::has_readonly_working_for(const string& source_name) const {
+  for (const auto& scope : scopes_)
+    for (const auto& entry : scope) {
+      const Symbol& symbol = entry.second;
+      if (symbol.tracked_working && symbol.readonly_source_name == source_name)
+        return true;
+    }
+  return false;
+}
+
 void SymbolTable::mark_allocation_moved(uint64_t allocation_id) {
   if (allocation_id == 0) return;
   for (auto& scope : scopes_)
@@ -554,6 +572,11 @@ void SymbolTable::merge_conditional_ownership(const SymbolTable& then_state,
       destination.definitely_null = then_symbol->definitely_null &&
                                     else_symbol->definitely_null;
       destination.moved = then_symbol->moved || else_symbol->moved;
+      destination.readonly_detached = then_symbol->readonly_detached ||
+                                      else_symbol->readonly_detached;
+      destination.readonly_address_taken =
+          then_symbol->readonly_address_taken ||
+          else_symbol->readonly_address_taken;
       destination.owns_allocation = then_symbol->owns_allocation &&
                                     else_symbol->owns_allocation;
       destination.manual_allocation = then_symbol->manual_allocation &&

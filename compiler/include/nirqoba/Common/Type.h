@@ -237,6 +237,11 @@ class Type {
   static Type shared_pointer_type(Type element_type);
   static Type array_view_type(Type element_type);
   static Type pointer_type(Type element_type);
+  // `readonly T&`: a non-owning, non-mutable reference used by the readonly
+  // borrow system. It has the runtime representation of a pointer to T, and is
+  // kept as a distinct type so display, equality and diagnostics preserve the
+  // read-only contract instead of treating it as a raw pointer.
+  static Type readonly_reference_type(Type element_type);
   static Type managed_pointer_type(Type element_type);
   static Type tuple_type(std::vector<Type> elements);
   // `repr_c` pins the struct's layout to declaration order, which is the layout
@@ -430,6 +435,7 @@ class Type {
     return kind_ == TypeKind::Pointer || kind_ == TypeKind::OwnedPointer ||
            kind_ == TypeKind::SharedPointer;
   }
+  bool is_readonly_reference() const;
   bool is_managed_pointer() const { return kind_ == TypeKind::ManagedPointer; }
   // An owned pointer that names the runtime resource domain responsible for
   // releasing it (file, socket, mutex, mapping or secure). The domain travels
@@ -606,6 +612,9 @@ struct AdtVariant {
 
 struct TypeData {
   Type element_type;
+  // Set on a `TypeKind::Pointer` that is a `readonly T&` reference rather than
+  // a raw pointer. Defaults to false so every existing pointer type is unchanged.
+  bool readonly_reference = false;
   std::size_t length = 0;
   std::vector<Type> tuple_elements;
   std::string struct_name;

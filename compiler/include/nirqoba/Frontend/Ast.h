@@ -39,7 +39,8 @@ class Expr {
     Closure,
     Is,
     Attempt,
-    Match
+    Match,
+    Readonly
   };
 
   Expr(Kind kind, SourceLocation location) : kind_(kind), location_(std::move(location)) {}
@@ -316,6 +317,8 @@ class NameExpr : public Expr {
   std::string c_fn_symbol_;
 };
 
+enum class ReadonlyDeclarationKind { None, ReadonlyReference, TrackedWorking };
+
 class CallExpr : public Expr {
  public:
   CallExpr(SourceLocation location, std::string callee, std::vector<ExprPtr> arguments)
@@ -436,6 +439,15 @@ class CallExpr : public Expr {
   }
   const std::string& adt_builtin_method() const { return adt_builtin_method_; }
 
+  // Set on a method call whose receiver is a tracked readonly working value.
+  // The method names (`hasChanges`, `updated`, `update`, `refresh`, `commit`,
+  // `detach`) resolve to compiler/runtime operations rather than user methods.
+  bool is_readonly_call() const { return !readonly_method_.empty(); }
+  void set_readonly_method(std::string method) {
+    readonly_method_ = std::move(method);
+  }
+  const std::string& readonly_method() const { return readonly_method_; }
+
  private:
   std::string callee_;
   std::vector<ExprPtr> arguments_;
@@ -453,6 +465,7 @@ class CallExpr : public Expr {
   bool c_fn_ptr_call_ = false;
   bool external_call_ = false;
   bool external_variadic_ = false;
+  std::string readonly_method_;
   CallingConvention external_calling_convention_ = CallingConvention::Default;
   size_t external_fixed_parameter_count_ = 0;
   std::vector<Type> external_parameter_types_;
@@ -512,6 +525,21 @@ class UnaryExpr : public Expr {
 
  private:
   UnaryOp op_;
+  ExprPtr operand_;
+};
+
+// `readonly source`: names a trackable source binding for the source-aware
+// readonly system. An initializer of this form on a value declaration creates a
+// tracked working value; on a `readonly T&` declaration it binds the readonly
+// reference. The operand must name a local variable in both cases.
+class ReadonlyExpr : public Expr {
+ public:
+  ReadonlyExpr(SourceLocation location, ExprPtr operand)
+      : Expr(Kind::Readonly, std::move(location)), operand_(std::move(operand)) {}
+  const Expr& operand() const { return *operand_; }
+  ExprPtr& operand_ref() { return operand_; }
+
+ private:
   ExprPtr operand_;
 };
 
@@ -715,6 +743,17 @@ class VariableDeclarationStmt : public Stmt {
   void set_register_location(SourceLocation location) {
     register_location_ = std::move(location);
   }
+  // Source-aware readonly declaration kind and the local variable it borrows
+  // from or tracks. Lowering reads these to keep readonly borrows as zero-cost
+  // addresses and to route tracked working values through the tracking runtime.
+  ReadonlyDeclarationKind readonly_kind() const { return readonly_kind_; }
+  const std::string& readonly_source_name() const {
+    return readonly_source_name_;
+  }
+  void set_readonly_binding(ReadonlyDeclarationKind kind, std::string source_name) {
+    readonly_kind_ = kind;
+    readonly_source_name_ = std::move(source_name);
+  }
 
  private:
   BindingKind binding_;
@@ -727,6 +766,8 @@ class VariableDeclarationStmt : public Stmt {
   bool boxed_capture_ = false;
   bool register_ = false;
   SourceLocation register_location_;
+  ReadonlyDeclarationKind readonly_kind_ = ReadonlyDeclarationKind::None;
+  std::string readonly_source_name_;
 };
 
 class DestructuringStmt : public Stmt {

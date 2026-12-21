@@ -10005,6 +10005,28 @@ class FunctionTranslator {
           };
           (void)mapped;
 
+          // Source-aware readonly tracking runtime. Handles and element
+          // pointers cross as opaque pointers; predicates and status results
+          // are i32 and adapt to the language's bool at the call result.
+          if (mapped("readonly.create", "nrq_ro_create", rt_ptr,
+                     {rt_ptr, rt_ptr, rt_i64})) {}
+          if (mapped("readonly.read_ptr", "nrq_ro_read_ptr", rt_ptr,
+                     {rt_ptr})) {}
+          if (mapped("readonly.write_ptr", "nrq_ro_write_ptr", rt_ptr,
+                     {rt_ptr})) {}
+          if (mapped("readonly.has_changes", "nrq_ro_has_changes", rt_i32,
+                     {rt_ptr})) {}
+          if (mapped("readonly.updated", "nrq_ro_updated", rt_i32,
+                     {rt_ptr})) {}
+          if (mapped("readonly.refresh", "nrq_ro_refresh", rt_i32,
+                     {rt_ptr})) {}
+          if (mapped("readonly.commit", "nrq_ro_commit", rt_i32,
+                     {rt_ptr})) {}
+          if (mapped("readonly.detach", "nrq_ro_detach", rt_void,
+                     {rt_ptr, rt_ptr, rt_i64})) {}
+          if (mapped("readonly.destroy", "nrq_ro_destroy", rt_void,
+                     {rt_ptr})) {}
+
           if (mapped("mutex.try_lock", "nrq_mutex_try_lock", rt_i32, {rt_ptr})) {}
           if (mapped("mutex.lock_for", "nrq_mutex_lock_for", rt_i32,
                      {rt_ptr, rt_i64})) {}

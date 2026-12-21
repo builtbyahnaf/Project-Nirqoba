@@ -454,6 +454,8 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
 
   scopes_.clear();
   boxed_slots_.clear();
+  readonly_working_slots_.clear();
+  readonly_source_versions_.clear();
   loop_stack_.clear();
   deferred_expressions_.clear();
   conditional_depth_ = 0;
@@ -467,9 +469,10 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
   for (const Parameter& parameter : function.parameters()) {
     const ValueOwnership ownership = parameter.shared
         ? ValueOwnership::Shared
-        : parameter.borrowed
-        ? (parameter.mutable_borrow ? ValueOwnership::MutableBorrowed
-                                    : ValueOwnership::Borrowed)
+        : parameter.borrowed || parameter.type.is_readonly_reference()
+        ? (parameter.mutable_borrow && !parameter.type.is_readonly_reference()
+               ? ValueOwnership::MutableBorrowed
+               : ValueOwnership::Borrowed)
         : parameter.type.is_array_view()
         ? ValueOwnership::Borrowed
         : (((parameter.type.is_pointer() && !parameter.type.is_unowned_ffi_pointer()) ||
@@ -482,14 +485,15 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
     tir::Value param_val = function_ir->allocate_value(parameter.type, ownership);
     function_ir->add_parameter(parameter.name, parameter.type, param_val, ownership,
                                parameter.resource_domain);
-    if (parameter.borrowed) {
+    if (parameter.borrowed || parameter.type.is_readonly_reference()) {
       // A borrowed parameter's lifetime is owned by the caller. Keeping the
       // record here preserves that relationship through TIR transformations.
       tir::LifetimeRecord lifetime;
       lifetime.borrow = param_val;
       lifetime.kind = tir::LifetimeKind::Parameter;
       lifetime.source_parameter = parameter.name;
-      lifetime.mutable_access = parameter.mutable_borrow;
+      lifetime.mutable_access =
+          parameter.mutable_borrow && !parameter.type.is_readonly_reference();
       lifetime.location = parameter.location;
       function_ir->add_lifetime(std::move(lifetime));
     }
@@ -585,7 +589,7 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
     function_ir->add_operation(move(store));
 
     scopes_.back().emplace(parameter.name, slot);
-    if (!parameter.borrowed) {
+    if (!parameter.borrowed && !parameter.type.is_readonly_reference()) {
       const bool needs_resource_release =
           (parameter.type.is_pointer() &&
            !parameter.type.is_unowned_ffi_pointer()) ||
@@ -1569,6 +1573,119 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
     }
     case Stmt::Kind::VariableDeclaration: {
       const auto& declaration = static_cast<const VariableDeclarationStmt&>(statement);
+      if (declaration.readonly_kind() ==
+          ReadonlyDeclarationKind::ReadonlyReference) {
+        const tir::Value source_slot =
+            lookup_slot(declaration.readonly_source_name());
+        if (!source_slot.is_valid()) {
+          diagnostics_.error(kUnresolvedSymbol, declaration.location(),
+                             "internal: readonly source '" +
+                                 declaration.readonly_source_name() +
+                                 "' has no TIR slot");
+          return;
+        }
+        const Type ref_type = declaration.annotation();
+        tir::Value slot = function.allocate_value(ref_type);
+        tir::Op alloca;
+        alloca.kind = tir::OpKind::Alloca;
+        alloca.location = declaration.location();
+        alloca.result = slot;
+        alloca.slot_name = declaration.name();
+        function.add_operation(std::move(alloca));
+        tir::Op store;
+        store.kind = tir::OpKind::Store;
+        store.location = declaration.location();
+        store.lhs = slot;
+        store.operand = source_slot;
+        store.result = slot;
+        function.add_operation(std::move(store));
+        scopes_.back().emplace(declaration.name(), slot);
+        return;
+      }
+      if (declaration.readonly_kind() ==
+          ReadonlyDeclarationKind::TrackedWorking) {
+        const tir::Value source_slot =
+            lookup_slot(declaration.readonly_source_name());
+        if (!source_slot.is_valid()) {
+          diagnostics_.error(kUnresolvedSymbol, declaration.location(),
+                             "internal: readonly source '" +
+                                 declaration.readonly_source_name() +
+                                 "' has no TIR slot");
+          return;
+        }
+        const Type element_type = declaration.has_annotation()
+                                      ? declaration.annotation()
+                                      : declaration.initializer().type();
+        tir::Value version_slot;
+        const auto existing = readonly_source_versions_.find(source_slot.id);
+        if (existing != readonly_source_versions_.end()) {
+          version_slot = existing->second;
+        } else {
+          version_slot = function.allocate_value(Type::u64_type());
+          tir::Op version_alloca;
+          version_alloca.kind = tir::OpKind::Alloca;
+          version_alloca.location = declaration.location();
+          version_alloca.result = version_slot;
+          version_alloca.slot_name = "$ro_version_" +
+                                     declaration.readonly_source_name();
+          function.add_operation(std::move(version_alloca));
+          tir::Value zero = function.allocate_value(Type::u64_type());
+          tir::Op zero_op;
+          zero_op.kind = tir::OpKind::ConstantInt;
+          zero_op.location = declaration.location();
+          zero_op.result = zero;
+          zero_op.integer_value = 0;
+          function.add_operation(std::move(zero_op));
+          tir::Op init_version;
+          init_version.kind = tir::OpKind::Store;
+          init_version.location = declaration.location();
+          init_version.lhs = version_slot;
+          init_version.operand = zero;
+          init_version.result = version_slot;
+          function.add_operation(std::move(init_version));
+          readonly_source_versions_.emplace(source_slot.id, version_slot);
+        }
+        const Type handle_type = Type::pointer_type(Type::u8_type());
+        tir::Value handle_slot = function.allocate_value(handle_type);
+        tir::Op alloca;
+        alloca.kind = tir::OpKind::Alloca;
+        alloca.location = declaration.location();
+        alloca.result = handle_slot;
+        alloca.slot_name = declaration.name();
+        function.add_operation(std::move(alloca));
+        tir::Value bytes = function.allocate_value(Type::u64_type());
+        tir::Op size_op;
+        size_op.kind = tir::OpKind::ConstantInt;
+        size_op.location = declaration.location();
+        size_op.result = bytes;
+        size_op.integer_value = static_cast<long long>(
+            std::max<uint64_t>(1, nirq::type_size(element_type)));
+        function.add_operation(std::move(size_op));
+        tir::Value handle = function.allocate_value(handle_type);
+        tir::Op create;
+        create.kind = tir::OpKind::Call;
+        create.location = declaration.location();
+        create.callee = "readonly.create";
+        create.arguments = {source_slot, version_slot, bytes};
+        create.result = handle;
+        function.add_operation(std::move(create));
+        tir::Op store;
+        store.kind = tir::OpKind::Store;
+        store.location = declaration.location();
+        store.lhs = handle_slot;
+        store.operand = handle;
+        store.result = handle_slot;
+        function.add_operation(std::move(store));
+        scopes_.back().emplace(declaration.name(), handle_slot);
+        readonly_working_slots_.emplace(handle_slot.id, element_type);
+        DeferredCall cleanup;
+        cleanup.callee = "readonly.destroy";
+        cleanup.location = declaration.location();
+        cleanup.release_slot_on_exit = true;
+        cleanup.owner_slot = handle_slot;
+        deferred_expressions_.back().push_back(std::move(cleanup));
+        return;
+      }
       const Type declared_type = declaration.has_annotation()
                                      ? declaration.annotation()
                                      : Type{};
@@ -1837,7 +1954,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         if (array_type.is_array() &&
             array_type.element_type().is_bit_packed_element()) {
           const tir::Value base_ptr =
-              resolve_lvalue_ptr(index_expr.base(), function);
+              resolve_lvalue_ptr(index_expr.base(), function, true);
           const tir::Value position =
               lower_expression(index_expr.index(), function);
           if (base_ptr.is_valid() && position.is_valid()) {
@@ -1853,11 +1970,12 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
             packed.packed_signed =
                 array_type.element_type().is_signed_integer() ? 1 : 0;
             function.add_operation(std::move(packed));
+            bump_readonly_source_version(assignment.target(), function);
             return;
           }
         }
       }
-      const tir::Value slot = resolve_lvalue_ptr(assignment.target(), function);
+      const tir::Value slot = resolve_lvalue_ptr(assignment.target(), function, true);
       if (slot.is_valid() && slot.type.is_nullable_scalar()) {
         value = box_nullable_scalar(
             function, assignment.location(), value, slot.type,
@@ -1936,6 +2054,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           (stored.kind() == Expr::Kind::Name &&
            stored.ownership() == ValueOwnership::Shared);
       function.add_operation(std::move(store));
+      bump_readonly_source_version(assignment.target(), function);
       if (assignment.target().kind() == Expr::Kind::Name) {
         set_drop_live_flag(slot, true, function, assignment.location());
       }
@@ -2069,7 +2188,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
     }
     case Stmt::Kind::CompoundAssignment: {
       const auto& assignment = static_cast<const CompoundAssignmentStmt&>(statement);
-      const tir::Value slot = resolve_lvalue_ptr(assignment.target(), function);
+      const tir::Value slot = resolve_lvalue_ptr(assignment.target(), function, true);
       if (!slot.is_valid()) {
         diagnostics_.error(kUnresolvedSymbol, assignment.target().location(),
                            "internal: compound assignment target has no TIR slot");
@@ -2101,6 +2220,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       store.lhs = slot;
       store.result = slot;
       function.add_operation(std::move(store));
+      bump_readonly_source_version(assignment.target(), function);
       return;
     }
     case Stmt::Kind::Resolve: {
@@ -4772,6 +4892,28 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
                            "internal: variable '" + name.name() + "' has no TIR slot");
         return tir::Value{};
       }
+      if (const auto working = readonly_working_slots_.find(slot.id);
+          working != readonly_working_slots_.end()) {
+        const tir::Value handle = load_value(function, name.location(), slot);
+        const Type element_type = working->second;
+        tir::Value reference = function.allocate_value(
+            element_type, ValueOwnership::Trivial);
+        tir::Op read_ptr;
+        read_ptr.kind = tir::OpKind::Call;
+        read_ptr.location = name.location();
+        read_ptr.callee = "readonly.read_ptr";
+        read_ptr.arguments = {handle};
+        read_ptr.result = reference;
+        function.add_operation(std::move(read_ptr));
+        tir::Value result = function.allocate_value(element_type);
+        tir::Op load;
+        load.kind = tir::OpKind::Load;
+        load.location = name.location();
+        load.lhs = reference;
+        load.result = result;
+        function.add_operation(std::move(load));
+        return result;
+      }
       if (boxed_slots_.count(slot.id) != 0) {
         tir::Value cell_ptr = function.allocate_value(slot.type);
         {
@@ -5025,7 +5167,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
                           unary.op() == UnaryOp::PostIncrement;
         const bool prefix = unary.op() == UnaryOp::PreIncrement ||
                             unary.op() == UnaryOp::PreDecrement;
-        const tir::Value slot = resolve_lvalue_ptr(unary.operand(), function);
+        const tir::Value slot = resolve_lvalue_ptr(unary.operand(), function, true);
         if (!slot.is_valid()) {
           diagnostics_.error(kUnresolvedSymbol, unary.location(),
                              "internal: increment target has no TIR slot");
@@ -5070,6 +5212,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         store.lhs = slot;
         store.result = slot;
         function.add_operation(std::move(store));
+        bump_readonly_source_version(unary.operand(), function);
         return prefix ? updated : previous;
       }
       if (unary.op() == UnaryOp::AddressOf) {
@@ -5344,8 +5487,13 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       function.add_operation(std::move(op));
       return result;
     }
+    case Expr::Kind::Readonly:
+      return lower_expression(static_cast<const ReadonlyExpr&>(expr).operand(),
+                              function);
     case Expr::Kind::Call: {
       const auto& call = static_cast<const CallExpr&>(expr);
+      if (call.is_readonly_call())
+        return lower_readonly_working_call(call, function);
       if (call.is_indirect_call() && call.callee_expr() != nullptr) {
         borrow_scopes_.emplace_back();
         const tir::Value callee_val = lower_expression(*call.callee_expr(), function);
@@ -7060,10 +7208,175 @@ tir::Value TirBuilder::lookup_slot(const std::string& name) const {
   return tir::Value{};
 }
 
-tir::Value TirBuilder::resolve_lvalue_ptr(const Expr& target, tir::Function& function) {
+namespace {
+const NameExpr* readonly_root_name(const Expr& target) {
+  const Expr* current = &target;
+  while (current != nullptr) {
+    if (current->kind() == Expr::Kind::Name)
+      return &static_cast<const NameExpr&>(*current);
+    if (current->kind() == Expr::Kind::MemberAccess)
+      current = &static_cast<const MemberAccessExpr&>(*current).base();
+    else if (current->kind() == Expr::Kind::Index)
+      current = &static_cast<const IndexExpr&>(*current).base();
+    else
+      return nullptr;
+  }
+  return nullptr;
+}
+}  // namespace
+
+void TirBuilder::bump_readonly_source_version(const Expr& target,
+                                              tir::Function& function) {
+  const NameExpr* root = readonly_root_name(target);
+  if (root == nullptr) return;
+  const tir::Value source_slot = lookup_slot(root->name());
+  if (!source_slot.is_valid()) return;
+  const auto tracked = readonly_source_versions_.find(source_slot.id);
+  if (tracked == readonly_source_versions_.end()) return;
+  const tir::Value version_slot = tracked->second;
+  tir::Value current = load_value(function, root->location(), version_slot);
+  tir::Value one = function.allocate_value(Type::u64_type());
+  tir::Op one_op;
+  one_op.kind = tir::OpKind::ConstantInt;
+  one_op.location = root->location();
+  one_op.result = one;
+  one_op.integer_value = 1;
+  function.add_operation(std::move(one_op));
+  tir::Value next = function.allocate_value(Type::u64_type());
+  tir::Op add;
+  add.kind = tir::OpKind::Binary;
+  add.location = root->location();
+  add.binary_op = tir::BinaryOp::Add;
+  add.lhs = current;
+  add.rhs = one;
+  add.result = next;
+  function.add_operation(std::move(add));
+  tir::Op store;
+  store.kind = tir::OpKind::Store;
+  store.location = root->location();
+  store.lhs = version_slot;
+  store.operand = next;
+  store.result = version_slot;
+  function.add_operation(std::move(store));
+}
+
+tir::Value TirBuilder::lower_readonly_working_call(const CallExpr& call,
+                                                   tir::Function& function) {
+  if (call.receiver() == nullptr ||
+      call.receiver()->kind() != Expr::Kind::Name) {
+    diagnostics_.error(kUnresolvedSymbol, call.location(),
+                       "internal: tracked working call has no receiver binding");
+    return tir::Value{};
+  }
+  const std::string& receiver_name =
+      static_cast<const NameExpr&>(*call.receiver()).name();
+  const tir::Value handle_slot = lookup_slot(receiver_name);
+  const auto working = readonly_working_slots_.find(handle_slot.id);
+  if (!handle_slot.is_valid() || working == readonly_working_slots_.end()) {
+    diagnostics_.error(kUnresolvedSymbol, call.location(),
+                       "internal: tracked working '" + receiver_name +
+                           "' has no TIR handle slot");
+    return tir::Value{};
+  }
+  const tir::Value handle = load_value(function, call.location(), handle_slot);
+  const std::string& method = call.readonly_method();
+  if (method == "detach") {
+    const Type element_type = working->second;
+    tir::Value out_slot = function.allocate_value(element_type);
+    tir::Op out_alloca;
+    out_alloca.kind = tir::OpKind::Alloca;
+    out_alloca.location = call.location();
+    out_alloca.result = out_slot;
+    out_alloca.slot_name = "$ro_detach";
+    function.add_operation(std::move(out_alloca));
+    tir::Value detach_bytes = function.allocate_value(Type::u64_type());
+    tir::Op detach_size;
+    detach_size.kind = tir::OpKind::ConstantInt;
+    detach_size.location = call.location();
+    detach_size.result = detach_bytes;
+    detach_size.integer_value = static_cast<long long>(
+        std::max<uint64_t>(1, nirq::type_size(element_type)));
+    function.add_operation(std::move(detach_size));
+    tir::Op detach;
+    detach.kind = tir::OpKind::Call;
+    detach.location = call.location();
+    detach.callee = "readonly.detach";
+    detach.arguments = {handle, out_slot, detach_bytes};
+    function.add_operation(std::move(detach));
+    tir::Value null_handle =
+        function.allocate_value(Type::pointer_type(Type::u8_type()));
+    tir::Op null_op;
+    null_op.kind = tir::OpKind::ConstantNull;
+    null_op.location = call.location();
+    null_op.result = null_handle;
+    function.add_operation(std::move(null_op));
+    tir::Op clear;
+    clear.kind = tir::OpKind::Store;
+    clear.location = call.location();
+    clear.lhs = handle_slot;
+    clear.operand = null_handle;
+    clear.result = handle_slot;
+    function.add_operation(std::move(clear));
+    tir::Value result =
+        function.allocate_value(call.type().is_valid() ? call.type()
+                                                       : element_type);
+    tir::Op load;
+    load.kind = tir::OpKind::Load;
+    load.location = call.location();
+    load.lhs = out_slot;
+    load.result = result;
+    function.add_operation(std::move(load));
+    return result;
+  }
+  const char* runtime_method = nullptr;
+  if (method == "hasChanges")
+    runtime_method = "readonly.has_changes";
+  else if (method == "updated")
+    runtime_method = "readonly.updated";
+  else if (method == "update" || method == "refresh")
+    runtime_method = "readonly.refresh";
+  else if (method == "commit")
+    runtime_method = "readonly.commit";
+  if (runtime_method == nullptr) {
+    diagnostics_.error(kUnresolvedSymbol, call.location(),
+                       "internal: unknown tracked working method '" + method +
+                           "'");
+    return tir::Value{};
+  }
+  tir::Value result = function.allocate_value(
+      call.type().is_valid() ? call.type() : Type::bool_type());
+  tir::Op invoke;
+  invoke.kind = tir::OpKind::Call;
+  invoke.location = call.location();
+  invoke.callee = runtime_method;
+  invoke.arguments = {handle};
+  invoke.result = result;
+  function.add_operation(std::move(invoke));
+  return result;
+}
+
+tir::Value TirBuilder::resolve_lvalue_ptr(const Expr& target, tir::Function& function,
+                                          bool for_write) {
   if (target.kind() == Expr::Kind::Name) {
     const auto& name_expr = static_cast<const NameExpr&>(target);
     const tir::Value slot = lookup_slot(name_expr.name());
+    if (slot.is_valid()) {
+      if (const auto working = readonly_working_slots_.find(slot.id);
+          working != readonly_working_slots_.end()) {
+        const tir::Value handle = load_value(function, name_expr.location(), slot);
+        tir::Value reference = function.allocate_value(
+            working->second, ValueOwnership::Trivial);
+        tir::Op access;
+        access.kind = tir::OpKind::Call;
+        access.location = name_expr.location();
+        access.callee =
+            for_write ? "readonly.write_ptr" : "readonly.read_ptr";
+        access.arguments = {handle};
+        access.result = reference;
+        function.add_operation(std::move(access));
+        return reference;
+      }
+    }
     if (slot.is_valid() && boxed_slots_.count(slot.id) != 0) {
       tir::Value cell_ptr = function.allocate_value(slot.type);
       {
@@ -7119,7 +7432,7 @@ tir::Value TirBuilder::resolve_lvalue_ptr(const Expr& target, tir::Function& fun
       base_ptr = (idx_expr.base().type().is_pointer() ||
                   idx_expr.base().type().is_managed_pointer())
           ? lower_expression(idx_expr.base(), function)
-          : resolve_lvalue_ptr(idx_expr.base(), function);
+          : resolve_lvalue_ptr(idx_expr.base(), function, for_write);
     }
     if (!base_ptr.is_valid()) return tir::Value{};
     tir::Value idx_val = lower_expression(idx_expr.index(), function);
@@ -7217,7 +7530,7 @@ tir::Value TirBuilder::resolve_lvalue_ptr(const Expr& target, tir::Function& fun
     tir::Value base_ptr =
         mem_expr.base().type().is_pointer()
             ? lower_expression(mem_expr.base(), function)
-            : resolve_lvalue_ptr(mem_expr.base(), function);
+            : resolve_lvalue_ptr(mem_expr.base(), function, for_write);
     if (!base_ptr.is_valid()) return tir::Value{};
     Type field_type = mem_expr.type().is_valid() ? mem_expr.type() : Type::error();
     tir::Value field_ptr = function.allocate_value(

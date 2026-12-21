@@ -124,6 +124,22 @@ struct Symbol {
   // Set for '@Nullable' pointer bindings: the value may be nullptr, so dereference
   // requires a non-null proof in the current branch.
   bool nullable = false;
+  // Source-aware readonly tracking metadata. A `readonly T&` binding is an
+  // explicit immutable borrow. A tracked working binding stores
+  // `working_element_type` (its declared T) while its runtime representation is
+  // a tracking handle; `readonly_source_name` names the local it tracks and
+  // `working_decl_loop_depth` records the loop nesting where it was declared so
+  // detach() cannot consume the same handle on more than one iteration.
+  // `readonly_detached` is may-be-detached state merged across control flow:
+  // once set, the binding cannot be used again. `readonly_address_taken` is set
+  // on a source whose address was taken, since a write through that alias could
+  // bypass change tracking.
+  bool tracked_working = false;
+  Type working_element_type;
+  std::string readonly_source_name;
+  int working_decl_loop_depth = 0;
+  bool readonly_detached = false;
+  bool readonly_address_taken = false;
   // The current path proves this pointer is nullptr. Used only to make sure a
   // non-null guard turns a conditional borrow into a definite borrow when the
   // absent path is null; unknown and non-null both remain false.
@@ -169,6 +185,12 @@ class SymbolTable {
 
   // Innermost binding of `name`, or nullptr.
   const Symbol* lookup(const std::string& name) const;
+  // Mutable lookup of the innermost visible binding, for semantic annotations
+  // such as marking a detached working value or an address-taken source.
+  Symbol* lookup_mut(const std::string& name);
+  // True when a tracked working binding for `source_name` is still visible in
+  // this scope chain. Address-taking on the source is refused while it holds.
+  bool has_readonly_working_for(const std::string& source_name) const;
   void mark_allocation_moved(uint64_t allocation_id);
   bool allocation_is_moved(uint64_t allocation_id) const;
   // True when an arena-bound value or borrow belonging to `arena_id` is still

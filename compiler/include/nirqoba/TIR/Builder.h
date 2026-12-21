@@ -136,7 +136,15 @@ class TirBuilder {
                                     tir::Function& function);
   // is_some/is_none/is_ok/is_err/unwrap/unwrap_err/unwrap_or over an ADT value.
   tir::Value lower_adt_method_call(const CallExpr& call, tir::Function& function);
-  tir::Value resolve_lvalue_ptr(const Expr& target, tir::Function& function);
+  // Resolves the address of an lvalue. `for_write` selects write-pointer
+  // tracking for a readonly working value (lazy copy-on-write) instead of the
+  // shared read pointer, so reading through a working value never triggers a
+  // copy.
+  tir::Value resolve_lvalue_ptr(const Expr& target, tir::Function& function,
+                                bool for_write = false);
+  tir::Value lower_readonly_working_call(const CallExpr& call,
+                                         tir::Function& function);
+  void bump_readonly_source_version(const Expr& target, tir::Function& function);
   // Interfaces, vtable construction, and dynamic dispatch.
   static bool is_interface_object(const Type& type);
   void register_interface_catalog(const Program& program);
@@ -232,6 +240,11 @@ class TirBuilder {
   // Alloca slot ids that hold a CDMM-allocated cell pointer (`ptr T`) for a
   // mutable variable captured by a closure.
   std::unordered_set<int> boxed_slots_;
+  // Handle-slot ids of tracked working values and their element types.
+  std::unordered_map<int, Type> readonly_working_slots_;
+  // Source stack-slot id to the hidden u64 version counter shared by every
+  // tracked working value created from that source in this function.
+  std::unordered_map<int, tir::Value> readonly_source_versions_;
   std::vector<LoopContext> loop_stack_;
   // `label:` name to TIR block id, for the function being lowered.
   std::unordered_map<std::string, int> function_labels_;

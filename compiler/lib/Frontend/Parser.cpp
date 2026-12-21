@@ -3096,7 +3096,28 @@ Type Parser::parse_type_annotation() {
   // same Type, which keeps existing `T*` sources working while new code can use
   // the specification's form. The recursion consumes the complete inner type,
   // including its array suffixes, so `ptr int[4]` is a pointer to an array.
-  if (check(TokenKind::Identifier) && peek().text == "ptr" &&
+  if (check(TokenKind::Identifier) && peek().text == "readonly" &&
+      (is_type_keyword(peek(1).kind) || peek(1).kind == TokenKind::Identifier ||
+       peek(1).kind == TokenKind::LParen || peek(1).kind == TokenKind::KwFn)) {
+    // `readonly T&`: a zero-copy read-only borrow type. It lowers to a pointer to
+    // T, but Sema records it as an explicit immutable borrow and forbids writes
+    // through it. Nested `readonly` forms are rejected by the borrow rules.
+    const Token keyword = advance();
+    Type inner = parse_type_annotation();
+    if (!match(TokenKind::Amp)) {
+      error_at(keyword, diag::kExpectedToken,
+               "expected '&' after the readonly reference type");
+      base_type = Type::error();
+    } else {
+      if (inner.is_void() || inner.is_readonly_reference()) {
+        error_at(keyword, diag::kTypeMismatch,
+                 "readonly reference requires a plain value type");
+        base_type = Type::error();
+      } else {
+        base_type = Type::readonly_reference_type(inner);
+      }
+    }
+  } else if (check(TokenKind::Identifier) && peek().text == "ptr" &&
       peek(1).kind == TokenKind::KwFunction) {
     advance();  // 'ptr'
     advance();  // 'function'
@@ -3582,7 +3603,15 @@ bool Parser::starts_type_first_declaration() const {
 std::size_t Parser::skip_type_tokens(std::size_t offset) const {
   if (peek(offset).kind == TokenKind::EndOfFile) return offset;
 
-  if (peek(offset).text == "ptr" && peek(offset + 1).kind == TokenKind::KwFunction) {
+  if (peek(offset).text == "readonly" &&
+      (is_type_keyword(peek(offset + 1).kind) ||
+       peek(offset + 1).kind == TokenKind::Identifier ||
+       peek(offset + 1).kind == TokenKind::LParen ||
+       peek(offset + 1).kind == TokenKind::KwFn)) {
+    offset = skip_type_tokens(offset + 1);
+    if (peek(offset).kind == TokenKind::Amp) ++offset;
+    return offset;
+  } else if (peek(offset).text == "ptr" && peek(offset + 1).kind == TokenKind::KwFunction) {
     offset += 2;
   } else if (peek(offset).text == "shared" && peek(offset + 1).text == "ptr") {
     return skip_type_tokens(offset + 2);
@@ -4584,6 +4613,15 @@ ExprPtr Parser::parse_unary() {
                "expected a function call after '" + kw.text + "'");
       return inner;
     }
+  }
+  // `readonly source` marks the source of a source-aware readonly declaration.
+  // It is a contextual prefix: `readonly` followed by a variable name. A bare
+  // identifier named `readonly` followed by an operator remains an ordinary name.
+  if (check(TokenKind::Identifier) && peek().text == "readonly" &&
+      peek(1).kind == TokenKind::Identifier) {
+    const Token keyword = advance();
+    ExprPtr operand = parse_unary();
+    return make_unique<ReadonlyExpr>(keyword.location, move(operand));
   }
   // `&` and `*` are unary only in prefix position; `a & b` and `a * b` are handled
   // by the binary levels, which never reach this function for their operators.

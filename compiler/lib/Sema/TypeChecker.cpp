@@ -12,6 +12,8 @@
 namespace nirq {
 using namespace std;
 
+bool readonly_trackable_type(const Type& type);
+
 // A value a call may fail with: the built-in `Result<T, E>` box, or a declared
 // payload-bearing enum whose variants include `Err`. Anything else cannot carry a
 // failure for an `attempt` block to route.
@@ -510,6 +512,14 @@ static void validate_struct_field_contracts(const std::vector<Parameter>& fields
       diagnostics.error(diag::kTypeMismatch, field.location,
                         "shared field '" + field.name +
                             "' must be a shared pointer type");
+    }
+    if (field.type.is_readonly_reference()) {
+      diagnostics.error(
+          diag::kTypeMismatch, field.location,
+          "'readonly " + field.type.element_type().to_string() +
+              "&' is only supported for local declarations and function "
+              "parameters, not struct fields");
+      continue;
     }
     if (!repr_c && !field.borrowed && !field.shared && field.type.is_pointer() &&
         !field.type.is_unowned_ffi_pointer() &&
@@ -3038,6 +3048,14 @@ void TypeChecker::check_function(FunctionDecl& function) {
   // A foreign declaration has no body. Its parameters are a C ABI, not a
   // Nirqoba scope, so there is no scope to open and no cleanup to prove.
   if (function.is_external()) return;
+  if (function.return_type().is_readonly_reference()) {
+    diagnostics_.error(
+        diag::kTypeMismatch, function.location(),
+        "readonly reference return type '" + function.return_type().to_string() +
+            "' is not supported; a readonly reference is a non-owning local or "
+            "parameter borrow and cannot escape through a return");
+    return;
+  }
   current_function_body_ = &function.body();
   // Labels are function-scoped, so they are collected before the body is checked
   // rather than when their statement is reached.
@@ -3110,11 +3128,27 @@ void TypeChecker::check_function(FunctionDecl& function) {
                          "shared parameters must have pointer type and cannot be borrowed");
     }
     Symbol symbol{parameter.name, parameter.type,
-                  parameter.borrowed && !parameter.mutable_borrow
+                  (parameter.borrowed && !parameter.mutable_borrow) ||
+                          parameter.type.is_readonly_reference()
                       ? BindingKind::Let : BindingKind::Var,
                   parameter.location};
     symbol.param_node = &parameter;
-    if ((parameter.type.is_pointer() && !parameter.type.is_unowned_ffi_pointer()) ||
+    if (parameter.type.is_readonly_reference()) {
+      symbol.borrowed = true;
+      symbol.explicit_borrow = true;
+      symbol.mutable_borrow = false;
+      symbol.pointee_immutable = true;
+      symbol.owns_allocation = false;
+      symbol.borrow_owner = parameter.name;
+      symbol.cleanup_callee.clear();
+      if (!readonly_trackable_type(parameter.type.element_type())) {
+        diagnostics_.error(
+            diag::kTypeMismatch, parameter.location,
+            "readonly reference parameter '" + parameter.name + "' has type '" +
+                parameter.type.to_string() +
+                "'; plain value types are supported");
+      }
+    } else if ((parameter.type.is_pointer() && !parameter.type.is_unowned_ffi_pointer()) ||
         parameter.type.is_owned_array() ||
         contains_owned_array(parameter.type) || parameter.type.is_array_view() ||
         parameter.type.is_dynamic_array() ||
@@ -3380,6 +3414,147 @@ bool TypeChecker::reject_move_after_defer(const Symbol& source,
   return true;
 }
 
+namespace {
+// Types whose bytes can be shared and lazily copied by the readonly runtime.
+// Owned resources, dynamically allocated containers, pointers, ADTs, tasks and
+// functions are deliberately excluded: copying their descriptors would alias
+// ownership or break deterministic cleanup.
+bool readonly_trackable_type_impl(const Type& type, int depth) {
+  if (!type.is_valid() || depth > 32) return false;
+  if (type.is_integer() || type.is_float() || type.is_bool() ||
+      type.is_char() || type.is_enum())
+    return true;
+  if (type.is_string() && !type.is_owned_string()) return true;
+  if (type.is_array())
+    return readonly_trackable_type_impl(type.element_type(), depth + 1);
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (!readonly_trackable_type_impl(element, depth + 1)) return false;
+    return true;
+  }
+  if (type.is_struct()) {
+    for (const auto& field : type.struct_fields())
+      if (!readonly_trackable_type_impl(field.second, depth + 1)) return false;
+    return true;
+  }
+  return false;
+}
+}  // namespace
+
+bool readonly_trackable_type(const Type& type) {
+  return readonly_trackable_type_impl(type, 0);
+}
+
+Type TypeChecker::check_readonly_expression(ReadonlyExpr& expression) {
+  if (!checking_readonly_initializer_) {
+    diagnostics_.error(
+        diag::kTypeMismatch, expression.location(),
+        "'readonly source' is only valid as the initializer of a readonly "
+        "reference or tracked working declaration");
+    expression.set_type(Type::error());
+    return Type::error();
+  }
+  const Type operand_type =
+      check_expression(const_cast<Expr&>(expression.operand()));
+  if (!operand_type.is_valid()) {
+    expression.set_type(Type::error());
+    return Type::error();
+  }
+  if (expression.operand().kind() != Expr::Kind::Name) {
+    diagnostics_.error(diag::kTypeMismatch, expression.location(),
+                       "'readonly' must name a local variable");
+    expression.set_type(Type::error());
+    return Type::error();
+  }
+  const std::string& source_name =
+      static_cast<const NameExpr&>(expression.operand()).name();
+  const Symbol* source = symbols_.lookup(source_name);
+  if (source == nullptr) {
+    diagnostics_.error(diag::kTypeMismatch, expression.location(),
+                       "readonly source '" + source_name +
+                           "' is not a local variable");
+    expression.set_type(Type::error());
+    return Type::error();
+  }
+  if (source->moved || source->readonly_detached) {
+    diagnostics_.error(diag::kTypeMismatch, expression.location(),
+                       "source '" + source_name +
+                           "' has already been moved or detached");
+    expression.set_type(Type::error());
+    return Type::error();
+  }
+  if (source->tracked_working) {
+    diagnostics_.error(
+        diag::kTypeMismatch, expression.location(),
+        "source '" + source_name +
+            "' is itself a tracked working value; detach it before using it "
+            "as a readonly source");
+    expression.set_type(Type::error());
+    return Type::error();
+  }
+  if (!readonly_trackable_type(operand_type)) {
+    diagnostics_.error(
+        diag::kTypeMismatch, expression.location(),
+        "type '" + operand_type.to_string() +
+            "' cannot be tracked as a readonly working value; plain value "
+            "types (scalars, enums, fixed arrays, tuples, structs and string) "
+            "are supported");
+    expression.set_type(Type::error());
+    return Type::error();
+  }
+  expression.set_type(operand_type);
+  expression.set_ownership(ValueOwnership::Borrowed);
+  return operand_type;
+}
+
+Type TypeChecker::check_readonly_working_call(CallExpr& call, Symbol* receiver) {
+  std::string member = call.callee();
+  if (const std::size_t dot = member.rfind('.'); dot != std::string::npos)
+    member = member.substr(dot + 1);
+  if (receiver->readonly_detached) {
+    diagnostics_.error(diag::kUseAfterFree, call.location(),
+                       "working value '" + receiver->name +
+                           "' was already detached; it cannot be used again");
+    for (const ExprPtr& argument : call.arguments())
+      check_expression(const_cast<Expr&>(*argument));
+    return Type::error();
+  }
+  const bool known = member == "hasChanges" || member == "updated" ||
+                     member == "update" || member == "refresh" ||
+                     member == "commit" || member == "detach";
+  if (!known) {
+    diagnostics_.error(diag::kUndefinedName, call.location(),
+                       "tracked working value '" + receiver->name +
+                           "' has no method '" + member + "'");
+    for (const ExprPtr& argument : call.arguments())
+      check_expression(const_cast<Expr&>(*argument));
+    return Type::error();
+  }
+  std::vector<Type> argument_types;
+  for (const ExprPtr& argument : call.arguments())
+    argument_types.push_back(check_expression(const_cast<Expr&>(*argument)));
+  if (!argument_types.empty()) {
+    diagnostics_.error(diag::kPrintArity, call.location(),
+                       "tracked working method '" + member +
+                           "' takes no arguments");
+    return Type::error();
+  }
+  if (member == "detach" &&
+      receiver->working_decl_loop_depth < loop_depth_) {
+    diagnostics_.error(
+        diag::kTypeMismatch, call.location(),
+        "cannot detach tracked working value '" + receiver->name +
+            "' inside a loop; the loop could detach it more than once");
+    return Type::error();
+  }
+  call.set_readonly_method(member);
+  if (member == "detach") {
+    receiver->readonly_detached = true;
+    return receiver->working_element_type;
+  }
+  return Type::bool_type();
+}
+
 void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaration) {
   // A `Result<T, E>` constructor learns T and E from the destination, and generic
   // structs / ADTs inherit expected type parameters from the binding annotation.
@@ -3393,8 +3568,14 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
     register_generated_struct(declared_annotation);
     expected_result_type_ = declared_annotation;
   }
+  const bool initializer_is_readonly_expr =
+      declaration.initializer().kind() == Expr::Kind::Readonly;
+  const bool previous_checking_readonly_initializer =
+      checking_readonly_initializer_;
+  checking_readonly_initializer_ = initializer_is_readonly_expr;
   const Type initializer_type =
       check_expression(const_cast<Expr&>(declaration.initializer()));
+  checking_readonly_initializer_ = previous_checking_readonly_initializer;
   // Inside a grouped attempt, a call that can fail must say where its failure goes.
   // Leaving it unbundled would either unwrap silently or lose the error entirely.
   const bool missing_attempt_prefix =
@@ -3428,7 +3609,11 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
     declaration.set_annotation(annotation);
     const bool scalar = annotation.is_integer() || annotation.is_float() ||
                         annotation.is_char() || annotation.is_bool();
-    if (declaration.is_nullable() && annotation.is_valid() && scalar) {
+    if (annotation.is_valid() && annotation.is_readonly_reference()) {
+      // `readonly T&`: Sema binds the view to a named local and validates the
+      // source below instead of comparing the annotation with the initializer.
+      binding_type = annotation;
+    } else if (declaration.is_nullable() && annotation.is_valid() && scalar) {
       // A scalar has no spare bit pattern for "no value", so the binding becomes
       // the box `{present, value}`: `= 5` fills it, `= nullptr` empties it, and
       // `== nullptr` asks the flag. The box lives where the scalar would have.
@@ -3497,6 +3682,108 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
     if (!nullable_scalar_binding) binding_type = annotation;
   }
 
+  // Source-aware readonly declarations. A readonly reference is a zero-copy
+  // borrow of a named local, while `T working = readonly source` creates an
+  // independently mutable tracked working value over the same storage.
+  bool readonly_reference_binding = false;
+  bool tracked_working_binding = false;
+  std::string readonly_source_name;
+  if (declared_annotation.is_readonly_reference() || initializer_is_readonly_expr) {
+    const bool is_reference = declared_annotation.is_readonly_reference();
+    const Expr* material = &declaration.initializer();
+    if (material->kind() == Expr::Kind::Readonly) {
+      material = &static_cast<const ReadonlyExpr&>(*material).operand();
+    } else if (material->kind() == Expr::Kind::Unary &&
+               static_cast<const UnaryExpr&>(*material).op() ==
+                   UnaryOp::AddressOf) {
+      material = &static_cast<const UnaryExpr&>(*material).operand();
+    }
+    if (material->kind() == Expr::Kind::Name)
+      readonly_source_name = static_cast<const NameExpr&>(*material).name();
+    const Symbol* source = readonly_source_name.empty()
+                               ? nullptr
+                               : symbols_.lookup(readonly_source_name);
+    auto source_problem = [&]() -> std::string {
+      if (readonly_source_name.empty())
+        return "a readonly declaration must name a local source variable";
+      if (source == nullptr)
+        return "source '" + readonly_source_name + "' is not a local variable";
+      if (source->moved || source->readonly_detached)
+        return "source '" + readonly_source_name + "' has already been moved or detached";
+      if (source->tracked_working)
+        return "source '" + readonly_source_name +
+               "' is itself a tracked working value; detach it first";
+      return {};
+    };
+    if (is_reference) {
+      if (initializer_is_readonly_expr && !initializer_type.is_valid()) {
+        // `check_readonly_expression` already reported why the source cannot be
+        // tracked, so do not repeat the same diagnostic on the declaration.
+      } else if (readonly_source_name.empty() || source == nullptr) {
+        diagnostics_.error(diag::kTypeMismatch, declaration.location(),
+                           source_problem());
+      } else if (const std::string problem = source_problem(); !problem.empty()) {
+        diagnostics_.error(diag::kTypeMismatch, declaration.location(), problem);
+      } else if (!readonly_trackable_type(declared_annotation.element_type()) ||
+                 source->type != declared_annotation.element_type()) {
+        diagnostics_.error(
+            diag::kTypeMismatch, declaration.location(),
+            "cannot bind 'readonly " + declared_annotation.element_type().to_string() +
+                "&' to '" + readonly_source_name + "' of type '" +
+                source->type.to_string() + "'");
+      } else {
+        declaration.set_readonly_binding(ReadonlyDeclarationKind::ReadonlyReference,
+                                         readonly_source_name);
+        readonly_reference_binding = true;
+      }
+    } else {
+      if (!initializer_is_readonly_expr) {
+        diagnostics_.error(diag::kTypeMismatch, declaration.initializer().location(),
+                           "expected 'readonly source' after the annotation");
+      } else if (!initializer_type.is_valid()) {
+        // The readonly expression diagnostic is already on record; the binding
+        // type and the declaration's own rules need no second error.
+      } else if (declaration.binding() != BindingKind::Var) {
+        diagnostics_.error(
+            diag::kTypeMismatch, declaration.location(),
+            "a tracked working value needs a mutable 'var' binding; use '" +
+                binding_type.to_string() + " " + declaration.name() +
+                " = readonly source'");
+      } else if (readonly_source_name.empty() || source == nullptr) {
+        diagnostics_.error(diag::kTypeMismatch, declaration.location(),
+                           source_problem());
+      } else if (const std::string problem = source_problem(); !problem.empty()) {
+        diagnostics_.error(diag::kTypeMismatch, declaration.location(), problem);
+      } else if (source->binding != BindingKind::Var) {
+        diagnostics_.error(
+            diag::kTypeMismatch, declaration.location(),
+            "readonly source '" + readonly_source_name +
+                "' must be a mutable 'var' binding");
+      } else if (source->readonly_address_taken) {
+        diagnostics_.error(
+            diag::kTypeMismatch, declaration.location(),
+            "cannot track '" + readonly_source_name +
+                "' as a readonly working value because its address was taken "
+                "earlier; create the working value before borrowing the source");
+      } else if (!readonly_trackable_type(binding_type) ||
+                 source->type != binding_type) {
+        diagnostics_.error(
+            diag::kTypeMismatch, declaration.location(),
+            "type '" + binding_type.to_string() +
+                "' cannot be tracked as a readonly working value; plain value "
+                "types (scalars, enums, fixed arrays, tuples, structs and string) "
+                "are supported");
+      } else if (declaration.name() == readonly_source_name) {
+        diagnostics_.error(diag::kTypeMismatch, declaration.location(),
+                           "a tracked working value must not shadow its source");
+      } else {
+        declaration.set_readonly_binding(ReadonlyDeclarationKind::TrackedWorking,
+                                         readonly_source_name);
+        tracked_working_binding = true;
+      }
+    }
+  }
+
   bool extracted_mutable_borrow = false;
   if (binding_type.is_pointer() &&
       borrowed_field_pointer(declaration.initializer(),
@@ -3512,6 +3799,22 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
   Symbol symbol{declaration.name(), binding_type, declaration.binding(),
                 declaration.location()};
   symbol.decl_node = &declaration;
+  if (readonly_reference_binding) {
+    symbol.borrowed = true;
+    symbol.explicit_borrow = true;
+    symbol.mutable_borrow = false;
+    symbol.pointee_immutable = true;
+    symbol.owns_allocation = false;
+    symbol.borrow_owner = readonly_source_name;
+    symbol.cleanup_callee.clear();
+  } else if (tracked_working_binding) {
+    symbol.tracked_working = true;
+    symbol.working_element_type = binding_type;
+    symbol.readonly_source_name = readonly_source_name;
+    symbol.working_decl_loop_depth = loop_depth_;
+    symbol.owns_allocation = false;
+    symbol.cleanup_callee.clear();
+  }
   if (declaration.initializer().kind() == Expr::Kind::Closure) {
     const auto& cl = static_cast<const ClosureExpr&>(declaration.initializer());
     if (cl.captures().empty()) symbol.capture_free_c_symbol = cl.c_function_symbol();
@@ -3573,7 +3876,8 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
   // buffer exactly like one, so it has to reach the cleanup bookkeeping below.
   // A dynamic array reaches it the same way: the binding releases the buffer it
   // owns once, at this scope's exit.
-  if ((binding_type.is_pointer() && !binding_type.is_unowned_ffi_pointer()) ||
+  if ((binding_type.is_pointer() && !binding_type.is_unowned_ffi_pointer() &&
+       !binding_type.is_readonly_reference()) ||
       binding_type.is_owned_array() ||
       contains_owned_array(binding_type) || binding_type.is_owned_string() ||
       binding_type.is_dynamic_array() ||
@@ -4752,6 +5056,16 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
              ? lookup_symbol_or_capture(assignment.name())->type : Type::error())
       : check_expression(const_cast<Expr&>(assignment.target()));
   checking_lvalue_ = was_checking_lvalue;
+  if (assignment.is_simple_name()) {
+    if (const Symbol* binding = lookup_symbol_or_capture(assignment.name());
+        binding != nullptr && binding->type.is_readonly_reference()) {
+      diagnostics_.error(
+          diag::kImmutableAssignment, assignment.target().location(),
+          "cannot reassign readonly reference '" + binding->name +
+              "'; it is bound to its source for its whole scope");
+      return;
+    }
+  }
   const Type outer_expected_value = expected_value_type_;
   if (target_type.is_valid()) expected_value_type_ = target_type;
   const Type value_type = check_expression(const_cast<Expr&>(assignment.value()));
@@ -5547,6 +5861,16 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
 void TypeChecker::check_compound_assignment(CompoundAssignmentStmt& assignment) {
   const Type value_type = check_expression(const_cast<Expr&>(assignment.value()));
   const Type target_type = check_expression(const_cast<Expr&>(assignment.target()));
+  if (assignment.target().kind() == Expr::Kind::Name) {
+    if (const Symbol* binding = lookup_symbol_or_capture(assignment.name());
+        binding != nullptr && binding->type.is_readonly_reference()) {
+      diagnostics_.error(
+          diag::kImmutableAssignment, assignment.target().location(),
+          "cannot modify readonly reference '" + binding->name +
+              "'; it is bound read-only to its source");
+      return;
+    }
+  }
 
   // `arr.length += 1` is the same mutation as `arr.length = ...`, so it gets the
   // same rule rather than falling through to a missing-lvalue failure in code
@@ -7877,6 +8201,12 @@ Type TypeChecker::check_expression(Expr& expr) {
         }
       } else {
         type = symbol->type;
+        if (symbol->readonly_detached) {
+          diagnostics_.error(diag::kUseAfterFree, name.location(),
+                             "working value '" + name.name() +
+                                 "' was detached; assign the value returned by "
+                                 "detach() before using it");
+        }
         if (symbol->arena_id != 0) {
           name.set_arena_id(symbol->arena_id);
           name.set_arena_kind(symbol->arena_kind);
@@ -7925,6 +8255,9 @@ Type TypeChecker::check_expression(Expr& expr) {
       }
       break;
     }
+    case Expr::Kind::Readonly:
+      type = check_readonly_expression(static_cast<ReadonlyExpr&>(expr));
+      break;
     case Expr::Kind::Call:
       type = check_call(static_cast<CallExpr&>(expr));
       // A call that produces an owned string produces a buffer, exactly like one
@@ -8114,6 +8447,26 @@ Type TypeChecker::check_expression(Expr& expr) {
                static_cast<const MemberAccessExpr&>(unary.operand()).folded_constant().is_valid());
           // A `register` binding has no address at all: it is the SSA value it
           // names, which is what lets lowering keep it out of the stack.
+          if (const Symbol* origin = find_root_symbol(unary.operand(), symbols_)) {
+            if (origin->tracked_working) {
+              diagnostics_.error(
+                  diag::kTypeMismatch, unary.location(),
+                  "cannot take the address of tracked working value '" +
+                      origin->name + "'; use it as a value or mutate it in place");
+              type = Type::error();
+              break;
+            }
+            if (symbols_.has_readonly_working_for(origin->name)) {
+              diagnostics_.error(
+                  diag::kTypeMismatch, unary.location(),
+                  "cannot take the address of '" + origin->name +
+                      "' while a tracked working value shares its storage");
+              type = Type::error();
+              break;
+            }
+            if (Symbol* mutable_origin = symbols_.lookup_mut(origin->name))
+              mutable_origin->readonly_address_taken = true;
+          }
           if (operand_kind == Expr::Kind::Name) {
             const string& name = static_cast<const NameExpr&>(unary.operand()).name();
             if (const Symbol* binding = lookup_symbol_or_capture(name);
@@ -9065,9 +9418,13 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
         resolve_aggregate_type(type.function_return_type(), active, true));
   }
   if (type.is_async_mutex()) return Type::async_mutex_type();
-  if (type.is_pointer())
-    return Type::pointer_type(
-        resolve_aggregate_type(type.element_type(), active, true));
+  if (type.is_pointer()) {
+    const Type resolved_element =
+        resolve_aggregate_type(type.element_type(), active, true);
+    return type.is_readonly_reference()
+               ? Type::readonly_reference_type(resolved_element)
+               : Type::pointer_type(resolved_element);
+  }
 
   if (type.is_adt()) {
     if (!type.adt_variants().empty()) return type;
@@ -10032,6 +10389,23 @@ Type TypeChecker::check_index_expr(IndexExpr& expr) {
     diagnostics_.error(diag::kTypeMismatch, expr.index().location(),
                        "array index must be an integer, not '" + index_type.to_string() + "'");
     return Type::error();
+  }
+
+  if (base_type.is_readonly_reference() &&
+      base_type.element_type().is_array()) {
+    const Type array_type = base_type.element_type();
+    if (expr.index().kind() == Expr::Kind::IntegerLiteral) {
+      const auto& lit = static_cast<const IntegerLiteralExpr&>(expr.index());
+      const long long idx = lit.value();
+      if (idx < 0 || static_cast<size_t>(idx) >= array_type.array_length()) {
+        diagnostics_.error(diag::kIndexOutOfBounds, expr.index().location(),
+                           "index " + to_string(idx) +
+                               " is out of bounds for array of length " +
+                               to_string(array_type.array_length()));
+        return Type::error();
+      }
+    }
+    return array_type.element_type();
   }
 
   if (base_type.is_array() || base_type.is_dynamic_array() ||
@@ -11513,6 +11887,26 @@ Type TypeChecker::check_call(CallExpr& call) {
   if (call.callee_expr() != nullptr) {
     return check_indirect_call(call);
   }
+  // A call written on a bare working binding arrives as a dotted callee
+  // (`w.commit`). Split the head off and resolve it to the tracked working
+  // operations before ordinary method/function lookup sees it.
+  if (call.receiver() == nullptr) {
+    const std::size_t dot = call.callee().rfind('.');
+    if (dot != std::string::npos && dot > 0) {
+      const std::string head = call.callee().substr(0, dot);
+      const std::string member = call.callee().substr(dot + 1);
+      if (head.find('.') == std::string::npos) {
+        if (Symbol* working = symbols_.lookup_mut(head);
+            working != nullptr && working->tracked_working) {
+          auto receiver = make_unique<NameExpr>(call.location(), head);
+          receiver->set_type(working->type);
+          call.set_receiver(std::move(receiver));
+          call.set_callee(member);
+          return check_readonly_working_call(call, working);
+        }
+      }
+    }
+  }
   // `value.operation(...)` names an operation on the value in front of the dot.
   // Only a `Result` has operations - the language has no methods - so the
   // receiver's type is what decides whether the call means anything.
@@ -11538,6 +11932,12 @@ Type TypeChecker::check_call(CallExpr& call) {
     const Type receiver_type =
         check_expression(const_cast<Expr&>(*call.receiver()));
     if (!receiver_type.is_valid()) return Type::error();
+    if (call.receiver()->kind() == Expr::Kind::Name) {
+      Symbol* working = symbols_.lookup_mut(
+          static_cast<const NameExpr&>(*call.receiver()).name());
+      if (working != nullptr && working->tracked_working)
+        return check_readonly_working_call(call, working);
+    }
     // A class method: the receiver is the instance the method acts on, whether it
     // is the instance itself or a pointer to it.
     const Type method_owner = receiver_type.is_pointer() && receiver_type.element_type().is_struct()
@@ -15460,8 +15860,15 @@ Type TypeChecker::check_call(CallExpr& call) {
         sig.parameter_types[i].is_string() &&
         !sig.parameter_types[i].is_owned_string() &&
         arg_type.is_owned_string();
+    // A readonly reference parameter accepts an existing readonly reference or
+    // the address of a value with the same element type (`show(view)` and
+    // `show(&value)`), with the same zero-copy representation.
+    const bool readonly_reference_argument =
+        sig.parameter_types[i].is_readonly_reference() &&
+        arg_type.is_pointer() &&
+        arg_type.element_type() == sig.parameter_types[i].element_type();
     if (arg_type.is_valid() && arg_type != sig.parameter_types[i] &&
-        !borrowed_owned_text &&
+        !borrowed_owned_text && !readonly_reference_argument &&
         !interface_accepts(sig.parameter_types[i], arg_type)) {
       if (sig.parameter_types[i].is_c_function_pointer() &&
           (arg_type.is_function() || arg_type.is_c_function_pointer())) {
@@ -15480,6 +15887,24 @@ Type TypeChecker::check_call(CallExpr& call) {
       diagnostics_.error(
           diag::kTypeMismatch, call.arguments()[i]->location(),
           "arena-bound storage cannot escape through a borrowed return");
+    }
+    if (sig.parameter_types[i].is_readonly_reference()) {
+      // The parameter is a non-owning read-only borrow: no ownership transfer,
+      // no release obligation, and mutation is already forbidden inside the
+      // callee by the parameter symbol's immutable-pointee flag.
+      const_cast<Expr&>(*call.arguments()[i])
+          .set_ownership(ValueOwnership::Borrowed);
+      if (!readonly_reference_argument && arg_type.is_valid() &&
+          arg_type != sig.parameter_types[i]) {
+        diagnostics_.error(
+            diag::kTypeMismatch, call.arguments()[i]->location(),
+            "argument " + to_string(i + 1) + " of '" + call.callee() +
+                "' must be '" + sig.parameter_types[i].to_string() +
+                "' or the address of a '" +
+                sig.parameter_types[i].element_type().to_string() +
+                "', not '" + arg_type.to_string() + "'");
+      }
+      continue;
     }
     if (sig.parameter_types[i].is_array_view()) {
       const Expr& argument = *call.arguments()[i];
@@ -16428,6 +16853,22 @@ const Symbol* TypeChecker::lookup_symbol_or_capture(const string& name) {
       diagnostics_.error(diag::kTypeMismatch, outer->location,
                          "cannot capture '" + name +
                              "', which was declared with 'register'");
+    }
+
+    // A tracked working value is a non-escaping runtime handle whose TIR slot
+    // holds the handle pointer, not a T value. Capturing it into a closure
+    // would either copy the handle bits as a value or let a closure outlive
+    // the handle; both break tracking. Reject with a direct diagnostic and
+    // mirror an error symbol so the body does not lower the bad capture.
+    if (outer->tracked_working) {
+      diagnostics_.error(
+          diag::kTypeMismatch, outer->location,
+          "cannot capture tracked working value '" + name +
+              "'; detach it to a plain value or pass a readonly reference "
+              "to the closure instead");
+      Symbol mirror{name, Type::error(), outer->binding, outer->location};
+      mirror.is_captured = true;
+      return symbols_.declare_in_base_scope(move(mirror));
     }
 
     ClosureExpr::Capture cap;

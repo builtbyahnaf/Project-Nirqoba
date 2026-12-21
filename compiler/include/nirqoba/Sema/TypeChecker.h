@@ -391,6 +391,12 @@ class TypeChecker {
   void check_statement(Stmt& statement);
   void check_block(BlockStmt& block);
   void check_variable_declaration(VariableDeclarationStmt& declaration);
+  // Source-aware readonly: `readonly T&` borrows and `T w = readonly src`
+  // creates a tracked working value. Returns false when the declaration is not
+  // a supported readonly form (a diagnostic has then been emitted).
+  Type check_readonly_expression(ReadonlyExpr& expression);
+  Type check_readonly_working_call(CallExpr& call, Symbol* receiver);
+  bool checking_readonly_initializer_ = false;
   void check_destructuring(DestructuringStmt& statement);
   void check_assignment(AssignmentStmt& assignment);
   void check_compound_assignment(CompoundAssignmentStmt& assignment);

@@ -331,6 +331,18 @@ Type Type::pointer_type(Type element_type) {
   return t;
 }
 
+bool Type::is_readonly_reference() const {
+  return kind_ == TypeKind::Pointer && data_ && data_->readonly_reference;
+}
+
+Type Type::readonly_reference_type(Type element_type) {
+  Type t(TypeKind::Pointer);
+  t.data_ = make_shared<TypeData>();
+  t.data_->element_type = element_type;
+  t.data_->readonly_reference = true;
+  return t;
+}
+
 Type Type::managed_pointer_type(Type element_type) {
   Type t(TypeKind::ManagedPointer);
   t.data_ = make_shared<TypeData>();
@@ -558,6 +570,9 @@ string Type::to_string() const {
     case TypeKind::ArrayView:
       return "array_view<" + element_type().to_string() + ">";
     case TypeKind::Pointer:
+      if (is_readonly_reference()) {
+        return "readonly " + element_type().to_string() + "&";
+      }
       if (element_type().is_function()) {
         return "ptr " + element_type().to_string();
       }
@@ -657,7 +672,8 @@ string Type::mangle() const {
     case TypeKind::ArrayView:
       return "AV_" + element_type().mangle();
     case TypeKind::Pointer:
-      return "P_" + element_type().mangle();
+      return is_readonly_reference() ? "RR_" + element_type().mangle()
+                                     : "P_" + element_type().mangle();
     case TypeKind::OwnedPointer:
       if (!resource_domain().empty())
         return "OPD" + resource_domain() + "_" + element_type().mangle();
@@ -723,7 +739,8 @@ bool operator==(const Type& lhs, const Type& rhs) {
       return lhs.element_type() == rhs.element_type() &&
              lhs.resource_domain() == rhs.resource_domain();
     case TypeKind::Pointer:
-      return lhs.element_type() == rhs.element_type();
+      return lhs.element_type() == rhs.element_type() &&
+             lhs.is_readonly_reference() == rhs.is_readonly_reference();
     case TypeKind::ManagedPointer:
       return lhs.element_type() == rhs.element_type();
     case TypeKind::Task:
