@@ -1,0 +1,47 @@
+﻿// A generic impl may require more than its target's declaration does:
+// `impl<T> Describable for Box<T> where T: Describable + Sized` applies only to
+// boxes whose element keeps both promises. A box of a type that does not is
+// still a valid `Box<int>`, it simply has no `Describable` impl.
+interface Describable {
+    string function label();
+}
+
+interface Sized {
+    int function size();
+}
+
+struct Box<T> {
+    T value;
+}
+
+impl<T> Describable for Box<T> where T: Describable + Sized {
+    string function label() {
+        return self.value.label();
+    }
+}
+
+struct Tag {
+    int n;
+}
+
+impl Describable for Tag {
+    string function label() { return "tag"; }
+}
+
+impl Sized for Tag {
+    int function size() { return 7; }
+}
+
+string function describe<T>(T value) where T: Describable {
+    return value.label();
+}
+
+int function main() {
+    // No bound applies to `Box` itself, so `Box<int>` instantiates normally even
+    // though the conditional impl does not apply to it.
+    let Box<int> plain = Box<int> { value: 3 };
+    print(plain.value);
+    let Box<Tag> tagged = Box<Tag> { value: Tag { n: 4 } };
+    print(describe<Box<Tag>>(tagged));
+    return 0;
+}

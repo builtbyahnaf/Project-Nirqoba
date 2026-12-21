@@ -1,0 +1,24 @@
+// The second trait of a compound bound is checked just like the first.
+interface Describable {
+    string function label();
+}
+
+interface Sized {
+    int function size();
+}
+
+struct Plain {
+    int n;
+}
+
+impl Describable for Plain {
+    string function label() { return "plain"; }
+}
+
+int function count<T>(T value) where T: Describable + Sized {
+    return 1;
+}
+
+int function main() {
+    return count<Plain>(Plain { n: 1 });
+}

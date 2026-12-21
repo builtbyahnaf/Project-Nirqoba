@@ -2334,24 +2334,37 @@ vector<TypeBound> Parser::parse_where_clause() {
     }
     const Token parameter = advance();
     expect(TokenKind::Colon, "after the type parameter of a bound");
-    if (!check(TokenKind::Identifier)) {
-      error_at(peek(), diag::kExpectedToken,
-               "expected the trait or interface name a bound requires, found " +
-                   describe_token(peek()));
-      break;
-    }
-    // A trait declared in another module is named `module.Trait`, so the dotted
-    // spelling travels with the bound and Sema resolves it like any other name.
-    string trait_name = advance().text;
-    while (match(TokenKind::Dot)) {
+    auto parse_trait_name = [&]() -> string {
       if (!check(TokenKind::Identifier)) {
         error_at(peek(), diag::kExpectedToken,
-                 "expected a name after '.' in the bound's trait");
-        break;
+                 "expected the trait or interface name a bound requires, found " +
+                     describe_token(peek()));
+        return {};
       }
-      trait_name += "." + advance().text;
-    }
+      // A trait declared in another module is named `module.Trait`, so the dotted
+      // spelling travels with the bound and Sema resolves it like any other name.
+      string trait_name = advance().text;
+      while (match(TokenKind::Dot)) {
+        if (!check(TokenKind::Identifier)) {
+          error_at(peek(), diag::kExpectedToken,
+                   "expected a name after '.' in the bound's trait");
+          break;
+        }
+        trait_name += "." + advance().text;
+      }
+      return trait_name;
+    };
+    string trait_name = parse_trait_name();
+    if (trait_name.empty()) break;
     bounds.push_back(TypeBound{parameter.text, move(trait_name), parameter.location});
+    // `T: A + B` requires both traits. The '+' marker records that these share
+    // one clause, while a comma-separated `T: A, T: B` stays a duplicate.
+    while (match(TokenKind::Plus)) {
+      string extra = parse_trait_name();
+      if (extra.empty()) break;
+      bounds.push_back(
+          TypeBound{parameter.text, move(extra), parameter.location, /*continued=*/true});
+    }
   } while (match(TokenKind::Comma));
   return bounds;
 }
@@ -2443,6 +2456,7 @@ unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility, bool repr_c) 
   }
   const Token name_tok = advance();
   vector<string> type_parameters = parse_type_parameter_list();
+  vector<TypeBound> bounds = parse_where_clause();
   expect(TokenKind::LBrace, "to open struct body");
 
   vector<Parameter> fields;
@@ -2510,7 +2524,8 @@ unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility, bool repr_c) 
   }
   expect(TokenKind::RBrace, "to close struct body");
   return make_unique<StructDecl>(name_tok.text, move(fields), struct_tok.location,
-                                visibility, move(type_parameters), repr_c);
+                                visibility, move(type_parameters), repr_c,
+                                move(bounds));
 }
 
 unique_ptr<EnumDecl> Parser::parse_enum(Visibility visibility) {
@@ -2522,6 +2537,7 @@ unique_ptr<EnumDecl> Parser::parse_enum(Visibility visibility) {
   }
   const Token name = advance();
   vector<string> type_parameters = parse_type_parameter_list();
+  vector<TypeBound> bounds = parse_where_clause();
   expect(TokenKind::LBrace, "to open the enum body");
 
   vector<Enumerator> enumerators;
@@ -2554,7 +2570,7 @@ unique_ptr<EnumDecl> Parser::parse_enum(Visibility visibility) {
   }
   expect(TokenKind::RBrace, "to close the enum body");
   return make_unique<EnumDecl>(name.text, move(enumerators), enum_tok.location,
-                              visibility, move(type_parameters));
+                              visibility, move(type_parameters), move(bounds));
 }
 
 // Fields and methods differ only after the type, so a member is classified by
@@ -2571,6 +2587,7 @@ unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility) {
   // an interface may; each instance is one concrete struct.
   vector<string> type_parameters;
   if (check(TokenKind::Less)) type_parameters = parse_type_parameter_list();
+  vector<TypeBound> bounds = parse_where_clause();
   expect(TokenKind::LBrace, "to open the class body");
 
   vector<Parameter> fields;
@@ -2638,7 +2655,7 @@ unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility) {
   }
   expect(TokenKind::RBrace, "to close the class body");
   return make_unique<ClassDecl>(name.text, move(fields), move(methods), class_tok.location,
-                                visibility, move(type_parameters));
+                                visibility, move(type_parameters), move(bounds));
 }
 
 vector<unique_ptr<FunctionDecl>> Parser::parse_prototype_members(const char* owner) {
@@ -2784,6 +2801,7 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility) {
                        target_name.text +
                        "' names type parameters the target does not use");
   }
+  vector<TypeBound> bounds = parse_where_clause();
   if (!check(TokenKind::LBrace)) {
     error_at(peek(), diag::kExpectedToken, "to open the impl body, found " +
                                                describe_token(peek()));
@@ -2810,7 +2828,7 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility) {
   return make_unique<ImplDecl>(interface_instance, target_name.text,
                                move(methods), impl_tok.location, visibility,
                                move(type_parameters), move(target_arguments),
-                               move(interface_arguments));
+                               move(interface_arguments), move(bounds));
 }
 
 // `do { ... } while (cond);`: the body runs once before the condition is read.

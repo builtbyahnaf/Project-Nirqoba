@@ -779,3 +779,125 @@ TEST(SemaTest, GenericTypeAliasExpandsAndChecksArity) {
     ASSERT_TRUE(reported);
   }
 }
+
+TEST(SemaTest, CompoundAndAggregateBounds) {
+  const std::string declarations =
+      "interface Describable { string function label(); }\n"
+      "interface Sized { int function size(); }\n"
+      "struct Tag { int n; }\n"
+      "impl Describable for Tag { string function label() { return \"tag\"; } }\n"
+      "impl Sized for Tag { int function size() { return 7; } }\n"
+      "struct Plain { int n; }\n"
+      "impl Describable for Plain { string function label() { return \"plain\"; } }\n";
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        declarations +
+            "struct Box<T> where T: Describable + Sized { T value; }\n"
+            "class Holder<T> where T: Describable + Sized { public T value; }\n"
+            "enum Maybe<T> where T: Describable + Sized { Some(T), None }\n"
+            "int function show<T>(T value) where T: Describable + Sized {\n"
+            "  return value.size();\n"
+            "}\n"
+            "int function main() {\n"
+            "  let Box<Tag> box = Box<Tag> { value: Tag { n: 1 } };\n"
+            "  let Holder<Tag> holder = Holder<Tag> { value: Tag { n: 2 } };\n"
+            "  let Maybe<Tag> maybe = Maybe.Some(Tag { n: 3 });\n"
+            "  return show<Tag>(box.value) + show<Tag>(holder.value);\n"
+            "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_TRUE(checker.check(*prog));
+    ASSERT_FALSE(diag.has_errors());
+    const StructDecl* box_decl = nullptr;
+    for (const auto& declaration : prog->structs())
+      if (declaration->name() == "Box") box_decl = declaration.get();
+    ASSERT_TRUE(box_decl != nullptr);
+    ASSERT_EQ(box_decl->bounds().size(), static_cast<std::size_t>(2));
+    ASSERT_EQ(box_decl->bounds()[1].trait_name, std::string("Sized"));
+    ASSERT_TRUE(box_decl->bounds()[1].continued);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        declarations +
+            "struct Box<T> where T: Describable + Sized { T value; }\n"
+            "int function show<T>(T value) where T: Describable + Sized { return 1; }\n"
+            "int function main() {\n"
+            "  let Box<Plain> box = Box<Plain> { value: Plain { n: 1 } };\n"
+            "  return show<Plain>(box.value);\n"
+            "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    bool struct_bound = false;
+    bool function_bound = false;
+    for (const auto& d : diag.diagnostics()) {
+      if (d.message.find("generic struct 'Box' requires the type argument for 'T' to implement 'Sized'") !=
+          std::string::npos)
+        struct_bound = true;
+      if (d.message.find("generic function 'show' requires the type argument for 'T' to implement 'Sized'") !=
+          std::string::npos)
+        function_bound = true;
+    }
+    ASSERT_TRUE(struct_bound);
+    ASSERT_TRUE(function_bound);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        declarations +
+            "struct Box<T> { T value; }\n"
+            "impl<T> Describable for Box<T> where T: Describable + Sized {\n"
+            "  string function label() { return self.value.label(); }\n"
+            "}\n"
+            "int function main() {\n"
+            "  let Box<Tag> good = Box<Tag> { value: Tag { n: 1 } };\n"
+            "  let Box<Plain> plain = Box<Plain> { value: Plain { n: 2 } };\n"
+            "  return good.value.n + plain.value.n;\n"
+            "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    // `Box<Plain>` is a valid struct even though the conditional impl does not
+    // apply to it; the impl is simply absent, not a compile error by itself.
+    ASSERT_TRUE(checker.check(*prog));
+    ASSERT_FALSE(diag.has_errors());
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        declarations +
+            "struct Box<T> where T: Describable, T: Sized { T value; }\n"
+            "int function main() { return 0; }",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    bool reported = false;
+    for (const auto& d : diag.diagnostics()) {
+      if (d.message.find("constrains 'T' more than once") != std::string::npos)
+        reported = true;
+    }
+    ASSERT_TRUE(reported);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        declarations +
+            "struct Box<T> where T: Describable + Describable { T value; }\n"
+            "int function main() { return 0; }",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    bool reported = false;
+    for (const auto& d : diag.diagnostics()) {
+      if (d.message.find("repeats the trait 'Describable' on 'T'") != std::string::npos)
+        reported = true;
+    }
+    ASSERT_TRUE(reported);
+  }
+}

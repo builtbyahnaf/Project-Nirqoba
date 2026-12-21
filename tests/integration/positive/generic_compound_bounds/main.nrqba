@@ -1,0 +1,60 @@
+// `where T: A + B` requires both interfaces. The same clause syntax works on
+// generic functions, structs, classes and enums, and is checked at every
+// instantiation before any body or field layout is produced.
+interface Describable {
+    string function label();
+}
+
+interface Sized {
+    int function size();
+}
+
+struct Tag {
+    int n;
+}
+
+impl Describable for Tag {
+    string function label() { return "tag"; }
+}
+
+impl Sized for Tag {
+    int function size() { return 7; }
+}
+
+struct Box<T> where T: Describable + Sized {
+    T value;
+}
+
+class Holder<T> where T: Describable + Sized {
+    public T value;
+}
+
+enum Maybe<T> where T: Describable + Sized {
+    Some(T),
+    None
+}
+
+T function reveal<T>(T value) where T: Describable + Sized {
+    print(value.label());
+    print(value.size());
+    return value;
+}
+
+int function maybe_n(Maybe<Tag> value) {
+    switch (value) {
+        case Maybe.Some(v): { return v.n; }
+        case Maybe.None: { return -1; }
+    }
+}
+
+int function main() {
+    let Tag tag = Tag { n: 4 };
+    reveal<Tag>(tag);
+    let Box<Tag> box = Box<Tag> { value: tag };
+    print(box.value.label());
+    let Holder<Tag> holder = Holder<Tag> { value: Tag { n: 5 } };
+    print(holder.value.size());
+    let Maybe<Tag> maybe = Maybe.Some(Tag { n: 6 });
+    print(maybe_n(maybe));
+    return 0;
+}

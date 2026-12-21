@@ -1,0 +1,12 @@
+// A trait named in a generic aggregate's where clause has to exist.
+interface Describable {
+    string function label();
+}
+
+class Holder<T> where T: Describable + Missing {
+    public T value;
+}
+
+int function main() {
+    return 0;
+}

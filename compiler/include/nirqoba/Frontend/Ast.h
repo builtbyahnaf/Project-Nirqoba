@@ -1345,6 +1345,11 @@ struct TypeBound {
   std::string type_parameter;
   std::string trait_name;
   SourceLocation location;
+  // True when this bound was joined to the preceding one by `+`: `T: A + B`
+  // records one TypeBound per trait, and only the first starts a new clause.
+  // A comma-separated repetition (`T: A, T: B`) keeps this false and is still
+  // rejected as a duplicate constraint.
+  bool continued = false;
 };
 
 enum class Visibility { Public, Private };
@@ -1420,10 +1425,11 @@ class StructDecl {
   StructDecl(std::string name, std::vector<Parameter> fields, SourceLocation location,
              Visibility visibility = Visibility::Public,
              std::vector<std::string> type_parameters = {},
-             bool repr_c = false)
+             bool repr_c = false,
+             std::vector<TypeBound> bounds = {})
       : name_(std::move(name)), fields_(std::move(fields)), location_(std::move(location)),
         visibility_(visibility), type_parameters_(std::move(type_parameters)),
-        repr_c_(repr_c) {}
+        repr_c_(repr_c), bounds_(std::move(bounds)) {}
 
   const std::string& name() const { return name_; }
   const std::vector<Parameter>& fields() const { return fields_; }
@@ -1434,6 +1440,7 @@ class StructDecl {
   // `@repr(C)`: the declaration asked for the C ABI's field order instead of the
   // language's own, which is what lets the value cross an `extern` boundary.
   bool is_repr_c() const { return repr_c_; }
+  const std::vector<TypeBound>& bounds() const { return bounds_; }
 
  private:
   std::string name_;
@@ -1442,6 +1449,7 @@ class StructDecl {
   Visibility visibility_;
   std::vector<std::string> type_parameters_;
   bool repr_c_ = false;
+  std::vector<TypeBound> bounds_;
 };
 
 class FunctionDecl {
@@ -1588,16 +1596,19 @@ class EnumDecl {
  public:
   EnumDecl(std::string name, std::vector<Enumerator> enumerators, SourceLocation location,
            Visibility visibility = Visibility::Public,
-           std::vector<std::string> type_parameters = {})
+           std::vector<std::string> type_parameters = {},
+           std::vector<TypeBound> bounds = {})
       : name_(std::move(name)), enumerators_(std::move(enumerators)),
         location_(std::move(location)), visibility_(visibility),
-        type_parameters_(std::move(type_parameters)) {}
+        type_parameters_(std::move(type_parameters)),
+        bounds_(std::move(bounds)) {}
 
   const std::string& name() const { return name_; }
   const std::vector<Enumerator>& enumerators() const { return enumerators_; }
   const SourceLocation& location() const { return location_; }
   Visibility visibility() const { return visibility_; }
   const std::vector<std::string>& type_parameters() const { return type_parameters_; }
+  const std::vector<TypeBound>& bounds() const { return bounds_; }
   bool has_payload_variants() const {
     for (const Enumerator& enumerator : enumerators_) {
       if (enumerator.has_payload) return true;
@@ -1611,6 +1622,7 @@ class EnumDecl {
   SourceLocation location_;
   Visibility visibility_;
   std::vector<std::string> type_parameters_;
+  std::vector<TypeBound> bounds_;
 };
 
 // Module-level `const Type NAME = <literal>;` declaration. Folded during Sema
@@ -1646,16 +1658,18 @@ class ClassDecl {
   ClassDecl(std::string name, std::vector<Parameter> fields,
             std::vector<std::unique_ptr<FunctionDecl>> methods, SourceLocation location,
             Visibility visibility = Visibility::Public,
-            std::vector<std::string> type_parameters = {})
+            std::vector<std::string> type_parameters = {},
+            std::vector<TypeBound> bounds = {})
       : name_(std::move(name)), fields_(std::move(fields)), methods_(std::move(methods)),
         location_(std::move(location)), visibility_(visibility),
-        type_parameters_(std::move(type_parameters)) {}
+        type_parameters_(std::move(type_parameters)), bounds_(std::move(bounds)) {}
 
   const std::string& name() const { return name_; }
   // `class Box<T>` is a template: each distinct `Box<S>` is one struct the
   // program can lay out and monomorphize on its own.
   const std::vector<std::string>& type_parameters() const { return type_parameters_; }
   bool is_generic() const { return !type_parameters_.empty(); }
+  const std::vector<TypeBound>& bounds() const { return bounds_; }
   const std::vector<Parameter>& fields() const { return fields_; }
   const std::vector<std::unique_ptr<FunctionDecl>>& methods() const { return methods_; }
   // Methods leave the class body when it is parsed: each becomes an ordinary
@@ -1673,6 +1687,7 @@ class ClassDecl {
   SourceLocation location_;
   Visibility visibility_;
   std::vector<std::string> type_parameters_;
+  std::vector<TypeBound> bounds_;
 };
 
 // Traits and interfaces both declare method signatures and no state, so their
@@ -1733,13 +1748,15 @@ class ImplDecl {
            SourceLocation location, Visibility visibility = Visibility::Public,
            std::vector<std::string> type_parameters = {},
            std::vector<Type> target_arguments = {},
-           std::vector<Type> interface_arguments = {})
+           std::vector<Type> interface_arguments = {},
+           std::vector<TypeBound> bounds = {})
       : interface_name_(std::move(interface_name)),
         target_name_(std::move(target_name)),
         methods_(std::move(methods)),
         location_(std::move(location)),
         visibility_(visibility),
         type_parameters_(std::move(type_parameters)),
+        bounds_(std::move(bounds)),
         target_arguments_(std::move(target_arguments)),
         interface_arguments_(std::move(interface_arguments)) {}
 
@@ -1756,6 +1773,7 @@ class ImplDecl {
   // its methods are cloned once per concrete target instead of being emitted.
   bool is_generic() const { return !type_parameters_.empty(); }
   const std::vector<std::string>& type_parameters() const { return type_parameters_; }
+  const std::vector<TypeBound>& bounds() const { return bounds_; }
   const std::vector<Type>& target_arguments() const { return target_arguments_; }
   const std::vector<std::unique_ptr<FunctionDecl>>& methods() const { return methods_; }
   std::vector<std::unique_ptr<FunctionDecl>>& methods() { return methods_; }
@@ -1770,6 +1788,7 @@ class ImplDecl {
   SourceLocation location_;
   Visibility visibility_;
   std::vector<std::string> type_parameters_;
+  std::vector<TypeBound> bounds_;
   std::vector<Type> target_arguments_;
 };
 

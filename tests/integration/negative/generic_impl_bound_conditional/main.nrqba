@@ -1,0 +1,38 @@
+﻿// A conditional generic impl does not apply to a target whose arguments do not
+// satisfy its bounds. Using the interface on that target then reports exactly
+// the missing impl instead of compiling a clone whose body cannot be checked.
+interface Describable {
+    string function label();
+}
+
+interface Sized {
+    int function size();
+}
+
+struct Box<T> {
+    T value;
+}
+
+impl<T> Describable for Box<T> where T: Describable + Sized {
+    string function label() {
+        return self.value.label();
+    }
+}
+
+struct Plain {
+    int n;
+}
+
+impl Describable for Plain {
+    string function label() { return "plain"; }
+}
+
+string function describe<T>(T value) where T: Describable {
+    return value.label();
+}
+
+int function main() {
+    let Box<Plain> box = Box<Plain> { value: Plain { n: 1 } };
+    print(describe<Box<Plain>>(box));
+    return 0;
+}

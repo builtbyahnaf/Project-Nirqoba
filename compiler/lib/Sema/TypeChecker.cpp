@@ -1125,10 +1125,14 @@ void TypeChecker::register_generic_impl(const ImplDecl& impl, Program& program) 
     return;
   }
 
+  validate_declared_bounds(impl.target_name(), impl.type_parameters(),
+                           impl.bounds(), impl.location());
+
   GenericImplInfo info;
   info.interface_name = iface->name;
   info.target_name = impl.target_name();
   info.type_parameters = impl.type_parameters();
+  info.bounds = impl.bounds();
   info.location = impl.location();
   info.program = &program;
   info.module_name = current_module_;
@@ -1364,6 +1368,7 @@ void TypeChecker::register_enums(Program& program, bool register_bare) {
       GenericEnumInfo ginfo;
       ginfo.name = decl->name();
       ginfo.type_parameters = decl->type_parameters();
+      ginfo.bounds = decl->bounds();
       ginfo.location = decl->location();
       ginfo.module_name = current_module_;
       ginfo.visibility = decl->visibility();
@@ -1591,6 +1596,7 @@ void TypeChecker::register_generic_class(const ClassDecl& decl,
   GenericStructInfo info;
   info.name = decl.name();
   info.type_parameters = decl.type_parameters();
+  info.bounds = decl.bounds();
   info.fields = decl.fields();
   info.location = decl.location();
   info.module_name = current_module_;
@@ -2005,6 +2011,23 @@ bool TypeChecker::check(Program& program) {
   register_enums(program, /*register_bare=*/true);
   register_classes(program, /*register_bare=*/true);
   register_interfaces(program);
+  // Bounds name interfaces, so they are validated after the interface catalog
+  // exists rather than while the enum/class/struct catalogs are being built.
+  for (const auto& decl : program.structs()) {
+    if (!decl->type_parameters().empty())
+      validate_declared_bounds(decl->name(), decl->type_parameters(),
+                               decl->bounds(), decl->location());
+  }
+  for (const auto& decl : program.enums()) {
+    if (!decl->type_parameters().empty())
+      validate_declared_bounds(decl->name(), decl->type_parameters(),
+                               decl->bounds(), decl->location());
+  }
+  for (const auto& decl : program.classes()) {
+    if (!decl->type_parameters().empty())
+      validate_declared_bounds(decl->name(), decl->type_parameters(),
+                               decl->bounds(), decl->location());
+  }
   register_async_links(program, /*register_bare=*/true);
 
   // Register single-file type aliases so resolve_aggregate_type can see them.
@@ -2046,6 +2069,7 @@ bool TypeChecker::check(Program& program) {
       GenericStructInfo ginfo;
       ginfo.name = decl->name();
       ginfo.type_parameters = decl->type_parameters();
+      ginfo.bounds = decl->bounds();
       ginfo.fields = decl->fields();
       ginfo.location = decl->location();
       ginfo.module_name = current_module_;
@@ -2385,6 +2409,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
         GenericStructInfo ginfo;
         ginfo.name = decl->name();
         ginfo.type_parameters = decl->type_parameters();
+        ginfo.bounds = decl->bounds();
         ginfo.fields = decl->fields();
         ginfo.location = decl->location();
         ginfo.module_name = unit->name;
@@ -2428,6 +2453,28 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     register_classes(*unit->ast, unit.get() == entry_unit);
     register_interfaces(*unit->ast);
     register_async_links(*unit->ast, unit.get() == entry_unit);
+  }
+
+  // Every module's interfaces now exist, so each generic aggregate's `where`
+  // clause can be checked against them in its declaring module's scope.
+  for (const auto& unit : modules) {
+    if (!unit || !unit->ast) continue;
+    current_module_ = unit->name;
+    for (const auto& decl : unit->ast->structs()) {
+      if (!decl->type_parameters().empty())
+        validate_declared_bounds(decl->name(), decl->type_parameters(),
+                                 decl->bounds(), decl->location());
+    }
+    for (const auto& decl : unit->ast->enums()) {
+      if (!decl->type_parameters().empty())
+        validate_declared_bounds(decl->name(), decl->type_parameters(),
+                                 decl->bounds(), decl->location());
+    }
+    for (const auto& decl : unit->ast->classes()) {
+      if (!decl->type_parameters().empty())
+        validate_declared_bounds(decl->name(), decl->type_parameters(),
+                                 decl->bounds(), decl->location());
+    }
   }
 
   for (const auto& unit : modules) {
@@ -10016,6 +10063,10 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
                            to_string(type_args.size()));
     return Type::error();
   }
+  if (!verify_declared_bounds(info.is_class ? "generic class" : "generic struct",
+                              info.name, info.type_parameters, info.bounds,
+                              type_args, location))
+    return Type::error();
   string canonical = canonical_base + "<";
   for (size_t i = 0; i < type_args.size(); ++i) {
     if (i > 0) canonical += ", ";
@@ -10179,6 +10230,9 @@ Type TypeChecker::instantiate_generic_enum(const GenericEnumInfo& info,
                            to_string(type_args.size()));
     return Type::error();
   }
+  if (!verify_declared_bounds("generic enum", info.name, info.type_parameters,
+                              info.bounds, type_args, location))
+    return Type::error();
   string canonical = canonical_base + "<";
   for (size_t i = 0; i < type_args.size(); ++i) {
     if (i > 0) canonical += ", ";
@@ -10589,6 +10643,94 @@ const FunctionSignature* TypeChecker::find_function(const string& name) const {
   return it != functions_.end() ? &it->second : nullptr;
 }
 
+bool TypeChecker::validate_declared_bounds(
+    const std::string& owner_name,
+    const std::vector<std::string>& type_parameters,
+    const std::vector<TypeBound>& bounds, const SourceLocation& location) {
+  (void)location;
+  bool valid = true;
+  unordered_set<string> declared(type_parameters.begin(), type_parameters.end());
+  unordered_set<string> started;
+  unordered_map<string, unordered_set<string>> seen_traits;
+  for (const TypeBound& bound : bounds) {
+    if (declared.count(bound.type_parameter) == 0) {
+      diagnostics_.error(diag::kTypeMismatch, bound.location,
+                         "the 'where' clause of '" + owner_name +
+                             "' constrains '" + bound.type_parameter +
+                             "', which is not one of its type parameters");
+      valid = false;
+      continue;
+    }
+    // The first bound for a parameter starts its clause. A bound joined by `+`
+    // continues that clause; another comma-separated `T:` is a repetition, and
+    // so is a chain written after a comma-separated repetition.
+    if (!bound.continued) {
+      if (!started.insert(bound.type_parameter).second) {
+        diagnostics_.error(diag::kDuplicateName, bound.location,
+                           "the 'where' clause of '" + owner_name +
+                               "' constrains '" + bound.type_parameter +
+                               "' more than once; put both traits on one bound");
+        valid = false;
+        continue;
+      }
+    } else {
+      started.insert(bound.type_parameter);
+    }
+    if (!seen_traits[bound.type_parameter].insert(bound.trait_name).second) {
+      diagnostics_.error(diag::kDuplicateName, bound.location,
+                         "the 'where' clause of '" + owner_name +
+                             "' repeats the trait '" + bound.trait_name +
+                             "' on '" + bound.type_parameter + "'");
+      valid = false;
+      continue;
+    }
+    if (find_interface(bound.trait_name) == nullptr) {
+      diagnostics_.error(diag::kUndefinedName, bound.location,
+                         "unknown interface or trait '" + bound.trait_name +
+                             "' in the 'where' clause of '" + owner_name + "'");
+      valid = false;
+    }
+  }
+  return valid;
+}
+
+bool TypeChecker::verify_declared_bounds(
+    const std::string& owner_label, const std::string& owner_name,
+    const std::vector<std::string>& type_parameters,
+    const std::vector<TypeBound>& bounds,
+    const std::vector<Type>& type_arguments, const SourceLocation& location,
+    bool report) {
+  bool satisfied = true;
+  for (const TypeBound& bound : bounds) {
+    const auto parameter = std::find(type_parameters.begin(),
+                                     type_parameters.end(), bound.type_parameter);
+    // A bound that names something the declaration never introduced was reported
+    // when the declaration was registered; there is nothing to check here.
+    if (parameter == type_parameters.end()) continue;
+    const InterfaceInfo* iface = find_interface(bound.trait_name);
+    if (iface == nullptr) continue;
+    const size_t index = static_cast<size_t>(parameter - type_parameters.begin());
+    if (index >= type_arguments.size()) continue;
+    const Type& concrete = type_arguments[index];
+    // An `impl` names a declared type, so the bound is answered from the type's
+    // own name rather than from a layout spelling.
+    const std::string target =
+        concrete.is_struct() ? concrete.struct_name() : concrete.to_string();
+    if (implements_interface(iface->name, target)) continue;
+    satisfied = false;
+    if (report) {
+      diagnostics_.error(
+          diag::kTypeMismatch, location,
+          owner_label + " '" + owner_name +
+              "' requires the type argument for '" + bound.type_parameter +
+              "' to implement '" + iface->name + "', but no 'impl " +
+              iface->name + " for " + target + "' exists; the instantiation "
+              "cannot proceed");
+    }
+  }
+  return satisfied;
+}
+
 const TypeChecker::GenericFunctionInfo* TypeChecker::find_generic_function(
     const string& name) const {
   const string resolved = resolve_module_alias(name);
@@ -10646,28 +10788,8 @@ void TypeChecker::register_generic_function(const FunctionDecl& function,
                              "' more than once");
     }
   }
-  unordered_set<string> constrained;
-  for (const TypeBound& bound : info.bounds) {
-    if (declared.count(bound.type_parameter) == 0) {
-      diagnostics_.error(diag::kTypeMismatch, bound.location,
-                         "the 'where' clause of '" + function.name() +
-                             "' constrains '" + bound.type_parameter +
-                             "', which is not one of its type parameters");
-      continue;
-    }
-    if (!constrained.insert(bound.type_parameter).second) {
-      diagnostics_.error(diag::kDuplicateName, bound.location,
-                         "the 'where' clause of '" + function.name() +
-                             "' constrains '" + bound.type_parameter +
-                             "' more than once; put both traits on one bound");
-      continue;
-    }
-    if (find_interface(bound.trait_name) == nullptr) {
-      diagnostics_.error(diag::kUndefinedName, bound.location,
-                         "unknown interface or trait '" + bound.trait_name +
-                             "' in the 'where' clause of '" + function.name() + "'");
-    }
-  }
+  validate_declared_bounds(function.name(), info.type_parameters, info.bounds,
+                           function.location());
   if (function.is_async()) {
     diagnostics_.error(
         diag::kTypeMismatch, function.location(),
@@ -10694,31 +10816,9 @@ void TypeChecker::register_generic_function(const FunctionDecl& function,
 bool TypeChecker::verify_generic_bounds(const GenericFunctionInfo& info,
                                         const std::vector<Type>& type_arguments,
                                         const SourceLocation& location) {
-  bool satisfied = true;
-  for (const TypeBound& bound : info.bounds) {
-    const auto parameter = std::find(info.type_parameters.begin(),
-                                     info.type_parameters.end(), bound.type_parameter);
-    // A bound that names something the declaration never introduced was reported
-    // when the declaration was registered; there is nothing to check here.
-    if (parameter == info.type_parameters.end()) continue;
-    const InterfaceInfo* iface = find_interface(bound.trait_name);
-    if (iface == nullptr) continue;
-    const size_t index = static_cast<size_t>(parameter - info.type_parameters.begin());
-    if (index >= type_arguments.size()) continue;
-    const Type& concrete = type_arguments[index];
-    // An `impl` names a declared type, so the bound is answered from the type's
-    // own name rather than from a layout spelling.
-    const std::string target =
-        concrete.is_struct() ? concrete.struct_name() : concrete.to_string();
-    if (implements_interface(iface->name, target)) continue;
-    satisfied = false;
-    diagnostics_.error(diag::kTypeMismatch, location,
-                       "'" + info.name + "' requires the type argument for '" +
-                           bound.type_parameter + "' to implement '" + iface->name +
-                           "', but no 'impl " + iface->name + " for " + target +
-                           "' exists; the call cannot be monomorphized");
-  }
-  return satisfied;
+  return verify_declared_bounds("generic function", info.name,
+                                info.type_parameters, info.bounds,
+                                type_arguments, location);
 }
 
 // The link symbol of one instance. Only identifier characters survive, because the
@@ -10996,6 +11096,15 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
   for (const auto& entry : generic_impls_) {
     const GenericImplInfo& info = entry.second;
     if (info.target_name != base) continue;
+    // A conditional impl (`impl<T> Show for Box<T> where T: Show`) applies only
+    // when the concrete argument keeps its promise. When it does not, the target
+    // simply has no impl from this block; a later call that requires the
+    // interface reports the missing impl where the interface is needed.
+    if (!info.bounds.empty() &&
+        !verify_declared_bounds("generic impl", info.target_name,
+                                info.type_parameters, info.bounds, type_args,
+                                info.location, /*report=*/false))
+      continue;
     TypeSubstitution substitution;
     for (size_t i = 0; i < info.type_parameters.size() && i < type_args.size(); ++i)
       substitution.emplace(info.type_parameters[i], type_args[i]);

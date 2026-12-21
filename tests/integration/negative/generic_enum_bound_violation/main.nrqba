@@ -1,0 +1,26 @@
+// A generic enum's bounds are enforced before its variant payloads are resolved.
+interface Describable {
+    string function label();
+}
+
+interface Sized {
+    int function size();
+}
+
+struct Plain {
+    int n;
+}
+
+impl Describable for Plain {
+    string function label() { return "plain"; }
+}
+
+enum Maybe<T> where T: Describable + Sized {
+    Some(T),
+    None
+}
+
+int function main() {
+    let Maybe<Plain> value = Maybe.None;
+    return 0;
+}

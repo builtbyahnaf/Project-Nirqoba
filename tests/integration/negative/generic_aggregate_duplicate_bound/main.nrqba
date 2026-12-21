@@ -1,0 +1,17 @@
+// Two traits for one parameter belong on one `+` bound; a comma-separated
+// repetition is still diagnosed at the declaration.
+interface Describable {
+    string function label();
+}
+
+interface Sized {
+    int function size();
+}
+
+struct Box<T> where T: Describable, T: Sized {
+    T value;
+}
+
+int function main() {
+    return 0;
+}

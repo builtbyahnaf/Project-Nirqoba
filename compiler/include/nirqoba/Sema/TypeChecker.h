@@ -108,6 +108,7 @@ struct EnumInfo {
 struct GenericStructInfo {
   std::string name;
   std::vector<std::string> type_parameters;
+  std::vector<TypeBound> bounds;
   std::vector<Parameter> fields;
   SourceLocation location;
   std::string module_name;
@@ -131,6 +132,7 @@ struct GenericEnumVariant {
 struct GenericEnumInfo {
   std::string name;
   std::vector<std::string> type_parameters;
+  std::vector<TypeBound> bounds;
   std::vector<GenericEnumVariant> variants;
   SourceLocation location;
   std::string module_name;
@@ -145,6 +147,7 @@ struct GenericImplInfo {
   std::string interface_name;
   std::string target_name;
   std::vector<std::string> type_parameters;
+  std::vector<TypeBound> bounds;
   std::vector<const FunctionDecl*> methods;
   SourceLocation location;
   // The unit whose `impl` block declared the template: the clones are emitted
@@ -372,6 +375,25 @@ class TypeChecker {
   // be instantiated; a diagnostic has then been emitted).
   std::string instantiate_generic_call(CallExpr& call,
                                        const GenericFunctionInfo& info);
+  // Validates a declaration's `where` clause once, where it is written: each
+  // constrained name has to be one of the declaration's type parameters, each
+  // listed trait has to exist, and a parameter starts only one clause (`+`
+  // joins traits into that clause). Reports diagnostics and returns false when
+  // the clause is malformed.
+  bool validate_declared_bounds(const std::string& owner_name,
+                                const std::vector<std::string>& type_parameters,
+                                const std::vector<TypeBound>& bounds,
+                                const SourceLocation& location);
+  // Checks concrete type arguments against `where` bounds. With `report` false
+  // it only answers whether they hold, which is how a conditional generic impl
+  // decides whether a concrete target implements its interface.
+  bool verify_declared_bounds(const std::string& owner_label,
+                              const std::string& owner_name,
+                              const std::vector<std::string>& type_parameters,
+                              const std::vector<TypeBound>& bounds,
+                              const std::vector<Type>& type_arguments,
+                              const SourceLocation& location,
+                              bool report = true);
   // Checks each `where` bound against the concrete type the call names.
   bool verify_generic_bounds(const GenericFunctionInfo& info,
                              const std::vector<Type>& type_arguments,

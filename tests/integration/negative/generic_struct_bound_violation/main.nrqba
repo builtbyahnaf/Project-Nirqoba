@@ -1,0 +1,25 @@
+// A generic struct's `where` clause is enforced when the struct is instantiated.
+interface Describable {
+    string function label();
+}
+
+interface Sized {
+    int function size();
+}
+
+struct Plain {
+    int n;
+}
+
+impl Describable for Plain {
+    string function label() { return "plain"; }
+}
+
+struct Box<T> where T: Describable + Sized {
+    T value;
+}
+
+int function main() {
+    let Box<Plain> box = Box<Plain> { value: Plain { n: 1 } };
+    return box.value.n;
+}
