@@ -1,0 +1,76 @@
+// Guards are evaluated after a pattern binds and before the arm commits. A
+// failed guard falls through to later arms in source order, including when the
+// fallback is another guarded binding or a destructuring pattern. The same
+// ordering applies to `match` arms and `switch` cases.
+enum Shape {
+    Circle(int),
+    Rect(int, int),
+    Point
+}
+
+int function area_band(Shape shape) {
+    return match shape {
+        Shape.Circle(r) if r > 8 => 3,
+        Shape.Circle(r) if r > 3 => 2,
+        Shape.Circle(r) => 1,
+        Shape.Rect(w, h) if w * h > 20 => 5,
+        Shape.Rect(w, h) if w == h => 4,
+        Shape.Rect(w, h) => 6,
+        Shape.Point => 0
+    };
+}
+
+int function guarded_switch(int n) {
+    switch (n) {
+        case k if k > 80: { return 3; }
+        case k if k > 60: { return 2; }
+        case k if k > 40: { return 1; }
+        default: { return 0; }
+    }
+}
+
+int function shape_switch(Shape shape) {
+    switch (shape) {
+        case Shape.Circle(r) if r > 8: { return 8; }
+        case Shape.Circle(r) if r > 3: { return 3; }
+        case Shape.Circle(r): { return 1; }
+        case Shape.Rect(w, h) if w == h: { return 4; }
+        case Shape.Rect(w, h): { return 2; }
+        case Shape.Point: { return 0; }
+    }
+    return -1;
+}
+
+int function layered(int n) {
+    return match n {
+        k if k > 10 => 1,
+        k if k > 0 => 2,
+        k if k == 0 => 3,
+        _ => 4
+    };
+}
+
+int function main() {
+    print(area_band(Shape.Circle(10)));
+    print(area_band(Shape.Circle(5)));
+    print(area_band(Shape.Circle(2)));
+    print(area_band(Shape.Rect(5, 5)));
+    print(area_band(Shape.Rect(3, 3)));
+    print(area_band(Shape.Rect(2, 3)));
+    print(area_band(Shape.Point));
+
+    print(guarded_switch(90));
+    print(guarded_switch(70));
+    print(guarded_switch(50));
+    print(guarded_switch(10));
+
+    print(shape_switch(Shape.Circle(10)));
+    print(shape_switch(Shape.Circle(5)));
+    print(shape_switch(Shape.Circle(2)));
+    print(shape_switch(Shape.Rect(4, 4)));
+    print(shape_switch(Shape.Rect(2, 3)));
+    print(shape_switch(Shape.Point));
+
+    print(layered(20) * 1000 + layered(5) * 100 + layered(0) * 10 + layered(-1));
+    return 0;
+}
