@@ -1132,7 +1132,7 @@ class TypeChecker::ComptimeEvaluator {
         return fail("'" + callee + "' requires a type argument");
       const Type measured =
           checker_.resolve_aggregate_type(call.generic_argument());
-      if (!measured.is_valid())
+      if (!measured.is_valid() || !checker_.introspection_type_known(measured))
         return fail("'" + callee + "' was given a type it cannot resolve");
       FoldedConstant folded;
       if (!compute_introspection(callee, measured, folded, error_))
@@ -1756,6 +1756,47 @@ bool TypeChecker::comptime_type_supported(const Type& type) const {
   return comptime_aggregate_type_supported(type);
 }
 
+bool TypeChecker::introspection_type_known(const Type& type) const {
+  if (!type.is_valid()) return false;
+  // A nominal struct with no fields and no type arguments is either a declared
+  // empty struct or the placeholder left behind by an undeclared name.
+  if (type.is_struct()) {
+    for (const auto& field : type.struct_fields()) {
+      if (!introspection_type_known(field.second)) return false;
+    }
+    if (type.has_type_arguments() || !type.struct_fields().empty()) return true;
+    return find_struct(type.struct_name()) != nullptr;
+  }
+  if (type.is_array() || type.is_dynamic_array() || type.is_array_view() ||
+      type.is_soa() || type.is_owned_array() || type.is_owned_pointer() ||
+      type.is_shared_pointer() || type.is_managed_pointer() ||
+      type.is_pointer() || type.is_task() || type.is_channel() ||
+      type.is_stream())
+    return introspection_type_known(type.element_type());
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements()) {
+      if (!introspection_type_known(element)) return false;
+    }
+    return true;
+  }
+  if (type.is_function()) {
+    if (type.is_any_function()) return true;
+    for (const Type& parameter : type.function_parameters()) {
+      if (!introspection_type_known(parameter)) return false;
+    }
+    return introspection_type_known(type.function_return_type());
+  }
+  if (type.is_adt()) {
+    for (const AdtVariant& variant : type.adt_variants()) {
+      for (const Type& payload : variant.payload_types) {
+        if (!introspection_type_known(payload)) return false;
+      }
+    }
+    return true;
+  }
+  return true;
+}
+
 void TypeChecker::declare_consts_in_module(Program& program,
                                            bool register_bare) {
   for (const auto& decl_ptr : program.consts()) {
@@ -1946,7 +1987,7 @@ bool TypeChecker::check_comptime_introspection(CallExpr& call) {
     return false;
   }
   const Type measured = resolve_aggregate_type(call.generic_argument());
-  if (!measured.is_valid()) {
+  if (!measured.is_valid() || !introspection_type_known(measured)) {
     diagnostics_.error(diag::kTypeMismatch, call.location(),
                        "'" + callee + "' was given a type it cannot resolve");
     return false;

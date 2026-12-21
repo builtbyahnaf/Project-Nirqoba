@@ -847,6 +847,11 @@ class TypeChecker {
   void evaluate_static_asserts(Program& program);
   void check_static_assert_call(CallExpr& call);
   bool comptime_type_supported(const Type& type) const;
+  // True when every nominal part of a resolved type names a declaration that
+  // exists. `resolve_aggregate_type` leaves an undeclared name as an empty
+  // nominal struct so ordinary checking can report it in context; type
+  // introspection must reject that placeholder instead of measuring it.
+  bool introspection_type_known(const Type& type) const;
   bool check_comptime_introspection(CallExpr& call);
   bool eval_comptime_expression(const Expr& expr, const Type& expected,
                                 FoldedConstant& out, std::string& error);
