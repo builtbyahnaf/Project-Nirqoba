@@ -5,14 +5,15 @@
 This guide documents the networking foundation added in Nirqoba V2
 Micro-Phase 7 (`1.018-beta`): IPv4/IPv6 addresses, DNS resolution, TCP, UDP,
 TLS client transport, URL parsing, and an HTTP/1.1 client with streaming file
-transfers.
+transfers. Micro-Phase 8 (`1.021-beta`) adds the validated Linux POSIX backend
+and an OpenSSL TLS backend with verification always enabled.
 
 The implementation is layered:
 
 | Layer | Public module | Runtime implementation |
 |---|---|---|
-| Addresses, DNS, TCP, UDP | `lib/std/net.nrqba` | `runtime/include/nirqoba/runtime/net.h`, `runtime/src/socket_windows.cpp` (Windows), `runtime/src/net_linux.cpp` (POSIX, uncompiled on this host) |
-| TLS client | `lib/std/tls.nrqba` | Schannel in `runtime/src/socket_windows.cpp`; POSIX TLS is an explicit unsupported stub |
+| Addresses, DNS, TCP, UDP | `lib/std/net.nrqba` | `runtime/include/nirqoba/runtime/net.h`, `runtime/src/socket_windows.cpp` (Windows), `runtime/src/net_linux.cpp` (Linux POSIX) |
+| TLS client | `lib/std/tls.nrqba` | Schannel in `runtime/src/socket_windows.cpp`; OpenSSL in `runtime/src/tls_openssl.cpp` (Linux) |
 | URL | `lib/std/url.nrqba` | Pure Nirqoba; reuses `net.parse_ipv4`/`parse_ipv6` |
 | HTTP/1.1 client | `lib/std/http.nrqba` | Built on `url`, `net`, `tls`, `fs`, and `net`/`tls` C ABI calls |
 | Local test servers | `tests/tools/networking/test_servers.py`, `benchmarks/networking/server.py` | Python standard library only; bind to `127.0.0.1` |
@@ -23,21 +24,24 @@ waits without a deadline; zero is an immediate poll where the OS primitive
 supports it. There is no async or cancellation token API in Phase 7.
 
 There is no shell involvement in DNS, socket, TLS, URL, or HTTP operations.
-Native OS networking and Schannel are used underneath; Nirqoba owns the public
-types, error model, parsing rules, limits, ownership, and cleanup.
+Native OS networking, Schannel (Windows), and OpenSSL (Linux) are used
+underneath; Nirqoba owns the public types, error model, parsing rules, limits,
+ownership, and cleanup.
 
 ## 1. Platform status
 
 | Platform | DNS/TCP/UDP/listeners | TLS | Validation in this phase |
 |---|---|---|---|
 | Windows x64 (MSVC) | Implemented with Winsock2 | Implemented with Schannel (TLS 1.2/1.3; SSLv2/3 and TLS 1.0/1.1 disabled) | Built and tested on this host: unit, integration, security, memory-model, benchmark |
-| Linux | Backend added in `runtime/src/net_linux.cpp` using POSIX sockets/poll/getaddrinfo | Explicitly unsupported: `tls.is_supported() == false`, `TlsError.Unsupported` | **Not compiled or run on this host** |
+| Linux x86_64 | Implemented in `runtime/src/net_linux.cpp` using POSIX sockets/poll/getaddrinfo | Implemented with OpenSSL in `runtime/src/tls_openssl.cpp` (TLS 1.2 minimum; compression disabled; OpenSSL 3.0.13 used for validation) | Built and tested in an Ubuntu 24.04 x86_64 VM (kernel 6.8, GCC 13, LLVM/MLIR 23.1.4): unit `NetTest` (14/14), all networking integration fixtures, networking memory-model fixture |
 | macOS | No backend yet | Unsupported | **Not implemented or validated** |
 
-The POSIX backend has not been compiled or validated because this work was
-performed on a Windows-only host. Do not treat Linux or macOS networking as
-supported until the backend is built and the test suites pass on those targets.
-`TODO.md` records the missing validation.
+Linux networking and TLS were compiled and exercised in a QEMU-hosted Ubuntu
+24.04 VM; macOS remains unimplemented. The rest of the Linux unit suite still
+has unrelated pre-existing failures in non-networking tests (diagnostics path
+rendering, GC alignment expectations, a channel narrow-element test, portable
+target selection, and font fixture discovery); `TODO.md` records them. They do
+not involve the networking, TLS, URL, or HTTP code paths.
 
 ## 2. Network types and addressing (`import net;`)
 
@@ -106,9 +110,9 @@ net.resolve_family(host, family) -> Result<list.List<ResolvedAddress>, NetError>
 
 - `family` is `0` (both IPv4 and IPv6), `4`, or `6`; any other value or an
   empty host returns `InvalidAddress`.
-- Resolution uses `GetAddrInfoW` on Windows (and `getaddrinfo` in the POSIX
-  backend). Returned addresses preserve the native resolver order, with
-  duplicate formatted entries removed.
+- Resolution uses `GetAddrInfoW` on Windows and `getaddrinfo` on Linux.
+  Returned addresses preserve the native resolver order, with duplicate
+  formatted entries removed.
 - A resolution failure returns `ResolveFailed(native_code)`; there is no
   silent fallback to a hard-coded address. An empty result is a failure.
 - `TcpStream.connect` and `TlsStream.connect` resolve a hostname and try the
@@ -206,9 +210,12 @@ socket.close() -> Result<bool, NetError>
   congestion control.** The module exposes datagram semantics only and does
   not claim reliable transport.
 - On Windows a received datagram larger than `max_bytes` reports an I/O error
-  (`WSAEMSGSIZE`); on POSIX backends truncation behavior may differ. Portable
-  callers should size receive buffers for the expected payload.
-- `close()` and `Drop` release the socket handle deterministically.
+  (`WSAEMSGSIZE`); Linux may silently truncate a datagram that exceeds the
+  buffer. Portable callers should size receive buffers for the expected
+  payload.
+- `close()` and `Drop` release the socket handle deterministically. On Linux,
+  closing a socket from another thread wakes a blocked read/accept/receive
+  with `Closed`.
 
 ## 6. Socket lifecycle and error mapping
 
@@ -286,34 +293,49 @@ not alter an existing stream.
 - **Certificate-chain verification and hostname verification are always
   enabled.** There is no insecure mode, no verification toggle, and no
   fallback to plaintext when TLS fails.
-- `trust_mode == 0` uses the Windows system certificate trust store through
-  Schannel's chain engine. `trust_mode == 1` creates an exclusive memory store
-  from the supplied CA material, so only the supplied CA certificate(s) are
-  trusted; hostname and chain verification still apply against that store.
+- `trust_mode == 0` uses the platform trust store: the Windows system
+  certificate store through Schannel on Windows, and OpenSSL's default verify
+  paths (the OS CA bundle) on Linux. `trust_mode == 1` uses an exclusive store
+  built only from the supplied CA material, so only the supplied CA
+  certificate(s) are trusted; hostname and chain verification still apply
+  against that store.
 - `custom_ca_config(pem)` accepts one or more PEM CA certificates or a single
   raw DER certificate. It copies the material into owned `ca_pem`, sets
   `trust_mode = 1` and `has_custom_ca = true`, and uses 30,000 ms default
-  timeouts. Empty input returns `InvalidConfiguration`.
+  timeouts. Empty input returns `InvalidConfiguration`. The Linux loader
+  accepts PEM certificate bundles and one raw DER certificate, and rejects
+  material with trailing bytes after a DER certificate.
 - Invalid configuration (empty host, port outside `1..65535`, negative connect
   timeout, trust mode other than 0/1, custom trust mode without CA material)
   returns `InvalidConfiguration`.
 - Invalid/unparseable CA material fails closed during the connect attempt with
-  `CertificateRejected` and a native detail (for example
-  `ERROR_INVALID_DATA`).
-- Protocol policy disables SSLv2, SSLv3, TLS 1.0, and TLS 1.1
-  (`SP_PROT_SSL2/SSL3/TLS1_0/TLS1_1_CLIENT` disabled in `SCH_CREDENTIALS`).
-  The Windows Schannel backend negotiates TLS 1.2 or TLS 1.3. Both paths are
-  covered by tests (TLS 1.2 test endpoint on port 19448 and default TLS 1.3
-  endpoint on port 19443).
+  `CertificateRejected` and a native detail (for example `ERROR_INVALID_DATA`
+  on Windows or `X509_V_ERR_INVALID_CA` on Linux).
+- Protocol policy disables SSLv2, SSLv3, TLS 1.0, and TLS 1.1 on Windows
+  (`SP_PROT_SSL2/SSL3/TLS1_0/TLS1_1_CLIENT` disabled in `SCH_CREDENTIALS`) and
+  sets `SSL_CTX_set_min_proto_version(TLS1_2_VERSION)` with
+  `SSL_OP_NO_COMPRESSION` on Linux. Both backends negotiate TLS 1.2 or TLS 1.3.
+  Both paths are covered by tests (TLS 1.2 test endpoint on port 19448 and
+  default TLS 1.3 endpoint on port 19443).
 - Certificate failures return `CertificateRejected(detail)` where detail is
   the native chain policy error (for example expired, untrusted root, or
   hostname mismatch). Handshake failures such as an old-protocol server or a
   plaintext HTTP peer return `HandshakeFailed(detail)`.
-- The implementation builds the chain with `CertGetCertificateChain` and
-  `CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, ...)`. It does not
-  enable online revocation checking; revoked-certificate checking is therefore
-  not performed in this release. Private key material is never used or logged
-  by the client, and diagnostics contain native status/detail codes only.
+- On Windows the implementation builds the chain with `CertGetCertificateChain`
+  and `CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, ...)`. On Linux
+  OpenSSL performs chain, expiry, trust-anchor, and hostname/IP verification
+  during `SSL_connect` (`SSL_VERIFY_PEER`, `SSL_set1_host` /
+  `X509_VERIFY_PARAM_set1_ip_asc`); SNI is sent for DNS hostnames and omitted
+  for IP literals. Neither backend enables online revocation checking, so
+  revoked-certificate checking is not performed in this release. Private key
+  material is never used or logged by the client, and diagnostics contain
+  native status/detail codes only.
+- On Linux, an abrupt peer close without TLS `close_notify` is reported as
+  `ConnectionReset` during reads, matching the Windows reset mapping. Closing
+  a TLS stream from another thread wakes a blocked read or write with `Closed`.
+  The Linux backend uses nonblocking sockets with monotonic deadlines and sends
+  through a custom BIO with `MSG_NOSIGNAL` so a closed peer cannot terminate the
+  process with `SIGPIPE`.
 - Custom `ClientConfig` values contain an owned `ca_pem` field. Pass configs by
   `borrow ptr` (as the API requires) rather than copying them by value; copying
   an owned struct creates two owners of the same text buffer. The included
@@ -324,12 +346,16 @@ not alter an existing stream.
 
 - Windows: the system trust store is the machine/user Windows certificate
   store used by Schannel (`CertGetCertificateChain` with the default engine).
+- Linux: system trust is OpenSSL's default verify paths
+  (`SSL_CTX_set_default_verify_paths()`), which read the distribution CA
+  bundle. The Ubuntu 24.04 validation environment had the standard
+  `ca-certificates` bundle installed. A system-trust connection to a
+  test-CA-signed-only server is rejected as untrusted.
 - Custom CA: only the supplied certificates are trusted because the chain
-  engine uses an exclusive root store (`hExclusiveRoot`). This is useful for
-  local fixtures and private registries.
-- Linux/macOS: `runtime/src/net_linux.cpp` returns `nrq_tls_supported() == 0`
-  and `Unsupported` for TLS calls. No OpenSSL/Secure Transport backend exists
-  in this phase; `TODO.md` tracks it.
+  engine uses an exclusive root store (`hExclusiveRoot` on Windows) or an
+  otherwise-empty OpenSSL verify store. This is useful for local fixtures and
+  private registries.
+- macOS: no backend exists; TLS calls are unsupported on macOS.
 
 ## 8. URL parsing and manipulation (`import url;`)
 
@@ -624,14 +650,19 @@ public class DownloadResult {
 
 ## 11. Security guarantees, threat model, and limitations
 
-**Guarantees implemented and tested on Windows:**
+**Guarantees implemented and tested on Windows and Linux:**
 
 - TLS certificate-chain and hostname verification are on by default and
   cannot be disabled through public APIs. Wrong host, expired, untrusted, old
   protocol, and plaintext-peer cases fail closed with specific errors.
 - Custom CA mode uses an exclusive trust root; supplying invalid CA material
   returns `CertificateRejected` rather than falling back to system trust or
-  plaintext.
+  plaintext. Linux tests cover PEM and DER custom CAs, DNS and IP-literal
+  hosts, malformed CA rejection, and system-trust rejection of a private-CA
+  certificate.
+- Linux close from another thread wakes a blocked infinite-timeout TLS read
+  with `Closed`, and repeated connect/echo/reject cycles leave the process
+  descriptor count unchanged.
 - Request headers reject CR/LF/NUL/control injection; URL parsing rejects
   control characters, spaces, backslashes, userinfo, and malformed percent
   escapes. HTTP request targets are checked for printable ASCII and an
@@ -657,13 +688,16 @@ security):**
   a new TCP/TLS connection and sends `Connection: close`.
 - Interim 1xx responses (including `100 Continue`) are rejected with
   `ProtocolError`; informational responses are not skipped or handled.
-- No online certificate revocation (CRL/OCSP) checking; chain validation uses
-  Windows chain policy without revocation flags. No certificate pinning API.
+- No online certificate revocation (CRL/OCSP) checking; Windows chain
+  validation uses chain policy without revocation flags and Linux does not
+  configure CRL/OCSP fetching. No certificate pinning API.
 - No async DNS or cancellation API; DNS resolution is blocking and its
   timeout is controlled by the OS resolver. Read/write/connect timeouts are
   deadline-based per operation and return `Timeout`.
-- Default trust behavior is Windows-specific; Linux/macOS TLS is not
-  implemented. Linux POSIX socket/DNS support is unverified on this host.
+- Linux networking and TLS are validated on Ubuntu 24.04 with OpenSSL 3.0.13
+  in a QEMU VM; other distributions/OpenSSL versions are not yet covered by
+  tests. macOS has no backend and is unsupported. The uncompiled POSIX
+  remnants for macOS must not be treated as supported.
 - UDP provides best-effort datagrams only; no reliability, ordering, retry,
   or flow control is promised. Datagram truncation behavior differs by
   platform (Windows returns an I/O error for oversized datagrams).
@@ -676,8 +710,8 @@ security):**
 - Certificates and keys under `tests/integration/fixtures/networking/certs`
   are test fixtures only and must never be used for real services.
 - The header/body limits and parser are defensive but not a formal proof of
-  security. Fuzzing, long-running stress testing, and Linux/macOS validation
-  remain future work.
+  security. Fuzzing, long-running stress testing, and macOS validation remain
+  future work.
 
 ## 12. Altair integration contract
 
@@ -701,16 +735,25 @@ are:
 
 ## 13. Testing and benchmarks
 
-- Unit tests: `tests/unit/net_test.cpp` adds 7 suites (address/DNS validation,
-  TCP echo/EOF/timeout, large transfer and accept timeout, refused connections
-  and lifecycle, UDP, legacy ABI, TLS availability/args); existing Windows
-  socket tests are registered conditionally.
+- Unit tests: `tests/unit/net_test.cpp` covers address/DNS validation, TCP
+  echo/EOF/timeout, large transfer and accept timeout, refused connections and
+  lifecycle, UDP (including receive-argument validation), legacy ABI, TLS
+  availability/args, and handshake timeout/refused-connect handling. Linux
+  adds an in-process OpenSSL test server and 5 TLS tests: PEM and DER custom CA
+  round trips with DNS and IP hosts plus timeout/close semantics, verification
+  failures (wrong host, expired, untrusted, system trust rejecting the test
+  CA), close waking a blocked infinite read, descriptor cleanup, and malformed
+  CA rejection. On Linux all 14 `NetTest` tests pass; on Windows all 9 pass.
+  Existing Windows-only socket and filesystem/process tests are registered
+  conditionally in `tests/CMakeLists.txt`.
 - Integration fixtures: `std_url_api`, `std_net_api`, `std_tls_api`,
   `std_http_api`, `std_http_security`, `std_http_streaming`, `std_http_https`.
-  They use only controlled local servers and fixture certificates.
+  They use only controlled local servers and fixture certificates. All seven
+  pass on Windows and on Linux (Ubuntu 24.04, OpenSSL 3.0.13).
 - Memory-model fixture: `tests/memory_model/std_networking_cleanup` verifies
   repeated TCP/TLS/HTTP requests, streaming download/upload, and chunked
-  reads leave zero live owned text allocations.
+  reads leave zero live owned text allocations. It passes on Windows and
+  Linux.
 - Benchmark: `benchmarks/networking/` contains `main.nrqba`, `server.py`,
   `run_benchmark.py`, `README.md`, and `results.json` for loopback TCP/UDP,
   TLS handshake, HTTP/HTTPS requests, streaming download/upload, and

@@ -7,14 +7,32 @@ that has not been implemented or tested.
 
 ## Linux and macOS runtime backends (Micro-Phase 6 portability gap)
 
-**Status:** not implemented and not validated. The compiler/runtime in this
-checkout is Windows-only: runtime translation units use `_windows.cpp` names
-and `#error` guards on non-Windows targets. The public standard modules
-(`lib/std/io.nrqba`, `lib/std/process.nrqba`, and the existing system modules)
-are written without Win32 handle types, but the runtime C ABI they call has no
-POSIX implementation.
+**Status:** Linux POSIX backends exist for the runtime (`*_linux.cpp`,
+including networking in Micro-Phase 8) and the compiler/runtime build and link
+on Linux x86_64 with the official LLVM/MLIR 23.1.4 SDK. The full integration
+and memory-model suites pass on Windows. On Linux, the networking/TLS unit
+tests, all networking integration fixtures, and the networking cleanup
+memory-model fixture pass (Ubuntu 24.04 VM, GCC 13, OpenSSL 3.0.13); see
+`docs/networking.md`. macOS remains unimplemented, and the Linux unit binary
+still has 6 pre-existing failures in non-networking tests:
 
-**Missing implementation:**
+- `DiagnosticsTest.DebugRendererProducesRelocatableRustStyleAndFixHints`
+  (path/source rendering differs on Linux)
+- `GcTest.BumpRegionsAlignMixedObjectSizesAndReclaimEmptyPages` and
+  `GcRepresentationTest.FactsDescribeTheThreeHeaders` (GC alignment expects
+  `alignof(std::max_align_t)`, which is 16 on Linux x86_64 vs 8 on Windows)
+- `ChannelTest.NarrowElementsKeepTheirLowBytes` (64-bit Linux low-byte layout
+  expectation)
+- `TargetTest.PortableRejectsTargetOverrides` (portable target validation)
+- `FontShimTest.LoadsMetricsRasterizesGlyphBakesAtlasAndRendersRgba` (font
+  fixture discovery on Linux)
+
+The bullets below are retained as the original Windows-only record and as the
+macOS gap list; Linux equivalents for the items marked POSIX are in the
+`*_linux.cpp` backends and are not described as validated outside networking
+and the integration suite above.
+
+**Original missing implementation record (Windows-only baseline):**
 
 - **Standard streams (`runtime/include/nirqoba/runtime/io.h`)**:
   - Implement `nrq_io_write_stdout` and `nrq_io_write_stderr` for POSIX using
@@ -109,26 +127,28 @@ compression, and import-resolution work was preserved.
 
 ## Networking, TLS, URL and HTTP (Micro-Phase 7 gaps and deferred work)
 
-**Status:** implemented and tested on Windows x64 in `1.018-beta`. The items
-below are not complete and must not be reported as supported.
+**Status:** implemented and tested on Windows x64 in `1.018-beta`; Linux
+networking and OpenSSL TLS were validated in Micro-Phase 8 (`1.021-beta`).
+The items below are not complete and must not be reported as supported.
 
 ### Platform coverage
 
-- **Linux backend unvalidated:** `runtime/src/net_linux.cpp` implements POSIX
-  DNS, TCP, listeners, UDP and the legacy socket ABI, but it was not compiled
-  or run on this Windows-only host. Build and run the unit, integration
-  (including all `std_http_*`, `std_net_api`, `std_tls_api`), memory-model and
-  benchmark suites on Linux before claiming support. Verify CMake sources and
-  `-lpthread`/POSIX feature flags as needed.
+- **Linux validated in a VM (Ubuntu 24.04, OpenSSL 3.0.13):**
+  `runtime/src/net_linux.cpp` implements POSIX DNS, TCP, listeners, UDP and the
+  legacy socket ABI, with atomic descriptor state and close-from-another-thread
+  wakeups. `runtime/src/tls_openssl.cpp` implements verified OpenSSL TLS: TLS
+  1.2 minimum, chain + hostname/IP verification always enabled, system trust
+  via OpenSSL default verify paths, custom-CA-only exclusive verify store
+  accepting PEM or one DER CA, nonblocking sockets with monotonic deadlines,
+  `MSG_NOSIGNAL` BIO, and abrupt-EOF reset mapping. Unit `NetTest` (14/14),
+  all networking integration fixtures, and `std_networking_cleanup` pass on
+  Linux. Benchmark runs and other Linux distributions/OpenSSL versions have
+  not been validated yet. Pre-existing non-networking Linux unit test failures
+  are listed at the top of this file.
 - **macOS backend missing:** no Darwin implementation of the portable network
-  ABI exists, and the POSIX file has not been validated for macOS. Implement a
-  native backend (and TLS via Secure Transport or another native facility with
-  verification on by default) before claiming macOS support.
-- **POSIX TLS unsupported:** `net_linux.cpp` returns `nrq_tls_supported() == 0`
-  and `NRQ_NET_ERR_UNSUPPORTED` for TLS. Implement a native verified TLS backend
-  (with system trust store and custom-CA-only mode, chain + hostname
-  verification, TLS 1.2/1.3 minimum, no insecure toggle) and validate it with
-  the existing TLS/HTTPS fixtures before enabling TLS on POSIX.
+  ABI or TLS exists, and the Linux/POSIX code is not claimed for macOS.
+  Implement a native backend (and TLS with verification on by default) before
+  claiming macOS support.
 
 ### Protocol and API limitations
 
@@ -150,9 +170,11 @@ below are not complete and must not be reported as supported.
   online CRL/OCSP revocation checks; no certificate pinning or client
   certificates are supported. Add revocation policy and optional pinning only
   as explicit, verification-preserving APIs.
-- **Default trust configuration:** system trust behavior is documented for
-  Windows only. TLS `ClientConfig` contains owned `ca_pem` text and must be
-  passed by borrow; copying it by value aliases the owned buffer.
+- **Default trust configuration:** system trust uses the Windows certificate
+  store on Windows and OpenSSL default verify paths (the OS CA bundle) on
+  Linux; other platforms are unsupported. TLS `ClientConfig` contains owned
+  `ca_pem` text and must be passed by borrow; copying it by value aliases the
+  owned buffer.
 - **UDP datagram limits:** best-effort only; no reliability/order guarantees.
   Oversized receive payload behavior differs by platform (Windows reports an
   I/O error). Document or normalize platform behavior if portable truncation
