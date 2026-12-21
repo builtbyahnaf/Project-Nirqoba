@@ -1,0 +1,3 @@
+const int ZERO = 0;
+const int BAD = 10 / ZERO;
+int function main() { return BAD; }

@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "cast from 'int' to 'string' is not supported at compile time"
+}

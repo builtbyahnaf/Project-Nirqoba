@@ -1,0 +1,3 @@
+int function runtime_value() { return 3; }
+const int X = runtime_value();
+int function main() { return X; }

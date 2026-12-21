@@ -1,0 +1,2 @@
+const string BAD = (3 as string);
+int function main() { return 0; }

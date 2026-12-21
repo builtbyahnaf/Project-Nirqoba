@@ -1,0 +1,3 @@
+const int A = B + 1;
+const int B = A + 1;
+int function main() { return A; }

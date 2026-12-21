@@ -1,0 +1,2 @@
+const int A = A + 1;
+int function main() { return A; }
