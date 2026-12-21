@@ -1992,7 +1992,14 @@ class IsExpr : public Expr {
   IsExpr(SourceLocation location, ExprPtr subject, PatternPtr pattern)
       : Expr(Kind::Is, std::move(location)),
         subject_(std::move(subject)),
-        pattern_(std::move(pattern)) {}
+        pattern_(std::move(pattern)) {
+    // Keep the legacy flat names populated for consumers that have not moved
+    // to the Pattern tree yet.
+    if (pattern_ && pattern_->kind == PatternKind::Variant) {
+      adt_name_ = pattern_->pattern_enum_name;
+      variant_name_ = pattern_->pattern_variant_name;
+    }
+  }
 
   const Expr& subject() const { return *subject_; }
   ExprPtr& subject_ref() { return subject_; }

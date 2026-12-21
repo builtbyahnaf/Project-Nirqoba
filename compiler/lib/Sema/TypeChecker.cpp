@@ -7754,10 +7754,18 @@ void TypeChecker::check_pattern_variant(Pattern& pattern,
           pattern.pattern_enum_name, pattern.pattern_type_args));
       enum_matches = pattern_adt.is_valid() && pattern_adt == expected;
     }
+    const std::string declared = expected.has_type_arguments()
+                                     ? expected.generic_base_name()
+                                     : expected.adt_name();
     if (!enum_matches || info == nullptr) {
       fail(diag::kTypeMismatch, pattern.location,
-           "pattern for enum '" + pattern.pattern_enum_name +
-               "' cannot match subject of type '" + expected.to_string() + "'");
+           context.construct == "is"
+               ? "'is' names '" + pattern.pattern_enum_name + "." +
+                     variant_name + "', but the tested value is '" + declared +
+                     "'"
+               : "pattern for enum '" + pattern.pattern_enum_name +
+                     "' cannot match subject of type '" + expected.to_string() +
+                     "'");
       return;
     }
     const AdtVariant* matched = nullptr;
@@ -7769,7 +7777,10 @@ void TypeChecker::check_pattern_variant(Pattern& pattern,
     }
     if (matched == nullptr) {
       fail(diag::kUnknownField, pattern.location,
-           "enum '" + info->name + "' has no variant '" + variant_name + "'");
+           context.construct == "is"
+               ? "'" + variant_name + "' is not a variant of '" + declared + "'"
+               : "enum '" + info->name + "' has no variant '" + variant_name +
+                     "'");
       return;
     }
     pattern.resolved_adt_tag = matched->tag;
@@ -9133,59 +9144,68 @@ Type TypeChecker::check_expression(Expr& expr) {
         type = Type::error();
         break;
       }
-      // A generic ADT is named by its base at the test (`Option.Some`), because
-      // the type arguments are already settled by the tested value.
-      const std::string declared = subject_type.has_type_arguments()
-                                       ? subject_type.generic_base_name()
-                                       : subject_type.adt_name();
-      if (test.adt_name() != declared) {
-        diagnostics_.error(diag::kTypeMismatch, test.location(),
-                           "'is' names '" + test.adt_name() + "." +
-                               test.variant_name() + "', but the tested value is '" +
-                               declared + "'");
+      // A hand-built or legacy test without a Pattern is lifted to the variant
+      // pattern the flat fields describe, so every `is` goes through the shared
+      // pattern checker.
+      PatternPtr& pattern_ptr = test.pattern_ref();
+      if (!pattern_ptr) {
+        auto variant = std::make_unique<Pattern>(PatternKind::Variant,
+                                                 test.location());
+        variant->pattern_enum_name = test.adt_name();
+        variant->pattern_variant_name = test.variant_name();
+        variant->has_parens = !test.bindings().empty();
+        for (const SwitchPatternBinding& binding : test.bindings()) {
+          auto element = std::make_unique<Pattern>(PatternKind::Binding,
+                                                   binding.location);
+          element->binding.name = binding.name;
+          element->binding.location = binding.location;
+          element->binding.type = binding.type;
+          element->binding.has_explicit_type = binding.has_explicit_type;
+          variant->elements.push_back(std::move(element));
+        }
+        pattern_ptr = std::move(variant);
+      }
+      Pattern& pattern = *pattern_ptr;
+      // A unit variant spelled as a dotted path (`Status.Waiting`) arrives as a
+      // literal label and a bare variant name (`Waiting`) as a binding; both are
+      // resolved to a variant pattern by the shared checker below. Anything else
+      // cannot be tested by `is`.
+      if (pattern.kind != PatternKind::Variant &&
+          pattern.kind != PatternKind::Literal &&
+          pattern.kind != PatternKind::Binding) {
+        diagnostics_.error(diag::kTypeMismatch, pattern.location,
+                           "'is' tests a variant pattern");
         type = Type::error();
         break;
       }
-      const AdtVariant* matched = nullptr;
-      for (const AdtVariant& variant : subject_type.adt_variants()) {
-        if (variant.name == test.variant_name()) {
-          matched = &variant;
-          break;
+      std::vector<Symbol> collected;
+      PatternCheckContext context;
+      context.construct = "is";
+      context.consuming = false;
+      context.binding_kind = BindingKind::Let;
+      context.bindings = &collected;
+      check_pattern(pattern, subject_type, context);
+      if (pattern.kind != PatternKind::Variant) {
+        if (!context.had_error) {
+          diagnostics_.error(diag::kTypeMismatch, pattern.location,
+                             "'is' tests a variant pattern");
         }
-      }
-      if (matched == nullptr) {
-        diagnostics_.error(diag::kTypeMismatch, test.location(),
-                           "'" + test.variant_name() + "' is not a variant of '" +
-                               declared + "'");
         type = Type::error();
         break;
       }
-      test.set_resolved_tag(matched->tag);
-      if (test.bindings().size() != matched->payload_types.size()) {
-        diagnostics_.error(
-            diag::kDestructuringMismatch, test.location(),
-            "variant '" + matched->name + "' carries " +
-                std::to_string(matched->payload_types.size()) +
-                " payload field(s), but " + std::to_string(test.bindings().size()) +
-                " binding(s) were given");
+      test.set_resolved_tag(pattern.resolved_adt_tag);
+      // Keep the flat binding list populated for consumers that have not moved
+      // to the Pattern tree yet.
+      std::vector<SwitchPatternBinding> flattened;
+      flattened.reserve(collected.size());
+      for (const Symbol& symbol : collected) {
+        SwitchPatternBinding binding;
+        binding.name = symbol.name;
+        binding.type = symbol.type;
+        binding.location = symbol.location;
+        flattened.push_back(std::move(binding));
       }
-      const std::size_t count =
-          std::min(test.bindings().size(), matched->payload_types.size());
-      for (std::size_t index = 0; index < count; ++index) {
-        SwitchPatternBinding& binding = test.bindings_mut()[index];
-        const Type& expected = matched->payload_types[index];
-        if (binding.has_explicit_type) {
-          binding.type = resolve_aggregate_type(binding.type);
-          if (binding.type.is_valid() && binding.type != expected) {
-            diagnostics_.error(diag::kTypeMismatch, binding.location,
-                               "payload binding '" + binding.name + "' is declared as '" +
-                                   binding.type.to_string() + "', not '" +
-                                   expected.to_string() + "'");
-          }
-        } else {
-          binding.type = expected;
-        }
-      }
+      test.bindings_mut() = std::move(flattened);
       type = Type::bool_type();
       break;
     }

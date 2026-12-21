@@ -184,6 +184,141 @@ class Printer {
     --depth_;
   }
 
+  std::string pattern_spelling(const Pattern& pattern) {
+    switch (pattern.kind) {
+      case PatternKind::Wildcard:
+        return "_";
+      case PatternKind::Rest:
+        return "..";
+      case PatternKind::Binding: {
+        std::string text;
+        if (pattern.binding.has_explicit_type)
+          text += pattern.binding.type.to_string() + " ";
+        text += pattern.binding.name;
+        if (pattern.subpattern)
+          text += " @ " + pattern_spelling(*pattern.subpattern);
+        return text;
+      }
+      case PatternKind::Literal:
+        if (pattern.literal_expr) return expression(*pattern.literal_expr);
+        switch (pattern.literal_kind) {
+          case PatternLiteralKind::Integer:
+            return std::to_string(pattern.int_value);
+          case PatternLiteralKind::Float:
+            return std::to_string(pattern.float_value);
+          case PatternLiteralKind::Char:
+            return "'" + std::to_string(pattern.int_value) + "'";
+          case PatternLiteralKind::Bool:
+            return pattern.bool_value ? "true" : "false";
+          case PatternLiteralKind::String:
+            return "\"" + pattern.string_value + "\"";
+          case PatternLiteralKind::EnumVariant:
+            return pattern.enum_type_name + "." + pattern.enum_variant_name;
+          case PatternLiteralKind::AdtUnitVariant:
+          default:
+            return "<literal>";
+        }
+      case PatternKind::Range: {
+        const auto endpoint = [&](const PatternPtr& bound) {
+          if (!bound) return std::string("<bound>");
+          if (bound->kind == PatternKind::Binding)
+            return bound->binding.name;
+          return pattern_spelling(*bound);
+        };
+        return endpoint(pattern.range_lower) +
+               (pattern.range_inclusive ? "..=" : "..") +
+               endpoint(pattern.range_upper);
+      }
+      case PatternKind::Variant: {
+        std::string text;
+        if (!pattern.pattern_enum_name.empty()) {
+          text += pattern.pattern_enum_name;
+          if (!pattern.pattern_type_args.empty()) {
+            text += "<";
+            for (std::size_t i = 0; i < pattern.pattern_type_args.size(); ++i) {
+              if (i != 0) text += ", ";
+              text += pattern.pattern_type_args[i].to_string();
+            }
+            text += ">";
+          }
+          text += ".";
+        }
+        text += pattern.pattern_variant_name;
+        if (pattern.has_parens || !pattern.elements.empty()) {
+          text += "(";
+          for (std::size_t i = 0; i < pattern.elements.size(); ++i) {
+            if (i != 0) text += ", ";
+            if (pattern.elements[i])
+              text += pattern_spelling(*pattern.elements[i]);
+          }
+          text += ")";
+        }
+        return text;
+      }
+      case PatternKind::Struct: {
+        std::string text = pattern.struct_name;
+        if (!pattern.pattern_type_args.empty()) {
+          text += "<";
+          for (std::size_t i = 0; i < pattern.pattern_type_args.size(); ++i) {
+            if (i != 0) text += ", ";
+            text += pattern.pattern_type_args[i].to_string();
+          }
+          text += ">";
+        }
+        text += " { ";
+        bool first = true;
+        for (const PatternField& field : pattern.fields) {
+          if (!first) text += ", ";
+          first = false;
+          text += field.name;
+          if (field.pattern) {
+            const bool shorthand =
+                field.pattern->kind == PatternKind::Binding &&
+                field.pattern->binding.shorthand &&
+                field.pattern->binding.name == field.name &&
+                !field.pattern->binding.has_explicit_type;
+            if (!shorthand)
+              text += ": " + pattern_spelling(*field.pattern);
+          }
+        }
+        if (pattern.has_rest) {
+          if (!first) text += ", ";
+          text += "..";
+        }
+        text += " }";
+        return text;
+      }
+      case PatternKind::Tuple: {
+        std::string text = "(";
+        for (std::size_t i = 0; i < pattern.elements.size(); ++i) {
+          if (i != 0) text += ", ";
+          if (pattern.elements[i])
+            text += pattern_spelling(*pattern.elements[i]);
+        }
+        return text + ")";
+      }
+      case PatternKind::Array: {
+        std::string text = "[";
+        for (std::size_t i = 0; i < pattern.elements.size(); ++i) {
+          if (i != 0) text += ", ";
+          if (pattern.elements[i])
+            text += pattern_spelling(*pattern.elements[i]);
+        }
+        return text + "]";
+      }
+      case PatternKind::Or: {
+        std::string text;
+        for (std::size_t i = 0; i < pattern.elements.size(); ++i) {
+          if (i != 0) text += " | ";
+          if (pattern.elements[i])
+            text += pattern_spelling(*pattern.elements[i]);
+        }
+        return text;
+      }
+    }
+    return "<pattern>";
+  }
+
   void print_statement(const Stmt& statement) {
     switch (statement.kind()) {
       case Stmt::Kind::Block:
@@ -202,12 +337,18 @@ class Printer {
       case Stmt::Kind::Destructuring: {
         const auto& destructure = static_cast<const DestructuringStmt&>(statement);
         indent();
-        out_ << binding_kind_spelling(destructure.binding()) << " (";
-        for (std::size_t i = 0; i < destructure.names().size(); ++i) {
-          if (i > 0) out_ << ", ";
-          out_ << destructure.names()[i];
+        if (destructure.pattern_ptr() != nullptr) {
+          out_ << binding_kind_spelling(destructure.binding()) << " "
+               << pattern_spelling(*destructure.pattern_ptr()) << " = "
+               << expression(destructure.value()) << "\n";
+        } else {
+          out_ << binding_kind_spelling(destructure.binding()) << " (";
+          for (std::size_t i = 0; i < destructure.names().size(); ++i) {
+            if (i > 0) out_ << ", ";
+            out_ << destructure.names()[i];
+          }
+          out_ << ") = " << expression(destructure.value()) << "\n";
         }
-        out_ << ") = " << expression(destructure.value()) << "\n";
         return;
       }
       case Stmt::Kind::Assignment: {
@@ -280,7 +421,11 @@ class Printer {
         ++depth_;
         for (const SwitchCase& arm : switch_stmt.cases()) {
           indent();
-          if (arm.is_adt_pattern) {
+          if (arm.pattern) {
+            out_ << "case " << pattern_spelling(*arm.pattern);
+            if (arm.guard) out_ << " if " << expression(*arm.guard);
+            out_ << "\n";
+          } else if (arm.is_adt_pattern) {
             out_ << "case " << arm.pattern_enum_name << "."
                  << arm.pattern_variant_name << "(";
             for (std::size_t i = 0; i < arm.pattern_bindings.size(); ++i) {
@@ -485,6 +630,9 @@ class Printer {
       }
       case Expr::Kind::Is: {
         const auto& test = static_cast<const IsExpr&>(expr);
+        if (test.pattern() != nullptr)
+          return expression(test.subject()) + " is " +
+                 pattern_spelling(*test.pattern());
         std::string text = expression(test.subject()) + " is " + test.adt_name() +
                            "." + test.variant_name();
         if (!test.bindings().empty()) {
@@ -535,7 +683,9 @@ class Printer {
           if (index != 0) text += ",";
           text += " ";
           const MatchArm& arm = match.arms()[index];
-          if (arm.is_wildcard) {
+          if (arm.pattern) {
+            text += pattern_spelling(*arm.pattern);
+          } else if (arm.is_wildcard) {
             text += "_";
           } else if (arm.is_variant_pattern) {
             if (!arm.pattern_enum_name.empty())

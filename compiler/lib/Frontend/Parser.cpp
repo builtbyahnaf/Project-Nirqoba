@@ -411,6 +411,41 @@ ExprPtr async_zero_value(const Type& type, const SourceLocation& location) {
   return nullptr;
 }
 
+// Every name a pattern introduces, in source order, including nested struct
+// fields, array elements, and OR alternatives.
+void collect_pattern_binding_names(const Pattern& pattern,
+                                   std::vector<std::string>& names) {
+  if (pattern.kind == PatternKind::Binding && !pattern.binding.name.empty())
+    names.push_back(pattern.binding.name);
+  if (pattern.subpattern)
+    collect_pattern_binding_names(*pattern.subpattern, names);
+  for (const PatternPtr& element : pattern.elements)
+    if (element) collect_pattern_binding_names(*element, names);
+  for (const PatternField& field : pattern.fields)
+    if (field.pattern) collect_pattern_binding_names(*field.pattern, names);
+  if (pattern.range_lower)
+    collect_pattern_binding_names(*pattern.range_lower, names);
+  if (pattern.range_upper)
+    collect_pattern_binding_names(*pattern.range_upper, names);
+}
+
+// Applies `rewrite` to every expression a pattern carries (constant labels and
+// range bounds), so source-level rewrites reach inside pattern trees too.
+template <typename Rewrite>
+void rewrite_pattern_expressions(Pattern& pattern, Rewrite&& rewrite) {
+  if (pattern.literal_expr) rewrite(pattern.literal_expr);
+  if (pattern.subpattern)
+    rewrite_pattern_expressions(*pattern.subpattern, rewrite);
+  for (PatternPtr& element : pattern.elements)
+    if (element) rewrite_pattern_expressions(*element, rewrite);
+  for (PatternField& field : pattern.fields)
+    if (field.pattern) rewrite_pattern_expressions(*field.pattern, rewrite);
+  if (pattern.range_lower)
+    rewrite_pattern_expressions(*pattern.range_lower, rewrite);
+  if (pattern.range_upper)
+    rewrite_pattern_expressions(*pattern.range_upper, rewrite);
+}
+
 // Rewrites every reference to a binding the machine now owns into the field it
 // became, so the body keeps reading and writing the names it was written with.
 class AsyncBindingRewriter {
@@ -511,8 +546,20 @@ class AsyncBindingRewriter {
         auto& selector = static_cast<SwitchStmt&>(*statement);
         rewrite_expression(selector.subject_ref());
         for (SwitchCase& arm : selector.cases()) {
+          std::unordered_map<std::string, std::string> arm_scope;
+          if (arm.pattern) {
+            rewrite_pattern_expressions(
+                *arm.pattern,
+                [&](ExprPtr& expression) { rewrite_expression(expression); });
+            std::vector<std::string> names;
+            collect_pattern_binding_names(*arm.pattern, names);
+            for (const std::string& name : names) arm_scope[name] = std::string();
+          }
           if (arm.label) rewrite_expression(arm.label);
+          scopes_.push_back(&arm_scope);
+          if (arm.guard) rewrite_expression(arm.guard);
           if (arm.body) rewrite_block(*arm.body);
+          scopes_.pop_back();
         }
         return;
       }
@@ -684,6 +731,14 @@ class AsyncBindingRewriter {
           // An arm's payload exists only inside that arm, so it hides any machine
           // field of the same name until the arm body ends.
           std::unordered_map<std::string, std::string> arm_scope;
+          if (arm.pattern) {
+            rewrite_pattern_expressions(
+                *arm.pattern,
+                [&](ExprPtr& expression) { rewrite_expression(expression); });
+            std::vector<std::string> names;
+            collect_pattern_binding_names(*arm.pattern, names);
+            for (const std::string& name : names) arm_scope[name] = std::string();
+          }
           for (const MatchPatternBinding& binding : arm.pattern_bindings)
             arm_scope[binding.name] = std::string();
           scopes_.push_back(&arm_scope);
@@ -858,13 +913,23 @@ void collect_async_locals(
         }
         return;
       }
-      case Expr::Kind::Is:
-        walk_expression(static_cast<IsExpr&>(*expression).subject_ref().get());
+      case Expr::Kind::Is: {
+        auto& test = static_cast<IsExpr&>(*expression);
+        walk_expression(test.subject_ref().get());
+        if (PatternPtr& pattern = test.pattern_ref()) {
+          rewrite_pattern_expressions(
+              *pattern, [&](ExprPtr& e) { walk_expression(e.get()); });
+        }
         return;
+      }
       case Expr::Kind::Match: {
         auto& match = static_cast<MatchExpr&>(*expression);
         walk_expression(match.subject_ref().get());
         for (MatchArm& arm : match.arms()) {
+          if (arm.pattern) {
+            rewrite_pattern_expressions(
+                *arm.pattern, [&](ExprPtr& e) { walk_expression(e.get()); });
+          }
           walk_expression(arm.guard.get());
           walk_expression(arm.body.get());
         }
@@ -917,7 +982,12 @@ void collect_async_locals(
         auto& selector = static_cast<SwitchStmt&>(statement);
         walk_expression(selector.subject_ref().get());
         for (SwitchCase& arm : selector.cases()) {
+          if (arm.pattern) {
+            rewrite_pattern_expressions(
+                *arm.pattern, [&](ExprPtr& e) { walk_expression(e.get()); });
+          }
           if (arm.label) walk_expression(arm.label.get());
+          walk_expression(arm.guard.get());
           if (arm.body) walk_block(*arm.body);
         }
         return;
@@ -4736,50 +4806,37 @@ ExprPtr Parser::parse_equality() {
       const Token op_tok = advance();
       op = op_tok.kind == TokenKind::EqualEqual ? BinaryOp::Equal : BinaryOp::NotEqual;
       location = op_tok.location;
-    } else if (check(TokenKind::Identifier) && peek().text == "is" &&
-               peek(1).kind == TokenKind::Identifier &&
-               peek(2).kind == TokenKind::Dot) {
-      // `value is Option.Some(Config conf)`: the right side names an ADT variant
-      // with an optional payload binding list, which is not an operand
-      // expression, so the test is built here rather than through parse_relational.
-      const Token is_tok = advance();
-      const Token owner = advance();
-      expect(TokenKind::Dot, "before the variant name after 'is'");
-      const Token variant_tok = expect(TokenKind::Identifier, "variant name after 'is'");
-      vector<SwitchPatternBinding> bindings;
-      if (match(TokenKind::LParen)) {
-        if (!check(TokenKind::RParen)) {
-          do {
-            if (check(TokenKind::RParen)) break;
-            SwitchPatternBinding binding;
-            const size_t after_type = skip_type_tokens(0);
-            if (after_type > 0 && peek(after_type).kind == TokenKind::Identifier &&
-                (peek(after_type + 1).kind == TokenKind::Comma ||
-                 peek(after_type + 1).kind == TokenKind::RParen)) {
-              binding.type = parse_type_annotation();
-              binding.has_explicit_type = true;
-              const Token name_tok = advance();
-              binding.name = name_tok.text;
-              binding.location = name_tok.location;
-            } else if (check(TokenKind::Identifier)) {
-              const Token name_tok = advance();
-              binding.name = name_tok.text;
-              binding.location = name_tok.location;
-            } else {
-              error_at(peek(), diag::kExpectedToken,
-                       "expected a payload binding name after 'is " + owner.text +
-                           "." + variant_tok.text + "('");
-              break;
-            }
-            bindings.push_back(move(binding));
-          } while (match(TokenKind::Comma));
-        }
-        expect(TokenKind::RParen, "to close the 'is' pattern bindings");
-      }
-      lhs = make_unique<IsExpr>(is_tok.location, move(lhs), owner.text,
-                                variant_tok.text, move(bindings));
-      return lhs;
     } else if (check(TokenKind::Identifier) && peek().text == "is") {
+      const auto is_null_word = [&](std::size_t offset) {
+        const std::string& text = peek(offset).text;
+        if (peek(offset).kind != TokenKind::Identifier) return false;
+        return text == "NULL" || text == "null" || text == "nullptr" ||
+               text == "nullptr_t";
+      };
+      const bool null_comparison =
+          is_null_word(1) ||
+          (peek(1).kind == TokenKind::Identifier && peek(1).text == "not" &&
+           is_null_word(2));
+      const TokenKind after_is = peek(1).kind;
+      const bool starts_pattern =
+          after_is == TokenKind::Identifier || is_type_keyword(after_is) ||
+          after_is == TokenKind::LParen || after_is == TokenKind::LBracket ||
+          after_is == TokenKind::IntegerLiteral ||
+          after_is == TokenKind::FloatLiteral ||
+          after_is == TokenKind::CharLiteral ||
+          after_is == TokenKind::StringLiteral ||
+          after_is == TokenKind::KwTrue || after_is == TokenKind::KwFalse ||
+          ((after_is == TokenKind::Minus || after_is == TokenKind::Plus) &&
+           (peek(2).kind == TokenKind::IntegerLiteral ||
+            peek(2).kind == TokenKind::FloatLiteral));
+      if (!null_comparison && starts_pattern) {
+        // `value is Option.Some(Config conf)`: the right side is a pattern, so
+        // the test is built here rather than through parse_relational.
+        const Token is_tok = advance();
+        PatternPtr pattern = parse_pattern();
+        return make_unique<IsExpr>(is_tok.location, move(lhs),
+                                   move(pattern));
+      }
       // §8.7: `is NULL` and `is not NULL` are readable null comparisons. They lower
       // to ordinary equality, so pointer operand rules are shared with `==`.
       const Token is_tok = advance();
