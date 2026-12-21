@@ -78,6 +78,7 @@ if(WIN32)
   )
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(Threads REQUIRED)
+  find_package(OpenSSL REQUIRED)
   set(NIRQOBA_RUNTIME_SOURCES
     # Linux POSIX platform layer
     src/posix_errno_win32.h
@@ -100,6 +101,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/glob_linux.cpp
     src/process_linux.cpp
     src/net_linux.cpp
+    src/tls_openssl.cpp
     src/fs_linux.cpp
     src/gc_debug_linux.cpp
     src/gc_debug_internal.h
@@ -154,7 +156,8 @@ function(nirqoba_add_runtime_target target)
     target_link_libraries(${target} PUBLIC dxgi ws2_32 crypt32 secur32)
   else()
     set_property(TARGET ${target} PROPERTY POSITION_INDEPENDENT_CODE ON)
-    target_link_libraries(${target} PUBLIC Threads::Threads ${CMAKE_DL_LIBS} m)
+    target_link_libraries(${target} PUBLIC
+      Threads::Threads ${CMAKE_DL_LIBS} m OpenSSL::SSL OpenSSL::Crypto)
   endif()
   set_target_properties(${target} PROPERTIES
     ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"

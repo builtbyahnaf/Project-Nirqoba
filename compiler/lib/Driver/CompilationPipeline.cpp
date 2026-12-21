@@ -721,6 +721,8 @@ int run_pipeline(const PipelineOptions& options,
     "-pthread",
     "-ldl",
     "-lm",
+    "-lssl",
+    "-lcrypto",
   };
 
   // Instrumented objects reference __llvm_profile_* and the profile runtime
