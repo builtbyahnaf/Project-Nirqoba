@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "hello world\n0\ntrue\ntrue\ntrue\nh\n11\ntrue\ntrue\n3\n10.5\n10\n7\nababab\n11\n"
+}

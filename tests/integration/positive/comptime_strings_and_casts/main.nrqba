@@ -1,0 +1,56 @@
+// String concatenation, comparison, indexing and length, character ordering
+// and numeric casts all evaluate deterministically at compile time.
+const string GREETING = "hello" + " " + "world";
+const string EMPTY = "";
+const bool ORDER = "abc" < "abd";
+const bool SAME = "abc" == "abc";
+const bool NOT_SAME = "abc" != "abd";
+const char LETTER = GREETING[0];
+const int LENGTH = GREETING.length;
+const bool CHAR_ORDER = 'A' < 'B';
+const bool CHAR_SAME = 'x' == 'x';
+const int TRUNCATED = (3.9 as int);
+const double SCALED = (7 as double) * 1.5;
+const int BACK_TO_INT = (SCALED as int);
+const int NEGATIVE = -(-12) + (-5);
+
+comptime int function vowel_count(string text) {
+    var int total = 0;
+    for (var int i = 0; i < text.length; i += 1) {
+        let char c = text[i];
+        if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u') {
+            total += 1;
+        }
+    }
+    return total;
+}
+
+const string WORD = "ab";
+const string BANNER = WORD + WORD + WORD;
+const int VOWELS = vowel_count("compile-time evaluation");
+
+static_assert(GREETING == "hello world", "concatenated greeting");
+static_assert(EMPTY.length == 0, "empty string length");
+static_assert(BANNER == "ababab", "repeated banner");
+static_assert(VOWELS == 11, "vowel count");
+static_assert(TRUNCATED == 3, "float truncation");
+static_assert(BACK_TO_INT == 10, "scaled cast");
+
+int function main() {
+    print(GREETING);
+    print(EMPTY.length);
+    print(ORDER);
+    print(SAME);
+    print(NOT_SAME);
+    print(LETTER);
+    print(LENGTH);
+    print(CHAR_ORDER);
+    print(CHAR_SAME);
+    print(TRUNCATED);
+    print(SCALED);
+    print(BACK_TO_INT);
+    print(NEGATIVE);
+    print(BANNER);
+    print(VOWELS);
+    return 0;
+}
