@@ -161,6 +161,10 @@ enum class TokenKind {
   ColonColon,
   Question,
   Dot,
+  // `..` is a rest marker in patterns and the half-open range operator;
+  // `..=` is the inclusive pattern range operator.
+  DotDot,
+  DotDotEqual,
   // `...` in an `extern` parameter list: the rest of the call is C's variadic
   // tail, whose types only the call site knows.
   DotDotDot,

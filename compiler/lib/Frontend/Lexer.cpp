@@ -161,12 +161,16 @@ Token Lexer::scan_token() {
     // Postfix propagation: `lookup()?` returns the payload or returns the error.
     case '?': return make_token(TokenKind::Question, start);
     case '.':
-      // `...` is one token: an extern declaration's variadic tail. Two dots are
-      // still two `.` tokens, so `a..b` reports its error instead of silently
-      // reading as `a.b`.
+      // `...` is one token: an extern declaration's variadic tail. `..` and
+      // `..=` are pattern range/rest tokens; a lone dot stays member access.
       if (peek() == '.' && peek(1) == '.') {
         offset_ += 2;
         return make_token(TokenKind::DotDotDot, start);
+      }
+      if (peek() == '.') {
+        ++offset_;
+        if (match('=')) return make_token(TokenKind::DotDotEqual, start);
+        return make_token(TokenKind::DotDot, start);
       }
       return make_token(TokenKind::Dot, start);
     case '+':

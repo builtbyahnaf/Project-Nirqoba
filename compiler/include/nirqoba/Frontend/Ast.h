@@ -91,6 +91,114 @@ struct FoldedConstant {
   bool is_valid() const { return kind != Kind::None; }
 };
 
+// One binding introduced by a pattern, whether it is a top-level arm binding,
+// a payload binding, a struct field binding, or a name inside destructuring.
+// Sema fills `type` (inferred or checked against an explicit annotation) and
+// the cleanup callee a consuming arm uses for the value it takes ownership of.
+struct PatternBinding {
+  Type type;
+  bool has_explicit_type = false;
+  std::string name;
+  SourceLocation location;
+  std::string cleanup_callee;
+};
+
+struct Pattern;
+
+// One field of a struct pattern: `Point { x: a, y, .. }`.
+struct PatternField {
+  std::string name;
+  SourceLocation location;
+  std::unique_ptr<Pattern> pattern;
+  int field_index = -1;
+};
+
+enum class PatternKind {
+  Wildcard,
+  Binding,
+  Literal,
+  Range,
+  Variant,
+  Struct,
+  Tuple,
+  Array,
+  Or,
+  Rest,
+};
+
+enum class PatternLiteralKind {
+  None,
+  Integer,
+  Float,
+  Char,
+  Bool,
+  String,
+  EnumVariant,
+  AdtUnitVariant,
+};
+
+// The recursive pattern tree shared by `switch`, `match`, `is`, and
+// destructuring declarations. Keeping one representation means nested
+// destructuring, exhaustiveness, ownership moves, and lowering all walk the
+// same shape instead of each construct growing its own flat pattern fields.
+struct Pattern {
+  explicit Pattern(PatternKind pattern_kind, SourceLocation source_location)
+      : kind(pattern_kind), location(std::move(source_location)) {}
+
+  PatternKind kind;
+  SourceLocation location;
+
+  // Binding (`name`, `Type name`, `name @ subpattern`).
+  PatternBinding binding;
+  std::unique_ptr<Pattern> subpattern;
+
+  // Literal or constant label. `literal_expr` keeps the source expression so
+  // Sema can fold named constants and resolve enum/ADT unit variants through
+  // the ordinary expression checker. The resolved fields below are what the
+  // coverage engine and lowering actually consume.
+  ExprPtr literal_expr;
+  PatternLiteralKind literal_kind = PatternLiteralKind::None;
+  long long int_value = 0;
+  double float_value = 0.0;
+  bool bool_value = false;
+  std::string string_value;
+  std::string enum_type_name;
+  std::string enum_variant_name;
+  int resolved_adt_tag = -1;
+  long long resolved_enum_value = 0;
+  std::string label_key;
+  Type resolved_type;
+
+  // Variant (`[Enum<args>.]Variant(p1, p2, ...)`), tuple, array, and OR
+  // patterns all hold their children in `elements`.
+  std::string pattern_enum_name;
+  std::vector<Type> pattern_type_args;
+  std::string pattern_variant_name;
+  bool has_parens = false;
+  std::vector<std::unique_ptr<Pattern>> elements;
+
+  // Struct pattern.
+  std::string struct_name;
+  std::vector<PatternField> fields;
+  bool has_rest = false;
+  std::size_t rest_index = 0;
+
+  // Range (`lo..=hi`, `lo..hi`).
+  std::unique_ptr<Pattern> range_lower;
+  std::unique_ptr<Pattern> range_upper;
+  bool range_inclusive = false;
+  long long range_low = 0;
+  long long range_high = 0;
+
+  // Populated when Sema resolves a nested pattern position or a binding.
+  int resolved_field_index = -1;
+
+  bool is_wildcard() const { return kind == PatternKind::Wildcard; }
+  bool is_rest() const { return kind == PatternKind::Rest; }
+};
+
+using PatternPtr = std::unique_ptr<Pattern>;
+
 class IntegerLiteralExpr : public Expr {
  public:
   IntegerLiteralExpr(SourceLocation location, long long value, std::string suffix = "",
@@ -776,14 +884,21 @@ class DestructuringStmt : public Stmt {
                     ExprPtr value)
       : Stmt(Kind::Destructuring, std::move(location)), binding_(binding),
         names_(std::move(names)), value_(std::move(value)) {}
+  DestructuringStmt(SourceLocation location, BindingKind binding,
+                    std::unique_ptr<Pattern> pattern, ExprPtr value)
+      : Stmt(Kind::Destructuring, std::move(location)), binding_(binding),
+        pattern_(std::move(pattern)), value_(std::move(value)) {}
   BindingKind binding() const { return binding_; }
   const std::vector<std::string>& names() const { return names_; }
+  const Pattern& pattern() const { return *pattern_; }
+  PatternPtr& pattern_ref() { return pattern_; }
   const Expr& value() const { return *value_; }
   ExprPtr& value_ref() { return value_; }
 
  private:
   BindingKind binding_;
   std::vector<std::string> names_;
+  PatternPtr pattern_;
   ExprPtr value_;
 };
 
@@ -975,6 +1090,16 @@ struct SwitchPatternBinding {
 // arm has its own scope and its own cleanups, and control always leaves it: no
 // arm falls through into the next one.
 struct SwitchCase {
+  // Canonical recursive pattern, or null for `default`.
+  PatternPtr pattern;
+  // True for a `default:` arm, so an arm with a wildcard or binding pattern is
+  // never mistaken for one.
+  bool is_default = false;
+  // Optional `case Pattern if condition:` guard. A guarded arm never
+  // contributes to exhaustiveness.
+  ExprPtr guard;
+
+  // Legacy flattened representation, retained until all consumers migrate.
   // Null for `default` (or ADT destructuring patterns).
   ExprPtr label;
   bool is_adt_pattern = false;
@@ -1785,6 +1910,10 @@ struct MatchPatternBinding {
 // its condition holds, and it does not count as covering the pattern it names:
 // the arm after it is still reachable.
 struct MatchArm {
+  // Canonical recursive pattern for this arm.
+  PatternPtr pattern;
+
+  // Legacy flattened representation, retained until all consumers migrate.
   // `_ => ...`: the arm no other pattern matched.
   bool is_wildcard = false;
   // A variant pattern, either `Type.Variant(bindings)` or a unit variant named
@@ -1850,9 +1979,15 @@ class IsExpr : public Expr {
         adt_name_(std::move(adt_name)),
         variant_name_(std::move(variant_name)),
         bindings_(std::move(bindings)) {}
+  IsExpr(SourceLocation location, ExprPtr subject, PatternPtr pattern)
+      : Expr(Kind::Is, std::move(location)),
+        subject_(std::move(subject)),
+        pattern_(std::move(pattern)) {}
 
   const Expr& subject() const { return *subject_; }
   ExprPtr& subject_ref() { return subject_; }
+  const Pattern* pattern() const { return pattern_.get(); }
+  PatternPtr& pattern_ref() { return pattern_; }
   const std::string& adt_name() const { return adt_name_; }
   const std::string& variant_name() const { return variant_name_; }
   const std::vector<SwitchPatternBinding>& bindings() const { return bindings_; }
@@ -1863,6 +1998,7 @@ class IsExpr : public Expr {
 
  private:
   ExprPtr subject_;
+  PatternPtr pattern_;
   std::string adt_name_;
   std::string variant_name_;
   std::vector<SwitchPatternBinding> bindings_;

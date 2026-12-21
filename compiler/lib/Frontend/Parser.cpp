@@ -3438,6 +3438,29 @@ StmtPtr Parser::parse_statement() {
         peek(after_pattern + 1).kind == TokenKind::Equal;
     if (!tuple_typed_declaration) return parse_destructuring();
   }
+  if (check(TokenKind::KwLet) || check(TokenKind::KwVar)) {
+    // `let Point { x, y } = p;` / `let mod.Point { x } = p;`: a struct pattern
+    // starts a destructuring declaration rather than an ordinary variable.
+    std::size_t look = 1;
+    if (peek(look).kind == TokenKind::Identifier) {
+      ++look;
+      while (peek(look).kind == TokenKind::Dot &&
+             peek(look + 1).kind == TokenKind::Identifier) {
+        look += 2;
+      }
+      if (peek(look).kind == TokenKind::Less) {
+        int depth = 0;
+        while (peek(look).kind != TokenKind::EndOfFile) {
+          if (peek(look).kind == TokenKind::Less) ++depth;
+          else if (peek(look).kind == TokenKind::Greater) --depth;
+          else if (peek(look).kind == TokenKind::GreaterGreater) depth -= 2;
+          ++look;
+          if (depth <= 0) break;
+        }
+      }
+      if (peek(look).kind == TokenKind::LBrace) return parse_destructuring();
+    }
+  }
   if (check(TokenKind::At)) {
     advance();  // '@'
     if (!(check(TokenKind::Identifier) && peek().text == "Nullable")) {
@@ -3539,31 +3562,392 @@ StmtPtr Parser::parse_statement() {
   return parse_assignment_or_expression();
 }
 
+namespace {
+bool pattern_can_end_before(TokenKind kind) {
+  switch (kind) {
+    case TokenKind::Comma:
+    case TokenKind::RParen:
+    case TokenKind::RBracket:
+    case TokenKind::RBrace:
+    case TokenKind::FatArrow:
+    case TokenKind::KwIf:
+    case TokenKind::Colon:
+    case TokenKind::Equal:
+    case TokenKind::Pipe:
+    case TokenKind::DotDot:
+    case TokenKind::DotDotEqual:
+    case TokenKind::EndOfFile:
+      return true;
+    default:
+      return false;
+  }
+}
+}  // namespace
+
+PatternPtr Parser::parse_pattern_literal() {
+  const Token token = advance();
+  ExprPtr expression;
+  auto pattern = make_unique<Pattern>(PatternKind::Literal, token.location);
+  switch (token.kind) {
+    case TokenKind::IntegerLiteral:
+      expression = make_unique<IntegerLiteralExpr>(
+          token.location, token.integer_value, token.suffix);
+      pattern->literal_kind = PatternLiteralKind::Integer;
+      pattern->int_value = token.integer_value;
+      break;
+    case TokenKind::FloatLiteral:
+      expression =
+          make_unique<FloatLiteralExpr>(token.location, token.float_value, token.suffix);
+      pattern->literal_kind = PatternLiteralKind::Float;
+      pattern->float_value = token.float_value;
+      break;
+    case TokenKind::CharLiteral:
+      expression = make_unique<CharLiteralExpr>(token.location, token.char_value);
+      pattern->literal_kind = PatternLiteralKind::Char;
+      pattern->int_value = static_cast<long long>(token.char_value);
+      break;
+    case TokenKind::StringLiteral:
+      expression = make_unique<StringLiteralExpr>(token.location, token.string_value);
+      pattern->literal_kind = PatternLiteralKind::String;
+      pattern->string_value = token.string_value;
+      break;
+    case TokenKind::KwTrue:
+      expression = make_unique<BoolLiteralExpr>(token.location, true);
+      pattern->literal_kind = PatternLiteralKind::Bool;
+      pattern->bool_value = true;
+      break;
+    case TokenKind::KwFalse:
+      expression = make_unique<BoolLiteralExpr>(token.location, false);
+      pattern->literal_kind = PatternLiteralKind::Bool;
+      pattern->bool_value = false;
+      break;
+    default:
+      error_at(token, diag::kExpectedToken, "expected a literal pattern");
+      expression = make_unique<IntegerLiteralExpr>(token.location, 0);
+      break;
+  }
+  pattern->literal_expr = move(expression);
+  return pattern;
+}
+
+PatternPtr Parser::parse_pattern_range_endpoint() {
+  if (check(TokenKind::Minus) || check(TokenKind::Plus)) {
+    const Token sign = advance();
+    if (check(TokenKind::IntegerLiteral) || check(TokenKind::FloatLiteral)) {
+      PatternPtr endpoint = parse_pattern_literal();
+      endpoint->literal_expr = make_unique<UnaryExpr>(
+          sign.location,
+          sign.kind == TokenKind::Minus ? UnaryOp::Negate : UnaryOp::Plus,
+          move(endpoint->literal_expr));
+      if (endpoint->literal_kind == PatternLiteralKind::Integer)
+        endpoint->int_value = sign.kind == TokenKind::Minus ? -endpoint->int_value
+                                                            : endpoint->int_value;
+      if (endpoint->literal_kind == PatternLiteralKind::Float)
+        endpoint->float_value = sign.kind == TokenKind::Minus
+                                    ? -endpoint->float_value
+                                    : endpoint->float_value;
+      endpoint->location = sign.location;
+      return endpoint;
+    }
+    error_at(peek(), diag::kExpectedToken,
+             "expected a literal after the range bound sign");
+    return make_unique<Pattern>(PatternKind::Literal, sign.location);
+  }
+  if (check(TokenKind::IntegerLiteral) || check(TokenKind::FloatLiteral) ||
+      check(TokenKind::CharLiteral)) {
+    return parse_pattern_literal();
+  }
+  if (check(TokenKind::Identifier) && peek().text != "_") {
+    const Token name = advance();
+    auto binding = make_unique<Pattern>(PatternKind::Binding, name.location);
+    binding->binding.name = name.text;
+    binding->binding.location = name.location;
+    return binding;
+  }
+  error_at(peek(), diag::kExpectedToken, "expected a range bound");
+  return make_unique<Pattern>(PatternKind::Literal, peek().location);
+}
+
+PatternPtr Parser::parse_pattern_atom() {
+  if (at_parse_depth_limit()) {
+    report_parse_depth_limit();
+    auto wildcard = make_unique<Pattern>(PatternKind::Wildcard, peek().location);
+    if (!check(TokenKind::EndOfFile)) advance();
+    return wildcard;
+  }
+  DepthGuard depth_guard(*this);
+
+  auto finish_with_range = [&](PatternPtr pattern) -> PatternPtr {
+    if (!check(TokenKind::DotDot) && !check(TokenKind::DotDotEqual)) return pattern;
+    const bool inclusive = check(TokenKind::DotDotEqual);
+    advance();
+    PatternPtr upper = parse_pattern_range_endpoint();
+    auto range = make_unique<Pattern>(PatternKind::Range, pattern->location);
+    range->range_inclusive = inclusive;
+    range->range_lower = move(pattern);
+    range->range_upper = move(upper);
+    return range;
+  };
+
+  if (check(TokenKind::DotDot)) {
+    const Token dots = advance();
+    return make_unique<Pattern>(PatternKind::Rest, dots.location);
+  }
+
+  if (check(TokenKind::LParen)) {
+    const Token open = advance();
+    if (match(TokenKind::RParen)) {
+      return make_unique<Pattern>(PatternKind::Tuple, open.location);
+    }
+    vector<PatternPtr> elements;
+    bool saw_comma = false;
+    while (!check(TokenKind::RParen) && !check(TokenKind::EndOfFile)) {
+      elements.push_back(parse_pattern());
+      if (!match(TokenKind::Comma)) break;
+      saw_comma = true;
+    }
+    expect(TokenKind::RParen, "to close tuple pattern");
+    if (elements.size() == 1 && !saw_comma) return finish_with_range(move(elements[0]));
+    auto tuple = make_unique<Pattern>(PatternKind::Tuple, open.location);
+    tuple->elements = move(elements);
+    return finish_with_range(move(tuple));
+  }
+
+  if (check(TokenKind::LBracket)) {
+    const Token open = advance();
+    auto array = make_unique<Pattern>(PatternKind::Array, open.location);
+    while (!check(TokenKind::RBracket) && !check(TokenKind::EndOfFile)) {
+      if (check(TokenKind::DotDot)) {
+        const Token dots = advance();
+        array->has_rest = true;
+        array->rest_index = array->elements.size();
+        array->elements.push_back(make_unique<Pattern>(PatternKind::Rest, dots.location));
+      } else {
+        array->elements.push_back(parse_pattern());
+      }
+      if (!match(TokenKind::Comma)) break;
+    }
+    expect(TokenKind::RBracket, "to close array pattern");
+    return finish_with_range(move(array));
+  }
+
+  if (check(TokenKind::IntegerLiteral) || check(TokenKind::FloatLiteral) ||
+      check(TokenKind::CharLiteral) || check(TokenKind::StringLiteral) ||
+      check(TokenKind::KwTrue) || check(TokenKind::KwFalse)) {
+    return finish_with_range(parse_pattern_literal());
+  }
+
+  if (check(TokenKind::Minus) || check(TokenKind::Plus)) {
+    const Token sign = advance();
+    if (!check(TokenKind::IntegerLiteral) && !check(TokenKind::FloatLiteral)) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected a numeric literal after '" + sign.text + "' in a pattern");
+      return make_unique<Pattern>(PatternKind::Wildcard, sign.location);
+    }
+    PatternPtr literal = parse_pattern_literal();
+    literal->literal_expr = make_unique<UnaryExpr>(
+        sign.location,
+        sign.kind == TokenKind::Minus ? UnaryOp::Negate : UnaryOp::Plus,
+        move(literal->literal_expr));
+    if (literal->literal_kind == PatternLiteralKind::Integer)
+      literal->int_value = sign.kind == TokenKind::Minus ? -literal->int_value
+                                                         : literal->int_value;
+    if (literal->literal_kind == PatternLiteralKind::Float)
+      literal->float_value = sign.kind == TokenKind::Minus ? -literal->float_value
+                                                           : literal->float_value;
+    literal->location = sign.location;
+    return finish_with_range(move(literal));
+  }
+
+  if (check(TokenKind::Identifier)) {
+    // `_` is the wildcard unless it is explicitly being bound with `@`.
+    if (peek().text == "_" && peek(1).kind != TokenKind::At) {
+      const Token underscore = advance();
+      return finish_with_range(
+          make_unique<Pattern>(PatternKind::Wildcard, underscore.location));
+    }
+
+    // `name @ subpattern`.
+    if (peek(1).kind == TokenKind::At) {
+      const Token name = advance();
+      advance();  // '@'
+      auto binding = make_unique<Pattern>(PatternKind::Binding, name.location);
+      binding->binding.name = name.text;
+      binding->binding.location = name.location;
+      if (check(TokenKind::DotDot) || check(TokenKind::DotDotEqual)) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a pattern after '@', not a range");
+        return binding;
+      }
+      binding->subpattern = parse_pattern_atom();
+      return finish_with_range(move(binding));
+    }
+
+    // `Type name`: an explicit payload/destructuring binding annotation. Only
+    // accept it when the token after the type and name can end a pattern, so
+    // `Option<int>.Some(x)` and `Option<int> { ... }` are not misread.
+    const std::size_t after_type = skip_type_tokens(0);
+    if (after_type > 0 && peek(after_type).kind == TokenKind::Identifier &&
+        pattern_can_end_before(peek(after_type + 1).kind)) {
+      Type declared = parse_type_annotation();
+      const Token name = advance();
+      auto binding = make_unique<Pattern>(PatternKind::Binding, name.location);
+      binding->binding.type = declared;
+      binding->binding.has_explicit_type = true;
+      binding->binding.name = name.text;
+      binding->binding.location = name.location;
+      return finish_with_range(move(binding));
+    }
+
+    // A path that names a variant, a struct, or a constant label.
+    const Token first = advance();
+    vector<string> segments{first.text};
+    vector<Type> type_arguments;
+    bool has_type_arguments = false;
+    while (true) {
+      if (check(TokenKind::Less)) {
+        type_arguments = parse_generic_type_arguments();
+        has_type_arguments = true;
+        continue;
+      }
+      if (check(TokenKind::Dot) && peek(1).kind == TokenKind::Identifier) {
+        advance();  // '.'
+        segments.push_back(advance().text);
+        continue;
+      }
+      break;
+    }
+
+    if (check(TokenKind::LParen)) {
+      advance();  // '('
+      auto variant = make_unique<Pattern>(PatternKind::Variant, first.location);
+      variant->pattern_variant_name = segments.back();
+      for (std::size_t i = 0; i + 1 < segments.size(); ++i) {
+        if (!variant->pattern_enum_name.empty()) variant->pattern_enum_name += ".";
+        variant->pattern_enum_name += segments[i];
+      }
+      if (has_type_arguments) variant->pattern_type_args = move(type_arguments);
+      variant->has_parens = true;
+      if (!check(TokenKind::RParen)) {
+        while (true) {
+          if (check(TokenKind::RParen)) break;
+          variant->elements.push_back(parse_pattern());
+          if (!match(TokenKind::Comma)) break;
+        }
+      }
+      expect(TokenKind::RParen, "to close variant pattern payload");
+      return finish_with_range(move(variant));
+    }
+
+    if (check(TokenKind::LBrace)) {
+      advance();  // '{'
+      auto structure = make_unique<Pattern>(PatternKind::Struct, first.location);
+      for (const string& segment : segments) {
+        if (!structure->struct_name.empty()) structure->struct_name += ".";
+        structure->struct_name += segment;
+      }
+      if (has_type_arguments) structure->pattern_type_args = move(type_arguments);
+      while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
+        if (check(TokenKind::DotDot)) {
+          advance();
+          structure->has_rest = true;
+          structure->rest_index = structure->fields.size();
+          match(TokenKind::Comma);
+          continue;
+        }
+        const Token field_name =
+            expect(TokenKind::Identifier, "struct field name in pattern");
+        PatternField field;
+        field.name = field_name.text;
+        field.location = field_name.location;
+        if (match(TokenKind::Colon)) {
+          field.pattern = parse_pattern();
+        } else {
+          auto shorthand = make_unique<Pattern>(PatternKind::Binding, field_name.location);
+          shorthand->binding.name = field_name.text;
+          shorthand->binding.location = field_name.location;
+          field.pattern = move(shorthand);
+        }
+        structure->fields.push_back(move(field));
+        if (!match(TokenKind::Comma)) break;
+      }
+      expect(TokenKind::RBrace, "to close struct pattern");
+      return finish_with_range(move(structure));
+    }
+
+    if (segments.size() == 1 && !has_type_arguments) {
+      auto binding = make_unique<Pattern>(PatternKind::Binding, first.location);
+      binding->binding.name = first.text;
+      binding->binding.location = first.location;
+      return finish_with_range(move(binding));
+    }
+    if (has_type_arguments && segments.size() == 1) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected '(' or '{' after generic pattern type '" + first.text + "'");
+      return make_unique<Pattern>(PatternKind::Wildcard, first.location);
+    }
+
+    // A dotted path without a payload is a constant/enumerator/unit-variant
+    // label. Build the same expression shape the expression parser produces so
+    // Sema can resolve and fold it through its ordinary constant path.
+    ExprPtr expression;
+    if (has_type_arguments) {
+      string generic_base;
+      for (std::size_t i = 0; i + 1 < segments.size(); ++i) {
+        if (!generic_base.empty()) generic_base += ".";
+        generic_base += segments[i];
+      }
+      expression = make_unique<MemberAccessExpr>(
+          first.location,
+          make_unique<NameExpr>(first.location, generic_base), segments.back());
+      static_cast<MemberAccessExpr&>(*expression).set_type_arguments(move(type_arguments));
+    } else {
+      expression = make_unique<NameExpr>(first.location, segments[0]);
+      for (std::size_t i = 1; i < segments.size(); ++i) {
+        expression = make_unique<MemberAccessExpr>(
+            first.location, move(expression), segments[i]);
+      }
+    }
+    auto literal = make_unique<Pattern>(PatternKind::Literal, first.location);
+    literal->literal_expr = move(expression);
+    return finish_with_range(move(literal));
+  }
+
+  error_at(peek(), diag::kExpectedToken,
+           "expected a pattern, found " + describe_token(peek()));
+  auto placeholder = make_unique<Pattern>(PatternKind::Wildcard, peek().location);
+  if (!check(TokenKind::EndOfFile)) advance();
+  return placeholder;
+}
+
+PatternPtr Parser::parse_pattern_or() {
+  PatternPtr first = parse_pattern_atom();
+  if (!check(TokenKind::Pipe)) return first;
+  auto alternation = make_unique<Pattern>(PatternKind::Or, first->location);
+  alternation->elements.push_back(move(first));
+  while (match(TokenKind::Pipe)) {
+    alternation->elements.push_back(parse_pattern_atom());
+  }
+  return alternation;
+}
+
+PatternPtr Parser::parse_pattern() {
+  if (at_parse_depth_limit()) {
+    report_parse_depth_limit();
+    return make_unique<Pattern>(PatternKind::Wildcard, peek().location);
+  }
+  DepthGuard depth_guard(*this);
+  return parse_pattern_or();
+}
+
 StmtPtr Parser::parse_destructuring() {
   const Token kw = advance();
   const BindingKind binding = kw.kind == TokenKind::KwLet ? BindingKind::Let : BindingKind::Var;
-  const bool is_paren = match(TokenKind::LParen);
-  if (!is_paren) expect(TokenKind::LBracket, "for destructuring");
-
-  vector<string> names;
-  do {
-    if (is_paren && check(TokenKind::RParen)) break;
-    if (!is_paren && check(TokenKind::RBracket)) break;
-    if (!check(TokenKind::Identifier)) {
-      error_at(peek(), diag::kExpectedToken, "expected variable name in destructuring pattern");
-      synchronize();
-      return nullptr;
-    }
-    names.push_back(advance().text);
-  } while (match(TokenKind::Comma));
-
-  if (is_paren) expect(TokenKind::RParen, "to close destructuring pattern");
-  else expect(TokenKind::RBracket, "to close destructuring pattern");
-
+  PatternPtr pattern = parse_pattern();
   expect(TokenKind::Equal, "before destructuring initializer");
   ExprPtr value = parse_expression();
   expect(TokenKind::Semicolon, "after destructuring statement");
-  return make_unique<DestructuringStmt>(kw.location, binding, move(names), move(value));
+  return make_unique<DestructuringStmt>(kw.location, binding, move(pattern), move(value));
 }
 
 bool Parser::starts_type_first_declaration() const {
@@ -4034,59 +4418,20 @@ ExprPtr Parser::parse_match() {
 }
 
 bool Parser::parse_match_arm(MatchArm& arm) {
-  if (check(TokenKind::Identifier) && peek().text == "_") {
-    // `_` selects whatever the arms before it did not. It never binds.
-    const Token underscore = advance();
-    arm.is_wildcard = true;
-    arm.pattern_location = underscore.location;
-  } else if (check(TokenKind::Identifier)) {
-    arm.is_variant_pattern = true;
-    const Token first = advance();
-    arm.pattern_location = first.location;
-    vector<string> parts{first.text};
-    if (check(TokenKind::Less)) arm.pattern_type_args = parse_generic_type_arguments();
-    while (check(TokenKind::Dot) && peek(1).kind == TokenKind::Identifier) {
-      advance();  // '.'
-      parts.push_back(advance().text);
-    }
-    // The last name is the variant; everything before it names the enum, so a
-    // bare `Some(value)` is looked up against the subject's own type.
-    arm.pattern_variant_name = parts.back();
-    for (size_t i = 0; i + 1 < parts.size(); ++i) {
-      if (!arm.pattern_enum_name.empty()) arm.pattern_enum_name += ".";
-      arm.pattern_enum_name += parts[i];
-    }
-    if (match(TokenKind::LParen)) {
-      if (!check(TokenKind::RParen)) {
-        do {
-          if (check(TokenKind::RParen)) break;
-          MatchPatternBinding binding;
-          const size_t after_t = skip_type_tokens(0);
-          if (after_t > 0 && peek(after_t).kind == TokenKind::Identifier &&
-              (peek(after_t + 1).kind == TokenKind::Comma ||
-               peek(after_t + 1).kind == TokenKind::RParen)) {
-            binding.type = parse_type_annotation();
-            binding.has_explicit_type = true;
-            const Token name_tok = advance();
-            binding.name = name_tok.text;
-            binding.location = name_tok.location;
-          } else if (check(TokenKind::Identifier)) {
-            const Token name_tok = advance();
-            binding.name = name_tok.text;
-            binding.location = name_tok.location;
-          } else {
-            error_at(peek(), diag::kExpectedToken,
-                     "expected a binding name in the 'match' pattern");
-            break;
-          }
-          arm.pattern_bindings.push_back(move(binding));
-        } while (match(TokenKind::Comma));
-      }
-      expect(TokenKind::RParen, "to close the 'match' pattern bindings");
-    }
-  } else {
-    arm.label = parse_expression();
+  const std::size_t pattern_start = position_;
+  PatternPtr pattern = parse_pattern();
+  // Legacy constant labels allowed arbitrary constant expressions (which Sema
+  // later rejected if they were not constant). If the parsed pattern is not
+  // followed by an arm delimiter, re-read the tokens as an expression label.
+  if (!check(TokenKind::KwIf) && !check(TokenKind::FatArrow)) {
+    position_ = pattern_start;
+    ExprPtr label = parse_expression();
+    auto literal = make_unique<Pattern>(PatternKind::Literal, label->location());
+    literal->literal_expr = move(label);
+    pattern = move(literal);
   }
+  arm.pattern_location = pattern->location;
+  arm.pattern = move(pattern);
 
   // The guard runs after the pattern matched and its bindings are in scope, so it
   // can read the payload the pattern just bound.
@@ -4131,104 +4476,31 @@ bool Parser::parse_switch_arm(SwitchCase& arm, bool& seen_default) {
       error_at(previous(), diag::kUnexpectedToken,
                "this 'switch' already has a 'default' arm");
     seen_default = true;
+    arm.is_default = true;
     expect(TokenKind::Colon, "after 'default'");
   } else if (match(TokenKind::KwCase)) {
-    auto is_adt_pattern_ahead = [&](size_t& out_dot_parts, bool& out_has_generics) {
-      if (peek().kind != TokenKind::Identifier) return false;
-      size_t pos = 1;
-      size_t dots = 0;
-      while (peek(pos).kind == TokenKind::Dot &&
-             peek(pos + 1).kind == TokenKind::Identifier) {
-        if (peek(pos + 2).kind == TokenKind::LParen) {
-          out_dot_parts = dots;
-          out_has_generics = false;
-          return true;
-        }
-        ++dots;
-        pos += 2;
-      }
-      if (peek(pos).kind == TokenKind::Less) {
-        int depth = 0;
-        size_t scan = pos;
-        while (true) {
-          const TokenKind k = peek(scan).kind;
-          if (k == TokenKind::EndOfFile || k == TokenKind::Colon ||
-              k == TokenKind::LBrace || k == TokenKind::Semicolon)
-            return false;
-          if (k == TokenKind::Less) ++depth;
-          else if (k == TokenKind::Greater) --depth;
-          else if (k == TokenKind::GreaterGreater) {
-            depth -= 2;
-            if (depth < 0) return false;
-          }
-          ++scan;
-          if (depth == 0) break;
-        }
-        if (peek(scan).kind == TokenKind::Dot &&
-            peek(scan + 1).kind == TokenKind::Identifier &&
-            peek(scan + 2).kind == TokenKind::LParen) {
-          out_dot_parts = dots;
-          out_has_generics = true;
-          return true;
-        }
-      }
-      return false;
-    };
-
-    size_t pattern_dots = 0;
-    bool pattern_has_generics = false;
     if (check(TokenKind::Colon)) {
-      error_at(peek(), diag::kExpectedToken, "expected a value after 'case'");
-    } else if (is_adt_pattern_ahead(pattern_dots, pattern_has_generics)) {
-      arm.is_adt_pattern = true;
-      const Token first_ident = advance();
-      arm.pattern_location = first_ident.location;
-      arm.pattern_enum_name = first_ident.text;
-      for (size_t i = 0; i < pattern_dots; ++i) {
-        advance();  // '.'
-        arm.pattern_enum_name += "." + advance().text;
-      }
-      if (pattern_has_generics) {
-        arm.pattern_type_args = parse_generic_type_arguments();
-      }
-      expect(TokenKind::Dot, "before variant name in 'case' pattern");
-      const Token variant_tok = expect(TokenKind::Identifier, "variant name in 'case' pattern");
-      arm.pattern_variant_name = variant_tok.text;
-      expect(TokenKind::LParen, "after variant name in 'case' pattern");
-      if (!check(TokenKind::RParen)) {
-        do {
-          if (check(TokenKind::RParen)) break;
-          SwitchPatternBinding binding;
-          const size_t after_t = skip_type_tokens(0);
-          if (after_t > 0 && peek(after_t).kind == TokenKind::Identifier &&
-              (peek(after_t + 1).kind == TokenKind::Comma ||
-               peek(after_t + 1).kind == TokenKind::RParen)) {
-            binding.type = parse_type_annotation();
-            binding.has_explicit_type = true;
-            const Token name_tok = advance();
-            binding.name = name_tok.text;
-            binding.location = name_tok.location;
-          } else if (check(TokenKind::Identifier)) {
-            const Token name_tok = advance();
-            binding.name = name_tok.text;
-            binding.location = name_tok.location;
-          } else {
-            error_at(peek(), diag::kExpectedToken,
-                     "expected pattern binding name in 'case' pattern");
-            break;
-          }
-          arm.pattern_bindings.push_back(move(binding));
-        } while (match(TokenKind::Comma));
-      }
-      expect(TokenKind::RParen, "to close 'case' pattern bindings");
+      error_at(peek(), diag::kExpectedToken, "expected a pattern after 'case'");
     } else {
-      // The case label ends at the `:` this arm's expect reads below, so a `?`
-      // inside the label may not consume that colon as a conditional.
-      open_expression_colons_.push_back(delimiter_depth_);
-      arm.label = parse_expression();
-      open_expression_colons_.pop_back();
+      const std::size_t pattern_start = position_;
+      PatternPtr pattern = parse_pattern();
+      // A legacy constant expression label (for example `case step()? + 1:`)
+      // was parsed as an expression and checked for constness by Sema. When the
+      // pattern parse stops before the arm's `:` or `if`, re-read it that way.
+      if (!check(TokenKind::Colon) && !check(TokenKind::KwIf)) {
+        position_ = pattern_start;
+        open_expression_colons_.push_back(delimiter_depth_);
+        ExprPtr label = parse_expression();
+        open_expression_colons_.pop_back();
+        auto literal = make_unique<Pattern>(PatternKind::Literal, label->location());
+        literal->literal_expr = move(label);
+        pattern = move(literal);
+      }
+      arm.pattern_location = pattern->location;
+      arm.pattern = move(pattern);
+      if (match(TokenKind::KwIf)) arm.guard = parse_expression();
     }
-    expect(TokenKind::Colon, "after the 'case' value");
+    expect(TokenKind::Colon, "after the 'case' pattern");
   } else {
     error_at(peek(), diag::kExpectedToken,
              "expected 'case' or 'default' in the 'switch' body, found " +

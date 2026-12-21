@@ -91,6 +91,12 @@ class Parser {
   StmtPtr parse_goto();
   StmtPtr parse_label();
   StmtPtr parse_destructuring();
+  // Recursive patterns shared by `switch`, `match`, `is`, and destructuring.
+  PatternPtr parse_pattern();
+  PatternPtr parse_pattern_or();
+  PatternPtr parse_pattern_atom();
+  PatternPtr parse_pattern_literal();
+  PatternPtr parse_pattern_range_endpoint();
   StmtPtr parse_assignment_or_expression();
   StmtPtr parse_if();
   StmtPtr parse_while();
