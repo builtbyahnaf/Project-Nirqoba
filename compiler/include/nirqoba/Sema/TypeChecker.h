@@ -398,6 +398,46 @@ class TypeChecker {
   Type check_readonly_working_call(CallExpr& call, Symbol* receiver);
   bool checking_readonly_initializer_ = false;
   void check_destructuring(DestructuringStmt& statement);
+  // Shared recursive pattern checker: one route for `switch`, `match`, `is`,
+  // and destructuring so nested patterns, bindings, ownership, and diagnostics
+  // agree across every construct that consumes a Pattern tree.
+  struct PatternCheckContext {
+    std::string construct;
+    bool consuming = false;
+    bool irrefutable_only = false;
+    BindingKind binding_kind = BindingKind::Let;
+    std::vector<Symbol>* bindings = nullptr;
+    std::unordered_set<std::string> names;
+    bool had_error = false;
+  };
+  void check_pattern(Pattern& pattern, const Type& expected,
+                     PatternCheckContext& context);
+  // Declares every binding under a pattern as Error so a rejected pattern does
+  // not cascade into undeclared-name diagnostics in the arm or initializer.
+  void declare_pattern_bindings_as_error(Pattern& pattern,
+                                         PatternCheckContext& context);
+  void add_pattern_binding(Pattern& pattern, const Type& type,
+                           PatternCheckContext& context,
+                           bool take_ownership = true);
+  void check_pattern_literal(Pattern& pattern, const Type& expected,
+                             PatternCheckContext& context);
+  void check_pattern_variant(Pattern& pattern, const Type& expected,
+                             PatternCheckContext& context);
+  void check_pattern_struct(Pattern& pattern, const Type& expected,
+                            PatternCheckContext& context);
+  void check_pattern_range(Pattern& pattern, const Type& expected,
+                           PatternCheckContext& context);
+  // Maranget-style usefulness over the recursive Pattern tree. `previous`
+  // holds the unguarded patterns that come before the queried one.
+  bool coverage_useful(
+      const std::vector<std::vector<const Pattern*>>& matrix,
+      const std::vector<const Pattern*>& query,
+      const std::vector<Type>& columns);
+  bool pattern_is_useful(const Pattern& pattern,
+                         const std::vector<const Pattern*>& previous,
+                         const Type& subject_type);
+  bool patterns_are_exhaustive(const std::vector<const Pattern*>& patterns,
+                               const Type& subject_type);
   void check_assignment(AssignmentStmt& assignment);
   void check_compound_assignment(CompoundAssignmentStmt& assignment);
   void check_if(IfStmt& statement);
