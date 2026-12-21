@@ -142,12 +142,75 @@ std::vector<SwitchPatternBinding> clone_bindings(
   return copy;
 }
 
+PatternPtr clone_pattern(const Pattern& source, const Substitution& substitution) {
+  auto copy = std::make_unique<Pattern>(source.kind, source.location);
+  copy->binding.type = clone_type(source.binding.type, substitution);
+  copy->binding.has_explicit_type = source.binding.has_explicit_type;
+  copy->binding.shorthand = source.binding.shorthand;
+  copy->binding.name = source.binding.name;
+  copy->binding.location = source.binding.location;
+  // The cleanup a binding installs is a Sema result; the fresh instance has not
+  // been checked yet, so the copy starts without one.
+  copy->binding.cleanup_callee.clear();
+  if (source.subpattern)
+    copy->subpattern = clone_pattern(*source.subpattern, substitution);
+  copy->literal_expr = source.literal_expr
+                           ? clone_expression(*source.literal_expr, substitution)
+                           : nullptr;
+  copy->literal_kind = source.literal_kind;
+  copy->int_value = source.int_value;
+  copy->float_value = source.float_value;
+  copy->bool_value = source.bool_value;
+  copy->string_value = source.string_value;
+  copy->enum_type_name = source.enum_type_name;
+  copy->enum_variant_name = source.enum_variant_name;
+  copy->resolved_adt_tag = source.resolved_adt_tag;
+  copy->resolved_enum_value = source.resolved_enum_value;
+  copy->label_key = source.label_key;
+  copy->resolved_type = clone_type(source.resolved_type, substitution);
+  copy->pattern_enum_name = source.pattern_enum_name;
+  copy->pattern_type_args.reserve(source.pattern_type_args.size());
+  for (const Type& argument : source.pattern_type_args)
+    copy->pattern_type_args.push_back(clone_type(argument, substitution));
+  copy->pattern_variant_name = source.pattern_variant_name;
+  copy->has_parens = source.has_parens;
+  copy->elements.reserve(source.elements.size());
+  for (const PatternPtr& element : source.elements)
+    copy->elements.push_back(element ? clone_pattern(*element, substitution) : nullptr);
+  copy->struct_name = source.struct_name;
+  copy->fields.reserve(source.fields.size());
+  for (const PatternField& field : source.fields) {
+    PatternField cloned;
+    cloned.name = field.name;
+    cloned.location = field.location;
+    cloned.pattern = field.pattern ? clone_pattern(*field.pattern, substitution)
+                                   : nullptr;
+    cloned.field_index = field.field_index;
+    copy->fields.push_back(std::move(cloned));
+  }
+  copy->has_rest = source.has_rest;
+  copy->rest_index = source.rest_index;
+  if (source.range_lower)
+    copy->range_lower = clone_pattern(*source.range_lower, substitution);
+  if (source.range_upper)
+    copy->range_upper = clone_pattern(*source.range_upper, substitution);
+  copy->range_inclusive = source.range_inclusive;
+  copy->range_low = source.range_low;
+  copy->range_high = source.range_high;
+  copy->resolved_field_index = source.resolved_field_index;
+  return copy;
+}
+
 std::vector<SwitchCase> clone_cases(const std::vector<SwitchCase>& source,
                                     const Substitution& substitution) {
   std::vector<SwitchCase> copy;
   copy.reserve(source.size());
   for (const SwitchCase& arm : source) {
     SwitchCase cloned;
+    cloned.pattern =
+        arm.pattern ? clone_pattern(*arm.pattern, substitution) : nullptr;
+    cloned.is_default = arm.is_default;
+    cloned.guard = arm.guard ? clone_expression(*arm.guard, substitution) : nullptr;
     cloned.label = arm.label ? clone_expression(*arm.label, substitution) : nullptr;
     cloned.is_adt_pattern = arm.is_adt_pattern;
     cloned.pattern_enum_name = arm.pattern_enum_name;
@@ -157,6 +220,7 @@ std::vector<SwitchCase> clone_cases(const std::vector<SwitchCase>& source,
     cloned.pattern_variant_name = arm.pattern_variant_name;
     cloned.pattern_location = arm.pattern_location;
     cloned.pattern_bindings = clone_bindings(arm.pattern_bindings, substitution);
+    cloned.resolved_adt_tag = arm.resolved_adt_tag;
     cloned.body = arm.body ? clone_block(*arm.body, substitution) : nullptr;
     copy.push_back(std::move(cloned));
   }
@@ -337,9 +401,13 @@ ExprPtr clone_expression(const Expr& source, const Substitution& substitution) {
     }
     case Expr::Kind::Is: {
       const auto& is = static_cast<const IsExpr&>(source);
-      return std::make_unique<IsExpr>(
+      auto copy = std::make_unique<IsExpr>(
           location, clone_expression(is.subject(), substitution), is.adt_name(),
           is.variant_name(), clone_bindings(is.bindings(), substitution));
+      if (is.pattern() != nullptr)
+        copy->pattern_ref() = clone_pattern(*is.pattern(), substitution);
+      copy->set_resolved_tag(is.resolved_tag());
+      return copy;
     }
     case Expr::Kind::Match: {
       const auto& match = static_cast<const MatchExpr&>(source);
@@ -347,6 +415,8 @@ ExprPtr clone_expression(const Expr& source, const Substitution& substitution) {
       arms.reserve(match.arms().size());
       for (const MatchArm& arm : match.arms()) {
         MatchArm copy;
+        copy.pattern =
+            arm.pattern ? clone_pattern(*arm.pattern, substitution) : nullptr;
         copy.is_wildcard = arm.is_wildcard;
         copy.is_variant_pattern = arm.is_variant_pattern;
         copy.pattern_enum_name = arm.pattern_enum_name;
@@ -420,6 +490,12 @@ StmtPtr clone_statement(const Stmt& source, const Substitution& substitution) {
     }
     case Stmt::Kind::Destructuring: {
       const auto& destructuring = static_cast<const DestructuringStmt&>(source);
+      if (destructuring.pattern_ptr() != nullptr) {
+        return std::make_unique<DestructuringStmt>(
+            location, destructuring.binding(),
+            clone_pattern(*destructuring.pattern_ptr(), substitution),
+            clone_expression(destructuring.value(), substitution));
+      }
       return std::make_unique<DestructuringStmt>(
           location, destructuring.binding(), destructuring.names(),
           clone_expression(destructuring.value(), substitution));
