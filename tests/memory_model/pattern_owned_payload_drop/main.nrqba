@@ -1,0 +1,97 @@
+// Pattern matching over ADTs that own resources must preserve the ownership
+// contract while destructuring: a matching arm owns its payload bindings and
+// releases them when the arm ends, a failed guard leaves the subject intact for
+// the next arm, wildcard and default arms release the consumed subject, and a
+// borrowed `is` test reads nested payloads without moving or dropping the owner.
+enum Holder {
+    Pair((string_owned, string_owned)),
+    One(string_owned),
+    Empty
+}
+
+struct Wrapped {
+    Holder holder;
+    int tag;
+}
+
+void function loop_match() {
+    var int i = 0;
+    while (i < 3) {
+        let Holder h = Holder.Pair(("a" + string.from_int(i), "bb" + string.from_int(i)));
+        let int total = match h {
+            Holder.Pair((first, second)) => first.length + second.length,
+            Holder.One(text) => text.length,
+            Holder.Empty => 0
+        };
+        print(total);
+        i = i + 1;
+    }
+    print(file.text_live_count());
+}
+
+void function switch_tuple() {
+    let Holder h = Holder.Pair(("sw" + "1", "sw" + "2"));
+    switch (h) {
+        case Holder.Pair((a, b)): { print(a.length + b.length); }
+        case Holder.One(text): { print(text.length); }
+        case Holder.Empty: { print(0); }
+    }
+    print(file.text_live_count());
+}
+
+void function wildcard_release() {
+    let Wrapped w = Wrapped { holder: Holder.One("keep" + "-text"), tag: 9 };
+    let int len = match w {
+        Wrapped { holder: Holder.One(text), .. } => text.length,
+        Wrapped { holder: _, .. } => 0
+    };
+    print(len);
+    print(file.text_live_count());
+
+    let Holder ignored = Holder.One("unclaimed" + "-text");
+    let int flag = match ignored {
+        Holder.Empty => 0,
+        _ => 1
+    };
+    print(flag);
+    print(file.text_live_count());
+}
+
+void function guard_fallthrough() {
+    let Holder h = Holder.One("guard" + "-text");
+    let int len = match h {
+        Holder.One(text) if text.length > 100 => 0,
+        Holder.One(text) => text.length,
+        _ => 0
+    };
+    print(len);
+    print(file.text_live_count());
+
+    let Holder s = Holder.One("switch" + "-text");
+    switch (s) {
+        case Holder.One(text) if text.length > 100: { print(0); }
+        case Holder.One(text): { print(text.length); }
+        default: { print(0); }
+    }
+    print(file.text_live_count());
+}
+
+void function borrowed_is() {
+    let Holder h = Holder.Pair(("left" + "-x", "right" + "-y"));
+    if (h is Holder.Pair((first, second))) {
+        print(first.length + second.length);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    print(h is Holder.One(_));
+}
+
+int function main() {
+    loop_match();
+    switch_tuple();
+    wildcard_release();
+    guard_fallthrough();
+    borrowed_is();
+    print(file.text_live_count());
+    return 0;
+}
