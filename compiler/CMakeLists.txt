@@ -158,6 +158,18 @@ if(NOT WIN32)
   endif()
 endif()
 
+# Official LLVM/MLIR SDK builds (including the Linux 23.1.4 SDK) disable RTTI.
+# Translation units that derive from LLVM/MLIR polymorphic bases must match that
+# setting or their vtables reference typeinfo symbols absent from the SDK.
+if(NOT LLVM_ENABLE_RTTI AND NOT MSVC)
+  set_source_files_properties(
+    lib/Lowering/NrqDialect.cpp
+    lib/Lowering/NrqToLLVMPass.cpp
+    lib/Lowering/PassPipeline.cpp
+    lib/Backend/Optimization.cpp
+    PROPERTIES COMPILE_OPTIONS "-fno-rtti")
+endif()
+
 set_property(TARGET nirqoba_compiler_lib PROPERTY CXX_STANDARD 20)
 set_property(TARGET nirqoba_compiler_lib PROPERTY CXX_STANDARD_REQUIRED ON)
 if(NOT WIN32)
