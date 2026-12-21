@@ -1,16 +1,15 @@
-// POSIX network runtime for Nirqoba standard modules.
+// Linux POSIX network runtime for Nirqoba standard modules.
 //
-// Implements the portable C ABI in `nirqoba/runtime/net.h` with POSIX sockets
-// and the legacy `nrq_socket_*` resource ABI. TLS is not implemented in this
-// backend: `nrq_tls_supported()` returns 0 and every TLS entry point reports
-// `NRQ_NET_ERR_UNSUPPORTED`. The file is written for Linux and macOS and has
-// not been compiled on this Windows-only build host.
+// Implements DNS resolution, TCP clients/listeners, UDP sockets and the legacy
+// `nrq_socket_*` resource ABI from `nirqoba/runtime/net.h` with POSIX sockets.
+// Verified TLS lives in `tls_openssl.cpp`; macOS is not implemented.
 
 #ifndef _WIN32
 #  ifndef _POSIX_C_SOURCE
 #    define _POSIX_C_SOURCE 200809L
 #  endif
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
@@ -192,7 +191,7 @@ int32_t send_all_fd(int fd, const uint8_t* data, size_t length,
 
 struct StreamResource {
   explicit StreamResource(int value) : fd(value) {}
-  int fd = -1;
+  std::atomic<int> fd{-1};
   std::atomic<bool> closed{false};
   std::mutex send_mutex;
   std::mutex receive_mutex;
@@ -200,7 +199,7 @@ struct StreamResource {
 
 struct ListenerResource {
   explicit ListenerResource(int value) : fd(value) {}
-  int fd = -1;
+  std::atomic<int> fd{-1};
   std::atomic<bool> closed{false};
   std::mutex accept_mutex;
 };
@@ -208,7 +207,7 @@ struct ListenerResource {
 struct UdpResource {
   explicit UdpResource(int value, int32_t net_family)
       : fd(value), family(net_family) {}
-  int fd = -1;
+  std::atomic<int> fd{-1};
   int32_t family = 4;
   std::atomic<bool> closed{false};
   std::mutex send_mutex;
@@ -240,33 +239,32 @@ std::shared_ptr<UdpResource> find_udp(void* token) {
 
 void close_stream_shared(const std::shared_ptr<StreamResource>& resource) {
   if (!resource) return;
-  resource->closed.store(true);
-  if (resource->fd >= 0) ::shutdown(resource->fd, SHUT_RDWR);
+  if (resource->closed.exchange(true)) return;
+  const int fd = resource->fd.load();
+  // Wake a thread blocked in poll() before waiting for the I/O locks so close
+  // cannot deadlock against an infinite-timeout read or write.
+  if (fd >= 0) ::shutdown(fd, SHUT_RDWR);
   std::scoped_lock lock(resource->send_mutex, resource->receive_mutex);
-  if (resource->fd >= 0) {
-    close_fd(resource->fd);
-    resource->fd = -1;
-  }
+  const int current = resource->fd.exchange(-1);
+  close_fd(current);
 }
 
 void close_listener_shared(const std::shared_ptr<ListenerResource>& resource) {
   if (!resource) return;
-  resource->closed.store(true);
+  if (resource->closed.exchange(true)) return;
+  const int fd = resource->fd.load();
+  if (fd >= 0) ::shutdown(fd, SHUT_RDWR);
   std::lock_guard<std::mutex> lock(resource->accept_mutex);
-  if (resource->fd >= 0) {
-    close_fd(resource->fd);
-    resource->fd = -1;
-  }
+  const int current = resource->fd.exchange(-1);
+  close_fd(current);
 }
 
 void close_udp_shared(const std::shared_ptr<UdpResource>& resource) {
   if (!resource) return;
-  resource->closed.store(true);
+  if (resource->closed.exchange(true)) return;
   std::scoped_lock lock(resource->send_mutex, resource->receive_mutex);
-  if (resource->fd >= 0) {
-    close_fd(resource->fd);
-    resource->fd = -1;
-  }
+  const int current = resource->fd.exchange(-1);
+  close_fd(current);
 }
 
 std::string service_text(uint16_t port) {
@@ -416,15 +414,20 @@ int32_t nrq_net_tcp_read(void* handle, void* buffer, int32_t capacity,
     const int32_t wait_status =
         wait_fd(resource->fd, POLLIN, deadline, out_detail);
     if (wait_status != NRQ_NET_OK) return wait_status;
+    if (resource->closed.load()) return NRQ_NET_ERR_CLOSED;
     const ssize_t received = ::recv(
         resource->fd, buffer,
         static_cast<size_t>(std::min<int32_t>(capacity, INT_MAX)), 0);
     if (received < 0) {
+      if (resource->closed.load()) return NRQ_NET_ERR_CLOSED;
       if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
       if (out_detail) *out_detail = errno;
       return status_from_errno(errno, false);
     }
-    if (received == 0) return NRQ_NET_OK;
+    if (received == 0) {
+      if (resource->closed.load()) return NRQ_NET_ERR_CLOSED;
+      return NRQ_NET_OK;
+    }
     if (out_count) *out_count = static_cast<int32_t>(received);
     return NRQ_NET_OK;
   }
@@ -556,9 +559,14 @@ int32_t nrq_net_tcp_accept(void* listener, int32_t timeout_ms,
     const int32_t wait_status =
         wait_fd(resource->fd, POLLIN, deadline, out_detail);
     if (wait_status != NRQ_NET_OK) return wait_status;
+    if (resource->closed.load()) return NRQ_NET_ERR_CLOSED;
     const int accepted = ::accept(resource->fd, nullptr, nullptr);
     if (accepted < 0) {
-      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+      if (resource->closed.load()) return NRQ_NET_ERR_CLOSED;
+      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+        continue;
+      }
+      if (resource->closed.load()) return NRQ_NET_ERR_CLOSED;
       if (out_detail) *out_detail = errno;
       return NRQ_NET_ERR_ACCEPT;
     }
@@ -680,8 +688,9 @@ int32_t nrq_net_udp_send_to(void* handle, const char* host, uint16_t port,
   std::lock_guard<std::mutex> lock(resource->send_mutex);
   if (resource->closed.load() || resource->fd < 0) return NRQ_NET_ERR_CLOSED;
   addrinfo hints{};
-  hints.ai_family = AF_UNSPEC;
+  hints.ai_family = resource->family == 6 ? AF_INET6 : AF_INET;
   hints.ai_socktype = SOCK_DGRAM;
+  hints.ai_protocol = IPPROTO_UDP;
   const std::string service = service_text(port);
   addrinfo* results = nullptr;
   const int lookup =
@@ -696,45 +705,36 @@ int32_t nrq_net_udp_send_to(void* handle, const char* host, uint16_t port,
   const int send_flags = 0;
 #endif
   const Deadline deadline = make_deadline(timeout_ms);
-  int32_t result_status = NRQ_NET_ERR_CONNECT;
-  int32_t detail = 0;
-  for (addrinfo* item = results; item != nullptr; item = item->ai_next) {
-    if (item->ai_family != (resource->family == 6 ? AF_INET6 : AF_INET)) {
-      if (resource->family == 6 && item->ai_family == AF_INET) {
-        // An IPv6 socket can reach IPv4-mapped addresses only when the host
-        // supplies them; skip unmatched families instead of guessing.
-      }
-      continue;
-    }
-    while (true) {
-      const int32_t wait_status = wait_fd(resource->fd, POLLOUT, deadline,
-                                          &detail);
-      if (wait_status != NRQ_NET_OK) {
-        result_status = wait_status;
-        break;
-      }
-      const ssize_t sent =
-          ::sendto(resource->fd, data, static_cast<size_t>(length),
-                   send_flags, item->ai_addr, item->ai_addrlen);
-      if (sent < 0) {
-        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
-        detail = errno;
-        result_status = status_from_errno(errno, false);
-        break;
-      }
-      if (out_sent) *out_sent = static_cast<int32_t>(sent);
-      result_status = NRQ_NET_OK;
+  int32_t status = NRQ_NET_OK;
+  while (true) {
+    const int32_t wait_status = wait_fd(resource->fd, POLLOUT, deadline,
+                                        out_detail);
+    if (wait_status != NRQ_NET_OK) {
+      status = wait_status;
       break;
     }
-    if (result_status == NRQ_NET_OK) break;
+    if (resource->closed.load()) {
+      status = NRQ_NET_ERR_CLOSED;
+      break;
+    }
+    const ssize_t sent =
+        ::sendto(resource->fd, data, static_cast<size_t>(length),
+                 send_flags, results->ai_addr, results->ai_addrlen);
+    if (sent < 0) {
+      if (resource->closed.load()) {
+        status = NRQ_NET_ERR_CLOSED;
+        break;
+      }
+      if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+      if (out_detail) *out_detail = errno;
+      status = status_from_errno(errno, false);
+      break;
+    }
+    if (out_sent) *out_sent = static_cast<int32_t>(sent);
+    break;
   }
   ::freeaddrinfo(results);
-  if (result_status != NRQ_NET_OK) {
-    if (result_status == NRQ_NET_ERR_CONNECT)
-      result_status = NRQ_NET_ERR_IO;
-    if (out_detail) *out_detail = detail;
-  }
-  return result_status;
+  return status;
 }
 
 int32_t nrq_net_udp_receive_from(void* handle, void* buffer, int32_t capacity,
@@ -745,7 +745,8 @@ int32_t nrq_net_udp_receive_from(void* handle, void* buffer, int32_t capacity,
   if (out_length) *out_length = 0;
   if (out_address) *out_address = nullptr;
   if (out_port) *out_port = 0;
-  if (!handle || capacity <= 0 || !buffer || !out_address)
+  if (!handle || capacity < 0 || (!buffer && capacity > 0) || !out_length ||
+      !out_address || !out_port)
     return NRQ_NET_ERR_INVALID;
   auto resource = find_udp(handle);
   if (!resource) return NRQ_NET_ERR_CLOSED;
@@ -756,12 +757,16 @@ int32_t nrq_net_udp_receive_from(void* handle, void* buffer, int32_t capacity,
     const int32_t wait_status =
         wait_fd(resource->fd, POLLIN, deadline, out_detail);
     if (wait_status != NRQ_NET_OK) return wait_status;
+    if (resource->closed.load()) return NRQ_NET_ERR_CLOSED;
     sockaddr_storage source{};
     socklen_t source_length = sizeof(source);
+    char scratch = 0;
+    void* destination = buffer ? buffer : static_cast<void*>(&scratch);
     const ssize_t received = ::recvfrom(
-        resource->fd, buffer, static_cast<size_t>(capacity), 0,
+        resource->fd, destination, static_cast<size_t>(capacity), 0,
         reinterpret_cast<sockaddr*>(&source), &source_length);
     if (received < 0) {
+      if (resource->closed.load()) return NRQ_NET_ERR_CLOSED;
       if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
       if (out_detail) *out_detail = errno;
       return status_from_errno(errno, false);
@@ -771,13 +776,11 @@ int32_t nrq_net_udp_receive_from(void* handle, void* buffer, int32_t capacity,
     void* text = copy_text(address);
     if (!text) return NRQ_NET_ERR_IO;
     *out_address = text;
-    if (out_length) *out_length = static_cast<int32_t>(received);
-    if (out_port) {
-      if (source.ss_family == AF_INET) {
-        *out_port = ntohs(reinterpret_cast<sockaddr_in*>(&source)->sin_port);
-      } else if (source.ss_family == AF_INET6) {
-        *out_port = ntohs(reinterpret_cast<sockaddr_in6*>(&source)->sin6_port);
-      }
+    *out_length = static_cast<int32_t>(received);
+    if (source.ss_family == AF_INET) {
+      *out_port = ntohs(reinterpret_cast<sockaddr_in*>(&source)->sin_port);
+    } else if (source.ss_family == AF_INET6) {
+      *out_port = ntohs(reinterpret_cast<sockaddr_in6*>(&source)->sin6_port);
     }
     return NRQ_NET_OK;
   }
@@ -797,51 +800,7 @@ int32_t nrq_net_udp_close(void* handle) {
   return NRQ_NET_OK;
 }
 
-int32_t nrq_tls_connect(const char* host, uint16_t port, int32_t timeout_ms,
-                        int32_t verify_mode, const char* ca_pem,
-                        int64_t ca_len, void** out_handle,
-                        int32_t* out_detail) {
-  (void)host;
-  (void)port;
-  (void)timeout_ms;
-  (void)verify_mode;
-  (void)ca_pem;
-  (void)ca_len;
-  if (out_detail) *out_detail = 0;
-  if (out_handle) *out_handle = nullptr;
-  return NRQ_NET_ERR_UNSUPPORTED;
-}
-
-int32_t nrq_tls_supported() { return 0; }
-
-int32_t nrq_tls_read(void* handle, void* buffer, int32_t capacity,
-                     int32_t timeout_ms, int32_t* out_count,
-                     int32_t* out_detail) {
-  (void)handle;
-  (void)buffer;
-  (void)capacity;
-  (void)timeout_ms;
-  if (out_count) *out_count = 0;
-  if (out_detail) *out_detail = 0;
-  return NRQ_NET_ERR_UNSUPPORTED;
-}
-
-int32_t nrq_tls_write(void* handle, const void* data, int32_t length,
-                      int32_t timeout_ms, int32_t* out_count,
-                      int32_t* out_detail) {
-  (void)handle;
-  (void)data;
-  (void)length;
-  (void)timeout_ms;
-  if (out_count) *out_count = 0;
-  if (out_detail) *out_detail = 0;
-  return NRQ_NET_ERR_UNSUPPORTED;
-}
-
-int32_t nrq_tls_close(void* handle) {
-  (void)handle;
-  return NRQ_NET_ERR_UNSUPPORTED;
-}
+// Verified TLS is implemented in `tls_openssl.cpp` on Linux.
 
 // Legacy compiler `socket.*` resource ABI, backed by the same registry.
 void* nrq_socket_connect(const char* host, uint32_t port) {
