@@ -217,3 +217,461 @@ TEST(SemaTest, GenericStructRejectsWrongTypeArity) {
   ASSERT_TRUE(diag.has_errors());
   ASSERT_EQ(diag.diagnostics()[0].code, diag::kTypeMismatch);
 }
+
+TEST(SemaTest, PatternsResolveNestedTypesAndArrayRestIndices) {
+  DiagnosticEngine diag;
+  auto prog = parse_string(
+      "enum Option<T> { Some(T), None }\n"
+      "int function main() {\n"
+      "  let Option<int> o = Option<int>.Some(4);\n"
+      "  let int n = match o {\n"
+      "    Option.Some(v) if v > 0 => v,\n"
+      "    Option.Some(v) => 0,\n"
+      "    Option.None => 0\n"
+      "  };\n"
+      "  let int[3] arr = [1, 2, 3];\n"
+      "  let [head, .., tail] = arr;\n"
+      "  return n + head + tail;\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  ASSERT_FALSE(diag.has_errors());
+  const BlockStmt& body = prog->functions()[0]->body();
+  ASSERT_EQ(body.statements().size(), 5u);
+  const auto& match_decl =
+      static_cast<const VariableDeclarationStmt&>(*body.statements()[1]);
+  ASSERT_EQ(match_decl.initializer().kind(), Expr::Kind::Match);
+  const auto& match = static_cast<const MatchExpr&>(match_decl.initializer());
+  ASSERT_EQ(match.arms().size(), 3u);
+  ASSERT_TRUE(match.arms()[0].pattern != nullptr);
+  const Pattern& variant = *match.arms()[0].pattern;
+  ASSERT_EQ(variant.kind, PatternKind::Variant);
+  ASSERT_TRUE(variant.resolved_type.is_valid());
+  ASSERT_EQ(variant.resolved_adt_tag, 0);
+  ASSERT_EQ(variant.elements.size(), 1u);
+  ASSERT_EQ(variant.elements[0]->kind, PatternKind::Binding);
+  ASSERT_TRUE(variant.elements[0]->resolved_type.is_int());
+  ASSERT_EQ(variant.elements[0]->binding.name, "v");
+  const auto& dest =
+      static_cast<const DestructuringStmt&>(*body.statements()[3]);
+  ASSERT_TRUE(dest.pattern_ptr() != nullptr);
+  const Pattern& array = dest.pattern();
+  ASSERT_EQ(array.kind, PatternKind::Array);
+  ASSERT_TRUE(array.has_rest);
+  ASSERT_EQ(array.elements.size(), 3u);
+  ASSERT_EQ(array.elements[0]->resolved_field_index, 0);
+  ASSERT_EQ(array.elements[1]->kind, PatternKind::Rest);
+  ASSERT_EQ(array.elements[2]->resolved_field_index, 2);
+  ASSERT_TRUE(array.elements[2]->resolved_type.is_int());
+}
+
+TEST(SemaTest, RejectsNonExhaustiveEnumAndGuardedBoolSwitch) {
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "enum Color { Red, Green, Blue }\n"
+        "int function main() {\n"
+        "  Color c = Color.Red;\n"
+        "  switch (c) {\n"
+        "    case Color.Red: { return 1; }\n"
+        "    case Color.Blue: { return 2; }\n"
+        "  }\n"
+        "  return 0;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.has_errors());
+    ASSERT_EQ(diag.diagnostics()[0].code, diag::kNonExhaustiveSwitch);
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("does not cover Green") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  bool flag = true;\n"
+        "  switch (flag) {\n"
+        "    case true if flag: { return 1; }\n"
+        "    case false: { return 0; }\n"
+        "  }\n"
+        "  return 0;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.has_errors());
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("must cover both 'true' and 'false'") !=
+                std::string::npos);
+  }
+}
+
+TEST(SemaTest, RejectsDuplicateBindingsInMatchSwitchAndOrPatterns) {
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  return match (1, 2) {\n"
+        "    (a, a) => a,\n"
+        "    _ => 0\n"
+        "  };\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.has_errors());
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("duplicate binding name in 'match' pattern") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  var x = 0;\n"
+        "  switch ((1, 2)) {\n"
+        "    case (a, a): { x = a; }\n"
+        "    default: { x = 0; }\n"
+        "  }\n"
+        "  return x;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.has_errors());
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("duplicate binding name in 'switch' pattern") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  int n = 2;\n"
+        "  return match n {\n"
+        "    (a @ 1) | (b @ 7) => 0,\n"
+        "    _ => 0\n"
+        "  };\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.has_errors());
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("every alternative of '|' must bind the same names") !=
+                std::string::npos);
+  }
+}
+
+TEST(SemaTest, RejectsUnreachableMatchArmsAndWildcardTail) {
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  return match (1, 2) {\n"
+        "    (a, b) => a + b,\n"
+        "    (1, 2) => 0\n"
+        "  };\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.has_errors());
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("this 'match' arm is unreachable") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  int n = 2;\n"
+        "  return match n {\n"
+        "    _ => 0,\n"
+        "    1 => 1\n"
+        "  };\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.has_errors());
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("already has a '_' arm") !=
+                std::string::npos);
+  }
+}
+
+TEST(SemaTest, RejectsEmptyMixedAndNonIntegerRangePatterns) {
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  int n = 2;\n"
+        "  return match n {\n"
+        "    5..=1 => 1,\n"
+        "    _ => 0\n"
+        "  };\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("its lower bound is greater than its upper bound") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  int n = 2;\n"
+        "  return match n {\n"
+        "    5..5 => 1,\n"
+        "    _ => 0\n"
+        "  };\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("its lower bound is not less than its upper bound") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  int n = 2;\n"
+        "  return match n {\n"
+        "    1..='c' => 1,\n"
+        "    _ => 0\n"
+        "  };\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("both bounds of a range pattern must have the same type") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  int n = 2;\n"
+        "  return match n {\n"
+        "    1..=2.5 => 1,\n"
+        "    _ => 0\n"
+        "  };\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("a range bound must be an integer or char constant") !=
+                std::string::npos);
+  }
+}
+
+TEST(SemaTest, RejectsRefutableAndOwnedDestructuringAndAtBindings) {
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  let (1, y) = (1, 2);\n"
+        "  return y;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("destructuring patterns are irrefutable") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "struct Box { string_owned text; int n; }\n"
+        "int function take(Box box) {\n"
+        "  let Box { n, .. } = box;\n"
+        "  return n;\n"
+        "}\n"
+        "int function main() { return 0; }\n",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("resource-bearing aggregates cannot be destructured") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "enum Holder { Item(string_owned), Empty }\n"
+        "int function consume(Holder h) {\n"
+        "  return match h {\n"
+        "    whole @ Holder.Item(text) => 0,\n"
+        "    Holder.Empty => 1\n"
+        "  };\n"
+        "}\n"
+        "int function main() { return 0; }\n",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("cannot bind the whole resource-owning value 'whole'") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function read(borrow array_view<int> view) {\n"
+        "  let [a, b] = view;\n"
+        "  return a + b;\n"
+        "}\n"
+        "int function main() { return 0; }\n",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("borrowed array views cannot escape") !=
+                std::string::npos);
+  }
+}
+
+TEST(SemaTest, RejectsGuardRestAndStructFieldPatternErrors) {
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  return match 5 { k if k => 1, _ => 0 };\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("a 'match' arm guard must be 'bool', not 'int'") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  int n = 5;\n"
+        "  switch (n) {\n"
+        "    case k if k: { return 1; }\n"
+        "    default: { return 0; }\n"
+        "  }\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("a 'switch' arm guard must be 'bool', not 'int'") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  int n = 2;\n"
+        "  return match n { .. => 1, _ => 0 };\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("the rest pattern '..' is only allowed inside an array or struct pattern") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  let int[3] arr = [1, 2, 3];\n"
+        "  return match arr { [.., ..] => 1, _ => 0 };\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("an array pattern may contain at most one '..' rest pattern") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "struct Point { int x; int y; }\n"
+        "int function main() {\n"
+        "  let Point p = Point { x: 1, y: 2 };\n"
+        "  return match p { Point { z } => z, _ => 0 };\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("struct 'Point' has no field 'z'") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "struct Point { int x; int y; }\n"
+        "int function main() {\n"
+        "  let Point p = Point { x: 1, y: 2 };\n"
+        "  return match p { Point { x, x: y } => x + y, _ => 0 };\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("duplicate field 'x' in struct pattern") !=
+                std::string::npos);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "struct Point { int x; int y; }\n"
+        "int function main() {\n"
+        "  let Point p = Point { x: 1, y: 2 };\n"
+        "  let Point { x } = p;\n"
+        "  return x;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(diag.diagnostics()[0].message.find("missing field(s) y; add them or '..'") !=
+                std::string::npos);
+  }
+}
+
+TEST(SemaTest, AcceptsGuardedSwitchFallthroughAndBorrowedNestedIs) {
+  DiagnosticEngine diag;
+  auto prog = parse_string(
+      "enum Option<T> { Some(T), None }\n"
+      "int function classify(Option<int> value) {\n"
+      "  switch (value) {\n"
+      "    case Option.Some(v) if v > 5: { return 1; }\n"
+      "    case Option.Some(v): { return 2; }\n"
+      "    case Option.None: { return 0; }\n"
+      "  }\n"
+      "  return -1;\n"
+      "}\n"
+      "int function main() {\n"
+      "  let Option<Option<int>> nested = Option.Some(Option.Some(7));\n"
+      "  var int total = 0;\n"
+      "  if (nested is Option.Some(Option.Some(int v))) {\n"
+      "    total = v + classify(Option<int>.Some(v));\n"
+      "  }\n"
+      "  return total;\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  ASSERT_FALSE(diag.has_errors());
+}
