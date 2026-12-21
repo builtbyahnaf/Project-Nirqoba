@@ -233,6 +233,8 @@ void nrq_runtime_shutdown(void) {
     // are closed, making a stale token invalid rather than race-prone.
     nirq::runtime::shutdown_scheduler(true);
     nirq::runtime::release_thread_resources(true);
+    nirq::runtime::release_cancel_resources(true);
+    nirq::runtime::release_future_resources(true);
     nirq::runtime::drain_gc_finalizers(true);
     nirq::runtime::release_file_resources(true);
     nirq::runtime::release_mapping_resources(true);
@@ -254,6 +256,8 @@ void nrq_runtime_shutdown(void) {
 extern "C" void nrq_runtime_shutdown_for_exit(void) {
     nirq::runtime::shutdown_scheduler(false);
     nirq::runtime::release_thread_resources(false);
+    nirq::runtime::release_cancel_resources(false);
+    nirq::runtime::release_future_resources(false);
     nirq::runtime::release_file_resources(false);
     nirq::runtime::release_mapping_resources(false);
     nirq::runtime::release_mutex_resources(false);

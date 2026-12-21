@@ -66,6 +66,8 @@ if(WIN32)
     src/scheduler.cpp
     src/channel.cpp
     src/async_sync.cpp
+    src/future.cpp
+    src/cancel.cpp
     src/socket_windows.cpp
     src/gc.cpp
     src/gc_debug.cpp
@@ -121,6 +123,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/scheduler.cpp
     src/channel.cpp
     src/async_sync.cpp
+    src/future.cpp
+    src/cancel.cpp
     src/alloc_hint.cpp
   )
 else()
