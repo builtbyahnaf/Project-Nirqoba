@@ -98,6 +98,9 @@ struct FoldedConstant {
 struct PatternBinding {
   Type type;
   bool has_explicit_type = false;
+  // `Point { x }` binds the field instead of resolving `x` as a constant or
+  // variant name, so the shorthand keeps its binding-only meaning.
+  bool shorthand = false;
   std::string name;
   SourceLocation location;
   std::string cleanup_callee;
@@ -891,6 +894,7 @@ class DestructuringStmt : public Stmt {
   BindingKind binding() const { return binding_; }
   const std::vector<std::string>& names() const { return names_; }
   const Pattern& pattern() const { return *pattern_; }
+  const Pattern* pattern_ptr() const { return pattern_.get(); }
   PatternPtr& pattern_ref() { return pattern_; }
   const Expr& value() const { return *value_; }
   ExprPtr& value_ref() { return value_; }
@@ -1126,11 +1130,17 @@ class SwitchStmt : public Stmt {
   void set_consumes_adt_subject(bool consumes = true) {
     consumes_adt_subject_ = consumes;
   }
+  // Set by Sema when every reachable value is covered, either by a `default`
+  // arm or by a complete set of patterns over a finite subject type. Control
+  // cannot leave the switch without entering an arm.
+  bool exhaustive() const { return exhaustive_; }
+  void set_exhaustive(bool exhaustive = true) { exhaustive_ = exhaustive; }
 
  private:
   ExprPtr subject_;
   std::vector<SwitchCase> cases_;
   bool consumes_adt_subject_ = false;
+  bool exhaustive_ = false;
 };
 
 class DoWhileStmt : public Stmt {

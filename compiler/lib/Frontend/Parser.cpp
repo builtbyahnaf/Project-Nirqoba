@@ -1668,13 +1668,20 @@ void desugar_async_function(FunctionDecl& function, Program& program,
     std::vector<SwitchCase> arms;
     for (long long idx = 1; idx <= suspension; ++idx) {
       SwitchCase arm;
-      arm.label = std::make_unique<IntegerLiteralExpr>(location, idx);
+      auto resume_label = std::make_unique<IntegerLiteralExpr>(location, idx);
+      arm.pattern_location = location;
+      auto resume_pattern = std::make_unique<Pattern>(PatternKind::Literal, location);
+      resume_pattern->literal_kind = PatternLiteralKind::Integer;
+      resume_pattern->int_value = idx;
+      resume_pattern->literal_expr = std::move(resume_label);
+      arm.pattern = std::move(resume_pattern);
       arm.body = std::make_unique<BlockStmt>(location);
       arm.body->statements().push_back(std::make_unique<GotoStmt>(
           location, async_resume_label(idx)));
       arms.push_back(std::move(arm));
     }
     SwitchCase fallthrough;
+    fallthrough.is_default = true;
     fallthrough.body = std::make_unique<BlockStmt>(location);
     arms.push_back(std::move(fallthrough));
     resume_body->statements().push_back(std::make_unique<SwitchStmt>(
@@ -3759,6 +3766,25 @@ PatternPtr Parser::parse_pattern_atom() {
     return finish_with_range(move(literal));
   }
 
+  // `Type name` starting with a type keyword, like `int inner` or
+  // `string_owned base`. A type keyword can never begin a variant, struct, or
+  // constant label, so it is always an explicit binding annotation.
+  if (is_type_keyword(peek().kind) ||
+      (check(TokenKind::KwFn) && peek(1).kind == TokenKind::LParen)) {
+    const std::size_t after_type = skip_type_tokens(0);
+    if (after_type > 0 && peek(after_type).kind == TokenKind::Identifier &&
+        pattern_can_end_before(peek(after_type + 1).kind)) {
+      Type declared = parse_type_annotation();
+      const Token name = advance();
+      auto binding = make_unique<Pattern>(PatternKind::Binding, name.location);
+      binding->binding.type = declared;
+      binding->binding.has_explicit_type = true;
+      binding->binding.name = name.text;
+      binding->binding.location = name.location;
+      return finish_with_range(move(binding));
+    }
+  }
+
   if (check(TokenKind::Identifier)) {
     // `_` is the wildcard unless it is explicitly being bound with `@`.
     if (peek().text == "_" && peek(1).kind != TokenKind::At) {
@@ -3866,6 +3892,7 @@ PatternPtr Parser::parse_pattern_atom() {
           auto shorthand = make_unique<Pattern>(PatternKind::Binding, field_name.location);
           shorthand->binding.name = field_name.text;
           shorthand->binding.location = field_name.location;
+          shorthand->binding.shorthand = true;
           field.pattern = move(shorthand);
         }
         structure->fields.push_back(move(field));
