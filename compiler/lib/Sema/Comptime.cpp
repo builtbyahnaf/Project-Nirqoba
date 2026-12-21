@@ -1228,9 +1228,21 @@ class TypeChecker::ComptimeEvaluator {
 
     // A user-declared comptime function.
     const FunctionSignature* signature = checker_.find_function(callee);
-    if (signature == nullptr)
+    if (signature == nullptr) {
+      // Generic declarations are templates rather than callable signatures.
+      // Report the comptime template specifically so the limitation is clear
+      // instead of looking like an unknown function.
+      if (const auto* generic = checker_.find_generic_function(callee)) {
+        if (generic->declaration != nullptr &&
+            generic->declaration->is_comptime())
+          return fail("generic comptime function '" + callee +
+                      "' is not supported in compile-time evaluation");
+        return fail("runtime function '" + callee +
+                    "' cannot be called at compile time");
+      }
       return fail("function '" + callee +
                   "' is not available during compile-time evaluation");
+    }
     if (!signature->is_comptime)
       return fail("runtime function '" + callee +
                   "' cannot be called at compile time");
