@@ -10,6 +10,24 @@
 #include "nirqoba/runtime/net.h"
 #include "nirqoba/runtime/socket.h"
 
+#if defined(__linux__)
+#  include <arpa/inet.h>
+#  include <dirent.h>
+#  include <netinet/in.h>
+#  include <poll.h>
+#  include <sys/socket.h>
+#  include <sys/time.h>
+#  include <unistd.h>
+
+#  include <chrono>
+#  include <csignal>
+#  include <fstream>
+#  include <sstream>
+
+#  include <openssl/err.h>
+#  include <openssl/ssl.h>
+#endif
+
 namespace {
 
 struct Listener {
@@ -298,6 +316,18 @@ TEST(NetTest, UdpDatagramsAndTimeouts) {
                                      &source_address, &source_port, &detail),
             NRQ_NET_ERR_TIMEOUT);
   ASSERT_EQ(source_address, nullptr);
+  ASSERT_EQ(nrq_net_udp_receive_from(receiver, buffer.data(), 128, 0, nullptr,
+                                     &source_address, &source_port, &detail),
+            NRQ_NET_ERR_INVALID);
+  ASSERT_EQ(nrq_net_udp_receive_from(receiver, buffer.data(), 128, 0, &length,
+                                     &source_address, nullptr, &detail),
+            NRQ_NET_ERR_INVALID);
+  ASSERT_EQ(nrq_net_udp_receive_from(receiver, nullptr, 4, 0, &length,
+                                     &source_address, &source_port, &detail),
+            NRQ_NET_ERR_INVALID);
+  ASSERT_EQ(nrq_net_udp_receive_from(receiver, buffer.data(), -1, 0, &length,
+                                     &source_address, &source_port, &detail),
+            NRQ_NET_ERR_INVALID);
 
   std::vector<uint8_t> oversized(65508, 0);
   ASSERT_EQ(nrq_net_udp_send_to(sender, "127.0.0.1", receiver_port,
@@ -349,7 +379,7 @@ TEST(NetTest, LegacySocketAbiSharesLifecycle) {
 }
 
 TEST(NetTest, TlsAvailabilityAndArgumentValidation) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
   ASSERT_EQ(nrq_tls_supported(), 1);
 #else
   ASSERT_EQ(nrq_tls_supported(), 0);
@@ -375,7 +405,7 @@ TEST(NetTest, TlsAvailabilityAndArgumentValidation) {
                             nullptr, 0, &handle, &detail),
             NRQ_NET_ERR_INVALID);
   ASSERT_EQ(handle, nullptr);
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__linux__)
   handle = reinterpret_cast<void*>(1);
   ASSERT_EQ(nrq_tls_connect("localhost", 443, 100, NRQ_TLS_TRUST_SYSTEM,
                             nullptr, 0, &handle, &detail),
@@ -383,3 +413,364 @@ TEST(NetTest, TlsAvailabilityAndArgumentValidation) {
   ASSERT_EQ(handle, nullptr);
 #endif
 }
+
+TEST(NetTest, TlsHandshakeTimeoutFailsCleanly) {
+  Listener listener = make_listener();
+  void* handle = reinterpret_cast<void*>(1);
+  int32_t detail = 0;
+  const int32_t status = nrq_tls_connect(
+      "127.0.0.1", listener.port, 200, NRQ_TLS_TRUST_SYSTEM, nullptr, 0,
+      &handle, &detail);
+  ASSERT_EQ(status, NRQ_NET_ERR_TIMEOUT);
+  ASSERT_EQ(handle, nullptr);
+  ASSERT_TRUE(detail != 0);
+  ASSERT_EQ(nrq_net_tcp_listener_close(listener.handle), NRQ_NET_OK);
+}
+
+TEST(NetTest, TlsRefusedConnectFailsCleanly) {
+  Listener listener = make_listener();
+  const uint16_t unused_port = listener.port;
+  ASSERT_EQ(nrq_net_tcp_listener_close(listener.handle), NRQ_NET_OK);
+  void* handle = reinterpret_cast<void*>(1);
+  int32_t detail = 0;
+  const int32_t status = nrq_tls_connect(
+      "127.0.0.1", unused_port, 5000, NRQ_TLS_TRUST_SYSTEM, nullptr, 0,
+      &handle, &detail);
+  ASSERT_EQ(status, NRQ_NET_ERR_CONNECT);
+  ASSERT_EQ(handle, nullptr);
+  ASSERT_TRUE(detail != 0);
+}
+
+#if defined(__linux__)
+TEST(NetTest, LinuxTlsRejectsMalformedCustomCa) {
+  const char invalid_ca[] = "not a certificate";
+  void* handle = reinterpret_cast<void*>(1);
+  int32_t detail = 0;
+  ASSERT_EQ(nrq_tls_connect("127.0.0.1", 1, 100,
+                            NRQ_TLS_TRUST_CUSTOM_ONLY, invalid_ca,
+                            static_cast<int64_t>(sizeof(invalid_ca) - 1),
+                            &handle, &detail),
+            NRQ_NET_ERR_TLS_VERIFY);
+  ASSERT_EQ(handle, nullptr);
+  ASSERT_TRUE(detail != 0);
+  ASSERT_EQ(nrq_tls_connect("127.0.0.1", 1, 100,
+                            NRQ_TLS_TRUST_CUSTOM_ONLY, invalid_ca, -1,
+                            &handle, &detail),
+            NRQ_NET_ERR_INVALID);
+  ASSERT_EQ(handle, nullptr);
+}
+#endif
+
+#if defined(__linux__)
+namespace {
+
+std::string cert_fixture(const char* name) {
+  const std::string path =
+      std::string(NIRQOBA_TEST_SOURCE_DIR) +
+      "/tests/integration/fixtures/networking/certs/" + name;
+  std::ifstream file(path, std::ios::binary);
+  std::ostringstream contents;
+  contents << file.rdbuf();
+  return contents.str();
+}
+
+size_t open_fd_count() {
+  DIR* directory = ::opendir("/proc/self/fd");
+  if (!directory) return 0;
+  size_t count = 0;
+  while (dirent* entry = ::readdir(directory)) {
+    if (std::strcmp(entry->d_name, ".") == 0 ||
+        std::strcmp(entry->d_name, "..") == 0) {
+      continue;
+    }
+    ++count;
+  }
+  ::closedir(directory);
+  return count;
+}
+
+// Minimal in-process OpenSSL TLS server bound to loopback. It exists so the
+// Linux TLS client tests can exercise verified handshakes, certificate
+// rejection and close-during-read without external processes or ports.
+class TlsTestServer {
+ public:
+  enum class Behavior { kEcho, kHold };
+
+  TlsTestServer(const char* cert_name, const char* key_name, Behavior behavior)
+      : behavior_(behavior) {
+    // OpenSSL's default socket BIO (used by this test server) writes with the
+    // plain socket write path, which raises SIGPIPE when a client has already
+    // closed. The runtime uses MSG_NOSIGNAL; the fixture simply ignores it.
+    std::signal(SIGPIPE, SIG_IGN);
+    listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_TRUE(listen_fd_ >= 0);
+    int one = 1;
+    ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = 0;
+    ASSERT_EQ(::bind(listen_fd_, reinterpret_cast<sockaddr*>(&address),
+                     sizeof(address)),
+              0);
+    ASSERT_EQ(::listen(listen_fd_, 8), 0);
+    socklen_t length = sizeof(address);
+    ASSERT_EQ(::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&address),
+                            &length),
+              0);
+    port_ = ntohs(address.sin_port);
+
+    context_ = SSL_CTX_new(TLS_server_method());
+    ASSERT_NE(context_, nullptr);
+    const std::string cert_file =
+        std::string(NIRQOBA_TEST_SOURCE_DIR) +
+        "/tests/integration/fixtures/networking/certs/" + cert_name;
+    const std::string key_file =
+        std::string(NIRQOBA_TEST_SOURCE_DIR) +
+        "/tests/integration/fixtures/networking/certs/" + key_name;
+    ASSERT_EQ(SSL_CTX_use_certificate_chain_file(context_, cert_file.c_str()),
+              1);
+    ASSERT_EQ(
+        SSL_CTX_use_PrivateKey_file(context_, key_file.c_str(), SSL_FILETYPE_PEM),
+        1);
+    ASSERT_EQ(SSL_CTX_check_private_key(context_), 1);
+    thread_ = std::thread([this] { run(); });
+  }
+
+  ~TlsTestServer() { stop(); }
+
+  uint16_t port() const { return port_; }
+
+  void stop() {
+    stop_.store(true);
+    if (thread_.joinable()) thread_.join();
+    if (context_) {
+      SSL_CTX_free(context_);
+      context_ = nullptr;
+    }
+    if (listen_fd_ >= 0) {
+      ::close(listen_fd_);
+      listen_fd_ = -1;
+    }
+  }
+
+ private:
+  void run() {
+    while (!stop_.load()) {
+      pollfd entry{};
+      entry.fd = listen_fd_;
+      entry.events = POLLIN;
+      const int ready = ::poll(&entry, 1, 50);
+      if (ready <= 0) continue;
+      const int peer = ::accept(listen_fd_, nullptr, nullptr);
+      if (peer < 0) continue;
+      timeval timeout{3, 0};
+      ::setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+      ::setsockopt(peer, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+      SSL* ssl = SSL_new(context_);
+      if (!ssl) {
+        ::close(peer);
+        continue;
+      }
+      SSL_set_fd(ssl, peer);
+      if (SSL_accept(ssl) == 1) {
+        handshakes_.fetch_add(1);
+        if (behavior_ == Behavior::kEcho) {
+          char request[4]{};
+          int got = 0;
+          while (got < 4) {
+            const int chunk = SSL_read(ssl, request + got, 4 - got);
+            if (chunk <= 0) break;
+            got += chunk;
+          }
+          if (got == 4) SSL_write(ssl, "pong", 4);
+          // Keep the TLS connection open until the client closes it so the
+          // client can observe an idle read timeout rather than an abrupt
+          // transport reset.
+          for (int i = 0; i < 60 && !stop_.load(); ++i) {
+            pollfd readable{};
+            readable.fd = peer;
+            readable.events = POLLIN;
+            if (::poll(&readable, 1, 50) > 0) break;
+          }
+        } else {
+          for (int i = 0; i < 60 && !stop_.load(); ++i) {
+            pollfd readable{};
+            readable.fd = peer;
+            readable.events = POLLIN;
+            if (::poll(&readable, 1, 50) > 0) break;
+          }
+        }
+      } else {
+        failed_accepts_.fetch_add(1);
+        ERR_clear_error();
+      }
+      SSL_free(ssl);
+      ::close(peer);
+    }
+  }
+
+  Behavior behavior_;
+  int listen_fd_ = -1;
+  uint16_t port_ = 0;
+  SSL_CTX* context_ = nullptr;
+  std::thread thread_;
+  std::atomic<bool> stop_{false};
+  std::atomic<int> handshakes_{0};
+  std::atomic<int> failed_accepts_{0};
+};
+
+}  // namespace
+
+TEST(NetTest, LinuxTlsCustomCaPemAndDerRoundTrip) {
+  TlsTestServer server("server.pem", "server.key",
+                       TlsTestServer::Behavior::kEcho);
+  const std::string ca_pem = cert_fixture("test_ca.pem");
+  ASSERT_TRUE(!ca_pem.empty());
+  void* handle = nullptr;
+  int32_t detail = 0;
+  ASSERT_EQ(nrq_tls_connect("localhost", server.port(), 3000,
+                            NRQ_TLS_TRUST_CUSTOM_ONLY, ca_pem.data(),
+                            static_cast<int64_t>(ca_pem.size()), &handle,
+                            &detail),
+            NRQ_NET_OK);
+  ASSERT_NE(handle, nullptr);
+  int32_t count = 0;
+  ASSERT_EQ(nrq_tls_write(handle, "ping", 4, 2000, &count, &detail),
+            NRQ_NET_OK);
+  ASSERT_EQ(count, 4);
+  char buffer[16]{};
+  ASSERT_EQ(nrq_tls_read(handle, buffer, sizeof(buffer), 3000, &count, &detail),
+            NRQ_NET_OK);
+  ASSERT_EQ(count, 4);
+  ASSERT_EQ(std::memcmp(buffer, "pong", 4), 0);
+  ASSERT_EQ(nrq_tls_read(handle, buffer, sizeof(buffer), 50, &count, &detail),
+            NRQ_NET_ERR_TIMEOUT);
+  ASSERT_EQ(nrq_tls_close(handle), NRQ_NET_OK);
+  ASSERT_EQ(nrq_tls_close(handle), NRQ_NET_ERR_CLOSED);
+  ASSERT_EQ(nrq_tls_read(handle, buffer, sizeof(buffer), 50, &count, &detail),
+            NRQ_NET_ERR_CLOSED);
+
+  // DER-encoded CA material and an IP-literal host use the same verifier.
+  const std::string ca_der = cert_fixture("test_ca.der");
+  ASSERT_TRUE(!ca_der.empty());
+  handle = nullptr;
+  ASSERT_EQ(nrq_tls_connect("127.0.0.1", server.port(), 3000,
+                            NRQ_TLS_TRUST_CUSTOM_ONLY, ca_der.data(),
+                            static_cast<int64_t>(ca_der.size()), &handle,
+                            &detail),
+            NRQ_NET_OK);
+  ASSERT_NE(handle, nullptr);
+  ASSERT_EQ(nrq_tls_close(handle), NRQ_NET_OK);
+  server.stop();
+}
+
+TEST(NetTest, LinuxTlsRejectsVerificationFailures) {
+  const std::string ca_pem = cert_fixture("test_ca.pem");
+  ASSERT_TRUE(!ca_pem.empty());
+
+  auto expect_verify_failure = [&](const char* cert, const char* key,
+                                   const char* host, bool custom) {
+    TlsTestServer server(cert, key, TlsTestServer::Behavior::kHold);
+    void* handle = reinterpret_cast<void*>(1);
+    int32_t detail = 0;
+    const int32_t status = nrq_tls_connect(
+        host, server.port(), 3000,
+        custom ? NRQ_TLS_TRUST_CUSTOM_ONLY : NRQ_TLS_TRUST_SYSTEM,
+        custom ? ca_pem.data() : nullptr,
+        custom ? static_cast<int64_t>(ca_pem.size()) : 0, &handle, &detail);
+    ASSERT_EQ(status, NRQ_NET_ERR_TLS_VERIFY);
+    ASSERT_EQ(handle, nullptr);
+    ASSERT_TRUE(detail != 0);
+    server.stop();
+  };
+
+  expect_verify_failure("wrong_host.pem", "wrong_host.key", "localhost",
+                        true);
+  expect_verify_failure("expired.pem", "expired.key", "localhost", true);
+  expect_verify_failure("untrusted.pem", "untrusted.key", "localhost", true);
+  expect_verify_failure("server.pem", "server.key", "localhost", false);
+}
+
+TEST(NetTest, LinuxTlsCloseWakesBlockedInfiniteRead) {
+  TlsTestServer server("server.pem", "server.key",
+                       TlsTestServer::Behavior::kHold);
+  const std::string ca_pem = cert_fixture("test_ca.pem");
+  void* handle = nullptr;
+  int32_t detail = 0;
+  ASSERT_EQ(nrq_tls_connect("localhost", server.port(), 3000,
+                            NRQ_TLS_TRUST_CUSTOM_ONLY, ca_pem.data(),
+                            static_cast<int64_t>(ca_pem.size()), &handle,
+                            &detail),
+            NRQ_NET_OK);
+  ASSERT_NE(handle, nullptr);
+  std::atomic<bool> finished{false};
+  std::atomic<int32_t> read_status{NRQ_NET_ERR_IO};
+  std::thread reader([&] {
+    char byte = 0;
+    int32_t count = 0;
+    int32_t read_detail = 0;
+    read_status.store(
+        nrq_tls_read(handle, &byte, 1, -1, &count, &read_detail));
+    finished.store(true);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  ASSERT_EQ(nrq_tls_close(handle), NRQ_NET_OK);
+  for (int i = 0; i < 300 && !finished.load(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  const bool completed = finished.load();
+  EXPECT_TRUE(completed);
+  if (completed) {
+    reader.join();
+  } else {
+    reader.detach();
+  }
+  ASSERT_EQ(read_status.load(), NRQ_NET_ERR_CLOSED);
+  server.stop();
+}
+
+TEST(NetTest, LinuxTlsCleanupLeavesNoOpenDescriptors) {
+  const size_t baseline_fds = open_fd_count();
+  {
+    TlsTestServer echo("server.pem", "server.key",
+                       TlsTestServer::Behavior::kEcho);
+    const std::string ca_pem = cert_fixture("test_ca.pem");
+    for (int round = 0; round < 8; ++round) {
+      void* handle = nullptr;
+      int32_t detail = 0;
+      ASSERT_EQ(nrq_tls_connect("localhost", echo.port(), 3000,
+                                NRQ_TLS_TRUST_CUSTOM_ONLY, ca_pem.data(),
+                                static_cast<int64_t>(ca_pem.size()), &handle,
+                                &detail),
+                NRQ_NET_OK);
+      ASSERT_NE(handle, nullptr);
+      int32_t count = 0;
+      ASSERT_EQ(nrq_tls_write(handle, "ping", 4, 2000, &count, &detail),
+                NRQ_NET_OK);
+      char reply[8]{};
+      ASSERT_EQ(
+          nrq_tls_read(handle, reply, sizeof(reply), 3000, &count, &detail),
+          NRQ_NET_OK);
+      ASSERT_EQ(count, 4);
+      ASSERT_EQ(nrq_tls_close(handle), NRQ_NET_OK);
+    }
+    echo.stop();
+
+    TlsTestServer rejecting("untrusted.pem", "untrusted.key",
+                            TlsTestServer::Behavior::kHold);
+    for (int round = 0; round < 16; ++round) {
+      void* handle = reinterpret_cast<void*>(1);
+      int32_t detail = 0;
+      ASSERT_EQ(nrq_tls_connect("localhost", rejecting.port(), 3000,
+                                NRQ_TLS_TRUST_CUSTOM_ONLY, ca_pem.data(),
+                                static_cast<int64_t>(ca_pem.size()), &handle,
+                                &detail),
+                NRQ_NET_ERR_TLS_VERIFY);
+      ASSERT_EQ(handle, nullptr);
+    }
+    rejecting.stop();
+  }
+  ASSERT_EQ(open_fd_count(), baseline_fds);
+}
+#endif
