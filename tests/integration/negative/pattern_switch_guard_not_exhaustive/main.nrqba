@@ -1,0 +1,8 @@
+int function main() {
+    bool flag = true;
+    switch (flag) {
+        case true if flag: { return 1; }
+        case false: { return 0; }
+    }
+    return 0;
+}

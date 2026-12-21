@@ -1,0 +1,7 @@
+int function main() {
+    int n = 5;
+    switch (n) {
+        case k if k: { return 1; }
+        default: { return 0; }
+    }
+}

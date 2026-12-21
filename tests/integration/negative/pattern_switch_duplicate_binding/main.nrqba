@@ -1,0 +1,8 @@
+int function main() {
+    var x = 0;
+    switch ((1, 2)) {
+        case (a, a): { x = a; }
+        default: { x = 0; }
+    }
+    return x;
+}

@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "'switch' on a 'bool' must cover both 'true' and 'false', or have a 'default' arm"
+}

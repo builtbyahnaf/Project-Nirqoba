@@ -1,0 +1,9 @@
+enum Color { Red, Green, Blue }
+int function main() {
+    Color color = Color.Red;
+    switch (color) {
+        case Color.Red: { return 1; }
+        case Color.Blue: { return 2; }
+    }
+    return 0;
+}

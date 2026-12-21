@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "'switch' on enum 'Option<int>' does not cover None; name every variant or add a 'default' arm"
+}
