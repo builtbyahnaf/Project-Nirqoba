@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "8\n16\n24\n8\n24\n8\n32\n8\n8\n8\n8\nint\nHeader\nint[4]\nEvent\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\n16\n16\n8\nMode\ntrue\n"
+}

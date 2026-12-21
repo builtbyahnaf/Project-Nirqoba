@@ -1,0 +1,104 @@
+// Type introspection builtins are available in constant expressions, static
+// assertions, comptime function bodies and runtime expressions alike.
+struct Header {
+    bool flag;
+    char tag;
+    int value;
+}
+
+struct Nested {
+    Header header;
+    double weight;
+}
+
+enum Mode {
+    Idle,
+    Busy
+}
+
+enum Event {
+    Tick,
+    Payload(int, bool)
+}
+
+const int SIZE_INT = sizeof(int);
+const int SIZE_HEADER = sizeof(Header);
+const int SIZE_NESTED = sizeof(Nested);
+const int SIZE_MODE = sizeof(Mode);
+const int SIZE_EVENT = sizeof(Event);
+const int SIZE_PTR = sizeof(ptr int);
+const int SIZE_ARR = sizeof(int[4]);
+const int SIZE_STR = sizeof(string);
+const int ALIGN_INT = alignof(int);
+const int ALIGN_HEADER = alignof(Header);
+const int ALIGN_NESTED = alignof(Nested);
+const string NAME_INT = type_name(int);
+const string NAME_HEADER = type_name(Header);
+const string NAME_ARR = type_name(int[4]);
+const string NAME_EVENT = type_name(Event);
+const bool PRED_INT = is_integer_type(int);
+const bool PRED_UINT8 = is_integer_type(uint8);
+const bool PRED_UNSIGNED = is_unsigned_type(uint8);
+const bool PRED_SIGNED = is_unsigned_type(int);
+const bool PRED_FLOAT = is_float_type(double);
+const bool PRED_BOOL = is_bool_type(bool);
+const bool PRED_PTR = is_pointer_type(ptr int);
+const bool PRED_ARR = is_array_type(int[4]);
+const bool PRED_STRUCT = is_struct_type(Header);
+const bool PRED_EVENT = is_enum_type(Event);
+const bool PRED_MODE = is_enum_type(Mode);
+const bool PRED_HEADER_INT = is_integer_type(Header);
+
+comptime int function payload_bytes(Nested value) {
+    return sizeof(Nested) - sizeof(Header) + alignof(Nested);
+}
+
+const int PAYLOAD = payload_bytes(Nested { header: Header { flag: true, tag: 'a', value: 1 }, weight: 2.0 });
+
+static_assert(SIZE_HEADER == 16, "header layout");
+static_assert(ALIGN_HEADER == 8, "header alignment");
+static_assert(NAME_INT == "int", "int name");
+static_assert(PRED_INT && !is_float_type(int), "integer predicates");
+static_assert(PRED_UNSIGNED && !PRED_SIGNED, "signedness predicates");
+static_assert(is_struct_type(Header) && is_enum_type(Event), "aggregate predicates");
+
+
+
+
+
+
+int function main() {
+    print(SIZE_INT);
+    print(SIZE_HEADER);
+    print(SIZE_NESTED);
+    print(SIZE_MODE);
+    print(SIZE_EVENT);
+    print(SIZE_PTR);
+    print(SIZE_ARR);
+    print(SIZE_STR);
+    print(ALIGN_INT);
+    print(ALIGN_HEADER);
+    print(ALIGN_NESTED);
+    print(NAME_INT);
+    print(NAME_HEADER);
+    print(NAME_ARR);
+    print(NAME_EVENT);
+    print(PRED_INT);
+    print(PRED_UINT8);
+    print(PRED_UNSIGNED);
+    print(PRED_SIGNED);
+    print(PRED_FLOAT);
+    print(PRED_BOOL);
+    print(PRED_PTR);
+    print(PRED_ARR);
+    print(PRED_STRUCT);
+    print(PRED_EVENT);
+    print(PRED_MODE);
+    print(PRED_HEADER_INT);
+    print(PAYLOAD);
+    print(sizeof(Header));
+    print(alignof(Nested));
+    print(type_name(Mode));
+    print(is_array_type(int[2]));
+    return 0;
+}
