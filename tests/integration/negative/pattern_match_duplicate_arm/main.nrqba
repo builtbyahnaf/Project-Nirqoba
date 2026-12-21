@@ -1,0 +1,9 @@
+int function main() {
+    int n = 2;
+    int r = match n {
+        0 | 1 => 1,
+        1 => 2,
+        _ => 0
+    };
+    return r;
+}

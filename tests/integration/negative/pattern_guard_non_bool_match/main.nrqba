@@ -1,0 +1,7 @@
+int function main() {
+    int r = match 5 {
+        k if k => 1,
+        _ => 0
+    };
+    return r;
+}
