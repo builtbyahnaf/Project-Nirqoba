@@ -154,19 +154,20 @@ TEST(LexerTest, RejectsInvalidHexEscapeSequence) {
   ASSERT_EQ(diag.diagnostics()[0].code, diag::kUnknownEscape);
 }
 
-TEST(LexerTest, TwoDotsStayTwoTokens) {
+TEST(LexerTest, TwoDotsLexAsRangeTokens) {
   DiagnosticEngine diag;
-  SourceFile src("range.nrqba", "a..b");
+  SourceFile src("range.nrqba", "a..b..=c");
   Lexer lexer(src, diag);
   auto tokens = lexer.tokenize();
 
   ASSERT_FALSE(diag.has_errors());
-  ASSERT_EQ(tokens.size(), 5u);
+  ASSERT_EQ(tokens.size(), 6u);
   ASSERT_EQ(tokens[0].kind, TokenKind::Identifier);
-  ASSERT_EQ(tokens[1].kind, TokenKind::Dot);
-  ASSERT_EQ(tokens[2].kind, TokenKind::Dot);
-  ASSERT_EQ(tokens[3].kind, TokenKind::Identifier);
-  ASSERT_EQ(tokens[1].location.offset + 1u, tokens[2].location.offset);
+  ASSERT_EQ(tokens[1].kind, TokenKind::DotDot);
+  ASSERT_EQ(tokens[2].kind, TokenKind::Identifier);
+  ASSERT_EQ(tokens[3].kind, TokenKind::DotDotEqual);
+  ASSERT_EQ(tokens[4].kind, TokenKind::Identifier);
+  ASSERT_EQ(tokens[5].kind, TokenKind::EndOfFile);
 }
 
 TEST(LexerTest, ATypeSuffixMustEndAtATokenBoundary) {

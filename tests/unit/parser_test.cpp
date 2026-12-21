@@ -193,14 +193,26 @@ TEST(ParserTest, GenericStructsAndPayloadEnumsParseCleanly) {
 
   const auto& sw = static_cast<const SwitchStmt&>(*program->functions()[1]->body().statements()[1]);
   ASSERT_EQ(sw.cases().size(), 2u);
-  ASSERT_TRUE(sw.cases()[0].is_adt_pattern);
-  ASSERT_EQ(sw.cases()[0].pattern_enum_name, "Option");
-  ASSERT_EQ(sw.cases()[0].pattern_variant_name, "Some");
-  ASSERT_EQ(sw.cases()[0].pattern_bindings.size(), 1u);
-  ASSERT_TRUE(sw.cases()[0].pattern_bindings[0].has_explicit_type);
-  ASSERT_EQ(sw.cases()[0].pattern_bindings[0].name, "inner");
-  ASSERT_FALSE(sw.cases()[1].is_adt_pattern);
-  ASSERT_TRUE(sw.cases()[1].label != nullptr);
+  ASSERT_TRUE(sw.cases()[0].pattern != nullptr);
+  ASSERT_EQ(sw.cases()[0].pattern->kind, PatternKind::Variant);
+  ASSERT_EQ(sw.cases()[0].pattern->pattern_enum_name, "Option");
+  ASSERT_EQ(sw.cases()[0].pattern->pattern_variant_name, "Some");
+  ASSERT_EQ(sw.cases()[0].pattern->elements.size(), 1u);
+  ASSERT_EQ(sw.cases()[0].pattern->elements[0]->kind, PatternKind::Binding);
+  ASSERT_TRUE(sw.cases()[0].pattern->elements[0]->binding.has_explicit_type);
+  ASSERT_EQ(sw.cases()[0].pattern->elements[0]->binding.name, "inner");
+  // A unit variant without parentheses parses as a label and is resolved to a
+  // variant pattern by Sema against the subject type.
+  ASSERT_TRUE(sw.cases()[1].pattern != nullptr);
+  ASSERT_EQ(sw.cases()[1].pattern->kind, PatternKind::Literal);
+  ASSERT_TRUE(sw.cases()[1].pattern->literal_expr != nullptr);
+  ASSERT_EQ(sw.cases()[1].pattern->literal_expr->kind(),
+            Expr::Kind::MemberAccess);
+  const auto& none = static_cast<const MemberAccessExpr&>(
+      *sw.cases()[1].pattern->literal_expr);
+  ASSERT_EQ(none.object().kind(), Expr::Kind::Name);
+  ASSERT_EQ(static_cast<const NameExpr&>(none.object()).name(), "Option");
+  ASSERT_EQ(none.member(), "None");
 }
 
 // Nested generics close with the lexer's single `>>` token. Splitting it in the
@@ -356,9 +368,11 @@ TEST(ParserTest, QuestionDisambiguatesPropagationFromNestedConditionals) {
   // propagates instead of claiming it.
   const auto& switch_stmt = static_cast<const SwitchStmt&>(*body.statements()[6]);
   ASSERT_EQ(switch_stmt.cases().size(), 2u);
-  ASSERT_TRUE(switch_stmt.cases()[0].label != nullptr);
-  ASSERT_EQ(switch_stmt.cases()[0].label->kind(), Expr::Kind::Binary);
-  const auto& label = static_cast<const BinaryExpr&>(*switch_stmt.cases()[0].label);
+  ASSERT_TRUE(switch_stmt.cases()[0].pattern != nullptr);
+  ASSERT_EQ(switch_stmt.cases()[0].pattern->kind, PatternKind::Literal);
+  ASSERT_TRUE(switch_stmt.cases()[0].pattern->literal_expr != nullptr);
+  ASSERT_EQ(switch_stmt.cases()[0].pattern->literal_expr->kind(), Expr::Kind::Binary);
+  const auto& label = static_cast<const BinaryExpr&>(*switch_stmt.cases()[0].pattern->literal_expr);
   ASSERT_EQ(label.op(), BinaryOp::Add);
   ASSERT_EQ(label.lhs().kind(), Expr::Kind::Call);
   ASSERT_EQ(static_cast<const CallExpr&>(label.lhs()).callee(), "result.propagate");
