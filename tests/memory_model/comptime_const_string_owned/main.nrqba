@@ -1,0 +1,7 @@
+// A compile-time constant owns no runtime allocation, so an owned string
+// cannot be constructed at compile time. Static `string` constants remain valid.
+const string_owned OWNED = "owned" + "-text";
+int function main() {
+    print(OWNED.length);
+    return 0;
+}
