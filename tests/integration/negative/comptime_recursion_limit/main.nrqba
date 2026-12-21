@@ -1,0 +1,5 @@
+comptime int function spin(int n) {
+    return spin(n + 1);
+}
+const int X = spin(0);
+int function main() { return X; }

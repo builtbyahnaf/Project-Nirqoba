@@ -1,0 +1,9 @@
+comptime int function forever_loop() {
+    int i = 0;
+    while (true) {
+        i += 1;
+    }
+    return i;
+}
+const int X = forever_loop();
+int function main() { return X; }

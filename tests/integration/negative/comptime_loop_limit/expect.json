@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "compile-time evaluation exceeded the expression limit (100000)"
+}
