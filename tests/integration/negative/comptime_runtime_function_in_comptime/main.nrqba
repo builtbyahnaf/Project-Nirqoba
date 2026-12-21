@@ -1,0 +1,6 @@
+int function helper(int n) { return n + 1; }
+comptime int function bad(int n) {
+    return helper(n);
+}
+const int X = bad(1);
+int function main() { return X; }

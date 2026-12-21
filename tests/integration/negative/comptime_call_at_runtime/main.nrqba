@@ -1,0 +1,5 @@
+comptime int function twice(int n) { return n * 2; }
+int function main() {
+    print(twice(21));
+    return 0;
+}

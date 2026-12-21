@@ -1,0 +1,5 @@
+comptime int function maybe(int n) {
+    if (n > 0) { return 1; }
+}
+const int X = maybe(0);
+int function main() { return X; }

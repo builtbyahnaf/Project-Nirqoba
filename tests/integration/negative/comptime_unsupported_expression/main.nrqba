@@ -1,0 +1,8 @@
+comptime int function pick(int n) {
+    return match n {
+        0 => 1,
+        _ => 2
+    };
+}
+const int X = pick(0);
+int function main() { return X; }
