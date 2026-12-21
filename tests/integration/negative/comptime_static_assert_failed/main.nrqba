@@ -1,0 +1,2 @@
+static_assert(1 == 2, "one is not two");
+int function main() { return 0; }

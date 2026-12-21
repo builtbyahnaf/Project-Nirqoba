@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "runtime function 'runtime_value' cannot be called at compile time"
+}

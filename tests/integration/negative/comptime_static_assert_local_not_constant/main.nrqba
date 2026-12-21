@@ -1,0 +1,5 @@
+int function main() {
+    let int x = 3;
+    static_assert(x == 3, "local values are not compile-time");
+    return 0;
+}

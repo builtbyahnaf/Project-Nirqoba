@@ -1,0 +1,4 @@
+int function main() {
+    static_assert(2 + 2 == 5, "two plus two is not five");
+    return 0;
+}
