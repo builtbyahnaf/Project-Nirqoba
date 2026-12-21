@@ -1,0 +1,137 @@
+// Focused compile-time evaluation benchmark for V2 Micro-Phase 12.
+// - folded_table_lookup_cycles: runtime indexed reads of folded arrays.
+// - table generation: comptime functions build, sort and reverse 64-entry tables.
+// The runner also measures compile wall time against baseline.nrqba, an
+// ordinary program with the same runtime work and hard-coded tables.
+
+struct Stats {
+    int total;
+    int evens;
+}
+
+comptime int function mix(int start, int iterations) {
+    var int value = start;
+    for (var int i = 0; i < iterations; i += 1) {
+        value = (value * 33 + (i % 7) * 11 + 5) % 65521;
+    }
+    return value;
+}
+
+comptime int[64] function sorted_row(int seed) {
+    var int[64] values = [
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    for (var int i = 0; i < 64; i += 1) {
+        values[i] = mix(seed + i, 20 + (i % 13));
+    }
+    for (var int i = 1; i < 64; i += 1) {
+        let int key = values[i];
+        var int j = i - 1;
+        while (j >= 0 && values[j] > key) {
+            values[j + 1] = values[j];
+            j -= 1;
+        }
+        values[j + 1] = key;
+    }
+    return values;
+}
+
+comptime int[64] function reversed(int[64] input) {
+    var int[64] output = [
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    for (var int i = 0; i < 64; i += 1) {
+        output[i] = input[63 - i];
+    }
+    return output;
+}
+
+comptime Stats function collect(int[64] values) {
+    var int total = 0;
+    var int evens = 0;
+    for (var int i = 0; i < 64; i += 1) {
+        total += values[i];
+        if ((values[i] % 2) == 0) {
+            evens += 1;
+        }
+    }
+    return Stats { total: total, evens: evens };
+}
+
+comptime bool function is_sorted(int[64] values) {
+    for (var int i = 1; i < 64; i += 1) {
+        if (values[i - 1] > values[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+comptime int function folded_sum(int[64] values) {
+    var int total = 0;
+    for v in values {
+        total += v;
+    }
+    return total;
+}
+
+const int[64] TABLE = sorted_row(11);
+const int[64] REVERSED = reversed(TABLE);
+const Stats TABLE_STATS = collect(TABLE);
+const int REVERSED_SUM = folded_sum(REVERSED);
+const int TABLE_SIZE = TABLE.length;
+const int INT_SIZE = sizeof(int);
+const string INT_NAME = type_name(int);
+
+static_assert(is_sorted(TABLE), "generated table is sorted");
+static_assert(REVERSED[0] == TABLE[63] && REVERSED[63] == TABLE[0],
+              "reversed table mirrors the generated table");
+static_assert(TABLE_STATS.total == REVERSED_SUM,
+              "reversal preserves the table sum");
+static_assert(TABLE_STATS.evens > 0, "table has even entries");
+static_assert(is_array_type(int[64]) && !is_struct_type(int[64]),
+              "table type is a fixed array");
+static_assert(INT_SIZE > 0 && INT_NAME == "int", "integer introspection");
+
+int function main() {
+    var int iterations = 500000;
+    var int acc = 0;
+    var uint64 start = time.cycles();
+    for (var int i = 0; i < iterations; i += 1) {
+        let int left = (i * 13 + (i & 7)) & 63;
+        let int right = (i * 29 + (i & 3)) & 63;
+        acc = (acc + TABLE[left] + REVERSED[right] * (i & 3)) % 1000003;
+    }
+    var uint64 lookup_cycles = time.cycles() - start;
+
+    print("folded_table_lookup_cycles");
+    print(lookup_cycles);
+    print("iterations");
+    print(iterations);
+    print("table_size");
+    print(TABLE_SIZE);
+    print("table_sum");
+    print(TABLE_STATS.total);
+    print("table_evens");
+    print(TABLE_STATS.evens);
+    print("int_size");
+    print(INT_SIZE);
+    print("checksum");
+    print(acc);
+    print("benchmark_done");
+    return 0;
+}

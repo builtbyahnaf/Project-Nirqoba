@@ -1,0 +1,58 @@
+// Ordinary-compile baseline for the V2 Micro-Phase 12 comptime benchmark.
+// It performs the same runtime indexed reads as main.nrqba with hard-coded
+// tables, so the runner can isolate the compile-time cost of evaluating and
+// transforming the tables at compile time.
+
+const int[64] TABLE = [
+        907, 1665, 1895, 4292, 4504, 8345, 9919, 10160,
+        10979, 12232, 13472, 13648, 14456, 15159, 15477, 15628,
+        17107, 18783, 19086, 20154, 21193, 22407, 22951, 26031,
+        27653, 27930, 28008, 28404, 30425, 32549, 33092, 33668,
+        33748, 34667, 36031, 36033, 37282, 37899, 39041, 39401,
+        40800, 40861, 41404, 41658, 42511, 42559, 43330, 44149,
+        44318, 45373, 46097, 47181, 47991, 48463, 51724, 53411,
+        53807, 53952, 55443, 56434, 56893, 58590, 58648, 63433
+    ];
+const int[64] REVERSED = [
+        63433, 58648, 58590, 56893, 56434, 55443, 53952, 53807,
+        53411, 51724, 48463, 47991, 47181, 46097, 45373, 44318,
+        44149, 43330, 42559, 42511, 41658, 41404, 40861, 40800,
+        39401, 39041, 37899, 37282, 36033, 36031, 34667, 33748,
+        33668, 33092, 32549, 30425, 28404, 28008, 27930, 27653,
+        26031, 22951, 22407, 21193, 20154, 19086, 18783, 17107,
+        15628, 15477, 15159, 14456, 13648, 13472, 12232, 10979,
+        10160, 9919, 8345, 4504, 4292, 1895, 1665, 907
+    ];
+const int TABLE_SUM = 2035311;
+const int TABLE_EVENS = 27;
+const int TABLE_SIZE = 64;
+const int INT_SIZE = 8;
+
+int function main() {
+    var int iterations = 500000;
+    var int acc = 0;
+    var uint64 start = time.cycles();
+    for (var int i = 0; i < iterations; i += 1) {
+        let int left = (i * 13 + (i & 7)) & 63;
+        let int right = (i * 29 + (i & 3)) & 63;
+        acc = (acc + TABLE[left] + REVERSED[right] * (i & 3)) % 1000003;
+    }
+    var uint64 lookup_cycles = time.cycles() - start;
+
+    print("folded_table_lookup_cycles");
+    print(lookup_cycles);
+    print("iterations");
+    print(iterations);
+    print("table_size");
+    print(TABLE_SIZE);
+    print("table_sum");
+    print(TABLE_SUM);
+    print("table_evens");
+    print(TABLE_EVENS);
+    print("int_size");
+    print(INT_SIZE);
+    print("checksum");
+    print(acc);
+    print("benchmark_done");
+    return 0;
+}
