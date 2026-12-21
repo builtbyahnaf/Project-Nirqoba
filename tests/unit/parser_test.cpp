@@ -210,8 +210,8 @@ TEST(ParserTest, GenericStructsAndPayloadEnumsParseCleanly) {
             Expr::Kind::MemberAccess);
   const auto& none = static_cast<const MemberAccessExpr&>(
       *sw.cases()[1].pattern->literal_expr);
-  ASSERT_EQ(none.object().kind(), Expr::Kind::Name);
-  ASSERT_EQ(static_cast<const NameExpr&>(none.object()).name(), "Option");
+  ASSERT_EQ(none.base().kind(), Expr::Kind::Name);
+  ASSERT_EQ(static_cast<const NameExpr&>(none.base()).name(), "Option");
   ASSERT_EQ(none.member(), "None");
 }
 
