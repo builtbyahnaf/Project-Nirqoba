@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -95,7 +96,53 @@ class TirBuilder {
   tir::Value lower_expression(const Expr& expr, tir::Function& function);
   // The discriminator check of an `is` test over an already-lowered subject, so an
   // `if` that also projects the payload evaluates the subject exactly once.
-  tir::Value lower_is_test(const IsExpr& test, tir::Value subject,
+  // `or_slots` persists the alternative selectors an `|` pattern wrote during the
+  // test so the true branch can project the alternative that matched.
+  tir::Value lower_is_test(
+      const IsExpr& test, tir::Value subject, tir::Function& function,
+      std::unordered_map<const Pattern*, tir::Value>* or_slots = nullptr);
+
+  // Pattern lowering shared by destructuring, `if ... is`, `switch`, and
+  // `match`. One recursive pattern tree drives both the runtime test and the
+  // binding projection.
+  bool pattern_always_matches(const Pattern& pattern) const;
+  bool pattern_contains_or(const Pattern& pattern) const;
+  void collect_or_patterns(const Pattern& pattern,
+                           std::vector<const Pattern*>& out) const;
+  void collect_pattern_bindings(const Pattern& pattern,
+                                std::vector<const PatternBinding*>& out) const;
+  // Allocates one scope slot per unique binding name under `pattern` (OR
+  // alternatives share slots by name) and returns the owning binding for each.
+  void allocate_pattern_binding_slots(
+      const Pattern& pattern,
+      std::unordered_map<std::string, tir::Value>& slots,
+      std::vector<std::pair<const PatternBinding*, tir::Value>>& bindings,
+      const SourceLocation& fallback_location, tir::Function& function);
+  // Emits short-circuiting TIR that matches `subject` against `pattern` and
+  // yields a bool value. `cached_tag` is an already-read ADT tag for `subject`.
+  tir::Value lower_pattern_test(
+      const Pattern& pattern, const tir::Value& subject,
+      const Type& subject_type,
+      std::unordered_map<const Pattern*, tir::Value>& or_slots,
+      tir::Function& function,
+      const tir::Value& cached_tag = tir::Value{});
+  // Projects the bindings a matching pattern introduces into their slots and,
+  // when `consuming`, releases owned values no binding claimed.
+  void materialize_pattern_bindings(
+      const Pattern& pattern, const tir::Value& subject,
+      const Type& subject_type, bool consuming,
+      const std::unordered_map<std::string, tir::Value>& binding_slots,
+      std::unordered_map<const Pattern*, tir::Value>& or_slots,
+      tir::Function& function);
+  // Registers teardown for the owning bindings of a consumed pattern arm. Called
+  // once per arm after any guard has passed.
+  void register_pattern_binding_cleanups(
+      const std::vector<std::pair<const PatternBinding*, tir::Value>>& bindings,
+      const Type& subject_type, tir::Function& function);
+  // Releases one owned value with the same teardown a binding or discarded
+  // temporary runs (user `Drop`, then resource release or managed-field walk).
+  void release_owned_value(const Type& type, const tir::Value& value,
+                           const SourceLocation& location,
                            tir::Function& function);
   // `attempt <expr> fetch_error { ... }`, `attempt { ... } fetch_error { ... }`,
   // and the bare `attempt <expr>` that bubbles. Routes the error through the

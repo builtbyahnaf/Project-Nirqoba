@@ -5,6 +5,7 @@
 // drift apart.
 #include "nirqoba/Lowering/DataLayout.h"
 
+#include <functional>
 #include <utility>
 
 namespace nirq {
@@ -791,36 +792,1040 @@ void TirBuilder::emit_end_borrows_from(std::size_t depth,
   }
 }
 
-void TirBuilder::discard_temporary(const Expr& expression,
-                                   const tir::Value& value,
-                                   const SourceLocation& location,
-                                   tir::Function& function) {
-  if (!value.is_valid() || value.type.is_void()) return;
-  // A name, a field or an element denotes storage the enclosing binding still
-  // owns; only a produced value has no other owner to release it.
-  switch (expression.kind()) {
-    case Expr::Kind::Name:
-    case Expr::Kind::MemberAccess:
-    case Expr::Kind::Index:
+static Type pattern_effective_type(const Pattern& pattern,
+                                   const Type& fallback) {
+  if (pattern.resolved_type.is_valid()) return pattern.resolved_type;
+  return fallback;
+}
+
+static std::vector<Type> pattern_variant_payloads(const Type& subject_type,
+                                                  const Pattern& pattern) {
+  if (!subject_type.is_adt()) return {};
+  for (const AdtVariant& variant : subject_type.adt_variants()) {
+    if ((pattern.resolved_adt_tag >= 0 &&
+         variant.tag == pattern.resolved_adt_tag) ||
+        (!pattern.pattern_variant_name.empty() &&
+         variant.name == pattern.pattern_variant_name))
+      return variant.payload_types;
+  }
+  return {};
+}
+
+static Type pattern_payload_element_type(const Pattern& variant,
+                                         const std::vector<Type>& payloads,
+                                         std::size_t index) {
+  if (index < payloads.size() && payloads[index].is_valid())
+    return payloads[index];
+  if (index < variant.elements.size() && variant.elements[index]) {
+    const Pattern& child = *variant.elements[index];
+    if (child.resolved_type.is_valid()) return child.resolved_type;
+    if (child.kind == PatternKind::Binding && child.binding.type.is_valid())
+      return child.binding.type;
+  }
+  return Type::i32_type();
+}
+
+// Maps each array-pattern element position to the array index it destructures.
+// Sema records the mapping on each element; the derivation mirrors Sema's rule
+// so a hand-built pattern without resolved indices still lowers correctly.
+static std::vector<int> pattern_array_mapping(const Pattern& pattern,
+                                              const Type& subject_type) {
+  const std::size_t total = pattern.elements.size();
+  std::vector<int> mapping(total, -1);
+  bool has_resolved = false;
+  for (std::size_t i = 0; i < total; ++i) {
+    const Pattern* element = pattern.elements[i].get();
+    if (!element || element->kind == PatternKind::Rest) continue;
+    if (element->resolved_field_index >= 0) has_resolved = true;
+  }
+  if (has_resolved) {
+    for (std::size_t i = 0; i < total; ++i) {
+      const Pattern* element = pattern.elements[i].get();
+      if (element && element->kind != PatternKind::Rest &&
+          element->resolved_field_index >= 0)
+        mapping[i] = element->resolved_field_index;
+    }
+    return mapping;
+  }
+  const std::size_t length =
+      subject_type.is_array() ? subject_type.array_length() : total;
+  if (!pattern.has_rest) {
+    for (std::size_t i = 0; i < total && i < length; ++i)
+      mapping[i] = static_cast<int>(i);
+    return mapping;
+  }
+  const std::size_t rest_index = pattern.rest_index;
+  const std::size_t after =
+      total > rest_index + 1 ? total - (rest_index + 1) : 0;
+  for (std::size_t i = 0; i < total; ++i) {
+    const Pattern* element = pattern.elements[i].get();
+    if (!element || element->kind == PatternKind::Rest) continue;
+    std::size_t target = 0;
+    if (i < rest_index) {
+      target = i;
+    } else {
+      if (after == 0 || length < after) continue;
+      target = length - after + (i - rest_index - 1);
+    }
+    if (target < length) mapping[i] = static_cast<int>(target);
+  }
+  return mapping;
+}
+
+bool TirBuilder::pattern_always_matches(const Pattern& pattern) const {
+  switch (pattern.kind) {
+    case PatternKind::Wildcard:
+    case PatternKind::Rest:
+      return true;
+    case PatternKind::Binding:
+      return pattern.subpattern ? pattern_always_matches(*pattern.subpattern)
+                                : true;
+    case PatternKind::Or:
+      for (const auto& element : pattern.elements)
+        if (element && pattern_always_matches(*element)) return true;
+      return false;
+    case PatternKind::Struct:
+      for (const PatternField& field : pattern.fields)
+        if (field.pattern && !pattern_always_matches(*field.pattern))
+          return false;
+      return true;
+    case PatternKind::Tuple:
+    case PatternKind::Array:
+      for (const auto& element : pattern.elements)
+        if (element && !pattern_always_matches(*element)) return false;
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool TirBuilder::pattern_contains_or(const Pattern& pattern) const {
+  if (pattern.kind == PatternKind::Or) return true;
+  if (pattern.subpattern && pattern_contains_or(*pattern.subpattern))
+    return true;
+  for (const auto& element : pattern.elements)
+    if (element && pattern_contains_or(*element)) return true;
+  for (const PatternField& field : pattern.fields)
+    if (field.pattern && pattern_contains_or(*field.pattern)) return true;
+  return false;
+}
+
+void TirBuilder::collect_or_patterns(const Pattern& pattern,
+                                     std::vector<const Pattern*>& out) const {
+  if (pattern.kind == PatternKind::Or) out.push_back(&pattern);
+  if (pattern.subpattern) collect_or_patterns(*pattern.subpattern, out);
+  for (const auto& element : pattern.elements)
+    if (element) collect_or_patterns(*element, out);
+  for (const PatternField& field : pattern.fields)
+    if (field.pattern) collect_or_patterns(*field.pattern, out);
+}
+
+void TirBuilder::collect_pattern_bindings(
+    const Pattern& pattern, std::vector<const PatternBinding*>& out) const {
+  switch (pattern.kind) {
+    case PatternKind::Binding:
+      if (!pattern.binding.name.empty() && pattern.binding.name != "_")
+        out.push_back(&pattern.binding);
+      if (pattern.subpattern)
+        collect_pattern_bindings(*pattern.subpattern, out);
+      return;
+    case PatternKind::Or:
+    case PatternKind::Variant:
+    case PatternKind::Tuple:
+    case PatternKind::Array:
+      for (const auto& element : pattern.elements)
+        if (element) collect_pattern_bindings(*element, out);
+      return;
+    case PatternKind::Struct:
+      for (const PatternField& field : pattern.fields)
+        if (field.pattern) collect_pattern_bindings(*field.pattern, out);
       return;
     default:
-      break;
+      return;
   }
-  // Sema records what the expression produces; the TIR value record is only a
-  // fallback because an aggregate literal is packed with a plain value record.
-  // A non-owning category keeps its source alive, so there is nothing to end
-  // here. A trivially owned value may still carry a `Drop` type, which Sema
-  // classifies as Trivial because the value owns no buffer.
-  ValueOwnership ownership = expression.ownership();
-  if (ownership == ValueOwnership::Trivial) ownership = value.ownership;
+}
+
+void TirBuilder::allocate_pattern_binding_slots(
+    const Pattern& pattern,
+    std::unordered_map<std::string, tir::Value>& slots,
+    std::vector<std::pair<const PatternBinding*, tir::Value>>& bindings,
+    const SourceLocation& fallback_location, tir::Function& function) {
+  std::vector<const PatternBinding*> collected;
+  collect_pattern_bindings(pattern, collected);
+  for (const PatternBinding* binding : collected) {
+    if (binding == nullptr || binding->name.empty() || binding->name == "_")
+      continue;
+    if (slots.find(binding->name) != slots.end()) continue;
+    const Type slot_type =
+        binding->type.is_valid() ? binding->type : Type::i32_type();
+    tir::Value slot = function.allocate_value(slot_type);
+    tir::Op alloca;
+    alloca.kind = tir::OpKind::Alloca;
+    alloca.location = binding->location.is_valid() ? binding->location
+                                                   : fallback_location;
+    alloca.result = slot;
+    alloca.slot_name = binding->name;
+    function.add_operation(std::move(alloca));
+    slots.emplace(binding->name, slot);
+    bindings.emplace_back(binding, slot);
+    if (!scopes_.empty()) scopes_.back().emplace(binding->name, slot);
+  }
+}
+
+tir::Value TirBuilder::lower_pattern_test(
+    const Pattern& pattern, const tir::Value& subject,
+    const Type& subject_type,
+    std::unordered_map<const Pattern*, tir::Value>& or_slots,
+    tir::Function& function, const tir::Value& cached_tag) {
+  const SourceLocation location = pattern.location;
+  const Type effective = pattern_effective_type(
+      pattern, subject_type.is_valid() ? subject_type : subject.type);
+
+  auto make_int_constant = [&](const Type& type, long long value) {
+    Type constant_type = type.is_valid() ? type : Type::i32_type();
+    tir::Value result = function.allocate_value(constant_type);
+    tir::Op op;
+    op.kind = tir::OpKind::ConstantInt;
+    op.location = location;
+    op.integer_value = value;
+    op.result = result;
+    function.add_operation(std::move(op));
+    return result;
+  };
+  auto compare_equal = [&](const tir::Value& lhs, const tir::Value& rhs) {
+    tir::Value result = function.allocate_value(Type::bool_type());
+    tir::Op compare;
+    compare.kind = tir::OpKind::Binary;
+    compare.binary_op = tir::BinaryOp::Equal;
+    compare.location = location;
+    compare.lhs = lhs;
+    compare.rhs = rhs;
+    compare.result = result;
+    function.add_operation(std::move(compare));
+    return result;
+  };
+  auto read_tag = [&]() {
+    if (cached_tag.is_valid()) return cached_tag;
+    tir::Value tag = function.allocate_value(Type::i32_type());
+    tir::Op op;
+    op.kind = tir::OpKind::AdtTag;
+    op.location = location;
+    op.operand = subject;
+    op.result = tag;
+    function.add_operation(std::move(op));
+    return tag;
+  };
+  auto combine_and = [&](const std::vector<std::function<tir::Value()>>& parts) {
+    if (parts.empty()) return constant_bool(function, location, true);
+    if (parts.size() == 1) return parts[0]();
+    tir::Value result = function.allocate_value(Type::bool_type());
+    {
+      tir::Op alloca;
+      alloca.kind = tir::OpKind::Alloca;
+      alloca.location = location;
+      alloca.result = result;
+      alloca.slot_name = "$pattern_test";
+      function.add_operation(std::move(alloca));
+    }
+    {
+      tir::Value falsity = constant_bool(function, location, false);
+      tir::Op store;
+      store.kind = tir::OpKind::Store;
+      store.location = location;
+      store.lhs = result;
+      store.operand = falsity;
+      store.result = result;
+      function.add_operation(std::move(store));
+    }
+    const int pass_label = function.allocate_label();
+    const int fail_label = function.allocate_label();
+    const int done_label = function.allocate_label();
+    std::vector<int> next_labels(parts.size(), -1);
+    for (std::size_t i = 1; i < parts.size(); ++i)
+      next_labels[i] = function.allocate_label();
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+      if (i > 0) {
+        tir::Op label;
+        label.kind = tir::OpKind::Label;
+        label.label_id = next_labels[i];
+        function.add_operation(std::move(label));
+      }
+      tir::Value condition = parts[i]();
+      const bool last = i + 1 == parts.size();
+      tir::Op branch;
+      branch.kind = tir::OpKind::BranchCond;
+      branch.location = location;
+      branch.operand = condition;
+      branch.true_label = last ? pass_label : next_labels[i + 1];
+      branch.false_label = fail_label;
+      function.add_operation(std::move(branch));
+    }
+    {
+      tir::Op label;
+      label.kind = tir::OpKind::Label;
+      label.label_id = pass_label;
+      function.add_operation(std::move(label));
+    }
+    {
+      tir::Value truth = constant_bool(function, location, true);
+      tir::Op store;
+      store.kind = tir::OpKind::Store;
+      store.location = location;
+      store.lhs = result;
+      store.operand = truth;
+      store.result = result;
+      function.add_operation(std::move(store));
+    }
+    {
+      tir::Op jump;
+      jump.kind = tir::OpKind::Branch;
+      jump.location = location;
+      jump.label_id = done_label;
+      function.add_operation(std::move(jump));
+    }
+    {
+      tir::Op label;
+      label.kind = tir::OpKind::Label;
+      label.label_id = fail_label;
+      function.add_operation(std::move(label));
+    }
+    {
+      tir::Op jump;
+      jump.kind = tir::OpKind::Branch;
+      jump.location = location;
+      jump.label_id = done_label;
+      function.add_operation(std::move(jump));
+    }
+    {
+      tir::Op label;
+      label.kind = tir::OpKind::Label;
+      label.label_id = done_label;
+      function.add_operation(std::move(label));
+    }
+    return load_value(function, location, result);
+  };
+
+  switch (pattern.kind) {
+    case PatternKind::Wildcard:
+    case PatternKind::Rest:
+      return constant_bool(function, location, true);
+    case PatternKind::Binding:
+      if (pattern.subpattern)
+        return lower_pattern_test(*pattern.subpattern, subject, effective,
+                                  or_slots, function, cached_tag);
+      return constant_bool(function, location, true);
+    case PatternKind::Literal: {
+      const Type subject_value_type =
+          subject.type.is_valid() ? subject.type : effective;
+      switch (pattern.literal_kind) {
+        case PatternLiteralKind::Integer:
+        case PatternLiteralKind::Char: {
+          tir::Value expected =
+              make_int_constant(subject_value_type, pattern.int_value);
+          return compare_equal(subject, expected);
+        }
+        case PatternLiteralKind::EnumVariant: {
+          tir::Value expected =
+              make_int_constant(subject_value_type, pattern.resolved_enum_value);
+          return compare_equal(subject, expected);
+        }
+        case PatternLiteralKind::Bool: {
+          const Type bool_type =
+              subject_value_type.is_bool() ? subject_value_type : Type::bool_type();
+          tir::Value expected =
+              make_int_constant(bool_type, pattern.bool_value ? 1 : 0);
+          return compare_equal(subject, expected);
+        }
+        case PatternLiteralKind::Float: {
+          Type float_type = subject_value_type.is_float()
+                                ? subject_value_type
+                                : Type::f64_type();
+          tir::Value expected = function.allocate_value(float_type);
+          tir::Op constant;
+          constant.kind = tir::OpKind::ConstantFloat;
+          constant.location = location;
+          constant.float_value = pattern.float_value;
+          constant.result = expected;
+          function.add_operation(std::move(constant));
+          return compare_equal(subject, expected);
+        }
+        case PatternLiteralKind::String: {
+          tir::Value expected =
+              constant_text(function, location, pattern.string_value);
+          tir::Value equal = function.allocate_value(Type::bool_type());
+          tir::Op compare;
+          compare.kind = tir::OpKind::Call;
+          compare.callee = "string.equals";
+          compare.location = location;
+          compare.arguments = {subject, expected};
+          compare.result = equal;
+          function.add_operation(std::move(compare));
+          return equal;
+        }
+        case PatternLiteralKind::AdtUnitVariant: {
+          const int tag_value =
+              pattern.resolved_adt_tag >= 0 ? pattern.resolved_adt_tag : 0;
+          tir::Value expected = make_int_constant(Type::i32_type(), tag_value);
+          return compare_equal(read_tag(), expected);
+        }
+        case PatternLiteralKind::None:
+          return constant_bool(function, location, true);
+      }
+      return constant_bool(function, location, true);
+    }
+    case PatternKind::Range: {
+      Type bound_type = subject.type.is_valid() ? subject.type : effective;
+      if (!bound_type.is_valid()) bound_type = Type::i32_type();
+      auto compare_bound = [&](tir::BinaryOp op, long long value) {
+        tir::Value bound = make_int_constant(bound_type, value);
+        tir::Value result = function.allocate_value(Type::bool_type());
+        tir::Op compare;
+        compare.kind = tir::OpKind::Binary;
+        compare.binary_op = op;
+        compare.location = location;
+        compare.lhs = subject;
+        compare.rhs = bound;
+        compare.result = result;
+        function.add_operation(std::move(compare));
+        return result;
+      };
+      std::vector<std::function<tir::Value()>> parts;
+      const long long low = pattern.range_low;
+      const long long high = pattern.range_high;
+      const bool inclusive = pattern.range_inclusive;
+      parts.push_back([&, low]() {
+        return compare_bound(tir::BinaryOp::GreaterEqual, low);
+      });
+      parts.push_back([&, high, inclusive]() {
+        return compare_bound(inclusive ? tir::BinaryOp::LessEqual
+                                       : tir::BinaryOp::Less,
+                             high);
+      });
+      return combine_and(parts);
+    }
+    case PatternKind::Or: {
+      const std::size_t count = pattern.elements.size();
+      if (count == 0) return constant_bool(function, location, true);
+      tir::Value selector = function.allocate_value(Type::i32_type());
+      {
+        tir::Op alloca;
+        alloca.kind = tir::OpKind::Alloca;
+        alloca.location = location;
+        alloca.result = selector;
+        alloca.slot_name = "$or_select";
+        function.add_operation(std::move(alloca));
+      }
+      or_slots[&pattern] = selector;
+      if (count == 1) {
+        tir::Value index_zero = make_int_constant(Type::i32_type(), 0);
+        tir::Op store;
+        store.kind = tir::OpKind::Store;
+        store.location = location;
+        store.lhs = selector;
+        store.operand = index_zero;
+        store.result = selector;
+        function.add_operation(std::move(store));
+        return lower_pattern_test(*pattern.elements.front(), subject, effective,
+                                  or_slots, function, cached_tag);
+      }
+      tir::Value result = function.allocate_value(Type::bool_type());
+      {
+        tir::Op alloca;
+        alloca.kind = tir::OpKind::Alloca;
+        alloca.location = location;
+        alloca.result = result;
+        alloca.slot_name = "$or_test";
+        function.add_operation(std::move(alloca));
+      }
+      {
+        tir::Value falsity = constant_bool(function, location, false);
+        tir::Op store;
+        store.kind = tir::OpKind::Store;
+        store.location = location;
+        store.lhs = result;
+        store.operand = falsity;
+        store.result = result;
+        function.add_operation(std::move(store));
+      }
+      const int pass_label = function.allocate_label();
+      const int fail_label = function.allocate_label();
+      const int done_label = function.allocate_label();
+      std::vector<int> alt_labels(count, -1);
+      std::vector<int> select_labels(count, -1);
+      for (std::size_t i = 0; i < count; ++i) {
+        alt_labels[i] = function.allocate_label();
+        select_labels[i] = function.allocate_label();
+      }
+      for (std::size_t i = 0; i < count; ++i) {
+        if (i > 0) {
+          tir::Op label;
+          label.kind = tir::OpKind::Label;
+          label.label_id = alt_labels[i];
+          function.add_operation(std::move(label));
+        }
+        const Pattern* alternative = pattern.elements[i].get();
+        tir::Value matches =
+            alternative
+                ? lower_pattern_test(*alternative, subject, effective, or_slots,
+                                     function, cached_tag)
+                : constant_bool(function, location, false);
+        tir::Op branch;
+        branch.kind = tir::OpKind::BranchCond;
+        branch.location = location;
+        branch.operand = matches;
+        branch.true_label = select_labels[i];
+        branch.false_label =
+            i + 1 < count ? alt_labels[i + 1] : fail_label;
+        function.add_operation(std::move(branch));
+      }
+      for (std::size_t i = 0; i < count; ++i) {
+        tir::Op label;
+        label.kind = tir::OpKind::Label;
+        label.label_id = select_labels[i];
+        function.add_operation(std::move(label));
+        tir::Value index_value =
+            make_int_constant(Type::i32_type(), static_cast<long long>(i));
+        tir::Op store;
+        store.kind = tir::OpKind::Store;
+        store.location = location;
+        store.lhs = selector;
+        store.operand = index_value;
+        store.result = selector;
+        function.add_operation(std::move(store));
+        tir::Op jump;
+        jump.kind = tir::OpKind::Branch;
+        jump.location = location;
+        jump.label_id = pass_label;
+        function.add_operation(std::move(jump));
+      }
+      {
+        tir::Op label;
+        label.kind = tir::OpKind::Label;
+        label.label_id = pass_label;
+        function.add_operation(std::move(label));
+      }
+      {
+        tir::Value truth = constant_bool(function, location, true);
+        tir::Op store;
+        store.kind = tir::OpKind::Store;
+        store.location = location;
+        store.lhs = result;
+        store.operand = truth;
+        store.result = result;
+        function.add_operation(std::move(store));
+      }
+      {
+        tir::Op jump;
+        jump.kind = tir::OpKind::Branch;
+        jump.location = location;
+        jump.label_id = done_label;
+        function.add_operation(std::move(jump));
+      }
+      {
+        tir::Op label;
+        label.kind = tir::OpKind::Label;
+        label.label_id = fail_label;
+        function.add_operation(std::move(label));
+      }
+      {
+        tir::Op jump;
+        jump.kind = tir::OpKind::Branch;
+        jump.location = location;
+        jump.label_id = done_label;
+        function.add_operation(std::move(jump));
+      }
+      {
+        tir::Op label;
+        label.kind = tir::OpKind::Label;
+        label.label_id = done_label;
+        function.add_operation(std::move(label));
+      }
+      return load_value(function, location, result);
+    }
+    case PatternKind::Variant: {
+      if (!effective.is_adt()) {
+        const Type subject_value_type =
+            subject.type.is_valid() ? subject.type : effective;
+        tir::Value expected = make_int_constant(
+            subject_value_type, pattern.resolved_enum_value);
+        return compare_equal(subject, expected);
+      }
+      const int tag_value =
+          pattern.resolved_adt_tag >= 0 ? pattern.resolved_adt_tag : 0;
+      std::vector<std::function<tir::Value()>> parts;
+      parts.push_back([&, tag_value]() {
+        tir::Value expected = make_int_constant(Type::i32_type(), tag_value);
+        return compare_equal(read_tag(), expected);
+      });
+      const std::vector<Type> payloads =
+          pattern_variant_payloads(effective, pattern);
+      for (std::size_t i = 0; i < pattern.elements.size(); ++i) {
+        const Pattern* child = pattern.elements[i].get();
+        if (!child || child->kind == PatternKind::Rest) continue;
+        if (pattern_always_matches(*child) && !pattern_contains_or(*child))
+          continue;
+        const std::size_t payload_index =
+            child->resolved_field_index >= 0
+                ? static_cast<std::size_t>(child->resolved_field_index)
+                : i;
+        const Type payload_type =
+            pattern_payload_element_type(pattern, payloads, payload_index);
+        parts.push_back([&, child, payload_index, payload_type]() {
+          tir::Value projected = function.allocate_value(payload_type);
+          tir::Op project;
+          project.kind = tir::OpKind::AdtProject;
+          project.location = child->location;
+          project.operand = subject;
+          project.integer_value = tag_value;
+          project.field_index = static_cast<int>(payload_index);
+          project.result = projected;
+          function.add_operation(std::move(project));
+          return lower_pattern_test(*child, projected, payload_type, or_slots,
+                                    function);
+        });
+      }
+      return combine_and(parts);
+    }
+    case PatternKind::Tuple: {
+      const std::vector<Type>& elements = effective.tuple_elements();
+      std::vector<std::function<tir::Value()>> parts;
+      for (std::size_t i = 0; i < pattern.elements.size(); ++i) {
+        const Pattern* child = pattern.elements[i].get();
+        if (!child) continue;
+        if (pattern_always_matches(*child) && !pattern_contains_or(*child))
+          continue;
+        const std::size_t index = child->resolved_field_index >= 0
+                                      ? static_cast<std::size_t>(
+                                            child->resolved_field_index)
+                                      : i;
+        Type element_type =
+            index < elements.size() && elements[index].is_valid()
+                ? elements[index]
+                : pattern_effective_type(*child, Type::i32_type());
+        if (!element_type.is_valid()) element_type = Type::i32_type();
+        parts.push_back([&, child, index, element_type]() {
+          tir::Value element = extract_field(
+              function, child->location, subject, static_cast<int>(index),
+              element_type);
+          return lower_pattern_test(*child, element, element_type, or_slots,
+                                    function);
+        });
+      }
+      return combine_and(parts);
+    }
+    case PatternKind::Struct: {
+      const std::vector<std::pair<std::string, Type>>& fields =
+          effective.struct_fields();
+      std::vector<std::function<tir::Value()>> parts;
+      for (const PatternField& field : pattern.fields) {
+        const Pattern* child = field.pattern.get();
+        if (!child) continue;
+        if (pattern_always_matches(*child) && !pattern_contains_or(*child))
+          continue;
+        int index = field.field_index >= 0
+                        ? field.field_index
+                        : (child->resolved_field_index >= 0
+                               ? child->resolved_field_index
+                               : -1);
+        if (index < 0) continue;
+        Type field_type;
+        if (static_cast<std::size_t>(index) < fields.size() &&
+            fields[static_cast<std::size_t>(index)].second.is_valid())
+          field_type = fields[static_cast<std::size_t>(index)].second;
+        else
+          field_type = pattern_effective_type(*child, Type::i32_type());
+        if (!field_type.is_valid()) field_type = Type::i32_type();
+        parts.push_back([&, child, index, field_type]() {
+          tir::Value value =
+              extract_field(function, child->location, subject, index,
+                            field_type);
+          return lower_pattern_test(*child, value, field_type, or_slots,
+                                    function);
+        });
+      }
+      return combine_and(parts);
+    }
+    case PatternKind::Array: {
+      const std::vector<int> mapping = pattern_array_mapping(pattern, effective);
+      const Type element_type = effective.is_array()
+                                    ? effective.element_type()
+                                    : Type::i32_type();
+      std::vector<std::function<tir::Value()>> parts;
+      for (std::size_t i = 0; i < pattern.elements.size(); ++i) {
+        const Pattern* child = pattern.elements[i].get();
+        if (!child || child->kind == PatternKind::Rest) continue;
+        if (mapping[i] < 0) continue;
+        if (pattern_always_matches(*child) && !pattern_contains_or(*child))
+          continue;
+        Type child_type = element_type.is_valid() ? element_type
+                                                  : pattern_effective_type(
+                                                        *child, Type::i32_type());
+        if (!child_type.is_valid()) child_type = Type::i32_type();
+        const int index = mapping[i];
+        parts.push_back([&, child, index, child_type]() {
+          tir::Value element =
+              extract_field(function, child->location, subject, index,
+                            child_type);
+          return lower_pattern_test(*child, element, child_type, or_slots,
+                                    function);
+        });
+      }
+      return combine_and(parts);
+    }
+  }
+  return constant_bool(function, location, true);
+}
+
+void TirBuilder::materialize_pattern_bindings(
+    const Pattern& pattern, const tir::Value& subject,
+    const Type& subject_type, bool consuming,
+    const std::unordered_map<std::string, tir::Value>& binding_slots,
+    std::unordered_map<const Pattern*, tir::Value>& or_slots,
+    tir::Function& function) {
+  const SourceLocation location = pattern.location;
+  const Type effective = pattern_effective_type(
+      pattern, subject_type.is_valid() ? subject_type : subject.type);
+
+  auto bind_slot = [&](const PatternBinding& binding) {
+    if (binding.name.empty() || binding.name == "_") return;
+    const auto found = binding_slots.find(binding.name);
+    if (found == binding_slots.end() || !found->second.is_valid()) return;
+    tir::Op store;
+    store.kind = tir::OpKind::Store;
+    store.location =
+        binding.location.is_valid() ? binding.location : location;
+    store.lhs = found->second;
+    store.operand = subject;
+    store.result = found->second;
+    function.add_operation(std::move(store));
+  };
+  auto field_needs_release = [&](const Type& type) {
+    if (!type.is_valid()) return false;
+    return !destructor_symbol_for(type).empty() ||
+           contains_owned_resource_tir(type) || has_nested_destructor(type);
+  };
+
+  switch (pattern.kind) {
+    case PatternKind::Wildcard:
+    case PatternKind::Rest:
+      if (consuming) release_owned_value(effective, subject, location, function);
+      return;
+    case PatternKind::Binding: {
+      bind_slot(pattern.binding);
+      if (pattern.subpattern) {
+        materialize_pattern_bindings(*pattern.subpattern, subject, effective,
+                                     consuming, binding_slots, or_slots,
+                                     function);
+        return;
+      }
+      if (pattern.binding.name.empty() || pattern.binding.name == "_") {
+        if (consuming)
+          release_owned_value(effective, subject, location, function);
+      }
+      return;
+    }
+    case PatternKind::Literal:
+    case PatternKind::Range:
+      if (consuming) release_owned_value(effective, subject, location, function);
+      return;
+    case PatternKind::Or: {
+      if (pattern.elements.empty()) {
+        if (consuming)
+          release_owned_value(effective, subject, location, function);
+        return;
+      }
+      const auto find_selector = or_slots.find(&pattern);
+      if (pattern.elements.size() == 1 || find_selector == or_slots.end() ||
+          !find_selector->second.is_valid()) {
+        if (pattern.elements.front())
+          materialize_pattern_bindings(*pattern.elements.front(), subject,
+                                       effective, consuming, binding_slots,
+                                       or_slots, function);
+        return;
+      }
+      tir::Value selector =
+          load_value(function, location, find_selector->second);
+      const std::size_t count = pattern.elements.size();
+      std::vector<int> alternative_labels(count, -1);
+      for (std::size_t i = 0; i < count; ++i)
+        alternative_labels[i] = function.allocate_label();
+      const int merge_label = function.allocate_label();
+      for (std::size_t i = 0; i + 1 < count; ++i) {
+        tir::Value index_value = function.allocate_value(Type::i32_type());
+        tir::Op constant;
+        constant.kind = tir::OpKind::ConstantInt;
+        constant.location = location;
+        constant.integer_value = static_cast<long long>(i);
+        constant.result = index_value;
+        function.add_operation(std::move(constant));
+        tir::Value equal = function.allocate_value(Type::bool_type());
+        tir::Op compare;
+        compare.kind = tir::OpKind::Binary;
+        compare.binary_op = tir::BinaryOp::Equal;
+        compare.location = location;
+        compare.lhs = selector;
+        compare.rhs = index_value;
+        compare.result = equal;
+        function.add_operation(std::move(compare));
+        const int next_label = function.allocate_label();
+        tir::Op branch;
+        branch.kind = tir::OpKind::BranchCond;
+        branch.location = location;
+        branch.operand = equal;
+        branch.true_label = alternative_labels[i];
+        branch.false_label = next_label;
+        function.add_operation(std::move(branch));
+        tir::Op next;
+        next.kind = tir::OpKind::Label;
+        next.label_id = next_label;
+        function.add_operation(std::move(next));
+      }
+      {
+        tir::Op jump;
+        jump.kind = tir::OpKind::Branch;
+        jump.location = location;
+        jump.label_id = alternative_labels[count - 1];
+        function.add_operation(std::move(jump));
+      }
+      for (std::size_t i = 0; i < count; ++i) {
+        tir::Op label;
+        label.kind = tir::OpKind::Label;
+        label.label_id = alternative_labels[i];
+        function.add_operation(std::move(label));
+        if (pattern.elements[i])
+          materialize_pattern_bindings(*pattern.elements[i], subject,
+                                       effective, consuming, binding_slots,
+                                       or_slots, function);
+        tir::Op jump;
+        jump.kind = tir::OpKind::Branch;
+        jump.location = location;
+        jump.label_id = merge_label;
+        function.add_operation(std::move(jump));
+      }
+      tir::Op merge;
+      merge.kind = tir::OpKind::Label;
+      merge.label_id = merge_label;
+      function.add_operation(std::move(merge));
+      return;
+    }
+    case PatternKind::Variant: {
+      if (!effective.is_adt()) {
+        if (consuming)
+          release_owned_value(effective, subject, location, function);
+        return;
+      }
+      const int tag_value =
+          pattern.resolved_adt_tag >= 0 ? pattern.resolved_adt_tag : 0;
+      const std::vector<Type> payloads =
+          pattern_variant_payloads(effective, pattern);
+      std::unordered_set<int> claimed;
+      for (std::size_t i = 0; i < pattern.elements.size(); ++i) {
+        const Pattern* child = pattern.elements[i].get();
+        if (!child || child->kind == PatternKind::Rest) continue;
+        const std::size_t payload_index =
+            child->resolved_field_index >= 0
+                ? static_cast<std::size_t>(child->resolved_field_index)
+                : i;
+        claimed.insert(static_cast<int>(payload_index));
+        const Type payload_type =
+            pattern_payload_element_type(pattern, payloads, payload_index);
+        tir::Value projected = function.allocate_value(payload_type);
+        tir::Op project;
+        project.kind = tir::OpKind::AdtProject;
+        project.location = child->location;
+        project.operand = subject;
+        project.integer_value = tag_value;
+        project.field_index = static_cast<int>(payload_index);
+        project.result = projected;
+        function.add_operation(std::move(project));
+        materialize_pattern_bindings(*child, projected, payload_type,
+                                     consuming, binding_slots, or_slots,
+                                     function);
+      }
+      if (consuming) {
+        for (std::size_t i = 0; i < payloads.size(); ++i) {
+          if (claimed.count(static_cast<int>(i)) != 0) continue;
+          const Type& payload_type = payloads[i];
+          if (!field_needs_release(payload_type)) continue;
+          tir::Value projected = function.allocate_value(payload_type);
+          tir::Op project;
+          project.kind = tir::OpKind::AdtProject;
+          project.location = location;
+          project.operand = subject;
+          project.integer_value = tag_value;
+          project.field_index = static_cast<int>(i);
+          project.result = projected;
+          function.add_operation(std::move(project));
+          release_owned_value(payload_type, projected, location, function);
+        }
+      }
+      return;
+    }
+    case PatternKind::Tuple: {
+      const std::vector<Type>& elements = effective.tuple_elements();
+      std::unordered_set<int> claimed;
+      for (std::size_t i = 0; i < pattern.elements.size(); ++i) {
+        const Pattern* child = pattern.elements[i].get();
+        if (!child) continue;
+        const int index = child->resolved_field_index >= 0
+                              ? child->resolved_field_index
+                              : static_cast<int>(i);
+        if (index < 0) continue;
+        claimed.insert(index);
+        Type element_type;
+        if (static_cast<std::size_t>(index) < elements.size() &&
+            elements[static_cast<std::size_t>(index)].is_valid())
+          element_type = elements[static_cast<std::size_t>(index)];
+        else
+          element_type = pattern_effective_type(*child, Type::i32_type());
+        if (!element_type.is_valid()) element_type = Type::i32_type();
+        tir::Value element = extract_field(function, child->location, subject,
+                                           index, element_type);
+        materialize_pattern_bindings(*child, element, element_type, consuming,
+                                     binding_slots, or_slots, function);
+      }
+      if (consuming) {
+        for (std::size_t i = 0; i < elements.size(); ++i) {
+          if (claimed.count(static_cast<int>(i)) != 0) continue;
+          const Type& element_type = elements[i];
+          if (!field_needs_release(element_type)) continue;
+          tir::Value element = extract_field(function, location, subject,
+                                             static_cast<int>(i), element_type);
+          release_owned_value(element_type, element, location, function);
+        }
+      }
+      return;
+    }
+    case PatternKind::Struct: {
+      const std::vector<std::pair<std::string, Type>>& fields =
+          effective.struct_fields();
+      std::unordered_set<int> claimed;
+      for (const PatternField& field : pattern.fields) {
+        const Pattern* child = field.pattern.get();
+        if (!child) continue;
+        int index = field.field_index >= 0
+                        ? field.field_index
+                        : (child->resolved_field_index >= 0
+                               ? child->resolved_field_index
+                               : -1);
+        if (index < 0) continue;
+        claimed.insert(index);
+        Type field_type;
+        if (static_cast<std::size_t>(index) < fields.size() &&
+            fields[static_cast<std::size_t>(index)].second.is_valid())
+          field_type = fields[static_cast<std::size_t>(index)].second;
+        else
+          field_type = pattern_effective_type(*child, Type::i32_type());
+        if (!field_type.is_valid()) field_type = Type::i32_type();
+        tir::Value value = extract_field(function, child->location, subject,
+                                         index, field_type);
+        materialize_pattern_bindings(*child, value, field_type, consuming,
+                                     binding_slots, or_slots, function);
+      }
+      if (consuming) {
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+          if (claimed.count(static_cast<int>(i)) != 0) continue;
+          const Type& field_type = fields[i].second;
+          if (!field_needs_release(field_type)) continue;
+          tir::Value value = extract_field(function, location, subject,
+                                           static_cast<int>(i), field_type);
+          release_owned_value(field_type, value, location, function);
+        }
+      }
+      return;
+    }
+    case PatternKind::Array: {
+      const std::vector<int> mapping = pattern_array_mapping(pattern, effective);
+      const std::size_t length =
+          effective.is_array() ? effective.array_length() : 0;
+      const Type element_type = effective.is_array()
+                                    ? effective.element_type()
+                                    : Type::i32_type();
+      std::unordered_set<int> claimed;
+      for (std::size_t i = 0; i < pattern.elements.size(); ++i) {
+        const Pattern* child = pattern.elements[i].get();
+        if (!child || child->kind == PatternKind::Rest) continue;
+        if (i >= mapping.size() || mapping[i] < 0) continue;
+        const int index = mapping[i];
+        claimed.insert(index);
+        Type child_type = element_type.is_valid()
+                              ? element_type
+                              : pattern_effective_type(*child, Type::i32_type());
+        if (!child_type.is_valid()) child_type = Type::i32_type();
+        tir::Value element = extract_field(function, child->location, subject,
+                                           index, child_type);
+        materialize_pattern_bindings(*child, element, child_type, consuming,
+                                     binding_slots, or_slots, function);
+      }
+      if (consuming && element_type.is_valid() &&
+          field_needs_release(element_type)) {
+        for (std::size_t i = 0; i < length; ++i) {
+          if (claimed.count(static_cast<int>(i)) != 0) continue;
+          tir::Value element = extract_field(function, location, subject,
+                                             static_cast<int>(i), element_type);
+          release_owned_value(element_type, element, location, function);
+        }
+      }
+      return;
+    }
+  }
+}
+
+void TirBuilder::register_pattern_binding_cleanups(
+    const std::vector<std::pair<const PatternBinding*, tir::Value>>& bindings,
+    const Type& subject_type, tir::Function& function) {
+  for (const auto& entry : bindings) {
+    const PatternBinding* binding = entry.first;
+    const tir::Value slot = entry.second;
+    if (binding == nullptr || !slot.is_valid()) continue;
+    if (binding->name.empty() || binding->name == "_") continue;
+    Type type = binding->type.is_valid()
+                    ? binding->type
+                    : (subject_type.is_valid() ? subject_type : slot.type);
+    if (!type.is_valid()) continue;
+    const std::string drop_callee = destructor_symbol_for(type);
+    const bool nested_drop = has_nested_destructor(type);
+    const bool needs_cleanup = !binding->cleanup_callee.empty() ||
+                               !drop_callee.empty() || nested_drop;
+    if (!needs_cleanup) continue;
+    const bool owns_resources =
+        !binding->cleanup_callee.empty() || contains_owned_resource_tir(type);
+    const std::string resource_cleanup =
+        !binding->cleanup_callee.empty()
+            ? binding->cleanup_callee
+            : (contains_owned_resource_tir(type) || nested_drop)
+                  ? std::string("aggregate.owned_drop")
+                  : std::string{};
+    DeferredCall cleanup;
+    cleanup.callee =
+        resource_cleanup.empty() ? std::string("aggregate.user_drop")
+                                 : resource_cleanup;
+    cleanup.location = binding->location;
+    cleanup.automatic = true;
+    cleanup.owner_slot = slot;
+    cleanup.drop_callee = drop_callee;
+    if (!drop_callee.empty() || nested_drop)
+      cleanup.drop_live_slot =
+          allocate_drop_live_flag(function, cleanup.location, binding->name);
+    if (owns_resources)
+      register_obligation(slot, cleanup.callee, cleanup.location, function);
+    deferred_expressions_.back().push_back(std::move(cleanup));
+  }
+}
+
+void TirBuilder::release_owned_value(const Type& type, const tir::Value& value,
+                                     const SourceLocation& location,
+                                     tir::Function& function) {
+  if (!value.is_valid() || value.type.is_void() || !type.is_valid()) return;
+  // Non-owning categories keep their source alive; releasing one would end a
+  // lifetime the value never had.
+  const ValueOwnership ownership = value.ownership;
   if (ownership == ValueOwnership::Borrowed ||
       ownership == ValueOwnership::MutableBorrowed ||
       ownership == ValueOwnership::Weak || ownership == ValueOwnership::Raw ||
       ownership == ValueOwnership::GcManaged ||
       ownership == ValueOwnership::ArenaBound)
     return;
-  const Type type = expression.type().is_valid() ? expression.type()
-                                                 : value.type;
   const std::string user_drop = destructor_symbol_for(type);
   const bool owns_resources = contains_owned_resource_tir(type);
   const bool nested_drop = has_nested_destructor(type);
@@ -846,9 +1851,9 @@ void TirBuilder::discard_temporary(const Expr& expression,
     release = "aggregate.owned_drop";
   }
 
-  // A user destructor takes the address of the value, so the temporary is
-  // spilled to a slot first. The slot is dead after this statement, and the
-  // destructor sees the same object its owner would have destroyed.
+  // A user destructor takes the address of the value, so the value is spilled
+  // to a slot first. The destructor sees the same object its owner would have
+  // destroyed.
   tir::Value target = value;
   if (!user_drop.empty()) {
     tir::Value slot = function.allocate_value(type);
@@ -891,6 +1896,39 @@ void TirBuilder::discard_temporary(const Expr& expression,
     call.arguments = {target};
     function.add_operation(std::move(call));
   }
+}
+
+void TirBuilder::discard_temporary(const Expr& expression,
+                                   const tir::Value& value,
+                                   const SourceLocation& location,
+                                   tir::Function& function) {
+  if (!value.is_valid() || value.type.is_void()) return;
+  // A name, a field or an element denotes storage the enclosing binding still
+  // owns; only a produced value has no other owner to release it.
+  switch (expression.kind()) {
+    case Expr::Kind::Name:
+    case Expr::Kind::MemberAccess:
+    case Expr::Kind::Index:
+      return;
+    default:
+      break;
+  }
+  // Sema records what the expression produces; the TIR value record is only a
+  // fallback because an aggregate literal is packed with a plain value record.
+  // A non-owning category keeps its source alive, so there is nothing to end
+  // here. A trivially owned value may still carry a `Drop` type, which Sema
+  // classifies as Trivial because the value owns no buffer.
+  ValueOwnership ownership = expression.ownership();
+  if (ownership == ValueOwnership::Trivial) ownership = value.ownership;
+  if (ownership == ValueOwnership::Borrowed ||
+      ownership == ValueOwnership::MutableBorrowed ||
+      ownership == ValueOwnership::Weak || ownership == ValueOwnership::Raw ||
+      ownership == ValueOwnership::GcManaged ||
+      ownership == ValueOwnership::ArenaBound)
+    return;
+  const Type type = expression.type().is_valid() ? expression.type()
+                                                 : value.type;
+  release_owned_value(type, value, location, function);
 }
 
 void TirBuilder::register_obligation(const tir::Value& slot,
@@ -1519,6 +2557,21 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
     case Stmt::Kind::Destructuring: {
       const auto& dest = static_cast<const DestructuringStmt&>(statement);
       const tir::Value agg_val = lower_expression(dest.value(), function);
+      if (dest.pattern_ptr() != nullptr) {
+        const Pattern& pattern = *dest.pattern_ptr();
+        std::unordered_map<std::string, tir::Value> binding_slots;
+        std::vector<std::pair<const PatternBinding*, tir::Value>> bindings;
+        allocate_pattern_binding_slots(pattern, binding_slots, bindings,
+                                       dest.location(), function);
+        std::unordered_map<const Pattern*, tir::Value> or_slots;
+        const Type pattern_type = pattern.resolved_type.is_valid()
+                                      ? pattern.resolved_type
+                                      : agg_val.type;
+        materialize_pattern_bindings(pattern, agg_val, pattern_type,
+                                     /*consuming=*/false, binding_slots,
+                                     or_slots, function);
+        return;
+      }
       const Type& agg_type = agg_val.type;
       const std::vector<std::string>& names = dest.names();
       const std::size_t count = names.size();
@@ -4735,10 +5788,21 @@ tir::Value TirBuilder::lower_attempt(const AttemptExpr& attempt,
   return load_value(function, attempt.location(), slot);
 }
 
-// The discriminator check of `value is Type.Variant(...)`. The subject arrives
-// already lowered so an `if` that also projects the payload evaluates it once.
-tir::Value TirBuilder::lower_is_test(const IsExpr& test, tir::Value subject,
-                                     tir::Function& function) {
+// The discriminator check of `value is Pattern`. The subject arrives already
+// lowered so an `if` that also projects the payload evaluates it once.
+tir::Value TirBuilder::lower_is_test(
+    const IsExpr& test, tir::Value subject, tir::Function& function,
+    std::unordered_map<const Pattern*, tir::Value>* or_slots) {
+  if (test.pattern() != nullptr) {
+    std::unordered_map<const Pattern*, tir::Value> local_slots;
+    auto& slots = or_slots != nullptr ? *or_slots : local_slots;
+    const Pattern& pattern = *test.pattern();
+    Type subject_type = pattern.resolved_type.is_valid()
+                            ? pattern.resolved_type
+                            : test.subject().type();
+    if (!subject_type.is_valid()) subject_type = subject.type;
+    return lower_pattern_test(pattern, subject, subject_type, slots, function);
+  }
   tir::Value tag = function.allocate_value(Type::i32_type());
   tir::Op read_tag;
   read_tag.kind = tir::OpKind::AdtTag;
