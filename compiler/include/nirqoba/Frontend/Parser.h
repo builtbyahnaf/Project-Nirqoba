@@ -47,12 +47,24 @@ class Parser {
   std::unique_ptr<ModuleDecl> parse_module();
   std::unique_ptr<ImportDecl> parse_import();
   std::vector<std::string> parse_type_parameter_list();
+  // Function generic parameter lists may mix type parameters with compile-time
+  // integer parameters written `const N: int`.
+  bool parse_function_generic_parameters(
+      std::vector<std::string>& type_parameters,
+      std::vector<GenericValueParameter>& value_parameters,
+      std::vector<bool>& generic_parameter_order);
   // The `where T: Trait, U: Trait` tail of a generic declaration. Returns an empty
   // list when no `where` follows, so a non-generic signature is unchanged.
   std::vector<TypeBound> parse_where_clause();
   bool lookahead_generic_expr_args(std::size_t start_offset,
                                    std::size_t& after_greater_offset) const;
   std::vector<Type> parse_generic_type_arguments();
+  // A call site's angle-bracket arguments, which may mix types and compile-time
+  // values. `generic_argument_order` records true for each value argument.
+  void parse_generic_call_arguments(std::vector<Type>& type_arguments,
+                                    std::vector<ExprPtr>& value_arguments,
+                                    std::vector<bool>& generic_argument_order);
+  bool generic_argument_starts_value(std::size_t offset) const;
   std::unique_ptr<StructDecl> parse_struct(Visibility visibility = Visibility::Public,
                                            bool repr_c = false);
   // `type Name = Target;` names a type the module already has. The alias is
@@ -187,6 +199,12 @@ class Parser {
   bool parse_depth_reported_ = false;
   DiagnosticEngine& diagnostics_;
   bool allow_struct_init_ = true;
+  // Names visible while parsing a generic function body whose value can be
+  // written as a compile-time generic argument (`helper<T, N>`). Top-level
+  // constants are also remembered so `f<int, SIZE>` can distinguish the value
+  // spelling from a type argument.
+  std::vector<std::string> active_value_parameters_;
+  std::unordered_set<std::string> declared_constants_;
 };
 
 std::string_view phase_for_keyword(TokenKind kind);

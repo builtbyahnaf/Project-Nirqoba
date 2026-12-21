@@ -565,6 +565,21 @@ class CallExpr : public Expr {
   const std::vector<Type>& method_type_arguments() const {
     return method_type_arguments_;
   }
+  // A generic declaration may also take compile-time integer parameters. A
+  // call site writes their values in the same angle-bracket list as the type
+  // arguments; `generic_argument_order_` records which entries are values
+  // (`true`) and which are types (`false`). Empty order means "all types".
+  void set_value_arguments(std::vector<ExprPtr> value_args) {
+    value_arguments_ = std::move(value_args);
+  }
+  const std::vector<ExprPtr>& value_arguments() const { return value_arguments_; }
+  std::vector<ExprPtr>& value_arguments_mut() { return value_arguments_; }
+  void set_generic_argument_order(std::vector<bool> order) {
+    generic_argument_order_ = std::move(order);
+  }
+  const std::vector<bool>& generic_argument_order() const {
+    return generic_argument_order_;
+  }
 
   bool is_adt_constructor() const { return adt_constructor_; }
   void set_adt_constructor(Type adt_type, int tag) {
@@ -598,6 +613,8 @@ class CallExpr : public Expr {
   Type generic_argument_;
   std::vector<Type> type_arguments_;
   std::vector<Type> method_type_arguments_;
+  std::vector<ExprPtr> value_arguments_;
+  std::vector<bool> generic_argument_order_;
   bool adt_constructor_ = false;
   Type adt_type_;
   int adt_variant_tag_ = -1;
@@ -1409,6 +1426,14 @@ class ImportDecl {
   bool is_path_import_ = false;
 };
 
+// One compile-time integer parameter of a generic function, written
+// `const N: int` inside the declaration's `<...>` parameter list. The value is
+// supplied at each call site and substituted into the instantiated body.
+struct GenericValueParameter {
+  std::string name;
+  SourceLocation location;
+};
+
 struct Parameter {
   std::string name;
   Type type;
@@ -1473,7 +1498,9 @@ class FunctionDecl {
                std::vector<std::string> type_parameters = {},
                std::vector<TypeBound> bounds = {},
                bool variadic = false,
-               CallingConvention calling_convention = CallingConvention::Default)
+               CallingConvention calling_convention = CallingConvention::Default,
+               std::vector<GenericValueParameter> value_parameters = {},
+               std::vector<bool> generic_parameter_order = {})
       : return_type_(return_type), name_(std::move(name)),
         parameters_(std::move(parameters)), body_(std::move(body)),
         location_(std::move(location)), visibility_(visibility),
@@ -1485,7 +1512,9 @@ class FunctionDecl {
         variadic_(variadic),
         calling_convention_(calling_convention),
         type_parameters_(std::move(type_parameters)),
-        bounds_(std::move(bounds)) {}
+        bounds_(std::move(bounds)),
+        value_parameters_(std::move(value_parameters)),
+        generic_parameter_order_(std::move(generic_parameter_order)) {}
 
   Type return_type() const { return return_type_; }
   void set_return_type(Type type) { return_type_ = type; }
@@ -1530,8 +1559,19 @@ class FunctionDecl {
   // A generic function names type variables in its signature. It is a template,
   // not a function: it is never checked or lowered on its own, only through the
   // concrete instances its call sites ask for.
-  bool is_generic() const { return !type_parameters_.empty(); }
+  bool is_generic() const {
+    return !type_parameters_.empty() || !value_parameters_.empty();
+  }
   const std::vector<std::string>& type_parameters() const { return type_parameters_; }
+  const std::vector<GenericValueParameter>& value_parameters() const {
+    return value_parameters_;
+  }
+  // One entry per entry in the declaration's `<...>` list: `true` for a value
+  // parameter, `false` for a type parameter. Empty means every parameter is a
+  // type, which keeps the original type-only generic spelling implicit.
+  const std::vector<bool>& generic_parameter_order() const {
+    return generic_parameter_order_;
+  }
   const std::vector<TypeBound>& bounds() const { return bounds_; }
   // A monomorphized instance records the template it came from and the concrete
   // type arguments it was written for, so a TIR dump or a diagnostic can name the
@@ -1586,6 +1626,8 @@ class FunctionDecl {
   bool is_destructor_ = false;
   std::vector<std::string> type_parameters_;
   std::vector<TypeBound> bounds_;
+  std::vector<GenericValueParameter> value_parameters_;
+  std::vector<bool> generic_parameter_order_;
   std::string generic_base_name_;
   std::vector<Type> instance_type_arguments_;
   std::string link_symbol_;

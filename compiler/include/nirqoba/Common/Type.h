@@ -230,6 +230,10 @@ class Type {
   // is why destroying the value destroys at most one payload.
 
   static Type array_type(Type element_type, std::size_t length);
+  // A fixed array whose length is a compile-time parameter name (`T[N]`). The
+  // length stays symbolic inside a generic template and is replaced by a real
+  // length when the template is instantiated; it never reaches lowering.
+  static Type symbolic_array_type(Type element_type, std::string length_symbol);
   static Type dynamic_array_type(Type element_type);
   static Type owned_array_type(Type element_type);
   static Type owned_pointer_type(Type element_type);
@@ -580,6 +584,10 @@ class Type {
 
   Type element_type() const;
   std::size_t array_length() const;
+  // Empty unless this is a fixed array whose length is still a generic value
+  // parameter name.
+  const std::string& array_length_symbol() const;
+  bool is_symbolic_array() const;
   const std::vector<Type>& tuple_elements() const;
   const std::string& struct_name() const;
   const std::vector<std::pair<std::string, Type>>& struct_fields() const;
@@ -616,6 +624,8 @@ struct TypeData {
   // a raw pointer. Defaults to false so every existing pointer type is unchanged.
   bool readonly_reference = false;
   std::size_t length = 0;
+  // Non-empty for a fixed array whose length is a generic value parameter name.
+  std::string length_symbol;
   std::vector<Type> tuple_elements;
   std::string struct_name;
   std::vector<std::pair<std::string, Type>> struct_fields;

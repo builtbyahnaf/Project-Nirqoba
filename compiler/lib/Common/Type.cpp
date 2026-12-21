@@ -214,6 +214,14 @@ Type Type::array_type(Type element_type, size_t length) {
   return t;
 }
 
+Type Type::symbolic_array_type(Type element_type, string length_symbol) {
+  Type t(TypeKind::Array);
+  t.data_ = make_shared<TypeData>();
+  t.data_->element_type = element_type;
+  t.data_->length_symbol = std::move(length_symbol);
+  return t;
+}
+
 Type Type::dynamic_array_type(Type element_type) {
   Type t(TypeKind::DynamicArray);
   t.data_ = make_shared<TypeData>();
@@ -495,6 +503,15 @@ size_t Type::array_length() const {
   return data_ ? data_->length : 0;
 }
 
+const string& Type::array_length_symbol() const {
+  return data_ ? data_->length_symbol : kEmptyString;
+}
+
+bool Type::is_symbolic_array() const {
+  return kind_ == TypeKind::Array && data_ != nullptr &&
+         !data_->length_symbol.empty();
+}
+
 const vector<Type>& Type::tuple_elements() const {
   return data_ ? data_->tuple_elements : kEmptyTypes;
 }
@@ -543,7 +560,10 @@ string Type::to_string() const {
     case TypeKind::String: return "string";
     case TypeKind::OwnedString: return "string_owned";
     case TypeKind::Array:
-      return element_type().to_string() + "[" + std::to_string(array_length()) + "]";
+      return element_type().to_string() + "[" +
+             (is_symbolic_array() ? array_length_symbol()
+                                  : std::to_string(array_length())) +
+             "]";
     case TypeKind::DynamicArray:
       return element_type().to_string() + "[]";
     case TypeKind::OwnedArray:
@@ -652,6 +672,10 @@ string Type::mangle() const {
     // spelling of the same thing at the ABI.
     case TypeKind::OwnedString: return "ostr";
     case TypeKind::Array:
+      if (is_symbolic_array())
+        return "AS" + std::to_string(array_length_symbol().size()) + "_" +
+               sanitize_mangle_component(array_length_symbol()) + "_" +
+               element_type().mangle();
       return "A" + std::to_string(array_length()) + "_" + element_type().mangle();
     case TypeKind::DynamicArray:
       return "DA_" + element_type().mangle();
@@ -727,6 +751,11 @@ bool operator==(const Type& lhs, const Type& rhs) {
 
   switch (lhs.kind_) {
     case TypeKind::Array:
+      if (lhs.is_symbolic_array() || rhs.is_symbolic_array()) {
+        return lhs.is_symbolic_array() == rhs.is_symbolic_array() &&
+               lhs.array_length_symbol() == rhs.array_length_symbol() &&
+               lhs.element_type() == rhs.element_type();
+      }
       return lhs.array_length() == rhs.array_length() &&
              lhs.element_type() == rhs.element_type();
     case TypeKind::DynamicArray:

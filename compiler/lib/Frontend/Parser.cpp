@@ -2242,6 +2242,7 @@ unique_ptr<ConstDecl> Parser::parse_const(Visibility visibility) {
     return nullptr;
   }
   const Token name_tok = advance();
+  declared_constants_.insert(name_tok.text);
   expect(TokenKind::Equal, "after constant name");
   ExprPtr value = parse_expression();
   expect(TokenKind::Semicolon, "after top-level 'const' declaration");
@@ -2288,6 +2289,71 @@ unique_ptr<ImportDecl> Parser::parse_import() {
   expect(TokenKind::Semicolon, "after import statement");
   return make_unique<ImportDecl>(move(module_name), move(item_name), move(alias),
                                  kw.location, is_path_import);
+}
+
+bool Parser::generic_argument_starts_value(size_t offset) const {
+  const TokenKind kind = peek(offset).kind;
+  if (kind == TokenKind::IntegerLiteral || kind == TokenKind::Plus ||
+      kind == TokenKind::Minus) {
+    return true;
+  }
+  if (kind != TokenKind::Identifier) return false;
+  const string& text = peek(offset).text;
+  const bool known_value =
+      std::find(active_value_parameters_.begin(), active_value_parameters_.end(),
+                text) != active_value_parameters_.end() ||
+      declared_constants_.count(text) != 0;
+  const TokenKind next = peek(offset + 1).kind;
+  const bool arithmetic_follows =
+      next == TokenKind::Plus || next == TokenKind::Minus ||
+      next == TokenKind::Star || next == TokenKind::Slash ||
+      next == TokenKind::Percent ||
+      (next == TokenKind::LParen && known_value);
+  return known_value || arithmetic_follows;
+}
+
+bool Parser::parse_function_generic_parameters(
+    vector<string>& type_parameters, vector<GenericValueParameter>& value_parameters,
+    vector<bool>& generic_parameter_order) {
+  if (!match(TokenKind::Less)) return false;
+  if (!check(TokenKind::Greater) && !check(TokenKind::GreaterGreater)) {
+    do {
+      if (check(TokenKind::Greater) || check(TokenKind::GreaterGreater)) break;
+      if (match(TokenKind::KwConst)) {
+        if (!check(TokenKind::Identifier)) {
+          error_at(peek(), diag::kExpectedToken,
+                   "expected a value parameter name after 'const', found " +
+                       describe_token(peek()));
+          break;
+        }
+        const Token name = advance();
+        expect(TokenKind::Colon, "after the value parameter name");
+        if (!check(TokenKind::KwInt)) {
+          error_at(peek(), diag::kExpectedToken,
+                   "compile-time value parameters currently support only 'int', found " +
+                       describe_token(peek()));
+        } else {
+          advance();
+        }
+        value_parameters.push_back(GenericValueParameter{name.text, name.location});
+        generic_parameter_order.push_back(true);
+        continue;
+      }
+      if (!check(TokenKind::Identifier)) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a type parameter name, found " + describe_token(peek()));
+        break;
+      }
+      type_parameters.push_back(advance().text);
+      generic_parameter_order.push_back(false);
+    } while (match(TokenKind::Comma));
+  }
+  if (type_parameters.empty() && value_parameters.empty()) {
+    error_at(peek(), diag::kExpectedToken,
+             "generic parameter list '<...>' cannot be empty");
+  }
+  expect(TokenKind::Greater, "to close generic parameter list");
+  return true;
 }
 
 vector<string> Parser::parse_type_parameter_list() {
@@ -2407,7 +2473,9 @@ bool Parser::lookahead_generic_expr_args(size_t start_offset,
                  kind == TokenKind::KwFn || kind == TokenKind::Arrow ||
                  kind == TokenKind::KwFunction || kind == TokenKind::Less ||
                  kind == TokenKind::Greater ||
-                 kind == TokenKind::GreaterGreater)) {
+                 kind == TokenKind::GreaterGreater || kind == TokenKind::Plus ||
+                 kind == TokenKind::Minus || kind == TokenKind::Slash ||
+                 kind == TokenKind::Percent)) {
       return false;
     }
     if (kind == TokenKind::LParen || kind == TokenKind::LBracket ||
@@ -2445,6 +2513,25 @@ vector<Type> Parser::parse_generic_type_arguments() {
   }
   expect(TokenKind::Greater, "after generic type arguments");
   return type_args;
+}
+
+void Parser::parse_generic_call_arguments(
+    vector<Type>& type_arguments, vector<ExprPtr>& value_arguments,
+    vector<bool>& generic_argument_order) {
+  advance();  // '<'
+  if (!check(TokenKind::Greater) && !check(TokenKind::GreaterGreater)) {
+    do {
+      if (check(TokenKind::Greater) || check(TokenKind::GreaterGreater)) break;
+      if (generic_argument_starts_value(0)) {
+        value_arguments.push_back(parse_additive());
+        generic_argument_order.push_back(true);
+      } else {
+        type_arguments.push_back(parse_type_annotation());
+        generic_argument_order.push_back(false);
+      }
+    } while (match(TokenKind::Comma));
+  }
+  expect(TokenKind::Greater, "after generic call arguments");
 }
 
 unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility, bool repr_c) {
@@ -3067,13 +3154,22 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
     name_token = advance();
   }
 
-  // `function max<T, U>(...)`: a generic declaration names its type variables
+  // `function max<T, U>(...)` or `function buffer<T, const N: int>(...)`: a
+  // generic declaration names its type and compile-time value parameters
   // between the function name and the parameter list.
-  vector<string> type_parameters = parse_type_parameter_list();
+  vector<string> type_parameters;
+  vector<GenericValueParameter> value_parameters;
+  vector<bool> generic_parameter_order;
+  parse_function_generic_parameters(type_parameters, value_parameters,
+                                    generic_parameter_order);
+  if (member && !value_parameters.empty()) {
+    error_at(name_token, diag::kTypeMismatch,
+             "compile-time value parameters are not supported on methods yet");
+  }
   // The coroutine machine is built before Sema sees the declaration, and its
   // frame cannot hold a value whose layout depends on a call-site type argument.
   // Refuse the combination here so the desugaring never invents a machine for it.
-  if (is_async && !type_parameters.empty()) {
+  if (is_async && (!type_parameters.empty() || !value_parameters.empty())) {
     error_at(name_token, diag::kTypeMismatch,
              std::string(member ? "a generic method" : "a generic function") +
                  " cannot be 'async' yet: the coroutine frame is laid out "
@@ -3206,7 +3302,8 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
         type_token.location.is_valid() ? type_token.location : name_token.location,
         visibility, returns_shared, return_resource_domain,
         return_borrow_parameter, returns_mutable_borrow, /*is_external=*/external,
-        move(type_parameters), move(bounds), variadic, calling_convention);
+        move(type_parameters), move(bounds), variadic, calling_convention,
+        move(value_parameters), move(generic_parameter_order));
     prototype_decl->set_comptime(comptime);
     return prototype_decl;
   }
@@ -3217,7 +3314,11 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
     synchronize();
     return nullptr;
   }
+  const size_t saved_value_parameter_scope = active_value_parameters_.size();
+  for (const GenericValueParameter& parameter : value_parameters)
+    active_value_parameters_.push_back(parameter.name);
   auto body = parse_block();
+  active_value_parameters_.resize(saved_value_parameter_scope);
   if (!body) return nullptr;
   if (!return_borrow_parameter.empty() &&
       !(member && return_borrow_parameter == "self")) {
@@ -3241,7 +3342,8 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
       type_token.location.is_valid() ? type_token.location : name_token.location,
       visibility, returns_shared, return_resource_domain, return_borrow_parameter,
       returns_mutable_borrow, /*is_external=*/false, move(type_parameters),
-      move(bounds));
+      move(bounds), /*variadic=*/false, CallingConvention::Default,
+      move(value_parameters), move(generic_parameter_order));
   declaration->set_async(is_async);
   declaration->set_comptime(comptime);
   return declaration;
@@ -3498,21 +3600,31 @@ Type Parser::parse_type_annotation() {
   struct ArraySuffix {
     bool dynamic;
     size_t length;
+    string symbol;
   };
   vector<ArraySuffix> suffixes;
   while (match(TokenKind::LBracket)) {
     if (check(TokenKind::IntegerLiteral)) {
       const Token len_tok = advance();
       expect(TokenKind::RBracket, "to close array type");
-      suffixes.push_back(ArraySuffix{false, static_cast<size_t>(len_tok.integer_value)});
+      suffixes.push_back(
+          ArraySuffix{false, static_cast<size_t>(len_tok.integer_value), {}});
+    } else if (check(TokenKind::Identifier)) {
+      const Token symbol = advance();
+      expect(TokenKind::RBracket, "to close symbolic array type");
+      suffixes.push_back(ArraySuffix{false, 0, symbol.text});
     } else {
       expect(TokenKind::RBracket, "to close dynamic array type");
-      suffixes.push_back(ArraySuffix{true, 0});
+      suffixes.push_back(ArraySuffix{true, 0, {}});
     }
   }
   for (auto suffix = suffixes.rbegin(); suffix != suffixes.rend(); ++suffix) {
-    base_type = suffix->dynamic ? Type::dynamic_array_type(base_type)
-                                : Type::array_type(base_type, suffix->length);
+    if (suffix->dynamic)
+      base_type = Type::dynamic_array_type(base_type);
+    else if (!suffix->symbol.empty())
+      base_type = Type::symbolic_array_type(base_type, suffix->symbol);
+    else
+      base_type = Type::array_type(base_type, suffix->length);
   }
   while (check(TokenKind::Star)) {
     // In an expression cast `x as int * 2` the star is multiplication, not a
@@ -5566,14 +5678,22 @@ ExprPtr Parser::parse_primary() {
             advance();  // '.'
             generic_base += "." + advance().text;
           }
-          vector<Type> type_args = parse_generic_type_arguments();
+          vector<Type> type_args;
+          vector<ExprPtr> value_args;
+          vector<bool> argument_order;
+          parse_generic_call_arguments(type_args, value_args, argument_order);
           if (allow_struct_init_ && check(TokenKind::LBrace)) {
+            if (!value_args.empty()) {
+              error_at(token, diag::kTypeMismatch,
+                       "generic value arguments are only supported in function calls");
+            }
             ExprPtr init = parse_struct_init(generic_base, token.location);
             static_cast<StructInitExpr&>(*init).set_type_arguments(move(type_args));
             return init;
           }
-          // A generic function call: the angle brackets name the types this call
-          // is written for, which is what the checker monomorphizes with.
+          // A generic function call: the angle brackets name the types and
+          // compile-time values this call is written for, which is what the
+          // checker monomorphizes with.
           if (check(TokenKind::LParen)) {
             advance();  // '('
             vector<ExprPtr> arguments = parse_argument_list();
@@ -5581,10 +5701,16 @@ ExprPtr Parser::parse_primary() {
             auto call =
                 make_unique<CallExpr>(token.location, generic_base, move(arguments));
             call->set_type_arguments(move(type_args));
+            call->set_value_arguments(move(value_args));
+            call->set_generic_argument_order(move(argument_order));
             return call;
           }
           if ((match(TokenKind::Dot) || match(TokenKind::ColonColon)) &&
               check(TokenKind::Identifier)) {
+            if (!value_args.empty()) {
+              error_at(token, diag::kTypeMismatch,
+                       "generic value arguments are not supported on methods yet");
+            }
             const Token member = advance();
             size_t method_after_greater = 0;
             const bool method_has_type_args =
