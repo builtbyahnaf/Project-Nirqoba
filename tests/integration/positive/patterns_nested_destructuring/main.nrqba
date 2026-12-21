@@ -1,0 +1,45 @@
+// Struct, tuple and fixed-array patterns nest arbitrarily in a destructuring
+// declaration. Struct shorthand fields bind by name, `f: pattern` destructures a
+// field, `..` ignores the remaining fields, and an array `..` maps elements from
+// both ends of a fixed-length array.
+struct Point {
+    int x;
+    int y;
+}
+
+struct Rect {
+    Point origin;
+    Point corner;
+    int tag;
+}
+
+struct Bundle {
+    (int, (int, int)) nested_pair;
+    int[4] values;
+}
+
+int function main() {
+    let Rect rect = Rect {
+        origin: Point { x: 1, y: 2 },
+        corner: Point { x: 5, y: 6 },
+        tag: 7
+    };
+    let Rect { origin: Point { x, y }, corner: Point { x: cx, y: cy }, .. } = rect;
+    print(x + y * 10 + cx * 100 + cy * 1000 + rect.tag);
+
+    let (a, (b, c)) = (1, (2, 3));
+    print(a * 100 + b * 10 + c);
+
+    let int[4] arr = [4, 5, 6, 7];
+    let [first, ..] = arr;
+    let [.., last] = arr;
+    let [h1, h2, .., tail] = arr;
+    print(first + last * 10 + h1 * 100 + h2 * 1000 + tail * 10000);
+
+    let Bundle { nested_pair: (p, (q, r)), values: [v0, v1, .., v3], .. } = Bundle {
+        nested_pair: (8, (9, 10)),
+        values: [11, 12, 13, 14]
+    };
+    print(p + q + r + v0 + v1 + v3);
+    return 0;
+}
