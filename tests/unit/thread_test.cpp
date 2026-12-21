@@ -1,0 +1,162 @@
+#include "test_harness.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <thread>
+#include <vector>
+
+#include "nirqoba/runtime/gc.h"
+#include "nirqoba/runtime/thread.h"
+
+namespace {
+
+struct ThreadJob {
+  std::atomic<int64_t> value;
+  std::atomic<int64_t> observed_id;
+  std::atomic<int64_t> allocated_bytes;
+};
+
+void record_job(void* raw) {
+  auto* job = static_cast<ThreadJob*>(raw);
+  job->observed_id.store(static_cast<int64_t>(nrq_thread_current_id()),
+                         std::memory_order_relaxed);
+  void* object = nrq_gc_allocate(64, nullptr);
+  job->allocated_bytes.store(object != nullptr ? 64 : 0,
+                             std::memory_order_relaxed);
+  job->value.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::atomic<int64_t> g_noarg_runs{0};
+
+void noarg_entry() {
+  g_noarg_runs.fetch_add(1, std::memory_order_relaxed);
+  nrq_thread_yield();
+  g_noarg_runs.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool wait_until_finished(void* handle) {
+  for (int attempt = 0; attempt < 2000; ++attempt) {
+    if (nrq_thread_is_finished(handle) != 0) return true;
+    nrq_thread_sleep_ms(1);
+  }
+  return false;
+}
+
+}  // namespace
+
+TEST(ThreadTest, SpawnJoinRunsEntryAndRetiresHandle) {
+  const int64_t baseline = nrq_thread_live_count();
+  ThreadJob job{};
+  job.value.store(0);
+  job.observed_id.store(0);
+  job.allocated_bytes.store(0);
+
+  void* handle = nrq_thread_spawn(&record_job, &job);
+  ASSERT_NE(handle, nullptr);
+  ASSERT_EQ(nrq_thread_live_count(), baseline + 1);
+  ASSERT_NE(nrq_thread_id(handle), uint64_t{0});
+  ASSERT_EQ(nrq_thread_join(handle), int32_t{0});
+  ASSERT_EQ(job.value.load(std::memory_order_relaxed), int64_t{1});
+  ASSERT_EQ(job.allocated_bytes.load(std::memory_order_relaxed), int64_t{64});
+  ASSERT_NE(job.observed_id.load(std::memory_order_relaxed), int64_t{0});
+  ASSERT_EQ(nrq_thread_live_count(), baseline);
+}
+
+TEST(ThreadTest, NoArgumentEntryRunsAndIsFinishedReportsState) {
+  g_noarg_runs.store(0, std::memory_order_relaxed);
+  void* handle = nrq_thread_spawn_noarg(&noarg_entry);
+  ASSERT_NE(handle, nullptr);
+  ASSERT_TRUE(wait_until_finished(handle));
+  ASSERT_EQ(nrq_thread_join(handle), int32_t{0});
+  ASSERT_EQ(g_noarg_runs.load(std::memory_order_relaxed), int64_t{2});
+}
+
+TEST(ThreadTest, DetachedThreadKeepsRunningAndReleasesSlot) {
+  const int64_t baseline = nrq_thread_live_count();
+  ThreadJob job{};
+  job.value.store(0);
+  job.observed_id.store(0);
+  job.allocated_bytes.store(0);
+
+  void* handle = nrq_thread_spawn(&record_job, &job);
+  ASSERT_NE(handle, nullptr);
+  ASSERT_EQ(nrq_thread_detach(handle), int32_t{0});
+  ASSERT_EQ(nrq_thread_live_count(), baseline);
+
+  for (int attempt = 0; attempt < 2000; ++attempt) {
+    if (job.value.load(std::memory_order_relaxed) == 1) break;
+    nrq_thread_sleep_ms(1);
+  }
+  ASSERT_EQ(job.value.load(std::memory_order_relaxed), int64_t{1});
+}
+
+TEST(ThreadTest, ThreadIdsAndCurrentIdAreUniqueAndPositive) {
+  const uint64_t main_id = nrq_thread_current_id();
+  ASSERT_NE(main_id, uint64_t{0});
+  ASSERT_EQ(nrq_thread_current_id(), main_id);
+
+  std::vector<void*> handles;
+  std::vector<uint64_t> ids;
+  for (int i = 0; i < 16; ++i) {
+    void* handle = nrq_thread_spawn_noarg(&noarg_entry);
+    ASSERT_NE(handle, nullptr);
+    ids.push_back(nrq_thread_id(handle));
+    handles.push_back(handle);
+  }
+  for (std::size_t i = 0; i < ids.size(); ++i) {
+    ASSERT_NE(ids[i], uint64_t{0});
+    ASSERT_NE(ids[i], main_id);
+    for (std::size_t j = i + 1; j < ids.size(); ++j) {
+      ASSERT_NE(ids[i], ids[j]);
+    }
+  }
+  for (void* handle : handles) ASSERT_EQ(nrq_thread_join(handle), int32_t{0});
+}
+
+TEST(ThreadTest, StressManyThreadsIncrementSharedCounter) {
+  const int64_t baseline = nrq_thread_live_count();
+  std::atomic<int64_t> counter{0};
+  struct CountJob {
+    std::atomic<int64_t>* counter;
+    std::atomic<int64_t> runs;
+  };
+  std::vector<CountJob> jobs(8);
+  for (CountJob& job : jobs) {
+    job.counter = &counter;
+    job.runs.store(0);
+  }
+  auto entry = [](void* raw) {
+    auto* job = static_cast<CountJob*>(raw);
+    for (int i = 0; i < 250; ++i) {
+      job->counter->fetch_add(1, std::memory_order_relaxed);
+      if ((i % 50) == 0) nrq_thread_yield();
+    }
+    job->runs.fetch_add(1, std::memory_order_relaxed);
+  };
+  std::vector<void*> handles;
+  for (CountJob& job : jobs) {
+    void* handle = nrq_thread_spawn(entry, &job);
+    ASSERT_NE(handle, nullptr);
+    handles.push_back(handle);
+  }
+  for (void* handle : handles) ASSERT_EQ(nrq_thread_join(handle), int32_t{0});
+  ASSERT_EQ(counter.load(std::memory_order_relaxed), int64_t{8 * 250});
+  for (CountJob& job : jobs) {
+    ASSERT_EQ(job.runs.load(std::memory_order_relaxed), int64_t{1});
+  }
+  ASSERT_EQ(nrq_thread_live_count(), baseline);
+}
+
+TEST(ThreadTest, SleepYieldAndHardwareConcurrencyAreUsable) {
+  ASSERT_TRUE(nrq_thread_hardware_concurrency() >= 1);
+  nrq_thread_sleep_ms(-5);
+  nrq_thread_sleep_ms(0);
+  nrq_thread_yield();
+  const auto start = std::chrono::steady_clock::now();
+  nrq_thread_sleep_ms(15);
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - start)
+                           .count();
+  ASSERT_TRUE(elapsed >= 10);
+}

@@ -41,3 +41,173 @@ TEST(SyncTest, DestroyedSlotIsReusedWithANewGeneration) {
   nrq_mutex_unlock(second);
   nrq_mutex_destroy(second);
 }
+
+TEST(SyncTest, RwLockAllowsSharedReadersAndExclusiveWriter) {
+  void* lock = nrq_rwlock_create();
+  ASSERT_NE(lock, nullptr);
+  ASSERT_EQ(nrq_rwlock_try_write_lock(lock), int32_t{1});
+  // A reader on another thread cannot enter while the writer holds the lock.
+  ASSERT_EQ(nrq_rwlock_try_read_lock(lock), int32_t{0});
+  nrq_rwlock_write_unlock(lock);
+
+  ASSERT_EQ(nrq_rwlock_try_read_lock(lock), int32_t{1});
+  ASSERT_EQ(nrq_rwlock_try_read_lock(lock), int32_t{1});
+  // Another thread must not be able to take the write lock while readers hold it.
+  std::atomic<int32_t> rival_write{-1};
+  std::thread rival([&] {
+    rival_write.store(nrq_rwlock_try_write_lock(lock), std::memory_order_release);
+  });
+  rival.join();
+  ASSERT_EQ(rival_write.load(std::memory_order_acquire), int32_t{0});
+  nrq_rwlock_read_unlock(lock);
+  nrq_rwlock_read_unlock(lock);
+
+  ASSERT_EQ(nrq_rwlock_try_write_lock(lock), int32_t{1});
+  nrq_rwlock_write_unlock(lock);
+  nrq_rwlock_destroy(lock);
+}
+
+TEST(SyncTest, RwLockLockForTimesOutWhileWriterHeld) {
+  void* lock = nrq_rwlock_create();
+  ASSERT_NE(lock, nullptr);
+  nrq_rwlock_write_lock(lock);
+  std::atomic<int32_t> read_result{-1};
+  std::atomic<int32_t> write_result{-1};
+  std::thread rival([&] {
+    read_result.store(nrq_rwlock_read_lock_for(lock, 5), std::memory_order_release);
+    write_result.store(nrq_rwlock_write_lock_for(lock, 5), std::memory_order_release);
+  });
+  rival.join();
+  ASSERT_EQ(read_result.load(std::memory_order_acquire), int32_t{0});
+  ASSERT_EQ(write_result.load(std::memory_order_acquire), int32_t{0});
+  nrq_rwlock_write_unlock(lock);
+  ASSERT_EQ(nrq_rwlock_read_lock_for(lock, 50), int32_t{1});
+  nrq_rwlock_read_unlock(lock);
+  ASSERT_EQ(nrq_rwlock_write_lock_for(lock, 50), int32_t{1});
+  nrq_rwlock_write_unlock(lock);
+  nrq_rwlock_destroy(lock);
+}
+
+TEST(SyncTest, CondvarWaitTimesOutAndWakesOnNotify) {
+  void* mutex = nrq_mutex_create();
+  void* condvar = nrq_condvar_create();
+  ASSERT_NE(mutex, nullptr);
+  ASSERT_NE(condvar, nullptr);
+
+  nrq_mutex_lock(mutex);
+  ASSERT_EQ(nrq_condvar_wait_for(condvar, mutex, 5), int32_t{0});
+  nrq_mutex_unlock(mutex);
+
+  std::atomic<bool> ready{false};
+  std::atomic<bool> observed{false};
+  std::thread waiter([&] {
+    nrq_mutex_lock(mutex);
+    while (!ready.load(std::memory_order_acquire)) {
+      nrq_condvar_wait(condvar, mutex);
+    }
+    observed.store(true, std::memory_order_release);
+    nrq_mutex_unlock(mutex);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  nrq_mutex_lock(mutex);
+  ready.store(true, std::memory_order_release);
+  nrq_condvar_notify_all(condvar);
+  nrq_mutex_unlock(mutex);
+  waiter.join();
+  ASSERT_TRUE(observed.load(std::memory_order_acquire));
+
+  nrq_condvar_destroy(condvar);
+  nrq_mutex_destroy(mutex);
+}
+
+TEST(SyncTest, CondvarWaitForWakesOnNotify) {
+  void* mutex = nrq_mutex_create();
+  void* condvar = nrq_condvar_create();
+  std::atomic<bool> notified{false};
+  std::thread waiter([&] {
+    nrq_mutex_lock(mutex);
+    const int32_t result = nrq_condvar_wait_for(condvar, mutex, 2000);
+    if (result == 1) notified.store(true, std::memory_order_release);
+    nrq_mutex_unlock(mutex);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  nrq_mutex_lock(mutex);
+  nrq_condvar_notify_all(condvar);
+  nrq_mutex_unlock(mutex);
+  waiter.join();
+  ASSERT_TRUE(notified.load(std::memory_order_acquire));
+  nrq_condvar_destroy(condvar);
+  nrq_mutex_destroy(mutex);
+}
+
+TEST(SyncTest, SemaphoreAcquireTryTimeoutAndRelease) {
+  void* semaphore = nrq_sem_create(1);
+  ASSERT_NE(semaphore, nullptr);
+  ASSERT_EQ(nrq_sem_count(semaphore), int64_t{1});
+  nrq_sem_acquire(semaphore);
+  ASSERT_EQ(nrq_sem_count(semaphore), int64_t{0});
+  ASSERT_EQ(nrq_sem_try_acquire(semaphore), int32_t{0});
+  ASSERT_EQ(nrq_sem_acquire_for(semaphore, 5), int32_t{0});
+  nrq_sem_release(semaphore);
+  ASSERT_EQ(nrq_sem_count(semaphore), int64_t{1});
+  ASSERT_EQ(nrq_sem_try_acquire(semaphore), int32_t{1});
+
+  std::thread releaser([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    nrq_sem_release(semaphore);
+  });
+  ASSERT_EQ(nrq_sem_acquire_for(semaphore, 2000), int32_t{1});
+  releaser.join();
+  ASSERT_EQ(nrq_sem_count(semaphore), int64_t{0});
+  nrq_sem_destroy(semaphore);
+}
+
+TEST(SyncTest, BarrierReleasesAllPartiesAndReportsTrippingThread) {
+  constexpr int kParties = 4;
+  void* barrier = nrq_barrier_create(kParties);
+  ASSERT_NE(barrier, nullptr);
+  ASSERT_EQ(nrq_barrier_parties(barrier), int64_t{kParties});
+
+  std::atomic<int> tripped{0};
+  std::atomic<int> passed{0};
+  std::vector<std::thread> workers;
+  for (int i = 0; i < kParties; ++i) {
+    workers.emplace_back([&] {
+      // Two generations: the barrier must release all parties again after the
+      // first trip.
+      for (int round = 0; round < 2; ++round) {
+        if (nrq_barrier_wait(barrier) == 1) tripped.fetch_add(1);
+        passed.fetch_add(1);
+      }
+    });
+  }
+  for (std::thread& worker : workers) worker.join();
+  ASSERT_EQ(passed.load(), kParties * 2);
+  ASSERT_EQ(tripped.load(), 2);
+  nrq_barrier_destroy(barrier);
+}
+
+TEST(SyncTest, OnceEnterElectsExactlyOneCallerUntilFinish) {
+  void* once = nrq_once_create();
+  ASSERT_NE(once, nullptr);
+  ASSERT_EQ(nrq_once_is_done(once), int32_t{0});
+
+  std::atomic<int> leaders{0};
+  std::atomic<int> finished_before_return{0};
+  std::vector<std::thread> workers;
+  for (int i = 0; i < 4; ++i) {
+    workers.emplace_back([&] {
+      if (nrq_once_enter(once) == 1) {
+        leaders.fetch_add(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        nrq_once_finish(once);
+      }
+      if (nrq_once_is_done(once) == 1) finished_before_return.fetch_add(1);
+    });
+  }
+  for (std::thread& worker : workers) worker.join();
+  ASSERT_EQ(leaders.load(), 1);
+  ASSERT_EQ(finished_before_return.load(), 4);
+  ASSERT_EQ(nrq_once_is_done(once), int32_t{1});
+  nrq_once_destroy(once);
+}

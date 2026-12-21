@@ -47,6 +47,10 @@ add_executable(nirqoba_unit_tests
   unit/cdmm_layout_test.cpp
   unit/alloc_plan_property_test.cpp
   unit/sync_test.cpp
+  unit/thread_test.cpp
+  unit/atomic_test.cpp
+  unit/future_test.cpp
+  unit/cancel_test.cpp
   unit/channel_test.cpp
   unit/async_sync_test.cpp
   unit/tir_test.cpp

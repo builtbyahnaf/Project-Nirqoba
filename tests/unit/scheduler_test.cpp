@@ -730,3 +730,323 @@ TEST(SchedulerTest, ExtremeTimeoutValuesDoNotOverflowTheDeadline) {
 
   nrq_scheduler_shutdown();
 }
+
+namespace {
+
+struct WorkStealFrame {
+  std::atomic<int64_t>* counter;
+  int64_t yields;
+  int64_t value;
+};
+
+int64_t work_steal_step(void* raw) {
+  auto* frame = static_cast<WorkStealFrame*>(raw);
+  if (frame->yields > 0) {
+    frame->yields -= 1;
+    frame->counter->fetch_add(1, std::memory_order_relaxed);
+    if (nrq_task_suspend_on(nullptr) != 0) {
+      return nrq_task_poll_step_status();
+    }
+  }
+  nrq_task_set_current_result(frame->value);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+struct PriorityFrame {
+  int64_t* previous_after_set;
+  int64_t* previous_after_restore;
+};
+
+int64_t priority_step(void* raw) {
+  auto* frame = static_cast<PriorityFrame*>(raw);
+  *frame->previous_after_set =
+      nrq_task_set_current_priority(NRQ_TASK_PRIORITY_HIGH);
+  *frame->previous_after_restore =
+      nrq_task_set_current_priority(NRQ_TASK_PRIORITY_NORMAL);
+  nrq_task_set_current_result(*frame->previous_after_set);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+struct GroupHelpFrame {
+  void* group;
+  int64_t count;
+  void* children[16];
+};
+
+int64_t group_help_step(void* raw) {
+  auto* frame = static_cast<GroupHelpFrame*>(raw);
+  for (int64_t i = 0; i < frame->count; ++i) {
+    AddFrame child{i, 1};
+    void* handle =
+        nrq_task_spawn(&child, sizeof(child), &add_step, NRQ_TASK_POOL_CPU);
+    frame->children[i] = handle;
+    nrq_task_group_add(frame->group, handle);
+  }
+  nrq_task_group_wait(frame->group);
+  int64_t total = 0;
+  for (int64_t i = 0; i < frame->count; ++i) {
+    total += nrq_task_extract_result(frame->children[i]);
+    nrq_task_release(frame->children[i]);
+    frame->children[i] = nullptr;
+  }
+  nrq_task_set_current_result(total);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+// Earlier tests may leave suspended pending tokens accounted as active, so new
+// tests compare against the count observed when they start. Completion also
+// publishes before worker references drop, so the count settles asynchronously.
+bool wait_for_active_at_most(int64_t baseline) {
+  for (int attempt = 0; attempt < 2000; ++attempt) {
+    if (nrq_scheduler_active_task_count() <= baseline) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return false;
+}
+
+}  // namespace
+
+TEST(SchedulerTest, WorkStealingCompletesManyYieldingTasksAcrossWorkers) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(4, 0);
+  const int64_t baseline = nrq_scheduler_active_task_count();
+
+  constexpr int64_t kTasks = 600;
+  std::atomic<int64_t> yields{0};
+  std::vector<void*> handles;
+  handles.reserve(kTasks);
+  for (int64_t i = 0; i < kTasks; ++i) {
+    WorkStealFrame frame{&yields, 3, i};
+    handles.push_back(nrq_task_spawn(&frame, sizeof(frame), &work_steal_step,
+                                     NRQ_TASK_POOL_CPU));
+  }
+  int64_t total = 0;
+  for (void* handle : handles) {
+    total += nrq_task_await_sync(handle);
+    ASSERT_EQ(nrq_task_status(handle), int64_t{NRQ_TASK_STATUS_COMPLETED});
+    nrq_task_release(handle);
+  }
+  ASSERT_EQ(total, kTasks * (kTasks - 1) / 2);
+  ASSERT_EQ(yields.load(std::memory_order_relaxed), kTasks * 3);
+  ASSERT_TRUE(wait_for_active_at_most(baseline));
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, PriorityQueriesAndMovesForQueuedTasks) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+
+  void* pending = nrq_task_pending();
+  ASSERT_NE(pending, nullptr);
+  ASSERT_EQ(nrq_task_priority(pending), int32_t{NRQ_TASK_PRIORITY_NORMAL});
+  ASSERT_EQ(nrq_task_set_priority(pending, NRQ_TASK_PRIORITY_HIGH),
+            int32_t{NRQ_TASK_PRIORITY_NORMAL});
+  ASSERT_EQ(nrq_task_priority(pending), int32_t{NRQ_TASK_PRIORITY_HIGH});
+  ASSERT_EQ(nrq_task_set_priority(pending, NRQ_TASK_PRIORITY_LOW),
+            int32_t{NRQ_TASK_PRIORITY_HIGH});
+  ASSERT_EQ(nrq_task_priority(pending), int32_t{NRQ_TASK_PRIORITY_LOW});
+  nrq_task_resolve(pending, 1);
+  nrq_task_release(pending);
+
+  // Outside a coroutine the helper reports NORMAL and changes nothing.
+  ASSERT_EQ(nrq_task_set_current_priority(NRQ_TASK_PRIORITY_HIGH),
+            int32_t{NRQ_TASK_PRIORITY_NORMAL});
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, SpawnPrioritySetsInitialTaskPriority) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 0);
+
+  int64_t previous_after_set = -1;
+  int64_t previous_after_restore = -1;
+  PriorityFrame frame{&previous_after_set, &previous_after_restore};
+  void* handle =
+      nrq_task_spawn_priority(&frame, sizeof(frame), &priority_step,
+                              NRQ_TASK_POOL_CPU, NRQ_TASK_PRIORITY_LOW);
+  ASSERT_NE(handle, nullptr);
+  ASSERT_EQ(nrq_task_priority(handle), int32_t{NRQ_TASK_PRIORITY_LOW});
+  // Step raises to HIGH (answering LOW) and restores NORMAL (answering HIGH).
+  ASSERT_EQ(nrq_task_await_sync(handle), int64_t{NRQ_TASK_PRIORITY_LOW});
+  ASSERT_EQ(nrq_task_status(handle), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  ASSERT_EQ(previous_after_set, int64_t{NRQ_TASK_PRIORITY_LOW});
+  ASSERT_EQ(previous_after_restore, int64_t{NRQ_TASK_PRIORITY_HIGH});
+  ASSERT_EQ(nrq_task_priority(handle), int32_t{NRQ_TASK_PRIORITY_NORMAL});
+  nrq_task_release(handle);
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, TaskGroupWaitsForDynamicMembers) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 2);
+  const int64_t baseline = nrq_scheduler_active_task_count();
+
+  void* group = nrq_task_group_create();
+  ASSERT_NE(group, nullptr);
+  ASSERT_EQ(nrq_task_group_count(group), int64_t{0});
+
+  std::atomic<int64_t> completed{0};
+  std::vector<void*> handles;
+  for (int i = 0; i < 8; ++i) {
+    SleepAndCountFrame frame{0, 25, nullptr, &completed, nullptr};
+    void* handle = nrq_task_spawn(&frame, sizeof(frame), &sleep_and_count_step,
+                                  NRQ_TASK_POOL_IO);
+    ASSERT_NE(handle, nullptr);
+    ASSERT_EQ(nrq_task_group_add(group, handle), int32_t{1});
+    handles.push_back(handle);
+  }
+  ASSERT_EQ(nrq_task_group_count(group), int64_t{8});
+  // Adding the same handle again does not double-count it.
+  ASSERT_EQ(nrq_task_group_add(group, handles[0]), int32_t{1});
+  ASSERT_EQ(nrq_task_group_count(group), int64_t{8});
+
+  ASSERT_EQ(nrq_task_group_wait(group), int32_t{0});
+  ASSERT_EQ(nrq_task_group_count(group), int64_t{0});
+  ASSERT_EQ(completed.load(std::memory_order_relaxed), int64_t{8});
+  for (void* handle : handles) {
+    ASSERT_EQ(nrq_task_status(handle), int64_t{NRQ_TASK_STATUS_COMPLETED});
+    nrq_task_release(handle);
+  }
+  ASSERT_EQ(nrq_task_group_wait(group), int32_t{0});
+  nrq_task_group_destroy(group);
+  ASSERT_TRUE(wait_for_active_at_most(baseline));
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, AddingFinishedTaskDoesNotBecomePending) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+
+  AddFrame frame{4, 5};
+  void* handle =
+      nrq_task_spawn(&frame, sizeof(frame), &add_step, NRQ_TASK_POOL_CPU);
+  ASSERT_EQ(nrq_task_await_sync(handle), int64_t{9});
+
+  void* group = nrq_task_group_create();
+  ASSERT_NE(group, nullptr);
+  ASSERT_EQ(nrq_task_group_add(group, handle), int32_t{0});
+  ASSERT_EQ(nrq_task_group_count(group), int64_t{0});
+  ASSERT_EQ(nrq_task_group_wait(group), int32_t{0});
+  nrq_task_release(handle);
+  nrq_task_group_destroy(group);
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, TaskGroupCancelCancelsAndWakesPendingMembers) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 2);
+  const int64_t baseline = nrq_scheduler_active_task_count();
+
+  void* group = nrq_task_group_create();
+  ASSERT_NE(group, nullptr);
+  std::vector<void*> handles;
+  for (int i = 0; i < 4; ++i) {
+    SleepAndCountFrame frame{0, 5000, nullptr, nullptr, nullptr};
+    void* handle = nrq_task_spawn(&frame, sizeof(frame), &sleep_and_count_step,
+                                  NRQ_TASK_POOL_CPU);
+    ASSERT_EQ(nrq_task_group_add(group, handle), int32_t{1});
+    handles.push_back(handle);
+  }
+  const auto start = std::chrono::steady_clock::now();
+  nrq_task_group_cancel(group);
+  ASSERT_EQ(nrq_task_group_wait(group), int32_t{0});
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - start)
+                           .count();
+  ASSERT_TRUE(elapsed < 2000);
+  ASSERT_EQ(nrq_task_group_count(group), int64_t{0});
+  for (void* handle : handles) {
+    ASSERT_EQ(nrq_task_status(handle), int64_t{NRQ_TASK_STATUS_CANCELLED});
+    nrq_task_release(handle);
+  }
+  ASSERT_TRUE(wait_for_active_at_most(baseline));
+  nrq_task_group_destroy(group);
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, TaskGroupDestroyCancelsAndWaitsForMembers) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 1);
+  const int64_t baseline = nrq_scheduler_active_task_count();
+
+  void* group = nrq_task_group_create();
+  ASSERT_NE(group, nullptr);
+  std::vector<void*> handles;
+  for (int i = 0; i < 3; ++i) {
+    SleepAndCountFrame frame{0, 5000, nullptr, nullptr, nullptr};
+    void* handle = nrq_task_spawn(&frame, sizeof(frame), &sleep_and_count_step,
+                                  NRQ_TASK_POOL_CPU);
+    ASSERT_EQ(nrq_task_group_add(group, handle), int32_t{1});
+    handles.push_back(handle);
+  }
+  const auto start = std::chrono::steady_clock::now();
+  nrq_task_group_destroy(group);
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - start)
+                           .count();
+  ASSERT_TRUE(elapsed < 2000);
+  for (void* handle : handles) {
+    ASSERT_EQ(nrq_task_status(handle), int64_t{NRQ_TASK_STATUS_CANCELLED});
+    nrq_task_release(handle);
+  }
+  ASSERT_TRUE(wait_for_active_at_most(baseline));
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, WorkerBlockedInGroupWaitHelpsRunQueuedChildren) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+  const int64_t baseline = nrq_scheduler_active_task_count();
+
+  void* group = nrq_task_group_create();
+  ASSERT_NE(group, nullptr);
+  GroupHelpFrame frame{group, 8, {}};
+  const auto start = std::chrono::steady_clock::now();
+  void* outer = nrq_task_spawn(&frame, sizeof(frame), &group_help_step,
+                               NRQ_TASK_POOL_CPU);
+  ASSERT_NE(outer, nullptr);
+  ASSERT_EQ(nrq_task_await_sync(outer), int64_t{36});
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - start)
+                           .count();
+  ASSERT_TRUE(elapsed < 2000);
+  ASSERT_EQ(nrq_task_status(outer), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  ASSERT_EQ(nrq_task_group_count(group), int64_t{0});
+
+  nrq_task_release(outer);
+  nrq_task_group_destroy(group);
+  ASSERT_TRUE(wait_for_active_at_most(baseline));
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, ShutdownDrainsOrCancelsOutstandingWorkAndResets) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 0);
+  const int64_t baseline = nrq_scheduler_active_task_count();
+
+  std::vector<void*> handles;
+  for (int i = 0; i < 6; ++i) {
+    YieldStepsFrame frame{0, 100, 0};
+    void* handle = nrq_task_spawn(&frame, sizeof(frame), &yield_steps_step,
+                                  NRQ_TASK_POOL_CPU);
+    handles.push_back(handle);
+  }
+  nrq_scheduler_shutdown();
+  ASSERT_EQ(nrq_scheduler_is_initialized(), int64_t{0});
+  // Shutdown runs queued CPU work to completion before the worker pool exits.
+  for (void* handle : handles) {
+    ASSERT_EQ(nrq_task_status(handle), int64_t{NRQ_TASK_STATUS_COMPLETED});
+    ASSERT_EQ(nrq_task_extract_result(handle), int64_t{5050});
+    nrq_task_release(handle);
+  }
+  ASSERT_TRUE(wait_for_active_at_most(baseline));
+
+  // The scheduler can be initialized again after a full shutdown.
+  nrq_scheduler_configure(1, 0);
+  AddFrame frame{10, 32};
+  void* handle =
+      nrq_task_spawn(&frame, sizeof(frame), &add_step, NRQ_TASK_POOL_CPU);
+  ASSERT_EQ(nrq_task_await_sync(handle), int64_t{42});
+  nrq_task_release(handle);
+  nrq_scheduler_shutdown();
+}
