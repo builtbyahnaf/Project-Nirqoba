@@ -937,13 +937,14 @@ int function main() {
 
 ```ebnf
 SwitchStmt ::= 'switch' '(' Expr ')' '{' SwitchArm* '}'
-SwitchArm  ::= 'case' Pattern ':' Stmt*
+SwitchArm  ::= 'case' Pattern ('if' Expr)? ':' Stmt*
              | 'default' ':' Stmt*
 ```
 
 - **No implicit fallthrough:** Control exits the `switch` at the end of the matched arm automatically.
-- **Exhaustiveness (`NRQ3037`):** Switching on `bool` or an `enum` without covering every variant and without a `default:` arm is a compile-time error.
-- Supports `int`, `char`, `bool`, `string`, and `enum` discriminants.
+- **Source order:** `case` patterns are tested in source order. A matching pattern with a failing `if` guard continues with later arms.
+- **Exhaustiveness (`NRQ3037`):** Switching on `bool`, an ADT, or an `enum` without covering every variant and without a `default:` arm is a compile-time error. Guarded arms do not count toward coverage.
+- Supports `int`, `char`, `bool`, `string`, fixed arrays, tuples, structs, ADTs, and `enum` discriminants.
 
 ```nirqoba
 enum Color { Red, Green, Blue }
@@ -966,13 +967,44 @@ int function code_of(Color c) {
 ```ebnf
 MatchExpr ::= 'match' Expr '{' MatchArm (',' MatchArm)* ','? '}'
 MatchArm  ::= Pattern ('if' Expr)? '=>' (Expr | Block)
+
+Pattern   ::= '_'
+            | Identifier ('@' Pattern)?
+            | Type Identifier ('@' Pattern)?
+            | Literal
+            | Pattern '..=' Pattern
+            | Pattern '..' Pattern
+            | Pattern '|' Pattern
+            | EnumType? Variant ('(' PatternList? ')')?
+            | Identifier '{' StructPatternFields? '}'
+            | '(' Pattern ')'
+            | '(' PatternList ')'
+            | '[' ArrayPatternElements? ']'
+ArrayPatternElements ::= Pattern (',' Pattern)* (',' '..' (',' Pattern)?)?
+StructPatternFields ::= StructPatternField (',' StructPatternField)* (',' '..')?
+StructPatternField   ::= Identifier (':' Pattern)?
 ```
 
 - `match` is an **expression** whose arms must all evaluate to the same type.
-- Arms are separated by commas `,`.
+- Arms are separated by commas `,`; a trailing comma is allowed.
 - Guards (`if cond`) run after the pattern binds variables; if the guard is false, matching continues with subsequent arms.
-- Wildcard `_` matches any remaining value.
-- Must be exhaustive (`NRQ3037` on missing variants).
+- Patterns are tested in source order. Later arms already covered by earlier unguarded arms (including a prior `_` wildcard) are rejected as unreachable.
+- A `match` must be exhaustive (`NRQ3037` on missing variants) unless a wildcard, binding, or complete variant set covers the subject.
+
+Pattern forms:
+
+| Pattern | Example | Notes |
+|---|---|---|
+| Wildcard | `_` | Matches anything and binds nothing. |
+| Binding | `n`, `int n` | Binds the whole value; an explicit type must agree with the subject. |
+| At-binding | `whole @ Pattern` | Binds the whole value and matches the nested pattern. |
+| Literals | `0`, `-1`, `'a'`, `2.5`, `"ok"`, `true` | Constant and enum labels are also accepted as literal patterns. |
+| Ranges | `0..=9`, `0..10`, `'a'..='z'` | Integer or char constant bounds; lower bound must be below (or below-or-equal to) the upper bound. |
+| OR | `1..=3 \| 8..=10` | Every alternative must bind the same names with the same types. |
+| Variants | `Option.Some(v)`, `Some(v)`, `Color.Red` | Type arguments are optional when inferable; payload patterns nest recursively. |
+| Structs | `Point { x, y }`, `Point { x: 0, y, .. }` | Fields match by name; `..` ignores remaining fields. |
+| Tuples | `(a, (b, c))` | Positional destructuring; `(p)` groups a pattern rather than making a 1-tuple pattern. |
+| Fixed arrays | `[a, b, c]`, `[first, .., last]` | Exact fixed length; one `..` may absorb middle, leading, or trailing positions. |
 
 ```nirqoba
 enum Value {
@@ -990,6 +1022,17 @@ int function eval(Value v) {
     };
 }
 ```
+
+Nested composition is supported everywhere a pattern is accepted:
+
+```nirqoba
+let int score = match payload {
+    Packet { kind: 1, pair: (a, b), data: [head, .., last] } if head > 0 => a + b + last,
+    _ => 0
+};
+```
+
+`if (value is Pattern)` supports ADT subjects with a top-level variant, literal, or binding pattern, including nested variant payloads. Bindings introduced by `is` are borrowed for the guarded block; they do not move or drop the subject. Destructuring declarations such as `let Point { x, y } = p;` and `let [head, .., tail] = arr;` require irrefutable patterns and reject resource-bearing aggregates, owned element types, and borrowed array views. See `docs/patterns.md` for the full ownership and diagnostic rules.
 
 <a id="s6-5"></a>
 ### 6.5 `defer` Statements (LIFO Deterministic Cleanup)
@@ -1451,9 +1494,14 @@ int function handle(Message msg) {
 }
 ```
 
-- Matching an owned payload moves it into the arm binding; the binding is dropped cleanly at the end of the arm.
+- Matching an owned payload moves it into the arm binding; the binding is dropped cleanly at the end of the arm. A guarded arm tests with borrowed bindings and commits ownership only when the guard succeeds, so failed guards do not move or destroy the payload.
+- Payloads left unbound by a selected arm (for example a wildcard arm on an owning ADT) are released through the deterministic cleanup path.
 - Both qualified (`Shape.Circle(r)`) and unqualified (`Circle(r)`) variant patterns are accepted inside `match`.
-- Missing any variant without a wildcard `_` emits `NRQ3037`.
+- Patterns nest recursively across variants, structs, tuples, fixed arrays, ranges, literals, OR alternatives, rest patterns, and at-bindings. Struct patterns support `..`; array patterns support one `..` at any position, mapped from the left and right.
+- `@` cannot bind a whole resource-owning aggregate while also destructuring its fields; bind the fields or the whole value instead.
+- `is` tests borrow nested bindings and never move or drop the subject. `let`/`var` destructuring is irrefutable and non-consuming, and rejects resource-bearing aggregates, owned element types, and borrowed array views.
+- Missing any variant without a wildcard `_` or complete coverage emits `NRQ3037`. Duplicate, unreachable, empty-range, non-bool guard, and malformed rest/struct patterns are rejected with focused diagnostics.
+- See `docs/patterns.md` for the full pattern language, ownership rules, lowering, diagnostics, fixtures, and benchmark baseline.
 
 ---
 
