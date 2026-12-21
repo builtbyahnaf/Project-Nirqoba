@@ -449,10 +449,124 @@ inline std::optional<RuntimeFunctionPolicy> get_runtime_function_policy(llvm::St
     return policy;
   }
   if (symbol == "nrq_mutex_create" || symbol == "nrq_mutex_unlock" ||
-      symbol == "nrq_mutex_destroy") {
+      symbol == "nrq_mutex_destroy" || symbol == "nrq_mutex_try_lock" ||
+      symbol == "nrq_mutex_is_locked") {
     RuntimeFunctionPolicy policy;
     policy.nounwind = true;
     policy.willreturn = true;
+    return policy;
+  }
+  if (symbol == "nrq_mutex_lock_for") {
+    RuntimeFunctionPolicy policy;
+    policy.nounwind = true;
+    return policy;
+  }
+
+  // Portable atomics: always return, never unwind, and read/write the atomic
+  // location reached through their address argument.
+  if (symbol == "nrq_atomic_is_lock_free" || symbol == "nrq_atomic_fence" ||
+      symbol == "nrq_atomic_load" || symbol == "nrq_atomic_store" ||
+      symbol == "nrq_atomic_exchange" ||
+      symbol == "nrq_atomic_compare_exchange" ||
+      symbol == "nrq_atomic_fetch_add" || symbol == "nrq_atomic_fetch_sub" ||
+      symbol == "nrq_atomic_fetch_and" || symbol == "nrq_atomic_fetch_or" ||
+      symbol == "nrq_atomic_fetch_xor") {
+    RuntimeFunctionPolicy policy;
+    policy.nounwind = true;
+    policy.willreturn = true;
+    policy.memory = MemoryEffectKind::ArgReadWriteOtherReadWrite;
+    return policy;
+  }
+
+  // Extended synchronization: non-blocking lifecycle and query calls return
+  // immediately; blocking locks/waits only promise not to unwind.
+  if (symbol == "nrq_rwlock_create" || symbol == "nrq_rwlock_try_read_lock" ||
+      symbol == "nrq_rwlock_read_unlock" ||
+      symbol == "nrq_rwlock_try_write_lock" ||
+      symbol == "nrq_rwlock_write_unlock" || symbol == "nrq_rwlock_destroy" ||
+      symbol == "nrq_rwlock_read_lock" || symbol == "nrq_rwlock_read_lock_for" ||
+      symbol == "nrq_rwlock_write_lock" ||
+      symbol == "nrq_rwlock_write_lock_for" ||
+      symbol == "nrq_condvar_create" || symbol == "nrq_condvar_wait" ||
+      symbol == "nrq_condvar_wait_for" || symbol == "nrq_condvar_notify_one" ||
+      symbol == "nrq_condvar_notify_all" || symbol == "nrq_condvar_destroy" ||
+      symbol == "nrq_sem_create" || symbol == "nrq_sem_acquire" ||
+      symbol == "nrq_sem_try_acquire" || symbol == "nrq_sem_acquire_for" ||
+      symbol == "nrq_sem_release" || symbol == "nrq_sem_count" ||
+      symbol == "nrq_sem_destroy" || symbol == "nrq_barrier_create" ||
+      symbol == "nrq_barrier_wait" || symbol == "nrq_barrier_parties" ||
+      symbol == "nrq_barrier_destroy" || symbol == "nrq_once_create" ||
+      symbol == "nrq_once_enter" || symbol == "nrq_once_finish" ||
+      symbol == "nrq_once_is_done" || symbol == "nrq_once_destroy") {
+    RuntimeFunctionPolicy policy;
+    policy.nounwind = true;
+    policy.willreturn =
+        symbol == "nrq_rwlock_create" ||
+        symbol == "nrq_rwlock_try_read_lock" ||
+        symbol == "nrq_rwlock_read_unlock" ||
+        symbol == "nrq_rwlock_try_write_lock" ||
+        symbol == "nrq_rwlock_write_unlock" ||
+        symbol == "nrq_rwlock_destroy" || symbol == "nrq_condvar_create" ||
+        symbol == "nrq_condvar_notify_one" ||
+        symbol == "nrq_condvar_notify_all" ||
+        symbol == "nrq_condvar_destroy" || symbol == "nrq_sem_create" ||
+        symbol == "nrq_sem_try_acquire" || symbol == "nrq_sem_release" ||
+        symbol == "nrq_sem_count" || symbol == "nrq_sem_destroy" ||
+        symbol == "nrq_barrier_create" || symbol == "nrq_barrier_parties" ||
+        symbol == "nrq_barrier_destroy" || symbol == "nrq_once_create" ||
+        symbol == "nrq_once_is_done" || symbol == "nrq_once_destroy";
+    return policy;
+  }
+
+  // Native threads, futures, cancellation tokens, priorities and groups.
+  if (symbol == "nrq_thread_spawn" || symbol == "nrq_thread_spawn_noarg" ||
+      symbol == "nrq_thread_join" || symbol == "nrq_thread_detach" ||
+      symbol == "nrq_thread_is_finished" ||
+      symbol == "nrq_thread_current_id" || symbol == "nrq_thread_id" ||
+      symbol == "nrq_thread_sleep_ms" || symbol == "nrq_thread_yield" ||
+      symbol == "nrq_thread_hardware_concurrency" ||
+      symbol == "nrq_thread_live_count" || symbol == "nrq_future_create" ||
+      symbol == "nrq_future_complete" || symbol == "nrq_future_fail" ||
+      symbol == "nrq_future_cancel" || symbol == "nrq_future_is_ready" ||
+      symbol == "nrq_future_status" || symbol == "nrq_future_error" ||
+      symbol == "nrq_future_wait" || symbol == "nrq_future_get" ||
+      symbol == "nrq_future_then" || symbol == "nrq_future_destroy" ||
+      symbol == "nrq_future_live_count" ||
+      symbol == "nrq_cancel_token_create" ||
+      symbol == "nrq_cancel_token_cancel" ||
+      symbol == "nrq_cancel_token_is_cancelled" ||
+      symbol == "nrq_cancel_token_wait" ||
+      symbol == "nrq_cancel_token_on_cancel" ||
+      symbol == "nrq_cancel_token_destroy" ||
+      symbol == "nrq_cancel_token_live_count" ||
+      symbol == "nrq_task_spawn_priority" ||
+      symbol == "nrq_task_set_priority" || symbol == "nrq_task_priority" ||
+      symbol == "nrq_task_set_current_priority" ||
+      symbol == "nrq_task_group_create" || symbol == "nrq_task_group_add" ||
+      symbol == "nrq_task_group_wait" || symbol == "nrq_task_group_cancel" ||
+      symbol == "nrq_task_group_count" ||
+      symbol == "nrq_task_group_destroy") {
+    RuntimeFunctionPolicy policy;
+    policy.nounwind = true;
+    policy.willreturn =
+        symbol == "nrq_thread_spawn" || symbol == "nrq_thread_spawn_noarg" ||
+        symbol == "nrq_thread_detach" || symbol == "nrq_thread_is_finished" ||
+        symbol == "nrq_thread_current_id" || symbol == "nrq_thread_id" ||
+        symbol == "nrq_thread_yield" ||
+        symbol == "nrq_thread_hardware_concurrency" ||
+        symbol == "nrq_thread_live_count" || symbol == "nrq_future_create" ||
+        symbol == "nrq_future_is_ready" || symbol == "nrq_future_status" ||
+        symbol == "nrq_future_error" || symbol == "nrq_future_destroy" ||
+        symbol == "nrq_future_live_count" ||
+        symbol == "nrq_cancel_token_create" ||
+        symbol == "nrq_cancel_token_is_cancelled" ||
+        symbol == "nrq_cancel_token_destroy" ||
+        symbol == "nrq_cancel_token_live_count" ||
+        symbol == "nrq_task_spawn_priority" ||
+        symbol == "nrq_task_set_priority" || symbol == "nrq_task_priority" ||
+        symbol == "nrq_task_set_current_priority" ||
+        symbol == "nrq_task_group_create" || symbol == "nrq_task_group_add" ||
+        symbol == "nrq_task_group_count";
     return policy;
   }
 

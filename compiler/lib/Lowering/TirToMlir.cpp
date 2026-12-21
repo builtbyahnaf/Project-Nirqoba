@@ -9311,6 +9311,168 @@ class FunctionTranslator {
           return true;
         }
 
+        // Thread creation takes a C-ABI entry function; the two-argument form
+        // passes its payload as an opaque pointer (an integer payload is
+        // converted with inttoptr at the call site).
+        if (op.callee == "thread.spawn" && !args.empty() && args.size() <= 2) {
+          if (args.size() == 1) {
+            auto fn = ensure_runtime_fn(module_, builder_,
+                                        "nrq_thread_spawn_noarg",
+                                        llvm_ptr_type(ctx_),
+                                        {llvm_ptr_type(ctx_)});
+            auto call = builder_.create<mlir::LLVM::CallOp>(
+                loc, fn, mlir::ValueRange{args[0]});
+            if (op.result.is_valid()) set(op.result, call.getResult());
+            return true;
+          }
+          mlir::Value entry = args[0];
+          mlir::Value payload = args[1];
+          if (mlir::isa<mlir::IntegerType>(payload.getType())) {
+            mlir::Value bits = pack_to_i64(payload, op.arguments[1].type);
+            payload = builder_
+                          .create<mlir::LLVM::IntToPtrOp>(
+                              loc, llvm_ptr_type(ctx_), bits)
+                          .getResult();
+          }
+          auto fn = ensure_runtime_fn(module_, builder_, "nrq_thread_spawn",
+                                      llvm_ptr_type(ctx_),
+                                      {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)});
+          auto call = builder_.create<mlir::LLVM::CallOp>(
+              loc, fn, mlir::ValueRange{entry, payload});
+          if (op.result.is_valid()) set(op.result, call.getResult());
+          return true;
+        }
+
+        // The cancel callback takes a C `void (*)(void*)`; the language
+        // callback receives no arguments, so a null context is passed as the
+        // extra ABI word (the callback ignores it).
+        if (op.callee == "cancel.on_cancel" && args.size() == 2) {
+          mlir::Value null_context =
+              builder_.create<mlir::LLVM::ZeroOp>(loc, llvm_ptr_type(ctx_))
+                  .getResult();
+          auto fn = ensure_runtime_fn(
+              module_, builder_, "nrq_cancel_token_on_cancel",
+              mlir::LLVM::LLVMVoidType::get(ctx_),
+              {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)});
+          builder_.create<mlir::LLVM::CallOp>(
+              loc, fn, mlir::ValueRange{args[0], args[1], null_context});
+          return true;
+        }
+
+        // Atomic builtins inject the location's byte width after the address
+        // and pass values/orderings as 64-bit words. Signed values are
+        // sign-extended so the low bytes keep the exact source bit pattern.
+        if (op.callee.rfind("atomic.", 0) == 0 && !op.arguments.empty()) {
+          auto atomic_width = [&]() -> mlir::Value {
+            int64_t bytes = 8;
+            const Type& addr_type = op.arguments[0].type;
+            if (addr_type.is_pointer()) {
+              const Type& elem = addr_type.element_type();
+              bytes = elem.is_char() ? 4 : elem.bit_width() / 8;
+            }
+            return builder_
+                .create<mlir::LLVM::ConstantOp>(
+                    loc, builder_.getI64Type(),
+                    builder_.getI64IntegerAttr(bytes))
+                .getResult();
+          };
+          auto word = [&](size_t index) -> mlir::Value {
+            return pack_to_i64(args[index], op.arguments[index].type);
+          };
+          const std::string& name = op.callee;
+          if (name == "atomic.is_lock_free" && args.size() == 1) {
+            auto fn = ensure_runtime_fn(module_, builder_,
+                                        "nrq_atomic_is_lock_free",
+                                        builder_.getI32Type(),
+                                        {builder_.getI64Type()});
+            auto call = builder_.create<mlir::LLVM::CallOp>(
+                loc, fn, mlir::ValueRange{word(0)});
+            if (op.result.is_valid())
+              set(op.result, adapt_runtime_result(call.getResult(),
+                                                  op.result.type, loc));
+            return true;
+          }
+          if (name == "atomic.fence" && args.size() == 1) {
+            auto fn = ensure_runtime_fn(module_, builder_, "nrq_atomic_fence",
+                                        mlir::LLVM::LLVMVoidType::get(ctx_),
+                                        {builder_.getI64Type()});
+            builder_.create<mlir::LLVM::CallOp>(loc, fn,
+                                                mlir::ValueRange{word(0)});
+            return true;
+          }
+          if (name == "atomic.load" && args.size() == 2) {
+            auto fn = ensure_runtime_fn(module_, builder_, "nrq_atomic_load",
+                                        builder_.getI64Type(),
+                                        {llvm_ptr_type(ctx_),
+                                         builder_.getI64Type(),
+                                         builder_.getI64Type()});
+            auto call = builder_.create<mlir::LLVM::CallOp>(
+                loc, fn, mlir::ValueRange{args[0], atomic_width(), word(1)});
+            if (op.result.is_valid())
+              set(op.result, adapt_runtime_result(call.getResult(),
+                                                  op.result.type, loc));
+            return true;
+          }
+          if (name == "atomic.store" && args.size() == 3) {
+            auto fn = ensure_runtime_fn(module_, builder_, "nrq_atomic_store",
+                                        mlir::LLVM::LLVMVoidType::get(ctx_),
+                                        {llvm_ptr_type(ctx_),
+                                         builder_.getI64Type(),
+                                         builder_.getI64Type(),
+                                         builder_.getI64Type()});
+            builder_.create<mlir::LLVM::CallOp>(
+                loc, fn,
+                mlir::ValueRange{args[0], atomic_width(), word(1), word(2)});
+            return true;
+          }
+          auto emit_rmw = [&](const char* symbol, size_t value_index,
+                              size_t order_index) -> bool {
+            if (args.size() <= std::max(value_index, order_index)) return false;
+            auto fn = ensure_runtime_fn(module_, builder_, symbol,
+                                        builder_.getI64Type(),
+                                        {llvm_ptr_type(ctx_),
+                                         builder_.getI64Type(),
+                                         builder_.getI64Type(),
+                                         builder_.getI64Type()});
+            auto call = builder_.create<mlir::LLVM::CallOp>(
+                loc, fn,
+                mlir::ValueRange{args[0], atomic_width(), word(value_index),
+                                 word(order_index)});
+            if (op.result.is_valid())
+              set(op.result, adapt_runtime_result(call.getResult(),
+                                                  op.result.type, loc));
+            return true;
+          };
+          if (name == "atomic.exchange" && args.size() == 3)
+            return emit_rmw("nrq_atomic_exchange", 1, 2);
+          if (name == "atomic.fetch_add" && args.size() == 3)
+            return emit_rmw("nrq_atomic_fetch_add", 1, 2);
+          if (name == "atomic.fetch_sub" && args.size() == 3)
+            return emit_rmw("nrq_atomic_fetch_sub", 1, 2);
+          if (name == "atomic.fetch_and" && args.size() == 3)
+            return emit_rmw("nrq_atomic_fetch_and", 1, 2);
+          if (name == "atomic.fetch_or" && args.size() == 3)
+            return emit_rmw("nrq_atomic_fetch_or", 1, 2);
+          if (name == "atomic.fetch_xor" && args.size() == 3)
+            return emit_rmw("nrq_atomic_fetch_xor", 1, 2);
+          if (name == "atomic.compare_exchange" && args.size() == 5) {
+            auto fn = ensure_runtime_fn(
+                module_, builder_, "nrq_atomic_compare_exchange",
+                builder_.getI64Type(),
+                {llvm_ptr_type(ctx_), builder_.getI64Type(),
+                 builder_.getI64Type(), builder_.getI64Type(),
+                 builder_.getI64Type(), builder_.getI64Type()});
+            auto call = builder_.create<mlir::LLVM::CallOp>(
+                loc, fn,
+                mlir::ValueRange{args[0], atomic_width(), word(1), word(2),
+                                 word(3), word(4)});
+            if (op.result.is_valid())
+              set(op.result, adapt_runtime_result(call.getResult(),
+                                                  op.result.type, loc));
+            return true;
+          }
+        }
+
         // Check if this is a runtime library builtin call:
         llvm::StringRef callee = op.callee;
         std::string runtime_sym;
@@ -9816,6 +9978,150 @@ class FunctionTranslator {
           runtime_sym = wants_minimum ? "nrq_min" : "nrq_max";
           runtime_ret_ty = builder_.getF64Type();
           runtime_arg_tys = {builder_.getF64Type(), builder_.getF64Type()};
+        }
+
+        // Concurrency runtime builtins are mapped by a shallow sequential
+        // dispatch: the long else-if chain above is already near the MSVC
+        // nesting limit, so these families are matched separately.
+        {
+          auto map_call = [&](const char* name, const char* symbol,
+                              mlir::Type ret_ty,
+                              std::initializer_list<mlir::Type> arg_tys) -> bool {
+            if (callee != name) return false;
+            runtime_sym = symbol;
+            runtime_ret_ty = ret_ty;
+            runtime_arg_tys.assign(arg_tys.begin(), arg_tys.end());
+            return true;
+          };
+          const mlir::Type rt_i32 = builder_.getI32Type();
+          const mlir::Type rt_i64 = builder_.getI64Type();
+          const mlir::Type rt_void = mlir::LLVM::LLVMVoidType::get(ctx_);
+          const mlir::Type rt_ptr = llvm_ptr_type(ctx_);
+          auto mapped = [&](const char* name, const char* symbol,
+                            mlir::Type ret_ty,
+                            std::initializer_list<mlir::Type> arg_tys) {
+            return runtime_sym.empty() &&
+                   map_call(name, symbol, ret_ty, arg_tys);
+          };
+          (void)mapped;
+
+          if (mapped("mutex.try_lock", "nrq_mutex_try_lock", rt_i32, {rt_ptr})) {}
+          if (mapped("mutex.lock_for", "nrq_mutex_lock_for", rt_i32,
+                     {rt_ptr, rt_i64})) {}
+          if (mapped("mutex.is_locked", "nrq_mutex_is_locked", rt_i32,
+                     {rt_ptr})) {}
+          if (mapped("thread.join", "nrq_thread_join", rt_i32, {rt_ptr})) {}
+          if (mapped("thread.detach", "nrq_thread_detach", rt_i32, {rt_ptr})) {}
+          if (mapped("thread.is_finished", "nrq_thread_is_finished", rt_i32,
+                     {rt_ptr})) {}
+          if (mapped("thread.current_id", "nrq_thread_current_id", rt_i64,
+                     {})) {}
+          if (mapped("thread.id", "nrq_thread_id", rt_i64, {rt_ptr})) {}
+          if (mapped("thread.sleep_ms", "nrq_thread_sleep_ms", rt_void,
+                     {rt_i64})) {}
+          if (mapped("thread.yield", "nrq_thread_yield", rt_void, {})) {}
+          if (mapped("thread.hardware_concurrency",
+                     "nrq_thread_hardware_concurrency", rt_i64, {})) {}
+          if (mapped("thread.live_count", "nrq_thread_live_count", rt_i64,
+                     {})) {}
+          if (mapped("rwlock.create", "nrq_rwlock_create", rt_ptr, {})) {}
+          if (mapped("rwlock.read_lock", "nrq_rwlock_read_lock", rt_void,
+                     {rt_ptr})) {}
+          if (mapped("rwlock.try_read_lock", "nrq_rwlock_try_read_lock",
+                     rt_i32, {rt_ptr})) {}
+          if (mapped("rwlock.read_lock_for", "nrq_rwlock_read_lock_for",
+                     rt_i32, {rt_ptr, rt_i64})) {}
+          if (mapped("rwlock.read_unlock", "nrq_rwlock_read_unlock", rt_void,
+                     {rt_ptr})) {}
+          if (mapped("rwlock.write_lock", "nrq_rwlock_write_lock", rt_void,
+                     {rt_ptr})) {}
+          if (mapped("rwlock.try_write_lock", "nrq_rwlock_try_write_lock",
+                     rt_i32, {rt_ptr})) {}
+          if (mapped("rwlock.write_lock_for", "nrq_rwlock_write_lock_for",
+                     rt_i32, {rt_ptr, rt_i64})) {}
+          if (mapped("rwlock.write_unlock", "nrq_rwlock_write_unlock", rt_void,
+                     {rt_ptr})) {}
+          if (mapped("rwlock.destroy", "nrq_rwlock_destroy", rt_void,
+                     {rt_ptr})) {}
+          if (mapped("condvar.create", "nrq_condvar_create", rt_ptr, {})) {}
+          if (mapped("condvar.wait", "nrq_condvar_wait", rt_i32,
+                     {rt_ptr, rt_ptr})) {}
+          if (mapped("condvar.wait_for", "nrq_condvar_wait_for", rt_i32,
+                     {rt_ptr, rt_ptr, rt_i64})) {}
+          if (mapped("condvar.notify_one", "nrq_condvar_notify_one", rt_void,
+                     {rt_ptr})) {}
+          if (mapped("condvar.notify_all", "nrq_condvar_notify_all", rt_void,
+                     {rt_ptr})) {}
+          if (mapped("condvar.destroy", "nrq_condvar_destroy", rt_void,
+                     {rt_ptr})) {}
+          if (mapped("sem.create", "nrq_sem_create", rt_ptr, {rt_i64})) {}
+          if (mapped("sem.acquire", "nrq_sem_acquire", rt_void, {rt_ptr})) {}
+          if (mapped("sem.try_acquire", "nrq_sem_try_acquire", rt_i32,
+                     {rt_ptr})) {}
+          if (mapped("sem.acquire_for", "nrq_sem_acquire_for", rt_i32,
+                     {rt_ptr, rt_i64})) {}
+          if (mapped("sem.release", "nrq_sem_release", rt_void, {rt_ptr})) {}
+          if (mapped("sem.count", "nrq_sem_count", rt_i64, {rt_ptr})) {}
+          if (mapped("sem.destroy", "nrq_sem_destroy", rt_void, {rt_ptr})) {}
+          if (mapped("barrier.create", "nrq_barrier_create", rt_ptr,
+                     {rt_i64})) {}
+          if (mapped("barrier.wait", "nrq_barrier_wait", rt_i32, {rt_ptr})) {}
+          if (mapped("barrier.parties", "nrq_barrier_parties", rt_i64,
+                     {rt_ptr})) {}
+          if (mapped("barrier.destroy", "nrq_barrier_destroy", rt_void,
+                     {rt_ptr})) {}
+          if (mapped("once.create", "nrq_once_create", rt_ptr, {})) {}
+          if (mapped("once.enter", "nrq_once_enter", rt_i32, {rt_ptr})) {}
+          if (mapped("once.finish", "nrq_once_finish", rt_void, {rt_ptr})) {}
+          if (mapped("once.is_done", "nrq_once_is_done", rt_i32, {rt_ptr})) {}
+          if (mapped("once.destroy", "nrq_once_destroy", rt_void, {rt_ptr})) {}
+          if (mapped("future.create", "nrq_future_create", rt_ptr, {})) {}
+          if (mapped("future.complete", "nrq_future_complete", rt_i32,
+                     {rt_ptr, rt_i64})) {}
+          if (mapped("future.fail", "nrq_future_fail", rt_i32,
+                     {rt_ptr, rt_i64})) {}
+          if (mapped("future.cancel", "nrq_future_cancel", rt_i32, {rt_ptr})) {}
+          if (mapped("future.is_ready", "nrq_future_is_ready", rt_i32,
+                     {rt_ptr})) {}
+          if (mapped("future.status", "nrq_future_status", rt_i64, {rt_ptr})) {}
+          if (mapped("future.error", "nrq_future_error", rt_i64, {rt_ptr})) {}
+          if (mapped("future.wait", "nrq_future_wait", rt_i64,
+                     {rt_ptr, rt_i64})) {}
+          if (mapped("future.get", "nrq_future_get", rt_i64, {rt_ptr})) {}
+          if (mapped("future.then", "nrq_future_then", rt_i32,
+                     {rt_ptr, rt_ptr})) {}
+          if (mapped("future.destroy", "nrq_future_destroy", rt_void,
+                     {rt_ptr})) {}
+          if (mapped("future.live_count", "nrq_future_live_count", rt_i64,
+                     {})) {}
+          if (mapped("cancel.create", "nrq_cancel_token_create", rt_ptr,
+                     {})) {}
+          if (mapped("cancel.cancel", "nrq_cancel_token_cancel", rt_i32,
+                     {rt_ptr})) {}
+          if (mapped("cancel.is_cancelled", "nrq_cancel_token_is_cancelled",
+                     rt_i32, {rt_ptr})) {}
+          if (mapped("cancel.wait", "nrq_cancel_token_wait", rt_i32,
+                     {rt_ptr, rt_i64})) {}
+          if (mapped("cancel.destroy", "nrq_cancel_token_destroy", rt_void,
+                     {rt_ptr})) {}
+          if (mapped("cancel.live_count", "nrq_cancel_token_live_count",
+                     rt_i64, {})) {}
+          if (mapped("group.create", "nrq_task_group_create", rt_ptr, {})) {}
+          if (mapped("group.add", "nrq_task_group_add", rt_i32,
+                     {rt_ptr, rt_ptr})) {}
+          if (mapped("group.wait", "nrq_task_group_wait", rt_i32, {rt_ptr})) {}
+          if (mapped("group.cancel", "nrq_task_group_cancel", rt_void,
+                     {rt_ptr})) {}
+          if (mapped("group.count", "nrq_task_group_count", rt_i64,
+                     {rt_ptr})) {}
+          if (mapped("group.destroy", "nrq_task_group_destroy", rt_void,
+                     {rt_ptr})) {}
+          if (mapped("task.set_priority", "nrq_task_set_priority", rt_i32,
+                     {rt_ptr, rt_i32})) {}
+          if (mapped("task.priority", "nrq_task_priority", rt_i32,
+                     {rt_ptr})) {}
+          if (mapped("task.set_current_priority",
+                     "nrq_task_set_current_priority", rt_i32, {rt_i32})) {}
         }
 
         // An absent prompt is still one ABI argument: the runtime reads a null

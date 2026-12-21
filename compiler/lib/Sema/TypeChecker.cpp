@@ -12875,13 +12875,21 @@ Type TypeChecker::check_call(CallExpr& call) {
     return Type::pointer_type(Type::byte_type());
   }
   if (call.callee() == "mutex.lock" || call.callee() == "mutex.unlock" ||
-      call.callee() == "mutex.destroy") {
-    if (call.arguments().size() != 1) {
+      call.callee() == "mutex.destroy" || call.callee() == "mutex.try_lock" ||
+      call.callee() == "mutex.lock_for" || call.callee() == "mutex.is_locked") {
+    const bool lock_for = call.callee() == "mutex.lock_for";
+    const size_t expected_args = lock_for ? 2 : 1;
+    if (call.arguments().size() != expected_args) {
       diagnostics_.error(diag::kPrintArity, call.location(),
-                         "'" + call.callee() + "' takes one mutex handle");
+                         "'" + call.callee() + "' takes " +
+                             (lock_for ? "a mutex handle and a timeout"
+                                       : "one mutex handle"));
       for (const ExprPtr& argument : call.arguments())
         check_expression(const_cast<Expr&>(*argument));
-      return Type::void_type();
+      return call.callee() == "mutex.try_lock" ||
+                     call.callee() == "mutex.is_locked"
+                 ? Type::bool_type()
+                 : Type::void_type();
     }
     const Type type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
     const Symbol* mutex = find_root_symbol(*call.arguments()[0], symbols_);
@@ -12896,6 +12904,13 @@ Type TypeChecker::check_call(CallExpr& call) {
     else if (call.callee() != "mutex.destroy" && !mutex)
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
                          "mutex operations require a named owner or borrowed handle");
+    if (lock_for) {
+      const Type ms_t = check_expression(const_cast<Expr&>(*call.arguments()[1]));
+      if (ms_t.is_valid() && !ms_t.is_integer())
+        diagnostics_.error(diag::kTypeMismatch, call.arguments()[1]->location(),
+                           "mutex.lock_for timeout must be an integer number of "
+                           "milliseconds");
+    }
     if (call.callee() == "mutex.destroy") {
       if (!mutex || mutex->cleanup_callee != "mutex.destroy") {
         diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
@@ -12911,6 +12926,10 @@ Type TypeChecker::check_call(CallExpr& call) {
         symbols_.mark_allocation_moved(mutex->allocation_id);
       }
     }
+    if (call.callee() == "mutex.try_lock" ||
+        call.callee() == "mutex.lock_for" ||
+        call.callee() == "mutex.is_locked")
+      return Type::bool_type();
     return Type::void_type();
   }
   if (call.callee() == "socket.connect") {
@@ -14807,6 +14826,492 @@ Type TypeChecker::check_call(CallExpr& call) {
                          "'" + call.callee() + "' exit code must be an integer, not '" + code_type.to_string() + "'");
     }
     return Type::void_type();
+  }
+
+  // Native concurrency runtime builtins. Every handle is an opaque pointer
+  // returned by its create/spawn builtin; explicit destroy/join/detach retires
+  // it, and runtime shutdown reclaims anything still live at process exit.
+  if (call.callee().rfind("thread.", 0) == 0 ||
+      call.callee().rfind("rwlock.", 0) == 0 ||
+      call.callee().rfind("condvar.", 0) == 0 ||
+      call.callee().rfind("sem.", 0) == 0 ||
+      call.callee().rfind("barrier.", 0) == 0 ||
+      call.callee().rfind("once.", 0) == 0 ||
+      call.callee().rfind("future.", 0) == 0 ||
+      call.callee().rfind("cancel.", 0) == 0 ||
+      call.callee().rfind("group.", 0) == 0 ||
+      call.callee().rfind("atomic.", 0) == 0 ||
+      call.callee() == "task.set_priority" ||
+      call.callee() == "task.priority" ||
+      call.callee() == "task.set_current_priority") {
+    const std::string& callee = call.callee();
+    const Type handle_type = Type::pointer_type(Type::byte_type());
+    auto arity_ok = [&](size_t expected) -> bool {
+      if (call.arguments().size() == expected) return true;
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'" + callee + "' takes " + std::to_string(expected) +
+                             " argument" + (expected == 1 ? "" : "s") +
+                             ", found " +
+                             std::to_string(call.arguments().size()));
+      for (const ExprPtr& arg : call.arguments())
+        check_expression(const_cast<Expr&>(*arg));
+      return false;
+    };
+    auto check_handle = [&](size_t index, const char* what) -> Type {
+      const Type type = check_expression(const_cast<Expr&>(*call.arguments()[index]));
+      if (type.is_valid() && !type.is_pointer())
+        diagnostics_.error(diag::kTypeMismatch,
+                           call.arguments()[index]->location(),
+                           "'" + callee + "' expects " + what + ", got '" +
+                               type.to_string() + "'");
+      return type;
+    };
+    auto check_task_handle = [&](size_t index) -> Type {
+      const Type type = check_expression(const_cast<Expr&>(*call.arguments()[index]));
+      if (type.is_valid() && !type.is_task() && !type.is_pointer())
+        diagnostics_.error(diag::kTypeMismatch,
+                           call.arguments()[index]->location(),
+                           "'" + callee + "' expects a 'Task<T>' handle, got '" +
+                               type.to_string() + "'");
+      return type;
+    };
+    auto check_integer = [&](size_t index, const char* what) -> Type {
+      const Type type = check_expression(const_cast<Expr&>(*call.arguments()[index]));
+      if (type.is_valid() && !type.is_integer())
+        diagnostics_.error(diag::kTypeMismatch,
+                           call.arguments()[index]->location(),
+                           "'" + callee + "' expects " + what + ", got '" +
+                               type.to_string() + "'");
+      return type;
+    };
+    auto degrade_callback = [&](size_t index, const Type& expected,
+                                const char* what) {
+      const ExprPtr& arg = call.arguments()[index];
+      const Type actual = check_expression(const_cast<Expr&>(*arg));
+      if (!actual.is_valid()) return;
+      if (!actual.is_function() && !actual.is_c_function_pointer()) {
+        diagnostics_.error(diag::kTypeMismatch, arg->location(),
+                           "'" + callee + "' " + what +
+                               " must be a capture-free function or C function "
+                               "pointer, got '" + actual.to_string() + "'");
+        return;
+      }
+      try_degrade_to_c_fn_ptr(const_cast<Expr&>(*arg), expected,
+                              arg->location());
+    };
+    auto unknown_builtin = [&]() -> Type {
+      diagnostics_.error(diag::kUndefinedName, call.location(),
+                         "unknown builtin '" + callee + "'");
+      for (const ExprPtr& arg : call.arguments())
+        check_expression(const_cast<Expr&>(*arg));
+      return Type::error();
+    };
+
+    if (callee.rfind("thread.", 0) == 0) {
+      if (callee == "thread.spawn") {
+        if (call.arguments().empty() || call.arguments().size() > 2) {
+          diagnostics_.error(diag::kPrintArity, call.location(),
+                             "'thread.spawn' takes one or two arguments");
+          for (const ExprPtr& arg : call.arguments())
+            check_expression(const_cast<Expr&>(*arg));
+          return handle_type;
+        }
+        const Type entry_expected = call.arguments().size() == 1
+            ? Type::pointer_type(Type::function_type({}, Type::void_type()))
+            : Type::pointer_type(
+                  Type::function_type({Type::int_type()}, Type::void_type()));
+        degrade_callback(0, entry_expected, "entry");
+        if (call.arguments().size() == 2) {
+          const Type arg_t =
+              check_expression(const_cast<Expr&>(*call.arguments()[1]));
+          if (arg_t.is_valid() && !arg_t.is_integer() && !arg_t.is_pointer())
+            diagnostics_.error(diag::kTypeMismatch,
+                               call.arguments()[1]->location(),
+                               "'thread.spawn' argument must be an integer or "
+                               "pointer, got '" + arg_t.to_string() + "'");
+        }
+        return handle_type;
+      }
+      if (callee == "thread.join" || callee == "thread.detach") {
+        if (!arity_ok(1)) return Type::void_type();
+        check_handle(0, "a thread handle");
+        return Type::void_type();
+      }
+      if (callee == "thread.is_finished") {
+        if (!arity_ok(1)) return Type::bool_type();
+        check_handle(0, "a thread handle");
+        return Type::bool_type();
+      }
+      if (callee == "thread.id") {
+        if (!arity_ok(1)) return Type::int_type();
+        check_handle(0, "a thread handle");
+        return Type::int_type();
+      }
+      if (callee == "thread.current_id" ||
+          callee == "thread.hardware_concurrency" ||
+          callee == "thread.live_count") {
+        if (!arity_ok(0)) return Type::int_type();
+        return Type::int_type();
+      }
+      if (callee == "thread.sleep_ms") {
+        if (!arity_ok(1)) return Type::void_type();
+        check_integer(0, "an integer millisecond duration");
+        return Type::void_type();
+      }
+      if (callee == "thread.yield") {
+        if (!arity_ok(0)) return Type::void_type();
+        return Type::void_type();
+      }
+      return unknown_builtin();
+    }
+
+    if (callee.rfind("rwlock.", 0) == 0) {
+      if (callee == "rwlock.create") {
+        if (!arity_ok(0)) return handle_type;
+        return handle_type;
+      }
+      if (callee == "rwlock.read_lock" || callee == "rwlock.read_unlock" ||
+          callee == "rwlock.write_lock" || callee == "rwlock.write_unlock" ||
+          callee == "rwlock.destroy") {
+        if (!arity_ok(1)) return Type::void_type();
+        check_handle(0, "a read-write lock handle");
+        return Type::void_type();
+      }
+      if (callee == "rwlock.try_read_lock" ||
+          callee == "rwlock.try_write_lock") {
+        if (!arity_ok(1)) return Type::bool_type();
+        check_handle(0, "a read-write lock handle");
+        return Type::bool_type();
+      }
+      if (callee == "rwlock.read_lock_for" ||
+          callee == "rwlock.write_lock_for") {
+        if (!arity_ok(2)) return Type::bool_type();
+        check_handle(0, "a read-write lock handle");
+        check_integer(1, "an integer millisecond timeout");
+        return Type::bool_type();
+      }
+      return unknown_builtin();
+    }
+
+    if (callee.rfind("condvar.", 0) == 0) {
+      if (callee == "condvar.create") {
+        if (!arity_ok(0)) return handle_type;
+        return handle_type;
+      }
+      if (callee == "condvar.wait") {
+        if (!arity_ok(2)) return Type::void_type();
+        check_handle(0, "a condition variable handle");
+        check_handle(1, "a mutex handle");
+        return Type::void_type();
+      }
+      if (callee == "condvar.wait_for") {
+        if (!arity_ok(3)) return Type::bool_type();
+        check_handle(0, "a condition variable handle");
+        check_handle(1, "a mutex handle");
+        check_integer(2, "an integer millisecond timeout");
+        return Type::bool_type();
+      }
+      if (callee == "condvar.notify_one" ||
+          callee == "condvar.notify_all" || callee == "condvar.destroy") {
+        if (!arity_ok(1)) return Type::void_type();
+        check_handle(0, "a condition variable handle");
+        return Type::void_type();
+      }
+      return unknown_builtin();
+    }
+
+    if (callee.rfind("sem.", 0) == 0) {
+      if (callee == "sem.create") {
+        if (!arity_ok(1)) return handle_type;
+        check_integer(0, "an integer permit count");
+        return handle_type;
+      }
+      if (callee == "sem.acquire" || callee == "sem.release" ||
+          callee == "sem.destroy") {
+        if (!arity_ok(1)) return Type::void_type();
+        check_handle(0, "a semaphore handle");
+        return Type::void_type();
+      }
+      if (callee == "sem.try_acquire") {
+        if (!arity_ok(1)) return Type::bool_type();
+        check_handle(0, "a semaphore handle");
+        return Type::bool_type();
+      }
+      if (callee == "sem.acquire_for") {
+        if (!arity_ok(2)) return Type::bool_type();
+        check_handle(0, "a semaphore handle");
+        check_integer(1, "an integer millisecond timeout");
+        return Type::bool_type();
+      }
+      if (callee == "sem.count") {
+        if (!arity_ok(1)) return Type::int_type();
+        check_handle(0, "a semaphore handle");
+        return Type::int_type();
+      }
+      return unknown_builtin();
+    }
+
+    if (callee.rfind("barrier.", 0) == 0) {
+      if (callee == "barrier.create") {
+        if (!arity_ok(1)) return handle_type;
+        check_integer(0, "an integer party count");
+        return handle_type;
+      }
+      if (callee == "barrier.wait") {
+        if (!arity_ok(1)) return Type::bool_type();
+        check_handle(0, "a barrier handle");
+        return Type::bool_type();
+      }
+      if (callee == "barrier.parties") {
+        if (!arity_ok(1)) return Type::int_type();
+        check_handle(0, "a barrier handle");
+        return Type::int_type();
+      }
+      if (callee == "barrier.destroy") {
+        if (!arity_ok(1)) return Type::void_type();
+        check_handle(0, "a barrier handle");
+        return Type::void_type();
+      }
+      return unknown_builtin();
+    }
+
+    if (callee.rfind("once.", 0) == 0) {
+      if (callee == "once.create") {
+        if (!arity_ok(0)) return handle_type;
+        return handle_type;
+      }
+      if (callee == "once.enter" || callee == "once.is_done") {
+        if (!arity_ok(1)) return Type::bool_type();
+        check_handle(0, "a once handle");
+        return Type::bool_type();
+      }
+      if (callee == "once.finish" || callee == "once.destroy") {
+        if (!arity_ok(1)) return Type::void_type();
+        check_handle(0, "a once handle");
+        return Type::void_type();
+      }
+      return unknown_builtin();
+    }
+
+    if (callee.rfind("future.", 0) == 0) {
+      if (callee == "future.create") {
+        if (!arity_ok(0)) return handle_type;
+        return handle_type;
+      }
+      if (callee == "future.complete" || callee == "future.fail") {
+        if (!arity_ok(2)) return Type::bool_type();
+        check_handle(0, "a future handle");
+        check_integer(1, callee == "future.complete" ? "an integer result value"
+                                                     : "an integer error code");
+        return Type::bool_type();
+      }
+      if (callee == "future.cancel" || callee == "future.is_ready") {
+        if (!arity_ok(1)) return Type::bool_type();
+        check_handle(0, "a future handle");
+        return Type::bool_type();
+      }
+      if (callee == "future.status" || callee == "future.error" ||
+          callee == "future.get") {
+        if (!arity_ok(1)) return Type::int_type();
+        check_handle(0, "a future handle");
+        return Type::int_type();
+      }
+      if (callee == "future.wait") {
+        if (!arity_ok(2)) return Type::int_type();
+        check_handle(0, "a future handle");
+        check_integer(1, "an integer millisecond timeout");
+        return Type::int_type();
+      }
+      if (callee == "future.then") {
+        if (!arity_ok(2)) return Type::bool_type();
+        check_handle(0, "a future handle");
+        degrade_callback(
+            1,
+            Type::pointer_type(
+                Type::function_type({Type::int_type()}, Type::void_type())),
+            "continuation");
+        return Type::bool_type();
+      }
+      if (callee == "future.destroy") {
+        if (!arity_ok(1)) return Type::void_type();
+        check_handle(0, "a future handle");
+        return Type::void_type();
+      }
+      if (callee == "future.live_count") {
+        if (!arity_ok(0)) return Type::int_type();
+        return Type::int_type();
+      }
+      return unknown_builtin();
+    }
+
+    if (callee.rfind("cancel.", 0) == 0) {
+      if (callee == "cancel.create") {
+        if (!arity_ok(0)) return handle_type;
+        return handle_type;
+      }
+      if (callee == "cancel.cancel" || callee == "cancel.is_cancelled") {
+        if (!arity_ok(1)) return Type::bool_type();
+        check_handle(0, "a cancellation token handle");
+        return Type::bool_type();
+      }
+      if (callee == "cancel.wait") {
+        if (!arity_ok(2)) return Type::bool_type();
+        check_handle(0, "a cancellation token handle");
+        check_integer(1, "an integer millisecond timeout");
+        return Type::bool_type();
+      }
+      if (callee == "cancel.on_cancel") {
+        if (!arity_ok(2)) return Type::void_type();
+        check_handle(0, "a cancellation token handle");
+        degrade_callback(
+            1,
+            Type::pointer_type(Type::function_type({}, Type::void_type())),
+            "callback");
+        return Type::void_type();
+      }
+      if (callee == "cancel.destroy") {
+        if (!arity_ok(1)) return Type::void_type();
+        check_handle(0, "a cancellation token handle");
+        return Type::void_type();
+      }
+      if (callee == "cancel.live_count") {
+        if (!arity_ok(0)) return Type::int_type();
+        return Type::int_type();
+      }
+      return unknown_builtin();
+    }
+
+    if (callee.rfind("group.", 0) == 0) {
+      if (callee == "group.create") {
+        if (!arity_ok(0)) return handle_type;
+        return handle_type;
+      }
+      if (callee == "group.add") {
+        if (!arity_ok(2)) return Type::bool_type();
+        check_handle(0, "a task group handle");
+        check_task_handle(1);
+        return Type::bool_type();
+      }
+      if (callee == "group.wait" || callee == "group.cancel" ||
+          callee == "group.destroy") {
+        if (!arity_ok(1)) return Type::void_type();
+        check_handle(0, "a task group handle");
+        return Type::void_type();
+      }
+      if (callee == "group.count") {
+        if (!arity_ok(1)) return Type::int_type();
+        check_handle(0, "a task group handle");
+        return Type::int_type();
+      }
+      return unknown_builtin();
+    }
+
+    if (callee == "task.set_priority") {
+      if (!arity_ok(2)) return Type::int_type();
+      check_task_handle(0);
+      check_integer(1, "an integer priority");
+      return Type::int_type();
+    }
+    if (callee == "task.priority") {
+      if (!arity_ok(1)) return Type::int_type();
+      check_task_handle(0);
+      return Type::int_type();
+    }
+    if (callee == "task.set_current_priority") {
+      if (!arity_ok(1)) return Type::int_type();
+      check_integer(0, "an integer priority");
+      return Type::int_type();
+    }
+
+    // `atomic.*`: operations on 1, 2, 4, or 8-byte integer/char storage.
+    auto check_atomic_address = [&](size_t index) -> Type {
+      const Type type =
+          check_expression(const_cast<Expr&>(*call.arguments()[index]));
+      if (!type.is_valid()) return type;
+      if (!type.is_pointer()) {
+        diagnostics_.error(diag::kTypeMismatch,
+                           call.arguments()[index]->location(),
+                           "'" + callee + "' expects a pointer to an atomic "
+                           "location, got '" + type.to_string() + "'");
+        return Type::error();
+      }
+      const Type elem = type.element_type();
+      bool eligible = false;
+      if (elem.is_char()) {
+        eligible = true;
+      } else if (elem.is_integer() && !elem.is_bool()) {
+        const int width = elem.bit_width();
+        eligible = width == 8 || width == 16 || width == 32 || width == 64;
+      }
+      if (!eligible) {
+        diagnostics_.error(diag::kTypeMismatch,
+                           call.arguments()[index]->location(),
+                           "'" + callee + "' requires a pointer to a 1, 2, 4, "
+                           "or 8-byte integer or char location, got '" +
+                               type.to_string() + "'");
+        return Type::error();
+      }
+      return elem;
+    };
+    auto check_atomic_value = [&](size_t index, const char* what) {
+      const Type type =
+          check_expression(const_cast<Expr&>(*call.arguments()[index]));
+      if (type.is_valid() && !type.is_integer() && !type.is_char())
+        diagnostics_.error(diag::kTypeMismatch,
+                           call.arguments()[index]->location(),
+                           "'" + callee + "' expects " + what +
+                               " as an integer or char, got '" +
+                               type.to_string() + "'");
+    };
+    if (callee == "atomic.is_lock_free") {
+      if (!arity_ok(1)) return Type::bool_type();
+      check_integer(0, "an integer byte width");
+      return Type::bool_type();
+    }
+    if (callee == "atomic.fence") {
+      if (!arity_ok(1)) return Type::void_type();
+      check_integer(0, "an integer memory ordering");
+      return Type::void_type();
+    }
+    if (callee == "atomic.load") {
+      if (!arity_ok(2)) return Type::int_type();
+      const Type elem = check_atomic_address(0);
+      check_integer(1, "an integer memory ordering");
+      return elem.is_valid() ? elem : Type::error();
+    }
+    if (callee == "atomic.store") {
+      if (!arity_ok(3)) return Type::void_type();
+      check_atomic_address(0);
+      check_atomic_value(1, "the value");
+      check_integer(2, "an integer memory ordering");
+      return Type::void_type();
+    }
+    if (callee == "atomic.exchange") {
+      if (!arity_ok(3)) return Type::int_type();
+      const Type elem = check_atomic_address(0);
+      check_atomic_value(1, "the value");
+      check_integer(2, "an integer memory ordering");
+      return elem.is_valid() ? elem : Type::error();
+    }
+    if (callee == "atomic.compare_exchange") {
+      if (!arity_ok(5)) return Type::int_type();
+      const Type elem = check_atomic_address(0);
+      check_atomic_value(1, "the expected value");
+      check_atomic_value(2, "the desired value");
+      check_integer(3, "an integer success ordering");
+      check_integer(4, "an integer failure ordering");
+      return elem.is_valid() ? elem : Type::error();
+    }
+    if (callee == "atomic.fetch_add" || callee == "atomic.fetch_sub" ||
+        callee == "atomic.fetch_and" || callee == "atomic.fetch_or" ||
+        callee == "atomic.fetch_xor") {
+      if (!arity_ok(3)) return Type::int_type();
+      const Type elem = check_atomic_address(0);
+      check_atomic_value(1, "the operand");
+      check_integer(2, "an integer memory ordering");
+      return elem.is_valid() ? elem : Type::error();
+    }
+    return unknown_builtin();
   }
 
   // Local/captured closure variable or C function pointer call: `cb(args)`.
