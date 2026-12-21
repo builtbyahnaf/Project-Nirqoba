@@ -13,6 +13,7 @@ add_executable(nirqoba_unit_tests
   unit/parser_test.cpp
   unit/sema_test.cpp
   unit/comptime_test.cpp
+  unit/comptime_tir_test.cpp
   unit/diagnostics_test.cpp
   unit/gc_test.cpp
   unit/gc_representation_test.cpp
