@@ -1,0 +1,101 @@
+// Module constants hold aggregate values built at compile time: structs,
+// nested structs, fixed arrays, tuple values, simple enums and ADT variants.
+// Lowering materializes the folded value at every use site and runtime code
+// reads it through ordinary field, index and match operations.
+struct Point {
+    int x;
+    int y;
+}
+
+struct Segment {
+    Point start;
+    Point end;
+    int tag;
+}
+
+struct Path {
+    Point[3] points;
+    int count;
+}
+
+enum Color {
+    Red,
+    Green,
+    Blue
+}
+
+enum Shape {
+    Dot,
+    Circle(int),
+    Rect(int, int),
+    Labeled(Point, Color)
+}
+
+comptime Point function make_point(int x, int y) {
+    let Point p = Point { x: x, y: y };
+    return p;
+}
+
+const Point ORIGIN = Point { x: 0, y: 0 };
+const Point CORNER = make_point(3, 4);
+const Segment DIAG = Segment { start: ORIGIN, end: CORNER, tag: 7 };
+const int[4] POWERS = [1, 2, 4, 8];
+const (int, bool, char) MIXED = (42, true, 'Z');
+const (int, (int, int)) NESTED_TUPLE = (1, (2, 3));
+const Path TRIANGLE = Path {
+    points: [
+        Point { x: 0, y: 0 },
+        Point { x: 4, y: 0 },
+        Point { x: 0, y: 3 }
+    ],
+    count: 3
+};
+const Color FAVORITE = Color.Green;
+const Shape DOT = Shape.Dot;
+const Shape DISC = Shape.Circle(5);
+const Shape BOX = Shape.Rect(6, 4);
+const Shape BADGE = Shape.Labeled(Point { x: 2, y: 9 }, Color.Blue);
+
+static_assert(POWERS.length == 4, "array constant length");
+
+int function main() {
+    print(CORNER.x * CORNER.y);
+    print(DIAG.start.x + DIAG.end.y + DIAG.tag);
+    print(POWERS[3]);
+
+    let (int number, bool flag, char letter) = MIXED;
+    print(number);
+    print(flag);
+    print(letter);
+
+    let (int first, (int second, int third)) = NESTED_TUPLE;
+    print(first + second + third);
+
+    print(TRIANGLE.count);
+    print(TRIANGLE.points[2].y);
+    print(TRIANGLE.points[1].x);
+
+    print(FAVORITE == Color.Green);
+    print(FAVORITE == Color.Red);
+
+    print(match DISC {
+        Shape.Dot => 0,
+        Shape.Circle(int r) => r * 2,
+        Shape.Rect(int w, int h) => w * h,
+        Shape.Labeled(Point p, Color c) => p.x
+    });
+    print(match BOX {
+        Shape.Dot => 0,
+        Shape.Circle(int r) => r * 2,
+        Shape.Rect(int w, int h) => w * h,
+        Shape.Labeled(Point p, Color c) => p.x
+    });
+    print(match BADGE {
+        Shape.Dot => 0,
+        Shape.Circle(int r) => r * 2,
+        Shape.Rect(int w, int h) => w * h,
+        Shape.Labeled(Point p, Color c) => p.x * 10 + p.y
+    });
+
+    return 0;
+}
