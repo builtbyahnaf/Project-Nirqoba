@@ -1,0 +1,41 @@
+// Compile-time evaluation is deterministic: the same function and inputs fold
+// to the same value on every evaluation and in every expression form, and a
+// generated table keeps the exact order in which entries were produced.
+comptime int function fold(int start, int iterations) {
+    var int value = start;
+    for (var int i = 0; i < iterations; i += 1) {
+        value = (value * 33 + (i % 7) * 11 + 5) % 65521;
+    }
+    return value;
+}
+
+comptime int[8] function row(int seed) {
+    var int[8] values = [0, 0, 0, 0, 0, 0, 0, 0];
+    for (var int i = 0; i < 8; i += 1) {
+        values[i] = fold(seed + i, 12 + i);
+    }
+    return values;
+}
+
+const int FIRST = fold(7, 40);
+const int SECOND = fold(7, 40);
+const int DIFFERENT = fold(8, 40);
+const int[8] ROW_A = row(1);
+const int[8] ROW_B = row(1);
+
+static_assert(FIRST == SECOND, "repeated evaluation matches");
+static_assert(FIRST != DIFFERENT, "seed changes the result");
+static_assert(ROW_A[0] == ROW_B[0] && ROW_A[7] == ROW_B[7], "generated rows match");
+static_assert(ROW_A[0] == fold(1, 12), "row entry matches direct call");
+
+int function main() {
+    print(FIRST);
+    print(SECOND);
+    print(DIFFERENT);
+    print(ROW_A[0]);
+    print(ROW_A[3]);
+    print(ROW_A[7]);
+    print(ROW_B[3]);
+    print(ROW_B[7]);
+    return 0;
+}
