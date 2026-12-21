@@ -1,0 +1,28 @@
+// Module constants are evaluated lazily, so a constant may reference another
+// constant or comptime function that is declared later in the file. The names
+// here are chosen so alphabetical evaluation order always reaches a forward
+// reference first.
+const int A_TOTAL = Z_LATER + 1;
+const int[3] B_TABLE = [C_BASE, Z_LATER, A_TOTAL];
+const int A_FROM_FN = computed(C_BASE);
+const int C_BASE = 4;
+const int Z_LATER = C_BASE * 2;
+
+comptime int function computed(int n) {
+    return n * n + C_BASE;
+}
+
+static_assert(A_TOTAL == 9, "forward constant chain");
+static_assert(B_TABLE[0] == 4 && B_TABLE[1] == 8 && B_TABLE[2] == 9, "forward table");
+static_assert(A_FROM_FN == 20, "forward function call");
+
+int function main() {
+    print(A_TOTAL);
+    print(Z_LATER);
+    print(C_BASE);
+    print(B_TABLE[0]);
+    print(B_TABLE[1]);
+    print(B_TABLE[2]);
+    print(A_FROM_FN);
+    return 0;
+}
