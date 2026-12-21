@@ -1,0 +1,13 @@
+// Two parameters share a method type variable, so the arguments must agree.
+class Rec {
+    public int tag;
+    public function same<T>(T first, T second) -> T {
+        return first;
+    }
+}
+
+int function main() {
+    var Rec r = Rec { tag: 0 };
+    print(r.same(1, 2.5));
+    return 0;
+}

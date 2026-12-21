@@ -18,6 +18,13 @@ static std::unique_ptr<Program> parse_string(const std::string& code, Diagnostic
   return parser.parse_program();
 }
 
+static bool sema_diagnostic_contains(const DiagnosticEngine& diag,
+                                     const std::string& needle) {
+  for (const auto& d : diag.diagnostics())
+    if (d.message.find(needle) != std::string::npos) return true;
+  return false;
+}
+
 TEST(SemaTest, AcceptsIntAndVoidMain) {
   {
     DiagnosticEngine diag;
@@ -1094,5 +1101,300 @@ TEST(SemaTest, GenericFunctionCallSiteInference) {
         reported = true;
     }
     ASSERT_TRUE(reported);
+  }
+}
+
+TEST(SemaTest, GenericMethodLevelTypeParameters) {
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        R"NRQ(
+class Rec {
+    public int tag;
+
+    public function echo<T>(T value) -> T { return value; }
+
+    public static function twice<T>(T value) -> T { return value; }
+
+    public function drop_by<U>(U value, int limit) -> U {
+        if (limit <= 0) { return value; }
+        return self.drop_by<U>(value, limit - 1);
+    }
+}
+
+class Box<T> {
+    public T value;
+
+    public function echo<U>(U value) -> U { return value; }
+
+    public function first_with<U>(U other, T fallback) -> T { return fallback; }
+
+    public static function pickup<U>(T stored, U other) -> U { return other; }
+}
+
+interface Sized {
+    int function size();
+}
+
+impl<T> Sized for Box<T> {
+    function size() -> int { return 1; }
+
+    function keep<U>(U other) -> T { return self.value; }
+}
+
+interface Named {
+    string function name();
+}
+
+class Tag {
+    public string label;
+}
+
+impl Named for Tag {
+    function name() -> string { return self.label; }
+}
+
+class Holder {
+    public int tag;
+
+    public function label_of<T>(T value) -> string where T: Named {
+        return value.name();
+    }
+}
+
+class ArrayTool {
+    public int tag;
+
+    public function first<T>(readonly T[3]& values) -> T {
+        return values[0];
+    }
+}
+
+int function main() {
+    var Rec r = Rec { tag: 1 };
+    let int id = r.echo(7);
+    let bool flag = r.echo<bool>(true);
+    let int doubled = Rec.twice(9);
+    let int counted = r.drop_by<int>(7, 2);
+
+    var Box<int> b = Box<int> { value: 11 };
+    let int echoed = b.echo(7);
+    let string text = b.echo("hi");
+    let int kept = b.first_with(true, 5);
+    let string picked = Box<int>.pickup(5, "ok");
+    let string explicit_pick = Box<int>.pickup<string>(5, "explicit");
+    let int size = b.size();
+    let int kept_again = b.keep(3);
+
+    var Tag tag = Tag { label: "ok" };
+    var Holder holder = Holder { tag: 0 };
+    let string label = holder.label_of(tag);
+
+    var int[3] numbers = [4, 5, 6];
+    readonly int[3]& nums = numbers;
+    var ArrayTool tool = ArrayTool { tag: 0 };
+    let int first = tool.first(nums);
+
+    return id + doubled + echoed + kept + size + kept_again + first +
+           counted + (flag ? 1 : 0) + (text == "hi" ? 1 : 0) +
+           (picked == "ok" ? 1 : 0) + (explicit_pick == "explicit" ? 1 : 0) +
+           (label == "ok" ? 1 : 0);
+}
+)NRQ",
+        diag);
+    if (diag.has_errors()) {
+      for (const auto& d : diag.diagnostics())
+        std::fprintf(stderr, "parse: %s\n", d.message.c_str());
+    }
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    const bool ok = checker.check(*prog);
+    if (!ok) {
+      for (const auto& d : diag.diagnostics())
+        std::fprintf(stderr, "sema: %s\n", d.message.c_str());
+    }
+    ASSERT_TRUE(ok);
+    ASSERT_FALSE(diag.has_errors());
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "class Rec {\n"
+        "  public int tag;\n"
+        "  public function id<T, T>(T value) -> T { return value; }\n"
+        "}\n"
+        "int function main() {\n"
+        "  var Rec r = Rec { tag: 1 };\n"
+        "  print(r.id(2));\n"
+        "  return 0;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag, "generic method 'Rec.id' declares the type parameter 'T' more "
+              "than once"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "class Box<T> {\n"
+        "  public T value;\n"
+        "  public function id<T>(T other) -> T { return other; }\n"
+        "}\n"
+        "int function main() {\n"
+        "  var Box<int> b = Box<int> { value: 1 };\n"
+        "  print(b.id(2));\n"
+        "  return 0;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag, "generic method 'Box.id' declares the type parameter 'T', which "
+              "shadows a type parameter of 'Box'"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "interface Named { string function name(); }\n"
+        "class Rec {\n"
+        "  public int tag;\n"
+        "  public function show<T>(T value) -> string where T: Named {\n"
+        "    return value.name();\n"
+        "  }\n"
+        "}\n"
+        "int function main() {\n"
+        "  var Rec r = Rec { tag: 1 };\n"
+        "  print(r.show(5));\n"
+        "  return 0;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag, "generic method 'show' requires the type argument for 'T' to "
+              "implement 'Named'"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "class Rec {\n"
+        "  public int tag;\n"
+        "  public function echo<T>(T value) -> T { return value; }\n"
+        "}\n"
+        "int function main() {\n"
+        "  var Rec r = Rec { tag: 1 };\n"
+        "  print(r.echo<int, string>(5));\n"
+        "  return 0;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag, "generic method 'echo' expects 1 type argument, found 2"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "class Rec {\n"
+        "  public int tag;\n"
+        "  public function same<T>(T first, T second) -> T { return first; }\n"
+        "}\n"
+        "int function main() {\n"
+        "  var Rec r = Rec { tag: 1 };\n"
+        "  print(r.same(1, 2.5));\n"
+        "  return 0;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag, "cannot infer type argument for 'T' in call to 'same': it would "
+              "have to be both 'int' and 'double'"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "class Rec {\n"
+        "  public int tag;\n"
+        "  public function make<T>() -> T { return 0; }\n"
+        "}\n"
+        "int function main() {\n"
+        "  var Rec r = Rec { tag: 1 };\n"
+        "  print(r.make());\n"
+        "  return 0;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag, "cannot infer type argument 'T' for 'make': it does not appear in "
+              "the argument types; name the types this call is written for: "
+              "'make<T>(...)'"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "struct Box<T> { T value; }\n"
+        "class Rec {\n"
+        "  public int tag;\n"
+        "  public function unwrap<T>(Box<T> box) -> T { return box.value; }\n"
+        "}\n"
+        "int function main() {\n"
+        "  var Rec r = Rec { tag: 1 };\n"
+        "  print(r.unwrap(4));\n"
+        "  return 0;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag, "cannot infer the type arguments of 'unwrap' from argument 1 of "
+              "type 'int'"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "class Rec {\n"
+        "  public int tag;\n"
+        "  public async int function wait_it<T>() { return 1; }\n"
+        "}\n"
+        "int function main() { return 0; }",
+        diag);
+    ASSERT_TRUE(diag.has_errors());
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag, "a generic method cannot be 'async' yet: the coroutine frame is "
+              "laid out before the type arguments of a call are known"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "struct Box<T> { T value; }\n"
+        "class Rec {\n"
+        "  public int tag;\n"
+        "  public function grow<T>(T value) -> T {\n"
+        "    let Box<T> b = Box<T> { value: value };\n"
+        "    return self.grow<Box<T>>(b);\n"
+        "  }\n"
+        "}\n"
+        "int function main() {\n"
+        "  var Rec r = Rec { tag: 1 };\n"
+        "  print(r.grow(3));\n"
+        "  return 0;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag, "the instantiation does not converge"));
   }
 }

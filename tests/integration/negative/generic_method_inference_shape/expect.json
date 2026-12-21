@@ -1,0 +1,6 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "cannot infer the type arguments of 'unwrap' from argument 1 of type 'int'"
+}
+

@@ -1,0 +1,6 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "generic method 'Box.id' declares the type parameter 'T', which shadows a type parameter of 'Box'"
+}
+

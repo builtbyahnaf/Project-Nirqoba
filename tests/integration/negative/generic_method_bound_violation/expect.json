@@ -1,0 +1,6 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "generic method 'show' requires the type argument for 'T' to implement 'Named', but no 'impl Named for int' exists; the instantiation cannot proceed"
+}
+

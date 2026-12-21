@@ -2813,7 +2813,8 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility) {
   while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
     const size_t before = position_;
     unique_ptr<FunctionDecl> method =
-        parse_function(Visibility::Public, /*external=*/false);
+        parse_function(Visibility::Public, /*external=*/false,
+                       /*prototype=*/false, /*member=*/true);
     if (method) {
       methods.push_back(move(method));
     } else {
@@ -2996,7 +2997,7 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
   while (consume_cc_modifier()) {}
   // `async int function name(...)`: the keyword qualifies the declaration, while
   // the return type stays the value the body produces.
-  const bool is_async = match(TokenKind::KwAsync);
+  bool is_async = match(TokenKind::KwAsync);
   // Copy the token: parsing the return type can split a `>>` and reallocate
   // the token vector, which would leave a reference dangling.
   const Token type_token = peek();
@@ -3069,6 +3070,16 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
   // `function max<T, U>(...)`: a generic declaration names its type variables
   // between the function name and the parameter list.
   vector<string> type_parameters = parse_type_parameter_list();
+  // The coroutine machine is built before Sema sees the declaration, and its
+  // frame cannot hold a value whose layout depends on a call-site type argument.
+  // Refuse the combination here so the desugaring never invents a machine for it.
+  if (is_async && !type_parameters.empty()) {
+    error_at(name_token, diag::kTypeMismatch,
+             std::string(member ? "a generic method" : "a generic function") +
+                 " cannot be 'async' yet: the coroutine frame is laid out "
+                 "before the type arguments of a call are known");
+    is_async = false;
+  }
 
   vector<Parameter> parameters;
   bool variadic = false;
@@ -5145,15 +5156,26 @@ ExprPtr Parser::parse_postfix() {
       } else if (check(TokenKind::Identifier) ||
                  (check(TokenKind::KwVar) && peek(1).kind == TokenKind::LParen)) {
         advance();
-        if (check(TokenKind::LParen)) {
+        size_t method_after_greater = 0;
+        const bool method_has_type_args =
+            check(TokenKind::Less) &&
+            lookahead_generic_expr_args(0, method_after_greater) &&
+            peek(method_after_greater).kind == TokenKind::LParen;
+        if (method_has_type_args || check(TokenKind::LParen)) {
           // A call written after a value is an operation on that value, so the
           // expression stays the call's receiver: `divide(1, 0).is_err()` needs no
           // intermediate binding.
-          advance();  // '('
+          vector<Type> method_type_args;
+          if (method_has_type_args)
+            method_type_args = parse_generic_type_arguments();
+          expect(TokenKind::LParen, "to open the call");
           vector<ExprPtr> arguments = parse_argument_list();
           expect(TokenKind::RParen, "to close the call");
-          expr = make_unique<CallExpr>(expr->location(), move(expr), mem_tok.text,
-                                       move(arguments));
+          auto call = make_unique<CallExpr>(expr->location(), move(expr), mem_tok.text,
+                                            move(arguments));
+          if (method_has_type_args)
+            call->set_method_type_arguments(move(method_type_args));
+          expr = move(call);
         } else {
           expr = make_unique<MemberAccessExpr>(
               expr->location(), move(expr), mem_tok.text, -1);
@@ -5564,6 +5586,14 @@ ExprPtr Parser::parse_primary() {
           if ((match(TokenKind::Dot) || match(TokenKind::ColonColon)) &&
               check(TokenKind::Identifier)) {
             const Token member = advance();
+            size_t method_after_greater = 0;
+            const bool method_has_type_args =
+                check(TokenKind::Less) &&
+                lookahead_generic_expr_args(0, method_after_greater) &&
+                peek(method_after_greater).kind == TokenKind::LParen;
+            vector<Type> method_type_args;
+            if (method_has_type_args)
+              method_type_args = parse_generic_type_arguments();
             if (match(TokenKind::LParen)) {
               vector<ExprPtr> arguments = parse_argument_list();
               expect(TokenKind::RParen, "to close the call");
@@ -5571,6 +5601,8 @@ ExprPtr Parser::parse_primary() {
                   token.location, generic_base + "." + member.text,
                   move(arguments));
               call->set_type_arguments(move(type_args));
+              if (method_has_type_args)
+                call->set_method_type_arguments(move(method_type_args));
               return call;
             }
             auto mem = make_unique<MemberAccessExpr>(
@@ -5593,6 +5625,27 @@ ExprPtr Parser::parse_primary() {
         ++qualified_parts;
         lookahead += 2;
       }
+      // A generic method named on a dotted receiver or class:
+      // `records.map<int>(...)`, `Box.make<double>(...)`, or a module path.
+      if (qualified_parts != 0 && peek(lookahead).kind == TokenKind::Less) {
+        size_t after_greater = 0;
+        if (lookahead_generic_expr_args(lookahead, after_greater) &&
+            peek(after_greater).kind == TokenKind::LParen) {
+          string qualified_name = token.text;
+          for (size_t part = 0; part < qualified_parts; ++part) {
+            advance();  // '.'
+            qualified_name += "." + advance().text;
+          }
+          vector<Type> method_type_args = parse_generic_type_arguments();
+          expect(TokenKind::LParen, "to open the generic method call");
+          vector<ExprPtr> arguments = parse_argument_list();
+          expect(TokenKind::RParen, "to close the generic method call");
+          auto call = make_unique<CallExpr>(token.location, move(qualified_name),
+                                            move(arguments));
+          call->set_method_type_arguments(move(method_type_args));
+          return call;
+        }
+      }
       if (qualified_parts != 0 && peek(lookahead).kind == TokenKind::LParen) {
         string qualified_name = token.text;
         for (size_t part = 0; part < qualified_parts; ++part) {
@@ -5606,23 +5659,38 @@ ExprPtr Parser::parse_primary() {
                                      move(arguments));
       }
       // `module.Class::method(...)` or `Class::method(...)`: static method call
-      // using the `::` namespace separator.
+      // using the `::` namespace separator. A generic method may write its own
+      // type arguments before the call: `Class::make<int>(...)`.
       if (peek(lookahead).kind == TokenKind::ColonColon &&
-          peek(lookahead + 1).kind == TokenKind::Identifier &&
-          peek(lookahead + 2).kind == TokenKind::LParen) {
-        string qualified_name = token.text;
-        for (size_t part = 0; part < qualified_parts; ++part) {
-          advance();  // '.'
-          qualified_name += "." + advance().text;
+          peek(lookahead + 1).kind == TokenKind::Identifier) {
+        size_t after_member = lookahead + 2;
+        size_t after_greater = 0;
+        const bool plain_call = peek(after_member).kind == TokenKind::LParen;
+        const bool method_has_type_args =
+            peek(after_member).kind == TokenKind::Less &&
+            lookahead_generic_expr_args(after_member, after_greater) &&
+            peek(after_greater).kind == TokenKind::LParen;
+        if (plain_call || method_has_type_args) {
+          string qualified_name = token.text;
+          for (size_t part = 0; part < qualified_parts; ++part) {
+            advance();  // '.'
+            qualified_name += "." + advance().text;
+          }
+          advance();  // '::'
+          const Token member = advance();
+          vector<Type> method_type_args;
+          if (method_has_type_args)
+            method_type_args = parse_generic_type_arguments();
+          advance();  // '('
+          vector<ExprPtr> arguments = parse_argument_list();
+          expect(TokenKind::RParen, "to close the qualified call");
+          auto call = make_unique<CallExpr>(token.location,
+                                            qualified_name + "." + member.text,
+                                            move(arguments));
+          if (method_has_type_args)
+            call->set_method_type_arguments(move(method_type_args));
+          return call;
         }
-        advance();  // '::'
-        const Token member = advance();
-        advance();  // '('
-        vector<ExprPtr> arguments = parse_argument_list();
-        expect(TokenKind::RParen, "to close the qualified call");
-        return make_unique<CallExpr>(token.location,
-                                     qualified_name + "." + member.text,
-                                     move(arguments));
       }
       // `module.Struct { ... }`: qualified struct or class literal.
       if (allow_struct_init_ && qualified_parts != 0 &&

@@ -1,0 +1,13 @@
+// A method type variable absent from the arguments must be named at the call.
+class Rec {
+    public int tag;
+    public function make<T>() -> T {
+        return 0;
+    }
+}
+
+int function main() {
+    var Rec r = Rec { tag: 0 };
+    print(r.make());
+    return 0;
+}

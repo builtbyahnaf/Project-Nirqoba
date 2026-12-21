@@ -1,0 +1,41 @@
+// A generic method is checked as an ordinary concrete method per instantiation,
+// so borrowed array parameters, owned moves and deallocation follow the same
+// rules as methods without type parameters.
+struct Node {
+    int value;
+}
+
+class Shelf {
+    public int tag;
+
+    public function first<T>(readonly T[3]& values) -> T {
+        return values[0];
+    }
+
+    public function pass<T>(T value) -> T {
+        return value;
+    }
+
+    public void function release<T>(ptr T node) {
+        print(node.value);
+        memory.deallocate(node);
+    }
+}
+
+int function main() {
+    var int[3] numbers = [4, 5, 6];
+    readonly int[3]& nums = numbers;
+    var Shelf shelf = Shelf { tag: 0 };
+    print(shelf.first(nums));
+    print(file.text_live_count());
+
+    let string_owned owned = "delta" + "-four";
+    print(owned);
+    let string_owned moved = shelf.pass(owned);
+    print(moved);
+
+    var cell = memory.allocate<Node>(sizeof(Node));
+    *cell = Node { value: 11 };
+    shelf.release(cell);
+    return 0;
+}

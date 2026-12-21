@@ -1,0 +1,6 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "generic method 'Rec.id' declares the type parameter 'T' more than once"
+}
+

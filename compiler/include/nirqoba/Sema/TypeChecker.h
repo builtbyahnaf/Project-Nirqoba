@@ -11,6 +11,7 @@
 
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
 #include "nirqoba/Frontend/Ast.h"
+#include "nirqoba/Sema/GenericInstantiation.h"
 #include "nirqoba/Sema/SymbolTable.h"
 
 namespace nirq {
@@ -161,6 +162,43 @@ struct GenericImplInfo {
   // there, and the module name is what their symbols resolve against.
   Program* program = nullptr;
   std::string module_name;
+};
+
+// A method that declares its own type parameters (`function map<U>(...)`) is a
+// template too: every call site names the types the method is written for and
+// the checker produces one ordinary method per distinct set of them. The entry
+// remembers the concrete owner it was reached through, so a generic class or a
+// generic `impl` can reuse its already-specialized receiver.
+struct GenericMethodInfo {
+  const FunctionDecl* declaration = nullptr;
+  // The member name written at the call site (`map`, not `Box_map`).
+  std::string name;
+  // Canonical owner type name: `Box<int>` for an instance of a generic class,
+  // `Counter` or `m.Counter` for an ordinary class.
+  std::string owner_canonical;
+  // The unit the owner is visible from.
+  std::string owner_module;
+  // Base name the specialized clones are mangled from.
+  std::string symbol_base;
+  // Concrete type arguments that already appear in the mangled owner name.
+  std::vector<Type> symbol_owner_arguments;
+  // Owner type parameters already bound by the enclosing class/impl instance.
+  TypeSubstitution owner_substitution;
+  std::vector<std::string> owner_type_parameters;
+  std::string module_name;
+  Visibility visibility = Visibility::Public;
+  SourceLocation location;
+  std::vector<std::string> type_parameters;
+  std::vector<TypeBound> bounds;
+  // True when the source declaration already carries the implicit `self`
+  // parameter (flattened class methods and `impl` methods).
+  bool template_has_self = false;
+  bool is_static = false;
+  bool owner_is_enum = false;
+  // True for generic class / generic impl instances, whose receiver type has
+  // to be rewritten to the concrete aggregate.
+  bool has_concrete_owner = false;
+  Program* program = nullptr;
 };
 
 // One cloned method waiting for its body to be checked, which happens once the
@@ -342,7 +380,8 @@ class TypeChecker {
   // the method must be `static` and receives no instance argument.
   Type check_static_call(CallExpr& call, const std::string& type_name);
   Type check_method_call(CallExpr& call, const Type& receiver_type,
-                         const FunctionDecl& method);
+                         const FunctionDecl& method,
+                         const std::vector<Type>* prechecked_arguments = nullptr);
 
   // The declared fields of every struct this checker registered, keyed by name,
   // and the struct types whose owning edges can close a cycle. One walk produces
@@ -406,6 +445,25 @@ class TypeChecker {
   bool verify_generic_bounds(const GenericFunctionInfo& info,
                              const std::vector<Type>& type_arguments,
                              const SourceLocation& location);
+
+  // Catalogs one generic method template. Registration happens before the
+  // interface catalog may exist, so bound validation waits for
+  // `validate_generic_method_bounds` unless the catalog is already ready.
+  std::string canonical_type_name(const std::string& name,
+                                  const std::string& module_name) const;
+  void register_generic_method_template(const GenericMethodInfo& info);
+  const GenericMethodInfo* find_generic_method(const std::string& owner_name,
+                                               const std::string& member) const;
+  void validate_generic_method_template(const std::string& key,
+                                        const GenericMethodInfo& info);
+  void validate_generic_method_bounds();
+  // Monomorphizes the generic method one call site asks for. The concrete
+  // declaration is returned through `concrete_declaration` so the caller can
+  // run the ordinary method rules (arity, argument types, borrows) against it.
+  std::string instantiate_generic_method(
+      CallExpr& call, const GenericMethodInfo& info,
+      std::vector<Type>* prechecked_arguments = nullptr,
+      const FunctionDecl** concrete_declaration = nullptr);
   // Assembles the call-facing signature of a declaration. Used for monomorphized
   // instances, whose signature has to exist before their body is checked so that
   // a recursive generic call resolves to the instance it is part of.
@@ -555,6 +613,15 @@ class TypeChecker {
   bool has_live_mutable_access(uint64_t allocation_id,
                                const BorrowPathSet& paths) const;
   void consume_field_move(Expr& expression, const Type& value_type);
+  // Method and static-method calls pass owned arguments with the same transfer
+  // contract as free function calls: owned text, owned arrays and owning pointer
+  // parameters move their value to the callee and stand the caller's cleanup
+  // down. `parameter_offset` skips the implicit receiver for instance methods.
+  void transfer_method_arguments(CallExpr& call,
+                                 const std::vector<Parameter>& parameters,
+                                 const std::vector<Type>& parameter_types,
+                                 const std::vector<Type>& argument_types,
+                                 size_t parameter_offset);
   // Rejects a write through an explicitly immutable borrowed pointer or field.
   // Raw pointers produced by `&` are not explicit borrows, but the storage
   // they address still belongs to the binding the address was taken from.
@@ -988,6 +1055,19 @@ class TypeChecker {
   };
 
   std::unordered_map<std::string, GenericFunctionInfo> generic_functions_;
+  // Generic method templates keyed by `<owner canonical>::<member name>`.
+  std::unordered_map<std::string, GenericMethodInfo> generic_methods_;
+  // Flattened declarations that are method templates, not global generic
+  // functions: pass 1 skips them so they are never registered under their
+  // `Class_method` name.
+  std::unordered_set<const FunctionDecl*> generic_method_declarations_;
+  // One entry per distinct generic method specialization, keyed by template and
+  // the concrete owner + method type arguments, so repeated calls share a body.
+  std::unordered_map<std::string, std::string> generic_method_instances_;
+  std::unordered_map<std::string, const FunctionDecl*>
+      generic_method_instance_declarations_;
+  std::unordered_set<std::string> validated_generic_methods_;
+  bool generic_method_bounds_ready_ = false;
   // One entry per distinct set of type arguments already monomorphized, keyed by
   // the template's symbol and the concrete types, so two calls written for the
   // same types share one function.

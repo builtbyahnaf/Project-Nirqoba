@@ -1,0 +1,6 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "a generic method cannot be 'async' yet: the coroutine frame is laid out before the type arguments of a call are known"
+}
+

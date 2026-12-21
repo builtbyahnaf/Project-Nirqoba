@@ -1,0 +1,17 @@
+// The method's own bound is checked when the call is instantiated.
+interface Named {
+    string function name();
+}
+
+class Box {
+    public int tag;
+    public function show<T>(T item) -> string where T: Named {
+        return item.name();
+    }
+}
+
+int function main() {
+    var Box box = Box { tag: 0 };
+    print(box.show(42));
+    return 0;
+}

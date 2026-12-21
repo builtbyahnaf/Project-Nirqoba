@@ -1,0 +1,13 @@
+// A method's type parameter list names each variable once.
+class Rec {
+    public int tag;
+    public function id<T, T>(T value) -> T {
+        return value;
+    }
+}
+
+int function main() {
+    var Rec r = Rec { tag: 0 };
+    print(r.id(1));
+    return 0;
+}

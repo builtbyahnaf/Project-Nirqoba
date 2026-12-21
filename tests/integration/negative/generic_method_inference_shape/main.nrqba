@@ -1,0 +1,17 @@
+// An argument whose shape does not match the parameter pattern yields no type.
+struct Box<T> {
+    T value;
+}
+
+class Rec {
+    public int tag;
+    public function unwrap<T>(Box<T> box) -> T {
+        return box.value;
+    }
+}
+
+int function main() {
+    var Rec r = Rec { tag: 0 };
+    print(r.unwrap(4));
+    return 0;
+}

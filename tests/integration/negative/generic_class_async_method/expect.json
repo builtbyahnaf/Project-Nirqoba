@@ -1,0 +1,6 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "an 'async' method of a generic class cannot be lowered yet: the class's type arguments are not known when the coroutine frame is built"
+}
+

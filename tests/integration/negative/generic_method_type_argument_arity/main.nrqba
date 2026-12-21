@@ -1,0 +1,13 @@
+// A method call supplies exactly the type arguments its declaration asks for.
+class Rec {
+    public int tag;
+    public function echo<T>(T value) -> T {
+        return value;
+    }
+}
+
+int function main() {
+    var Rec r = Rec { tag: 0 };
+    print(r.echo<int, string>(1));
+    return 0;
+}

@@ -1377,6 +1377,25 @@ void TypeChecker::check_impls(Program& program) {
                            "'" + link.method_name + "' is implemented more than once "
                            "for '" + impl->target_name() + "'");
       }
+      if (link.declaration->is_generic()) {
+        GenericMethodInfo method;
+        method.declaration = link.declaration;
+        method.name = link.method_name;
+        method.owner_canonical = target_canonical;
+        method.owner_module = target_module;
+        method.symbol_base =
+            canonical_type_name(link.declaration->name(), current_module_);
+        method.module_name = current_module_;
+        method.visibility = link.declaration->visibility();
+        method.location = link.declaration->location();
+        method.type_parameters = link.declaration->type_parameters();
+        method.bounds = link.declaration->bounds();
+        method.template_has_self = true;
+        method.is_static = link.declaration->is_static();
+        method.owner_is_enum = adt_target != nullptr;
+        method.program = &program;
+        register_generic_method_template(method);
+      }
     }
 
     if (is_drop_interface(iface->name)) {
@@ -1432,6 +1451,15 @@ void TypeChecker::check_impls(Program& program) {
       if (owner.module_name.empty()) owner.module_name = target_module;
       for (const auto& entry : impls_[key].methods)
         owner.methods[entry.first] = entry.second;
+      if (!target_module.empty() && target_canonical.rfind(target_module + ".", 0) != 0) {
+        const std::string qualified_target = target_module + "." + target_canonical;
+        ClassInfo& qualified_owner = classes_[qualified_target];
+        qualified_owner.name = impl->target_name();
+        if (qualified_owner.module_name.empty())
+          qualified_owner.module_name = target_module;
+        for (const auto& entry : impls_[key].methods)
+          qualified_owner.methods[entry.first] = entry.second;
+      }
       continue;
     }
 
@@ -1501,6 +1529,15 @@ void TypeChecker::check_impls(Program& program) {
     if (owner.module_name.empty()) owner.module_name = target_module;
     for (const auto& entry : impls_[key].methods)
       owner.methods[entry.first] = entry.second;
+    if (!target_module.empty() && target_canonical.rfind(target_module + ".", 0) != 0) {
+      const std::string qualified_target = target_module + "." + target_canonical;
+      ClassInfo& qualified_owner = classes_[qualified_target];
+      qualified_owner.name = impl->target_name();
+      if (qualified_owner.module_name.empty())
+        qualified_owner.module_name = target_module;
+      for (const auto& entry : impls_[key].methods)
+        qualified_owner.methods[entry.first] = entry.second;
+    }
   }
 }
 
@@ -1740,6 +1777,25 @@ void TypeChecker::register_classes(Program& program, bool register_bare) {
       if (bare_info.module_name.empty()) bare_info.module_name = current_module_;
       bare_info.methods[link.method_name] = link.declaration;
     }
+    if (link.declaration->is_generic()) {
+      GenericMethodInfo method;
+      method.declaration = link.declaration;
+      method.name = link.method_name;
+      method.owner_canonical =
+          canonical_type_name(link.class_name, current_module_);
+      method.owner_module = current_module_;
+      method.symbol_base =
+          canonical_type_name(link.declaration->name(), current_module_);
+      method.module_name = current_module_;
+      method.visibility = link.declaration->visibility();
+      method.location = link.declaration->location();
+      method.type_parameters = link.declaration->type_parameters();
+      method.bounds = link.declaration->bounds();
+      method.template_has_self = !link.declaration->is_static();
+      method.is_static = link.declaration->is_static();
+      method.program = &program;
+      register_generic_method_template(method);
+    }
   }
 }
 
@@ -1756,8 +1812,19 @@ void TypeChecker::register_generic_class(const ClassDecl& decl,
   info.visibility = decl.visibility();
   info.program = &program;
   info.is_class = true;
-  for (const std::unique_ptr<FunctionDecl>& method : decl.methods())
-    if (method) info.methods.push_back(method.get());
+  for (const std::unique_ptr<FunctionDecl>& method : decl.methods()) {
+    if (!method) continue;
+    // Methods of a generic class are cloned per instance, but an `async` body
+    // would need its coroutine frame laid out from a concrete receiver first.
+    if (method->is_async()) {
+      diagnostics_.error(
+          diag::kTypeMismatch, method->location(),
+          "an 'async' method of a generic class cannot be lowered yet: the "
+          "class's type arguments are not known when the coroutine frame is "
+          "built");
+    }
+    info.methods.push_back(method.get());
+  }
   const std::string qualified =
       current_module_.empty() ? decl.name() : current_module_ + "." + decl.name();
   if (!generic_structs_.emplace(qualified, info).second) {
@@ -2007,7 +2074,8 @@ static bool member_visible_to(const std::string& module_name,
                               const std::string& current_module);
 
 Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
-                                    const FunctionDecl& method) {
+                                    const FunctionDecl& method,
+                                    const std::vector<Type>* prechecked_arguments) {
   // A method is reachable from another module only when the class declared it
   // public: Sema enforces the visibility where the call is resolved.
   const Type owner = receiver_type.is_pointer() ? receiver_type.element_type()
@@ -2058,9 +2126,16 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
                            (expected == 1 ? "" : "s") + ", found " +
                            std::to_string(actual));
   }
+  vector<Type> resolved_parameter_types;
+  vector<Type> argument_types;
+  resolved_parameter_types.reserve(actual);
+  argument_types.reserve(actual);
   for (size_t index = 0; index < actual; ++index) {
     Expr& argument = const_cast<Expr&>(*call.arguments()[index]);
-    const Type argument_type = check_expression(argument);
+    const Type argument_type =
+        prechecked_arguments != nullptr && index < prechecked_arguments->size()
+            ? (*prechecked_arguments)[index]
+            : check_expression(argument);
     if (index + 1 >= parameters.size()) continue;
     Type parameter_type = parameters[index + 1].type;
     if (declaring != nullptr && !declaring->module_name.empty()) {
@@ -2071,6 +2146,8 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
     } else {
       parameter_type = resolve_aggregate_type(parameter_type);
     }
+    resolved_parameter_types.push_back(parameter_type);
+    argument_types.push_back(argument_type);
     if (!argument_type.is_valid() || !parameter_type.is_valid()) continue;
     if (is_null_pointer_literal(argument) && parameter_type.is_pointer()) {
       argument.set_type(parameter_type);
@@ -2099,6 +2176,8 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
                              "expects '" + parameter_type.to_string() + "'");
     }
   }
+  transfer_method_arguments(call, parameters, resolved_parameter_types,
+                            argument_types, /*parameter_offset=*/1);
   const std::string written = declaring == nullptr || declaring->module_name.empty()
                                   ? method.name()
                                   : declaring->module_name + "." + method.name();
@@ -2163,6 +2242,12 @@ bool TypeChecker::check(Program& program) {
   instantiated_generic_impl_targets_.clear();
   instantiated_generic_structs_.clear();
   pending_generic_impl_methods_.clear();
+  generic_methods_.clear();
+  generic_method_declarations_.clear();
+  generic_method_instances_.clear();
+  generic_method_instance_declarations_.clear();
+  validated_generic_methods_.clear();
+  generic_method_bounds_ready_ = false;
   const FunctionDecl* main_function = nullptr;
   int main_count = 0;
 
@@ -2273,6 +2358,13 @@ bool TypeChecker::check(Program& program) {
 
   check_impls(program);
   report_unimplemented_declarations(program);
+  for (const Program::MethodLink& link : program.methods())
+    if (link.declaration != nullptr && link.declaration->is_generic())
+      generic_method_declarations_.insert(link.declaration);
+  for (const Program::ImplMethodLink& link : program.impl_methods())
+    if (link.declaration != nullptr && link.declaration->is_generic())
+      generic_method_declarations_.insert(link.declaration);
+  validate_generic_method_bounds();
 
   // Pass 1: Collect function signatures for forward references & mutual recursion.
   // A generic declaration is a template: its parameters are type variables, so it
@@ -2280,7 +2372,8 @@ bool TypeChecker::check(Program& program) {
   // callable, and each of those registers its own signature.
   for (const auto& function : program.functions()) {
     if (function->is_generic()) {
-      register_generic_function(*function, current_module_, /*register_bare=*/true);
+      if (generic_method_declarations_.count(function.get()) == 0)
+        register_generic_function(*function, current_module_, /*register_bare=*/true);
       continue;
     }
     resolve_declaration_types(*function);
@@ -2503,6 +2596,12 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   instantiated_generic_impl_targets_.clear();
   instantiated_generic_structs_.clear();
   pending_generic_impl_methods_.clear();
+  generic_methods_.clear();
+  generic_method_declarations_.clear();
+  generic_method_instances_.clear();
+  generic_method_instance_declarations_.clear();
+  validated_generic_methods_.clear();
+  generic_method_bounds_ready_ = false;
   current_module_.clear();
   const FunctionDecl* main_function = nullptr;
   int main_count = 0;
@@ -2731,6 +2830,16 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     checked_module_ = unit->name;
     check_impls(*unit->ast);
   }
+  for (const auto& unit : modules) {
+    if (!unit || !unit->ast) continue;
+    for (const Program::MethodLink& link : unit->ast->methods())
+      if (link.declaration != nullptr && link.declaration->is_generic())
+        generic_method_declarations_.insert(link.declaration);
+    for (const Program::ImplMethodLink& link : unit->ast->impl_methods())
+      if (link.declaration != nullptr && link.declaration->is_generic())
+        generic_method_declarations_.insert(link.declaration);
+  }
+  validate_generic_method_bounds();
 
   // Pass 1: register function signatures. Symbols are `module.name` except in
   // the root module, whose functions keep bare names so the entry point is
@@ -2742,7 +2851,8 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
     for (const auto& function : unit->ast->functions()) {
       const bool is_entry = (unit.get() == entry_unit);
       if (function->is_generic()) {
-        register_generic_function(*function, unit->name, is_entry);
+        if (generic_method_declarations_.count(function.get()) == 0)
+          register_generic_function(*function, unit->name, is_entry);
         continue;
       }
       resolve_declaration_types(*function);
@@ -4993,6 +5103,138 @@ void TypeChecker::consume_field_move(Expr& expression, const Type& value_type) {
   expression.set_ownership(ValueOwnership::Owned);
   expression.set_transfers_ownership();
   symbols_.mark_field_moved(root, path);
+}
+
+void TypeChecker::transfer_method_arguments(
+    CallExpr& call, const vector<Parameter>& parameters,
+    const vector<Type>& parameter_types, const vector<Type>& argument_types,
+    size_t parameter_offset) {
+  vector<uint64_t> ownership_transfers;
+  const size_t count = min(call.arguments().size(), parameter_types.size());
+  for (size_t index = 0; index < count; ++index) {
+    if (index + parameter_offset >= parameters.size()) break;
+    Expr& argument = const_cast<Expr&>(*call.arguments()[index]);
+    const Type& parameter_type = parameter_types[index];
+    const Type& argument_type = argument_types[index];
+    const Parameter& parameter = parameters[index + parameter_offset];
+    if (!parameter_type.is_valid() || !argument_type.is_valid()) continue;
+    if (argument_type != parameter_type) {
+      // A readonly reference still borrows an addressable value with the same
+      // element type even though the types are spelled differently.
+      if (parameter_type.is_readonly_reference() &&
+          argument_type.is_pointer() &&
+          argument_type.element_type() == parameter_type.element_type())
+        argument.set_ownership(ValueOwnership::Borrowed);
+      continue;
+    }
+    if (parameter_type.is_readonly_reference()) {
+      argument.set_ownership(ValueOwnership::Borrowed);
+      continue;
+    }
+    if (parameter_type.is_array_view()) continue;
+    if (is_owned_element_type(parameter_type)) {
+      const Symbol* source = argument.kind() == Expr::Kind::Name
+                                 ? find_root_symbol(argument, symbols_)
+                                 : nullptr;
+      if (source && source->type != parameter_type) source = nullptr;
+      if (source && source->borrowed) {
+        diagnostics_.error(diag::kTypeMismatch, argument.location(),
+                           "borrowed text cannot be transferred as an owned buffer");
+      } else if (source &&
+                 std::find(ownership_transfers.begin(),
+                           ownership_transfers.end(),
+                           source->allocation_id) != ownership_transfers.end()) {
+        diagnostics_.error(diag::kTypeMismatch, argument.location(),
+                           "the same buffer cannot be transferred twice in one call");
+      } else if (source && source->moved) {
+        diagnostics_.error(diag::kUseAfterFree, argument.location(),
+                           "value was already moved");
+      } else if (!source && argument.ownership() != ValueOwnership::Owned) {
+        diagnostics_.error(diag::kTypeMismatch, argument.location(),
+                           "owning parameter requires an owned value");
+      } else {
+        argument.set_ownership(ValueOwnership::Owned);
+        argument.set_transfers_ownership();
+        if (source) ownership_transfers.push_back(source->allocation_id);
+      }
+      continue;
+    }
+    if (parameter_type.is_owned_array() ||
+        contains_owned_array(parameter_type)) {
+      consume_field_move(argument, parameter_type);
+      const Symbol* source = argument.kind() == Expr::Kind::Name
+                                 ? find_root_symbol(argument, symbols_)
+                                 : nullptr;
+      if (source && source->type != parameter_type) source = nullptr;
+      if (source && source->borrowed) {
+        diagnostics_.error(diag::kTypeMismatch, argument.location(),
+                           "borrowed values cannot be transferred as owned resources");
+      } else if (source &&
+                 std::find(ownership_transfers.begin(),
+                           ownership_transfers.end(),
+                           source->allocation_id) != ownership_transfers.end()) {
+        diagnostics_.error(
+            diag::kTypeMismatch, argument.location(),
+            "the same owner cannot be transferred to multiple parameters in one call");
+      } else if (!(source && source->owns_allocation && !source->moved) &&
+                 argument.ownership() != ValueOwnership::Owned) {
+        diagnostics_.error(diag::kTypeMismatch, argument.location(),
+                           "owning parameter requires an owned resource value");
+      } else if (source && source->owns_allocation && !source->moved) {
+        if (reject_move_after_defer(*source, argument.location(), "transfer")) {
+        } else if (symbols_.has_live_borrow(source->allocation_id)) {
+          diagnostics_.error(
+              diag::kTypeMismatch, argument.location(),
+              "cannot transfer an owner while an array view is live");
+        } else {
+          argument.set_transfers_ownership();
+          ownership_transfers.push_back(source->allocation_id);
+        }
+      }
+      continue;
+    }
+    if (!parameter_type.is_pointer() ||
+        parameter_type.is_unowned_ffi_pointer())
+      continue;
+    if (parameter.borrowed || parameter.shared ||
+        parameter_type.is_shared_pointer() ||
+        !parameter.resource_domain.empty())
+      continue;
+    const Symbol* source = find_borrow_origin(argument);
+    if (source && source->type != parameter_type) source = nullptr;
+    const bool already_transferred =
+        source &&
+        std::find(ownership_transfers.begin(), ownership_transfers.end(),
+                  source->allocation_id) != ownership_transfers.end();
+    if (source && source->borrowed) {
+      diagnostics_.error(
+          diag::kTypeMismatch, argument.location(),
+          "a borrowed pointer cannot be transferred to an owning parameter");
+    } else if (source && already_transferred) {
+      diagnostics_.error(
+          diag::kTypeMismatch, argument.location(),
+          "the same owner cannot be transferred to multiple parameters in one call");
+    } else if (source && source->owns_allocation && !source->moved) {
+      if (reject_move_after_defer(*source, argument.location(), "transfer")) {
+      } else if (symbols_.has_live_borrow(source->allocation_id)) {
+        diagnostics_.error(diag::kTypeMismatch, argument.location(),
+                           "cannot transfer an owner while a borrow is live");
+      } else {
+        argument.set_transfers_ownership();
+        ownership_transfers.push_back(source->allocation_id);
+      }
+    } else if (!(source && source->owns_allocation && !source->moved) &&
+               argument.ownership() != ValueOwnership::Owned) {
+      diagnostics_.error(
+          diag::kTypeMismatch, argument.location(),
+          "owning parameter requires an owned pointer; use a borrow parameter "
+          "for non-owning access");
+    }
+  }
+  if (!checking_deferred_cleanup_) {
+    for (uint64_t allocation_id : ownership_transfers)
+      symbols_.mark_allocation_moved(allocation_id);
+  }
 }
 
 static bool has_cleanup_domain(const Expr& expr, const SymbolTable& symbols,
@@ -10042,31 +10284,60 @@ Type TypeChecker::check_static_call(CallExpr& call,
       return Type::error();
     }
   }
-  const auto method = owner->methods.find(member);
-  if (method == owner->methods.end()) {
-    diagnostics_.error(diag::kUnknownField, call.location(),
-                       "class '" + owner_type.struct_name() +
-                           "' has no static method '" + member + "'");
-    check_arguments();
-    return Type::error();
+  const FunctionDecl* resolved_declaration = nullptr;
+  std::vector<Type> generic_prechecked;
+  if (const GenericMethodInfo* generic_method =
+          find_generic_method(owner_type.struct_name(), member)) {
+    if (!generic_method->is_static) {
+      diagnostics_.error(diag::kTypeMismatch, call.location(),
+                         "'" + member + "' is a method of '" +
+                             owner_type.struct_name() +
+                             "'; call it on an instance, not on the class");
+      check_arguments();
+      return Type::error();
+    }
+    if (!member_visible_to(owner->module_name, generic_method->visibility,
+                           checked_module_)) {
+      diagnostics_.error(diag::kPrivateAccessViolation, call.location(),
+                         "static method '" + member + "' of '" +
+                             owner_type.struct_name() + "' is private");
+      check_arguments();
+      return Type::error();
+    }
+    const FunctionDecl* concrete = nullptr;
+    const std::string instance = instantiate_generic_method(
+        call, *generic_method, &generic_prechecked, &concrete);
+    if (instance.empty() || concrete == nullptr) return Type::error();
+    resolved_declaration = concrete;
+  } else {
+    const auto method = owner->methods.find(member);
+    if (method == owner->methods.end()) {
+      diagnostics_.error(diag::kUnknownField, call.location(),
+                         "class '" + owner_type.struct_name() +
+                             "' has no static method '" + member + "'");
+      check_arguments();
+      return Type::error();
+    }
+    const FunctionDecl& declaration = *method->second;
+    if (!declaration.is_static()) {
+      diagnostics_.error(diag::kTypeMismatch, call.location(),
+                         "'" + member + "' is a method of '" +
+                             owner_type.struct_name() +
+                             "'; call it on an instance, not on the class");
+      check_arguments();
+      return Type::error();
+    }
+    if (!member_visible_to(owner->module_name, declaration.visibility(),
+                           checked_module_)) {
+      diagnostics_.error(diag::kPrivateAccessViolation, call.location(),
+                         "static method '" + member + "' of '" +
+                             owner_type.struct_name() + "' is private");
+      check_arguments();
+      return Type::error();
+    }
+    resolved_declaration = method->second;
   }
-  const FunctionDecl& declaration = *method->second;
-  if (!declaration.is_static()) {
-    diagnostics_.error(diag::kTypeMismatch, call.location(),
-                       "'" + member + "' is a method of '" +
-                           owner_type.struct_name() +
-                           "'; call it on an instance, not on the class");
-    check_arguments();
-    return Type::error();
-  }
-  if (!member_visible_to(owner->module_name, declaration.visibility(),
-                         checked_module_)) {
-    diagnostics_.error(diag::kPrivateAccessViolation, call.location(),
-                       "static method '" + member + "' of '" +
-                           owner_type.struct_name() + "' is private");
-    check_arguments();
-    return Type::error();
-  }
+  const FunctionDecl& declaration = *resolved_declaration;
   const vector<Parameter>& declared = declaration.parameters();
   if (call.arguments().size() != declared.size()) {
     diagnostics_.error(diag::kPrintArity, call.location(),
@@ -10077,6 +10348,10 @@ Type TypeChecker::check_static_call(CallExpr& call,
                            to_string(call.arguments().size()) + " were given");
   }
   const size_t count = std::min(call.arguments().size(), declared.size());
+  vector<Type> parameter_types;
+  vector<Type> argument_types;
+  parameter_types.reserve(count);
+  argument_types.reserve(count);
   for (size_t index = 0; index < count; ++index) {
     Type expected = declared[index].type;
     if (!owner->module_name.empty()) {
@@ -10089,8 +10364,13 @@ Type TypeChecker::check_static_call(CallExpr& call,
     }
     const Type outer_expected = expected_value_type_;
     expected_value_type_ = expected;
-    const Type actual = check_expression(const_cast<Expr&>(*call.arguments()[index]));
+    const Type actual =
+        index < generic_prechecked.size()
+            ? generic_prechecked[index]
+            : check_expression(const_cast<Expr&>(*call.arguments()[index]));
     expected_value_type_ = outer_expected;
+    parameter_types.push_back(expected);
+    argument_types.push_back(actual);
     const bool borrowed_owned_text =
         expected.is_string() && !expected.is_owned_string() &&
         actual.is_owned_string();
@@ -10103,8 +10383,11 @@ Type TypeChecker::check_static_call(CallExpr& call,
                              actual.to_string() + "'");
     }
   }
+  transfer_method_arguments(call, declared, parameter_types, argument_types,
+                            /*parameter_offset=*/0);
   for (size_t index = count; index < call.arguments().size(); ++index)
-    check_expression(const_cast<Expr&>(*call.arguments()[index]));
+    if (index >= generic_prechecked.size())
+      check_expression(const_cast<Expr&>(*call.arguments()[index]));
   // The symbol is the one the declaration was emitted under: a module other
   // than the entry one registers its functions under its qualified name.
   const std::string written = owner->module_name.empty()
@@ -10324,6 +10607,29 @@ Type TypeChecker::instantiate_generic_struct(const GenericStructInfo& info,
     owner.module_name = info.module_name;
     for (const FunctionDecl* source : info.methods) {
       if (source == nullptr) continue;
+      if (source->is_generic()) {
+        // A method with its own type parameters is specialized per call site.
+        GenericMethodInfo method;
+        method.declaration = source;
+        method.name = source->name();
+        method.owner_canonical = canonical;
+        method.owner_module = info.module_name;
+        method.symbol_base = canonical_base + "_" + source->name();
+        method.symbol_owner_arguments = type_args;
+        method.owner_substitution = subst;
+        method.owner_type_parameters = info.type_parameters;
+        method.module_name = info.module_name;
+        method.visibility = source->visibility();
+        method.location = source->location();
+        method.type_parameters = source->type_parameters();
+        method.bounds = source->bounds();
+        method.template_has_self = false;
+        method.is_static = source->is_static();
+        method.has_concrete_owner = true;
+        method.program = info.program;
+        register_generic_method_template(method);
+        continue;
+      }
       const std::string instance_name = canonical_base + "_" + source->name();
       const std::string symbol = mangle_generic_symbol(instance_name, type_args);
       if (!reserve_generic_instance(instance_name, info.location)) continue;
@@ -10987,6 +11293,367 @@ bool TypeChecker::verify_generic_bounds(const GenericFunctionInfo& info,
                                 type_arguments, location);
 }
 
+std::string TypeChecker::canonical_type_name(
+    const std::string& name, const std::string& module_name) const {
+  if (module_name.empty() || module_name == entry_module_) return name;
+  const std::string prefix = module_name + ".";
+  if (name.rfind(prefix, 0) == 0) return name;
+  return prefix + name;
+}
+
+void TypeChecker::validate_generic_method_template(
+    const std::string& key, const GenericMethodInfo& info) {
+  if (!validated_generic_methods_.insert(key).second) return;
+  if (info.declaration == nullptr) return;
+  const std::string owner_base = info.owner_canonical.substr(
+      0, info.owner_canonical.find('<'));
+  const std::string owner_label = owner_base + "." + info.name;
+  unordered_set<string> declared;
+  for (const string& parameter : info.type_parameters) {
+    if (!declared.insert(parameter).second) {
+      diagnostics_.error(diag::kDuplicateName, info.declaration->location(),
+                         "generic method '" + owner_label +
+                             "' declares the type parameter '" + parameter +
+                             "' more than once");
+    }
+  }
+  for (const string& parameter : info.type_parameters) {
+    if (std::find(info.owner_type_parameters.begin(),
+                  info.owner_type_parameters.end(),
+                  parameter) != info.owner_type_parameters.end()) {
+      diagnostics_.error(
+          diag::kDuplicateName, info.declaration->location(),
+          "generic method '" + owner_label + "' declares the type parameter '" +
+              parameter + "', which shadows a type parameter of '" +
+              owner_base + "'");
+    }
+  }
+  validate_declared_bounds(owner_label, info.type_parameters, info.bounds,
+                           info.declaration->location());
+  if (info.declaration->is_async()) {
+    diagnostics_.error(
+        diag::kTypeMismatch, info.declaration->location(),
+        "a generic method cannot be 'async' yet: the coroutine frame is laid "
+        "out before the type arguments of a call are known");
+  }
+  if (info.name == "drop") {
+    diagnostics_.error(
+        diag::kTypeMismatch, info.declaration->location(),
+        "a destructor 'drop' cannot declare type parameters: the destructor "
+        "runs for one concrete value type");
+  }
+}
+
+void TypeChecker::register_generic_method_template(
+    const GenericMethodInfo& info) {
+  if (info.declaration == nullptr) return;
+  const std::string key = info.owner_canonical + "::" + info.name;
+  const auto existing = generic_methods_.find(key);
+  if (existing != generic_methods_.end()) {
+    if (existing->second.declaration == info.declaration) return;
+    diagnostics_.error(diag::kDuplicateName, info.declaration->location(),
+                       "'" + info.name + "' is declared more than once for '" +
+                           info.owner_canonical + "'");
+    return;
+  }
+  generic_methods_.emplace(key, info);
+  if (generic_method_bounds_ready_)
+    validate_generic_method_template(key, info);
+}
+
+void TypeChecker::validate_generic_method_bounds() {
+  generic_method_bounds_ready_ = true;
+  for (const auto& entry : generic_methods_)
+    validate_generic_method_template(entry.first, entry.second);
+}
+
+const GenericMethodInfo* TypeChecker::find_generic_method(
+    const std::string& owner_name, const std::string& member) const {
+  vector<string> candidates;
+  const auto add_candidate = [&](const std::string& name) {
+    if (name.empty()) return;
+    if (std::find(candidates.begin(), candidates.end(), name) ==
+        candidates.end())
+      candidates.push_back(name);
+  };
+  add_candidate(owner_name);
+  add_candidate(resolve_module_alias(owner_name));
+  add_candidate(canonical_type_name(owner_name, current_module_));
+  if (const ClassInfo* cls = find_class(owner_name)) {
+    add_candidate(canonical_type_name(cls->name, cls->module_name));
+    if (!cls->module_name.empty()) add_candidate(cls->module_name + "." + cls->name);
+    add_candidate(cls->name);
+  }
+  if (const StructInfo* sinfo = find_struct(owner_name))
+    add_candidate(canonical_struct_name(*sinfo));
+  if (const AdtInfo* adt = find_adt(owner_name)) add_candidate(adt->name);
+  for (const string& candidate : candidates) {
+    const auto it = generic_methods_.find(candidate + "::" + member);
+    if (it != generic_methods_.end()) return &it->second;
+  }
+  return nullptr;
+}
+
+std::string TypeChecker::instantiate_generic_method(
+    CallExpr& call, const GenericMethodInfo& info,
+    std::vector<Type>* prechecked_arguments,
+    const FunctionDecl** concrete_declaration) {
+  if (concrete_declaration != nullptr) *concrete_declaration = nullptr;
+  if (info.declaration == nullptr) return {};
+  const std::vector<std::string>& parameters = info.type_parameters;
+  const Type expected_result = expected_value_type_;
+  const std::vector<Type>& written_arguments = call.method_type_arguments();
+  std::string spelled;
+  for (size_t i = 0; i < parameters.size(); ++i) {
+    if (i != 0) spelled += ", ";
+    spelled += parameters[i];
+  }
+  bool arguments_checked = false;
+  const auto check_written_arguments = [&]() {
+    if (arguments_checked) return;
+    for (const ExprPtr& argument : call.arguments()) {
+      const Type actual = check_expression(const_cast<Expr&>(*argument));
+      if (prechecked_arguments != nullptr) prechecked_arguments->push_back(actual);
+    }
+    arguments_checked = true;
+  };
+
+  SynchronousInstantiationGuard instantiation_guard(instantiation_depth_);
+
+  // The source declaration's parameters still use the owner's type names for a
+  // generic class or impl, so the owner substitution is applied first and the
+  // method's own parameters remain variables for deduction.
+  const size_t offset = info.template_has_self ? 1 : 0;
+  const auto pattern_type = [&](size_t parameter_index) {
+    if (parameter_index >= info.declaration->parameters().size()) return Type{};
+    return substitute_type_variables(
+        info.declaration->parameters()[parameter_index].type,
+        info.owner_substitution);
+  };
+
+  std::vector<Type> type_arguments;
+  type_arguments.reserve(parameters.size());
+  if (written_arguments.empty()) {
+    std::vector<Type> local_checked;
+    std::vector<Type>& checked =
+        prechecked_arguments != nullptr ? *prechecked_arguments : local_checked;
+    checked.clear();
+    checked.reserve(call.arguments().size());
+    bool arguments_ok = true;
+    for (const ExprPtr& argument : call.arguments()) {
+      const Type actual = check_expression(const_cast<Expr&>(*argument));
+      checked.push_back(actual);
+      if (!actual.is_valid()) arguments_ok = false;
+    }
+    arguments_checked = true;
+    if (!arguments_ok) return {};
+
+    const std::unordered_set<std::string> parameter_set(parameters.begin(),
+                                                        parameters.end());
+    std::unordered_map<std::string, Type> inferred;
+    bool deduction_failed = false;
+    const size_t declared_count = info.declaration->parameters().size() > offset
+                                      ? info.declaration->parameters().size() - offset
+                                      : 0;
+    const size_t argument_count = std::min(checked.size(), declared_count);
+    for (size_t i = 0; i < argument_count; ++i) {
+      GenericInferenceConflict conflict;
+      const Type pattern = pattern_type(offset + i);
+      if (!unify_generic_type_impl(pattern, checked[i], parameter_set, inferred,
+                                   &conflict)) {
+        if (!conflict.parameter.empty()) {
+          diagnostics_.error(
+              diag::kTypeMismatch, call.arguments()[i]->location(),
+              "cannot infer type argument for '" + conflict.parameter +
+                  "' in call to '" + info.name + "': it would have to be both '" +
+                  conflict.first.to_string() + "' and '" +
+                  conflict.second.to_string() + "'");
+        } else {
+          diagnostics_.error(
+              diag::kTypeMismatch, call.arguments()[i]->location(),
+              "cannot infer the type arguments of '" + info.name +
+                  "' from argument " + to_string(i + 1) + " of type '" +
+                  checked[i].to_string() + "'");
+        }
+        deduction_failed = true;
+        break;
+      }
+    }
+
+    bool unresolved = false;
+    for (const std::string& parameter : parameters)
+      if (inferred.count(parameter) == 0) unresolved = true;
+    if (!deduction_failed && unresolved && expected_result.is_valid() &&
+        !expected_result.is_void()) {
+      const Type returned = substitute_type_variables(
+          info.declaration->return_type(), info.owner_substitution);
+      if (returned.is_valid() && !returned.is_void()) {
+        GenericInferenceConflict conflict;
+        if (!unify_generic_type_impl(returned, expected_result, parameter_set,
+                                     inferred, &conflict)) {
+          if (!conflict.parameter.empty()) {
+            diagnostics_.error(
+                diag::kTypeMismatch, call.location(),
+                "cannot infer type argument for '" + conflict.parameter +
+                    "' in call to '" + info.name + "': the arguments require '" +
+                    conflict.first.to_string() +
+                    "' but the expected result requires '" +
+                    conflict.second.to_string() + "'");
+            deduction_failed = true;
+          }
+        }
+      }
+    }
+    if (deduction_failed) return {};
+
+    size_t unresolved_count = 0;
+    std::string missing;
+    for (const std::string& parameter : parameters) {
+      if (inferred.count(parameter) != 0) continue;
+      if (!missing.empty()) missing += ", ";
+      missing += "'" + parameter + "'";
+      ++unresolved_count;
+    }
+    if (unresolved_count != 0) {
+      diagnostics_.error(
+          diag::kTypeMismatch, call.location(),
+          "cannot infer type argument" +
+              std::string(unresolved_count == 1 ? "" : "s") + " " + missing +
+              " for '" + info.name + "': " +
+              (unresolved_count == 1 ? "it does not" : "they do not") +
+              " appear in the argument types; name the types this call is "
+              "written for: '" +
+              info.name + "<" + spelled + ">(...)'");
+      return {};
+    }
+    for (const std::string& parameter : parameters) {
+      const Type inferred_type = inferred[parameter];
+      if (inferred_type.is_void() || inferred_type.is_function() ||
+          inferred_type.is_c_function_pointer()) {
+        diagnostics_.error(
+            diag::kTypeMismatch, call.location(),
+            "'" + inferred_type.to_string() +
+                "' cannot be a type argument: an instance has to be able to "
+                "store and return a value of it");
+        return {};
+      }
+      type_arguments.push_back(inferred_type);
+    }
+  } else {
+    if (written_arguments.size() != parameters.size()) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "generic method '" + info.name + "' expects " +
+                             to_string(parameters.size()) + " type argument" +
+                             (parameters.size() == 1 ? "" : "s") + ", found " +
+                             to_string(written_arguments.size()));
+      check_written_arguments();
+      return {};
+    }
+    for (const Type& written : written_arguments) {
+      const Type resolved = resolve_aggregate_type(written);
+      if (!resolved.is_valid()) {
+        check_written_arguments();
+        return {};
+      }
+      if (resolved.is_void() || resolved.is_function() ||
+          resolved.is_c_function_pointer()) {
+        diagnostics_.error(diag::kTypeMismatch, call.location(),
+                           "'" + resolved.to_string() +
+                               "' cannot be a type argument: an instance has to "
+                               "be able to store and return a value of it");
+        check_written_arguments();
+        return {};
+      }
+      type_arguments.push_back(resolved);
+    }
+  }
+  if (!admit_instantiation(info.symbol_base, type_arguments, call.location(),
+                           /*charge=*/false)) {
+    check_written_arguments();
+    return {};
+  }
+  call.set_method_type_arguments(type_arguments);
+  if (!verify_declared_bounds("generic method", info.name,
+                              info.type_parameters, info.bounds,
+                              type_arguments, call.location())) {
+    check_written_arguments();
+    return {};
+  }
+
+  std::string key = info.owner_canonical + "::" + info.name + "<";
+  for (size_t i = 0; i < type_arguments.size(); ++i) {
+    if (i != 0) key += ", ";
+    key += type_arguments[i].to_string();
+  }
+  key += ">";
+  const auto existing = generic_method_instances_.find(key);
+  if (existing != generic_method_instances_.end()) {
+    const auto declaration =
+        generic_method_instance_declarations_.find(existing->second);
+    if (declaration != generic_method_instance_declarations_.end())
+      if (concrete_declaration != nullptr)
+        *concrete_declaration = declaration->second;
+    return existing->second;
+  }
+
+  std::vector<Type> symbol_arguments = info.symbol_owner_arguments;
+  symbol_arguments.insert(symbol_arguments.end(), type_arguments.begin(),
+                          type_arguments.end());
+  const std::string symbol =
+      mangle_generic_symbol(info.symbol_base, symbol_arguments);
+  if (!reserve_generic_instance(info.symbol_base, call.location())) {
+    check_written_arguments();
+    return {};
+  }
+  TypeSubstitution substitution = info.owner_substitution;
+  for (size_t i = 0; i < parameters.size(); ++i)
+    substitution[parameters[i]] = type_arguments[i];
+  auto instance =
+      instantiate_generic_function(*info.declaration, symbol, substitution);
+  if (!instance) return {};
+  instance->set_monomorphization(info.name, type_arguments);
+  instance->set_link_symbol(symbol);
+  instance->set_static(info.is_static);
+  if (info.has_concrete_owner && info.template_has_self) {
+    if (!instance->parameters().empty()) {
+      const Type owner_type =
+          info.owner_is_enum ? Type::adt_type(info.owner_canonical)
+                             : Type::struct_type(info.owner_canonical);
+      Parameter& self = instance->parameters().front();
+      self.name = "self";
+      self.type = Type::pointer_type(owner_type);
+      self.borrowed = true;
+      self.mutable_borrow = true;
+    }
+  } else if (!info.template_has_self && !info.is_static) {
+    const Type owner_type =
+        info.owner_is_enum ? Type::adt_type(info.owner_canonical)
+                           : Type::struct_type(info.owner_canonical);
+    Parameter receiver;
+    receiver.name = "self";
+    receiver.type = Type::pointer_type(owner_type);
+    receiver.borrowed = true;
+    receiver.mutable_borrow = true;
+    instance->parameters().insert(instance->parameters().begin(), receiver);
+  }
+
+  FunctionDecl* concrete = instance.get();
+  const std::string saved_module = current_module_;
+  current_module_ = info.module_name;
+  resolve_declaration_types(*instance);
+  functions_[symbol] = make_signature(*instance, symbol, info.module_name);
+  functions_[symbol].declaration = concrete;
+  generic_method_instances_.emplace(key, symbol);
+  generic_method_instance_declarations_[symbol] = concrete;
+  pending_generic_functions_.push_back(PendingGenericFunction{
+      current_program_ != nullptr ? current_program_ : info.program,
+      std::move(instance)});
+  check_function(*concrete);
+  current_module_ = saved_module;
+  if (concrete_declaration != nullptr) *concrete_declaration = concrete;
+  return symbol;
+}
+
 // The link symbol of one instance. Only identifier characters survive, because the
 // name is emitted as a function symbol; `Box<int>` becomes `Box_int`.
 static std::string mangle_generic_symbol(const std::string& base,
@@ -11435,8 +12102,34 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
                               concrete_interface_arguments.begin(),
                               concrete_interface_arguments.end());
     }
+    std::unordered_set<std::string> generic_method_names;
     for (const FunctionDecl* source : info.methods) {
       if (source == nullptr) continue;
+      if (source->is_generic()) {
+        generic_method_names.insert(source->name());
+        GenericMethodInfo method;
+        method.declaration = source;
+        method.name = source->name();
+        method.owner_canonical = canonical;
+        method.owner_module = info.module_name;
+        method.symbol_base =
+            target_base + "_" + info.interface_name + "_" + source->name();
+        method.symbol_owner_arguments = symbol_arguments;
+        method.owner_substitution = substitution;
+        method.owner_type_parameters = info.type_parameters;
+        method.module_name = info.module_name;
+        method.visibility = source->visibility();
+        method.location = source->location();
+        method.type_parameters = source->type_parameters();
+        method.bounds = source->bounds();
+        method.template_has_self = true;
+        method.is_static = source->is_static();
+        method.owner_is_enum = info.target_is_enum;
+        method.has_concrete_owner = true;
+        method.program = info.program;
+        register_generic_method_template(method);
+        continue;
+      }
       const std::string instance_name =
           target_base + "_" + info.interface_name + "_" + source->name();
       const std::string symbol =
@@ -11501,6 +12194,7 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
           !concrete->operator_trait) {
         const auto& implemented_methods = implemented_entry->second.methods;
         for (const FunctionDecl* signature : concrete->methods) {
+          if (generic_method_names.count(signature->name()) != 0) continue;
           const auto implemented = implemented_methods.find(signature->name());
           if (implemented == implemented_methods.end()) {
             std::string expected_list;
@@ -13307,6 +14001,15 @@ Type TypeChecker::check_adt_method_call(CallExpr& call,
   // A method an `impl` block provides for this enum (including a clone of a
   // generic impl such as `impl<T> Sized for Maybe<T>`) resolves statically here,
   // after the language's built-in variant helpers.
+  if (const GenericMethodInfo* generic_method =
+          find_generic_method(adt_info->name, member)) {
+    const FunctionDecl* concrete = nullptr;
+    std::vector<Type> prechecked;
+    const std::string instance = instantiate_generic_method(
+        call, *generic_method, &prechecked, &concrete);
+    if (instance.empty() || concrete == nullptr) return Type::error();
+    return check_method_call(call, receiver_type, *concrete, &prechecked);
+  }
   if (const ClassInfo* owner = find_class(adt_info->name)) {
     const auto method = owner->methods.find(member);
     if (method != owner->methods.end())
@@ -13520,6 +14223,15 @@ Type TypeChecker::check_call(CallExpr& call) {
           if (concrete == entry.second.methods.end()) continue;
           return check_method_call(call, receiver_type, *concrete->second);
         }
+      }
+      if (const GenericMethodInfo* generic_method =
+              find_generic_method(method_owner.struct_name(), call.callee())) {
+        const FunctionDecl* concrete = nullptr;
+        const std::string instance = instantiate_generic_method(
+            call, *generic_method, &prechecked_arguments, &concrete);
+        if (instance.empty() || concrete == nullptr) return Type::error();
+        return check_method_call(call, receiver_type, *concrete,
+                                 &prechecked_arguments);
       }
       const ClassInfo* owner = find_class(method_owner.struct_name());
       if (owner != nullptr) {
@@ -14277,6 +14989,21 @@ Type TypeChecker::check_call(CallExpr& call) {
         (find_class(receiver) != nullptr ||
          find_generic_struct(receiver) != nullptr))
       return check_static_call(call, receiver);
+    // `receiver.method<T>(args)` parses its angle brackets before the checker
+    // knows what the receiver is. When the head names a value rather than a
+    // module or a type, those arguments are the method's own type arguments.
+    if (call.method_type_arguments().empty() && !call.type_arguments().empty()) {
+      const std::string root = receiver.substr(0, receiver.find('.'));
+      const bool value_receiver =
+          lookup_symbol_or_capture(receiver) != nullptr ||
+          (receiver.find('.') != std::string::npos &&
+           lookup_symbol_or_capture(root) != nullptr);
+      if (value_receiver) {
+        std::vector<Type> moved = call.type_arguments();
+        call.set_type_arguments({});
+        call.set_method_type_arguments(std::move(moved));
+      }
+    }
     // Chained member call on a variable or `self`, such as `self.rng.next_double()`
     // or `game.world.rng.range(0, 10)`. The parser flattens dotted callables into a
     // single callee string; reconstruct the receiver member-access chain and route
@@ -14334,6 +15061,18 @@ Type TypeChecker::check_call(CallExpr& call) {
           call.set_receiver(std::move(receiver_expr));
           call.set_method_call(true);
           return check_interface_call(call, owner);
+        }
+        if (const GenericMethodInfo* generic_method =
+                find_generic_method(owner.struct_name(), member)) {
+          auto receiver_expr = make_unique<NameExpr>(call.location(), receiver);
+          receiver_expr->set_type(symbol->type);
+          call.set_receiver(std::move(receiver_expr));
+          const FunctionDecl* concrete = nullptr;
+          const std::string instance = instantiate_generic_method(
+              call, *generic_method, &prechecked_arguments, &concrete);
+          if (instance.empty() || concrete == nullptr) return Type::error();
+          return check_method_call(call, owner, *concrete,
+                                   &prechecked_arguments);
         }
         if (const ClassInfo* info = find_class(owner.struct_name())) {
           const auto method = info->methods.find(member);

@@ -1,0 +1,13 @@
+// An async method of a generic class is rejected before any coroutine frame is
+// laid out, because the class type arguments are not known in the template.
+class Box<T> {
+    public T value;
+    public async T function fetch() {
+        return self.value;
+    }
+}
+
+int function main() {
+    var Box<int> box = Box<int> { value: 1 };
+    return 0;
+}

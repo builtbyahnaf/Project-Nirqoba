@@ -365,9 +365,20 @@ ExprPtr clone_expression(const Expr& source, const Substitution& substitution) {
             std::move(arguments));
       }
       if (call.receiver() != nullptr) {
-        return std::make_unique<CallExpr>(
+        auto copy = std::make_unique<CallExpr>(
             location, clone_expression(*call.receiver(), substitution), call.callee(),
             std::move(arguments));
+        std::vector<Type> receiver_type_arguments;
+        receiver_type_arguments.reserve(call.type_arguments().size());
+        for (const Type& argument : call.type_arguments())
+          receiver_type_arguments.push_back(clone_type(argument, substitution));
+        copy->set_type_arguments(std::move(receiver_type_arguments));
+        std::vector<Type> receiver_method_arguments;
+        receiver_method_arguments.reserve(call.method_type_arguments().size());
+        for (const Type& argument : call.method_type_arguments())
+          receiver_method_arguments.push_back(clone_type(argument, substitution));
+        copy->set_method_type_arguments(std::move(receiver_method_arguments));
+        return copy;
       }
       auto copy = std::make_unique<CallExpr>(location, call.callee(),
                                              std::move(arguments));
@@ -381,6 +392,11 @@ ExprPtr clone_expression(const Expr& source, const Substitution& substitution) {
       for (const Type& argument : call.type_arguments())
         type_arguments.push_back(clone_type(argument, substitution));
       copy->set_type_arguments(std::move(type_arguments));
+      std::vector<Type> method_type_arguments;
+      method_type_arguments.reserve(call.method_type_arguments().size());
+      for (const Type& argument : call.method_type_arguments())
+        method_type_arguments.push_back(clone_type(argument, substitution));
+      copy->set_method_type_arguments(std::move(method_type_arguments));
       return copy;
     }
     case Expr::Kind::Unary: {

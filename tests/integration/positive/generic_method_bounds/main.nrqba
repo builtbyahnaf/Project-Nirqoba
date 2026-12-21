@@ -1,0 +1,47 @@
+// A method's own type parameters carry their own `where` bounds, independent of
+// the bounds on the owner. A generic impl block can also contribute a generic
+// method that is cloned for each concrete target.
+interface Named {
+    string function name();
+}
+
+interface Sized {
+    int function size();
+}
+
+class Tag {
+    public string label;
+}
+
+impl Named for Tag {
+    function name() -> string {
+        return self.label;
+    }
+}
+
+class Box<T> {
+    public T value;
+
+    public function label_of<U>(U item) -> string where U: Named {
+        return item.name();
+    }
+}
+
+impl<T> Sized for Box<T> {
+    function size() -> int {
+        return 1;
+    }
+
+    function keep<U>(U other) -> T {
+        return self.value;
+    }
+}
+
+int function main() {
+    var Tag tag = Tag { label: "tagged" };
+    var Box<int> b = Box<int> { value: 42 };
+    print(b.label_of(tag));
+    print(b.keep("kept"));
+    print(b.keep<int>(7));
+    return 0;
+}

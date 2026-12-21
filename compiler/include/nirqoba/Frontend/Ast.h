@@ -557,6 +557,14 @@ class CallExpr : public Expr {
     type_arguments_ = std::move(type_args);
   }
   const std::vector<Type>& type_arguments() const { return type_arguments_; }
+  // A generic method may name its own type arguments separately from the type
+  // arguments of a generic class it is called on: `Box<int>.map<double>(...)`.
+  void set_method_type_arguments(std::vector<Type> type_args) {
+    method_type_arguments_ = std::move(type_args);
+  }
+  const std::vector<Type>& method_type_arguments() const {
+    return method_type_arguments_;
+  }
 
   bool is_adt_constructor() const { return adt_constructor_; }
   void set_adt_constructor(Type adt_type, int tag) {
@@ -589,6 +597,7 @@ class CallExpr : public Expr {
   ExprPtr callee_expr_{};
   Type generic_argument_;
   std::vector<Type> type_arguments_;
+  std::vector<Type> method_type_arguments_;
   bool adt_constructor_ = false;
   Type adt_type_;
   int adt_variant_tag_ = -1;

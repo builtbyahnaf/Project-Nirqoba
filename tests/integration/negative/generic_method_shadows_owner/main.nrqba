@@ -1,0 +1,13 @@
+// A method type parameter may not reuse a type parameter of its owner.
+class Box<T> {
+    public T value;
+    public function id<T>(T value) -> T {
+        return value;
+    }
+}
+
+int function main() {
+    var Box<int> box = Box<int> { value: 1 };
+    print(box.id(2));
+    return 0;
+}

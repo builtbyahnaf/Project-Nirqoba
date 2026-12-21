@@ -1,0 +1,13 @@
+// A generic method cannot be lowered to a coroutine machine because its frame
+// layout would depend on the call's type arguments.
+class Rec {
+    public int tag;
+    public async T function wait<T>(T value) {
+        return value;
+    }
+}
+
+int function main() {
+    var Rec r = Rec { tag: 0 };
+    return 0;
+}

@@ -1,0 +1,14 @@
+// Each recursive instantiation names a deeper pointer, so the instance keys
+// never repeat and the instantiation budget has to stop the expansion.
+class Rec {
+    public int tag;
+    public int function recurse<T>() {
+        return self.recurse<ptr T>();
+    }
+}
+
+int function main() {
+    var Rec r = Rec { tag: 0 };
+    print(r.recurse<int>());
+    return 0;
+}
