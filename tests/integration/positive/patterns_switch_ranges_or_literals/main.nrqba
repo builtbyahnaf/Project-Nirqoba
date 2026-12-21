@@ -1,0 +1,88 @@
+// Integer, char, string, float, bool and enum patterns share one matcher.
+// Ranges may be inclusive (`..=`) or exclusive (`..`), may start or end at a
+// negative bound, and may alternate with `|`. An `|` alternative may bind a name
+// as long as every alternative binds the same name with the same type.
+enum Color {
+    Red,
+    Green,
+    Blue
+}
+
+int function bucket(int n) {
+    switch (n) {
+        case 0..=4: { return 10; }
+        case 5..10: { return 20; }
+        case 10 | 12 | 20: { return 30; }
+        case 21..=25 | 30..=35: { return 40; }
+        case -5..=-1: { return 50; }
+        default: { return 99; }
+    }
+}
+
+int function classify(int n) {
+    return match n {
+        (k @ 1..=3) | (k @ 7..=9) => k * 10,
+        0 | 4 | 8 => 1,
+        k if k < 0 => -1,
+        _ => 0
+    };
+}
+
+int function describe(string text) {
+    return match text {
+        "yes" | "ok" => 1,
+        "no" => 2,
+        _ => 0
+    };
+}
+
+int function float_rank(double value) {
+    return match value {
+        -1.5 => 1,
+        0.0 => 2,
+        2.5 => 3,
+        _ => 4
+    };
+}
+
+int function color_code(Color color) {
+    return match color {
+        Color.Red | Color.Green => 1,
+        Color.Blue => 2
+    };
+}
+
+int function main() {
+    let int[11] probes = [4, 5, 9, 10, 12, 20, 25, 30, -1, -5, 100];
+    var total = 0;
+    var i = 0;
+    while (i < 11) {
+        total = total * 3 + bucket(probes[i]);
+        i = i + 1;
+    }
+    print(total);
+
+    print(classify(2));
+    print(classify(8));
+    print(classify(-7));
+    print(classify(6));
+
+    print(describe("ok"));
+    print(describe("no"));
+    print(describe("maybe"));
+    print(float_rank(-1.5) + float_rank(0.0) * 10 + float_rank(2.5) * 100 + float_rank(1.0) * 1000);
+    print(color_code(Color.Red) + color_code(Color.Green) * 10 + color_code(Color.Blue) * 100);
+
+    char letter = 'm';
+    switch (letter) {
+        case 'a'..='l': { print("low"); }
+        case 'm'..'z': { print("high"); }
+        default: { print("other"); }
+    }
+
+    bool flag = true;
+    switch (flag) {
+        case true | false: { print("bool covered"); }
+    }
+    return 0;
+}
