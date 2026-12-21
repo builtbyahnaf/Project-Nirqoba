@@ -1,0 +1,47 @@
+int function main() {
+    let int baseline = thread.live_count();
+    if (thread.hardware_concurrency() < 1) {
+        print("fail: hardware_concurrency");
+        return 1;
+    }
+    if (thread.current_id() <= 0) {
+        print("fail: current_id");
+        return 2;
+    }
+
+    let ptr byte worker = thread.spawn(fn() -> void { });
+    let int worker_id = thread.id(worker);
+    if (worker_id <= 0) {
+        print("fail: id");
+        return 3;
+    }
+    if (thread.live_count() != baseline + 1) {
+        print("fail: live_count after spawn");
+        return 4;
+    }
+    thread.join(worker);
+    if (thread.live_count() != baseline) {
+        print("fail: live_count after join");
+        return 6;
+    }
+
+    let ptr byte worker2 = thread.spawn(fn(value: int) -> void { }, 7);
+    thread.yield();
+    thread.sleep_ms(2);
+    if (thread.id(worker2) <= 0) {
+        print("fail: id2");
+        return 7;
+    }
+    thread.join(worker2);
+
+    let ptr byte worker3 = thread.spawn(fn() -> void { thread.sleep_ms(10); });
+    thread.detach(worker3);
+    if (thread.live_count() != baseline) {
+        print("fail: live_count after detach");
+        return 10;
+    }
+    thread.sleep_ms(25);
+
+    print("std_thread_api_ok");
+    return 0;
+}

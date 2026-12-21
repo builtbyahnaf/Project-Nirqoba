@@ -1,0 +1,100 @@
+int function main() {
+    let ptr byte lock = mutex.create();
+    if (!mutex.try_lock(lock)) {
+        print("fail: mutex try_lock");
+        return 1;
+    }
+    if (!mutex.is_locked(lock)) {
+        print("fail: mutex is_locked");
+        return 2;
+    }
+    mutex.unlock(lock);
+    if (mutex.is_locked(lock)) {
+        print("fail: mutex unlocked state");
+        return 3;
+    }
+    if (!mutex.lock_for(lock, 50)) {
+        print("fail: mutex lock_for");
+        return 4;
+    }
+    mutex.unlock(lock);
+    mutex.destroy(lock);
+
+    let ptr byte rw = rwlock.create();
+    if (!rwlock.try_write_lock(rw)) {
+        print("fail: rwlock write");
+        return 5;
+    }
+    if (rwlock.try_read_lock(rw)) {
+        print("fail: rwlock read during write");
+        return 6;
+    }
+    rwlock.write_unlock(rw);
+    if (!rwlock.try_read_lock(rw)) {
+        print("fail: rwlock read1");
+        return 7;
+    }
+    if (!rwlock.read_lock_for(rw, 50)) {
+        print("fail: rwlock read_lock_for");
+        return 8;
+    }
+    rwlock.read_unlock(rw);
+    rwlock.read_unlock(rw);
+    rwlock.destroy(rw);
+
+    let ptr byte cond_mutex = mutex.create();
+    let ptr byte cond = condvar.create();
+    mutex.lock(cond_mutex);
+    if (condvar.wait_for(cond, cond_mutex, 1)) {
+        print("fail: condvar wait_for timeout");
+        return 9;
+    }
+    condvar.notify_one(cond);
+    condvar.notify_all(cond);
+    mutex.unlock(cond_mutex);
+    condvar.destroy(cond);
+    mutex.destroy(cond_mutex);
+
+    let ptr byte sem = sem.create(2);
+    if (sem.count(sem) != 2) {
+        print("fail: sem count");
+        return 10;
+    }
+    if (!sem.try_acquire(sem)) {
+        print("fail: sem try_acquire");
+        return 11;
+    }
+    sem.release(sem);
+    if (!sem.acquire_for(sem, 50)) {
+        print("fail: sem acquire_for");
+        return 12;
+    }
+    sem.release(sem);
+    sem.destroy(sem);
+
+    let ptr byte barrier = barrier.create(1);
+    if (barrier.parties(barrier) != 1) {
+        print("fail: barrier parties");
+        return 13;
+    }
+    if (!barrier.wait(barrier)) {
+        print("fail: barrier wait");
+        return 14;
+    }
+    barrier.destroy(barrier);
+
+    let ptr byte once = once.create();
+    if (once.is_done(once) || !once.enter(once)) {
+        print("fail: once enter");
+        return 15;
+    }
+    once.finish(once);
+    if (!once.is_done(once)) {
+        print("fail: once done");
+        return 16;
+    }
+    once.destroy(once);
+
+    print("std_sync_api_ok");
+    return 0;
+}

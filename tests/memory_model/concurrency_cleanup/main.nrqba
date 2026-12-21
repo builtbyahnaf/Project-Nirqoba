@@ -1,0 +1,25 @@
+int function main() {
+    let ptr byte worker = thread.spawn(fn() -> void { thread.sleep_ms(5); });
+    let ptr byte pending_future = future.create();
+    let ptr byte pending_cancel = cancel.create();
+    let ptr byte lock = mutex.create();
+    let ptr byte read_write = rwlock.create();
+    let ptr byte sem = sem.create(2);
+    let ptr byte cond = condvar.create();
+    let ptr byte cond_mutex = mutex.create();
+    let ptr byte once = once.create();
+    let ptr byte barrier = barrier.create(1);
+    let ptr byte group_handle = group.create();
+
+    if (once.enter(once)) { once.finish(once); }
+    if (!barrier.wait(barrier)) {
+        print("fail: barrier");
+        return 1;
+    }
+
+    // Handles are intentionally left live: runtime shutdown must retire the
+    // thread, future, cancellation token, synchronization primitives and group
+    // deterministically without explicit destroys.
+    print("concurrency_cleanup_ok");
+    return 0;
+}

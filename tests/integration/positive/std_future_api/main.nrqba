@@ -1,0 +1,59 @@
+int function main() {
+    let int baseline = future.live_count();
+    let ptr byte fut = future.create();
+    if (future.is_ready(fut) || future.status(fut) != 0) {
+        print("fail: initial state");
+        return 1;
+    }
+    if (future.wait(fut, 1) != 0) {
+        print("fail: wait timeout");
+        return 2;
+    }
+    future.then(fut, fn(value: int) -> void { });
+    if (!future.complete(fut, 42)) {
+        print("fail: complete");
+        return 3;
+    }
+    if (future.complete(fut, 7)) {
+        print("fail: second complete");
+        return 4;
+    }
+    if (!future.is_ready(fut) || future.status(fut) != 1) {
+        print("fail: completed state");
+        return 5;
+    }
+    if (future.get(fut) != 42 || future.error(fut) != 0) {
+        print("fail: completed result");
+        return 6;
+    }
+    future.destroy(fut);
+
+    let ptr byte bad = future.create();
+    if (!future.fail(bad, 77)) {
+        print("fail: fail");
+        return 7;
+    }
+    if (future.status(bad) != 2 || future.error(bad) != 77 || future.get(bad) != 0) {
+        print("fail: failed state");
+        return 8;
+    }
+    future.destroy(bad);
+
+    let ptr byte cancelled = future.create();
+    if (!future.cancel(cancelled)) {
+        print("fail: cancel");
+        return 9;
+    }
+    if (future.status(cancelled) != 3 || future.get(cancelled) != 0) {
+        print("fail: cancelled state");
+        return 10;
+    }
+    future.destroy(cancelled);
+
+    if (future.live_count() != baseline) {
+        print("fail: live_count");
+        return 11;
+    }
+    print("std_future_api_ok");
+    return 0;
+}

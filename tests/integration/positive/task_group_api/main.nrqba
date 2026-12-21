@@ -1,0 +1,37 @@
+async int function quick_value(int value) {
+    return value;
+}
+
+int function main() {
+    let ptr byte group_handle = group.create();
+    if (group.count(group_handle) != 0) {
+        print("fail: initial count");
+        return 1;
+    }
+    group.wait(group_handle);
+
+    task.configure(2, 0);
+    task_scope {
+        Task<int> child = launch quick_value(9);
+        group.add(group_handle, child);
+        group.wait(group_handle);
+        if (group.count(group_handle) != 0) {
+            print("fail: count after wait");
+            return 3;
+        }
+        int result = await child;
+        if (result != 9) {
+            print("fail: result");
+            return 4;
+        }
+    }
+
+    group.cancel(group_handle);
+    group.destroy(group_handle);
+    if (task.set_current_priority(1) != 1) {
+        print("fail: set_current_priority outside task");
+        return 5;
+    }
+    print("task_group_api_ok");
+    return 0;
+}

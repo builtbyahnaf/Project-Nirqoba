@@ -1,0 +1,32 @@
+int function main() {
+    let int baseline = cancel.live_count();
+    let ptr byte token = cancel.create();
+    if (cancel.is_cancelled(token)) {
+        print("fail: initial state");
+        return 1;
+    }
+    if (cancel.wait(token, 1)) {
+        print("fail: wait timeout");
+        return 2;
+    }
+    cancel.on_cancel(token, fn() -> void { });
+    if (!cancel.cancel(token)) {
+        print("fail: cancel");
+        return 3;
+    }
+    if (cancel.cancel(token)) {
+        print("fail: second cancel");
+        return 4;
+    }
+    if (!cancel.is_cancelled(token) || !cancel.wait(token, 0)) {
+        print("fail: cancelled state");
+        return 5;
+    }
+    cancel.destroy(token);
+    if (cancel.live_count() != baseline) {
+        print("fail: live_count");
+        return 6;
+    }
+    print("std_cancel_api_ok");
+    return 0;
+}

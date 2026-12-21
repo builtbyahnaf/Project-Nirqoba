@@ -1,0 +1,70 @@
+int function main() {
+    var int slot = 5;
+    if (atomic.load(&slot, 2) != 5) {
+        print("fail: load");
+        return 1;
+    }
+    atomic.store(&slot, 15, 5);
+    if (atomic.exchange(&slot, 20, 4) != 15) {
+        print("fail: exchange");
+        return 2;
+    }
+    if (atomic.fetch_add(&slot, 2, 5) != 20) {
+        print("fail: fetch_add");
+        return 3;
+    }
+    if (atomic.fetch_sub(&slot, 3, 5) != 22) {
+        print("fail: fetch_sub");
+        return 4;
+    }
+    if (atomic.load(&slot, 0) != 19) {
+        print("fail: final load");
+        return 5;
+    }
+    if (atomic.compare_exchange(&slot, 19, 30, 5, 0) != 19) {
+        print("fail: cas success");
+        return 6;
+    }
+    if (atomic.compare_exchange(&slot, 19, 40, 5, 0) != 30) {
+        print("fail: cas failure");
+        return 7;
+    }
+    if (atomic.load(&slot, 0) != 30) {
+        print("fail: cas state");
+        return 8;
+    }
+
+    var int bits = 15;
+    if (atomic.fetch_or(&bits, 240, 0) != 15) {
+        print("fail: fetch_or");
+        return 9;
+    }
+    if (bits != 255) {
+        print("fail: fetch_or state");
+        return 10;
+    }
+    if (atomic.fetch_and(&bits, 15, 0) != 255) {
+        print("fail: fetch_and");
+        return 11;
+    }
+    if (atomic.fetch_xor(&bits, 10, 0) != 15) {
+        print("fail: fetch_xor");
+        return 12;
+    }
+    if (bits != 5) {
+        print("fail: fetch_xor state");
+        return 13;
+    }
+
+    if (!atomic.is_lock_free(8)) {
+        print("fail: is_lock_free");
+        return 14;
+    }
+    if (atomic.is_lock_free(3)) {
+        print("fail: invalid width lock free");
+        return 15;
+    }
+    atomic.fence(5);
+    print("std_atomic_api_ok");
+    return 0;
+}
