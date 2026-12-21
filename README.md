@@ -12,9 +12,9 @@
 </p>
 
 <p align="center">
-  <strong>Current Release:</strong> <code>1.018-beta</code> &nbsp;|&nbsp;
+  <strong>Current Release:</strong> <code>1.029-beta</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
-  <strong>Verification:</strong> 752/752 Unit Tests &middot; 1,156/1,156 Integration &amp; Memory-Model Tests
+  <strong>Verification:</strong> 801/801 Unit Tests &middot; 1,184/1,186 Integration &amp; Memory-Model Tests (2 PGO skips)
 </p>
 
 <p align="center">
@@ -234,7 +234,7 @@ Project-Nirqoba/
 │   ├── audio/               # Opt-in polyphonic game audio (AudioEngine, Sound)
 │   ├── win32/               # Native Win32 windowing, GDI PixelBuffer, QPC Timer, audio, win32_vulkan bridge
 │   └── vulkan/              # Vulkan 1.x types, dynamic loader, swapchain, SPIR-V pipeline, vulkan-1.lib
-├── tests/                   # Test suites (742 C++ unit tests + 1,149 integration & memory-model cases)
+├── tests/                   # Test suites (801 C++ unit tests + 1,186 integration & memory-model cases)
 │   ├── unit/                # GoogleTest unit test suite
 │   ├── integration/         # End-to-end positive, negative, MLIR, CLI, PGO, and project tests
 │   ├── memory_model/        # Ownership, borrow, arena, pool, shared, manual, and GC contract tests
@@ -278,7 +278,7 @@ Project-Nirqoba/
 # Build compiler and runtime in RelWithDebInfo
 .\scripts\build.ps1 -Configuration RelWithDebInfo
 
-# Run all 742 C++ unit tests and 1,149 integration & memory-model tests
+# Run all 801 C++ unit tests and 1,186 integration & memory-model tests
 .\scripts\test.ps1 -Configuration RelWithDebInfo
 ```
 
@@ -349,6 +349,7 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/networking.md](docs/networking.md)**: Native IPv4/IPv6 addressing, DNS, TCP, UDP, TLS client verification (Schannel), URL parsing, HTTP/1.1, streaming transfers, memory ownership, security limits, platform status and Altair contract added in V2 Micro-Phase 7.
 - **[docs/serialization.md](docs/serialization.md)**: TOML 1.0.0 and RFC 8259 JSON parsing, document models, serializers, limits and cross-platform contracts added in V2 Micro-Phase 2.
 - **[docs/hashing.md](docs/hashing.md)**: SHA-256 and SHA-512 hashing, incremental and streaming APIs, digest utilities, ownership, security limits, hardware-acceleration investigation and benchmark baseline added in V2 Micro-Phase 3.
+- **[docs/readonly.md](docs/readonly.md)**: Source-aware `readonly T&` borrows and tracked working values (`T working = readonly source`) with lazy copy-on-write, conflict handling, detach, diagnostics, ownership, benchmarks and limitations added in V2 Micro-Phase 10.
 - **[docs/archive.md](docs/archive.md)**: ZIP/TAR archive reader and writer APIs, metadata, defensive extraction, overwrite policy, limits and error codes added in V2 Micro-Phase 4.
 - **[docs/compression.md](docs/compression.md)**: CRC-32, raw DEFLATE and GZIP compression APIs, streaming file helpers, error codes and limits added in V2 Micro-Phase 4.
 - **[docs/imports.md](docs/imports.md)**: Unqualified, selective and aliased import resolution, priority order and `NRQ3042` ambiguity diagnostics added in V2 Micro-Phase 4.

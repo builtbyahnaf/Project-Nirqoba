@@ -196,3 +196,41 @@ The items below are not complete and must not be reported as supported.
   `1.018-beta` runs, and an earlier idle-host run reported 1,045 MiB/s). Use
   repeated runs or medians and validate on other platforms before quoting
   performance claims.
+
+## Source-aware readonly (Micro-Phase 10) limitations
+
+**Status:** implemented and validated on Windows x64 in `1.029-beta`; see
+`docs/readonly.md` and `benchmarks/readonly/`.
+
+- **Local plain-value scope only:** `readonly T&` and tracked working values
+  are limited to mutable local plain value types (scalars, enums, fixed
+  arrays, tuples, recursively plain structs and non-owned `string`). Globals,
+  dynamic/owned arrays, ADTs with owning payloads, owned/shared/borrowed
+  pointers, tasks, channels, functions and owned `Drop` resources are
+  unsupported and rejected with diagnostics.
+- **No working method dispatch:** user methods on a working struct value are
+  not exposed through the working binding in this phase; fields, fixed arrays
+  and tuples work directly. Use `detach()` for a plain value when other
+  operations are needed.
+- **No concurrency synchronization:** working handles and source version slots
+  are not synchronized against data races. Sharing a working value or its
+  source across threads requires external synchronization; this feature is
+  independent of the concurrency runtime.
+- **No nested structural sharing:** a working value holds at most one full
+  private copy, allocated lazily on first write. Nested subobjects are not
+  individually reference-counted or shared, and every first write copies the
+  full value.
+- **Restricted references and aliases:** readonly references cannot be
+  returned or stored in struct fields, the source address cannot be taken
+  while a working value shares its storage or if a pointer alias was taken
+  before tracking began, a working value cannot be captured by a closure or
+  used as another readonly source, and `detach()` is rejected inside a loop
+  for a working binding declared outside that loop.
+- **Read overhead:** clean working reads go through the runtime read-pointer
+  call per access; the compiler does not cache the resolved pointer across a
+  loop. The benchmark measured `2.3340x` direct read cycles on the recorded
+  host.
+- **Platform validation:** only Windows x64 was validated for this phase. The
+  runtime source is portable C++ listed for both Windows and Linux builds, but
+  no Linux-specific compiler/runtime validation was performed and no Altair
+  integration exists.

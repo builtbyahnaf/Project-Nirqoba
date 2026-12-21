@@ -12,6 +12,34 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.029-beta
+
+### Summary of Changes (since `1.025-beta`)
+
+Release label `1.025-beta` -> `1.029-beta`. Project Nirqoba V2
+Micro-Phase 10: source-aware readonly. The numeric CMake project version
+(`0.431.0`) is not changed by the release-label bump.
+
+#### Readonly Borrow and Tracked Working Values
+
+- **`readonly T&`** - zero-copy, non-owning read-only borrow for locals and function parameters. Reads go through the source address, mutation and reassignment are rejected, and no tracking runtime is involved. Readonly references cannot escape through returns.
+- **`T working = readonly source`** - independently mutable tracked working value for plain value types (scalars, enums, fixed arrays, tuples, structs recursively and non-owned `string`). The source must be a mutable local `var` binding and cannot itself be a tracked working value. The working value shares source bytes until the first local write, copies lazily with copy-on-write, and owns zero private bytes while clean.
+- **Tracking operations** - `hasChanges()`, `updated()`, `update()`/`refresh()`, `commit()` and `detach()`. Source version slots detect conflicts: dirty working values report a conflict on `commit()`/`refresh()` if the source changed after the copy-on-write baseline; clean working values adopt source updates on refresh/commit. `detach()` consumes the binding and returns an independent plain value.
+- **Compiler/runtime** - parser, AST, type checker, TIR builder and MLIR lowering changes; portable runtime `runtime/include/nirqoba/runtime/readonly.h` and `runtime/src/readonly.cpp` implementing `nrq_ro_*` handles with deterministic scope cleanup, copy-on-write, conflict handling and diagnostic live counters.
+- **Ownership and cleanup** - readonly references are borrowed TIR values and are never destroyed. Working values use a compiler-managed hidden handle with deferred cleanup on every exit path; existing HMMM/CDMM ownership is preserved and concurrency work is not modified.
+
+#### Tests, Benchmarks and Documentation
+
+- **Unit tests** - added `tests/unit/readonly_runtime_test.cpp` covering shared reads, lazy COW allocation, conflict behavior, detach and a 1 MiB sharing/cleanup case. Full suite: `801/801` passed.
+- **Integration and memory-model suite** - full Windows run: `1,184/1,186` passed, `0` failed, `2` skipped (pre-existing PGO toolchain fixtures). All new readonly positive, negative and memory-model fixtures passed. Focused readonly selection: `25/25` including two readonly-related MLIR cases; `ReadonlyRuntimeTest` `4/4`.
+- **Integration fixtures** - added positive fixtures `readonly_borrow`, `readonly_working_basic`, `readonly_working_nested`, `readonly_working_conflicts`, `readonly_working_lifecycle` and `readonly_working_details`; negative fixtures for readonly field/index mutation and reassignment, immutable source, unsupported type, use after detach (including across branch merges), repeated detach, detach in a loop, chained source, misplaced `readonly` expression, address-of a tracked source, pre-existing source alias, closure capture, readonly return type and readonly struct field.
+- **Memory model** - added `tests/memory_model/readonly_working_lifecycle` checking handle and private-buffer release after loops, early returns, scope exits and detach.
+- **Benchmark** - added `benchmarks/readonly/` (`main.nrqba`, `run_benchmark.py`, `README.md`, `results.json`) measuring direct reads, zero-copy readonly borrow reads, clean working reads, COW plus commit rounds and peak owned bytes. Recorded baseline: borrow reads `1.0162x` direct (same generated access; difference is scheduling noise), clean working reads `2.3340x` direct, `452.09` cycles per 2,048-byte COW commit round, zero clean owned bytes and zero leaks.
+- **Documentation** - added `docs/readonly.md` with syntax, semantics, conflict rules, diagnostics, ownership, benchmarks and limitations; updated `TODO.md`, `README.md` and this log.
+- **Limitations** - tracking is limited to mutable local plain value types and is not synchronized for concurrent access; working struct user methods are not dispatched through the working binding; readonly references cannot escape returns; Linux-specific validation was not performed for this phase.
+
+---
+
 ## Version 1.018-beta
 
 ### Summary of Changes (since `1.014-beta`)
