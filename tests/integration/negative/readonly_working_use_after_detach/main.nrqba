@@ -1,0 +1,8 @@
+int function main() {
+    var int source = 5;
+    int working = readonly source;
+    int detached = working.detach();
+    print(working);
+    print(detached);
+    return 0;
+}

@@ -1,0 +1,6 @@
+int function main() {
+    let int source = 5;
+    int working = readonly source;
+    print(working);
+    return 0;
+}

@@ -1,0 +1,5 @@
+int function main() {
+    var int source = 1;
+    print(readonly source);
+    return 0;
+}

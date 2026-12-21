@@ -1,0 +1,55 @@
+// `T working = readonly source` starts by sharing the source bytes and copies
+// only on the first local write. Reads stay independent of writes to the
+// working value; commit/refresh/update/detach control synchronization.
+extern int64 function nrq_ro_live_handles();
+
+struct Point {
+    int x;
+    int y;
+}
+
+int function main() {
+    var Point p = Point { x: 1, y: 2 };
+    readonly Point& view = p;
+    Point w = readonly p;
+    print(w.hasChanges());
+    print(w.updated());
+    print(w.x);
+
+    w.x = 9;
+    print(w.hasChanges());
+    print(w.updated());
+    print(p.x);
+    print(view.x);
+    print(w.x);
+
+    print(w.commit());
+    print(p.x);
+    print(view.x);
+    print(w.hasChanges());
+    print(w.updated());
+
+    w.y = 20;
+    print(w.y);
+    print(p.y);
+    print(w.refresh());
+    print(w.y);
+    print(w.hasChanges());
+    print(w.updated());
+
+    w.y = 30;
+    print(w.update());
+    print(w.y);
+    print(w.hasChanges());
+    print(w.updated());
+
+    w.x = 77;
+    Point d = w.detach();
+    print(d.x);
+    print(d.y);
+    d.x = 88;
+    print(d.x);
+    print(p.x);
+    print(nrq_ro_live_handles());
+    return 0;
+}

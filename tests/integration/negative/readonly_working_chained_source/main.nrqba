@@ -1,0 +1,6 @@
+int function main() {
+    var int source = 1;
+    int first = readonly source;
+    int second = readonly first;
+    return 0;
+}

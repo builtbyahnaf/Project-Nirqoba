@@ -1,0 +1,43 @@
+// Memory-model case: tracked working values own a handle (and lazily a private
+// copy) that must be released exactly once on every exit path.
+extern int64 function nrq_ro_live_handles();
+extern int64 function nrq_ro_live_owned_bytes();
+
+int function leave_early(int seed) {
+    var int source = seed;
+    int working = readonly source;
+    working = working + 5;
+    return working;
+}
+
+int function main() {
+    print(nrq_ro_live_handles());
+    print(nrq_ro_live_owned_bytes());
+    var int total = 0;
+    var int index = 0;
+    while (index < 4) {
+        var int source = index;
+        int working = readonly source;
+        working = working + 10;
+        total += working;
+        index += 1;
+    }
+    print(nrq_ro_live_handles());
+    print(nrq_ro_live_owned_bytes());
+    print(total);
+    print(leave_early(1));
+    {
+        var int source = 3;
+        int working = readonly source;
+        working = 8;
+        print(nrq_ro_live_handles());
+        print(nrq_ro_live_owned_bytes());
+        int detached = working.detach();
+        print(nrq_ro_live_handles());
+        print(nrq_ro_live_owned_bytes());
+        print(detached);
+    }
+    print(nrq_ro_live_handles());
+    print(nrq_ro_live_owned_bytes());
+    return 0;
+}

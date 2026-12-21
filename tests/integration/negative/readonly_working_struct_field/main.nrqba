@@ -1,0 +1,7 @@
+struct Box {
+    readonly int& value;
+}
+
+int function main() {
+    return 0;
+}

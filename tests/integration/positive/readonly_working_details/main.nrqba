@@ -1,0 +1,96 @@
+// Additional source-aware readonly semantics: clean updated/refresh adoption,
+// explicit var working binding, copy-out, nested reads that stay shared until
+// the first write, address-taking after an inner working scope exits, a
+// working value detached inside a loop, and capturing a readonly reference.
+extern int64 function nrq_ro_live_owned_bytes();
+
+struct Inner {
+    int a;
+    int b;
+}
+
+struct Outer {
+    Inner inner;
+    int[3] arr;
+}
+
+int function read_int(readonly int& value) {
+    return *value;
+}
+
+int function main() {
+    // A clean working value adopts a changed source only through
+    // commit()/refresh(); until then updated() reports out-of-sync reads.
+    var int source = 1;
+    int w = readonly source;
+    print(w.updated());
+    source = 2;
+    print(w.updated());
+    print(w.hasChanges());
+    print(w);
+    print(w.commit());
+    print(w.updated());
+    source = 3;
+    print(w.updated());
+    print(w.refresh());
+    print(w);
+    print(w.updated());
+
+    // Explicit `var` form of a tracked working binding.
+    var int explicit_source = 7;
+    var int explicit_work = readonly explicit_source;
+    explicit_work = 12;
+    print(explicit_work.commit());
+    print(explicit_source);
+
+    // Copying a working value out makes an independent plain value.
+    var Outer o = Outer {
+        inner: Inner { a: 1, b: 2 },
+        arr: [3, 4, 5]
+    };
+    Outer wo = readonly o;
+    Outer copy = wo;
+    copy.inner.b = 9;
+    print(copy.inner.b);
+    print(wo.inner.b);
+    print(o.inner.b);
+
+    // Nested reads allocate nothing; the first write allocates one private
+    // full-value copy, released when commit() adopts it into the source.
+    print(nrq_ro_live_owned_bytes());
+    print(wo.inner.a + wo.arr[2]);
+    print(nrq_ro_live_owned_bytes());
+    wo.inner.b = 40;
+    print(nrq_ro_live_owned_bytes() > 0);
+    print(wo.inner.b);
+    print(o.inner.b);
+    print(wo.commit());
+    print(o.inner.b);
+    print(nrq_ro_live_owned_bytes());
+
+    // Taking the source address is allowed again after the inner working
+    // binding leaves scope, and a readonly reference can be captured.
+    var int addr_source = 9;
+    {
+        int inner_work = readonly addr_source;
+        inner_work = inner_work + 1;
+        print(inner_work);
+    }
+    print(read_int(&addr_source));
+    readonly int& view = addr_source;
+    var reader = fn() -> int { return *view; };
+    print(reader());
+
+    // A working value declared and detached inside the same loop is safe.
+    var int i = 0;
+    while (i < 2) {
+        var int loop_source = 20 + i;
+        int loop_work = readonly loop_source;
+        loop_work = loop_work + 1;
+        int detached = loop_work.detach();
+        print(detached);
+        i += 1;
+    }
+    print(nrq_ro_live_owned_bytes());
+    return 0;
+}

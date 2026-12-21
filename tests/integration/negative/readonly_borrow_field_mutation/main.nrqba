@@ -1,0 +1,8 @@
+struct Point { int x; int y; }
+
+int function main() {
+    var Point p = Point { x: 1, y: 2 };
+    readonly Point& view = p;
+    view.x = 9;
+    return 0;
+}

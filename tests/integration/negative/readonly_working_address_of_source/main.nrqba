@@ -1,0 +1,11 @@
+int function read_int(borrow int* value) {
+    return *value;
+}
+
+int function main() {
+    var int source = 1;
+    int working = readonly source;
+    print(read_int(&source));
+    print(working);
+    return 0;
+}

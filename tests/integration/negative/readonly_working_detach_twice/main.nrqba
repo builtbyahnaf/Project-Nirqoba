@@ -1,0 +1,9 @@
+int function main() {
+    var int source = 1;
+    int working = readonly source;
+    int first = working.detach();
+    int second = working.detach();
+    print(first);
+    print(second);
+    return 0;
+}

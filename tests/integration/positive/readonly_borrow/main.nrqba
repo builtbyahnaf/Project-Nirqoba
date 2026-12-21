@@ -1,0 +1,49 @@
+// `readonly T&` is a zero-copy, non-owning read-only borrow of a local.
+// Reads go straight through the source address: source mutations are visible
+// immediately, and no tracking runtime is involved.
+struct Inner {
+    int a;
+    int b;
+}
+
+struct Outer {
+    Inner inner;
+    int[3] arr;
+    string name;
+}
+
+int function read_outer(readonly Outer& o) {
+    return o.inner.a + o.arr[1];
+}
+
+int function main() {
+    var int n = 7;
+    readonly int& r = n;
+    print(*r);
+    n = 8;
+    print(*r);
+
+    var int[3] a = [1, 2, 3];
+    readonly int[3]& ra = a;
+    print(ra[1]);
+    a[1] = 22;
+    print(ra[1]);
+
+    var Outer o = Outer {
+        inner: Inner { a: 1, b: 2 },
+        arr: [10, 20, 30],
+        name: "hi"
+    };
+    readonly Outer& view = o;
+    print(view.inner.b);
+    print(view.arr[2]);
+    print(view.name);
+    print(read_outer(view));
+    print(read_outer(&o));
+    o.inner.a = 5;
+    o.arr[1] = 20;
+    print(view.inner.a);
+    print(view.arr[1]);
+    print(read_outer(view));
+    return 0;
+}

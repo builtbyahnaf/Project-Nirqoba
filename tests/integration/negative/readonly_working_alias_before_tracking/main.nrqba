@@ -1,0 +1,11 @@
+// A pointer alias taken before the working value exists could write to the
+// source without bumping its hidden version, so tracking must be rejected.
+int function main() {
+    var int source = 1;
+    var ptr int alias = &source;
+    int working = readonly source;
+    working = working + 1;
+    *alias = 42;
+    print(working);
+    return 0;
+}

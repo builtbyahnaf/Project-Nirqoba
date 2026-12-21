@@ -1,0 +1,13 @@
+// detach() consumes the handle; inside a loop on a working value declared
+// outside the loop it would run again on a dead handle.
+int function main() {
+    var int source = 1;
+    int working = readonly source;
+    var int i = 0;
+    while (i < 3) {
+        int detached = working.detach();
+        print(detached);
+        i += 1;
+    }
+    return 0;
+}

@@ -1,0 +1,6 @@
+int function main() {
+    var int[3] values = [1, 2, 3];
+    readonly int[3]& view = values;
+    view[1] = 9;
+    return 0;
+}

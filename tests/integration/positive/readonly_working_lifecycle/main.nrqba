@@ -1,0 +1,63 @@
+// Deterministic cleanup: a tracked working value releases its handle and any
+// private copy on every scope exit, loop iteration and early return, and
+// detach releases the handle immediately. Large fixed arrays stay shared
+// (zero owned bytes) until the first write.
+extern int64 function nrq_ro_live_handles();
+extern int64 function nrq_ro_live_owned_bytes();
+
+int function early(int x) {
+    var int source = x;
+    int working = readonly source;
+    working = 99;
+    return working;
+}
+
+int function main() {
+    print(nrq_ro_live_handles());
+    print(nrq_ro_live_owned_bytes());
+
+    var int i = 0;
+    while (i < 3) {
+        var int source = i;
+        int working = readonly source;
+        print(nrq_ro_live_handles());
+        print(nrq_ro_live_owned_bytes());
+        working += 1;
+        print(nrq_ro_live_owned_bytes());
+        i += 1;
+    }
+    print(nrq_ro_live_handles());
+    print(nrq_ro_live_owned_bytes());
+
+    print(early(5));
+    print(nrq_ro_live_handles());
+    print(nrq_ro_live_owned_bytes());
+
+    var int[128] big = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    big[7] = 7;
+    readonly int[128]& view = big;
+    int[128] work = readonly big;
+    print(nrq_ro_live_handles());
+    print(nrq_ro_live_owned_bytes());
+    print(view[7]);
+    print(work[7]);
+    work[7] = 42;
+    print(nrq_ro_live_owned_bytes());
+    print(work[7]);
+    print(big[7]);
+    print(work.commit());
+    print(nrq_ro_live_owned_bytes());
+    print(view[7]);
+    print(big[7]);
+
+    work[3] = 33;
+    int[128] detached = work.detach();
+    print(nrq_ro_live_handles());
+    print(nrq_ro_live_owned_bytes());
+    detached[3] = 44;
+    print(detached[3]);
+    print(big[3]);
+    print(nrq_ro_live_handles());
+    print(nrq_ro_live_owned_bytes());
+    return 0;
+}

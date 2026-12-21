@@ -1,0 +1,7 @@
+readonly int& function get(readonly int& source) {
+    return source;
+}
+
+int function main() {
+    return 0;
+}

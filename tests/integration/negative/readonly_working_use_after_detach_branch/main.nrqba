@@ -1,0 +1,13 @@
+// Branch merges must conservatively keep may-be-detached state: detaching in
+// one arm makes the handle unavailable after the if.
+int function main() {
+    var int source = 1;
+    int working = readonly source;
+    var bool flag = true;
+    if (flag) {
+        int detached = working.detach();
+        print(detached);
+    }
+    print(working);
+    return 0;
+}

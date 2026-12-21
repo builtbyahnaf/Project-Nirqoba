@@ -1,0 +1,7 @@
+int function main() {
+    var int source = 5;
+    int working = readonly source;
+    var f = fn() -> int { return working; };
+    print(f());
+    return 0;
+}
