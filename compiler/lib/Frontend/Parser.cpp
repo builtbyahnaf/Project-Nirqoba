@@ -1985,6 +1985,55 @@ unique_ptr<Program> Parser::parse_program() {
       has_explicit_vis = true;
     }
 
+    // `static_assert(condition, "message");`: a module-scope compile-time check.
+    if (check(TokenKind::Identifier) && peek().text == "static_assert" &&
+        peek(1).kind == TokenKind::LParen) {
+      seen_declaration = true;
+      const Token assert_tok = advance();
+      advance();  // '('
+      ExprPtr condition = parse_expression();
+      std::string message;
+      bool has_message = false;
+      if (match(TokenKind::Comma)) {
+        has_message = true;
+        if (check(TokenKind::StringLiteral)) {
+          message = advance().string_value;
+        } else {
+          error_at(peek(), diag::kExpectedToken,
+                   "expected a string literal message in 'static_assert'");
+          if (!check(TokenKind::RParen) && !check(TokenKind::EndOfFile))
+            advance();
+        }
+      }
+      expect(TokenKind::RParen, "to close 'static_assert'");
+      expect(TokenKind::Semicolon, "after 'static_assert'");
+      StaticAssertDecl decl;
+      decl.condition = move(condition);
+      decl.message = move(message);
+      decl.has_message = has_message;
+      decl.location = assert_tok.location;
+      program->static_asserts().push_back(move(decl));
+      continue;
+    }
+
+    // `comptime <type> function <name>(...):` marks a compile-time function.
+    if (check(TokenKind::Identifier) && peek().text == "comptime" &&
+        !(peek(1).kind == TokenKind::LParen || peek(1).kind == TokenKind::Equal ||
+          peek(1).kind == TokenKind::Dot)) {
+      seen_declaration = true;
+      advance();  // 'comptime'
+      const size_t before = position_;
+      unique_ptr<FunctionDecl> function =
+          parse_function(vis, /*external=*/false, /*prototype=*/false,
+                         /*member=*/false, /*comptime=*/true);
+      if (function) {
+        program->functions().push_back(move(function));
+      } else if (position_ == before) {
+        advance();
+      }
+      continue;
+    }
+
     // `extern <type> function <name>(...);` declares a symbol that lives in the C
     // object the program links against. It is a declaration, so it may appear
     // wherever a function may and carries no body.
@@ -2861,7 +2910,8 @@ StmtPtr Parser::parse_label() {
 }
 
 unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool external,
-                                               bool prototype, bool member) {
+                                               bool prototype, bool member,
+                                               bool comptime) {
   if (external) advance();  // 'extern'
   CallingConvention calling_convention = CallingConvention::Default;
   bool has_explicit_cc = false;
@@ -3118,12 +3168,14 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
       return nullptr;
     }
     advance();  // ';'
-    return make_unique<FunctionDecl>(
+    auto prototype_decl = make_unique<FunctionDecl>(
         return_type, name_token.text, move(parameters), /*body=*/nullptr,
         type_token.location.is_valid() ? type_token.location : name_token.location,
         visibility, returns_shared, return_resource_domain,
         return_borrow_parameter, returns_mutable_borrow, /*is_external=*/external,
         move(type_parameters), move(bounds), variadic, calling_convention);
+    prototype_decl->set_comptime(comptime);
+    return prototype_decl;
   }
 
   if (!check(TokenKind::LBrace)) {
@@ -3158,6 +3210,7 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
       returns_mutable_borrow, /*is_external=*/false, move(type_parameters),
       move(bounds));
   declaration->set_async(is_async);
+  declaration->set_comptime(comptime);
   return declaration;
 }
 
@@ -5373,14 +5426,21 @@ ExprPtr Parser::parse_primary() {
       if (token.text == "attempt" && !check(TokenKind::LParen) &&
           !check(TokenKind::Dot))
         return parse_attempt(token);
-      // `sizeof(T)` is spelled like a call but its argument is a type, so it is
-      // parsed here rather than as an expression: the byte count is a property of
-      // the layout, and the checker is what resolves `T` to a complete type.
-      if (token.text == "sizeof" && check(TokenKind::LParen)) {
+      // Type-introspection builtins take a type in angle-free call syntax:
+      // `sizeof(T)`, `alignof(T)`, `type_name(T)`, and the `is_*_type(T)`
+      // predicates. The argument is a written type, resolved by the checker.
+      const bool is_type_introspection =
+          token.text == "sizeof" || token.text == "alignof" ||
+          token.text == "type_name" || token.text == "is_integer_type" ||
+          token.text == "is_float_type" || token.text == "is_bool_type" ||
+          token.text == "is_pointer_type" || token.text == "is_array_type" ||
+          token.text == "is_struct_type" || token.text == "is_enum_type" ||
+          token.text == "is_unsigned_type";
+      if (is_type_introspection && check(TokenKind::LParen)) {
         advance();  // '('
         Type measured = parse_type_annotation();
-        expect(TokenKind::RParen, "to close sizeof");
-        return make_unique<CallExpr>(token.location, "sizeof", vector<ExprPtr>{},
+        expect(TokenKind::RParen, "to close '" + token.text + "'");
+        return make_unique<CallExpr>(token.location, token.text, vector<ExprPtr>{},
                                      std::move(measured));
       }
       // `drop.in_place<T>(&value)` names the element type at the call, the way a

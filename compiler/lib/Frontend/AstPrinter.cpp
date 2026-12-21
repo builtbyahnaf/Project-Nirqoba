@@ -29,6 +29,12 @@ class Printer {
            << decl->type().to_string() << " @" << decl->name() << " = "
            << expression(decl->value()) << "\n";
     }
+    for (const StaticAssertDecl& assert_decl : program.static_asserts()) {
+      out_ << "  static_assert(";
+      if (assert_decl.condition) out_ << expression(*assert_decl.condition);
+      if (assert_decl.has_message) out_ << ", \"" << assert_decl.message << "\"";
+      out_ << ")\n";
+    }
     for (const auto& decl : program.classes()) {
       print_class(*decl);
     }
@@ -137,7 +143,9 @@ class Printer {
 
   void print_function(const FunctionDecl& function) {
     indent();
-    out_ << visibility_spelling(function.visibility()) << " function @" << function.name();
+    out_ << visibility_spelling(function.visibility());
+    if (function.is_comptime()) out_ << " comptime";
+    out_ << " function @" << function.name();
     // A generic declaration names its type variables and the bounds each one has
     // to satisfy; the body is only ever checked through an instance.
     if (function.is_generic()) {

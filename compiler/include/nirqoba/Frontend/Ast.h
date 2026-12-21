@@ -80,15 +80,38 @@ using ExprPtr = std::unique_ptr<Expr>;
 // Compile-time value folded by Sema for module-level `const` references so
 // lowering inlines the literal directly at each use site with no global storage.
 struct FoldedConstant {
-  enum class Kind { None, Int, Float, Bool, Char, String };
+  enum class Kind {
+    None,
+    Int,
+    Float,
+    Bool,
+    Char,
+    String,
+    Array,
+    Tuple,
+    Struct,
+    EnumVariant
+  };
   Kind kind = Kind::None;
   long long int_value = 0;
   double float_value = 0.0;
   bool bool_value = false;
   uint32_t char_value = 0;
   std::string string_value;
+  // Aggregate payloads. Arrays and tuples keep their elements in order; a
+  // struct keeps one entry per declared field in declaration order; an
+  // enum/ADT variant keeps its constructor payloads in order (empty for a
+  // unit variant) and names the variant and its tag.
+  std::vector<FoldedConstant> elements;
+  std::string type_name;
+  std::string variant_name;
+  int variant_tag = -1;
 
   bool is_valid() const { return kind != Kind::None; }
+  bool is_aggregate() const {
+    return kind == Kind::Array || kind == Kind::Tuple ||
+           kind == Kind::Struct || kind == Kind::EnumVariant;
+  }
 };
 
 // One binding introduced by a pattern, whether it is a top-level arm binding,
@@ -1515,6 +1538,10 @@ class FunctionDecl {
   // the keyword, and the parser's coroutine transform rewrites the body.
   bool is_async() const { return is_async_; }
   void set_async(bool async = true) { is_async_ = async; }
+  // A `comptime` function runs only during compilation: it is checked like an
+  // ordinary function, but lowering skips it and runtime calls are rejected.
+  bool is_comptime() const { return is_comptime_; }
+  void set_comptime(bool comptime = true) { is_comptime_ = comptime; }
   // The method a `Drop` implementation provides is the type's destructor. The
   // parser marks it from the impl header it was written under, and Sema keeps the
   // marking only once the signature has been checked, so lowering can rely on it
@@ -1538,6 +1565,7 @@ class FunctionDecl {
   bool variadic_ = false;
   CallingConvention calling_convention_ = CallingConvention::Default;
   bool is_async_ = false;
+  bool is_comptime_ = false;
   bool is_destructor_ = false;
   std::vector<std::string> type_parameters_;
   std::vector<TypeBound> bounds_;
@@ -1745,6 +1773,16 @@ class ImplDecl {
   std::vector<Type> target_arguments_;
 };
 
+// `static_assert(condition, "message");` written at module scope. The
+// condition is evaluated during compilation; the declaration itself produces
+// no run-time code.
+struct StaticAssertDecl {
+  ExprPtr condition;
+  std::string message;
+  bool has_message = false;
+  SourceLocation location;
+};
+
 class Program {
  public:
   const ModuleDecl* module_decl() const { return module_.get(); }
@@ -1777,6 +1815,11 @@ class Program {
 
   std::vector<std::unique_ptr<ConstDecl>>& consts() { return consts_; }
   const std::vector<std::unique_ptr<ConstDecl>>& consts() const { return consts_; }
+
+  std::vector<StaticAssertDecl>& static_asserts() { return static_asserts_; }
+  const std::vector<StaticAssertDecl>& static_asserts() const {
+    return static_asserts_;
+  }
 
   std::vector<std::unique_ptr<ClassDecl>>& classes() { return classes_; }
   const std::vector<std::unique_ptr<ClassDecl>>& classes() const { return classes_; }
@@ -1832,6 +1875,7 @@ class Program {
   std::vector<std::unique_ptr<FunctionDecl>> functions_;
   std::vector<std::unique_ptr<EnumDecl>> enums_;
   std::vector<std::unique_ptr<ConstDecl>> consts_;
+  std::vector<StaticAssertDecl> static_asserts_;
   std::vector<std::unique_ptr<ClassDecl>> classes_;
   std::vector<std::unique_ptr<TraitDecl>> traits_;
   std::vector<std::unique_ptr<InterfaceDecl>> interfaces_;

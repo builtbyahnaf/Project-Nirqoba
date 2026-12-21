@@ -62,7 +62,8 @@ class Parser {
   std::unique_ptr<FunctionDecl> parse_function(Visibility visibility = Visibility::Public,
                                                bool external = false,
                                                bool prototype = false,
-                                               bool member = false);
+                                               bool member = false,
+                                               bool comptime = false);
   Type parse_type_annotation();
 
   // Statements.

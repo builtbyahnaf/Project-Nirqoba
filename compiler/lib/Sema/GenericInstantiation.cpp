@@ -628,6 +628,7 @@ std::unique_ptr<FunctionDecl> instantiate_generic_function(
   // The copy is concrete: it declares no type variables and carries no bounds, so
   // every later stage treats it as a function somebody wrote by hand.
   instance->set_async(source.is_async());
+  instance->set_comptime(source.is_comptime());
   return instance;
 }
 
