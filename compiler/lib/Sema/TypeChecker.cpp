@@ -17622,6 +17622,17 @@ bool expr_mutates_variable(const std::string& name, const Expr& expr) {
   }
 }
 
+void append_pattern_binding_names(const Pattern& pattern,
+                                  std::vector<std::string>& out) {
+  std::vector<const PatternBinding*> bindings;
+  collect_pattern_binding_info(pattern, bindings);
+  for (const PatternBinding* binding : bindings) {
+    if (binding == nullptr || binding->name.empty() || binding->name == "_")
+      continue;
+    out.push_back(binding->name);
+  }
+}
+
 class ClosureBodyRewriter {
  public:
   ClosureBodyRewriter(const std::vector<ClosureExpr::Capture>& captures,
@@ -17722,9 +17733,13 @@ class ClosureBodyRewriter {
         // true edge. It shadows an outer capture of the same name there.
         std::vector<std::string> then_bindings;
         if (s.condition().kind() == Expr::Kind::Is) {
-          for (const SwitchPatternBinding& binding :
-               static_cast<const IsExpr&>(s.condition()).bindings())
-            then_bindings.push_back(binding.name);
+          const auto& is_test = static_cast<const IsExpr&>(s.condition());
+          if (is_test.pattern() != nullptr) {
+            append_pattern_binding_names(*is_test.pattern(), then_bindings);
+          } else {
+            for (const SwitchPatternBinding& binding : is_test.bindings())
+              then_bindings.push_back(binding.name);
+          }
         }
         rewrite_block_with_bindings(
             const_cast<BlockStmt&>(s.then_branch()), then_bindings);
@@ -17768,8 +17783,14 @@ class ClosureBodyRewriter {
         for (SwitchCase& arm : s.cases()) {
           if (arm.label) rewrite_expression(arm.label);
           scopes_.emplace_back();
-          for (const SwitchPatternBinding& b : arm.pattern_bindings)
-            scopes_.back().insert(b.name);
+          if (arm.pattern != nullptr) {
+            std::vector<std::string> names;
+            append_pattern_binding_names(*arm.pattern, names);
+            for (const std::string& name : names) scopes_.back().insert(name);
+          } else {
+            for (const SwitchPatternBinding& b : arm.pattern_bindings)
+              if (!b.name.empty() && b.name != "_") scopes_.back().insert(b.name);
+          }
           if (arm.body) rewrite_block(*arm.body);
           scopes_.pop_back();
         }
@@ -17866,9 +17887,15 @@ class ClosureBodyRewriter {
           // A pattern binding is visible to the arm's guard and body and
           // shadows a capture of the same name there.
           scopes_.emplace_back();
-          for (const MatchPatternBinding& binding : arm.pattern_bindings)
-            if (!binding.name.empty() && binding.name != "_")
-              scopes_.back().insert(binding.name);
+          if (arm.pattern != nullptr) {
+            std::vector<std::string> names;
+            append_pattern_binding_names(*arm.pattern, names);
+            for (const std::string& name : names) scopes_.back().insert(name);
+          } else {
+            for (const MatchPatternBinding& binding : arm.pattern_bindings)
+              if (!binding.name.empty() && binding.name != "_")
+                scopes_.back().insert(binding.name);
+          }
           if (arm.guard) rewrite_expression(arm.guard);
           if (arm.body) rewrite_expression(arm.body);
           scopes_.pop_back();
