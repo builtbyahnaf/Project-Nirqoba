@@ -1,0 +1,26 @@
+import limits;
+
+// Constants and comptime functions imported from another module participate
+// in compile-time evaluation in the importing module.
+const int CLAMPED_LOW = limits.clamp(-5);
+const int CLAMPED_HIGH = limits.clamp(250);
+const int CLAMPED_MID = limits.clamp(42);
+const int WEIGHTED = limits.WEIGHTS[2] * 10 + limits.weight_at(3);
+const int COMBINED = limits.TOTAL_WEIGHT + CLAMPED_MID;
+const int DOUBLE_ONE = limits.weight_at(1);
+
+static_assert(CLAMPED_LOW == 0 && CLAMPED_HIGH == limits.CEILING, "clamped constants");
+static_assert(limits.total_check() == 109, "module function sees module constant");
+static_assert(WEIGHTED == 42, "weighted table access");
+
+int function main() {
+    print(CLAMPED_LOW);
+    print(CLAMPED_HIGH);
+    print(CLAMPED_MID);
+    print(WEIGHTED);
+    print(COMBINED);
+    print(limits.CEILING);
+    print(limits.WEIGHTS[0]);
+    print(DOUBLE_ONE);
+    return 0;
+}

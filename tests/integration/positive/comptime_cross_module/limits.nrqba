@@ -1,0 +1,21 @@
+module limits;
+
+// Constants and comptime functions exported from a module can be evaluated by
+// importers and by each other.
+public const int CEILING = 100;
+public const int[4] WEIGHTS = [3, 1, 4, 1];
+public const int TOTAL_WEIGHT = WEIGHTS[0] + WEIGHTS[1] + WEIGHTS[2] + WEIGHTS[3];
+
+public comptime int function clamp(int value) {
+    if (value < 0) { return 0; }
+    if (value > CEILING) { return CEILING; }
+    return value;
+}
+
+public comptime int function weight_at(int index) {
+    return WEIGHTS[index] * 2;
+}
+
+public comptime int function total_check() {
+    return TOTAL_WEIGHT + 100;
+}
