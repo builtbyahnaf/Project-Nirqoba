@@ -839,3 +839,108 @@ TEST(TirTest, ReportsAnAggregateElementThatReferencesAnUndefinedValue) {
   ASSERT_FALSE(verify_tir_module(module, diag));
   ASSERT_TRUE(diag.has_errors());
 }
+
+TEST(TirTest, LowersNestedVariantPatternsWithTagTestsAndProjections) {
+  DiagnosticEngine diag;
+  SourceFile src("tir_nested_pattern.nrqba",
+                 "enum Option<T> { Some(T), None }\n"
+                 "int function main() {\n"
+                 "  let Option<Option<int>> nested = Option.Some(Option.Some(4));\n"
+                 "  return match nested {\n"
+                 "    Option.Some(Option.Some(int v)) => v,\n"
+                 "    Option.Some(Option.None) => 1,\n"
+                 "    Option.None => 0\n"
+                 "  };\n"
+                 "}");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+  const tir::Function* main_fn = find_function(*module, "main");
+  ASSERT_TRUE(main_fn != nullptr);
+  int tags = 0;
+  int projections = 0;
+  int branches = 0;
+  for (const tir::Op& op : main_fn->operations()) {
+    if (op.kind == tir::OpKind::AdtTag) ++tags;
+    if (op.kind == tir::OpKind::AdtProject) ++projections;
+    if (op.kind == tir::OpKind::BranchCond) ++branches;
+  }
+  ASSERT_TRUE(tags >= 2);
+  ASSERT_TRUE(projections >= 1);
+  ASSERT_TRUE(branches >= 1);
+}
+
+TEST(TirTest, LowersRangeOrAndGuardPatternsToBranchChains) {
+  DiagnosticEngine diag;
+  SourceFile src("tir_range_or_guard.nrqba",
+                 "int function classify(int n) {\n"
+                 "  switch (n) {\n"
+                 "    case 1..=3 | 7..=9: { return 1; }\n"
+                 "    case k if k > 10: { return 2; }\n"
+                 "    default: { return 0; }\n"
+                 "  }\n"
+                 "}\n"
+                 "int function main() { return classify(2); }");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+  const tir::Function* classify = find_function(*module, "classify");
+  ASSERT_TRUE(classify != nullptr);
+  int branches = 0;
+  bool saw_logical_chain = false;
+  for (const tir::Op& op : classify->operations()) {
+    if (op.kind == tir::OpKind::BranchCond) ++branches;
+    if (op.kind == tir::OpKind::Binary &&
+        (op.binary_op == tir::BinaryOp::LogicalAnd ||
+         op.binary_op == tir::BinaryOp::LogicalOr))
+      saw_logical_chain = true;
+  }
+  // Each range bound, OR alternative, and guard lowers to its own branch
+  // instead of materializing a logical-and/or binary operation.
+  ASSERT_TRUE(branches >= 4);
+  ASSERT_FALSE(saw_logical_chain);
+}
+
+TEST(TirTest, LowersOrPatternBindingsIntoSingleSharedSlot) {
+  DiagnosticEngine diag;
+  SourceFile src("tir_or_pattern_slot.nrqba",
+                 "int function pick(int n) {\n"
+                 "  return match n {\n"
+                 "    (k @ 1..=3) | (k @ 7..=9) => k,\n"
+                 "    _ => 0\n"
+                 "  };\n"
+                 "}\n"
+                 "int function main() { return pick(2); }");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+  const tir::Function* pick = find_function(*module, "pick");
+  ASSERT_TRUE(pick != nullptr);
+  int k_slots = 0;
+  for (const tir::Op& op : pick->operations()) {
+    if (op.kind == tir::OpKind::Alloca && op.slot_name == "k") ++k_slots;
+  }
+  // Both alternatives bind `k`; lowering allocates one slot shared by the OR.
+  ASSERT_EQ(k_slots, 1);
+}
