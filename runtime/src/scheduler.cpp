@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <thread>
@@ -51,6 +52,9 @@ enum ExecState : int32_t {
 struct TaskScope;
 struct TimeoutState;
 struct WaitGroup;
+struct TaskGroup;
+struct WorkDeque;
+struct WorkerPool;
 
 struct Task {
   std::atomic<uint32_t> refs{1};
@@ -63,6 +67,14 @@ struct Task {
   bool has_started = false;
 
   int32_t pool_kind = NRQ_TASK_POOL_CPU;
+  // Scheduling priority and queue membership, all guarded by `mutex`. The lock
+  // order is always deque mutex before task mutex; no path takes them the
+  // other way round.
+  int32_t priority = NRQ_TASK_PRIORITY_NORMAL;
+  WorkDeque* queued_in = nullptr;
+  int32_t queued_priority = -1;
+  // Groups watching this task: each entry holds one reference on the group.
+  std::vector<TaskGroup*> group_watchers;
   void* frame = nullptr;
   nrq_task_step_fn step_fn = nullptr;
   // The owning state's teardown, when the frame has any: it runs once when the
@@ -96,6 +108,30 @@ struct Task {
            state == TaskState::Cancelled;
   }
 };
+
+// A group of tasks sharing one join point. `refs` counts the creator's handle,
+// every task watcher registration, and every temporary walker; `tasks` holds
+// one reference to each still-pending member.
+struct TaskGroup {
+  std::atomic<int32_t> refs{1};
+  std::mutex mutex;
+  std::condition_variable cv;
+  std::vector<Task*> tasks;
+  int64_t pending = 0;
+  bool closing = false;
+};
+
+void notify_task_group(TaskGroup* group, Task* source, bool release_task_ref);
+
+void retain_task_group(TaskGroup* group) {
+  if (group) group->refs.fetch_add(1, std::memory_order_relaxed);
+}
+
+void release_task_group_ref(TaskGroup* group) {
+  if (group && group->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    delete group;
+  }
+}
 
 // One wait over several handles. `refs` counts the registrations that still
 // point at this group, so the group lives exactly as long as they do: neither a
@@ -179,12 +215,31 @@ void release_timeout_state(TimeoutState* state) {
   }
 }
 
-struct WorkerPool {
+// One scheduling queue with a lane per priority. A worker pops its own deque
+// from the back (LIFO: the most recently yielded work stays hot), thieves pop
+// from the front (FIFO: the oldest task is taken first), and the injector queue
+// feeds work pushed from outside the pool.
+struct WorkDeque {
   std::mutex mutex;
+  std::deque<Task*> queues[3];
+
+  bool empty_locked() const {
+    return queues[0].empty() && queues[1].empty() && queues[2].empty();
+  }
+};
+
+struct WorkerPool {
+  // `wait_mutex`, `work_seq`, and `cv` make idle workers sleep without polling:
+  // a pusher inserts into a deque, then bumps `work_seq` and signals under the
+  // mutex. A worker that finds nothing re-checks the queues under `wait_mutex`
+  // before sleeping, so a push racing the sleep cannot be lost.
+  std::mutex wait_mutex;
   std::condition_variable cv;
-  std::deque<Task*> queue;
+  uint64_t work_seq = 0;
+  std::atomic<bool> stopping{false};
+  std::vector<std::unique_ptr<WorkDeque>> deques;
+  WorkDeque inject;
   std::vector<std::thread> workers;
-  bool stopping = false;
 };
 
 struct Scheduler {
@@ -218,6 +273,8 @@ thread_local TaskScope* tls_current_scope = nullptr;
 thread_local int64_t tls_step_status = NRQ_TASK_STEP_COMPLETED;
 thread_local int64_t tls_last_scope_error = 0;
 thread_local bool tls_is_worker_thread = false;
+thread_local WorkerPool* tls_worker_pool = nullptr;
+thread_local WorkDeque* tls_worker_deque = nullptr;
 
 void retain_wait_group(WaitGroup* group) {
   if (group) group->refs.fetch_add(1, std::memory_order_relaxed);
@@ -240,11 +297,16 @@ void release_task(Task* task) {
     // A handle released without ever resolving cannot wake the waits registered
     // on it, so their registrations are dropped here rather than leaked.
     std::vector<WaitGroup*> groups;
+    std::vector<TaskGroup*> task_groups;
     {
       std::lock_guard<std::mutex> lock(task->mutex);
       groups.swap(task->group_waiters);
+      task_groups.swap(task->group_watchers);
     }
     for (WaitGroup* group : groups) release_wait_group(group);
+    // The task is being destroyed, so any group still watching it only has its
+    // bookkeeping dropped; no task reference is released here.
+    for (TaskGroup* group : task_groups) notify_task_group(group, task, false);
     if (task->frame) {
       // The machine's hoisted owning bindings are released before the bytes go:
       // the drop walk addresses them through the frame, so it has to run first.
@@ -316,18 +378,72 @@ void cancel_scope_tree(TaskScope* scope, int64_t error_code) {
   }
 }
 
+// Inserts a task into a deque. Lock order: deque mutex, then task mutex.
+void push_to_deque(WorkDeque& deque, Task* task) {
+  std::lock_guard<std::mutex> lock(deque.mutex);
+  int32_t priority = NRQ_TASK_PRIORITY_NORMAL;
+  {
+    std::lock_guard<std::mutex> task_lock(task->mutex);
+    priority = task->priority;
+    if (priority < NRQ_TASK_PRIORITY_LOW || priority > NRQ_TASK_PRIORITY_HIGH)
+      priority = NRQ_TASK_PRIORITY_NORMAL;
+    task->queued_in = &deque;
+    task->queued_priority = priority;
+  }
+  deque.queues[priority].push_back(task);
+}
+
+// Pops the highest-priority task from one deque. `from_back` selects LIFO for
+// the owning worker; thieves and the injector take the oldest task (FIFO).
+Task* pop_from_deque(WorkDeque& deque, bool from_back) {
+  std::lock_guard<std::mutex> lock(deque.mutex);
+  for (int32_t priority = NRQ_TASK_PRIORITY_HIGH; priority >= NRQ_TASK_PRIORITY_LOW;
+       --priority) {
+    auto& lane = deque.queues[priority];
+    if (lane.empty()) continue;
+    Task* task = from_back ? lane.back() : lane.front();
+    if (from_back) lane.pop_back();
+    else lane.pop_front();
+    std::lock_guard<std::mutex> task_lock(task->mutex);
+    if (task->queued_in == &deque) {
+      task->queued_in = nullptr;
+      task->queued_priority = -1;
+    }
+    return task;
+  }
+  return nullptr;
+}
+
+Task* try_take_from_pool(WorkerPool& pool, WorkDeque* own) {
+  if (own != nullptr) {
+    if (Task* task = pop_from_deque(*own, true)) return task;
+  }
+  for (auto& deque : pool.deques) {
+    if (deque.get() == own) continue;
+    if (Task* task = pop_from_deque(*deque, false)) return task;
+  }
+  return pop_from_deque(pool.inject, false);
+}
+
 void enqueue_task(Task* task) {
   Scheduler& sched = scheduler();
   WorkerPool& pool =
       (task->pool_kind == NRQ_TASK_POOL_IO) ? sched.io_pool : sched.cpu_pool;
+  WorkDeque* target =
+      (tls_worker_pool == &pool && tls_worker_deque != nullptr) ? tls_worker_deque
+                                                                : &pool.inject;
   {
-    std::lock_guard<std::mutex> lock(pool.mutex);
-    if (pool.stopping) {
+    // Holding `wait_mutex` while publishing closes the race with shutdown,
+    // which sets `stopping` under the same mutex before draining the queues.
+    // Lock order: wait_mutex, deque mutex, task mutex.
+    std::lock_guard<std::mutex> wait_lock(pool.wait_mutex);
+    if (pool.stopping.load(std::memory_order_relaxed)) {
       // During shutdown, release the queue reference instead of leaking.
       release_task(task);
       return;
     }
-    pool.queue.push_back(task);
+    push_to_deque(*target, task);
+    ++pool.work_seq;
   }
   pool.cv.notify_one();
 }
@@ -420,17 +536,41 @@ void notify_wait_group(WaitGroup* group, Task* source) {
   release_wait_group(group);
 }
 
+// Called once when a watched task finishes (release_task_ref true: drop the
+// reference the group held on it) or is destroyed without finishing (false).
+// The watcher registration's group reference is dropped last, after the group's
+// pending count has been published, so a concurrent `destroy` that wakes on
+// `pending == 0` cannot free the group while it is still being updated.
+void notify_task_group(TaskGroup* group, Task* source, bool release_task_ref) {
+  if (!group) return;
+  {
+    std::lock_guard<std::mutex> lock(group->mutex);
+    auto entry = std::find(group->tasks.begin(), group->tasks.end(), source);
+    if (entry != group->tasks.end()) group->tasks.erase(entry);
+    if (group->pending > 0) --group->pending;
+    if (group->pending == 0) group->cv.notify_all();
+  }
+  if (release_task_ref) release_task(source);
+  release_task_group_ref(group);
+}
+
 // Publishes a terminal state. Answers false when another thread already did, so
 // a resolver racing a cancellation can tell whether it is the one that won.
 bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
                  int64_t error_code) {
   std::vector<Task*> to_wake;
   std::vector<WaitGroup*> groups_to_notify;
+  std::vector<TaskGroup*> task_groups_to_notify;
   TaskScope* scope = nullptr;
   WaitGroup* parked = nullptr;
   {
     std::lock_guard<std::mutex> lock(task->mutex);
     if (task->is_terminal()) return false;
+    // Hold a temporary reference for the duration of this call: group
+    // notifications and the scope's child reference below can both drop their
+    // own reference, and the bookkeeping after the state is published still
+    // needs the task to stay alive.
+    retain_task(task);
     // Account for the finishing task before publishing it as terminal. A
     // synchronous waiter observes `is_terminal()` (directly, or through the
     // condition variable) and may read the active count as soon as it wakes,
@@ -445,6 +585,7 @@ bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
     task->exec_state.store(ExecIdle, std::memory_order_release);
     to_wake.swap(task->waiters);
     groups_to_notify.swap(task->group_waiters);
+    task_groups_to_notify.swap(task->group_watchers);
     parked = task->parked_group;
     task->parked_group = nullptr;
     scope = task->parent_scope;
@@ -463,6 +604,9 @@ bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
   }
   for (WaitGroup* group : groups_to_notify) {
     notify_wait_group(group, task);
+  }
+  for (TaskGroup* group : task_groups_to_notify) {
+    notify_task_group(group, task, true);
   }
 
   // The scope tracks this child only until it finishes. Dropping the entry here,
@@ -497,6 +641,8 @@ bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
   }
   // Last use of `task`: the scope's reference may be the one that frees it.
   if (release_scope_child) release_task(task);
+  // Drop the temporary reference taken at the top of this call.
+  release_task(task);
   return true;
 }
 
@@ -618,41 +764,48 @@ void execute_task_step(Task* task) {
 
 bool try_help_one_cpu_task() {
   Scheduler& sched = scheduler();
-  Task* task = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(sched.cpu_pool.mutex);
-    if (!sched.cpu_pool.queue.empty()) {
-      task = sched.cpu_pool.queue.front();
-      sched.cpu_pool.queue.pop_front();
-    }
-  }
+  WorkDeque* cpu_own =
+      (tls_worker_pool == &sched.cpu_pool) ? tls_worker_deque : nullptr;
+  Task* task = try_take_from_pool(sched.cpu_pool, cpu_own);
   if (!task) {
-    std::lock_guard<std::mutex> lock(sched.io_pool.mutex);
-    if (!sched.io_pool.queue.empty()) {
-      task = sched.io_pool.queue.front();
-      sched.io_pool.queue.pop_front();
-    }
+    WorkDeque* io_own =
+        (tls_worker_pool == &sched.io_pool) ? tls_worker_deque : nullptr;
+    task = try_take_from_pool(sched.io_pool, io_own);
   }
   if (!task) return false;
   execute_task_step(task);
   return true;
 }
 
-void worker_loop(WorkerPool* pool) {
+void worker_loop(WorkerPool* pool, WorkDeque* own) {
+  tls_worker_pool = pool;
+  tls_worker_deque = own;
   tls_is_worker_thread = true;
   for (;;) {
-    Task* task = nullptr;
-    {
-      std::unique_lock<std::mutex> lock(pool->mutex);
-      pool->cv.wait(lock, [&] { return pool->stopping || !pool->queue.empty(); });
-      if (pool->stopping && pool->queue.empty()) break;
-      if (!pool->queue.empty()) {
-        task = pool->queue.front();
-        pool->queue.pop_front();
-      }
+    Task* task = try_take_from_pool(*pool, own);
+    if (task) {
+      execute_task_step(task);
+      continue;
     }
-    if (task) execute_task_step(task);
+    std::unique_lock<std::mutex> lock(pool->wait_mutex);
+    const uint64_t seen = pool->work_seq;
+    // Re-check under the wait mutex before sleeping: a pusher inserts first and
+    // bumps `work_seq` under this same mutex afterwards, so either we see its
+    // work here or its bump makes the predicate true.
+    task = try_take_from_pool(*pool, own);
+    if (task) {
+      lock.unlock();
+      execute_task_step(task);
+      continue;
+    }
+    if (pool->stopping.load(std::memory_order_relaxed)) break;
+    pool->cv.wait(lock, [&] {
+      return pool->stopping.load(std::memory_order_relaxed) ||
+             pool->work_seq != seen;
+    });
   }
+  tls_worker_deque = nullptr;
+  tls_worker_pool = nullptr;
   tls_is_worker_thread = false;
 }
 
@@ -756,27 +909,29 @@ void ensure_scheduler_initialized() {
   sched.active_io_workers = io_count;
 
   {
-    std::lock_guard<std::mutex> l(sched.cpu_pool.mutex);
-    sched.cpu_pool.stopping = false;
-  }
-  {
-    std::lock_guard<std::mutex> l(sched.io_pool.mutex);
-    sched.io_pool.stopping = false;
-  }
-  {
     std::lock_guard<std::mutex> l(sched.timer_mutex);
     sched.timer_stopping = false;
   }
 
-  sched.cpu_pool.workers.reserve(static_cast<size_t>(cpu_count));
-  for (int64_t i = 0; i < cpu_count; ++i) {
-    sched.cpu_pool.workers.emplace_back(worker_loop, &sched.cpu_pool);
-  }
-
-  sched.io_pool.workers.reserve(static_cast<size_t>(io_count));
-  for (int64_t i = 0; i < io_count; ++i) {
-    sched.io_pool.workers.emplace_back(worker_loop, &sched.io_pool);
-  }
+  auto start_pool = [](WorkerPool& pool, int64_t count) {
+    {
+      std::lock_guard<std::mutex> lock(pool.wait_mutex);
+      pool.stopping.store(false, std::memory_order_relaxed);
+      pool.work_seq = 0;
+      pool.deques.clear();
+      pool.deques.reserve(static_cast<size_t>(count));
+      for (int64_t i = 0; i < count; ++i) {
+        pool.deques.push_back(std::make_unique<WorkDeque>());
+      }
+    }
+    pool.workers.reserve(static_cast<size_t>(count));
+    for (int64_t i = 0; i < count; ++i) {
+      pool.workers.emplace_back(worker_loop, &pool,
+                                pool.deques[static_cast<size_t>(i)].get());
+    }
+  };
+  start_pool(sched.cpu_pool, cpu_count);
+  start_pool(sched.io_pool, io_count);
 
   sched.timer_thread = std::thread(timer_reactor_loop);
   sched.initialized.store(true, std::memory_order_release);
@@ -914,48 +1069,55 @@ void shutdown_scheduler(bool wait) noexcept {
     sched.timer_thread.detach();
   }
 
-  {
-    std::lock_guard<std::mutex> lock(sched.cpu_pool.mutex);
-    sched.cpu_pool.stopping = true;
-  }
-  sched.cpu_pool.cv.notify_all();
-
-  {
-    std::lock_guard<std::mutex> lock(sched.io_pool.mutex);
-    sched.io_pool.stopping = true;
-  }
-  sched.io_pool.cv.notify_all();
-
-  for (std::thread& worker : sched.cpu_pool.workers) {
-    if (wait && worker.joinable()) worker.join();
-    else if (worker.joinable()) worker.detach();
-  }
-  sched.cpu_pool.workers.clear();
-
-  for (std::thread& worker : sched.io_pool.workers) {
-    if (wait && worker.joinable()) worker.join();
-    else if (worker.joinable()) worker.detach();
-  }
-  sched.io_pool.workers.clear();
-
-  // Drain any unexecuted queued tasks so no frames leak.
-  {
-    std::lock_guard<std::mutex> lock(sched.cpu_pool.mutex);
-    while (!sched.cpu_pool.queue.empty()) {
-      Task* leftover = sched.cpu_pool.queue.front();
-      sched.cpu_pool.queue.pop_front();
-      finish_task(leftover, TaskState::Cancelled, 0, 0);
-      release_task(leftover);
+  auto stop_pool = [wait](WorkerPool& pool) {
+    {
+      std::lock_guard<std::mutex> lock(pool.wait_mutex);
+      pool.stopping.store(true, std::memory_order_release);
     }
-  }
-  {
-    std::lock_guard<std::mutex> lock(sched.io_pool.mutex);
-    while (!sched.io_pool.queue.empty()) {
-      Task* leftover = sched.io_pool.queue.front();
-      sched.io_pool.queue.pop_front();
-      finish_task(leftover, TaskState::Cancelled, 0, 0);
-      release_task(leftover);
+    pool.cv.notify_all();
+    for (std::thread& worker : pool.workers) {
+      if (wait && worker.joinable()) worker.join();
+      else if (worker.joinable()) worker.detach();
     }
+    pool.workers.clear();
+  };
+  stop_pool(sched.cpu_pool);
+  stop_pool(sched.io_pool);
+
+  // Drain any unexecuted queued tasks so no frames leak. On the terminating
+  // path detached workers may still hold references into the deques, so the
+  // process exit leaves them to the OS instead of tearing memory down under a
+  // running thread.
+  if (wait) {
+    auto cancel_leftovers = [](WorkerPool& pool) {
+      std::vector<Task*> leftovers;
+      {
+        std::lock_guard<std::mutex> wait_lock(pool.wait_mutex);
+        auto drain = [&](WorkDeque& deque) {
+          std::lock_guard<std::mutex> lock(deque.mutex);
+          for (int32_t priority = 0; priority < 3; ++priority) {
+            for (Task* task : deque.queues[priority]) {
+              std::lock_guard<std::mutex> task_lock(task->mutex);
+              if (task->queued_in == &deque) {
+                task->queued_in = nullptr;
+                task->queued_priority = -1;
+              }
+              leftovers.push_back(task);
+            }
+            deque.queues[priority].clear();
+          }
+        };
+        for (auto& deque : pool.deques) drain(*deque);
+        drain(pool.inject);
+        pool.deques.clear();
+      }
+      for (Task* leftover : leftovers) {
+        finish_task(leftover, TaskState::Cancelled, 0, 0);
+        release_task(leftover);
+      }
+    };
+    cancel_leftovers(sched.cpu_pool);
+    cancel_leftovers(sched.io_pool);
   }
 
   sched.active_cpu_workers = 0;
@@ -1008,14 +1170,22 @@ void nrq_scheduler_shutdown(void) {
   nirq::runtime::shutdown_scheduler(true);
 }
 
+static int32_t check_priority(int32_t priority, const char* who) {
+  if (priority < NRQ_TASK_PRIORITY_LOW || priority > NRQ_TASK_PRIORITY_HIGH)
+    nrq_runtime_fatal(who);
+  return priority;
+}
+
 static void* spawn_task(const void* initial_frame, size_t frame_size,
                        nrq_task_step_fn step_fn,
-                       nrq_task_frame_drop_fn frame_drop, int32_t pool_kind) {
+                       nrq_task_frame_drop_fn frame_drop, int32_t pool_kind,
+                       int32_t priority = NRQ_TASK_PRIORITY_NORMAL) {
   if (!step_fn) nrq_runtime_fatal("nrq_task_spawn received a null step function");
   ensure_scheduler_initialized();
 
   Task* task = new Task();
   task->pool_kind = (pool_kind == NRQ_TASK_POOL_IO) ? NRQ_TASK_POOL_IO : NRQ_TASK_POOL_CPU;
+  task->priority = priority;
   task->step_fn = step_fn;
   task->frame_drop = frame_drop;
   if (frame_size > 0) {
@@ -1051,8 +1221,152 @@ void* nrq_task_spawn_owning(const void* initial_frame, size_t frame_size,
   return spawn_task(initial_frame, frame_size, step_fn, frame_drop, pool_kind);
 }
 
+void* nrq_task_spawn_priority(const void* initial_frame, size_t frame_size,
+                              nrq_task_step_fn step_fn, int32_t pool_kind,
+                              int32_t priority) {
+  check_priority(priority, "nrq_task_spawn_priority received an invalid priority");
+  return spawn_task(initial_frame, frame_size, step_fn, nullptr, pool_kind,
+                    priority);
+}
+
 void nrq_task_release(void* handle) {
   release_task(static_cast<Task*>(handle));
+}
+
+int32_t nrq_task_set_priority(void* handle, int32_t priority) {
+  check_priority(priority, "nrq_task_set_priority received an invalid priority");
+  Task* task = static_cast<Task*>(handle);
+  if (!task) return NRQ_TASK_PRIORITY_NORMAL;
+  WorkDeque* deque = nullptr;
+  int32_t previous = NRQ_TASK_PRIORITY_NORMAL;
+  {
+    std::lock_guard<std::mutex> lock(task->mutex);
+    previous = task->priority;
+    task->priority = priority;
+    deque = task->queued_in;
+    if (deque == nullptr) return previous;
+  }
+  // Move the queued task between lanes under the deque lock. The task might
+  // have been popped while this thread waited for that lock; re-checking
+  // `queued_in` under the task lock catches that so a running task is never
+  // inserted a second time.
+  std::lock_guard<std::mutex> deque_lock(deque->mutex);
+  std::lock_guard<std::mutex> task_lock(task->mutex);
+  if (task->queued_in != deque) return previous;
+  const int32_t from = task->queued_priority;
+  if (from == priority) return previous;
+  if (from >= NRQ_TASK_PRIORITY_LOW && from <= NRQ_TASK_PRIORITY_HIGH) {
+    auto& lane = deque->queues[from];
+    auto entry = std::find(lane.begin(), lane.end(), task);
+    if (entry != lane.end()) lane.erase(entry);
+  }
+  deque->queues[priority].push_back(task);
+  task->queued_priority = priority;
+  return previous;
+}
+
+int32_t nrq_task_priority(void* handle) {
+  Task* task = static_cast<Task*>(handle);
+  if (!task) return NRQ_TASK_PRIORITY_NORMAL;
+  std::lock_guard<std::mutex> lock(task->mutex);
+  return task->priority;
+}
+
+int32_t nrq_task_set_current_priority(int32_t priority) {
+  check_priority(priority, "nrq_task_set_current_priority received an invalid priority");
+  Task* current = tls_current_task;
+  if (!current) return NRQ_TASK_PRIORITY_NORMAL;
+  return nrq_task_set_priority(static_cast<void*>(current), priority);
+}
+
+void* nrq_task_group_create(void) {
+  try {
+    return static_cast<void*>(new TaskGroup());
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+int32_t nrq_task_group_add(void* raw_group, void* handle) {
+  TaskGroup* group = static_cast<TaskGroup*>(raw_group);
+  Task* task = static_cast<Task*>(handle);
+  if (!group || !task) return 0;
+  std::lock_guard<std::mutex> group_lock(group->mutex);
+  if (group->closing) return 0;
+  std::lock_guard<std::mutex> task_lock(task->mutex);
+  if (task->is_terminal()) return 0;
+  if (std::find(task->group_watchers.begin(), task->group_watchers.end(), group) !=
+      task->group_watchers.end()) {
+    return 1;
+  }
+  retain_task(task);
+  retain_task_group(group);
+  task->group_watchers.push_back(group);
+  group->tasks.push_back(task);
+  ++group->pending;
+  return 1;
+}
+
+int32_t nrq_task_group_wait(void* raw_group) {
+  TaskGroup* group = static_cast<TaskGroup*>(raw_group);
+  if (!group) return 0;
+  if (tls_is_worker_thread) {
+    for (;;) {
+      {
+        std::lock_guard<std::mutex> lock(group->mutex);
+        if (group->pending == 0) break;
+      }
+      if (!try_help_one_cpu_task()) {
+        std::unique_lock<std::mutex> lock(group->mutex);
+        group->cv.wait_for(lock, std::chrono::milliseconds(1),
+                           [&] { return group->pending == 0; });
+      }
+    }
+  } else {
+    std::unique_lock<std::mutex> lock(group->mutex);
+    group->cv.wait(lock, [&] { return group->pending == 0; });
+  }
+  return 0;
+}
+
+void nrq_task_group_cancel(void* raw_group) {
+  TaskGroup* group = static_cast<TaskGroup*>(raw_group);
+  if (!group) return;
+  std::vector<Task*> members;
+  {
+    std::lock_guard<std::mutex> lock(group->mutex);
+    members.reserve(group->tasks.size());
+    for (Task* task : group->tasks) {
+      retain_task(task);
+      members.push_back(task);
+    }
+  }
+  for (Task* task : members) {
+    nrq_task_cancel(static_cast<void*>(task));
+    release_task(task);
+  }
+}
+
+int64_t nrq_task_group_count(void* raw_group) {
+  TaskGroup* group = static_cast<TaskGroup*>(raw_group);
+  if (!group) return 0;
+  std::lock_guard<std::mutex> lock(group->mutex);
+  return group->pending;
+}
+
+void nrq_task_group_destroy(void* raw_group) {
+  TaskGroup* group = static_cast<TaskGroup*>(raw_group);
+  if (!group) return;
+  {
+    std::lock_guard<std::mutex> lock(group->mutex);
+    if (group->closing) return;
+    group->closing = true;
+  }
+  nrq_task_group_cancel(group);
+  nrq_task_group_wait(group);
+  // The creator's reference is dropped last; watcher registrations hold their
+  // own references until their task finishes notifying.
+  release_task_group_ref(group);
 }
 
 void* nrq_task_pending(void) {

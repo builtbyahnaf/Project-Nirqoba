@@ -27,6 +27,15 @@ extern "C" {
 #define NRQ_TASK_POOL_CPU 0
 #define NRQ_TASK_POOL_IO  1
 
+// Scheduling priorities: lower numbers are lower priority. Every deque has one
+// lane per level and workers always pick the highest non-empty lane first; a
+// worker's own lane is LIFO, stolen work is FIFO (the oldest task goes first).
+// A priority change on a queued task moves it between lanes under the deque
+// lock; on a running or suspended task it takes effect on its next enqueue.
+#define NRQ_TASK_PRIORITY_LOW    0
+#define NRQ_TASK_PRIORITY_NORMAL 1
+#define NRQ_TASK_PRIORITY_HIGH   2
+
 typedef int64_t (*nrq_task_step_fn)(void* frame);
 // Runs the frame's CDMM field teardown walk when the task is destroyed,
 // before the frame's memory goes. A frame generated for an `async` function
@@ -51,7 +60,34 @@ void* nrq_task_spawn(const void* initial_frame, size_t frame_size,
 void* nrq_task_spawn_owning(const void* initial_frame, size_t frame_size,
                            nrq_task_step_fn step_fn,
                            nrq_task_frame_drop_fn frame_drop, int32_t pool_kind);
+// Spawn with an explicit initial priority (LOW/NORMAL/HIGH). An out-of-range
+// priority is a runtime fatal error.
+void* nrq_task_spawn_priority(const void* initial_frame, size_t frame_size,
+                              nrq_task_step_fn step_fn, int32_t pool_kind,
+                              int32_t priority);
 void nrq_task_release(void* handle);
+
+// Priority of a task handle (NORMAL for an unknown handle). Setting the
+// priority answers the previous one; an out-of-range value is a runtime fatal.
+int32_t nrq_task_set_priority(void* handle, int32_t priority);
+int32_t nrq_task_priority(void* handle);
+// Sets the priority of the coroutine task executing on this thread; answers the
+// previous priority, or NORMAL outside a coroutine.
+int32_t nrq_task_set_current_priority(int32_t priority);
+
+// Task groups: a join point over a dynamic set of tasks. A group holds one
+// reference to every task added while it is still active, and counts it as
+// pending until it reaches a terminal state. `wait` blocks on a condition
+// variable (worker threads help run queued work instead of blocking the pool);
+// `cancel` cancels every still-pending member; `destroy` cancels and waits for
+// pending members, then releases the group. Adding a task that already finished
+// is allowed and does not make it pending again.
+void* nrq_task_group_create(void);
+int32_t nrq_task_group_add(void* group, void* handle);
+int32_t nrq_task_group_wait(void* group);
+void nrq_task_group_cancel(void* group);
+int64_t nrq_task_group_count(void* group);
+void nrq_task_group_destroy(void* group);
 
 // Non-blocking timer / async I/O tasks backed by the I/O reactor.
 void* nrq_task_sleep(int64_t milliseconds);
