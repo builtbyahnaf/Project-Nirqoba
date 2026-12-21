@@ -77,7 +77,9 @@ limitations section below.
   build/test procedures; add platform CI or documented local commands; run the
   unit suite, integration suite (including `std_io_api`, `std_io_redirect`,
   `std_process_run`, `std_process_api`), and memory-model suite on each claimed
-  platform. None of the Linux/macOS checks have been run here.
+  platform. As of Micro-Phase 6 none of the Linux/macOS checks had been run;
+  Linux networking/TLS was validated later in Micro-Phase 8 as recorded above,
+  and macOS remains unvalidated.
 
 **Affected public APIs:** `io.write_stdout`, `io.write_stderr`,
 `process.Command` (`new`, `arg`, `args`, `working_directory`,

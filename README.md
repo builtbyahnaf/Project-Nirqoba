@@ -227,10 +227,10 @@ Project-Nirqoba/
 │   ├── include/nirqoba/     # Public compiler headers
 │   └── lib/                 # Frontend, Sema, TIR, Lowering, Backend (LLVMEmitter, ObjectEmitter), Driver, CLI
 ├── runtime/                 # Native C++20 runtime library (nirqoba_runtime / nirqoba_runtime_debug)
-│   ├── include/             # Public runtime headers (gc.h, allocator.h, env.h, fs_ops.h, scheduler.h, version.h)
-│   └── src/                 # Windows I/O, allocators, generational GC, TLABs, coroutine scheduler
+│   ├── include/nirqoba/runtime/ # Public headers (gc.h, allocator.h, io.h, process.h, net.h, thread.h, sync.h, atomic.h, future.h, cancel.h, readonly.h, scheduler.h, version.h, ...)
+│   └── src/                 # Platform I/O and POSIX/Linux backends, allocators, generational GC, TLABs, coroutine/thread/sync/atomic/future/cancel runtime, work-stealing scheduler, readonly handle runtime
 ├── lib/                     # Nirqoba libraries (.nrqba modules)
-│   ├── std/                 # env, file, fs, glob, hash, io, json, toml, text_codec, archive, compression, math, math3d, option, path, process, random, result, string, terminal, time, collections/, image/, font/
+│   ├── std/                 # env, file, fs, glob, hash, io, json, toml, text_codec, archive, compression, math, math3d, option, path, process, random, result, string, terminal, time, net, tls, url, http, collections/, image/, font/
 │   ├── sqlite/              # Opt-in SQLite persistence (Database, Statement)
 │   ├── audio/               # Opt-in polyphonic game audio (AudioEngine, Sound)
 │   ├── win32/               # Native Win32 windowing, GDI PixelBuffer, QPC Timer, audio, win32_vulkan bridge
@@ -285,7 +285,7 @@ Project-Nirqoba/
 # Build compiler and runtime in RelWithDebInfo
 .\scripts\build.ps1 -Configuration RelWithDebInfo
 
-# Run all 801 C++ unit tests and 1,186 integration & memory-model tests
+# Run all 801 C++ unit tests and 1,186 integration & memory-model tests (2 PGO skips expected on this toolchain)
 .\scripts\test.ps1 -Configuration RelWithDebInfo
 ```
 
