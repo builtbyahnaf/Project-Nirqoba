@@ -309,3 +309,40 @@ not modified, no Linux validation is claimed, and macOS remains unsupported.
   pattern-matched.
 - **Platform validation:** only Windows x64 was validated for this phase; no
   Linux or macOS pattern-matching validation is claimed.
+
+## Compile-time programming and evaluation (Micro-Phase 12) limitations
+
+**Status:** implemented and validated on Windows x64 in `1.039-beta`; see
+`docs/comptime.md` and `benchmarks/comptime/`. Linux and concurrency work was
+not modified, no Linux validation is claimed, and macOS remains unsupported.
+
+- **Restricted compile-time statements:** `comptime` functions do not yet
+  support `match`, `switch`, `goto`, `defer`, `async`, `attempt`,
+  method/indirect calls, or resource-managing constructs. Use the supported
+  `if`/loop/direct-call subset.
+- **No generic comptime functions:** generic `comptime` templates are rejected
+  during compile-time evaluation with a focused diagnostic. Concrete
+  non-generic `comptime` functions can still take and return aggregate values.
+- **String ownership edge:** Sema string concatenation yields `string_owned`,
+  so a `comptime` function cannot assign or return a concatenated string as
+  static `string`; module-level static string constants can still fold string
+  concatenation expressions.
+- **Static assertion scope:** a statement-level `static_assert` inside a
+  runtime function cannot inspect runtime locals; conditions and messages must
+  be compile-time constants. Runtime aggregate equality remains rejected by
+  MLIR lowering, while compile-time structural equality works.
+- **Value-type boundary:** compile-time values exclude `string_owned`,
+  pointers, borrowed views, tasks, channels and resource-owning aggregates.
+  Folded values create no runtime ownership obligations; runtime-owned values
+  beside them keep ordinary HMMM/CDMM lifetimes.
+- **Length folding limits:** fixed-array fields have no runtime `.length`
+  member, and runtime `.length` on a folded string constant is not folded to a
+  literal in TIR. Assign the length to a module-level `const int` when a
+  compile-time constant is needed.
+- **Bounded evaluation:** infinite loops normally hit the 100,000-expression
+  limit before the 200,000-step limit; both limits, the 64-call depth limit and
+  the 1,024-element aggregate limit are enforced per evaluation to prevent
+  compiler hangs or exhaustion. No host I/O, time, randomness, process,
+  filesystem or network access is available at compile time.
+- **Platform validation:** only Windows x64 was validated for this phase; no
+  Linux or macOS compile-time-programming validation is claimed.
