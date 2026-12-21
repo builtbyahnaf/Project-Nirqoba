@@ -1,0 +1,29 @@
+// A generic impl block may implement a generic interface template with an
+// argument drawn from its own type parameter. The interface instance is
+// specialized for the concrete target (`Box<int>` implements `Into<int>`).
+interface Into<T> {
+    T function into(T fallback);
+}
+
+struct Box<T> {
+    T value;
+}
+
+impl<T> Into<T> for Box<T> {
+    T function into(T fallback) {
+        return self.value;
+    }
+}
+
+int function read(Into<int> value) {
+    return value.into(0);
+}
+
+int function main() {
+    let Box<int> first = Box<int> { value: 7 };
+    print(first.into(0));
+    print(read(first));
+    let Box<int> second = Box<int> { value: 9 };
+    print(read(second));
+    return 0;
+}

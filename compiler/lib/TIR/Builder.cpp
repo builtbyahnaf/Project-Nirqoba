@@ -5,6 +5,7 @@
 // drift apart.
 #include "nirqoba/Lowering/DataLayout.h"
 
+#include <algorithm>
 #include <functional>
 #include <utility>
 
@@ -8674,6 +8675,56 @@ void TirBuilder::register_interface_catalog(const Program& program) {
     }
     impl_vtables_[impl->interface_name() + " for " + impl->target_name()] =
         std::move(symbols);
+  }
+  // Clones of generic impl blocks (`impl<T> Sized for Box<T>`) have no ImplDecl
+  // of their own: Sema records each clone as an ImplMethodLink once the concrete
+  // target exists. Every group the AST loop did not already register gets a
+  // vtable too, so an instance can still be used through an interface value.
+  struct CloneImplGroup {
+    std::string interface_name;
+    std::string target_name;
+    std::unordered_map<std::string, std::string> symbols;
+  };
+  std::vector<std::string> clone_order;
+  std::unordered_map<std::string, CloneImplGroup> clone_groups;
+  for (const Program::ImplMethodLink& link : program.impl_methods()) {
+    if (link.declaration == nullptr) continue;
+    const std::string key = link.interface_name + " for " + link.target_name;
+    if (impl_vtables_.count(key) != 0) continue;
+    auto inserted = clone_groups.emplace(
+        key, CloneImplGroup{link.interface_name, link.target_name, {}});
+    if (inserted.second) clone_order.push_back(key);
+    inserted.first->second.symbols[link.method_name] =
+        link.declaration->has_link_symbol()
+            ? link.declaration->link_symbol()
+            : qualified_symbol(link.declaration->name());
+  }
+  for (const std::string& key : clone_order) {
+    const CloneImplGroup& group = clone_groups[key];
+    auto order = interface_methods_.find(group.interface_name);
+    if (order == interface_methods_.end()) {
+      const std::size_t lt = group.interface_name.find('<');
+      if (lt != std::string::npos)
+        order = interface_methods_.find(group.interface_name.substr(0, lt));
+    }
+    std::vector<std::string> method_names;
+    if (order != interface_methods_.end()) {
+      method_names = order->second;
+    } else {
+      for (const auto& entry : group.symbols)
+        method_names.push_back(entry.first);
+      std::sort(method_names.begin(), method_names.end());
+    }
+    std::vector<std::string> symbols;
+    for (const std::string& method : method_names) {
+      const auto found = group.symbols.find(method);
+      symbols.push_back(found != group.symbols.end() ? found->second : "");
+    }
+    impl_vtables_[key] = symbols;
+    if (!symbol_prefix_.empty() && group.target_name.find('.') == std::string::npos) {
+      impl_vtables_[group.interface_name + " for " + symbol_prefix_ + "." +
+                    group.target_name] = std::move(symbols);
+    }
   }
   // `impl Drop for T` is the only route to a user destructor. The symbol a type's
   // binding runs is recorded as the module that declared the body emits it, so a

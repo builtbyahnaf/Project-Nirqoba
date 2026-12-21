@@ -1,0 +1,19 @@
+// A generic impl must supply exactly the number of arguments its interface
+// template declares.
+interface Into<T> {
+    T function into();
+}
+
+struct Box<T> {
+    T value;
+}
+
+impl<T> Into<T, T> for Box<T> {
+    T function into() {
+        return self.value;
+    }
+}
+
+int function main() {
+    return 0;
+}

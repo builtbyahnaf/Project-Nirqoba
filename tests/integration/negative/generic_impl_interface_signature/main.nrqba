@@ -1,0 +1,20 @@
+// A specialized generic impl method must match the specialized interface
+// method's parameter types.
+interface Pick<T> {
+    T function pick(T value);
+}
+
+struct Box<T> {
+    T value;
+}
+
+impl<T> Pick<T> for Box<T> {
+    T function pick(bool value) {
+        return self.value;
+    }
+}
+
+int function main() {
+    let Box<int> box = Box<int> { value: 1 };
+    return box.pick(0);
+}

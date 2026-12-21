@@ -144,8 +144,15 @@ struct GenericEnumInfo {
 // is read; each concrete `Container<S>` the program asks for gets its own clone of
 // every method, checked against the concrete target.
 struct GenericImplInfo {
+  // The interface the block implements. For a plain interface this is its name;
+  // for a template (`impl<T> Into<T> for Box<T>`) it is the template's base and
+  // `interface_arguments` holds the arguments written at the block, substituted
+  // for each concrete target.
   std::string interface_name;
+  bool interface_is_template = false;
+  std::vector<Type> interface_arguments;
   std::string target_name;
+  bool target_is_enum = false;
   std::vector<std::string> type_parameters;
   std::vector<TypeBound> bounds;
   std::vector<const FunctionDecl*> methods;
@@ -821,6 +828,7 @@ class TypeChecker {
   // struct instances the program asked for, in the order they appeared. The
   // instance list is the work queue for per-target method cloning.
   std::unordered_map<std::string, GenericImplInfo> generic_impls_;
+  std::unordered_set<std::string> reported_duplicate_generic_impls_;
   std::unordered_set<std::string> instantiated_generic_impl_targets_;
   std::vector<std::tuple<std::string, std::string, std::vector<Type>>>
       instantiated_generic_structs_;

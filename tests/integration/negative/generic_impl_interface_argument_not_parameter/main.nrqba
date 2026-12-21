@@ -1,0 +1,20 @@
+// The interface argument of a generic impl is specialized per target, so it
+// must be built from the block's own type parameters.
+interface Into<T> {
+    T function into();
+}
+
+struct Box<T> {
+    T value;
+}
+
+impl<T> Into<int> for Box<T> {
+    int function into() {
+        return self.value;
+    }
+}
+
+int function main() {
+    let Box<int> box = Box<int> { value: 1 };
+    return box.into();
+}

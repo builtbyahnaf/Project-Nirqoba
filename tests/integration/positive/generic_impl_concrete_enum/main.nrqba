@@ -1,0 +1,30 @@
+// An enum with payload variants is a concrete aggregate too: an impl block can
+// provide an interface for it, callers can invoke the method directly, and the
+// enum value can stand in for the interface.
+interface Named {
+    int function name_id();
+}
+
+enum Shape {
+    Circle(int),
+    Point
+}
+
+impl Named for Shape {
+    int function name_id() {
+        return 42;
+    }
+}
+
+int function identify(Named value) {
+    return value.name_id();
+}
+
+int function main() {
+    let Shape shape = Shape.Circle(3);
+    print(shape.name_id());
+    print(identify(shape));
+    let Shape point = Shape.Point;
+    print(identify(point));
+    return 0;
+}

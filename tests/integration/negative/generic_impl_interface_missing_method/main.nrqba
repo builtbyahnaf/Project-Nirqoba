@@ -1,0 +1,20 @@
+// Cloning a generic impl does not waive the interface's completeness rule.
+interface Pair<T> {
+    T function first();
+    T function second();
+}
+
+struct Box<T> {
+    T value;
+}
+
+impl<T> Pair<T> for Box<T> {
+    T function first() {
+        return self.value;
+    }
+}
+
+int function main() {
+    let Box<int> box = Box<int> { value: 1 };
+    return box.first();
+}

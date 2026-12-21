@@ -901,3 +901,112 @@ TEST(SemaTest, CompoundAndAggregateBounds) {
     ASSERT_TRUE(reported);
   }
 }
+
+TEST(SemaTest, GenericImplInterfaceTemplatesAndEnumTargets) {
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "interface Into<T> { T function into(T fallback); }\n"
+        "interface Sized { int function size(); }\n"
+        "struct Box<T> { T value; }\n"
+        "enum Maybe<T> { Some(T), None }\n"
+        "impl<T> Into<T> for Box<T> {\n"
+        "  T function into(T fallback) { return self.value; }\n"
+        "}\n"
+        "impl<T> Sized for Maybe<T> {\n"
+        "  int function size() { return 3; }\n"
+        "}\n"
+        "impl<T> Into<T> for Maybe<T> {\n"
+        "  T function into(T fallback) {\n"
+        "    switch (*self) {\n"
+        "      case Maybe.Some(v): { return v; }\n"
+        "      case Maybe.None: { return fallback; }\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+        "int function read(Into<int> value) { return value.into(0); }\n"
+        "int function measure(Sized value) { return value.size(); }\n"
+        "int function main() {\n"
+        "  let Box<int> box = Box<int> { value: 7 };\n"
+        "  let Maybe<int> some = Maybe.Some(5);\n"
+        "  return box.into(0) + read(box) + some.size() + measure(some) +\n"
+        "         some.into(0);\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_TRUE(checker.check(*prog));
+    ASSERT_FALSE(diag.has_errors());
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "interface Into<T> { T function into(); }\n"
+        "struct Box<T> { T value; }\n"
+        "impl<T> Into<int> for Box<T> {\n"
+        "  int function into() { return self.value; }\n"
+        "}\n"
+        "int function main() { return 0; }",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    bool reported = false;
+    for (const auto& d : diag.diagnostics()) {
+      if (d.message.find(
+              "names an interface argument that is not built from the block's "
+              "type parameters") != std::string::npos)
+        reported = true;
+    }
+    ASSERT_TRUE(reported);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "interface Pair<T> { T function first(); T function second(); }\n"
+        "struct Box<T> { T value; }\n"
+        "impl<T> Pair<T> for Box<T> {\n"
+        "  T function first() { return self.value; }\n"
+        "}\n"
+        "int function main() {\n"
+        "  let Box<int> box = Box<int> { value: 1 };\n"
+        "  return box.first();\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    bool reported = false;
+    for (const auto& d : diag.diagnostics()) {
+      if (d.message.find("is incomplete: it does not implement 'second'") !=
+          std::string::npos)
+        reported = true;
+    }
+    ASSERT_TRUE(reported);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "interface Pick<T> { T function pick(T value); }\n"
+        "struct Box<T> { T value; }\n"
+        "impl<T> Pick<T> for Box<T> {\n"
+        "  T function pick(bool value) { return self.value; }\n"
+        "}\n"
+        "int function main() {\n"
+        "  let Box<int> box = Box<int> { value: 1 };\n"
+        "  return box.pick(0);\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    bool reported = false;
+    for (const auto& d : diag.diagnostics()) {
+      if (d.message.find(
+              "parameter 1 of 'pick' is 'bool', but the interface declares "
+              "'int'") != std::string::npos)
+        reported = true;
+    }
+    ASSERT_TRUE(reported);
+  }
+}

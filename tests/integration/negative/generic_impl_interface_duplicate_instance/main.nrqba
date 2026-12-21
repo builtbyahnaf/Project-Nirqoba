@@ -1,0 +1,27 @@
+// Two generic impl templates can specialize to the same concrete interface
+// instance. The collision is reported once instead of one silently winning.
+interface One<T> {
+    T function one();
+}
+
+struct Box<T, U> {
+    T first;
+    U second;
+}
+
+impl<T, U> One<T> for Box<T, U> {
+    T function one() {
+        return self.first;
+    }
+}
+
+impl<T, U> One<U> for Box<T, U> {
+    U function one() {
+        return self.second;
+    }
+}
+
+int function main() {
+    let Box<int, int> box = Box<int, int> { first: 1, second: 2 };
+    return box.one();
+}

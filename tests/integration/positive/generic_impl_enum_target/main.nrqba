@@ -1,0 +1,49 @@
+// Generic impl blocks also target generic enums. Both a plain interface and an
+// interface template specialize for `Maybe<int>`, and the enum value coerces to
+// either interface value at a call site.
+interface Sized {
+    int function size();
+}
+
+interface Into<T> {
+    T function into(T fallback);
+}
+
+enum Maybe<T> {
+    Some(T),
+    None
+}
+
+impl<T> Sized for Maybe<T> {
+    int function size() {
+        return 3;
+    }
+}
+
+impl<T> Into<T> for Maybe<T> {
+    T function into(T fallback) {
+        switch (*self) {
+            case Maybe.Some(v): { return v; }
+            case Maybe.None: { return fallback; }
+        }
+    }
+}
+
+int function measure(Sized value) {
+    return value.size();
+}
+
+int function read(Into<int> value) {
+    return value.into(0);
+}
+
+int function main() {
+    let Maybe<int> some = Maybe.Some(7);
+    let Maybe<int> none = Maybe.None;
+    print(some.size());
+    print(measure(some));
+    print(some.into(0));
+    print(none.into(9));
+    print(read(some));
+    return 0;
+}

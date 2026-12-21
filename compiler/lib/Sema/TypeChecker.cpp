@@ -966,10 +966,13 @@ bool TypeChecker::interface_accepts(const Type& expected, const Type& actual) co
   // interface too, and the interface becomes the pointer's owner.
   Type entity = actual;
   if (entity.is_pointer() && !entity.is_c_function_pointer() &&
-      entity.element_type().is_struct())
+      (entity.element_type().is_struct() || entity.element_type().is_adt()))
     entity = entity.element_type();
-  if (!entity.is_struct()) return false;
-  return impls_.count(wanted->name + " for " + entity.struct_name()) != 0;
+  if (!entity.is_struct() && !entity.is_adt() && !entity.is_enum())
+    return false;
+  const std::string target = entity.is_struct() ? entity.struct_name()
+                                                : entity.to_string();
+  return impls_.count(wanted->name + " for " + target) != 0;
 }
 
 void TypeChecker::register_interfaces(Program& program) {
@@ -1071,33 +1074,108 @@ const FunctionDecl* TypeChecker::find_destructor(
 
 void TypeChecker::register_generic_impl(const ImplDecl& impl, Program& program) {
   (void)program;
+  // `impl<T> Into<T> for Box<T>` names an interface template, not a declared
+  // interface. The arguments are written in terms of the block's own parameters
+  // and are specialized for each concrete target when the block is cloned.
   const InterfaceInfo* iface = find_interface(impl.interface_name());
-  if (iface == nullptr) {
+  bool interface_is_template = false;
+  std::string interface_display;
+  if (iface != nullptr) {
+    interface_display = iface->name;
+  } else if (!impl.interface_arguments().empty()) {
+    const std::string base = impl.interface_base_name();
+    const auto templ = interface_templates_.find(base);
+    if (templ != interface_templates_.end()) {
+      if (templ->second.type_parameters.size() !=
+          impl.interface_arguments().size()) {
+        diagnostics_.error(
+            diag::kTypeMismatch, impl.location(),
+            "interface '" + base + "' expects " +
+                to_string(templ->second.type_parameters.size()) +
+                " type argument(s), found " +
+                to_string(impl.interface_arguments().size()));
+        return;
+      }
+      interface_is_template = true;
+      interface_display = base;
+    } else if (const InterfaceInfo* concrete =
+                   instantiate_interface(Type::generic_type(
+                       base, impl.interface_arguments()))) {
+      iface = concrete;
+      interface_display = concrete->name;
+    }
+  }
+  if (iface == nullptr && !interface_is_template) {
     diagnostics_.error(diag::kUndefinedName, impl.location(),
                        "unknown interface '" + impl.interface_name() + "'");
     return;
   }
   const GenericStructInfo* target = find_generic_struct(impl.target_name());
-  if (target == nullptr) {
+  const GenericEnumInfo* enum_target =
+      target == nullptr ? find_generic_enum(impl.target_name()) : nullptr;
+  if (target == nullptr && enum_target == nullptr) {
     if (find_struct(impl.target_name()) != nullptr) {
       diagnostics_.error(diag::kTypeMismatch, impl.location(),
                          "'" + impl.target_name() + "' is not generic; 'impl<...> " +
-                             iface->name + " for " + impl.target_name() +
+                             interface_display + " for " + impl.target_name() +
                              "' names type parameters the target does not use");
       return;
     }
     diagnostics_.error(diag::kUndefinedName, impl.location(),
                        "unknown type '" + impl.target_name() + "' in 'impl " +
-                           iface->name + " for " + impl.target_name() + "<...>'");
+                           interface_display + " for " + impl.target_name() + "<...>'");
     return;
   }
-  if (impl.type_parameters().size() != target->type_parameters.size()) {
+  const std::vector<std::string>& target_parameters =
+      target != nullptr ? target->type_parameters : enum_target->type_parameters;
+  const std::string& declared_target_name =
+      target != nullptr ? target->name : enum_target->name;
+  if (impl.type_parameters().size() != target_parameters.size()) {
     diagnostics_.error(diag::kTypeMismatch, impl.location(),
-                       "'impl<...> " + iface->name + " for " + impl.target_name() +
+                       "'impl<...> " + interface_display + " for " +
+                           impl.target_name() +
                            "' has to introduce one type parameter per type parameter "
-                           "of '" + target->name + "', which declares " +
-                           to_string(target->type_parameters.size()));
+                           "of '" + declared_target_name + "', which declares " +
+                           to_string(target_parameters.size()));
     return;
+  }
+  if (interface_is_template) {
+    // Interface arguments are specialized per target, so each must be built
+    // from the block's type parameters rather than naming an unrelated type.
+    auto mentions_only_parameters = [&](const Type& argument,
+                                        auto& self) -> bool {
+      if (argument.is_struct() && !argument.has_type_arguments() &&
+          argument.struct_fields().empty()) {
+        return std::find(impl.type_parameters().begin(),
+                         impl.type_parameters().end(),
+                         argument.struct_name()) != impl.type_parameters().end();
+      }
+      if (argument.has_type_arguments()) {
+        for (const Type& nested : argument.type_arguments())
+          if (!self(nested, self)) return false;
+        return true;
+      }
+      if (argument.is_pointer() || argument.is_array() ||
+          argument.is_dynamic_array() || argument.is_owned_array() ||
+          argument.is_owned_pointer() || argument.is_shared_pointer() ||
+          argument.is_readonly_reference()) {
+        return self(argument.element_type(), self);
+      }
+      return false;
+    };
+    bool valid_arguments = true;
+    for (const Type& argument : impl.interface_arguments()) {
+      if (!mentions_only_parameters(argument, mentions_only_parameters)) {
+        diagnostics_.error(
+            diag::kTypeMismatch, impl.location(),
+            "'impl<...> " + impl.interface_name() + " for " +
+                impl.target_name() +
+                "' names an interface argument that is not built from the block's "
+                "type parameters: '" + argument.to_string() + "'");
+        valid_arguments = false;
+      }
+    }
+    if (!valid_arguments) return;
   }
   // The target's arguments have to be the block's own parameters: `impl<T> Drop
   // for Registry<T>` is a template, `impl<T> Drop for Registry<int>` would be a
@@ -1110,18 +1188,18 @@ void TypeChecker::register_generic_impl(const ImplDecl& impl, Program& program) 
     }
     if (!is_parameter) {
       diagnostics_.error(diag::kTypeMismatch, impl.location(),
-                         "'impl<...> " + iface->name + " for " +
+                         "'impl<...> " + interface_display + " for " +
                              impl.target_name() +
                              "' has to be written against its own type "
                              "parameters, not '" + argument.to_string() + "'");
       return;
     }
   }
-  const std::string key = iface->name + " for " + impl.target_name();
+  const std::string key = impl.interface_name() + " for " + impl.target_name();
   if (generic_impls_.count(key) != 0 || impls_.count(key) != 0) {
     diagnostics_.error(diag::kDuplicateName, impl.location(),
                        "'" + impl.target_name() + "' already implements '" +
-                           iface->name + "'");
+                           interface_display + "'");
     return;
   }
 
@@ -1129,8 +1207,12 @@ void TypeChecker::register_generic_impl(const ImplDecl& impl, Program& program) 
                            impl.bounds(), impl.location());
 
   GenericImplInfo info;
-  info.interface_name = iface->name;
+  info.interface_name = interface_display;
+  info.interface_is_template = interface_is_template;
+  if (interface_is_template)
+    info.interface_arguments = impl.interface_arguments();
   info.target_name = impl.target_name();
+  info.target_is_enum = enum_target != nullptr;
   info.type_parameters = impl.type_parameters();
   info.bounds = impl.bounds();
   info.location = impl.location();
@@ -1139,7 +1221,7 @@ void TypeChecker::register_generic_impl(const ImplDecl& impl, Program& program) 
   for (const std::unique_ptr<FunctionDecl>& method : impl.methods())
     if (method) info.methods.push_back(method.get());
 
-  if (is_drop_interface(iface->name)) {
+  if (is_drop_interface(info.interface_name)) {
     // The template's destructor is checked for shape once here so the diagnostic
     // names the block, not a machine-generated clone.
     const FunctionDecl* body = nullptr;
@@ -1196,14 +1278,21 @@ void TypeChecker::check_impls(Program& program) {
       continue;
     }
     const StructInfo* target_info = find_struct(impl->target_name());
-    if (target_info == nullptr) {
+    const AdtInfo* adt_target =
+        target_info == nullptr ? find_adt(impl->target_name()) : nullptr;
+    if (target_info == nullptr && adt_target == nullptr) {
       diagnostics_.error(diag::kUndefinedName, impl->location(),
                          "unknown type '" + impl->target_name() +
                              "' in 'impl " + iface->name + " for " +
                              impl->target_name() + "'");
       continue;
     }
-    const std::string target_canonical = canonical_struct_name(*target_info);
+    const std::string target_canonical =
+        target_info != nullptr ? canonical_struct_name(*target_info)
+                               : adt_target->name;
+    const std::string target_module = target_info != nullptr
+                                          ? target_info->module_name
+                                          : adt_target->module_name;
     const std::string key = iface->name + " for " + target_canonical;
     if (impls_.count(key) != 0) {
       diagnostics_.error(diag::kDuplicateName, impl->location(),
@@ -1251,8 +1340,7 @@ void TypeChecker::check_impls(Program& program) {
         const_cast<FunctionDecl&>(body).mark_destructor();
         destructors_[target_canonical] = &body;
         if (target_canonical != impl->target_name() &&
-            (target_info->module_name.empty() ||
-             target_info->module_name == entry_module_)) {
+            (target_module.empty() || target_module == entry_module_)) {
           destructors_[impl->target_name()] = &body;
         }
       }
@@ -1276,8 +1364,8 @@ void TypeChecker::check_impls(Program& program) {
       }
       impls_[key] = info;
       ClassInfo& owner = classes_[target_canonical];
-      owner.name = target_info->name;
-      if (owner.module_name.empty()) owner.module_name = target_info->module_name;
+      owner.name = impl->target_name();
+      if (owner.module_name.empty()) owner.module_name = target_module;
       for (const auto& entry : impls_[key].methods)
         owner.methods[entry.first] = entry.second;
       continue;
@@ -1342,10 +1430,11 @@ void TypeChecker::check_impls(Program& program) {
 
     impls_[key] = info;
     // The methods are also the type's own: `circle.area()` resolves statically to
-    // the same body the vtable entry points at.
+    // the same body the vtable entry points at. For an enum target this table is
+    // what `check_adt_method_call` consults after the built-in variant helpers.
     ClassInfo& owner = classes_[target_canonical];
-    owner.name = target_info->name;
-    if (owner.module_name.empty()) owner.module_name = target_info->module_name;
+    owner.name = impl->target_name();
+    if (owner.module_name.empty()) owner.module_name = target_module;
     for (const auto& entry : impls_[key].methods)
       owner.methods[entry.first] = entry.second;
   }
@@ -1859,14 +1948,20 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
   // public: Sema enforces the visibility where the call is resolved.
   const Type owner = receiver_type.is_pointer() ? receiver_type.element_type()
                                                 : receiver_type;
+  const std::string owner_name =
+      owner.is_struct() ? owner.struct_name()
+      : owner.is_adt()  ? owner.adt_name()
+                        : owner.to_string();
   const ClassInfo* declaring =
-      owner.is_struct() ? find_class(owner.struct_name()) : nullptr;
+      owner.is_struct() ? find_class(owner.struct_name())
+      : owner.is_adt()  ? find_class(owner.adt_name())
+                        : nullptr;
   if (declaring != nullptr &&
       !member_visible_to(declaring->module_name, method.visibility(),
                           checked_module_)) {
     diagnostics_.error(diag::kPrivateAccessViolation, call.location(),
                        "method '" + call.callee() + "' of '" +
-                           owner.struct_name() + "' is private");
+                           owner_name + "' is private");
     for (const ExprPtr& argument : call.arguments())
       check_expression(const_cast<Expr&>(*argument));
     return Type::error();
@@ -1894,7 +1989,7 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
   if (actual != expected) {
     diagnostics_.error(diag::kPrintArity, call.location(),
                        "method '" + call.callee() + "' of '" +
-                           owner.struct_name() + "' takes " +
+                           owner_name + "' takes " +
                            std::to_string(expected) + " argument" +
                            (expected == 1 ? "" : "s") + ", found " +
                            std::to_string(actual));
@@ -2000,6 +2095,7 @@ bool TypeChecker::check(Program& program) {
   template_instantiation_counts_.clear();
   reported_unbounded_templates_.clear();
   generic_impls_.clear();
+  reported_duplicate_generic_impls_.clear();
   instantiated_generic_impl_targets_.clear();
   instantiated_generic_structs_.clear();
   pending_generic_impl_methods_.clear();
@@ -2339,6 +2435,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   template_instantiation_counts_.clear();
   reported_unbounded_templates_.clear();
   generic_impls_.clear();
+  reported_duplicate_generic_impls_.clear();
   instantiated_generic_impl_targets_.clear();
   instantiated_generic_structs_.clear();
   pending_generic_impl_methods_.clear();
@@ -10251,6 +10348,9 @@ Type TypeChecker::instantiate_generic_enum(const GenericEnumInfo& info,
       }
       return Type::adt_type(canonical, {}, canonical_base, type_args);
     }
+    // The enum may have been built before its impl templates were cataloged;
+    // ask for the clones again the way the struct path does.
+    instantiate_generic_impls(info.name, canonical, type_args);
     return Type::adt_type(canonical, existing->variants, canonical_base, type_args);
   }
 
@@ -10303,6 +10403,8 @@ Type TypeChecker::instantiate_generic_enum(const GenericEnumInfo& info,
 
   vector<AdtVariant> variants = inst.variants;
   adts_.emplace(canonical, move(inst));
+  // `impl<T> Sized for Maybe<T>` clones its methods for this concrete target.
+  instantiate_generic_impls(info.name, canonical, type_args);
   return Type::adt_type(canonical, move(variants), canonical_base, type_args);
 }
 
@@ -11049,6 +11151,9 @@ void TypeChecker::flush_generic_worklist(Program* fallback) {
   for (int pass = 0; pass < kMaxFlushPasses; ++pass) {
     flush_pending_closures(fallback);
     flush_pending_generics(fallback);
+    // Impl clones are queued by both struct and enum instantiation, so they are
+    // drained even when the program never asked for a generic struct.
+    flush_generic_impl_instances();
     while (next_struct < instantiated_generic_structs_.size()) {
       const auto entry = instantiated_generic_structs_[next_struct++];
       instantiate_generic_impls(std::get<0>(entry), std::get<1>(entry),
@@ -11057,6 +11162,7 @@ void TypeChecker::flush_generic_worklist(Program* fallback) {
     }
     if (pending_closure_functions_.empty() &&
         pending_generic_functions_.empty() &&
+        pending_generic_impl_methods_.empty() &&
         next_struct >= instantiated_generic_structs_.size()) {
       return;
     }
@@ -11108,24 +11214,64 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
     TypeSubstitution substitution;
     for (size_t i = 0; i < info.type_parameters.size() && i < type_args.size(); ++i)
       substitution.emplace(info.type_parameters[i], type_args[i]);
-    const bool destructor_block = is_drop_interface(info.interface_name);
-    const std::string impl_key = info.interface_name + " for " + canonical;
-    auto cataloged = impls_.find(impl_key);
-    if (cataloged == impls_.end()) {
-      ImplInfo entry;
-      entry.interface_name = info.interface_name;
-      entry.target_name = canonical;
-      cataloged = impls_.emplace(impl_key, std::move(entry)).first;
+    // A generic interface template is specialized for this target: `impl<T>
+    // Into<T> for Box<T>` supplies `Into<int>` to `Box<int>`. The instance has
+    // to exist before the interface's method shapes or a fat pointer can name it.
+    std::string concrete_interface = info.interface_name;
+    std::vector<Type> concrete_interface_arguments;
+    if (info.interface_is_template) {
+      for (const Type& argument : info.interface_arguments) {
+        Type substituted = substitute_type_variables(argument, substitution);
+        const std::string saved_module = current_module_;
+        if (!info.module_name.empty()) current_module_ = info.module_name;
+        substituted = resolve_aggregate_type(substituted);
+        current_module_ = saved_module;
+        concrete_interface_arguments.push_back(substituted);
+      }
+      const InterfaceInfo* specialized = instantiate_interface(
+          Type::generic_type(info.interface_name, concrete_interface_arguments));
+      if (specialized == nullptr) {
+        diagnostics_.error(
+            diag::kTypeMismatch, info.location,
+            "cannot instantiate interface template '" + info.interface_name +
+                "' for concrete target '" + canonical + "'");
+        continue;
+      }
+      concrete_interface = specialized->name;
     }
+    const bool destructor_block = is_drop_interface(concrete_interface);
+    const std::string impl_key = concrete_interface + " for " + canonical;
+    if (impls_.count(impl_key) != 0) {
+      // Two templates can collapse to the same concrete implementation (or a
+      // template can collide with a hand-written impl). One impl per pair wins.
+      const std::string duplicate_key = impl_key + "|" + info.interface_name;
+      if (reported_duplicate_generic_impls_.insert(duplicate_key).second) {
+        diagnostics_.error(diag::kDuplicateName, info.location,
+                           "'" + canonical + "' already implements '" +
+                               concrete_interface + "'");
+      }
+      continue;
+    }
+    ImplInfo entry;
+    entry.interface_name = concrete_interface;
+    entry.target_name = canonical;
+    auto cataloged = impls_.emplace(impl_key, std::move(entry)).first;
     const std::string target_base =
         canonical.find('<') == std::string::npos
             ? canonical
             : canonical.substr(0, canonical.find('<'));
+    std::vector<Type> symbol_arguments = type_args;
+    if (info.interface_is_template) {
+      symbol_arguments.insert(symbol_arguments.end(),
+                              concrete_interface_arguments.begin(),
+                              concrete_interface_arguments.end());
+    }
     for (const FunctionDecl* source : info.methods) {
       if (source == nullptr) continue;
       const std::string instance_name =
           target_base + "_" + info.interface_name + "_" + source->name();
-      const std::string symbol = mangle_generic_symbol(instance_name, type_args);
+      const std::string symbol =
+          mangle_generic_symbol(instance_name, symbol_arguments);
       std::unique_ptr<FunctionDecl> instance =
           instantiate_generic_function(*source, symbol, substitution);
       if (!instance) continue;
@@ -11136,7 +11282,9 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
       if (!instance->parameters().empty()) {
         Parameter& self = instance->parameters().front();
         self.name = "self";
-        self.type = Type::pointer_type(Type::struct_type(canonical));
+        self.type = Type::pointer_type(
+            info.target_is_enum ? Type::adt_type(canonical)
+                                : Type::struct_type(canonical));
         self.borrowed = true;
         self.mutable_borrow = true;
       }
@@ -11161,11 +11309,11 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
       }
       if (info.program != nullptr) {
         info.program->impl_methods().push_back(Program::ImplMethodLink{
-            info.interface_name, canonical, source->name(), instance.get()});
+            concrete_interface, canonical, source->name(), instance.get()});
       }
       PendingGenericImplMethod pending;
       pending.declaration = std::move(instance);
-      pending.interface_name = info.interface_name;
+      pending.interface_name = concrete_interface;
       pending.receiver = canonical;
       pending.symbol = symbol;
       pending.instance_name = instance_name;
@@ -11173,6 +11321,79 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
       pending.program = info.program;
       pending.is_destructor = destructor_block;
       pending_generic_impl_methods_.push_back(std::move(pending));
+    }
+    // Generic impl blocks are not visited by `check_impls`; each specialization
+    // is checked here against the interface it claims to implement, including
+    // missing and extra methods, before its target can be used through it.
+    if (!destructor_block) {
+      const InterfaceInfo* concrete = find_interface(concrete_interface);
+      const auto implemented_entry = impls_.find(impl_key);
+      if (concrete != nullptr && implemented_entry != impls_.end() &&
+          !concrete->operator_trait) {
+        const auto& implemented_methods = implemented_entry->second.methods;
+        for (const FunctionDecl* signature : concrete->methods) {
+          const auto implemented = implemented_methods.find(signature->name());
+          if (implemented == implemented_methods.end()) {
+            std::string expected_list;
+            for (const FunctionDecl* method : concrete->methods) {
+              if (!expected_list.empty()) expected_list += ", ";
+              expected_list += method->name();
+            }
+            diagnostics_.error(
+                diag::kTypeMismatch, info.location,
+                "'impl " + concrete_interface + " for " + canonical +
+                    "' is incomplete: it does not implement '" +
+                    signature->name() + "'. The interface declares: " +
+                    expected_list);
+            continue;
+          }
+          const FunctionDecl& body = *implemented->second;
+          const std::string& method_name = implemented->first;
+          const Type want_return =
+              resolve_aggregate_type(signature->return_type());
+          const Type got_return = resolve_aggregate_type(body.return_type());
+          if (want_return != got_return) {
+            diagnostics_.error(
+                diag::kTypeMismatch, body.location(),
+                "'" + method_name + "' implements '" + signature->name() +
+                    "' as returning '" + got_return.to_string() +
+                    "', but the interface declares '" + want_return.to_string() +
+                    "'");
+          }
+          const std::vector<Parameter>& want = signature->parameters();
+          const std::vector<Parameter>& got = body.parameters();
+          if (got.empty() || want.size() + 1 != got.size()) {
+            const std::size_t got_args = got.empty() ? 0 : got.size() - 1;
+            diagnostics_.error(
+                diag::kPrintArity, body.location(),
+                "'" + method_name + "' takes " + std::to_string(got_args) +
+                    " argument" + (got_args == 1 ? "" : "s") + ", but '" +
+                    signature->name() + "' declares " +
+                    std::to_string(want.size()));
+            continue;
+          }
+          for (std::size_t i = 0; i < want.size(); ++i) {
+            const Type want_type = resolve_aggregate_type(want[i].type);
+            const Type got_type = resolve_aggregate_type(got[i + 1].type);
+            if (want_type != got_type) {
+              diagnostics_.error(
+                  diag::kTypeMismatch, got[i + 1].location,
+                  "parameter " + std::to_string(i + 1) + " of '" +
+                      method_name + "' is '" + got_type.to_string() +
+                      "', but the interface declares '" + want_type.to_string() +
+                      "'");
+            }
+          }
+        }
+        for (const auto& method_entry : implemented_methods) {
+          if (concrete->method_index.count(method_entry.first) == 0) {
+            diagnostics_.error(
+                diag::kUndefinedName, method_entry.second->location(),
+                "'" + method_entry.first + "' is not a method of interface '" +
+                    concrete_interface + "'");
+          }
+        }
+      }
     }
   }
 }
@@ -12914,6 +13135,14 @@ Type TypeChecker::check_adt_method_call(CallExpr& call,
     return expected;
   }
 
+  // A method an `impl` block provides for this enum (including a clone of a
+  // generic impl such as `impl<T> Sized for Maybe<T>`) resolves statically here,
+  // after the language's built-in variant helpers.
+  if (const ClassInfo* owner = find_class(adt_info->name)) {
+    const auto method = owner->methods.find(member);
+    if (method != owner->methods.end())
+      return check_method_call(call, receiver_type, *method->second);
+  }
   for (const ExprPtr& arg : call.arguments())
     check_expression(const_cast<Expr&>(*arg));
   diagnostics_.error(diag::kUndefinedName, call.location(),
@@ -13058,8 +13287,13 @@ Type TypeChecker::check_call(CallExpr& call) {
     if (call.receiver()->kind() == Expr::Kind::Name) {
       const std::string& type_name =
           static_cast<const NameExpr&>(*call.receiver()).name();
-      if (find_class(type_name) != nullptr ||
-          find_generic_struct(type_name) != nullptr)
+      // An enum's impl methods make the enum a ClassInfo too; `Shape.Circle(3)`
+      // is still a variant constructor, not a static method call.
+      const bool enum_type_name = find_adt(type_name) != nullptr ||
+                                  find_enum(type_name) != nullptr;
+      if (!enum_type_name &&
+          (find_class(type_name) != nullptr ||
+           find_generic_struct(type_name) != nullptr))
         return check_static_call(call, type_name);
     } else if (call.receiver()->kind() == Expr::Kind::MemberAccess) {
       const auto& ma = static_cast<const MemberAccessExpr&>(*call.receiver());
@@ -13865,8 +14099,11 @@ Type TypeChecker::check_call(CallExpr& call) {
     const std::string member = call.callee().substr(dot + 1);
     // `Box<int>::new()` or `bank.Account.new()` reaches here as one dotted
     // name, with the class on the left of the dot rather than an instance.
-    if (find_class(receiver) != nullptr ||
-        find_generic_struct(receiver) != nullptr)
+    const bool enum_receiver_name = find_adt(receiver) != nullptr ||
+                                    find_enum(receiver) != nullptr;
+    if (!enum_receiver_name &&
+        (find_class(receiver) != nullptr ||
+         find_generic_struct(receiver) != nullptr))
       return check_static_call(call, receiver);
     // Chained member call on a variable or `self`, such as `self.rng.next_double()`
     // or `game.world.rng.range(0, 10)`. The parser flattens dotted callables into a
