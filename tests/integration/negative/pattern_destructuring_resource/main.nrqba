@@ -1,0 +1,9 @@
+struct Box {
+    string_owned text;
+    int n;
+}
+int function take(Box box) {
+    let Box { n, .. } = box;
+    return n;
+}
+int function main() { return 0; }

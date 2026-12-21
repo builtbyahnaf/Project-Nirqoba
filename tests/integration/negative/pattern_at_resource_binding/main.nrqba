@@ -1,0 +1,11 @@
+enum Holder {
+    Item(string_owned),
+    Empty
+}
+int function consume(Holder h) {
+    return match h {
+        whole @ Holder.Item(text) => 0,
+        Holder.Empty => 1
+    };
+}
+int function main() { return 0; }

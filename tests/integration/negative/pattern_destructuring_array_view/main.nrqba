@@ -1,0 +1,5 @@
+int function read(borrow array_view<int> view) {
+    let [a, b] = view;
+    return a + b;
+}
+int function main() { return 0; }

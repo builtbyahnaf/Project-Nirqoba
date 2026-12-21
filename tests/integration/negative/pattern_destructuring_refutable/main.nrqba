@@ -1,0 +1,5 @@
+int function main() {
+    let (1, y) = (1, 2);
+    print(y);
+    return 0;
+}

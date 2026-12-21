@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "destructuring patterns are irrefutable; this pattern can fail to match its value"
+}

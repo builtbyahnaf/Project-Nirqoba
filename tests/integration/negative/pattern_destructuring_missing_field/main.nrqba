@@ -1,0 +1,10 @@
+struct Point {
+    int x;
+    int y;
+}
+int function main() {
+    let Point p = Point { x: 1, y: 2 };
+    let Point { x } = p;
+    print(x);
+    return 0;
+}
