@@ -36,7 +36,6 @@ add_executable(nirqoba_unit_tests
   unit/gc_isolation_test.cpp
   unit/gc_slot_index_test.cpp
   unit/slot_index_test.cpp
-  unit/allocator_test.cpp
   unit/cdmm_arena_test.cpp
   unit/cdmm_pool_test.cpp
   unit/cdmm_coexistence_test.cpp
@@ -47,8 +46,6 @@ add_executable(nirqoba_unit_tests
   unit/gc_inline_tlab_test.cpp
   unit/cdmm_layout_test.cpp
   unit/alloc_plan_property_test.cpp
-  unit/file_test.cpp
-  unit/mapping_test.cpp
   unit/sync_test.cpp
   unit/channel_test.cpp
   unit/async_sync_test.cpp
@@ -61,21 +58,14 @@ add_executable(nirqoba_unit_tests
   unit/mlir_pipeline_test.cpp
   unit/temporary_artifact_test.cpp
   unit/runtime_args_test.cpp
-  unit/io_test.cpp
   unit/net_test.cpp
   unit/runtime_buffers_test.cpp
-  unit/runtime_shutdown_test.cpp
   unit/scheduler_test.cpp
   unit/cli_test.cpp
   unit/optimization_test.cpp
   unit/target_test.cpp
   unit/fs_dir_test.cpp
   unit/file_unicode_test.cpp
-  unit/fs_system_test.cpp
-  unit/fs_stream_test.cpp
-  unit/glob_test.cpp
-  unit/env_test.cpp
-  unit/process_test.cpp
   unit/time_wallclock_test.cpp
   unit/sqlite_shim_test.cpp
   unit/image_shim_test.cpp
@@ -84,10 +74,22 @@ add_executable(nirqoba_unit_tests
 )
 
 if(WIN32)
-  target_sources(nirqoba_unit_tests PRIVATE unit/socket_test.cpp)
+  target_sources(nirqoba_unit_tests PRIVATE
+    unit/socket_test.cpp
+    unit/allocator_test.cpp
+    unit/mapping_test.cpp
+    unit/file_test.cpp
+    unit/io_test.cpp
+    unit/env_test.cpp
+    unit/fs_stream_test.cpp
+    unit/fs_system_test.cpp
+    unit/glob_test.cpp
+    unit/process_test.cpp
+    unit/runtime_shutdown_test.cpp
+  )
 endif()
 
-if(EXISTS "${CMAKE_SOURCE_DIR}/windows_installer/src/installer_safety.h")
+if(WIN32 AND EXISTS "${CMAKE_SOURCE_DIR}/windows_installer/src/installer_safety.h")
   target_sources(nirqoba_unit_tests PRIVATE unit/installer_safety_test.cpp)
   target_include_directories(nirqoba_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}/windows_installer/src")
 endif()
@@ -103,6 +105,10 @@ target_include_directories(nirqoba_unit_tests
     "${CMAKE_SOURCE_DIR}/compiler/include"
     "${CMAKE_BINARY_DIR}/include"                    # generated Version.h
     "${CMAKE_BINARY_DIR}/compiler/include"           # TableGen .inc files
+)
+
+target_compile_definitions(nirqoba_unit_tests
+  PRIVATE NIRQOBA_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 
 target_link_libraries(nirqoba_unit_tests
