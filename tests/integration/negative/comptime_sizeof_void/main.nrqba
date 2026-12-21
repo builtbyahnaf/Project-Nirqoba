@@ -1,0 +1,2 @@
+const int SIZE = sizeof(void);
+int function main() { return SIZE; }

@@ -1,0 +1,2 @@
+const int SIZE = sizeof(MissingType[3]);
+int function main() { return SIZE; }

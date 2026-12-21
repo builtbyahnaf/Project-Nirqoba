@@ -1,0 +1,2 @@
+const int SIZE = sizeof(array_view<int>);
+int function main() { return SIZE; }

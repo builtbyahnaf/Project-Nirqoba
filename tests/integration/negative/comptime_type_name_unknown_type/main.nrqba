@@ -1,0 +1,2 @@
+const string NAME = type_name(MissingType);
+int function main() { return NAME.length; }
