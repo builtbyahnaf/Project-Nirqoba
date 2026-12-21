@@ -2009,9 +2009,18 @@ bool TypeChecker::check(Program& program) {
 
   // Register single-file type aliases so resolve_aggregate_type can see them.
   for (const Program::TypeAliasDecl& alias : program.type_aliases()) {
+    unordered_set<string> seen_params;
+    for (const string& param : alias.type_parameters) {
+      if (!seen_params.insert(param).second) {
+        diagnostics_.error(diag::kDuplicateName, alias.location,
+                           "generic type alias '" + alias.name +
+                               "' declares duplicate type parameter '" + param + "'");
+      }
+    }
     type_aliases_.emplace(alias.name,
                           TypeAliasInfo{alias.name, alias.target, alias.location,
-                                        current_module_, alias.visibility});
+                                        current_module_, alias.visibility,
+                                        alias.type_parameters});
   }
 
   // Pass 0: Register struct declarations (non-generic in `structs_`, generic
@@ -2348,8 +2357,17 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   for (const auto& unit : modules) {
     if (!unit || !unit->ast) continue;
     for (const Program::TypeAliasDecl& alias : unit->ast->type_aliases()) {
+      unordered_set<string> seen_params;
+      for (const string& param : alias.type_parameters) {
+        if (!seen_params.insert(param).second) {
+          diagnostics_.error(
+              diag::kDuplicateName, alias.location,
+              "generic type alias '" + alias.name +
+                  "' declares duplicate type parameter '" + param + "'");
+        }
+      }
       TypeAliasInfo info{alias.name, alias.target, alias.location, unit->name,
-                         alias.visibility};
+                         alias.visibility, alias.type_parameters};
       type_aliases_.emplace(unit->name + "." + alias.name, info);
       if (unit.get() == entry_unit) {
         type_aliases_.emplace(alias.name, info);
@@ -10344,6 +10362,53 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
       if (!r.is_valid()) return Type::error();
       resolved_args.push_back(move(r));
     }
+    // A generic alias is expanded before the aggregate catalogs are consulted:
+    // `type Pair<T> = Box<T, T>` is transparent and leaves no alias name behind.
+    if (const TypeAliasInfo* alias = find_type_alias(base)) {
+      if (!alias->is_generic()) {
+        diagnostics_.error(diag::kTypeMismatch, SourceLocation{},
+                           "type alias '" + alias->name +
+                               "' is not generic; it takes no type arguments");
+        return Type::error();
+      }
+      if (!member_visible_to(alias->module_name, alias->visibility,
+                             current_module_)) {
+        diagnostics_.error(diag::kPrivateAccessViolation, SourceLocation{},
+                           "cannot access private type alias '" + base + "'");
+        return Type::error();
+      }
+      if (resolved_args.size() != alias->type_parameters.size()) {
+        diagnostics_.error(
+            diag::kTypeMismatch, SourceLocation{},
+            "generic type alias '" + alias->name + "' expects " +
+                to_string(alias->type_parameters.size()) +
+                " type argument(s), found " +
+                to_string(resolved_args.size()));
+        return Type::error();
+      }
+      const string alias_key = "__galiash__:" +
+          (alias->module_name.empty()
+               ? alias->name
+               : alias->module_name + "." + alias->name);
+      if (!active.insert(alias_key).second) {
+        diagnostics_.error(diag::kTypeMismatch, SourceLocation{},
+                           "generic type alias '" + alias->name +
+                               "' refers to itself through its target");
+        return Type::error();
+      }
+      TypeSubstitution substitutions;
+      for (size_t i = 0; i < alias->type_parameters.size(); ++i)
+        substitutions[alias->type_parameters[i]] = resolved_args[i];
+      const Type substituted =
+          substitute_type_variables(alias->target, substitutions);
+      const string saved_module = current_module_;
+      current_module_ = alias->module_name;
+      const Type expanded =
+          resolve_aggregate_type(substituted, active, behind_pointer);
+      current_module_ = saved_module;
+      active.erase(alias_key);
+      return expanded;
+    }
     if (const GenericStructInfo* gs = find_generic_struct(base)) {
       return instantiate_generic_struct(*gs, resolved_args, gs->location,
                                         active, behind_pointer);
@@ -10380,6 +10445,12 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
     if (!member_visible_to(alias->module_name, alias->visibility, current_module_)) {
       diagnostics_.error(diag::kPrivateAccessViolation, SourceLocation{},
                          "cannot access private type alias '" + name + "'");
+      return Type::error();
+    }
+    if (alias->is_generic()) {
+      diagnostics_.error(diag::kTypeMismatch, SourceLocation{},
+                         "generic type alias '" + alias->name +
+                             "' requires type arguments");
       return Type::error();
     }
     const string alias_key = "__alias__:" +
@@ -11676,12 +11747,25 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
       if (resolved.is_struct()) expr.set_struct_name(resolved.struct_name());
       return resolved;
     }
+    // An alias is transparent in construction too: `Wrapper { ... }` builds the
+    // struct the alias names, whether that is a plain struct or one generic
+    // instantiation.
+    if (find_type_alias(expr.struct_name()) != nullptr) {
+      Type resolved =
+          resolve_aggregate_type(Type::struct_type(expr.struct_name()));
+      if (!resolved.is_valid()) return Type::error();
+      if (resolved.is_struct()) {
+        expr.set_struct_name(resolved.struct_name());
+        return resolved;
+      }
+    }
     return Type::struct_type(expr.struct_name());
   };
 
   const Type explicit_generic_resolved = resolve_struct_init_name();
   if (!expr.type_arguments().empty() && !explicit_generic_resolved.is_valid())
     return Type::error();
+  if (!explicit_generic_resolved.is_valid()) return Type::error();
   if (expr.is_uninitialized()) {
     if (find_struct(expr.struct_name()) == nullptr) {
       diagnostics_.error(diag::kTypeMismatch, expr.location(),
@@ -14414,13 +14498,23 @@ Type TypeChecker::check_call(CallExpr& call) {
       return Type::dynamic_array_type(resolve_generic_type(type.element_type()));
     if (type.is_owned_array())
       return Type::owned_array_type(resolve_generic_type(type.element_type()));
-    if (type.is_pointer())
-      return Type::pointer_type(type.element_type());
+    if (type.is_pointer()) {
+      const Type element = resolve_generic_type(type.element_type());
+      return type.is_readonly_reference()
+                 ? Type::readonly_reference_type(element)
+                 : Type::pointer_type(element);
+    }
     if (type.is_managed_pointer())
-      return Type::managed_pointer_type(type.element_type());
+      return Type::managed_pointer_type(resolve_generic_type(type.element_type()));
     if (!type.is_struct() || !type.struct_fields().empty() ||
         active_structs.contains(type.struct_name())) return type;
     if (const TypeAliasInfo* alias = find_type_alias(type.struct_name())) {
+      if (alias->is_generic()) {
+        diagnostics_.error(diag::kTypeMismatch, call.location(),
+                           "generic type alias '" + alias->name +
+                               "' requires type arguments");
+        return Type::error();
+      }
       // `type A = A;` and `type A = B; type B = A;` name each other forever. The
       // alias being expanded stays on the stack until its target resolves, so a
       // second sighting of the same name is a cycle, not another level.

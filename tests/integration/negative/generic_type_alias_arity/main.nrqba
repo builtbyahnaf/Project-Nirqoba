@@ -1,0 +1,11 @@
+// An alias with two type parameters needs both at every use.
+struct Box<T> {
+    T value;
+}
+
+type Pair<T, U> = Box<T>;
+
+int function main() {
+    let Pair<int> p = Box<int> { value: 1 };
+    return p.value;
+}

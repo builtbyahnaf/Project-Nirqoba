@@ -1,0 +1,16 @@
+module alpha;
+
+public struct Box<T> {
+    public T value;
+}
+
+public type Pair<T> = Box<T>;
+
+// A public struct whose field is spelled through the module's own alias.
+public struct Wrap<T> {
+    public Pair<T> inner;
+}
+
+public T function unwrap<T>(Pair<T> box) {
+    return box.value;
+}

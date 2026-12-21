@@ -2669,6 +2669,8 @@ void Parser::parse_type_alias(Visibility visibility, Program& program) {
     return;
   }
   const Token name = advance();
+  vector<string> type_parameters;
+  if (check(TokenKind::Less)) type_parameters = parse_type_parameter_list();
   if (!match(TokenKind::Equal)) {
     error_at(peek(), diag::kExpectedToken,
              "expected '=' after 'type " + name.text + "'");
@@ -2678,14 +2680,16 @@ void Parser::parse_type_alias(Visibility visibility, Program& program) {
   const Type target = parse_type_annotation();
   expect(TokenKind::Semicolon, "to close the type alias");
   if (!target.is_valid()) return;
-  if (type_aliases_.count(name.text) != 0) {
+  if (!declared_type_aliases_.insert(name.text).second) {
     diagnostics_.error(diag::kDuplicateName, name.location,
                        "type alias '" + name.text + "' is declared more than once");
     return;
   }
-  type_aliases_.emplace(name.text, target);
-  program.type_aliases().push_back(
-      Program::TypeAliasDecl{name.text, target, name.location, visibility});
+  // Only a plain alias is folded here; a parameterized target keeps its type
+  // variables for Sema to substitute per use.
+  if (type_parameters.empty()) type_aliases_.emplace(name.text, target);
+  program.type_aliases().push_back(Program::TypeAliasDecl{
+      name.text, target, name.location, visibility, type_parameters});
 }
 
 unique_ptr<TraitDecl> Parser::parse_trait(Visibility visibility) {

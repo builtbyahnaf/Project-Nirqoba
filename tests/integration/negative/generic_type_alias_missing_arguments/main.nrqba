@@ -1,0 +1,11 @@
+// A parameterized alias cannot be used without naming its type arguments.
+struct Box<T> {
+    T value;
+}
+
+type Holder<T> = Box<T>;
+
+int function main() {
+    let Holder value = Box<int> { value: 1 };
+    return 0;
+}

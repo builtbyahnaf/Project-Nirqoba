@@ -1,0 +1,9 @@
+import alpha;
+
+int function main() {
+    let alpha.Pair<int> p = alpha.Box<int> { value: 8 };
+    print(alpha.unwrap<int>(p));
+    let alpha.Wrap<string> w = alpha.Wrap<string> { inner: alpha.Box<string> { value: "mod" } };
+    print(w.inner.value);
+    return 0;
+}

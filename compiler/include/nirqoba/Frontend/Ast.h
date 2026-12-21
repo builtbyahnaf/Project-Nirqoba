@@ -1800,6 +1800,9 @@ class Program {
     Type target;
     SourceLocation location;
     Visibility visibility = Visibility::Public;
+    // `type Pair<T> = ...`: the parameters are substituted into the target at
+    // every instantiation. Empty for a plain alias.
+    std::vector<std::string> type_parameters;
   };
   std::vector<TypeAliasDecl>& type_aliases() { return type_aliases_; }
   const std::vector<TypeAliasDecl>& type_aliases() const { return type_aliases_; }

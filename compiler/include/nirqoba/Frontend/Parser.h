@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
@@ -20,8 +21,11 @@ class Parser {
   std::unique_ptr<Program> parse_program();
 
  private:
-  // The aliases this module has declared so far, keyed by their source name.
+  // The plain aliases this module has declared so far, keyed by their source
+  // name. Generic aliases wait for Sema because they cannot be expanded until
+  // their type arguments are known.
   std::unordered_map<std::string, Type> type_aliases_;
+  std::unordered_set<std::string> declared_type_aliases_;
 
   // Token helpers.
   const Token& peek(std::size_t lookahead = 0) const;

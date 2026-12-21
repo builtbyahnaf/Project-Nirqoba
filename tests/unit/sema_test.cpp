@@ -714,3 +714,68 @@ TEST(SemaTest, SubstitutionPreservesQualifiersAndResolvedShapes) {
   ASSERT_TRUE(owned.is_owned_pointer());
   ASSERT_EQ(owned.resource_domain(), std::string("network"));
 }
+
+TEST(SemaTest, GenericTypeAliasExpandsAndChecksArity) {
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "struct Box<T> { T value; }\n"
+        "type Alias<T> = Box<T>;\n"
+        "type Again<T> = Alias<T>;\n"
+        "type IntBox = Again<int>;\n"
+        "int function main() {\n"
+        "  let IntBox box = IntBox { value: 7 };\n"
+        "  let Again<string> text = Again<string> { value: \"ok\" };\n"
+        "  return box.value;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_TRUE(checker.check(*prog));
+    ASSERT_FALSE(diag.has_errors());
+    ASSERT_EQ(prog->type_aliases().size(), static_cast<std::size_t>(3));
+    ASSERT_EQ(prog->type_aliases()[0].type_parameters.size(),
+              static_cast<std::size_t>(1));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "struct Box<T> { T value; }\n"
+        "type Pair<T, U> = Box<T>;\n"
+        "int function main() {\n"
+        "  let Pair<int> value = Box<int> { value: 1 };\n"
+        "  return 0;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    bool reported = false;
+    for (const auto& d : diag.diagnostics()) {
+      if (d.message.find("generic type alias 'Pair' expects 2 type argument(s), found 1") !=
+          std::string::npos)
+        reported = true;
+    }
+    ASSERT_TRUE(reported);
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "struct Box<T> { T value; }\n"
+        "type Loop<T> = Loop<T>;\n"
+        "int function main() {\n"
+        "  let Loop<int> value = Box<int> { value: 1 };\n"
+        "  return 0;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    bool reported = false;
+    for (const auto& d : diag.diagnostics()) {
+      if (d.message.find("refers to itself through its target") != std::string::npos)
+        reported = true;
+    }
+    ASSERT_TRUE(reported);
+  }
+}

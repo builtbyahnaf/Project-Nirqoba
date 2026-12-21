@@ -1,0 +1,11 @@
+// An alias that expands to itself would never produce a type.
+struct Box<T> {
+    T value;
+}
+
+type Loop<T> = Loop<T>;
+
+int function main() {
+    let Loop<int> value = Box<int> { value: 1 };
+    return value.value;
+}

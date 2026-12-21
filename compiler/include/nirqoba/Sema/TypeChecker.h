@@ -80,6 +80,9 @@ struct TypeAliasInfo {
   SourceLocation location;
   std::string module_name;
   Visibility visibility = Visibility::Public;
+  // Empty for a plain alias; one entry per type parameter for `type Name<T>`.
+  std::vector<std::string> type_parameters;
+  bool is_generic() const { return !type_parameters.empty(); }
 };
 
 // Lightweight catalog entry for a registered struct type.

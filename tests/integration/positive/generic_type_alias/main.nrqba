@@ -1,0 +1,27 @@
+// Generic type aliases are transparent: `Single<T>` is another spelling for
+// `Box<T>`, an alias of an alias expands to the same concrete struct, and a
+// plain alias can name a concrete instantiation.
+struct Box<T> {
+    T value;
+    int tag;
+}
+
+type Single<T> = Box<T>;
+type AliasOfAlias<T> = Single<T>;
+type IntBox = Single<int>;
+type Pair<T, U> = Box<T>;
+
+T function unwrap_alias<T>(AliasOfAlias<T> box) {
+    return box.value;
+}
+
+int function main() {
+    let AliasOfAlias<int> a = Box<int> { value: 5, tag: 1 };
+    print(unwrap_alias<int>(a));
+    let Pair<string, int> b = Pair<string, int> { value: "ok", tag: 2 };
+    print(b.value);
+    print(b.tag);
+    let IntBox c = IntBox { value: 9, tag: 3 };
+    print(c.value);
+    return 0;
+}

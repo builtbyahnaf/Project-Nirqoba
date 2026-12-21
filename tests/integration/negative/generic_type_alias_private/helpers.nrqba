@@ -1,0 +1,3 @@
+module helpers;
+
+private type Secret<T> = int;

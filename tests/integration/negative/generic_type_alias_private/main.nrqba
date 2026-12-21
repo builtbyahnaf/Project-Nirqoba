@@ -1,0 +1,6 @@
+import helpers;
+
+int function main() {
+    let helpers.Secret<int> value = 3;
+    return value;
+}
