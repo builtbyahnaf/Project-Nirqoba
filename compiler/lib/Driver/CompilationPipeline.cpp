@@ -294,10 +294,39 @@ int fail_with(const DiagnosticEngine& diagnostics,
   return 1;
 }
 
+bool stdin_is_interactive() {
+#ifdef _WIN32
+  DWORD mode = 0;
+  const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+  return input != nullptr && input != INVALID_HANDLE_VALUE &&
+         GetConsoleMode(input, &mode) != 0;
+#else
+  return isatty(STDIN_FILENO) != 0;
+#endif
+}
+
+// Asks once after semantic analysis when High-severity warnings were emitted.
+// Only an explicit Y/y confirms; N, any other answer, or closed/redirected
+// input aborts deterministically (the caller maps that to exit code 5).
+bool confirm_high_warnings() {
+  cerr << "Do you want to ignore this warning and still continue anyway? "
+          "(Not recommended)\n"
+       << "Y = Confirm. N = Abort.\n";
+  cerr.flush();
+  string response;
+  if (!getline(cin, response)) return false;
+  const size_t first = response.find_first_not_of(" \t\r\n");
+  if (first == string::npos) return false;
+  const size_t last = response.find_last_not_of(" \t\r\n");
+  const string answer = response.substr(first, last - first + 1);
+  return answer == "Y" || answer == "y";
+}
+
 }  // namespace
 
 int run_pipeline(const PipelineOptions& options,
                  DiagnosticEngine& diagnostics) {
+  diagnostics.set_warning_filter(options.warning_filter);
   const vector<const SourceFile*> no_sources;
 
   if (options.source_paths.empty()) {
@@ -449,6 +478,20 @@ int run_pipeline(const PipelineOptions& options,
   TypeChecker checker(diagnostics);
   if (!checker.check_modules(units) || diagnostics.has_errors()) {
     return fail_with(diagnostics, sources, options);
+  }
+
+  // Warnings are non-fatal and are shown once, immediately after semantic
+  // analysis, so every early emit/check exit below has already reported them.
+  if (diagnostics.warning_count() > 0) {
+    render_diagnostics(diagnostics, sources, render_options_for(options));
+    diagnostics.mark_warnings_rendered();
+    if (diagnostics.high_warning_count() > 0) {
+      const bool should_prompt =
+          options.warning_confirmation == WarningConfirmation::Always ||
+          (options.warning_confirmation == WarningConfirmation::Auto &&
+           stdin_is_interactive());
+      if (should_prompt && !confirm_high_warnings()) return 5;
+    }
   }
 
   // Step 4: lower each module into one TIR module. Non-root modules qualify

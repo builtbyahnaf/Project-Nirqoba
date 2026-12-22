@@ -68,6 +68,9 @@ struct PipelineOptions {
   // Report every automated memory decision (site, strategy, rationale) to
   // stderr while the strategy audit pass runs.
   bool inspect_cdmm = false;
+  // Warnings are filtered when they are reported during semantic analysis.
+  WarningFilter warning_filter;
+  WarningConfirmation warning_confirmation = WarningConfirmation::Auto;
   // Emit LLVM debug metadata (DICompileUnit, DISubprogram, !dbg) and
   // preserve TIR/MLIR source locations through lowering when `--debug` is set.
   bool emit_debug_info = false;
@@ -82,8 +85,9 @@ struct PipelineOptions {
 };
 
 // Runs the compilation pipeline as directed by `options`. Returns 0 on
-// success, 1 on compile/link failure, 3 when an input file cannot be read, or
-// 4 for environment/toolchain errors. Diagnostics are rendered to stderr
+// success, 1 on compile/link failure, 3 when an input file cannot be read,
+// 4 for environment/toolchain errors, or 5 when the user aborts at the
+// High-severity warning confirmation prompt. Diagnostics are rendered to stderr
 // before returning.
 int run_pipeline(const PipelineOptions& options,
                  DiagnosticEngine& diagnostics);
