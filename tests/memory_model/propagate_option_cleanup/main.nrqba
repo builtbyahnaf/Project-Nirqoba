@@ -1,0 +1,32 @@
+import option;
+
+// Memory-model check: Option propagation runs every defer and automatic cleanup
+// on both the Some success path and the None failure path.
+
+option.Option<int> function maybe(int value) {
+    if (value > 0) {
+        return option.Option<int>.Some(value);
+    }
+    return option.Option<int>.None;
+}
+
+option.Option<int> function frame(int value) {
+    var text = file.read_text_owned("tests/integration/positive/file_owned_annotation/data.txt");
+    defer file.free_text(text);
+    var values = memory.owned_array<int>(2);
+    values[0] = 9;
+    let int unwrapped = propagate maybe(value);
+    return option.Option<int>.Some(unwrapped + values[0]);
+}
+
+int function main() {
+    var good = frame(4);
+    print(good.unwrap());
+    print(file.text_live_count());
+    print(memory.array_live_count());
+    var bad = frame(0);
+    print(bad.is_none());
+    print(file.text_live_count());
+    print(memory.array_live_count());
+    return 0;
+}
