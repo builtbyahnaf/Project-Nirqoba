@@ -1,0 +1,99 @@
+enum Color { Red, Green = 4, Blue }
+enum Option<T> { Some(T), None }
+struct Point { int x; int y; }
+
+comptime int function pick(int n) {
+    return match n {
+        0 => 100,
+        1..=9 => 200,
+        -5 => 55,
+        _ => 300
+    };
+}
+
+comptime int function color_code(Color c) {
+    return match c {
+        Color.Red => 1,
+        Color.Green => 2,
+        Color.Blue => 3
+    };
+}
+
+comptime int function option_code(Option<int> o) {
+    return match o {
+        Option.Some(0) => 10,
+        Option.Some(int v) if v > 5 => v + 100,
+        Option.Some(int v) => v + 20,
+        Option.None => 0
+    };
+}
+
+comptime int function nested(Point p, (int, int) t, int[3] a) {
+    return match (p, t, a) {
+        (Point { x, y }, (u, 2), [7, ..]) => x + y + u + 1000,
+        _ => 500
+    };
+}
+
+comptime int function alt(int n) {
+    return match n {
+        1 | 2 | 3 => 11,
+        4..=6 | 9 => 22,
+        _ => 33
+    };
+}
+
+comptime int function flow(int n) {
+    var int total = 0;
+    switch (n) {
+        case 0: { total = 1; }
+        case 1 | 2: { total = 2; }
+        default: { total = 3; }
+    }
+    match n {
+        0 => { total = total + 10; }
+        1..=5 => { total = total + 20; }
+        _ => { total = total + 30; }
+    }
+    return total;
+}
+
+comptime int function destr(Point p) {
+    let Point { x, y } = p;
+    let (a, b) = (x + 1, y + 2);
+    return a * 10 + b;
+}
+
+comptime int function istest(Option<int> o) {
+    if (o is Option.Some(int v)) {
+        return v + 7;
+    }
+    return 0;
+}
+
+comptime T function generic_id<T>(T v) { return v; }
+comptime int function generic_match<T>(Option<T> o, T fallback) {
+    return match o {
+        Option.Some(T v) => 42,
+        Option.None => 7
+    };
+}
+
+const int A = pick(5);
+const int B = pick(-5);
+const int C = color_code(Color.Green);
+const int D = option_code(Option.Some(9));
+const int E = option_code(Option.Some(3));
+const int F = nested(Point { x: 1, y: 2 }, (3, 2), [7, 8, 9]);
+const int G = alt(9);
+const int H = flow(1);
+const int I = destr(Point { x: 4, y: 5 });
+const int J = istest(Option.Some(6));
+const Option<int> OPT = Option<int>.Some(5);
+const int K = generic_match(OPT, 0);
+static_assert(A == 200 && B == 55 && C == 2 && D == 109 && E == 23, "comptime patterns");
+
+int function main() {
+    print(A); print(B); print(C); print(D); print(E); print(F); print(G); print(H); print(I); print(J); print(K);
+    return 0;
+}
