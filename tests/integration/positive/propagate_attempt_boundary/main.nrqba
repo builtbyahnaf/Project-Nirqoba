@@ -1,0 +1,49 @@
+enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+enum Failure {
+    Broken
+}
+
+Result<int, Failure> function step(int mode) {
+    if (mode == 0) {
+        return Result<int, Failure>.Ok(8);
+    }
+    return Result<int, Failure>.Err(Failure.Broken);
+}
+
+// `propagate` inside an attempt group targets the enclosing function, not the
+// group's fetch_error handler. Local recovery stays an ordinary attempt call.
+Result<int, Failure> function run(int mode) {
+    defer print(70);
+    let int total = attempt {
+        let int ready = attempt step(0);
+        let int value = propagate step(mode);
+        print(ready + value);
+        resolve ready + value;
+    } fetch_error {
+        error_type Broken: fallback 99;
+    };
+    return Result<int, Failure>.Ok(total + 2);
+}
+
+Result<int, Failure> function local_recovery(int mode) {
+    let int value = attempt step(mode) fetch_error {
+        error_type Broken: fallback 5;
+    };
+    return Result<int, Failure>.Ok(value + 1);
+}
+
+int function main() {
+    var good = run(0);
+    print(good.unwrap());
+    var bad = run(1);
+    if (bad.is_err()) {
+        print(2);
+    }
+    var recovered = local_recovery(1);
+    print(recovered.unwrap());
+    return 0;
+}

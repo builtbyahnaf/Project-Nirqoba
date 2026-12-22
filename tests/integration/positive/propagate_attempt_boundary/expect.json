@@ -1,0 +1,11 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "16
+70
+18
+70
+2
+6
+"
+}
