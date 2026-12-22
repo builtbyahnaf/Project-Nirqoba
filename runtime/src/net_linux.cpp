@@ -102,21 +102,44 @@ void close_fd(int fd) {
   if (fd >= 0) ::close(fd);
 }
 
+// Maximum poll slice used when a cancellation flag is supplied. Short slices
+// let close() observe the closed flag and finish even if the peer never sends
+// anything and the platform does not wake poll() on shutdown().
+constexpr int32_t kPollSliceMs = 50;
+
 // Waits for `events` on a non-blocking descriptor. Returns OK when ready,
-// TIMEOUT on deadline expiry, or IO on poll failure.
+// TIMEOUT on deadline expiry, CLOSED when `cancelled` is set, or IO on poll
+// failure. POLLNVAL is reported as CLOSED so a stale descriptor cannot spin
+// the callers in an EAGAIN retry loop.
 int32_t wait_fd(int fd, short events, const Deadline& deadline,
-                int32_t* detail) {
+                int32_t* detail, const std::atomic<bool>* cancelled = nullptr) {
   while (true) {
+    if (cancelled && cancelled->load(std::memory_order_acquire)) {
+      return NRQ_NET_ERR_CLOSED;
+    }
     int32_t timeout = remaining_ms(deadline);
-    if (!deadline.infinite && timeout == 0) {
-      // Still poll once with zero timeout.
+    bool sliced = false;
+    if (cancelled && (timeout < 0 || timeout > kPollSliceMs)) {
+      timeout = kPollSliceMs;
+      sliced = true;
     }
     pollfd entry{};
     entry.fd = fd;
     entry.events = events;
     const int result = ::poll(&entry, 1, timeout);
-    if (result > 0) return NRQ_NET_OK;
+    if (result > 0) {
+      if (entry.revents & POLLNVAL) {
+        if (detail) *detail = EBADF;
+        return NRQ_NET_ERR_CLOSED;
+      }
+      if (cancelled && cancelled->load(std::memory_order_acquire)) {
+        return NRQ_NET_ERR_CLOSED;
+      }
+      return NRQ_NET_OK;
+    }
     if (result == 0) {
+      // A bounded slice expiring is not the operation deadline expiring.
+      if (sliced) continue;
       if (detail) *detail = ETIMEDOUT;
       return NRQ_NET_ERR_TIMEOUT;
     }
@@ -157,7 +180,8 @@ int32_t connect_fd(int fd, const sockaddr* address, socklen_t length,
 
 int32_t send_all_fd(int fd, const uint8_t* data, size_t length,
                     const Deadline& deadline, int32_t* out_sent,
-                    int32_t* detail) {
+                    int32_t* detail,
+                    const std::atomic<bool>* cancelled = nullptr) {
 #ifdef MSG_NOSIGNAL
   const int send_flags = MSG_NOSIGNAL;
 #else
@@ -165,7 +189,8 @@ int32_t send_all_fd(int fd, const uint8_t* data, size_t length,
 #endif
   size_t sent = 0;
   while (sent < length) {
-    const int32_t wait_status = wait_fd(fd, POLLOUT, deadline, detail);
+    const int32_t wait_status =
+        wait_fd(fd, POLLOUT, deadline, detail, cancelled);
     if (wait_status != NRQ_NET_OK) {
       if (out_sent) *out_sent = static_cast<int32_t>(sent);
       return wait_status;
@@ -173,6 +198,10 @@ int32_t send_all_fd(int fd, const uint8_t* data, size_t length,
     const ssize_t result =
         ::send(fd, data + sent, length - sent, send_flags);
     if (result < 0) {
+      if (cancelled && cancelled->load(std::memory_order_acquire)) {
+        if (out_sent) *out_sent = static_cast<int32_t>(sent);
+        return NRQ_NET_ERR_CLOSED;
+      }
       if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
       if (detail) *detail = errno;
       if (out_sent) *out_sent = static_cast<int32_t>(sent);
@@ -262,6 +291,10 @@ void close_listener_shared(const std::shared_ptr<ListenerResource>& resource) {
 void close_udp_shared(const std::shared_ptr<UdpResource>& resource) {
   if (!resource) return;
   if (resource->closed.exchange(true)) return;
+  const int fd = resource->fd.load();
+  // Wake a thread blocked in poll() before waiting for the I/O locks so close
+  // cannot deadlock against an infinite-timeout receive or send.
+  if (fd >= 0) ::shutdown(fd, SHUT_RDWR);
   std::scoped_lock lock(resource->send_mutex, resource->receive_mutex);
   const int current = resource->fd.exchange(-1);
   close_fd(current);
@@ -404,15 +437,15 @@ int32_t nrq_net_tcp_read(void* handle, void* buffer, int32_t capacity,
   if (out_count) *out_count = 0;
   if (!handle || capacity < 0 || (!buffer && capacity > 0))
     return NRQ_NET_ERR_INVALID;
-  if (capacity == 0) return NRQ_NET_OK;
   auto resource = find_stream(handle);
   if (!resource) return NRQ_NET_ERR_CLOSED;
   std::lock_guard<std::mutex> lock(resource->receive_mutex);
   if (resource->closed.load() || resource->fd < 0) return NRQ_NET_ERR_CLOSED;
+  if (capacity == 0) return NRQ_NET_OK;
   const Deadline deadline = make_deadline(timeout_ms);
   while (true) {
     const int32_t wait_status =
-        wait_fd(resource->fd, POLLIN, deadline, out_detail);
+        wait_fd(resource->fd, POLLIN, deadline, out_detail, &resource->closed);
     if (wait_status != NRQ_NET_OK) return wait_status;
     if (resource->closed.load()) return NRQ_NET_ERR_CLOSED;
     const ssize_t received = ::recv(
@@ -440,16 +473,17 @@ int32_t nrq_net_tcp_write(void* handle, const void* data, int32_t length,
   if (out_count) *out_count = 0;
   if (!handle || length < 0 || (!data && length > 0))
     return NRQ_NET_ERR_INVALID;
-  if (length == 0) return NRQ_NET_OK;
   auto resource = find_stream(handle);
   if (!resource) return NRQ_NET_ERR_CLOSED;
   std::lock_guard<std::mutex> lock(resource->send_mutex);
   if (resource->closed.load() || resource->fd < 0) return NRQ_NET_ERR_CLOSED;
+  if (length == 0) return NRQ_NET_OK;
   const Deadline deadline = make_deadline(timeout_ms);
   int32_t sent = 0;
   const int32_t status = send_all_fd(
       resource->fd, static_cast<const uint8_t*>(data),
-      static_cast<size_t>(length), deadline, &sent, out_detail);
+      static_cast<size_t>(length), deadline, &sent, out_detail,
+      &resource->closed);
   if (out_count) *out_count = sent;
   return status;
 }
@@ -481,10 +515,7 @@ int32_t nrq_net_tcp_listen(const char* host, uint16_t port, int32_t backlog,
   hints.ai_socktype = SOCK_STREAM;
   hints.ai_flags = AI_PASSIVE;
   const std::string service = service_text(port);
-  const char* node =
-      (host_text.empty() || host_text == "0.0.0.0" || host_text == "::")
-          ? nullptr
-          : host_text.c_str();
+  const char* node = host_text.empty() ? nullptr : host_text.c_str();
   addrinfo* results = nullptr;
   const int lookup =
       ::getaddrinfo(node, service.c_str(), &hints, &results);
@@ -557,7 +588,7 @@ int32_t nrq_net_tcp_accept(void* listener, int32_t timeout_ms,
   const Deadline deadline = make_deadline(timeout_ms);
   while (true) {
     const int32_t wait_status =
-        wait_fd(resource->fd, POLLIN, deadline, out_detail);
+        wait_fd(resource->fd, POLLIN, deadline, out_detail, &resource->closed);
     if (wait_status != NRQ_NET_OK) return wait_status;
     if (resource->closed.load()) return NRQ_NET_ERR_CLOSED;
     const int accepted = ::accept(resource->fd, nullptr, nullptr);
@@ -642,10 +673,7 @@ int32_t nrq_net_udp_bind(void* handle, const char* host, uint16_t port,
   hints.ai_socktype = SOCK_DGRAM;
   hints.ai_flags = AI_PASSIVE;
   const std::string service = service_text(port);
-  const char* node =
-      (host_text.empty() || host_text == "0.0.0.0" || host_text == "::")
-          ? nullptr
-          : host_text.c_str();
+  const char* node = host_text.empty() ? nullptr : host_text.c_str();
   addrinfo* results = nullptr;
   const int lookup =
       ::getaddrinfo(node, service.c_str(), &hints, &results);
@@ -708,7 +736,7 @@ int32_t nrq_net_udp_send_to(void* handle, const char* host, uint16_t port,
   int32_t status = NRQ_NET_OK;
   while (true) {
     const int32_t wait_status = wait_fd(resource->fd, POLLOUT, deadline,
-                                        out_detail);
+                                        out_detail, &resource->closed);
     if (wait_status != NRQ_NET_OK) {
       status = wait_status;
       break;
@@ -755,7 +783,7 @@ int32_t nrq_net_udp_receive_from(void* handle, void* buffer, int32_t capacity,
   const Deadline deadline = make_deadline(timeout_ms);
   while (true) {
     const int32_t wait_status =
-        wait_fd(resource->fd, POLLIN, deadline, out_detail);
+        wait_fd(resource->fd, POLLIN, deadline, out_detail, &resource->closed);
     if (wait_status != NRQ_NET_OK) return wait_status;
     if (resource->closed.load()) return NRQ_NET_ERR_CLOSED;
     sockaddr_storage source{};

@@ -892,7 +892,10 @@ public class UdpSocket {
         int port,
         int family
     ) -> result.Result<UdpSocket, NetError> {
-        if (port < 0 || port > 65535 || (family != 4 && family != 6)) {
+        if (family != 4 && family != 6) {
+            return result.err(NetError.InvalidArgument);
+        }
+        if (port < 0 || port > 65535) {
             return result.err(NetError.InvalidPort);
         }
         @Nullable var ptr void raw = nullptr;
@@ -934,6 +937,7 @@ public class UdpSocket {
         int timeout_ms
     ) {
         if (self.handle == nullptr) { return result.err(NetError.Closed); }
+        if (port < 1 || port > 65535) { return result.err(NetError.InvalidPort); }
         let int length = (*data).len;
         if (length < 0 || length > 65507) {
             return result.err(NetError.InvalidArgument);
