@@ -34,6 +34,7 @@
 #include <unordered_map>
 
 #include <openssl/bio.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
@@ -81,8 +82,26 @@ int32_t nonzero_detail(unsigned long code, int32_t fallback) {
   return fallback != 0 ? fallback : 1;
 }
 
-int32_t tls_error_detail(int32_t fallback) {
-  return nonzero_detail(ERR_peek_last_error(), fallback);
+bool ensure_openssl_initialized() {
+  static std::once_flag init_once;
+  static bool init_ok = false;
+  std::call_once(init_once, []() {
+    init_ok = OPENSSL_init_ssl(OPENSSL_INIT_LOAD_SSL_STRINGS |
+                                   OPENSSL_INIT_LOAD_CRYPTO_STRINGS,
+                               nullptr) == 1;
+  });
+  return init_ok;
+}
+
+// Returns the most recent queued OpenSSL error and drains the queue so errors
+// from one failed operation cannot leak into later operations on the thread.
+int32_t take_openssl_error(int32_t fallback) {
+  unsigned long last = 0;
+  for (unsigned long code = ERR_get_error(); code != 0;
+       code = ERR_get_error()) {
+    last = code;
+  }
+  return nonzero_detail(last, fallback);
 }
 
 int32_t status_from_errno(int error, bool connecting) {
@@ -308,7 +327,7 @@ bool load_custom_ca(SSL_CTX* context, const char* data, size_t length,
 }
 
 int32_t handshake_failure_detail() {
-  return tls_error_detail(1);
+  return take_openssl_error(1);
 }
 
 bool is_unexpected_eof_error() {
@@ -348,6 +367,7 @@ int32_t handshake(SSL* ssl, int fd, const Deadline& deadline,
     if (ssl_error == SSL_ERROR_SSL) {
       const long verify = SSL_get_verify_result(ssl);
       if (verify != X509_V_OK) {
+        ERR_clear_error();
         if (detail) *detail = nonzero_detail(static_cast<unsigned long>(verify), 1);
         return NRQ_NET_ERR_TLS_VERIFY;
       }
@@ -357,8 +377,7 @@ int32_t handshake(SSL* ssl, int fd, const Deadline& deadline,
     // SSL_ERROR_SYSCALL, SSL_ERROR_ZERO_RETURN, or an unexpected EOF from a
     // plaintext or old-protocol peer is a handshake failure.
     const int saved_errno = errno;
-    const int32_t openssl_detail = tls_error_detail(1);
-    ERR_clear_error();
+    const int32_t openssl_detail = take_openssl_error(1);
     if (detail) {
       *detail = saved_errno != 0 ? saved_errno : openssl_detail;
       if (*detail == 0) *detail = 1;
@@ -372,6 +391,7 @@ struct TlsResource {
   SSL* ssl = nullptr;
   std::atomic<int> fd{-1};
   std::atomic<bool> closed{false};
+  bool peer_closed = false;  // guarded by io_mutex
   std::mutex io_mutex;
 
   ~TlsResource() {
@@ -496,22 +516,31 @@ int32_t nrq_tls_connect(const char* host, uint16_t port, int32_t timeout_ms,
     return NRQ_NET_ERR_INVALID;
   }
 
+  if (!ensure_openssl_initialized()) {
+    if (out_detail) *out_detail = 1;
+    return NRQ_NET_ERR_TLS_HANDSHAKE;
+  }
   using ContextPtr = std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)>;
   ContextPtr context(SSL_CTX_new(TLS_client_method()), &SSL_CTX_free);
   if (!context) {
-    if (out_detail) *out_detail = tls_error_detail(1);
+    if (out_detail) *out_detail = take_openssl_error(1);
     return NRQ_NET_ERR_TLS_HANDSHAKE;
   }
   if (SSL_CTX_set_min_proto_version(context.get(), TLS1_2_VERSION) != 1) {
-    if (out_detail) *out_detail = tls_error_detail(1);
+    if (out_detail) *out_detail = take_openssl_error(1);
     return NRQ_NET_ERR_TLS_HANDSHAKE;
   }
   SSL_CTX_set_options(context.get(), SSL_OP_NO_COMPRESSION);
   SSL_CTX_set_verify(context.get(), SSL_VERIFY_PEER, nullptr);
+  // Nonblocking writes can resume after a short poll for up to a whole
+  // deadline; allow partial successes and retries from a different buffer.
+  SSL_CTX_set_mode(context.get(),
+                   SSL_MODE_ENABLE_PARTIAL_WRITE |
+                       SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
 
   if (verify_mode == NRQ_TLS_TRUST_SYSTEM) {
     if (SSL_CTX_set_default_verify_paths(context.get()) != 1) {
-      if (out_detail) *out_detail = tls_error_detail(1);
+      if (out_detail) *out_detail = take_openssl_error(1);
       return NRQ_NET_ERR_TLS_VERIFY;
     }
   } else {
@@ -533,14 +562,14 @@ int32_t nrq_tls_connect(const char* host, uint16_t port, int32_t timeout_ms,
   SslPtr ssl(SSL_new(context.get()), &SSL_free);
   if (!ssl) {
     ::close(fd);
-    if (out_detail) *out_detail = tls_error_detail(1);
+    if (out_detail) *out_detail = take_openssl_error(1);
     return NRQ_NET_ERR_TLS_HANDSHAKE;
   }
   BIO_METHOD* method = socket_bio_method();
   BIO* bio = method ? BIO_new(method) : nullptr;
   if (!bio) {
     ::close(fd);
-    if (out_detail) *out_detail = tls_error_detail(1);
+    if (out_detail) *out_detail = take_openssl_error(1);
     return NRQ_NET_ERR_TLS_HANDSHAKE;
   }
   BIO_set_data(bio, reinterpret_cast<void*>(static_cast<intptr_t>(fd)));
@@ -549,14 +578,14 @@ int32_t nrq_tls_connect(const char* host, uint16_t port, int32_t timeout_ms,
   if (is_ip_literal(host)) {
     if (X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl.get()), host) != 1) {
       ::close(fd);
-      if (out_detail) *out_detail = tls_error_detail(1);
+      if (out_detail) *out_detail = take_openssl_error(1);
       return NRQ_NET_ERR_TLS_HANDSHAKE;
     }
   } else {
     if (SSL_set_tlsext_host_name(ssl.get(), host) != 1 ||
         SSL_set1_host(ssl.get(), host) != 1) {
       ::close(fd);
-      if (out_detail) *out_detail = tls_error_detail(1);
+      if (out_detail) *out_detail = take_openssl_error(1);
       return NRQ_NET_ERR_TLS_HANDSHAKE;
     }
   }
@@ -569,22 +598,28 @@ int32_t nrq_tls_connect(const char* host, uint16_t port, int32_t timeout_ms,
     return handshake_status;
   }
 
-  auto resource = std::make_shared<TlsResource>();
-  if (!resource) {
+  std::shared_ptr<TlsResource> resource;
+  try {
+    resource = std::make_shared<TlsResource>();
+  } catch (...) {
     ::close(fd);
+    if (out_detail) *out_detail = ENOMEM;
     return NRQ_NET_ERR_IO;
   }
   resource->context = context.release();
   resource->ssl = ssl.release();
   resource->fd = fd;
-
-  std::lock_guard<std::mutex> lock(tls_registry_mutex);
-  void* token = allocate_tls_token();
-  if (!token || !tls_streams.emplace(token, resource).second) {
+  try {
+    std::lock_guard<std::mutex> lock(tls_registry_mutex);
+    void* token = allocate_tls_token();
+    if (!token || !tls_streams.emplace(token, resource).second) {
+      return NRQ_NET_ERR_IO;
+    }
+    *out_handle = token;
+    return NRQ_NET_OK;
+  } catch (...) {
     return NRQ_NET_ERR_IO;
   }
-  *out_handle = token;
-  return NRQ_NET_OK;
 }
 
 int32_t nrq_tls_read(void* handle, void* buffer, int32_t capacity,
@@ -595,12 +630,16 @@ int32_t nrq_tls_read(void* handle, void* buffer, int32_t capacity,
   if (!handle || capacity < 0 || (!buffer && capacity > 0)) {
     return NRQ_NET_ERR_INVALID;
   }
-  if (capacity == 0) return NRQ_NET_OK;
   auto resource = find_tls(handle);
   if (!resource) return NRQ_NET_ERR_CLOSED;
   std::lock_guard<std::mutex> lock(resource->io_mutex);
   if (resource->closed.load() || resource->fd < 0 || !resource->ssl) {
     return NRQ_NET_ERR_CLOSED;
+  }
+  if (capacity == 0) return NRQ_NET_OK;
+  if (resource->peer_closed) {
+    if (out_count) *out_count = 0;
+    return NRQ_NET_OK;
   }
   const Deadline deadline = make_deadline(timeout_ms);
   while (true) {
@@ -624,26 +663,30 @@ int32_t nrq_tls_read(void* handle, void* buffer, int32_t capacity,
     }
     if (resource->closed.load()) return NRQ_NET_ERR_CLOSED;
     if (ssl_error == SSL_ERROR_ZERO_RETURN) {
+      resource->peer_closed = true;
       if (out_count) *out_count = 0;
       return NRQ_NET_OK;
     }
     if (ssl_error == SSL_ERROR_SSL) {
       const long verify = SSL_get_verify_result(resource->ssl);
       if (verify != X509_V_OK) {
+        ERR_clear_error();
         if (out_detail) {
           *out_detail = nonzero_detail(static_cast<unsigned long>(verify), 1);
         }
         return NRQ_NET_ERR_TLS_VERIFY;
       }
       if (is_unexpected_eof_error()) {
+        ERR_clear_error();
         if (out_detail) *out_detail = ECONNRESET;
         return NRQ_NET_ERR_RESET;
       }
-      if (out_detail) *out_detail = tls_error_detail(1);
+      if (out_detail) *out_detail = take_openssl_error(1);
       return NRQ_NET_ERR_TLS_IO;
     }
     // SSL_ERROR_SYSCALL
     const int saved_errno = errno;
+    ERR_clear_error();
     if (saved_errno == 0) {
       // Premature EOF without close_notify (OpenSSL 1.1 style).
       if (out_detail) *out_detail = ECONNRESET;
@@ -663,13 +706,13 @@ int32_t nrq_tls_write(void* handle, const void* data, int32_t length,
   if (!handle || length < 0 || (!data && length > 0)) {
     return NRQ_NET_ERR_INVALID;
   }
-  if (length == 0) return NRQ_NET_OK;
   auto resource = find_tls(handle);
   if (!resource) return NRQ_NET_ERR_CLOSED;
   std::lock_guard<std::mutex> lock(resource->io_mutex);
   if (resource->closed.load() || resource->fd < 0 || !resource->ssl) {
     return NRQ_NET_ERR_CLOSED;
   }
+  if (length == 0) return NRQ_NET_OK;
   const Deadline deadline = make_deadline(timeout_ms);
   int32_t sent_total = 0;
   const uint8_t* bytes = static_cast<const uint8_t*>(data);
@@ -713,6 +756,7 @@ int32_t nrq_tls_write(void* handle, const void* data, int32_t length,
     if (ssl_error == SSL_ERROR_SSL) {
       const long verify = SSL_get_verify_result(resource->ssl);
       if (verify != X509_V_OK) {
+        ERR_clear_error();
         if (out_count) *out_count = sent_total;
         if (out_detail) {
           *out_detail = nonzero_detail(static_cast<unsigned long>(verify), 1);
@@ -720,11 +764,12 @@ int32_t nrq_tls_write(void* handle, const void* data, int32_t length,
         return NRQ_NET_ERR_TLS_VERIFY;
       }
       if (out_count) *out_count = sent_total;
-      if (out_detail) *out_detail = tls_error_detail(1);
+      if (out_detail) *out_detail = take_openssl_error(1);
       return NRQ_NET_ERR_TLS_IO;
     }
     // SSL_ERROR_SYSCALL
     const int saved_errno = errno;
+    ERR_clear_error();
     if (saved_errno == 0) {
       if (out_count) *out_count = sent_total;
       if (out_detail) *out_detail = ECONNRESET;

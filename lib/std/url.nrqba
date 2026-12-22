@@ -555,6 +555,16 @@ public result.Result<Url, UrlError> function resolve(
         out.fragment = "" + "";
         return result.ok(out);
     }
+    // Relative references follow the same raw-URL character rules as parse():
+    // reject control bytes, spaces, DEL/non-ASCII, and backslashes.
+    var int ref_index = 0;
+    while (ref_index < reference.length) {
+        let int code = (reference[ref_index] as int) & 255;
+        if (code <= 32 || code >= 127 || code == 92) {
+            return result.err(UrlError.InvalidCharacter);
+        }
+        ref_index = ref_index + 1;
+    }
     // Absolute URL.
     var int first_slash = string.find(reference, "/");
     var int scheme_marker = string.find(reference, "://");
