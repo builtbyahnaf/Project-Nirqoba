@@ -1,0 +1,7 @@
+{
+  "mode": "build_and_run",
+  "args": ["--warning-confirm=never"],
+  "expect_exit": 0,
+  "expect_stdout": "1\n2\n30\n7\n100\n200\n",
+  "expect_stderr_not_contains": ["NRQ4001", "warning["]
+}

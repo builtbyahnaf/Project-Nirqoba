@@ -1,0 +1,15 @@
+module left;
+
+public const int LEFT_BASE = 10;
+
+public struct LeftRecord {
+    public int value;
+}
+
+public int function left_only() {
+    return 1;
+}
+
+public int function shared() {
+    return 100;
+}

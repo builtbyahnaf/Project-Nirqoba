@@ -1,0 +1,14 @@
+import left;
+import right;
+
+int function main() {
+    print(left_only());
+    print(right_only());
+    print(LEFT_BASE + RIGHT_BASE);
+    let LeftRecord a = LeftRecord { value: 3 };
+    let RightRecord b = RightRecord { value: 4 };
+    print(a.value + b.value);
+    print(left.shared());
+    print(right.shared());
+    return 0;
+}

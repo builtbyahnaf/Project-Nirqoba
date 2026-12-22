@@ -1,0 +1,15 @@
+module right;
+
+public const int RIGHT_BASE = 20;
+
+public struct RightRecord {
+    public int value;
+}
+
+public int function right_only() {
+    return 2;
+}
+
+public int function shared() {
+    return 200;
+}
