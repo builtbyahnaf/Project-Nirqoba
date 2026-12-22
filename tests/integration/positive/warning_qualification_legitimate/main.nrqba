@@ -1,0 +1,11 @@
+import left;
+import right;
+import right.value;
+
+int function main() {
+    let int add = 123;
+    print(add);
+    print(value());
+    print(left.value());
+    return 0;
+}
