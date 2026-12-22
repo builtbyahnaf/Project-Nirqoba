@@ -1,0 +1,19 @@
+import alpha;
+
+int function main() {
+    let Box<int> direct = Box<int> { value: 4 };
+    print(direct.value);
+    let Boxed<int> aliased = Boxed<int> { value: 5 };
+    print(aliased.value);
+    let Box<Box<int>> nested = wrap<Box<int>>(wrap<int>(6));
+    print(nested.value.value);
+    let Maybe<int> some = Maybe<int>.Some(7);
+    let Maybe<int> none = Maybe<int>.None;
+    print(value_or<int>(some, 0));
+    print(value_or<int>(none, 8));
+    switch (some) {
+        case Maybe.Some(v): { print(v); }
+        case Maybe.None: { print(-1); }
+    }
+    return 0;
+}
