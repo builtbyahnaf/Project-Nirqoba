@@ -1,0 +1,8 @@
+import picklib.choose;
+
+int function main() {
+    print(choose(1));
+    print(choose(1, 2));
+    print(choose(1, 2, 3));
+    return 0;
+}

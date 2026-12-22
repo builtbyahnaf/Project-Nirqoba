@@ -1,0 +1,17 @@
+module picklib;
+
+public int function choose<T>(T value) {
+    return 1;
+}
+
+public int function choose<T>(T value, int extra) {
+    return 2;
+}
+
+public int function choose<T>(T value, int extra, int more) {
+    return 3;
+}
+
+private int function choose<T>(T value, string label) {
+    return 99;
+}

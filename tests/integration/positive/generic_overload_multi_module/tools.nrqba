@@ -1,0 +1,17 @@
+module tools;
+
+public int function pick<T>(T value) {
+    return 1;
+}
+
+public int function pick<T>(T value, int extra) {
+    return 2 + extra;
+}
+
+public int function pick<A, B, C>(A first, B second, C third) {
+    return 3;
+}
+
+public int function call_inside<T>(T value) {
+    return pick(value, 9);
+}

@@ -1,0 +1,12 @@
+import tools;
+
+int function main() {
+    print(pick(5));
+    print(tools.pick(5));
+    print(pick(5, 4));
+    print(tools.pick(5, 4));
+    print(pick(1, "x", 3.0));
+    print(tools.pick(1, "x", 3.0));
+    print(tools.call_inside(5));
+    return 0;
+}
