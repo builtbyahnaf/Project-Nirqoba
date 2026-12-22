@@ -119,6 +119,14 @@ bool resolve_target(const TargetConfiguration& candidate,
     return false;
   }
 
+  if (!triple.isArch64Bit()) {
+    report_target_error(
+        diagnostics,
+        "target triple '" + candidate.triple +
+            "' is not supported: Nirqoba value layout requires a 64-bit target");
+    return false;
+  }
+
   // Use an empty CPU here so LLVM does not print its own "not a recognized
   // processor" warning before this function can report a precise diagnostic.
   unique_ptr<llvm::MCSubtargetInfo> subtarget(

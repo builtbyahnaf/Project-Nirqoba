@@ -1,0 +1,6 @@
+{
+  "mode": "build",
+  "args": ["--emit=llvm", "-O2", "--target-profile=explicit", "--target", "i686-unknown-linux-gnu"],
+  "expect_exit": 1,
+  "expect_stderr_contains": ["[NRQ5002]", "target triple 'i686-unknown-linux-gnu' is not supported: Nirqoba value layout requires a 64-bit target"]
+}
