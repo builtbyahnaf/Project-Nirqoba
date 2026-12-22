@@ -12,6 +12,223 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.089-psi
+
+### Summary of Changes (since `1.086-beta`)
+
+Release label `1.086-beta` -> `1.089-psi`. This is an audit and hardening
+milestone toward `1.1-stable`; it adds no language features. The work covers
+read-only correctness, safety, reliability, security, platform and performance
+audits; fixes and regression tests for the confirmed defects; reproducible
+benchmarks; a Linux validation handoff; and refreshed status documentation.
+Only Windows x64 was built, tested and benchmarked for this release. No Linux
+or macOS build, test, stress or benchmark run was performed.
+
+### Audits and disposition
+
+Read-only audits covered the compiler frontend/TIR, Sema, memory/ownership,
+concurrency, backend, GC/runtime memory core, standard library, QA tooling and
+scripts, POSIX/Linux source, and performance. Accepted findings were grouped as
+LIFETIME-01..03, STDLIB-01..10, QA-01..11 and BACKEND-01. The frontend/TIR,
+Sema, memory and GC/runtime core audits found no additional verified defect.
+LNX-01 was confirmed by source inspection but deferred; see
+[`TODO_FOR_LINUX.md`](../TODO_FOR_LINUX.md).
+
+### Compiler, backend and lifetime fixes
+
+- **LIFETIME-01..03 (`0301479f`, `3457ebf2`, `5f3100a0`):** owned string and
+  aggregate temporaries now release at the end of the expression or in the
+  receiving binding, including member reads and length queries on temporaries.
+  `list_get`/`list_get_checked` results and derived bindings or pattern
+  bindings are non-owning views, so reading a stored element does not release
+  the container's allocation. Borrowed `url` paths are cloned into the owned
+  base binding. Follow-up repairs keep user-drop pattern bindings from
+  non-owning subjects alive through cleanup registration, allow implicit return
+  promotion for value aggregates with owned fields, follow the taken edge of
+  literal-bool `if` statements, and represent stored raw-pointer element copies
+  as raw ownership. `tests/memory_model/generic_owned_text_cleanup` now expects
+  the released live count, and new fixtures cover temporary drops and stored
+  element views.
+- **BACKEND-01 (`02f39dd9`):** explicit target triples are rejected with
+  diagnostic `NRQ5002` when the architecture is not 64-bit, because Nirqoba's
+  value layout assumes 64-bit pointers and words. Full 32-bit target support was
+  not added; the change prevents silent layout miscompilation. Regression:
+  `negative/target_triple_non_64bit`.
+
+### Standard library security and correctness fixes
+
+- **Archive (`104db6b5`, `cdc4d2a2`):** ZIP central-directory reads validate
+  the remaining directory bounds before reading each file name. TAR `name` and
+  `prefix` fields reject invalid UTF-8 instead of collapsing the error to
+  empty, and the Windows reserved-device-name check strips trailing spaces
+  before an extension (`CON .txt`). Regression fixtures cover an out-of-bounds
+  ZIP name, invalid UTF-8 TAR name/prefix, and reserved-device variants.
+- **Compression, network and TLS (`bd8cb56d`, `c0905fd7`, `0554b549`):**
+  gzip/inflate initial output allocation is bounded by the caller's output
+  limit; `TcpStream` validates read sizes before allocation and verifies the
+  returned byte count; `TlsStream` bounds read allocation and validates the
+  returned byte count instead of trusting unchecked sizes.
+- **Collections (`36fa1412`, `992beb26`):** `HashMap.map_put` and `Set.set_add`
+  keep probing past tombstones until the existing equal key is found or the
+  probe chain ends. This prevents duplicate insertion and `count` corruption
+  after deletion. New fixtures cover tombstone-probe updates in both
+  collections.
+- **Font and image (`868345c7`, `fdc42bab`):** `Font.bake_ascii_atlas`
+  releases its quad buffer on all paths, and font atlas dimensions/offsets are
+  validated. Image decode and raw construction validate dimensions, arithmetic
+  overflow and buffer lengths. **API change:** `Image.from_rgba` now returns
+  `Result<Image, string_owned>` (error on invalid dimensions or a short RGBA
+  buffer) instead of returning `Image`; callers must handle the result.
+  `std_font_rasterize` and `std_image_decode` cover the validation paths.
+- **URL and HTTP (`5bd727e1`, `448321d1`):** `url.resolve` treats a reference
+  as absolute only when the scheme before `://` is valid, so relative paths or
+  queries containing `://` stay relative. `url.from_parts` rejects relative
+  paths and host delimiters that caused authority/port confusion. HTTP redirect
+  handling refuses HTTPS-to-HTTP downgrades and strips `Authorization`,
+  `Proxy-Authorization`, `Cookie` and `Host` on cross-origin redirects; response
+  header lines reject embedded NUL bytes and reads validate byte counts.
+  Regression coverage includes `std_url_api`, `std_http_https` and
+  `std_http_security`.
+
+### QA tooling and build-script fixes
+
+- **Integration runner (`491989f5`, `4e3884a4`, `8b6b5d95`):** per-case
+  exceptions (malformed JSON, timeout, OSError) are contained so the run still
+  reports a failure and summary; discovery finds `main.nrqba` fixture
+  directories so orphans fail instead of disappearing; unknown or malformed
+  `expect.json` specs are rejected and `expect_error_code` is enforced; invalid
+  UTF-8 output fails deterministically; CRLF is normalized for every comparison;
+  commands default to the repository root; and Windows temp cleanup retries
+  handle races. The missing `std_http_api` expectation was added and 15 runner
+  self-tests cover discovery, malformed specs, error codes, normalization and
+  case isolation.
+- **Unit harness and gate (`7a74dab1`, `5e7c1aba`):** `ASSERT_EQ`/`ASSERT_NE`
+  evaluate operands once, filters that match zero tests fail instead of
+  reporting the full registry count, and CTest gives the unit binary a 120
+  second timeout. Three harness self-tests and two borrow-flow liveness tests
+  were added.
+- **PowerShell scripts (`1381a2bf`, `881dd8e4`):** `build.ps1` keeps native
+  stderr from aborting the script, requires the runtime parity check, validates
+  target names, escapes batch-special paths, and uses unique UTF-8 (no BOM)
+  batch and `vcvars` files. `test.ps1` uses unique UTF-8 batch files and escapes
+  batch paths so parallel or non-ASCII invocations do not collide.
+
+### Runtime reliability fixes
+
+- **Condvar timed waits (`6708690c`):** waiters and notification state are
+  tracked explicitly so `wait_for` returns success only for a real
+  notification, re-waits after spurious wakeups, and forwards a late
+  notification after a timeout to another waiter. Added
+  `SyncTest.CondvarWaitForDoesNotReportSpuriousWakeAsNotification` (100
+  iterations).
+- **Scheduler test (`2e8d85c5`):** `SchedulerTest.PriorityLanesPreventLowPriorityStarvationOfHigherLanes`
+  now uses a 10-second steady-clock deadline instead of 2,000 yields, and its
+  timeout path releases, awaits and releases the blocker before scheduler
+  shutdown.
+
+### Performance measurements
+
+All measurements were taken on the same Windows x64 host with RelWithDebInfo
+builds (`windows-msvc-dev`, MLIR/LLVM 23.1.4), using the checked-in
+`benchmarks/phase22_audit/run_benchmark.py` or the small before/after workloads
+noted below. Workloads were generated deterministically; compiler rounds were
+10 and runtime repetitions were 10 unless noted. Results are local single-host
+medians and vary between sessions.
+
+| Change | Workload | Before | After | Result | Commit |
+| --- | --- | --- | --- | --- | --- |
+| Transfer branch symbol state instead of copying | `sema_branches` (600 locals, 250 `if`s), `nirqoba check` | 1318.9 ms | 1105.3 ms | 1.19x faster | `88726ea0` |
+| Same, wider function | `sema_branches_1000` (1,000 locals) | 11773.8 ms | 10719.8 ms | 1.10x faster | `88726ea0` |
+| Bitset borrow-flow liveness and skip with no aliases | `sema_branches` vs pre-optimization snapshot | 1604.9 ms | 878.4 ms | 1.83x faster | `b804f2c2` |
+| Same, wider function | `sema_branches_1000` vs pre-optimization snapshot | 14565.2 ms | 3453.9 ms | 4.22x faster | `b804f2c2` |
+| Cache module lookups and canonical path keys | 34-file / 97-edge module graph | 31.49 ms | 28.70 ms | 1.10x faster | `01d150ee` |
+| Same | 130-file / 385-edge module graph | 55.95 ms | 43.23 ms | 1.29x faster | `01d150ee` |
+| Read source files directly into the final string | 16 MiB source check | 99.3 ms | 57.1 ms | 1.74x faster | `15834087` |
+| Same pass (includes resolver caches) | 34-file / 130-file module graph | 31.5 / 56.0 ms | 28.7 / 43.2 ms | 1.10x / 1.30x faster | `15834087` |
+| Format integers without `snprintf` | 400k `string.from_int` calls, alternating run | 226.0M cycles | 184.3M cycles | 1.23x faster | `73bc3570` |
+
+The `string.from_int` workload keeps checksum `5163964949`; the array control
+programs keep checksums `51850240000` (`alloc_loop_20k_arrays`) and
+`112127563435580512` (`array_traversal_1m_x5`). The checked-in
+`benchmarks/phase22_audit/results.json` records the final `1.089-psi`
+RelWithDebInfo run: semantic analysis median `493.14 ms` (440.85-524.18),
+34-file module graph `30.49 ms`, 130-file graph `45.66 ms`, 16 MiB source
+`59.05 ms`, `string.from_int` median `187,246,266` cycles, `alloc_loop`
+`6,541,950` cycles and `array_traversal` `8,072,232` cycles, with the same
+checksums. C5 (array allocator mutex fast path) was evaluated and reverted
+because it showed no measurable gain; no mutex change is included. The Linux
+`nrq_string_from_int` mirror is updated but was not built or measured.
+
+### Validation performed
+
+Validation used the Windows x64 RelWithDebInfo build (`windows-msvc-dev`):
+
+- **Build and parity:** full build succeeded; `check-runtime-parity: 440
+  invariant checks, present in both configurations`; `nirqoba --version` reports
+  `Nirqoba version 1.089-psi`.
+- **Unit tests:** `896/896` passed after the version bump; CTest unit gate
+  passed (`1/1`, `nirqoba_unit_tests`). Filtered groups passed: `SymbolTable`
+  3/3, `BorrowFlow` 17/17, `TestHarness` 3/3, `SchedulerTest` 35/35,
+  `SyncTest` 25/25, `TemporaryArtifact` 5/5 and `ArtifactTransaction` 3/3.
+  `SchedulerTest` and `SyncTest` each passed 5 final consecutive filtered runs
+  (the scheduler fix also passed 10 earlier consecutive runs).
+- **Integration and memory-model suite:** `1431` total, `1429` passed, `0`
+  failed, `2` skipped. The skips are `pgo/profile_consumption_branch` and
+  `pgo/profile_consumption_loop` because the pinned LLVM toolchain lacks
+  `clang_rt.profile-x86_64.lib`.
+- **Targeted security/malformed/lifetime selection:** 27/27 passed, covering
+  the target-triple rejection, archive/compression/network/TLS/HTTP/URL/
+  collections/font/image fixtures, lifetime and stored-view fixtures, string
+  integer boundaries and code-point iteration, and sync behavior.
+- **Runner self-tests:** `python -m unittest tests.test_run_tests -v` passed
+  15/15. Twelve concurrent `std_sync_api` integration runs passed after the
+  condvar fix.
+- **Examples:** `nirqoba run` exited 0 for `examples/hello.nrqba`,
+  `examples/multi_file/main.nrqba`, `examples/memory/cyclic_graph.nrqba`,
+  `examples/memory/hybrid_memory.nrqba` and
+  `examples/altair_toml_loader/main.nrqba`.
+- **Benchmarks:** the final checked-in run completed with the checksums and
+  timings recorded above.
+
+### Observed intermittent failures and their fixes
+
+- Before `2e8d85c5`,
+  `SchedulerTest.PriorityLanesPreventLowPriorityStarvationOfHigherLanes`
+  intermittently timed out on a loaded machine and its failure path left a
+  blocker task spinning, which could segfault during shutdown. The test now
+  waits against a deadline and cleans up the blocker before failing; repeated
+  filtered runs pass.
+- Before `6708690c`, `std_sync_api` intermittently failed under full-suite load
+  because a spurious condvar wake could be reported as a real notification.
+  The waiter/notification fix and the repeated regression test resolve this;
+  repeated and concurrent runs pass.
+
+### Deferred items and platform gaps
+
+- **LNX-01 (not fixed):** `runtime/src/process_linux.cpp` validates a bare
+  command with `stat()`/`access(X_OK)` and later executes the resolved path
+  with `execve()`, leaving a check/exec race if a `PATH` directory can be
+  modified by another actor. The documented fix requires an opened-file or
+  `execveat`/`fexecve` strategy and a deterministic Linux race test; it is
+  deferred because no Linux host was available. See
+  [`TODO_FOR_LINUX.md`](../TODO_FOR_LINUX.md).
+- **Linux/macOS validation:** Linux source was inspected only; no Linux
+  configure, build, unit, integration, memory-model, stress or benchmark run
+  was executed. macOS remains unsupported and unvalidated.
+- **Low-severity stdlib hardening notes left open:** `archive` preflight can
+  decompress an entry twice for validation and extraction; the `tls.nrqba`
+  header comment disagrees with the handling of negative `connect_timeout_ms`;
+  HTTP `max_body_bytes == 0` disables the body cap; `list_new`/`list_grow`
+  overflow guards need review; and `text_codec` silently drops NUL bytes or
+  `cp <= 0` values (defense-in-depth beyond the fixed HTTP NUL rejection).
+- **PGO fixture skips:** the two PGO profiles remain skipped because the
+  pinned Windows LLVM SDK has no profile runtime. They were not counted as
+  passes.
+- **Out of scope:** no language features, full 32-bit target support, Altair
+  changes or `C5` allocator change were added.
+
+---
+
 ## Version 1.086-beta
 
 ### Summary of Changes (since `1.082-beta`)
