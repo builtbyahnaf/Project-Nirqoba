@@ -1,0 +1,49 @@
+// Overloads of one generic function are tried in a deterministic order: arity
+// and parameter shape first, then the number of `where` constraints. The
+// bound-specific template wins over the unconstrained one, and a call whose
+// bounds fail is still diagnosed against the template's own contract.
+interface Describable {
+    int function describe();
+}
+
+interface Named {
+    int function name();
+}
+
+struct Person {
+    int id;
+}
+
+impl Describable for Person {
+    int function describe() { return self.id; }
+}
+
+impl Named for Person {
+    int function name() { return self.id * 10; }
+}
+
+int function pick<T>(T value) {
+    return 1;
+}
+
+int function pick<T>(T value, int extra) {
+    return 2 + extra;
+}
+
+int function pick<T>(T value) where T: Describable {
+    return 3 + value.describe();
+}
+
+int function pick<T>(T value) where T: Describable + Named {
+    return 4 + value.describe() + value.name();
+}
+
+int function main() {
+    let Person p = Person { id: 2 };
+    print(pick(9));
+    print(pick<int>(9));
+    print(pick(9, 5));
+    print(pick(p));
+    print(pick<Person>(p));
+    return 0;
+}

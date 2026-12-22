@@ -1,0 +1,36 @@
+// Overloads may differ in whether they take compile-time value parameters. A
+// call that names only a type selects the shape-generic template; a call that
+// names `T, N` selects the array template of the same name.
+struct Box<T> {
+    T value;
+}
+
+int function weight<T>(T value) {
+    return 1;
+}
+
+int function weight<T, const N: int>(T[N] values) {
+    return N * 10;
+}
+
+int function combine<T>(T value) {
+    return 1;
+}
+
+int function combine<A, B>(A first, B second) {
+    return 2;
+}
+
+int function main() {
+    var int[4] xs = [1, 2, 3, 4];
+    var double[2] ys = [1.5, 2.5];
+    let Box<int> box = Box<int> { value: 7 };
+    print(weight<int>(7));
+    print(weight<int, 4>(xs));
+    print(weight<double, 2>(ys));
+    print(combine<int>(1));
+    print(combine<int, string>(1, "a"));
+    print(combine(1, "a"));
+    print(weight(box));
+    return 0;
+}
