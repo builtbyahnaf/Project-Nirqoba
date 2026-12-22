@@ -1,0 +1,55 @@
+import result;
+
+// Explicit propagation converts a differing error type through the program's
+// own `Into<T>` implementation. The destination error type is fixed by the
+// enclosing function's return type; no conversion is implicit without an impl.
+
+interface Into<T> {
+    T function into();
+}
+
+struct LowError {
+    int code;
+}
+
+struct HighError {
+    int code;
+}
+
+impl Into<HighError> for LowError {
+    HighError function into() {
+        return HighError { code: self.code + 100 };
+    }
+}
+
+result.Result<int, LowError> function low(int value) {
+    if (value < 0) {
+        return result.err(LowError { code: -value });
+    }
+    return result.ok(value * 3);
+}
+
+result.Result<int, HighError> function high(int value) {
+    let int scaled = propagate low(value);
+    return result.ok(scaled + 1);
+}
+
+result.Result<int, HighError> function converted_binding(int value) {
+    var pending = low(value);
+    let int scaled = propagate pending;
+    return result.ok(scaled + 20);
+}
+
+int function main() {
+    var good = high(4);
+    print(good.unwrap());
+    var bad = high(-5);
+    if (bad.is_err()) {
+        print(bad.unwrap_err().code);
+    }
+    var bound = converted_binding(-7);
+    if (bound.is_err()) {
+        print(bound.unwrap_err().code);
+    }
+    return 0;
+}
