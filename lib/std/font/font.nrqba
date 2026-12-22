@@ -150,8 +150,21 @@ public BakedGlyph function atlas_glyph(borrow ptr FontAtlas atlas, int32 codepoi
 
 // Converts a rendered `TextBitmap` RGBA8 canvas to `0xAARRGGBB` pixels
 // compatible with `lib/win32/graphics.nrqba`'s `PixelBuffer` and `blit_alpha`.
+// Returns an empty list when the dimensions or backing RGBA buffer are invalid.
 public list.List<uint32> function text_bitmap_to_argb(borrow ptr TextBitmap bmp) {
-    let int count = ((*bmp).width as int) * ((*bmp).height as int);
+    let int width = (*bmp).width as int;
+    let int height = (*bmp).height as int;
+    if (width <= 0 || height <= 0) {
+        return list_new<uint32>(0);
+    }
+    if (width > ((2147483647 as int) / 4) / height) {
+        return list_new<uint32>(0);
+    }
+    let int count = width * height;
+    let int byte_len = (*bmp).rgba.len;
+    if ((count * 4) > byte_len) {
+        return list_new<uint32>(0);
+    }
     var list.List<uint32> out = list_new<uint32>(count);
     var int i = 0;
     while (i < count) {
@@ -243,6 +256,17 @@ public class Font {
                 alpha: list_new<uint8>(0)
             };
         }
+        if ((w as int) > (2147483647 as int) / (h as int)) {
+            nrq_font_free_buf(raw_alpha);
+            return GlyphBitmap {
+                width: 0 as int32,
+                height: 0 as int32,
+                x_offset: xoff,
+                y_offset: yoff,
+                advance_x: adv,
+                alpha: list_new<uint8>(0)
+            };
+        }
         let int total = (w as int) * (h as int);
         let list.List<uint8> alpha = copy_and_free_bytes(raw_alpha, total);
         return GlyphBitmap {
@@ -260,6 +284,14 @@ public class Font {
         int32 atlas_w,
         int32 atlas_h
     ) {
+        if (atlas_w <= (0 as int32) || atlas_h <= (0 as int32)) {
+            return result.err("" + "invalid atlas dimensions");
+        }
+        // Guard atlas_w * atlas_h * sizeof(uint8) against overflow / oversized
+        // allocations before calling into the runtime shim.
+        if ((atlas_w as int) > (2147483647 as int) / (atlas_h as int)) {
+            return result.err("" + "atlas dimensions too large");
+        }
         @Nullable var ptr void raw_alpha = nullptr;
         @Nullable var ptr void err = nullptr;
         var ptr float quads = memory.allocate<float>(sizeof(float) * 864);
@@ -267,7 +299,12 @@ public class Font {
             self.handle, pixel_height, atlas_w, atlas_h, &raw_alpha, quads, &err
         );
         if (rc != (0 as int32) || raw_alpha == nullptr) {
-            return result.err(take_err(err));
+            if (raw_alpha != nullptr) {
+                nrq_font_free_buf(raw_alpha);
+            }
+            let string_owned message = take_err(err);
+            memory.deallocate(quads);
+            return result.err(message);
         }
         let int total = (atlas_w as int) * (atlas_h as int);
         let list.List<uint8> alpha = copy_and_free_bytes(raw_alpha, total);
@@ -289,6 +326,7 @@ public class Font {
             });
             i = i + 1;
         }
+        memory.deallocate(quads);
         return result.ok(FontAtlas {
             width: atlas_w,
             height: atlas_h,
@@ -316,6 +354,14 @@ public class Font {
             if (raw_rgba != nullptr) {
                 nrq_font_free_buf(raw_rgba);
             }
+            return TextBitmap {
+                width: 0 as int32,
+                height: 0 as int32,
+                rgba: list_new<uint8>(0)
+            };
+        }
+        if ((w as int) > ((2147483647 as int) / 4) / (h as int)) {
+            nrq_font_free_buf(raw_rgba);
             return TextBitmap {
                 width: 0 as int32,
                 height: 0 as int32,

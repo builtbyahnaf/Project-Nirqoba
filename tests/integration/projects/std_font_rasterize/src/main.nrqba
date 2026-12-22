@@ -79,6 +79,65 @@ int function main() {
                 p = p + 1;
             }
             print(lit > 20);
+
+            // 5. Invalid atlas dimensions are rejected before the runtime call.
+            let result.Result<font.FontAtlas, string_owned> bad_w =
+                f.bake_ascii_atlas(20.0 as float, 0 as int32, 512 as int32);
+            switch (bad_w) {
+                case Result.Ok(font.FontAtlas at): { print(false); }
+                case Result.Err(string_owned err): { print(true); }
+            }
+            let result.Result<font.FontAtlas, string_owned> bad_h =
+                f.bake_ascii_atlas(
+                    20.0 as float, 512 as int32, (0 as int32) - (1 as int32)
+                );
+            switch (bad_h) {
+                case Result.Ok(font.FontAtlas at): { print(false); }
+                case Result.Err(string_owned err): { print(true); }
+            }
+            let result.Result<font.FontAtlas, string_owned> huge_atlas =
+                f.bake_ascii_atlas(
+                    20.0 as float, 2147483647 as int32, 2147483647 as int32
+                );
+            switch (huge_atlas) {
+                case Result.Ok(font.FontAtlas at): { print(false); }
+                case Result.Err(string_owned err): { print(true); }
+            }
+
+            // 6. Invalid rasterization requests return an empty glyph bitmap.
+            var font.GlyphBitmap bad_g =
+                f.rasterize_glyph(65 as int32, 0.0 as float);
+            print(bad_g.width == (0 as int32) && bad_g.height == (0 as int32));
+
+            // 7. text_bitmap_to_argb rejects zero/oversized dimensions and
+            //    buffers shorter than width * height * 4 bytes.
+            var font.TextBitmap zero_bmp = font.TextBitmap {
+                width: 0 as int32,
+                height: 4 as int32,
+                rgba: list.list_new<uint8>(0)
+            };
+            var list.List<uint32> zero_argb = font.text_bitmap_to_argb(&zero_bmp);
+            print(list.list_len<uint32>(&zero_argb) == 0);
+
+            var font.TextBitmap huge_bmp = font.TextBitmap {
+                width: 2147483647 as int32,
+                height: 4 as int32,
+                rgba: list.list_new<uint8>(0)
+            };
+            var list.List<uint32> huge_argb = font.text_bitmap_to_argb(&huge_bmp);
+            print(list.list_len<uint32>(&huge_argb) == 0);
+
+            var list.List<uint8> short_rgba = list.list_new<uint8>(3);
+            list.list_push<uint8>(&short_rgba, 1 as uint8);
+            list.list_push<uint8>(&short_rgba, 2 as uint8);
+            list.list_push<uint8>(&short_rgba, 3 as uint8);
+            var font.TextBitmap short_bmp = font.TextBitmap {
+                width: 4 as int32,
+                height: 4 as int32,
+                rgba: short_rgba
+            };
+            var list.List<uint32> short_argb = font.text_bitmap_to_argb(&short_bmp);
+            print(list.list_len<uint32>(&short_argb) == 0);
         }
         case Result.Err(string_owned err): {
             print("font_err");
