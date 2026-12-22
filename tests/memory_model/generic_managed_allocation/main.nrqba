@@ -1,0 +1,30 @@
+// Memory-model check: generic `managed<T>` returns allocate concrete managed
+// arrays per instantiation. The collector keeps them alive across collections
+// while referenced, releases them after the scope ends, and reports zero live
+// managed arrays.
+managed<T> function make_cells<T>(T seed, int count) {
+    var cells = array.allocate<T>(count);
+    var int i = 0;
+    while (i < count) {
+        cells[i] = seed;
+        i = i + 1;
+    }
+    return cells;
+}
+
+int function main() {
+    {
+        let numbers = make_cells<int>(7, 4);
+        let texts = make_cells<string>("hello", 2);
+        print(numbers[0]);
+        print(numbers[3]);
+        print(texts[1]);
+        gc.collect();
+        print(numbers[2]);
+        print(texts[0]);
+    }
+    gc.collect();
+    gc.collect();
+    print(memory.array_live_count());
+    return 0;
+}
