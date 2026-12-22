@@ -316,10 +316,12 @@ not modified, no Linux validation is claimed, and macOS remains unsupported.
 `docs/comptime.md` and `benchmarks/comptime/`. Linux and concurrency work was
 not modified, no Linux validation is claimed, and macOS remains unsupported.
 
-- **Restricted compile-time statements:** `comptime` functions do not yet
-  support `match`, `switch`, `goto`, `defer`, `async`, `attempt`,
-  method/indirect calls, or resource-managing constructs. Use the supported
-  `if`/loop/direct-call subset.
+- **Restricted compile-time statements:** `comptime` functions support
+  `match` expressions and statements, `switch` statements, destructuring
+  declarations and `is` tests over compile-time value types, but do not yet
+  support `goto`, `defer`, `async`, `attempt`, method/indirect calls, or
+  resource-managing constructs. Use the supported `if`/loop/direct-call
+  subset.
 - **Generic comptime scope:** generic `comptime` free functions now support type
   parameters and non-negative `int` compile-time value parameters (including
   `T[N]`/`int[N]` symbolic array lengths), but value parameters are not
@@ -387,3 +389,46 @@ work was left untouched.
   generic templates are rejected as duplicates rather than treated as overloads.
 - **Platform validation:** only Windows x64 was validated for this phase; no
   Linux or macOS generic-programming validation is claimed.
+
+## Advanced pattern matching (Micro-Phase 14) limitations
+
+**Status:** implemented and validated on Windows x64 in `1.051-beta`; see
+`docs/patterns.md`. Unit suite `851/851` passed and the full Windows integration
+and memory-model suite passed `1,354/1,356` (`0` failed, `2` pre-existing PGO
+skips). Linux and macOS were not validated for this phase, and Linux/concurrency
+work was left untouched.
+
+- **Match statement arm shape:** statement-form `match` arms must all be
+  `{ ... }` blocks and produce no value; mixing block arms with expression arms
+  is a parse error. A `match` expression used as a statement is still accepted
+  through the expression-statement form.
+- **Range bounds:** ranges remain limited to integer and char constant bounds;
+  float, string, enum-label and non-constant range bounds are rejected. Ordered
+  scalar coverage uses interval analysis for integer and char patterns, but
+  every open-domain `match` still needs a final `_`, binding or covering range
+  set.
+- **Restricted `is` patterns:** `is` still requires an ADT subject and a
+  top-level variant, literal or binding pattern. Full nested payloads work,
+  but standalone struct, tuple, array and OR patterns remain available only in
+  `switch`, `match` and destructuring.
+- **Readonly reference scope:** reference-aware patterns borrow only trackable
+  plain value types (scalars, enums, fixed arrays, tuples, structs and ADTs with
+  trackable payloads). References to resource-owning values such as
+  `string_owned`, dynamic arrays or owning aggregates are rejected; pattern
+  bindings from references are non-owning and do not register cleanups.
+- **Non-consuming destructuring:** `let`/`var` destructuring remains
+  irrefutable and non-consuming; resource-bearing aggregates, owned element
+  types and borrowed array views cannot be destructured. `@` cannot bind a
+  whole resource-owning aggregate while also destructuring its fields.
+- **Compile-time value boundary:** compile-time pattern matching works on
+  compile-time-supported scalars, static strings and aggregates; owned text,
+  pointers, views, tasks, channels and resource-owning aggregates cannot cross
+  the compile-time boundary.
+- **Cross-module visibility:** public structs and enums may be matched across
+  modules with qualified names, but naming a private struct field in a pattern
+  is rejected. Enum variants have no per-variant visibility control.
+- **Structural lowering:** patterns lower to ordered branch tests and
+  projections, leaving dense switch optimization to the backend; no dedicated
+  jump-table pattern strategy is added in this phase.
+- **Platform validation:** only Windows x64 was validated for this phase; no
+  Linux or macOS advanced-pattern validation is claimed.
