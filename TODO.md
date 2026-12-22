@@ -352,3 +352,24 @@ not modified, no Linux validation is claimed, and macOS remains unsupported.
   filesystem or network access is available at compile time.
 - **Platform validation:** only Windows x64 was validated for this phase; no
   Linux or macOS compile-time-programming validation is claimed.
+
+## Generic programming (Micro-Phase 13) limitations
+
+**Status:** in progress from `1.039-beta`; overload resolution and impl method
+selection are implemented and unit/fixture validated. Full-suite validation,
+benchmarks and release-label/bump updates are recorded when the phase closes.
+
+- **Overload ranking is bound-count based:** among runtime generic templates
+  whose argument shape matches, the template with the most `where` constraints
+  wins. Two viable candidates with the same constraint count are reported as
+  ambiguous rather than partially ordered by bound specificity.
+- **No generic/comptime overload mixing:** generic `comptime` functions cannot
+  be overloaded, and a generic function cannot share a name with an ordinary
+  function in the same scope.
+- **Impl selection is by expected return type and sorted interface name:** if
+  multiple impls provide a method with the same matching return type, the call
+  is rejected as ambiguous; there is no user-written disambiguation syntax yet.
+- **No value parameters outside free functions:** compile-time value parameters
+  (`const N: int`) are accepted on generic free functions only, not on methods,
+  aggregates or aliases; runtime value-generic calls must spell all generic
+  arguments, and runtime value-generic recursion is monomorphized eagerly.
