@@ -9915,6 +9915,166 @@ Type TypeChecker::check_attempt(AttemptExpr& attempt) {
   return value_type;
 }
 
+std::string TypeChecker::find_propagate_conversion(
+    const Type& source_error, const Type& target_error,
+    const SourceLocation& location, bool& ambiguous) {
+  ambiguous = false;
+  const StructInfo* source_struct =
+      source_error.is_struct() ? find_struct(source_error.struct_name())
+                               : nullptr;
+  const std::string source_name =
+      source_struct != nullptr
+          ? canonical_struct_name(*source_struct)
+          : (source_error.is_adt() ? source_error.adt_name()
+                                   : source_error.to_string());
+  struct Match {
+    std::string interface_name;
+    std::string target_name;
+    const FunctionDecl* method;
+  };
+  std::vector<Match> matches;
+  for (const auto& entry : impls_) {
+    if (entry.second.target_name != source_name) continue;
+    const InterfaceInfo* iface = find_interface(entry.second.interface_name);
+    if (iface == nullptr) continue;
+    const auto method_it = iface->method_index.find("into");
+    if (method_it == iface->method_index.end()) continue;
+    const FunctionDecl& signature = *iface->methods[method_it->second];
+    if (resolve_aggregate_type(signature.return_type()) != target_error)
+      continue;
+    const auto concrete = entry.second.methods.find("into");
+    if (concrete == entry.second.methods.end() || concrete->second == nullptr)
+      continue;
+    const FunctionDecl& method = *concrete->second;
+    if (method.is_generic()) continue;
+    // The implicit receiver is the only parameter an `into()` conversion takes.
+    if (method.parameters().size() != 1) continue;
+    matches.push_back(
+        Match{entry.second.interface_name, entry.second.target_name, &method});
+  }
+  if (matches.empty()) return std::string();
+  std::sort(matches.begin(), matches.end(),
+            [](const Match& left, const Match& right) {
+              if (left.interface_name != right.interface_name)
+                return left.interface_name < right.interface_name;
+              return left.method->name() < right.method->name();
+            });
+  // One interface may be reached through a module-qualified and a bare key;
+  // only distinct interface names count as genuinely ambiguous conversions.
+  const std::string first_interface = matches.front().interface_name;
+  bool distinct = false;
+  for (const Match& match : matches)
+    if (match.interface_name != first_interface) distinct = true;
+  if (distinct) {
+    ambiguous = true;
+    std::string names;
+    std::string previous;
+    for (const Match& match : matches) {
+      if (match.interface_name == previous) continue;
+      previous = match.interface_name;
+      if (!names.empty()) names += ", ";
+      names += "'" + match.interface_name + "'";
+    }
+    diagnostics_.error(
+        diag::kTypeMismatch, location,
+        "'propagate' cannot convert '" + source_error.to_string() + "' to '" +
+            target_error.to_string() + "': " + std::to_string(matches.size()) +
+            " impls provide 'into()' returning the target type (" + names +
+            "); no rule chooses between them");
+    return std::string();
+  }
+  const FunctionDecl& method = *matches.front().method;
+  const std::string& target_name = matches.front().target_name;
+  std::string written = method.name();
+  if (const ClassInfo* declaring = find_class(target_name)) {
+    if (!declaring->module_name.empty())
+      written = declaring->module_name + "." + written;
+  }
+  const auto emitted_it = functions_.find(written);
+  const FunctionSignature* emitted =
+      emitted_it != functions_.end() ? &emitted_it->second
+                                     : find_function(written);
+  return emitted != nullptr && !emitted->symbol.empty() ? emitted->symbol
+                                                         : method.name();
+}
+
+Type TypeChecker::check_propagate(PropagateExpr& expr) {
+  const Type operand = check_expression(const_cast<Expr&>(expr.operand()));
+  if (!operand.is_valid()) return Type::error();
+  if (checking_comptime_function_) {
+    diagnostics_.error(
+        diag::kTypeMismatch, expr.location(),
+        "'propagate' is a run-time early return and cannot be used in a "
+        "compile-time function");
+    return Type::error();
+  }
+  const bool result = operand.is_result();
+  const bool option = operand.is_option();
+  if (!result && !option) {
+    diagnostics_.error(
+        diag::kTypeMismatch, expr.location(),
+        "'propagate' requires a Result or Option value, not a '" +
+            operand.to_string() + "'");
+    return Type::error();
+  }
+  // The operand is consumed by propagation: the payload leaves the enum for
+  // the caller, so the binding that held it must not be cleaned up again.
+  if (expr.operand().kind() == Expr::Kind::Name) {
+    if (const Symbol* owner = find_root_symbol(expr.operand(), symbols_))
+      if (!owner->borrowed)
+        symbols_.mark_allocation_moved(owner->allocation_id);
+  }
+  if (expr.operand().kind() != Expr::Kind::Call &&
+      expr.operand().kind() != Expr::Kind::Name) {
+    diagnostics_.error(
+        diag::kTypeMismatch, expr.location(),
+        "'propagate' applies to a Result or Option from a call or a binding; "
+        "assign this value to a binding first");
+    return result ? operand.result_value_type() : operand.option_value_type();
+  }
+  if (result) {
+    register_generated_struct(operand);
+    const Type value_type = operand.result_value_type();
+    if (!current_return_type_.is_result()) {
+      diagnostics_.error(
+          diag::kTypeMismatch, expr.location(),
+          "'propagate' on a Result needs an enclosing function that returns a "
+          "Result; this one returns '" +
+              current_return_type_.to_string() + "'");
+      return value_type;
+    }
+    const Type source_error = operand.result_error_type();
+    const Type target_error = current_return_type_.result_error_type();
+    if (source_error != target_error) {
+      bool ambiguous = false;
+      const std::string symbol = find_propagate_conversion(
+          source_error, target_error, expr.location(), ambiguous);
+      if (!symbol.empty()) {
+        expr.set_conversion_symbol(symbol);
+      } else if (!ambiguous) {
+        diagnostics_.error(
+            diag::kTypeMismatch, expr.location(),
+            "'propagate' cannot convert error type '" +
+                source_error.to_string() + "' to '" + target_error.to_string() +
+                "': add 'impl Into<" + target_error.to_string() + "> for " +
+                source_error.to_string() +
+                "' with a 'function into()' that returns '" +
+                target_error.to_string() + "'");
+      }
+    }
+    return value_type;
+  }
+  const Type value_type = operand.option_value_type();
+  if (!current_return_type_.is_option()) {
+    diagnostics_.error(
+        diag::kTypeMismatch, expr.location(),
+        "'propagate' on an Option needs an enclosing function that returns an "
+        "Option; this one returns '" +
+            current_return_type_.to_string() + "'");
+  }
+  return value_type;
+}
+
 Type TypeChecker::check_expression(Expr& expr) {
   record_parameter_use(expr, checking_lvalue_ ? BorrowEffectWrite
                                               : BorrowEffectRead);
@@ -10238,6 +10398,9 @@ Type TypeChecker::check_expression(Expr& expr) {
     }
     case Expr::Kind::Readonly:
       type = check_readonly_expression(static_cast<ReadonlyExpr&>(expr));
+      break;
+    case Expr::Kind::Propagate:
+      type = check_propagate(static_cast<PropagateExpr&>(expr));
       break;
     case Expr::Kind::Call:
       type = check_call(static_cast<CallExpr&>(expr));
@@ -10782,7 +10945,8 @@ Type TypeChecker::check_expression(Expr& expr) {
   if ((contains_owned_array(type) || is_owned_element_type(type)) &&
       (expr.kind() == Expr::Kind::StructInit || expr.kind() == Expr::Kind::TupleLiteral ||
        expr.kind() == Expr::Kind::Call || expr.kind() == Expr::Kind::Name ||
-       expr.kind() == Expr::Kind::Attempt || expr.kind() == Expr::Kind::Match))
+       expr.kind() == Expr::Kind::Attempt || expr.kind() == Expr::Kind::Match ||
+       expr.kind() == Expr::Kind::Propagate))
     expr.set_ownership(ValueOwnership::Owned);
   expr.set_type(type);
   return type;
@@ -20294,6 +20458,9 @@ bool expr_mutates_variable(const std::string& name, const Expr& expr) {
       return expr_mutates_variable(name, static_cast<const CastExpr&>(expr).operand());
     case Expr::Kind::Await:
       return expr_mutates_variable(name, static_cast<const AwaitExpr&>(expr).operand());
+    case Expr::Kind::Propagate:
+      return expr_mutates_variable(
+          name, static_cast<const PropagateExpr&>(expr).operand());
     case Expr::Kind::Launch:
       return expr_mutates_variable(name, static_cast<const LaunchExpr&>(expr).call());
     case Expr::Kind::Index: {
@@ -20631,6 +20798,10 @@ class ClosureBodyRewriter {
         return;
       case Expr::Kind::Await:
         rewrite_expression(static_cast<AwaitExpr&>(*expr).operand_ref());
+        return;
+      case Expr::Kind::Propagate:
+        rewrite_expression(
+            static_cast<PropagateExpr&>(*expr).operand_ref());
         return;
       case Expr::Kind::Launch: {
         auto& l = static_cast<LaunchExpr&>(*expr);

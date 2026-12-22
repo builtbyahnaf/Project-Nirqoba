@@ -618,6 +618,14 @@ class TypeChecker {
   // error variants each arm names, exhaustiveness, and that every arm leaves
   // control.
   Type check_attempt(AttemptExpr& attempt);
+  // `propagate expr`: explicit early return for Result errors and Option
+  // absence. Resolves an `Into<T>` error conversion when the source and target
+  // error types differ and records its link symbol on the expression.
+  Type check_propagate(PropagateExpr& expr);
+  std::string find_propagate_conversion(const Type& source_error,
+                                        const Type& target_error,
+                                        const SourceLocation& location,
+                                        bool& ambiguous);
   Type check_grouped_attempt(AttemptExpr& attempt);
   // The arm list every attempt form shares: variant resolution, exhaustiveness,
   // the implicit `error` binding, and terminality.
