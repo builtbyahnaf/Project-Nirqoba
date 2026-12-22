@@ -98,6 +98,7 @@ bool starts_expression_operand(TokenKind kind) {
     case TokenKind::PlusPlus:
     case TokenKind::MinusMinus:
     case TokenKind::KwAwait:
+    case TokenKind::KwPropagate:
     case TokenKind::KwFn:
     case TokenKind::KwMatch:
     case TokenKind::KwTrue:
@@ -634,6 +635,10 @@ class AsyncBindingRewriter {
       case Expr::Kind::Await:
         rewrite_expression(static_cast<AwaitExpr&>(*expression).operand_ref());
         return;
+      case Expr::Kind::Propagate:
+        rewrite_expression(
+            static_cast<PropagateExpr&>(*expression).operand_ref());
+        return;
       case Expr::Kind::Launch: {
         auto& launched = static_cast<LaunchExpr&>(*expression);
         rewrite_expression(launched.call_mut().receiver_ref());
@@ -918,6 +923,10 @@ void collect_async_locals(
   walk_expression = [&](Expr* expression) {
     if (expression == nullptr) return;
     switch (expression->kind()) {
+      case Expr::Kind::Propagate:
+        walk_expression(
+            static_cast<PropagateExpr&>(*expression).operand_ref().get());
+        return;
       case Expr::Kind::Attempt: {
         auto& attempt = static_cast<AttemptExpr&>(*expression);
         walk_expression(attempt.subject_ref().get());
@@ -5273,6 +5282,13 @@ ExprPtr Parser::parse_unary() {
   if (check(TokenKind::KwAwait)) {
     const Token op_tok = advance();
     return make_unique<AwaitExpr>(op_tok.location, parse_unary());
+  }
+  // `propagate value` returns from the enclosing function when the operand is
+  // the failure variant of a Result or Option. It binds like the other prefix
+  // operators, so `propagate load() + 1` propagates the call, then adds one.
+  if (check(TokenKind::KwPropagate)) {
+    const Token op_tok = advance();
+    return make_unique<PropagateExpr>(op_tok.location, parse_unary());
   }
   // `launch fn(args...)` / `launch_io fn(args...)` spawns an async task on the
   // CPU or I/O worker pool and produces a typed `Task<T>` handle.
