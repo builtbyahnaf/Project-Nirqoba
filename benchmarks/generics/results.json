@@ -1,6 +1,6 @@
 {
   "compiler": "D:\\Actual Project Files\\Project Nirqoba\\build\\msvc-dev\\bin\\nirqoba.exe",
-  "version": "1.039-beta",
+  "version": "1.047-beta",
   "optimization": "-O2",
   "platform": "Windows-11-10.0.26300-SP0",
   "timer": "time.perf_counter() around each compiler invocation; time.cycles() around the runtime loop",
@@ -21,35 +21,35 @@
   },
   "compile_time": {
     "generic_main": {
-      "median_ms": 246.745,
-      "min_ms": 240.455,
-      "max_ms": 249.415,
+      "median_ms": 247.037,
+      "min_ms": 235.013,
+      "max_ms": 276.684,
       "samples_ms": [
-        246.476,
-        249.415,
-        247.718,
-        246.112,
-        248.417,
-        240.455,
-        246.745
+        251.7,
+        235.013,
+        276.684,
+        245.346,
+        247.037,
+        248.475,
+        246.48
       ]
     },
     "ordinary_baseline": {
-      "median_ms": 213.933,
-      "min_ms": 211.052,
-      "max_ms": 217.53,
+      "median_ms": 213.338,
+      "min_ms": 202.755,
+      "max_ms": 219.224,
       "samples_ms": [
-        214.714,
-        217.53,
-        214.708,
-        211.052,
-        213.933,
-        213.351,
-        211.701
+        210.324,
+        214.588,
+        214.831,
+        219.224,
+        212.73,
+        213.338,
+        202.755
       ]
     },
-    "delta_median_ms": 32.812,
-    "ratio": 1.1534
+    "delta_median_ms": 33.699,
+    "ratio": 1.158
   },
   "codegen": {
     "generic_executable_bytes": 122880,
@@ -58,33 +58,33 @@
   },
   "metrics": {
     "compiled_workload_cycles": {
-      "median_cycles": 7820479,
-      "min_cycles": 4880190,
-      "max_cycles": 7989893,
+      "median_cycles": 7789403,
+      "min_cycles": 7460051,
+      "max_cycles": 8035331,
       "samples": [
-        6006381,
-        7989893,
-        7846704,
-        4880190,
-        7820479,
-        7807908,
-        7843542
+        7973310,
+        7789403,
+        7617968,
+        7564278,
+        7830790,
+        7460051,
+        8035331
       ]
     }
   },
   "baseline_metrics": {
     "compiled_workload_cycles": {
-      "median_cycles": 7787199,
-      "min_cycles": 7643805,
-      "max_cycles": 7897723,
+      "median_cycles": 7816782,
+      "min_cycles": 7530851,
+      "max_cycles": 10237544,
       "samples": [
-        7787199,
-        7643805,
-        7786951,
-        7897723,
-        7721902,
-        7793894,
-        7833749
+        8769223,
+        7721939,
+        10237544,
+        7828320,
+        7816782,
+        7530851,
+        7659765
       ]
     }
   },

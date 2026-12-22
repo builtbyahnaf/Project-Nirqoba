@@ -2,7 +2,7 @@
 
 **Author:** Muhammad Tahmid Ahnaf (@builtbyahnaf)
 
-This directory measures V2 Micro-Phase 13 (`1.039-beta` base): the compile-time
+This directory measures V2 Micro-Phase 13 (`1.047-beta`): the compile-time
 and codegen cost of monomorphizing generic declarations compared with the same
 runtime work written as concrete hand-written code. It uses the existing
 compiler, runtime and `time.cycles()` builtin.
@@ -44,7 +44,7 @@ modulo `1,000,003`.
 
 Environment recorded in `results.json`:
 
-- Compiler: `build/msvc-dev/bin/nirqoba.exe`, target label `1.039-beta`
+- Compiler: `build/msvc-dev/bin/nirqoba.exe`, target label `1.047-beta`
 - Configuration: `RelWithDebInfo`, benchmark compile flag `-O2`
 - Platform: `Windows-11-10.0.26300-SP0`
 - Runs: 7 compile repetitions and 7 runtime runs per source
@@ -52,12 +52,12 @@ Environment recorded in `results.json`:
 
 | Metric | Median | Min | Max | Notes |
 |---|---:|---:|---:|---|
-| Generic-heavy compile time | 246.745 ms | 240.455 ms | 249.415 ms | `main.nrqba` |
-| Concrete baseline compile time | 213.933 ms | 211.052 ms | 217.530 ms | `baseline.nrqba` |
-| Compile-time delta | 32.812 ms | - | - | `1.1534x` the baseline median |
+| Generic-heavy compile time | 247.037 ms | 235.013 ms | 276.684 ms | `main.nrqba` |
+| Concrete baseline compile time | 213.338 ms | 202.755 ms | 219.224 ms | `baseline.nrqba` |
+| Compile-time delta | 33.699 ms | - | - | `1.1580x` the baseline median |
 | Generated executable size | 122,880 bytes | - | - | Identical to the baseline (`1.0x`) |
-| Generic workload runtime | 7,820,479 cycles | 4,880,190 | 7,989,893 | Median 0.43% above baseline |
-| Baseline workload runtime | 7,787,199 cycles | 7,643,805 | 7,897,723 | Hand-written concrete functions |
+| Generic workload runtime | 7,789,403 cycles | 7,460,051 | 8,035,331 | Hand-written concrete calls replaced by monomorphized generic calls |
+| Baseline workload runtime | 7,816,782 cycles | 7,530,851 | 10,237,544 | Hand-written concrete functions |
 
 The compile-time delta is the median total process cost of compiling the
 generic-heavy program minus the median total process cost of compiling the
@@ -65,6 +65,5 @@ hand-written equivalent; both include compiler startup and output writing. It
 reflects monomorphization, generic instantiation and overload-resolution work
 for this workload, not a universal cost for generics. The generated executables
 have the same byte size and the runtime loop medians are within measurement
-noise (the lowest generic sample is a single scheduling outlier; raw samples are
-kept in `results.json`). No universal speedup or fixed compile overhead is
-claimed.
+noise (the baseline includes a single scheduling outlier; raw samples are kept
+in `results.json`). No universal speedup or fixed compile overhead is claimed.
