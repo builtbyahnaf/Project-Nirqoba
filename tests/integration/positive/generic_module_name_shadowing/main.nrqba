@@ -1,0 +1,9 @@
+import bag;
+
+int function main() {
+    var bag.Bag<int> box = bag.Bag<int> { count: 0, item: 0 };
+    print(bag.bag_push<int>(&box, 42));
+    print(box.count);
+    print(box.item);
+    return 0;
+}

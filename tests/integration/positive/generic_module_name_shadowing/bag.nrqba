@@ -1,0 +1,21 @@
+module bag;
+
+public struct Bag<T> {
+    public int count;
+    public T item;
+}
+
+public bool function bag_grow<T>(borrow mut ptr Bag<T> bag) {
+    (*bag).count = (*bag).count + 1;
+    return true;
+}
+
+// The parameter `bag` shadows the module alias `bag`; the qualified call still
+// names the generic function with its explicit type argument.
+public bool function bag_push<T>(borrow mut ptr Bag<T> bag, T value) {
+    if (!bag.bag_grow<T>(bag)) {
+        return false;
+    }
+    (*bag).item = value;
+    return true;
+}
