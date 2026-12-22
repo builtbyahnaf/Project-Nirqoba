@@ -80,12 +80,14 @@ class TestFailure : public std::exception {
 
 #define ASSERT_EQ(a, b) \
   do { \
-    if (!((a) == (b))) { \
+    const auto& nirq_lhs = (a); \
+    const auto& nirq_rhs = (b); \
+    if (!(nirq_lhs == nirq_rhs)) { \
       std::ostringstream ss; \
       ss << __FILE__ << ":" << __LINE__ << ": ASSERT_EQ failed: " #a " == " #b " ("; \
-      ::nirq::test::format_value(ss, (a)); \
+      ::nirq::test::format_value(ss, nirq_lhs); \
       ss << " != "; \
-      ::nirq::test::format_value(ss, (b)); \
+      ::nirq::test::format_value(ss, nirq_rhs); \
       ss << ")"; \
       throw ::nirq::test::TestFailure(ss.str()); \
     } \
@@ -93,12 +95,14 @@ class TestFailure : public std::exception {
 
 #define ASSERT_NE(a, b) \
   do { \
-    if ((a) == (b)) { \
+    const auto& nirq_lhs = (a); \
+    const auto& nirq_rhs = (b); \
+    if (nirq_lhs == nirq_rhs) { \
       std::ostringstream ss; \
       ss << __FILE__ << ":" << __LINE__ << ": ASSERT_NE failed: " #a " != " #b " ("; \
-      ::nirq::test::format_value(ss, (a)); \
+      ::nirq::test::format_value(ss, nirq_lhs); \
       ss << " == "; \
-      ::nirq::test::format_value(ss, (b)); \
+      ::nirq::test::format_value(ss, nirq_rhs); \
       ss << ")"; \
       throw ::nirq::test::TestFailure(ss.str()); \
     } \

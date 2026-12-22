@@ -5,6 +5,7 @@ using namespace std;
 
 int main(int argc, char* argv[]) {
   const auto& tests = nirq::test::TestRegistry::instance().tests();
+  int selected = 0;
   int passed = 0;
   int failed = 0;
   std::string filter = argc > 1 ? argv[1] : "";
@@ -16,6 +17,7 @@ int main(int argc, char* argv[]) {
     if (!filter.empty() && full_name.find(filter) == std::string::npos && t.name.find(filter) == std::string::npos) {
       continue;
     }
+    ++selected;
     std::cout << "[ RUN      ] " << t.suite << "." << t.name << std::endl;
     try {
       t.func();
@@ -36,7 +38,15 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  std::cout << "[==========] " << tests.size() << " tests ran.\n";
+  std::cout << "[==========] " << selected << " tests ran.\n";
+  if (selected == 0) {
+    std::cerr << "[  ERROR   ] no unit tests matched";
+    if (!filter.empty()) {
+      std::cerr << " filter '" << filter << "'";
+    }
+    std::cerr << ".\n";
+    return 1;
+  }
   std::cout << "[  PASSED  ] " << passed << " tests.\n";
   if (failed > 0) {
     std::cerr << "[  FAILED  ] " << failed << " tests.\n";
