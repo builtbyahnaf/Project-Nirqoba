@@ -643,6 +643,10 @@ class Printer {
         const auto& awaited = static_cast<const AwaitExpr&>(expr);
         return "await " + expression(awaited.operand());
       }
+      case Expr::Kind::Propagate: {
+        const auto& propagated = static_cast<const PropagateExpr&>(expr);
+        return "propagate " + expression(propagated.operand());
+      }
       case Expr::Kind::Attempt: {
         const auto& attempt = static_cast<const AttemptExpr&>(expr);
         if (attempt.form() == AttemptForm::Grouped)

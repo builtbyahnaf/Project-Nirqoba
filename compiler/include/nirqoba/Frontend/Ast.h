@@ -35,6 +35,7 @@ class Expr {
     Cast,
     Conditional,
     Await,
+    Propagate,
     Launch,
     Closure,
     Is,
@@ -767,6 +768,29 @@ class AwaitExpr : public Expr {
 
  private:
   ExprPtr operand_;
+};
+
+// `propagate value`: the explicit early-return spelling for a Result error or an
+// Option absence. The operand is consumed; on the failure path the enclosing
+// function returns through the same cleanup path a `return` statement uses.
+// When the operand's error type differs from the function's error type, Sema
+// resolves the unique `Into<T>` conversion and records its link symbol here so
+// TIR can call it on the projected error payload.
+class PropagateExpr : public Expr {
+ public:
+  PropagateExpr(SourceLocation location, ExprPtr operand)
+      : Expr(Kind::Propagate, std::move(location)), operand_(std::move(operand)) {}
+  const Expr& operand() const { return *operand_; }
+  ExprPtr& operand_ref() { return operand_; }
+  const std::string& conversion_symbol() const { return conversion_symbol_; }
+  void set_conversion_symbol(std::string symbol) {
+    conversion_symbol_ = std::move(symbol);
+  }
+  bool has_conversion_symbol() const { return !conversion_symbol_.empty(); }
+
+ private:
+  ExprPtr operand_;
+  std::string conversion_symbol_;
 };
 
 // `launch fn(args...)` / `launch_io fn(args...)` spawns an `async` function on
