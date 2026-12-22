@@ -1,0 +1,46 @@
+// Generic structs, generic enums and generic functions share the same pattern
+// matcher; explicit type arguments and bare variant names both resolve.
+enum Option<T> {
+    Some(T),
+    None
+}
+
+struct Box<T> {
+    T value;
+}
+
+struct Duo<A, B> {
+    A first;
+    B second;
+}
+
+T function unwrap_or<T>(Option<T> value, T fallback) {
+    return match value {
+        Option<T>.Some(x) => x,
+        Option<T>.None => fallback
+    };
+}
+
+int function main() {
+    let Option<int> a = Option<int>.Some(7);
+    let Option<int> b = Option<int>.None;
+    print(unwrap_or<int>(a, 5));
+    print(unwrap_or<int>(b, 5));
+
+    let Box<int> box = Box<int> { value: 11 };
+    print(match box {
+        Box<int> { value } => value
+    });
+
+    let Duo<int, int> duo = Duo<int, int> { first: 2, second: 9 };
+    print(match duo {
+        Duo<int, int> { first, second } => first * 10 + second
+    });
+
+    let Option<int> bare = Option<int>.Some(4);
+    print(match bare {
+        Some(x) => x + 20,
+        None => 0
+    });
+    return 0;
+}
