@@ -1,0 +1,6 @@
+{
+  "mode": "build",
+  "args": ["--emit=llvm", "-O2", "--target-profile=explicit", "--target", "x86_64-unknown-linux-gnux32"],
+  "expect_exit": 1,
+  "expect_stderr_contains": ["[NRQ5002]", "target triple 'x86_64-unknown-linux-gnux32' is not supported: Nirqoba value layout requires a 64-bit target"]
+}

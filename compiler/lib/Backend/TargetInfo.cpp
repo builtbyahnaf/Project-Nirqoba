@@ -119,7 +119,7 @@ bool resolve_target(const TargetConfiguration& candidate,
     return false;
   }
 
-  if (!triple.isArch64Bit()) {
+  if (!triple.isArch64Bit() || triple.isX32()) {
     report_target_error(
         diagnostics,
         "target triple '" + candidate.triple +
