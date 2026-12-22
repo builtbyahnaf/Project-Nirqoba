@@ -16032,7 +16032,11 @@ Type TypeChecker::check_call(CallExpr& call) {
     // `receiver.method<T>(args)` parses its angle brackets before the checker
     // knows what the receiver is. When the head names a value rather than a
     // module or a type, those arguments are the method's own type arguments.
-    if (call.method_type_arguments().empty() && !call.type_arguments().empty()) {
+    // A module-qualified generic function call must keep them as the callee's
+    // type arguments even when a local parameter shadows the module name
+    // (`list.list_grow<T>(list)` inside `list_push`).
+    if (call.method_type_arguments().empty() && !call.type_arguments().empty() &&
+        find_generic_function(call.callee()) == nullptr) {
       const std::string root = receiver.substr(0, receiver.find('.'));
       const bool value_receiver =
           lookup_symbol_or_capture(receiver) != nullptr ||
