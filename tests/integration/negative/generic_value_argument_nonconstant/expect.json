@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "compile-time value argument for 'N' of 'first' must be an integer constant"
+}

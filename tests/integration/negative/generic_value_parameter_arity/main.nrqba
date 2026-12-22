@@ -1,0 +1,10 @@
+// A generic function with type and compile-time value parameters expects both
+// at the call site, in the declared order.
+T function first<T, const N: int>(T[N] values) {
+    return values[0];
+}
+
+int function main() {
+    var int[3] xs = [1, 2, 3];
+    return first<int, 3, 4>(xs);
+}

@@ -1,0 +1,9 @@
+// A symbolic array length in a signature must name one of the declaration's
+// compile-time value parameters.
+T function bad<T>(T[N] values) {
+    return values[0];
+}
+
+int function main() {
+    return 0;
+}

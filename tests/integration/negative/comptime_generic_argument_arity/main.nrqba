@@ -1,0 +1,11 @@
+// A generic comptime call supplies exactly as many generic arguments as the
+// template declares.
+comptime int function add_n<const N: int>(int x) {
+    return x + N;
+}
+
+const int X = add_n<4, 5>(3);
+
+int function main() {
+    return X;
+}

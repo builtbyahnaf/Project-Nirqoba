@@ -1,0 +1,12 @@
+// A comptime template with compile-time value parameters cannot be called with
+// the generic arguments omitted: a value cannot be inferred from run-time
+// argument types.
+comptime int function add_n<const N: int>(int x) {
+    return x + N;
+}
+
+const int X = add_n(3);
+
+int function main() {
+    return X;
+}

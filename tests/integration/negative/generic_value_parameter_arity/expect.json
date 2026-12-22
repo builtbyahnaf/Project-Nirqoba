@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "generic function 'first' expects 2 generic arguments (1 type, 1 compile-time value), found 3"
+}

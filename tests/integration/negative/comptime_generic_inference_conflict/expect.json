@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "cannot infer type argument for 'T' in call to 'same': it would have to be both 'int' and 'double'"
+}

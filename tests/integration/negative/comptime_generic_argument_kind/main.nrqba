@@ -1,0 +1,11 @@
+// Generic arguments are matched to the declaration by kind: a type parameter
+// needs a type and a value parameter needs a compile-time integer.
+comptime T function identity<T>(T value) {
+    return value;
+}
+
+const int X = identity<3>(5);
+
+int function main() {
+    return X;
+}

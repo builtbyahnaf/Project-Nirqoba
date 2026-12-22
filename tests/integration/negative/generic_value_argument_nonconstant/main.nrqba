@@ -1,0 +1,11 @@
+// A compile-time value argument has to fold to an integer constant; a run-time
+// local cannot appear in it.
+T function first<T, const N: int>(T[N] values) {
+    return values[0];
+}
+
+int function main() {
+    var int[3] xs = [1, 2, 3];
+    var int k = 2;
+    return first<int, k + 1>(xs);
+}

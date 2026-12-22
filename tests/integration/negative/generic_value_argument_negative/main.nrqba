@@ -1,0 +1,9 @@
+// A compile-time value argument is an array length, so it must be non-negative.
+T function first<T, const N: int>(T[N] values) {
+    return values[0];
+}
+
+int function main() {
+    var int[3] xs = [1, 2, 3];
+    return first<int, -1>(xs);
+}

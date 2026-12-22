@@ -1,0 +1,8 @@
+// A run-time parameter may not reuse a generic value parameter's name.
+T function bad<T, const N: int>(int N) {
+    return N;
+}
+
+int function main() {
+    return 0;
+}

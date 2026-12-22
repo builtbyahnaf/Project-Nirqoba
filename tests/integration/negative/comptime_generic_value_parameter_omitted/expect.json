@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "generic comptime function 'add_n' takes compile-time value parameters; name every generic argument at the call site, for example 'add_n<...>(...)'"
+}

@@ -1,0 +1,16 @@
+// A type parameter that appears in neither the argument types nor the expected
+// result cannot be inferred; the call must name it.
+comptime T function make<T>() {
+    return 0;
+}
+
+comptime int function use_make() {
+    make();
+    return 1;
+}
+
+const int X = use_make();
+
+int function main() {
+    return X;
+}

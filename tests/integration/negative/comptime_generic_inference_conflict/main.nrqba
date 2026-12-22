@@ -1,0 +1,11 @@
+// Omitted type arguments of a generic comptime template are inferred from the
+// argument values; two arguments sharing one parameter must agree.
+comptime T function same<T>(T first, T second) {
+    return first;
+}
+
+const int X = same(1, 2.5);
+
+int function main() {
+    return X;
+}

@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "array length 'N' does not name one of its compile-time value parameters in the signature of 'bad'"
+}

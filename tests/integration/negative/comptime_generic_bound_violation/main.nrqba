@@ -1,0 +1,15 @@
+// A `where` clause on a generic comptime template is enforced for the concrete
+// type arguments before the template body is evaluated.
+interface Show {
+    int function show();
+}
+
+comptime int function reveal<T>(T value) where T: Show {
+    return value.show();
+}
+
+const int X = reveal<int>(5);
+
+int function main() {
+    return X;
+}

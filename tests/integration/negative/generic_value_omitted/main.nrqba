@@ -1,0 +1,10 @@
+// A function with compile-time value parameters needs its generic arguments
+// written out; only pure type-parameter calls can infer them.
+T function first<T, const N: int>(T[N] values) {
+    return values[0];
+}
+
+int function main() {
+    var int[3] xs = [1, 2, 3];
+    return first(xs);
+}

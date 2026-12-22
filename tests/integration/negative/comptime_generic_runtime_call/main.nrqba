@@ -1,0 +1,11 @@
+// Even with explicit type arguments, a runtime generic function is not callable
+// while a constant is evaluated.
+int function runtime_id<T>(T value) {
+    return value;
+}
+
+const int X = runtime_id<int>(5);
+
+int function main() {
+    return X;
+}

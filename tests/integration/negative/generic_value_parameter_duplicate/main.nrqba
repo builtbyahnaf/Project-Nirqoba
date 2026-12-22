@@ -1,0 +1,9 @@
+// Type and value parameters share one namespace, so a name may be declared only
+// once.
+T function bad<T, const T: int>(int x) {
+    return x;
+}
+
+int function main() {
+    return 0;
+}

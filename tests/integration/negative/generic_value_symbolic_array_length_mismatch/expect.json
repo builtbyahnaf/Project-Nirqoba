@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "argument 1 of 'first' must be of type 'int[3]', not 'int[4]'"
+}

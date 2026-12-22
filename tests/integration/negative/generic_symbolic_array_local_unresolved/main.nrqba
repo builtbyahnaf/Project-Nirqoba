@@ -1,0 +1,6 @@
+// A symbolic array length in a local binding has to resolve to a compile-time
+// value; an undeclared symbol is rejected before the binding is laid out.
+int function main() {
+    var int[N] xs = [1, 2];
+    return 0;
+}

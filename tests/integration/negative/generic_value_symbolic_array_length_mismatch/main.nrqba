@@ -1,0 +1,10 @@
+// Substitution turns `T[N]` into a concrete array type; a differently sized
+// array is not assignable to it.
+T function first<T, const N: int>(T[N] values) {
+    return values[0];
+}
+
+int function main() {
+    var int[4] xs = [1, 2, 3, 4];
+    return first<int, 3>(xs);
+}
