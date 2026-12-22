@@ -2560,7 +2560,9 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       return;
     case Stmt::Kind::Destructuring: {
       const auto& dest = static_cast<const DestructuringStmt&>(statement);
-      const tir::Value agg_val = lower_expression(dest.value(), function);
+      Type value_type = dest.value().type();
+      const tir::Value agg_val =
+          load_pattern_subject(dest.value(), value_type, function);
       if (dest.pattern_ptr() != nullptr) {
         const Pattern& pattern = *dest.pattern_ptr();
         std::unordered_map<std::string, tir::Value> binding_slots;
@@ -3335,7 +3337,10 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       if (if_stmt.condition().kind() == Expr::Kind::Is) {
         const auto& test = static_cast<const IsExpr&>(if_stmt.condition());
         projected_test = &test;
-        projected_subject = lower_expression(test.subject(), function);
+        Type projected_subject_type = test.subject().type();
+        projected_subject = load_pattern_subject(test.subject(),
+                                                 projected_subject_type,
+                                                 function);
         if (test.pattern() != nullptr) {
           std::vector<const PatternBinding*> bindings;
           collect_pattern_bindings(*test.pattern(), bindings);
@@ -3880,12 +3885,16 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       loop_stack_.pop_back();
       return;
     }
+    case Stmt::Kind::Match: {
+      lower_match_statement(static_cast<const MatchStmt&>(statement), function);
+      return;
+    }
     case Stmt::Kind::Switch: {
       const auto& switch_stmt = static_cast<const SwitchStmt&>(statement);
       const std::size_t case_count = switch_stmt.cases().size();
+      Type subject_type = switch_stmt.subject().type();
       const tir::Value subject =
-          lower_expression(switch_stmt.subject(), function);
-      const Type subject_type = switch_stmt.subject().type();
+          load_pattern_subject(switch_stmt.subject(), subject_type, function);
       const bool adt_subject = subject_type.is_adt();
       const bool consuming = switch_stmt.consumes_adt_subject();
 
@@ -4050,14 +4059,16 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
               materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                            consuming, binding_slots,
                                            arm_or_slots[index], function);
-              register_pattern_binding_cleanups(bindings, subject_type,
-                                                function);
+              if (consuming)
+                register_pattern_binding_cleanups(bindings, subject_type,
+                                                  function);
             } else {
               materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                            consuming, binding_slots,
                                            arm_or_slots[index], function);
-              register_pattern_binding_cleanups(bindings, subject_type,
-                                                function);
+              if (consuming)
+                register_pattern_binding_cleanups(bindings, subject_type,
+                                                  function);
             }
           } else if (consuming) {
             release_owned_value(
@@ -4531,6 +4542,13 @@ void TirBuilder::collect_function_labels(const Stmt& statement,
     case Stmt::Kind::Switch: {
       const auto& selector = static_cast<const SwitchStmt&>(statement);
       for (const SwitchCase& arm : selector.cases()) {
+        if (arm.body) collect_function_labels(*arm.body, function);
+      }
+      return;
+    }
+    case Stmt::Kind::Match: {
+      const auto& selector = static_cast<const MatchStmt&>(statement);
+      for (const MatchStmtArm& arm : selector.arms()) {
         if (arm.body) collect_function_labels(*arm.body, function);
       }
       return;
@@ -5241,12 +5259,51 @@ tir::Value TirBuilder::lower_attempt_grouped(const AttemptExpr& attempt,
 }
 
 // `attempt <expr> fetch_error { ... }`: one Result resolved where it is written.
+tir::Value TirBuilder::load_pattern_subject(const Expr& subject_expr,
+                                            Type& subject_type,
+                                            tir::Function& function) {
+  tir::Value subject = lower_expression(subject_expr, function);
+  if (subject_expr.type().is_valid() &&
+      subject_expr.type().is_readonly_reference()) {
+    const Type pointee = subject_expr.type().element_type();
+    // `readonly T&` lowers to a pointer to the referred storage. Load through
+    // a zero-offset GEP, the same shape `*ref` uses.
+    tir::Value zero = function.allocate_value(Type::u64_type());
+    tir::Op zero_op;
+    zero_op.kind = tir::OpKind::ConstantInt;
+    zero_op.location = subject_expr.location();
+    zero_op.integer_value = 0;
+    zero_op.result = zero;
+    function.add_operation(std::move(zero_op));
+    tir::Value elem_ptr = function.allocate_value(pointee);
+    tir::Op gep;
+    gep.kind = tir::OpKind::GetElementPtr;
+    gep.location = subject_expr.location();
+    gep.lhs = subject;
+    gep.operand = zero;
+    gep.field_index = -1;
+    gep.result = elem_ptr;
+    function.add_operation(std::move(gep));
+    tir::Value loaded = function.allocate_value(pointee);
+    tir::Op load;
+    load.kind = tir::OpKind::Load;
+    load.location = subject_expr.location();
+    load.lhs = elem_ptr;
+    load.result = loaded;
+    function.add_operation(std::move(load));
+    subject = loaded;
+    subject_type = pointee;
+  }
+  return subject;
+}
+
 tir::Value TirBuilder::lower_match(const MatchExpr& match,
                                    tir::Function& function) {
-  const Type subject_type = match.subject().type();
+  Type subject_type = match.subject().type();
+  const tir::Value subject =
+      load_pattern_subject(match.subject(), subject_type, function);
   const bool adt_subject = subject_type.is_adt();
   const bool consuming = match.consumes_adt_subject();
-  const tir::Value subject = lower_expression(match.subject(), function);
 
   // A consumed subject is moved out of its binding here: its payload belongs to
   // the arm that binds it, and the binding it came from must not free it too.
@@ -5270,13 +5327,19 @@ tir::Value TirBuilder::lower_match(const MatchExpr& match,
   // a value, because the checker proved the patterns complete.
   const Type result_type =
       match.type().is_valid() ? match.type() : Type::error();
-  tir::Value result_slot = function.allocate_value(result_type);
-  tir::Op alloca;
-  alloca.kind = tir::OpKind::Alloca;
-  alloca.location = match.location();
-  alloca.result = result_slot;
-  alloca.slot_name = "$match";
-  function.add_operation(std::move(alloca));
+  // A match whose arms produce nothing (`match x { ... => print(...) }`) has no
+  // result storage and behaves like a statement-form match with expression arms.
+  const bool has_result = !result_type.is_void();
+  tir::Value result_slot;
+  if (has_result) {
+    result_slot = function.allocate_value(result_type);
+    tir::Op alloca;
+    alloca.kind = tir::OpKind::Alloca;
+    alloca.location = match.location();
+    alloca.result = result_slot;
+    alloca.slot_name = "$match";
+    function.add_operation(std::move(alloca));
+  }
 
   const std::size_t arm_count = match.arms().size();
   std::vector<int> body_labels(arm_count);
@@ -5391,12 +5454,14 @@ tir::Value TirBuilder::lower_match(const MatchExpr& match,
           materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                        consuming, binding_slots,
                                        arm_or_slots[index], function);
-          register_pattern_binding_cleanups(bindings, subject_type, function);
+          if (consuming)
+            register_pattern_binding_cleanups(bindings, subject_type, function);
         } else {
           materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                        consuming, binding_slots,
                                        arm_or_slots[index], function);
-          register_pattern_binding_cleanups(bindings, subject_type, function);
+          if (consuming)
+            register_pattern_binding_cleanups(bindings, subject_type, function);
         }
       } else if (consuming) {
         // No binding reads the payload of a consumed subject, so the arm that
@@ -5432,13 +5497,15 @@ tir::Value TirBuilder::lower_match(const MatchExpr& match,
         }
       }
 
-      tir::Op store;
-      store.kind = tir::OpKind::Store;
-      store.location = arm.body->location();
-      store.lhs = result_slot;
-      store.operand = produced;
-      store.result = result_slot;
-      function.add_operation(std::move(store));
+      if (has_result) {
+        tir::Op store;
+        store.kind = tir::OpKind::Store;
+        store.location = arm.body->location();
+        store.lhs = result_slot;
+        store.operand = produced;
+        store.result = result_slot;
+        function.add_operation(std::move(store));
+      }
 
       emit_deferred_from(arm_scope, function);
       deferred_expressions_.pop_back();
@@ -5458,7 +5525,170 @@ tir::Value TirBuilder::lower_match(const MatchExpr& match,
   merge.kind = tir::OpKind::Label;
   merge.label_id = merge_label;
   function.add_operation(std::move(merge));
+  if (!has_result) return tir::Value{};
   return load_value(function, match.location(), result_slot);
+}
+
+void TirBuilder::lower_match_statement(const MatchStmt& match,
+                                       tir::Function& function) {
+  Type subject_type = match.subject().type();
+  const tir::Value subject =
+      load_pattern_subject(match.subject(), subject_type, function);
+  const bool adt_subject = subject_type.is_adt();
+  const bool consuming = match.consumes_adt_subject();
+  if (adt_subject && consuming)
+    consume_adt_slot(match.subject(), match.location(), function);
+
+  tir::Value subject_tag;
+  if (adt_subject) {
+    subject_tag = function.allocate_value(Type::i32_type());
+    tir::Op tag_op;
+    tag_op.kind = tir::OpKind::AdtTag;
+    tag_op.location = match.subject().location();
+    tag_op.operand = subject;
+    tag_op.result = subject_tag;
+    function.add_operation(std::move(tag_op));
+  }
+
+  const std::size_t arm_count = match.arms().size();
+  std::vector<int> body_labels(arm_count);
+  std::vector<int> test_labels(arm_count, -1);
+  std::vector<std::unordered_map<const Pattern*, tir::Value>> arm_or_slots(
+      arm_count);
+  for (std::size_t index = 0; index < arm_count; ++index) {
+    body_labels[index] = function.allocate_label();
+    const MatchStmtArm& arm = match.arms()[index];
+    if (arm.pattern != nullptr &&
+        (!pattern_always_matches(*arm.pattern) ||
+         pattern_contains_or(*arm.pattern))) {
+      test_labels[index] = function.allocate_label();
+    }
+  }
+  const int exit_label = function.allocate_label();
+
+  auto chain_next = [&](std::size_t index) {
+    for (std::size_t next = index + 1; next < arm_count; ++next) {
+      return test_labels[next] >= 0 ? test_labels[next] : body_labels[next];
+    }
+    return exit_label;
+  };
+
+  const int entry = arm_count == 0
+                        ? exit_label
+                        : (test_labels[0] >= 0 ? test_labels[0]
+                                               : body_labels[0]);
+  {
+    tir::Op enter;
+    enter.kind = tir::OpKind::Branch;
+    enter.location = match.location();
+    enter.label_id = entry;
+    function.add_operation(std::move(enter));
+  }
+
+  for (std::size_t index = 0; index < arm_count; ++index) {
+    const MatchStmtArm& arm = match.arms()[index];
+    if (test_labels[index] < 0) continue;
+    tir::Op start;
+    start.kind = tir::OpKind::Label;
+    start.label_id = test_labels[index];
+    function.add_operation(std::move(start));
+    const SourceLocation test_loc =
+        arm.pattern != nullptr && arm.pattern->location.is_valid()
+            ? arm.pattern->location
+            : (arm.body ? arm.body->location() : match.location());
+    tir::Value matches = lower_pattern_test(
+        *arm.pattern, subject, subject_type, arm_or_slots[index], function,
+        subject_tag);
+    tir::Op branch;
+    branch.kind = tir::OpKind::BranchCond;
+    branch.location = test_loc;
+    branch.operand = matches;
+    branch.true_label = body_labels[index];
+    branch.false_label = chain_next(index);
+    function.add_operation(std::move(branch));
+  }
+
+  for (std::size_t index = 0; index < arm_count; ++index) {
+    const MatchStmtArm& arm = match.arms()[index];
+    tir::Op start;
+    start.kind = tir::OpKind::Label;
+    start.label_id = body_labels[index];
+    function.add_operation(std::move(start));
+
+    {
+      ConditionalRegion arm_region(conditional_depth_);
+      push_scope();
+      deferred_expressions_.emplace_back();
+      const std::size_t arm_scope = deferred_expressions_.size() - 1;
+      std::unordered_map<std::string, tir::Value> binding_slots;
+      std::vector<std::pair<const PatternBinding*, tir::Value>> bindings;
+      if (arm.pattern != nullptr) {
+        const SourceLocation bind_location =
+            arm.pattern->location.is_valid()
+                ? arm.pattern->location
+                : (arm.body ? arm.body->location() : match.location());
+        allocate_pattern_binding_slots(*arm.pattern, binding_slots, bindings,
+                                       bind_location, function);
+        const Type pattern_type =
+            arm.pattern->resolved_type.is_valid()
+                ? arm.pattern->resolved_type
+                : subject_type;
+        if (arm.guard != nullptr) {
+          materialize_pattern_bindings(
+              *arm.pattern, subject, pattern_type, /*consuming=*/false,
+              binding_slots, arm_or_slots[index], function);
+          const tir::Value guard_value =
+              lower_expression(*arm.guard, function);
+          const int guard_pass = function.allocate_label();
+          tir::Op guard_branch;
+          guard_branch.kind = tir::OpKind::BranchCond;
+          guard_branch.location = arm.guard->location();
+          guard_branch.operand = guard_value;
+          guard_branch.true_label = guard_pass;
+          guard_branch.false_label = chain_next(index);
+          function.add_operation(std::move(guard_branch));
+          tir::Op passed;
+          passed.kind = tir::OpKind::Label;
+          passed.label_id = guard_pass;
+          function.add_operation(std::move(passed));
+          materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
+                                       consuming, binding_slots,
+                                       arm_or_slots[index], function);
+          if (consuming)
+            register_pattern_binding_cleanups(bindings, subject_type, function);
+        } else {
+          materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
+                                       consuming, binding_slots,
+                                       arm_or_slots[index], function);
+          if (consuming)
+            register_pattern_binding_cleanups(bindings, subject_type, function);
+        }
+      } else if (consuming) {
+        release_owned_value(
+            subject_type, subject,
+            arm.body ? arm.body->location() : match.location(), function);
+      }
+
+      if (arm.body) lower_block(*arm.body, function);
+      if (!block_terminated(function)) {
+        emit_deferred_from(arm_scope, function);
+      }
+      deferred_expressions_.pop_back();
+      pop_scope();
+    }
+    if (!block_terminated(function)) {
+      tir::Op leave;
+      leave.kind = tir::OpKind::Branch;
+      leave.location = arm.body ? arm.body->location() : match.location();
+      leave.label_id = exit_label;
+      function.add_operation(std::move(leave));
+    }
+  }
+
+  tir::Op exit;
+  exit.kind = tir::OpKind::Label;
+  exit.label_id = exit_label;
+  function.add_operation(std::move(exit));
 }
 
 tir::Value TirBuilder::lower_attempt(const AttemptExpr& attempt,
@@ -6092,7 +6322,9 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       return lower_attempt(static_cast<const AttemptExpr&>(expr), function);
     case Expr::Kind::Is: {
       const auto& test = static_cast<const IsExpr&>(expr);
-      const tir::Value subject = lower_expression(test.subject(), function);
+      Type subject_type = test.subject().type();
+      const tir::Value subject =
+          load_pattern_subject(test.subject(), subject_type, function);
       return lower_is_test(test, subject, function);
     }
     case Expr::Kind::Await: {

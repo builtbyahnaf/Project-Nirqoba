@@ -156,6 +156,11 @@ class TirBuilder {
   // expression leaves a value through one merge point. Each arm projects its
   // payload into its own scope and owns it from there.
   tir::Value lower_match(const MatchExpr& match, tir::Function& function);
+  void lower_match_statement(const MatchStmt& match, tir::Function& function);
+  // Lowers a pattern subject once. A `readonly T&` subject is loaded through
+  // its reference so patterns test the referred value without consuming it.
+  tir::Value load_pattern_subject(const Expr& subject, Type& subject_type,
+                                  tir::Function& function);
   tir::Value lower_attempt(const AttemptExpr& attempt, tir::Function& function);
   tir::Value lower_attempt_bubble(const AttemptExpr& attempt,
                                   tir::Function& function);
