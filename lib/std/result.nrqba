@@ -1,6 +1,7 @@
 // The canonical fallible result.
 //
-// `attempt`, `fetch_error`, `?` and the standard library all speak this one enum:
+// `attempt`, `fetch_error`, `propagate`, `?` and the standard library all speak
+// this one enum:
 // there is no compiler-created box behind it. A program that writes `Result<T, E>`
 // imports this module, and `import result;` is the whole setup.
 enum Result<T, E> {

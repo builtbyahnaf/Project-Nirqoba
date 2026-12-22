@@ -57,7 +57,7 @@ core model is strong; the product surface is not yet 1.0.
 | Type model | Scalars, `string`/`string_owned`, fixed/dynamic/owned arrays, array views, owned/shared/managed/raw pointers, tuples, structs, enums, SOA, `Task`/`Channel`/`Stream`/`Mutex`/`Semaphore`, function types, ADTs, generic structs/enums, `@Nullable`, `Result` | `Common/Type.h` |
 | Closures | `fn(...) -> T { … }` and `\|...\| -> T { … }`; capture by value or boxed cell; escaping environments go to GC, non-escaping ones stay in frame arenas; capture-free closures degrade to C function pointers | Phase 15, `closure_*` fixtures |
 | Interfaces | Non-generic `interface`/`trait`, `impl … for`, dynamic dispatch with implicit `self`, concrete-to-interface coercion. The committed surface builds a table per coercion; the working tree contains an uncommitted static-vtable (`VtableRef`) and interface-drop path (see 0.6, items 30–33) | Phase 16d, `interface_*` fixtures |
-| Error channel | `Result<T,E>`, postfix `?`, `panic`/`assert`, inline `attempt expr fetch_error { … }`, grouped `attempt { … } fetch_error { … }`, `resolve`, `fallback`, `is` with payload binding, `error_type` arms, `OR` routing, drop-walk on failure | Phases 16b–16e |
+| Error channel | `Result<T,E>`, `Option<T>`, explicit `propagate` (Result/Option, `Into<T>` error conversion), postfix `?`, `panic`/`assert`, inline `attempt expr fetch_error { … }`, grouped `attempt { … } fetch_error { … }`, `resolve`, `fallback`, `is` with payload binding, `error_type` arms, `OR` routing, drop-walk on failure | Phase 14 (`1.055-beta`), `propagate_*` fixtures |
 | Concurrency | `async` functions, `await` (standalone or on `Task<T>`), `Task<T>`, `launch`/`launch_io`, `task_scope`, cancellation, `Channel`, `Stream`/`await for`, `Mutex`, `Semaphore`, `with_timeout` | Phases 10–12, `async_*` fixtures |
 | Memory | `borrow`/`borrow mut`/`shared`/`owned`/`out`, move checking, `defer`, CDMM stack/arena/pool/GC selection, `memory.*` allocators, SOA, secure memory, mapped files, GC controls | Fixtures |
 | FFI | `extern` C functions, C function pointers (`ptr fn(...)`, `ptr function`), string/byte-pointer interop, capture-free closure degradation; no struct-by-value, no variadics | Fixtures, Phase 15 |
@@ -182,8 +182,11 @@ boundaries.
 15. **Two `Result` representations coexist.** `attempt` requires a
     source-declared `enum Result<T,E>`; the built-in `Type::result_type` box is a
     different representation and is rejected by `attempt`.
-16. **No error-type conversion.** `?` propagates the enclosing function's error
-    type; there is no `From`/conversion between error types.
+16. **Error conversion is explicit and non-generic.** `propagate` converts a
+    differing Result error type only when a unique non-generic
+    `impl Into<Target> for Source` with `function into()` returning `Target`
+    exists. Postfix `?` still performs no conversion. Generic error-conversion
+    impl templates and automatic/implicit error conversion are not supported.
 17. **Payload and `error` bindings are views.** Moving out of them or destroying
     them is not supported, because the `Result` value remains the owner.
 18. **Grouped blocks have no error-type annotation.** The block's error type is
@@ -306,7 +309,7 @@ boundaries.
 | §4.3 structs | Fields only | Still true for inherent methods, but `impl Interface for Struct` adds interface methods |
 | §5 type system | No function type, no ADTs, no generics | `TypeKind::Function`, `TypeKind::Adt`, generic structs/enums, SOA, tasks/channels/streams |
 | §5.7 `Result` | One `Result<T,E>` struct | Also a source-declared `enum Result<T,E>` accepted by `attempt` |
-| §8 error handling | `Result` + `?` only | Inline and grouped `attempt`/`fetch_error`, `resolve`, `fallback`, `is`, drop-walk |
+| §8 error handling | `Result` + `?` only | Explicit `propagate` for Result/Option with `Into<T>` conversion, postfix `?`, inline and grouped `attempt`/`fetch_error`, `resolve`, `fallback`, `is`, drop-walk |
 | §10 blockers B1–B10 | Closures, generics, interfaces, async, channels listed as future work | All delivered in Phases 10–16; the remaining blockers are the ones in 0.5, not the old B-list |
 
 ### 0.8 What is genuinely solid at `0.918-beta`
@@ -704,15 +707,21 @@ constructors never spell them.
 directly on the call that produced the value: `divide(10, 2).unwrap()` needs no
 intermediate name. `unwrap` on an `Err` and `unwrap_err` on an `Ok` are program
 bugs: they print through the panic path and exit 70.
-- `value?` continues with the payload, or returns the error from the enclosing
-function, which must return a `Result` whose error type matches. Everything the
-frame owns — deferred calls, automatic releases, CDMM region exits — runs first, in
-the same LIFO order a `return` produces. `?` applies to a call (`call()?`) or to a
-`Result` binding (`outcome?`); a binding is consumed by the propagation, so the
-payload or error leaves the box and the box's own teardown stands down.
-
-Not implemented: conversion between error types, and a standard library whose
-fallible operations return `Result`.
+- `propagate value` is the explicit propagation form. For a `Result<T, E>`, `Ok`
+yields its payload and `Err` returns from the enclosing `Result`-returning
+function after every live `defer`, automatic cleanup, user `Drop` and CDMM region
+exit runs in LIFO order. If the enclosing error type differs, a unique
+`impl Into<TargetError> for E { TargetError function into(); }` converts the
+error; a missing or ambiguous impl is a diagnostic. For an `Option<T>`, `Some`
+yields its payload and `None` returns `Option.None` from an `Option`-returning
+function through the same cleanup path. `propagate` always targets the enclosing
+function, even inside `attempt` groups or nested blocks, and is rejected in
+`comptime` functions. The operand is a call or binding and a binding is consumed.
+- Postfix `value?` keeps its original rules: it continues with the payload or
+returns the error from an enclosing `Result` function whose error type matches
+exactly. It is Result-only, applies to a call (`call()?`) or binding
+(`outcome?`), and consumes the binding. `?` and `propagate` share one Result enum
+and one cleanup path; `?` remains supported without semantic change.
 
 ---
 
@@ -869,9 +878,11 @@ automatic releases and CDMM region exits run in LIFO order first, which
 `positive/result_propagation_defer_stress` proves with an owned text buffer and an
 owned array that both reach live count zero on the error path. `panic(message)` and
 `assert(cond[, message])` abort through the runtime's fatal path on stderr with exit
-70. What remains is breadth: no error interface or `?` conversion between error
-types, and the standard library does not yet return `Result` from the operations
-that can fail.
+70. What remains is breadth: explicit `propagate` supports `Option` and
+`Into<T>` error conversion, while postfix `?` intentionally keeps its exact-type
+Result-only rule; there is still no implicit conversion and the standard library
+does not yet return `Result` from every operation that can fail. See
+`docs/propagation.md`.
 
 **B2 — FFI cannot take a struct by value.** *The scalar half closed in
 `0.675-beta` (a declared function outranks a same-named math builtin, and a `string`
