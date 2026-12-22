@@ -3227,13 +3227,22 @@ For native Vulkan linking (`vulkan-1`), Nirqoba automatically appends `/LIBPATH:
 | `NRQ3040` | Sema | Unsupported closure lowering shape. | Check closure signature and capture rules. |
 | `NRQ3041` | Sema | Generic instantiation did not reach a bounded fixed point. | Avoid unbounded polymorphic recursion that grows its own type argument. |
 | `NRQ3042` | Sema | Ambiguous unqualified import: multiple imported modules expose the same public name at the same priority. | Use a selective import (`import module.item;`), an alias, or qualified access (`module.name`); the diagnostic lists the competing modules. |
-| `NRQ4001–NRQ4008` | TIR / MLIR | Internal TIR/MLIR verification or ownership/borrow/drop contract failure. | Inspect with `--emit=tir --debug` and report if triggered by valid code. |
+| `NRQ4001` (warning, High) | Sema | Redundant module qualification: `module.symbol` / `alias.symbol` names a public symbol already available unqualified through an imported module. | Remove the module prefix; use the replacement suggestion. Qualification stays warning-free when it disambiguates, reaches a non-exported symbol or is shadowed. See `docs/warnings.md`. |
+| `NRQ4002` (warning, Medium) | Sema | Redundant module alias: `import foo as foo;` repeats the module's existing name. | Remove the `as <alias>` clause. |
+| `NRQ4003` (warning, Low) | Sema | Duplicate selective import (`import module.item;` written more than once). | Delete the repeated selective import. |
+| `NRQ4001–NRQ4008` (error) | TIR / MLIR | Internal TIR/MLIR verification or ownership/borrow/drop contract failure. | Inspect with `--emit=tir --debug` and report if triggered by valid code. |
 | `NRQ5001–NRQ5014` | Driver / Linker | File I/O, CLI usage, toolchain, link, extension (`.nrqba`), PGO, manifest (`Nirqoba.toml`), or test failure. | Check CLI flags, `.nrqba` extension, `Nirqoba.toml`, and linker output. |
 
 <a id="s21-2"></a>
 ### 21.2 Enabling Rust-Style Debug Diagnostics (`= help:`)
 
 Pass `--debug` or `--debug-enabled` to `nirqoba check`, `nirqoba build`, or `nirqoba run` to enable relocatable `-->` source snippets, line gutters, caret underlines, and contextual `= help:` fix suggestions.
+
+Warnings use the same source snippets and caret underlines. Select warnings with
+`--warnings=<spec>`, `--warning-level=low|medium|high` or `--no-warnings`, and
+control the High-severity confirmation prompt with
+`--warning-confirm=auto|always|never` (see `nirqoba help warnings` and
+`docs/warnings.md`).
 
 <a id="s21-3"></a>
 ### 21.3 Compiler-Verified Anti-Pattern & Rejection Gallery
