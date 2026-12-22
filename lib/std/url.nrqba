@@ -81,7 +81,7 @@ public string_owned function default_scheme_port(string scheme) {
     var int i = 0;
     while (i < scheme.length) {
         let int code = (scheme[i] as int) & 255;
-        text_codec.append_byte(sb, lower_alpha(code));
+        append_byte(sb, lower_alpha(code));
         i = i + 1;
     }
     let string_owned lower = string_builder.build(sb);
@@ -109,7 +109,7 @@ public string_owned function percent_encode(string input) {
     while (i < input.length) {
         let int code = (input[i] as int) & 255;
         if (is_unreserved(code)) {
-            text_codec.append_byte(sb, code);
+            append_byte(sb, code);
         } else {
             string_builder.append(sb, "%");
             let int high = (code >> 4) & 15;
@@ -129,7 +129,7 @@ public string_owned function percent_encode_path(string input) {
     while (i < input.length) {
         let int code = (input[i] as int) & 255;
         if (is_unreserved(code) || code == 47) {
-            text_codec.append_byte(sb, code);
+            append_byte(sb, code);
         } else {
             string_builder.append(sb, "%");
             let int high = (code >> 4) & 15;
@@ -149,7 +149,7 @@ public string_owned function percent_encode_query(string input) {
     while (i < input.length) {
         let int code = (input[i] as int) & 255;
         if (is_unreserved(code)) {
-            text_codec.append_byte(sb, code);
+            append_byte(sb, code);
         } else {
             string_builder.append(sb, "%");
             let int high = (code >> 4) & 15;
@@ -171,8 +171,8 @@ public result.Result<string_owned, UrlError> function percent_decode(string inpu
             if (i + 2 >= input.length) {
                 return result.err(UrlError.InvalidEncoding);
             }
-            let int high = text_codec.hex_value(input[i + 1]);
-            let int low = text_codec.hex_value(input[i + 2]);
+            let int high = hex_value(input[i + 1]);
+            let int low = hex_value(input[i + 2]);
             if (high < 0 || low < 0) {
                 return result.err(UrlError.InvalidEncoding);
             }
@@ -180,7 +180,7 @@ public result.Result<string_owned, UrlError> function percent_decode(string inpu
             if (decoded == 0) {
                 return result.err(UrlError.InvalidEncoding);
             }
-            text_codec.append_byte(sb, decoded);
+            append_byte(sb, decoded);
             i = i + 3;
         } else if (code == 43) {
             string_builder.append(sb, " ");
@@ -188,7 +188,7 @@ public result.Result<string_owned, UrlError> function percent_decode(string inpu
         } else if (code < 32 || code == 127) {
             return result.err(UrlError.InvalidEncoding);
         } else {
-            text_codec.append_byte(sb, code);
+            append_byte(sb, code);
             i = i + 1;
         }
     }
@@ -259,7 +259,7 @@ bool function looks_numeric_ipv4(string host) {
 public bool function is_valid_host(string host) {
     if (host.length == 0) { return false; }
     if (looks_numeric_ipv4(host)) {
-        let result.Result<net.Ipv4, net.NetError> parsed = net.parse_ipv4(host);
+        let result.Result<net.Ipv4, net.NetError> parsed = parse_ipv4(host);
         return match parsed { Result.Ok(net.Ipv4 v) => true, Result.Err(net.NetError e) => false };
     }
     return is_valid_hostname(host);
@@ -293,7 +293,7 @@ public result.Result<Url, UrlError> function parse(string input) {
     i = 0;
     while (i < scheme_end) {
         let int code = (input[i] as int) & 255;
-        text_codec.append_byte(scheme_sb, lower_alpha(code));
+        append_byte(scheme_sb, lower_alpha(code));
         i = i + 1;
     }
     let string_owned scheme = string_builder.build(scheme_sb);
@@ -317,7 +317,7 @@ public result.Result<Url, UrlError> function parse(string input) {
     if (authority_end == authority_start) {
         return result.err(UrlError.MissingHost);
     }
-    let string_owned authority = string.substring(
+    let string_owned authority = substring(
         input, authority_start, authority_end
     );
     if (string.find(authority, "@") >= 0) {
@@ -333,12 +333,12 @@ public result.Result<Url, UrlError> function parse(string input) {
     if (authority[0] == '[') {
         let int closing = string.find(authority, "]");
         if (closing <= 1) { return result.err(UrlError.InvalidHost); }
-        let string_owned inner = string.substring(authority, 1, closing);
+        let string_owned inner = substring(authority, 1, closing);
         let result.Result<net.Ipv6, net.NetError> parsed =
-            net.parse_ipv6(inner);
+            parse_ipv6(inner);
         switch (parsed) {
             case Result.Ok(net.Ipv6 address): {
-                host = "" + net.format_ipv6(address);
+                host = "" + format_ipv6(address);
             }
             case Result.Err(net.NetError error): {
                 return result.err(UrlError.InvalidHost);
@@ -349,7 +349,7 @@ public result.Result<Url, UrlError> function parse(string input) {
             if (authority[closing + 1] != ':') {
                 return result.err(UrlError.InvalidPort);
             }
-            let string_owned port_text = string.substring(
+            let string_owned port_text = substring(
                 authority, closing + 2, authority.length
             );
             port = parse_port_text(port_text);
@@ -359,14 +359,14 @@ public result.Result<Url, UrlError> function parse(string input) {
         let int colon = string.find(authority, ":");
         if (colon >= 0) {
             // Unbracketed IPv6 is invalid; reject a second colon explicitly.
-            let string_owned after_colon = string.substring(
+            let string_owned after_colon = substring(
                 authority, colon + 1, authority.length
             );
             if (string.find(after_colon, ":") >= 0) {
                 return result.err(UrlError.InvalidHost);
             }
-            host = "" + string.substring(authority, 0, colon);
-            let string_owned port_text = string.substring(
+            host = "" + substring(authority, 0, colon);
+            let string_owned port_text = substring(
                 authority, colon + 1, authority.length
             );
             port = parse_port_text(port_text);
@@ -394,7 +394,7 @@ public result.Result<Url, UrlError> function parse(string input) {
         }
         i = i + 1;
     }
-    var string_owned path = string.substring(input, authority_end, path_end);
+    var string_owned path = substring(input, authority_end, path_end);
     if (path.length == 0) {
         drop.in_place<string_owned>(&path);
         path = "" + "/";
@@ -409,10 +409,10 @@ public result.Result<Url, UrlError> function parse(string input) {
         let int q_start = i + 1;
         let int q_end = string.find(input, "#");
         if (q_end >= 0 && q_end >= q_start) {
-            query = "" + string.substring(input, q_start, q_end);
+            query = "" + substring(input, q_start, q_end);
             i = q_end;
         } else {
-            query = "" + string.substring(input, q_start, input.length);
+            query = "" + substring(input, q_start, input.length);
             i = input.length;
         }
         var int j = q_start;
@@ -426,7 +426,7 @@ public result.Result<Url, UrlError> function parse(string input) {
     }
     if (i < input.length && input[i] == '#') {
         has_fragment = true;
-        fragment = "" + string.substring(input, i + 1, input.length);
+        fragment = "" + substring(input, i + 1, input.length);
         var int j = i + 1;
         while (j < input.length) {
             let int code = (input[j] as int) & 255;
@@ -495,7 +495,7 @@ public Url function clone(borrow ptr Url value) {
 }
 
 string_owned function normalize_path(string path) {
-    var list.List<string_owned> segments = list.list_new<string_owned>(4);
+    var list.List<string_owned> segments = list_new<string_owned>(4);
     var int start = 0;
     var int i = 0;
     var int count = 0;
@@ -507,20 +507,20 @@ string_owned function normalize_path(string path) {
         let bool at_end = i == path.length;
         let bool slash = !at_end && path[i] == '/';
         if (at_end || slash) {
-            let string_owned segment = string.substring(path, start, i);
+            let string_owned segment = substring(path, start, i);
             if (segment.length > 0 && segment != ".") {
                 if (segment == "..") {
                     if (count > 0) {
                         count = count - 1;
                     }
                 } else {
-                    let int stored = list.list_len<string_owned>(&segments);
+                    let int stored = list_len<string_owned>(&segments);
                     if (count < stored) {
-                        list.list_set<string_owned>(
+                        list_set<string_owned>(
                             &segments, count, "" + segment
                         );
                     } else {
-                        list.list_push<string_owned>(&segments, "" + segment);
+                        list_push<string_owned>(&segments, "" + segment);
                     }
                     count = count + 1;
                 }
@@ -536,7 +536,7 @@ string_owned function normalize_path(string path) {
     var int idx = 0;
     while (idx < count) {
         string_builder.append(sb, "/");
-        string_builder.append(sb, string.at(&segments, idx));
+        string_builder.append(sb, at(&segments, idx));
         idx = idx + 1;
     }
     if (had_trailing_slash) {
@@ -595,20 +595,20 @@ public result.Result<Url, UrlError> function resolve(
     var int fragment_pos = string.find(reference, "#");
     var int before_fragment_end = reference.length;
     if (fragment_pos >= 0) { before_fragment_end = fragment_pos; }
-    let string_owned before_fragment = string.substring(
+    let string_owned before_fragment = substring(
         reference, 0, before_fragment_end
     );
     var int query_pos = string.find(before_fragment, "?");
     var string_owned ref_path = "" + before_fragment;
     if (query_pos >= 0) {
         drop.in_place<string_owned>(&ref_path);
-        ref_path = string.substring(before_fragment, 0, query_pos);
+        ref_path = substring(before_fragment, 0, query_pos);
     }
     var string_owned ref_query = "" + "";
     var bool ref_has_query = false;
     if (query_pos >= 0) {
         ref_has_query = true;
-        ref_query = "" + string.substring(
+        ref_query = "" + substring(
             before_fragment, query_pos + 1, before_fragment.length
         );
     }
@@ -630,7 +630,7 @@ public result.Result<Url, UrlError> function resolve(
         var string_owned directory = "" + "";
         if (last_slash >= 0) {
             drop.in_place<string_owned>(&directory);
-            directory = "" + string.substring(base_path, 0, last_slash + 1);
+            directory = "" + substring(base_path, 0, last_slash + 1);
         } else {
             drop.in_place<string_owned>(&directory);
             directory = "" + "/";
@@ -652,7 +652,7 @@ public result.Result<Url, UrlError> function resolve(
     var bool final_has_fragment = false;
     if (fragment_pos >= 0) {
         final_has_fragment = true;
-        final_fragment = "" + string.substring(
+        final_fragment = "" + substring(
             reference, fragment_pos + 1, reference.length
         );
     }
