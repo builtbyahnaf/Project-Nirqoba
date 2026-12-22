@@ -1,0 +1,11 @@
+struct Point {
+    int x;
+    int y;
+}
+
+int function main() {
+    let Point p = Point { x: 1, y: 2 };
+    return match p {
+        Point { x, x } => x
+    };
+}
