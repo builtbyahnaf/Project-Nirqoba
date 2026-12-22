@@ -271,7 +271,8 @@ bool builds_owned_text_temporary(const Expr& expression) {
       expression.ownership() == ValueOwnership::MutableBorrowed)
     return false;
   if (expression.kind() == Expr::Kind::Binary ||
-      expression.kind() == Expr::Kind::Call)
+      expression.kind() == Expr::Kind::Call ||
+      expression.kind() == Expr::Kind::Match)
     return true;
   if (expression.kind() == Expr::Kind::MemberAccess) {
     const auto& member = static_cast<const MemberAccessExpr&>(expression);

@@ -1,0 +1,20 @@
+// Memory-model check: a `match` used as a value can produce an owned string
+// buffer. Passing that result to a borrowed parameter or to `print` releases
+// the buffer at the end of the consuming expression, just like a concatenation
+// or a call result, and never frees the selected arm's buffer twice.
+import file;
+
+int function consume(string s) { return s.length; }
+
+int function main() {
+    print(file.text_live_count());
+    print(consume(match true { true => "m" + "-text", _ => "n" + "-text" }));
+    print(file.text_live_count());
+    print(match false { true => "p" + "-text", _ => "q" + "-text" });
+    print(file.text_live_count());
+    print(consume(match false { true => "p" + "-text", _ => "q" + "-text" }));
+    print(file.text_live_count());
+    print((match true { true => "a" + "-b", _ => "c" + "-d" }).length);
+    print(file.text_live_count());
+    return 0;
+}
