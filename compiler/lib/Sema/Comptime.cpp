@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <deque>
 #include <limits>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -190,6 +191,12 @@ class TypeChecker::ComptimeEvaluator {
   // addressing the caller's frame across the call.
   std::deque<std::unordered_map<std::string, Local>> scopes_;
   std::vector<Type> return_types_;
+  // Concrete clones of generic comptime templates. A clone is keyed by the
+  // template and its concrete type/value arguments, so repeated calls share one
+  // lowered body. Clones live for the evaluator's lifetime (one constant or
+  // assertion evaluation).
+  std::unordered_map<std::string, std::unique_ptr<FunctionDecl>>
+      generic_call_cache_;
 
   bool charge_node() {
     if (++nodes_ > kMaxNodes) {
@@ -1176,9 +1183,12 @@ class TypeChecker::ComptimeEvaluator {
       return true;
     }
 
-    // Enum and ADT constructors, spelled `Type.Variant(...)`.
+    // Enum and ADT constructors, spelled `Type.Variant(...)`. A module-qualified
+    // generic function call (`module.name<T>(...)`) has the same shape, so the
+    // generic function catalog decides first, exactly as the checker does.
     const std::size_t dot = callee.rfind('.');
-    if (dot != std::string::npos && dot > 0) {
+    if (dot != std::string::npos && dot > 0 &&
+        checker_.find_generic_function(callee) == nullptr) {
       const std::string base = callee.substr(0, dot);
       const std::string variant_name = callee.substr(dot + 1);
       if (const EnumInfo* info = checker_.find_enum(base)) {
@@ -1234,16 +1244,12 @@ class TypeChecker::ComptimeEvaluator {
     // A user-declared comptime function.
     const FunctionSignature* signature = checker_.find_function(callee);
     if (signature == nullptr) {
-      // Generic declarations are templates rather than callable signatures.
-      // Report the comptime template specifically so the limitation is clear
-      // instead of looking like an unknown function.
       if (const auto* generic = checker_.find_generic_function(callee)) {
-        if (generic->declaration != nullptr &&
-            generic->declaration->is_comptime())
-          return fail("generic comptime function '" + callee +
-                      "' is not supported in compile-time evaluation");
-        return fail("runtime function '" + callee +
-                    "' cannot be called at compile time");
+        if (generic->declaration == nullptr ||
+            !generic->declaration->is_comptime())
+          return fail("runtime function '" + callee +
+                      "' cannot be called at compile time");
+        return eval_generic_comptime_call(call, *generic, expected, out);
       }
       return fail("function '" + callee +
                   "' is not available during compile-time evaluation");
@@ -1253,9 +1259,6 @@ class TypeChecker::ComptimeEvaluator {
                   "' cannot be called at compile time");
     if (signature->declaration == nullptr)
       return fail("comptime function '" + callee + "' has no body");
-    if (signature->declaration->is_generic())
-      return fail("generic comptime functions are not supported in "
-                  "compile-time evaluation");
     const FunctionDecl& function = *signature->declaration;
     if (call.arguments().size() != function.parameters().size())
       return fail("comptime function '" + callee + "' expects " +
@@ -1708,6 +1711,428 @@ class TypeChecker::ComptimeEvaluator {
     cleanup();
     return fail("comptime function '" + function.name() +
                 "' finished without returning a value");
+  }
+
+  struct InferenceConflict {
+    std::string parameter;
+    Type first;
+    Type second;
+  };
+
+  bool unify_generic_pattern(
+      const Type& pattern, const Type& actual,
+      const std::unordered_set<std::string>& parameters,
+      std::unordered_map<std::string, Type>& inferred,
+      InferenceConflict* conflict) {
+    if (!pattern.is_valid() || !actual.is_valid()) return false;
+    if (pattern.is_struct() && !pattern.has_type_arguments() &&
+        pattern.struct_fields().empty() &&
+        parameters.count(pattern.struct_name()) != 0) {
+      const std::string& name = pattern.struct_name();
+      auto found = inferred.find(name);
+      if (found == inferred.end()) {
+        inferred.emplace(name, actual);
+        return true;
+      }
+      if (found->second == actual) return true;
+      if (conflict != nullptr && conflict->parameter.empty()) {
+        conflict->parameter = name;
+        conflict->first = found->second;
+        conflict->second = actual;
+      }
+      return false;
+    }
+    if (pattern.has_type_arguments()) {
+      if (actual.generic_base_name() != pattern.generic_base_name() ||
+          actual.type_arguments().size() != pattern.type_arguments().size())
+        return false;
+      for (std::size_t i = 0; i < pattern.type_arguments().size(); ++i) {
+        if (!unify_generic_pattern(pattern.type_arguments()[i],
+                                   actual.type_arguments()[i], parameters,
+                                   inferred, conflict))
+          return false;
+      }
+      return true;
+    }
+    if (pattern.is_readonly_reference()) {
+      if (!actual.is_pointer() || actual.is_c_function_pointer()) return false;
+      return unify_generic_pattern(pattern.element_type(), actual.element_type(),
+                                   parameters, inferred, conflict);
+    }
+    if (pattern.is_owned_pointer()) {
+      if (!actual.is_owned_pointer() ||
+          pattern.resource_domain() != actual.resource_domain())
+        return false;
+      return unify_generic_pattern(pattern.element_type(), actual.element_type(),
+                                   parameters, inferred, conflict);
+    }
+    if (pattern.is_shared_pointer()) {
+      if (!actual.is_shared_pointer()) return false;
+      return unify_generic_pattern(pattern.element_type(), actual.element_type(),
+                                   parameters, inferred, conflict);
+    }
+    if (pattern.is_pointer()) {
+      if (!actual.is_pointer() || actual.is_owned_pointer() ||
+          actual.is_shared_pointer() || actual.is_readonly_reference())
+        return false;
+      if (pattern.is_c_function_pointer() || actual.is_c_function_pointer())
+        return pattern == actual;
+      return unify_generic_pattern(pattern.element_type(), actual.element_type(),
+                                   parameters, inferred, conflict);
+    }
+    if (pattern.is_managed_pointer()) {
+      if (!actual.is_managed_pointer()) return false;
+      return unify_generic_pattern(pattern.element_type(), actual.element_type(),
+                                   parameters, inferred, conflict);
+    }
+    if (pattern.is_array()) {
+      if (!actual.is_array()) return false;
+      if (pattern.is_symbolic_array())
+        return unify_generic_pattern(pattern.element_type(),
+                                     actual.element_type(), parameters,
+                                     inferred, conflict);
+      if (pattern.array_length() != actual.array_length()) return false;
+      return unify_generic_pattern(pattern.element_type(), actual.element_type(),
+                                   parameters, inferred, conflict);
+    }
+    if (pattern.is_dynamic_array()) {
+      if (!actual.is_dynamic_array()) return false;
+      return unify_generic_pattern(pattern.element_type(), actual.element_type(),
+                                   parameters, inferred, conflict);
+    }
+    if (pattern.is_owned_array()) {
+      if (!actual.is_owned_array()) return false;
+      return unify_generic_pattern(pattern.element_type(), actual.element_type(),
+                                   parameters, inferred, conflict);
+    }
+    if (pattern.is_array_view()) {
+      if (!actual.is_array_view()) return false;
+      return unify_generic_pattern(pattern.element_type(), actual.element_type(),
+                                   parameters, inferred, conflict);
+    }
+    if (pattern.is_tuple()) {
+      if (!actual.is_tuple() ||
+          pattern.tuple_elements().size() != actual.tuple_elements().size())
+        return false;
+      for (std::size_t i = 0; i < pattern.tuple_elements().size(); ++i) {
+        if (!unify_generic_pattern(pattern.tuple_elements()[i],
+                                   actual.tuple_elements()[i], parameters,
+                                   inferred, conflict))
+          return false;
+      }
+      return true;
+    }
+    return pattern == actual;
+  }
+
+  bool eval_generic_comptime_call(const CallExpr& call,
+                                  const TypeChecker::GenericFunctionInfo& info,
+                                  const Type& expected, Value& out) {
+    if (info.declaration == nullptr || !info.declaration->has_body())
+      return fail("comptime function '" + call.callee() + "' has no body");
+    const FunctionDecl& declaration = *info.declaration;
+    std::vector<bool> declared_order = info.generic_parameter_order;
+    if (declared_order.empty())
+      declared_order.assign(info.type_parameters.size(), false);
+    std::vector<std::string> declared_names;
+    declared_names.reserve(declared_order.size());
+    std::size_t type_name_index = 0;
+    std::size_t value_name_index = 0;
+    for (const bool is_value : declared_order) {
+      if (is_value) {
+        declared_names.push_back(value_name_index < info.value_parameters.size()
+                                     ? info.value_parameters[value_name_index].name
+                                     : "?");
+        ++value_name_index;
+      } else {
+        declared_names.push_back(type_name_index < info.type_parameters.size()
+                                     ? info.type_parameters[type_name_index]
+                                     : "?");
+        ++type_name_index;
+      }
+    }
+
+    TypeSubstitution type_substitution;
+    ValueSubstitution value_substitution;
+    std::vector<long long> value_values;
+    std::vector<Value> preevaluated_arguments;
+    bool has_preevaluated_arguments = false;
+
+    const bool explicit_arguments = !call.generic_argument_order().empty() ||
+                                    !call.type_arguments().empty() ||
+                                    !call.value_arguments().empty();
+    if (explicit_arguments) {
+      std::vector<bool> provided_order = call.generic_argument_order();
+      if (provided_order.empty()) {
+        provided_order.assign(call.type_arguments().size(), false);
+        provided_order.insert(provided_order.end(),
+                              call.value_arguments().size(), true);
+      }
+      std::size_t provided_types = 0;
+      std::size_t provided_values = 0;
+      for (const bool is_value : provided_order)
+        (is_value ? provided_values : provided_types)++;
+      if (provided_order.size() !=
+              call.type_arguments().size() + call.value_arguments().size() ||
+          provided_types != call.type_arguments().size() ||
+          provided_values != call.value_arguments().size())
+        return fail("generic comptime function '" + call.callee() +
+                    "' has a malformed generic argument list");
+      if (provided_order.size() != declared_order.size())
+        return fail("generic comptime function '" + call.callee() +
+                    "' expects " + std::to_string(declared_order.size()) +
+                    " generic argument" +
+                    (declared_order.size() == 1 ? "" : "s") + ", found " +
+                    std::to_string(provided_order.size()));
+      for (std::size_t i = 0; i < declared_order.size(); ++i) {
+        if (provided_order[i] == declared_order[i]) continue;
+        return fail(
+            "generic argument " + std::to_string(i + 1) + " of '" +
+            call.callee() + "' for parameter '" + declared_names[i] +
+            "' must be a " +
+            (declared_order[i] ? "compile-time value" : "type") + ", but a " +
+            (provided_order[i] ? "compile-time value" : "type") + " was given");
+      }
+      std::vector<Type> type_arguments;
+      type_arguments.reserve(call.type_arguments().size());
+      for (const Type& written : call.type_arguments()) {
+        const Type resolved = checker_.resolve_aggregate_type(written);
+        if (!resolved.is_valid())
+          return fail("a type argument of generic comptime function '" +
+                      call.callee() + "' could not be resolved");
+        if (resolved.is_void() || resolved.is_function() ||
+            resolved.is_c_function_pointer())
+          return fail("'" + resolved.to_string() +
+                      "' cannot be a type argument: an instance has to be able "
+                      "to store and return a value of it");
+        type_arguments.push_back(resolved);
+      }
+      if (type_arguments.size() != info.type_parameters.size())
+        return fail("generic comptime function '" + call.callee() +
+                    "' received the wrong number of type arguments");
+      for (std::size_t i = 0; i < info.type_parameters.size(); ++i)
+        type_substitution.emplace(info.type_parameters[i], type_arguments[i]);
+      value_values.reserve(call.value_arguments().size());
+      for (std::size_t i = 0; i < call.value_arguments().size(); ++i) {
+        const std::string parameter_name =
+            i < info.value_parameters.size() ? info.value_parameters[i].name
+                                             : "?";
+        Value value;
+        if (!eval_expr(*call.value_arguments()[i], Type::int_type(), value))
+          return false;
+        if (value.constant.kind != FoldedConstant::Kind::Int)
+          return fail("compile-time value argument for '" + parameter_name +
+                      "' of '" + call.callee() + "' must be an integer");
+        if (value.constant.int_value < 0)
+          return fail("compile-time value argument for '" + parameter_name +
+                      "' of '" + call.callee() +
+                      "' must be non-negative, found " +
+                      std::to_string(value.constant.int_value));
+        value_values.push_back(value.constant.int_value);
+      }
+      for (std::size_t i = 0; i < info.value_parameters.size(); ++i)
+        value_substitution.emplace(info.value_parameters[i].name,
+                                   value_values[i]);
+    } else {
+      const bool needs_values =
+          std::find(declared_order.begin(), declared_order.end(), true) !=
+          declared_order.end();
+      if (needs_values)
+        return fail("generic comptime function '" + call.callee() +
+                    "' takes compile-time value parameters; name every generic "
+                    "argument at the call site, for example '" +
+                    call.callee() + "<...>(...)'");
+      if (call.arguments().size() != declaration.parameters().size())
+        return fail("comptime function '" + call.callee() + "' expects " +
+                    std::to_string(declaration.parameters().size()) +
+                    " arguments, found " +
+                    std::to_string(call.arguments().size()));
+      // Evaluate once without a destination type to learn the argument types,
+      // then deduce the type arguments. The values are reused below when their
+      // types already match the concrete parameter types.
+      preevaluated_arguments.reserve(call.arguments().size());
+      for (const ExprPtr& argument : call.arguments()) {
+        Value value;
+        if (!eval_expr(*argument, Type{}, value)) return false;
+        preevaluated_arguments.push_back(std::move(value));
+      }
+      has_preevaluated_arguments = true;
+      const std::unordered_set<std::string> parameter_set(
+          info.type_parameters.begin(), info.type_parameters.end());
+      std::unordered_map<std::string, Type> inferred;
+      for (std::size_t i = 0; i < declaration.parameters().size(); ++i) {
+        InferenceConflict conflict;
+        if (!unify_generic_pattern(declaration.parameters()[i].type,
+                                   preevaluated_arguments[i].type,
+                                   parameter_set, inferred, &conflict)) {
+          if (!conflict.parameter.empty())
+            return fail("cannot infer type argument for '" +
+                        conflict.parameter + "' in call to '" + call.callee() +
+                        "': it would have to be both '" +
+                        conflict.first.to_string() + "' and '" +
+                        conflict.second.to_string() + "'");
+          return fail("cannot infer the type arguments of '" + call.callee() +
+                      "' from argument " + std::to_string(i + 1) +
+                      " of type '" + preevaluated_arguments[i].type.to_string() +
+                      "'");
+        }
+      }
+      bool unresolved = false;
+      for (const std::string& parameter : info.type_parameters)
+        if (inferred.count(parameter) == 0) unresolved = true;
+      if (unresolved && expected.is_valid() && !expected.is_void()) {
+        const Type& returned = declaration.return_type();
+        if (returned.is_valid() && !returned.is_void()) {
+          InferenceConflict conflict;
+          if (!unify_generic_pattern(returned, expected, parameter_set, inferred,
+                                     &conflict) &&
+              !conflict.parameter.empty())
+            return fail("cannot infer type argument for '" +
+                        conflict.parameter + "' in call to '" + call.callee() +
+                        "': the arguments require '" +
+                        conflict.first.to_string() +
+                        "' but the expected result requires '" +
+                        conflict.second.to_string() + "'");
+        }
+      }
+      std::string missing;
+      std::size_t missing_count = 0;
+      for (const std::string& parameter : info.type_parameters) {
+        if (inferred.count(parameter) != 0) continue;
+        if (!missing.empty()) missing += ", ";
+        missing += "'" + parameter + "'";
+        ++missing_count;
+      }
+      if (missing_count != 0)
+        return fail("cannot infer type argument" +
+                    std::string(missing_count == 1 ? "" : "s") + " " +
+                    missing + " for '" + call.callee() + "': " +
+                    (missing_count == 1 ? "it does not" : "they do not") +
+                    " appear in the argument types; name the types this call "
+                    "is written for: '" + call.callee() + "<...>(...)'");
+      for (const std::string& parameter : info.type_parameters) {
+        const Type inferred_type = inferred[parameter];
+        if (inferred_type.is_void() || inferred_type.is_function() ||
+            inferred_type.is_c_function_pointer())
+          return fail("'" + inferred_type.to_string() +
+                      "' cannot be a type argument: an instance has to be able "
+                      "to store and return a value of it");
+        type_substitution.emplace(parameter, inferred_type);
+      }
+    }
+
+    if (call.arguments().size() != declaration.parameters().size())
+      return fail("comptime function '" + call.callee() + "' expects " +
+                  std::to_string(declaration.parameters().size()) +
+                  " arguments, found " +
+                  std::to_string(call.arguments().size()));
+
+    const std::string caller_module = checker_.current_module_;
+    const std::string caller_checked = checker_.checked_module_;
+    const auto restore_module = [&]() {
+      checker_.current_module_ = caller_module;
+      checker_.checked_module_ = caller_checked;
+    };
+    std::vector<Type> type_arguments;
+    type_arguments.reserve(info.type_parameters.size());
+    for (const std::string& parameter : info.type_parameters) {
+      const auto found = type_substitution.find(parameter);
+      if (found == type_substitution.end()) {
+        restore_module();
+        return fail("generic comptime function '" + call.callee() +
+                    "' is missing a type argument for '" + parameter + "'");
+      }
+      type_arguments.push_back(found->second);
+    }
+    checker_.current_module_ = info.module_name;
+    checker_.checked_module_ = info.module_name;
+    if (!checker_.verify_declared_bounds("generic function", info.name,
+                                         info.type_parameters, info.bounds,
+                                         type_arguments, call.location())) {
+      restore_module();
+      return fail("type arguments to generic comptime function '" +
+                  call.callee() + "' do not satisfy its 'where' constraints");
+    }
+
+    std::string key = info.symbol + "<";
+    std::size_t key_type_index = 0;
+    std::size_t key_value_index = 0;
+    bool first = true;
+    for (const bool is_value : declared_order) {
+      if (!first) key += ", ";
+      first = false;
+      if (is_value) {
+        key += "const " +
+               (key_value_index < info.value_parameters.size()
+                    ? info.value_parameters[key_value_index].name
+                    : std::string("N")) +
+               " = " + std::to_string(value_values[key_value_index]);
+        ++key_value_index;
+      } else {
+        key += type_arguments[key_type_index++].to_string();
+      }
+    }
+    key += ">";
+
+    const FunctionDecl* instance = nullptr;
+    const auto cached = generic_call_cache_.find(key);
+    if (cached != generic_call_cache_.end()) {
+      instance = cached->second.get();
+    } else {
+      if (generic_call_cache_.size() >= 1024) {
+        restore_module();
+        return fail("compile-time evaluation created too many generic "
+                    "instances while calling '" + call.callee() + "'");
+      }
+      auto clone = instantiate_generic_function(
+          declaration, info.name, type_substitution, value_substitution);
+      instance = clone.get();
+      generic_call_cache_.emplace(key, std::move(clone));
+    }
+
+    std::vector<Type> parameter_types;
+    parameter_types.reserve(instance->parameters().size());
+    for (const Parameter& parameter : instance->parameters()) {
+      const Type parameter_type =
+          checker_.resolve_aggregate_type(parameter.type);
+      if (!checker_.comptime_type_supported(parameter_type)) {
+        restore_module();
+        return fail("parameter type '" + parameter_type.to_string() +
+                    "' of comptime function '" + call.callee() +
+                    "' is not supported at compile time");
+      }
+      parameter_types.push_back(parameter_type);
+    }
+    restore_module();
+
+    std::vector<Value> arguments;
+    arguments.reserve(parameter_types.size());
+    for (std::size_t i = 0; i < parameter_types.size(); ++i) {
+      const Type& parameter_type = parameter_types[i];
+      if (has_preevaluated_arguments &&
+          assignable(parameter_type, preevaluated_arguments[i].type)) {
+        Value reused = preevaluated_arguments[i];
+        reused.type = parameter_type;
+        arguments.push_back(std::move(reused));
+        continue;
+      }
+      Value argument;
+      if (!eval_expr(*call.arguments()[i], parameter_type, argument))
+        return false;
+      if (!assignable(parameter_type, argument.type))
+        return fail("argument " + std::to_string(i) + " of '" +
+                    call.callee() + "' has type '" +
+                    argument.type.to_string() + "', expected '" +
+                    parameter_type.to_string() + "'");
+      argument.type = parameter_type;
+      arguments.push_back(std::move(argument));
+    }
+
+    checker_.current_module_ = info.module_name;
+    checker_.checked_module_ = info.module_name;
+    const bool ok = call_comptime_function(*instance, arguments, out);
+    restore_module();
+    return ok;
   }
 };
 
