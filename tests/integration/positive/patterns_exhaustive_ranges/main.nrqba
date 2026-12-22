@@ -1,0 +1,44 @@
+// Non-overlapping inclusive, exclusive and open-ended ranges are useful in
+// source order; adjacent ranges and complete bool coverage need no wildcard.
+char function grade(char c) {
+    return match c {
+        'a'..='m' => 'A',
+        'n'..='z' => 'B',
+        _ => 'C'
+    };
+}
+
+int function bucket(int n) {
+    return match n {
+        -20..-11 => 3,
+        -10..=0 => 0,
+        1..10 => 1,
+        10..=20 => 2,
+        _ => 4
+    };
+}
+
+int function alt(int n) {
+    return match n {
+        0..=2 | 5 | 8..10 => 1,
+        3..=4 | 6..=7 => 2,
+        _ => 3
+    };
+}
+
+bool function flip(bool b) {
+    return match b {
+        true => false,
+        false => true
+    };
+}
+
+int function main() {
+    print(grade('c'));
+    print(grade('z'));
+    print(bucket(-15) * 1000 + bucket(-5) * 100 + bucket(4) * 10 + bucket(15));
+    print(alt(2) * 100 + alt(4) * 10 + alt(9));
+    print(flip(true));
+    print(flip(false));
+    return 0;
+}
