@@ -3,6 +3,8 @@
 
 #include <string>
 #include <string_view>
+#include <unordered_set>
+#include <vector>
 
 #include "nirqoba/Diagnostics/SourceLocation.h"
 
@@ -11,6 +13,51 @@ namespace nirq {
 enum class Severity { Note, Warning, Error, Fatal };
 
 std::string_view severity_name(Severity severity);
+
+// Warning categories are ordered by how strongly the compiler recommends
+// changing the code. Low is stylistic, Medium is likely redundant, and High
+// means the code works but has a canonical replacement the compiler expects
+// interactive users to acknowledge.
+enum class WarningLevel { Low, Medium, High };
+
+std::string_view warning_level_name(WarningLevel level);
+bool parse_warning_level(std::string_view text, WarningLevel& level);
+
+// How the driver handles High-severity warnings before lowering.
+//   Auto   - ask only when standard input is an interactive terminal.
+//   Always - ask even when standard input is redirected or closed.
+//   Never  - continue without asking (for unattended builds and tests).
+enum class WarningConfirmation { Auto, Always, Never };
+
+std::string_view warning_confirmation_name(WarningConfirmation mode);
+bool parse_warning_confirmation(std::string_view text,
+                                WarningConfirmation& mode);
+
+struct WarningDescriptor {
+  std::string_view code;
+  WarningLevel level;
+  std::string_view summary;
+};
+
+// The stable catalog of warnings the compiler can emit. A warning code outside
+// this catalog is a compiler bug rather than a user-facing option, so the
+// filter and CLI reject unknown codes instead of silently accepting them.
+const std::vector<WarningDescriptor>& warning_catalog();
+const WarningDescriptor* find_warning_descriptor(std::string_view code);
+
+// Selection policy for warnings. `disabled_codes` always wins. When
+// `selection_only` is set, only `selected_codes` are shown; otherwise the
+// compile-time threshold applies and `selected_codes` act as individual
+// promotions above it.
+struct WarningFilter {
+  bool enabled = true;
+  WarningLevel minimum_level = WarningLevel::Low;
+  bool selection_only = false;
+  std::unordered_set<std::string> selected_codes;
+  std::unordered_set<std::string> disabled_codes;
+
+  bool allows(std::string_view code) const;
+};
 
 namespace diag {
 inline constexpr const char* kUnexpectedCharacter = "NRQ1008";
@@ -91,6 +138,13 @@ inline constexpr const char* kClosureCaptureMode = "NRQ3043";
 // A closure whose capture depends on storage that dies with the defining
 // scope cannot be returned, stored in an aggregate, or passed across a call.
 inline constexpr const char* kClosureCaptureEscape = "NRQ3044";
+// High: `module.symbol` qualifies a public symbol that is already reachable
+// without qualification in this module through a whole-module import.
+inline constexpr const char* kRedundantModuleQualification = "NRQ4001";
+// Medium: `import foo as foo;` renames a module to the name it already has.
+inline constexpr const char* kRedundantModuleAlias = "NRQ4002";
+// Low: the same selective import (`import module.item;`) is written twice.
+inline constexpr const char* kDuplicateSelectiveImport = "NRQ4003";
 inline constexpr const char* kMissingSourceFile = "NRQ5001";
 inline constexpr const char* kInvalidCommandLine = "NRQ5002";
 inline constexpr const char* kToolchainUnavailable = "NRQ5003";

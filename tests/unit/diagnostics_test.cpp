@@ -86,3 +86,104 @@ TEST(DiagnosticsTest, DebugRendererProducesRelocatableRustStyleAndFixHints) {
               std::string::npos);
   ASSERT_TRUE(debug_out.find(absolute_prefix) == std::string::npos);
 }
+
+TEST(DiagnosticsTest, WarningCatalogAndLevelsAreStable) {
+  ASSERT_EQ(std::string(warning_level_name(WarningLevel::Low)), "low");
+  ASSERT_EQ(std::string(warning_level_name(WarningLevel::Medium)), "medium");
+  ASSERT_EQ(std::string(warning_level_name(WarningLevel::High)), "high");
+
+  const WarningDescriptor* qualification =
+      find_warning_descriptor(diag::kRedundantModuleQualification);
+  ASSERT_TRUE(qualification != nullptr);
+  ASSERT_EQ(qualification->level, WarningLevel::High);
+  const WarningDescriptor* alias =
+      find_warning_descriptor(diag::kRedundantModuleAlias);
+  ASSERT_TRUE(alias != nullptr);
+  ASSERT_EQ(alias->level, WarningLevel::Medium);
+  const WarningDescriptor* duplicate =
+      find_warning_descriptor(diag::kDuplicateSelectiveImport);
+  ASSERT_TRUE(duplicate != nullptr);
+  ASSERT_EQ(duplicate->level, WarningLevel::Low);
+  ASSERT_TRUE(find_warning_descriptor("NRQ9999") == nullptr);
+}
+
+TEST(DiagnosticsTest, WarningFilterHonorsThresholdAndCodeOverrides) {
+  WarningFilter filter;
+  ASSERT_TRUE(filter.allows(diag::kDuplicateSelectiveImport));
+  ASSERT_TRUE(filter.allows(diag::kRedundantModuleAlias));
+  ASSERT_TRUE(filter.allows(diag::kRedundantModuleQualification));
+
+  filter.minimum_level = WarningLevel::High;
+  ASSERT_FALSE(filter.allows(diag::kDuplicateSelectiveImport));
+  ASSERT_FALSE(filter.allows(diag::kRedundantModuleAlias));
+  ASSERT_TRUE(filter.allows(diag::kRedundantModuleQualification));
+
+  filter.selected_codes.insert(diag::kDuplicateSelectiveImport);
+  ASSERT_TRUE(filter.allows(diag::kDuplicateSelectiveImport));
+  filter.disabled_codes.insert(diag::kDuplicateSelectiveImport);
+  ASSERT_FALSE(filter.allows(diag::kDuplicateSelectiveImport));
+
+  WarningFilter selected_only;
+  selected_only.selection_only = true;
+  selected_only.selected_codes.insert(diag::kRedundantModuleAlias);
+  ASSERT_FALSE(selected_only.allows(diag::kDuplicateSelectiveImport));
+  ASSERT_TRUE(selected_only.allows(diag::kRedundantModuleAlias));
+  selected_only.selected_codes.insert(diag::kRedundantModuleQualification);
+  selected_only.disabled_codes.insert(diag::kRedundantModuleQualification);
+  ASSERT_FALSE(selected_only.allows(diag::kRedundantModuleQualification));
+
+  WarningFilter disabled;
+  disabled.enabled = false;
+  ASSERT_FALSE(disabled.allows(diag::kRedundantModuleQualification));
+}
+
+TEST(DiagnosticsTest, EngineWarningsAreFilteredAndNeverErrors) {
+  DiagnosticEngine diag;
+  SourceLocation loc;
+  loc.file = "warn.nrqba";
+  loc.line = 1;
+  loc.column = 1;
+
+  diag.warning(diag::kRedundantModuleQualification, loc, "qualified",
+               "use the unqualified name", "add(1, 2)");
+  ASSERT_EQ(diag.warning_count(), 1u);
+  ASSERT_EQ(diag.high_warning_count(), 1u);
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_EQ(diag.error_count(), 0u);
+
+  WarningFilter high_only;
+  high_only.minimum_level = WarningLevel::High;
+  diag.set_warning_filter(high_only);
+  diag.warning(diag::kDuplicateSelectiveImport, loc, "duplicate");
+  ASSERT_EQ(diag.warning_count(), 1u);
+
+  WarningFilter none;
+  none.enabled = false;
+  diag.set_warning_filter(none);
+  diag.warning(diag::kRedundantModuleQualification, loc, "qualified again");
+  ASSERT_EQ(diag.warning_count(), 1u);
+
+  diag.mark_warnings_rendered();
+  ASSERT_EQ(diag.rendered_warning_count(), 1u);
+}
+
+TEST(DiagnosticsTest, ReleaseWarningsRenderSuggestions) {
+  Diagnostic d;
+  d.severity = Severity::Warning;
+  d.code = diag::kRedundantModuleQualification;
+  d.message = "qualified reference 'mathlib.add' is unnecessary";
+  d.help = "use the unqualified imported name";
+  d.suggestion = "add";
+  DiagnosticRenderOptions options;
+  options.debug_style = false;
+  const std::string rendered = format_diagnostic(d, nullptr, options);
+  ASSERT_TRUE(rendered.find("warning[NRQ4001]") != std::string::npos);
+  ASSERT_TRUE(rendered.find("= help: use the unqualified imported name") !=
+              std::string::npos);
+  ASSERT_TRUE(rendered.find("= suggestion: add") != std::string::npos);
+
+  d.severity = Severity::Error;
+  const std::string error_rendered = format_diagnostic(d, nullptr, options);
+  ASSERT_TRUE(error_rendered.find("= help:") == std::string::npos);
+  ASSERT_TRUE(error_rendered.find("= suggestion:") == std::string::npos);
+}

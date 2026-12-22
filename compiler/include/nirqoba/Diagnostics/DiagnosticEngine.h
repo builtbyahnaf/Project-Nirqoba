@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "nirqoba/Diagnostics/Diagnostic.h"
@@ -22,6 +23,20 @@ class DiagnosticEngine {
                                       std::move(location), std::move(message),
                                       std::move(help), std::move(suggestion)});
   }
+
+  // Reports a catalog warning if the active filter accepts its code. Warnings
+  // never contribute to error_count() or has_errors().
+  void warning(std::string code, SourceLocation location, std::string message,
+               std::string help = {}, std::string suggestion = {}) {
+    if (!warning_filter_.allows(code)) return;
+    report(Severity::Warning, std::move(code), std::move(location),
+           std::move(message), std::move(help), std::move(suggestion));
+  }
+
+  void set_warning_filter(WarningFilter filter) {
+    warning_filter_ = std::move(filter);
+  }
+  const WarningFilter& warning_filter() const { return warning_filter_; }
 
   void error(std::string code, SourceLocation location, std::string message) {
     report(Severity::Error, std::move(code), std::move(location), std::move(message));
@@ -55,10 +70,40 @@ class DiagnosticEngine {
     return count;
   }
 
+  std::size_t warning_count() const {
+    std::size_t count = 0;
+    for (const Diagnostic& diagnostic : diagnostics_) {
+      if (diagnostic.severity == Severity::Warning) ++count;
+    }
+    return count;
+  }
+
+  std::size_t high_warning_count() const {
+    std::size_t count = 0;
+    for (const Diagnostic& diagnostic : diagnostics_) {
+      if (diagnostic.severity != Severity::Warning) continue;
+      const WarningDescriptor* descriptor =
+          find_warning_descriptor(diagnostic.code);
+      if (descriptor != nullptr && descriptor->level == WarningLevel::High)
+        ++count;
+    }
+    return count;
+  }
+
+  // Records that every warning currently in the engine has been written to
+  // stderr. Later renderer calls skip those warnings but still print errors and
+  // any diagnostics added after this call.
+  void mark_warnings_rendered() { rendered_warning_count_ = warning_count(); }
+  std::size_t rendered_warning_count() const {
+    return rendered_warning_count_;
+  }
+
   const std::vector<Diagnostic>& diagnostics() const { return diagnostics_; }
 
  private:
   std::vector<Diagnostic> diagnostics_;
+  WarningFilter warning_filter_;
+  std::size_t rendered_warning_count_ = 0;
 };
 
 }  // namespace nirq

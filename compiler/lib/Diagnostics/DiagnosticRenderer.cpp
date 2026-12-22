@@ -91,6 +91,13 @@ string format_release(const Diagnostic& diag, const SourceFile* source) {
       out << underline << "\n";
     }
   }
+  // Warnings carry actionable help and replacement suggestions even on the
+  // compact release path; error output keeps its historical shape.
+  if (diag.severity == Severity::Warning) {
+    if (!diag.help.empty()) out << "  = help: " << diag.help << "\n";
+    if (!diag.suggestion.empty())
+      out << "  = suggestion: " << diag.suggestion << "\n";
+  }
   return out.str();
 }
 
@@ -156,7 +163,15 @@ string format_diagnostic(const Diagnostic& diag, const SourceFile* source,
 
 void render_diagnostics(const DiagnosticEngine& engine, const SourceFile* source,
                         const DiagnosticRenderOptions& options) {
+  size_t warning_index = 0;
   for (const Diagnostic& diag : engine.diagnostics()) {
+    if (diag.severity == Severity::Warning) {
+      if (warning_index < engine.rendered_warning_count()) {
+        ++warning_index;
+        continue;
+      }
+      ++warning_index;
+    }
     const string rendered = format_diagnostic(diag, source, options);
     fwrite(rendered.data(), 1, rendered.size(), stderr);
   }
@@ -165,7 +180,15 @@ void render_diagnostics(const DiagnosticEngine& engine, const SourceFile* source
 void render_diagnostics(const DiagnosticEngine& engine,
                         const vector<const SourceFile*>& sources,
                         const DiagnosticRenderOptions& options) {
+  size_t warning_index = 0;
   for (const Diagnostic& diag : engine.diagnostics()) {
+    if (diag.severity == Severity::Warning) {
+      if (warning_index < engine.rendered_warning_count()) {
+        ++warning_index;
+        continue;
+      }
+      ++warning_index;
+    }
     const SourceFile* match = nullptr;
     for (const SourceFile* source : sources) {
       if (source != nullptr && source->path() == diag.location.file) {

@@ -1,9 +1,35 @@
 #include "nirqoba/Diagnostics/Diagnostic.h"
 
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 
 namespace nirq {
 using namespace std;
+
+namespace {
+
+string lower_ascii(string_view text) {
+  string result;
+  result.reserve(text.size());
+  for (const char ch : text) {
+    result.push_back(static_cast<char>(
+        std::tolower(static_cast<unsigned char>(ch))));
+  }
+  return result;
+}
+
+string upper_ascii(string_view text) {
+  string result;
+  result.reserve(text.size());
+  for (const char ch : text) {
+    result.push_back(static_cast<char>(
+        std::toupper(static_cast<unsigned char>(ch))));
+  }
+  return result;
+}
+
+}  // namespace
 
 string relocatable_source_path(const string& path, const string& base_dir) {
   if (path.empty()) return {};
@@ -41,6 +67,96 @@ string_view severity_name(Severity severity) {
       return "fatal";
   }
   return "error";
+}
+
+string_view warning_level_name(WarningLevel level) {
+  switch (level) {
+    case WarningLevel::Low:
+      return "low";
+    case WarningLevel::Medium:
+      return "medium";
+    case WarningLevel::High:
+      return "high";
+  }
+  return "low";
+}
+
+bool parse_warning_level(string_view text, WarningLevel& level) {
+  const string lowered = lower_ascii(text);
+  if (lowered == "low") {
+    level = WarningLevel::Low;
+    return true;
+  }
+  if (lowered == "medium" || lowered == "med") {
+    level = WarningLevel::Medium;
+    return true;
+  }
+  if (lowered == "high") {
+    level = WarningLevel::High;
+    return true;
+  }
+  return false;
+}
+
+string_view warning_confirmation_name(WarningConfirmation mode) {
+  switch (mode) {
+    case WarningConfirmation::Auto:
+      return "auto";
+    case WarningConfirmation::Always:
+      return "always";
+    case WarningConfirmation::Never:
+      return "never";
+  }
+  return "auto";
+}
+
+bool parse_warning_confirmation(string_view text, WarningConfirmation& mode) {
+  const string lowered = lower_ascii(text);
+  if (lowered == "auto") {
+    mode = WarningConfirmation::Auto;
+    return true;
+  }
+  if (lowered == "always" || lowered == "prompt") {
+    mode = WarningConfirmation::Always;
+    return true;
+  }
+  if (lowered == "never" || lowered == "off") {
+    mode = WarningConfirmation::Never;
+    return true;
+  }
+  return false;
+}
+
+const vector<WarningDescriptor>& warning_catalog() {
+  static const vector<WarningDescriptor> catalog = {
+      {diag::kRedundantModuleQualification, WarningLevel::High,
+       "a qualified name is already available unqualified through an imported module"},
+      {diag::kRedundantModuleAlias, WarningLevel::Medium,
+       "an import alias repeats the module's existing name"},
+      {diag::kDuplicateSelectiveImport, WarningLevel::Low,
+       "the same selective import is written more than once"},
+  };
+  return catalog;
+}
+
+const WarningDescriptor* find_warning_descriptor(string_view code) {
+  const string normalized = upper_ascii(code);
+  for (const WarningDescriptor& descriptor : warning_catalog()) {
+    if (descriptor.code == normalized) return &descriptor;
+  }
+  return nullptr;
+}
+
+bool WarningFilter::allows(string_view code) const {
+  const string normalized = upper_ascii(code);
+  if (disabled_codes.count(normalized) != 0) return false;
+  if (selection_only) return selected_codes.count(normalized) != 0;
+  if (selected_codes.count(normalized) != 0) return true;
+  if (!enabled) return false;
+  const WarningDescriptor* descriptor = find_warning_descriptor(normalized);
+  if (descriptor == nullptr) return false;
+  return static_cast<int>(descriptor->level) >=
+         static_cast<int>(minimum_level);
 }
 
 }  // namespace nirq
