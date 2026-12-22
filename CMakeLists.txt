@@ -57,6 +57,13 @@ include(HandleLLVMOptions)
 # ---------------------------------------------------------------------------
 add_definitions(${LLVM_DEFINITIONS})
 
+# The LLVM/MLIR SDK is built with RTTI disabled (LLVM_ENABLE_RTTI=OFF). Targets
+# that derive from MLIR/LLVM polymorphic classes must also disable RTTI or the
+# linker looks for typeinfo symbols the SDK does not contain.
+if(NOT MSVC)
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+endif()
+
 # ---------------------------------------------------------------------------
 # MLIR / LLVM include directories (available to all targets below)
 # ---------------------------------------------------------------------------
