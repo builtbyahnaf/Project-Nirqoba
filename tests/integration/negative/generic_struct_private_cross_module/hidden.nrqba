@@ -1,0 +1,5 @@
+module hidden;
+
+private struct Box<T> {
+    public T value;
+}

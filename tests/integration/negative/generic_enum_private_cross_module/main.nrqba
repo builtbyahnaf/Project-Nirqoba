@@ -1,0 +1,6 @@
+import hidden;
+
+int function main() {
+    let hidden.Maybe<int> value = hidden.Maybe<int>.Some(3);
+    return 0;
+}

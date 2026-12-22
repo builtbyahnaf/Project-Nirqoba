@@ -1,0 +1,6 @@
+module hidden;
+
+private enum Maybe<T> {
+    Some(T),
+    None
+}

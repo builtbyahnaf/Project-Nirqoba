@@ -1,0 +1,6 @@
+import hidden;
+
+int function main() {
+    let hidden.Box<int> box = hidden.Box<int> { value: 3 };
+    return 0;
+}
