@@ -72,7 +72,7 @@ jobs:
         curl -fL --retry 3 \
           "https://github.com/munich-quantum-software/portable-mlir-toolchain/releases/download/2026.10.28/llvm-mlir_llvmorg-23.1.4_x86_64-unknown-linux-gnu_noassert.tar.zst" \
           -o toolchain/downloads/llvm-linux.tar.zst
-        zstd -d -f toolchain/downloads/llvm-linux.tar.zst -o toolchain/downloads/llvm-linux.tar
+        zstd -d -f --long=31 toolchain/downloads/llvm-linux.tar.zst -o toolchain/downloads/llvm-linux.tar
         mkdir -p toolchain/downloads/staging
         tar -xf toolchain/downloads/llvm-linux.tar -C toolchain/downloads/staging
         mlir_cfg=$(find toolchain/downloads/staging -name MLIRConfig.cmake -print -quit)
