@@ -1123,3 +1123,64 @@ TEST(TirTest, LowersTupleDestructuringIntoPatternBindingSlots) {
   ASSERT_EQ(b_slots, 1);
   ASSERT_EQ(c_slots, 1);
 }
+
+TEST(TirTest, LowersMatchStatementBlockArmsWithBranchChain) {
+  DiagnosticEngine diag;
+  SourceFile src("tir_match_statement.nrqba",
+                 "int function classify(int n) {\n"
+                 "  var int out = 0;\n"
+                 "  match n {\n"
+                 "    0..=3 => { out = 1; }\n"
+                 "    4..=7 | 12..=15 => { out = 2; }\n"
+                 "    k if k > 20 => { out = 3; }\n"
+                 "    _ => { out = 4; }\n"
+                 "  }\n"
+                 "  return out;\n"
+                 "}\n"
+                 "int function main() { return classify(2) + classify(25); }");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+  const tir::Function* classify = find_function(*module, "classify");
+  ASSERT_TRUE(classify != nullptr);
+  int branches = 0;
+  for (const tir::Op& op : classify->operations())
+    if (op.kind == tir::OpKind::BranchCond) ++branches;
+  ASSERT_TRUE(branches >= 4);
+}
+
+TEST(TirTest, LowersReadonlyReferencePatternSubject) {
+  DiagnosticEngine diag;
+  SourceFile src("tir_readonly_pattern.nrqba",
+                 "struct Point { int x; int y; }\n"
+                 "int function sum(readonly Point& view) {\n"
+                 "  return match view { Point { x, y } => x + y };\n"
+                 "}\n"
+                 "int function main() {\n"
+                 "  var Point p = Point { x: 2, y: 3 };\n"
+                 "  return sum(&p);\n"
+                 "}");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+  const tir::Function* sum = find_function(*module, "sum");
+  ASSERT_TRUE(sum != nullptr);
+  int loads = 0;
+  for (const tir::Op& op : sum->operations())
+    if (op.kind == tir::OpKind::Load) ++loads;
+  ASSERT_TRUE(loads >= 1);
+}
