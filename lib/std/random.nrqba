@@ -45,10 +45,10 @@ public uint64 function fnv1a_64(string data) {
 // 64-bit FNV-1a hash of an arbitrary byte buffer.
 public uint64 function fnv1a_64_bytes(borrow ptr list.List<uint8> data) {
     var uint64 hash = FNV1A_64_OFFSET;
-    let int len = list.list_len<uint8>(data);
+    let int len = list_len<uint8>(data);
     var int i = 0;
     while (i < len) {
-        let uint64 b = list.list_get<uint8>(data, i) as uint64;
+        let uint64 b = list_get<uint8>(data, i) as uint64;
         hash = (hash ^ b) * FNV1A_64_PRIME;
         i = i + 1;
     }
@@ -179,7 +179,7 @@ public class Rng {
 
     // In-place Fisher-Yates shuffle over a list of integers.
     public void function shuffle_ints(borrow mut ptr list.List<int> items) {
-        let int n = list.list_len<int>(items);
+        let int n = list_len<int>(items);
         var int i = n - 1;
         while (i > 0) {
             let int j = self.next_int(0 as int64, i as int64) as int;
