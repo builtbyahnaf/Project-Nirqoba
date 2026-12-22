@@ -1398,3 +1398,189 @@ int function main() {
         diag, "the instantiation does not converge"));
   }
 }
+
+TEST(SemaTest, GenericValueParametersAndSymbolicArrayLengths) {
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "T function first<T, const N: int>(T[N] values) { return values[0]; }\n"
+        "int function main() {\n"
+        "  var int[3] xs = [1, 2, 3];\n"
+        "  return first<int, 3>(xs);\n"
+        "}\n",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_TRUE(checker.check(*prog));
+    ASSERT_FALSE(diag.has_errors());
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "T function first<const N: int, T>(T[N] values) { return values[0]; }\n"
+        "int function main() {\n"
+        "  var int[2] xs = [4, 5];\n"
+        "  return first<2, int>(xs);\n"
+        "}\n",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_TRUE(checker.check(*prog));
+    ASSERT_FALSE(diag.has_errors());
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "T function first<T, const N: int>(T[N] values) { return values[0]; }\n"
+        "int function main() {\n"
+        "  var int[3] xs = [1, 2, 3];\n"
+        "  return first<int, 3, 4>(xs);\n"
+        "}\n",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag,
+        "generic function 'first' expects 2 generic arguments (1 type, 1 "
+        "compile-time value), found 3"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "T function first<T, const N: int>(T[N] values) { return values[0]; }\n"
+        "int function main() {\n"
+        "  var int[3] xs = [1, 2, 3];\n"
+        "  return first<3, 4>(xs);\n"
+        "}\n",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag,
+        "generic argument 1 of 'first' for parameter 'T' must be a type, but a "
+        "compile-time value was given"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "T function first<T, const N: int>(T[N] values) { return values[0]; }\n"
+        "int function main() {\n"
+        "  var int[3] xs = [1, 2, 3];\n"
+        "  return first<int, -1>(xs);\n"
+        "}\n",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag,
+        "compile-time value argument for 'N' of 'first' must be non-negative, "
+        "found -1"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "T function first<T, const N: int>(T[N] values) { return values[0]; }\n"
+        "int function main() {\n"
+        "  var int[3] xs = [1, 2, 3];\n"
+        "  var int k = 2;\n"
+        "  return first<int, k + 1>(xs);\n"
+        "}\n",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag,
+        "compile-time value argument for 'N' of 'first' must be an integer "
+        "constant"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "T function first<T, const N: int>(T[N] values) { return values[0]; }\n"
+        "int function main() {\n"
+        "  var int[4] xs = [1, 2, 3, 4];\n"
+        "  return first<int, 3>(xs);\n"
+        "}\n",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag, "argument 1 of 'first' must be of type 'int[3]', not 'int[4]'"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "T function first<T, const N: int>(T[N] values) { return values[0]; }\n"
+        "int function main() {\n"
+        "  var int[3] xs = [1, 2, 3];\n"
+        "  return first(xs);\n"
+        "}\n",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag,
+        "generic function 'first' expects 2 generic arguments (1 type, 1 "
+        "compile-time value), found 0"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "T function bad<T>(T[N] xs) { return xs[0]; }\n"
+        "int function main() { return 0; }\n",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag,
+        "array length 'N' does not name one of its compile-time value parameters "
+        "in the signature of 'bad'"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  var int[N] xs = [1, 2];\n"
+        "  return 0;\n"
+        "}\n",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag,
+        "array length 'N' in a local binding's type does not resolve to a "
+        "compile-time value"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "T function bad<T, const T: int>(int x) { return x; }\n"
+        "int function main() { return 0; }\n",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag, "generic function 'bad' declares the generic parameter 'T' more than once"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "T function bad<T, const N: int>(int N) { return N; }\n"
+        "int function main() { return 0; }\n",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag, "parameter 'N' of generic function 'bad' shadows a generic parameter"));
+  }
+}

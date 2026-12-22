@@ -409,14 +409,20 @@ TEST(ComptimeTest, SemaRejectsCompileTimeRuntimeBoundaryViolations) {
         analysis->diag, "this expression is not supported in compile-time evaluation"));
   }
   {
+    // Generic comptime templates are interpreted directly during constant
+    // evaluation instead of being rejected at the boundary.
+    bool checked = false;
     auto analysis = analyze(
         "comptime T function identity<T>(T value) { return value; }\n"
         "const int X = identity<int>(5);\n"
-        "int function main() { return X; }\n");
-    ASSERT_TRUE(analysis->diag.has_errors());
-    ASSERT_TRUE(message_seen(
-        analysis->diag,
-        "generic comptime function 'identity' is not supported in compile-time evaluation"));
+        "int function main() { return X; }\n",
+        &checked);
+    ASSERT_TRUE(checked);
+    ASSERT_FALSE(analysis->diag.has_errors());
+    const ConstInfo* x = analysis->checker->find_const("X");
+    ASSERT_TRUE(x != nullptr);
+    ASSERT_EQ(x->value.kind, FoldedConstant::Kind::Int);
+    ASSERT_EQ(x->value.int_value, 5LL);
   }
   {
     auto analysis = analyze(
@@ -650,4 +656,105 @@ TEST(ComptimeTest, SemaFindsForwardReferencesRegardlessOfDeclarationOrder) {
   const ConstInfo* total = analysis->checker->find_const("TOTAL");
   ASSERT_TRUE(total != nullptr);
   ASSERT_EQ(total->value.int_value, 36LL);
+}
+
+TEST(ComptimeTest, SemaFoldsGenericComptimeTemplates) {
+  bool checked = false;
+  auto analysis = analyze(
+      "comptime T function identity<T>(T value) { return value; }\n"
+      "comptime int function add_n<const N: int>(int x) { return x + N; }\n"
+      "comptime int function countdown<const N: int>() {\n"
+      "  if (N == 0) { return 0; }\n"
+      "  return countdown<N - 1>() + 1;\n"
+      "}\n"
+      "comptime T function first<T, const N: int>(T[N] values) {\n"
+      "  return values[0];\n"
+      "}\n"
+      "const int A = identity<int>(5);\n"
+      "const int B = identity(7);\n"
+      "const int C = add_n<4>(3);\n"
+      "const int D = countdown<5>();\n"
+      "const int E = first<int, 3>([4, 5, 6]);\n"
+      "const int F = identity<int>(A);\n"
+      "static_assert(F == 5, \"generic comptime constants fold\");\n"
+      "int function main() { return 0; }\n",
+      &checked);
+  ASSERT_TRUE(checked);
+  ASSERT_FALSE(analysis->diag.has_errors());
+  const struct {
+    const char* name;
+    long long value;
+  } expected[] = {{"A", 5}, {"B", 7}, {"C", 7}, {"D", 5}, {"E", 4}, {"F", 5}};
+  for (const auto& entry : expected) {
+    const ConstInfo* constant = analysis->checker->find_const(entry.name);
+    ASSERT_TRUE(constant != nullptr);
+    ASSERT_EQ(constant->value.kind, FoldedConstant::Kind::Int);
+    ASSERT_EQ(constant->value.int_value, entry.value);
+  }
+}
+
+TEST(ComptimeTest, SemaReportsGenericComptimeTemplateErrors) {
+  {
+    auto analysis = analyze(
+        "comptime int function add_n<const N: int>(int x) { return x + N; }\n"
+        "const int X = add_n<-1>(3);\n"
+        "int function main() { return X; }\n");
+    ASSERT_TRUE(analysis->diag.has_errors());
+    ASSERT_TRUE(message_seen(
+        analysis->diag,
+        "compile-time value argument for 'N' of 'add_n' must be non-negative, found -1"));
+  }
+  {
+    auto analysis = analyze(
+        "comptime T function identity<T>(T value) { return value; }\n"
+        "const int X = identity<3>(5);\n"
+        "int function main() { return X; }\n");
+    ASSERT_TRUE(analysis->diag.has_errors());
+    ASSERT_TRUE(message_seen(
+        analysis->diag,
+        "generic argument 1 of 'identity' for parameter 'T' must be a type, but a "
+        "compile-time value was given"));
+  }
+  {
+    auto analysis = analyze(
+        "comptime int function add_n<const N: int>(int x) { return x + N; }\n"
+        "const int X = add_n<4, 5>(3);\n"
+        "int function main() { return X; }\n");
+    ASSERT_TRUE(analysis->diag.has_errors());
+    ASSERT_TRUE(message_seen(
+        analysis->diag,
+        "generic comptime function 'add_n' expects 1 generic argument, found 2"));
+  }
+  {
+    auto analysis = analyze(
+        "comptime T function same<T>(T a, T b) { return a; }\n"
+        "const int X = same(1, 2.5);\n"
+        "int function main() { return X; }\n");
+    ASSERT_TRUE(analysis->diag.has_errors());
+    ASSERT_TRUE(message_seen(
+        analysis->diag,
+        "cannot infer type argument for 'T' in call to 'same': it would have to "
+        "be both 'int' and 'double'"));
+  }
+  {
+    auto analysis = analyze(
+        "int function runtime_id<T>(T value) { return value; }\n"
+        "const int X = runtime_id<int>(5);\n"
+        "int function main() { return X; }\n");
+    ASSERT_TRUE(analysis->diag.has_errors());
+    ASSERT_TRUE(message_seen(
+        analysis->diag,
+        "runtime function 'runtime_id' cannot be called at compile time"));
+  }
+  {
+    auto analysis = analyze(
+        "interface Show { int function show(); }\n"
+        "comptime int function reveal<T>(T value) where T: Show {\n"
+        "  return value.show();\n"
+        "}\n"
+        "const int X = reveal<int>(5);\n"
+        "int function main() { return X; }\n");
+    ASSERT_TRUE(analysis->diag.has_errors());
+    ASSERT_TRUE(message_seen(analysis->diag, "no 'impl Show for int' exists"));
+  }
 }
