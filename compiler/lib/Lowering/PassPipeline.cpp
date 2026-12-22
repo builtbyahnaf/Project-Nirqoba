@@ -1201,6 +1201,89 @@ class HybridStrategySelectionPass
   }
 };
 
+// Drops predecessor-less non-entry blocks without touching reachable code.
+// At -O0 direct lowering can leave a cleanup block with no incoming edge after
+// an all-returning if/match/switch. LLVM conversion only rewrites reachable
+// blocks and would otherwise leave func-dialect operations behind for the
+// verifier, but full trivial DCE would also delete dead arithmetic and change
+// the direct-lowering shape that -O0 promises.
+class EraseUnreachableBlocksPass
+    : public mlir::PassWrapper<EraseUnreachableBlocksPass,
+                               mlir::OperationPass<>> {
+ public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(EraseUnreachableBlocksPass)
+
+  void runOnOperation() override {
+    for (mlir::Region& region : getOperation()->getRegions()) {
+      erase_dead_blocks(region);
+    }
+  }
+
+ private:
+  static void erase_dead_blocks(mlir::Region& region) {
+    if (region.empty()) return;
+    for (mlir::Block& block : region) {
+      for (mlir::Operation& op : block) {
+        for (mlir::Region& nested : op.getRegions()) {
+          erase_dead_blocks(nested);
+        }
+      }
+    }
+    llvm::DenseSet<mlir::Block*> reachable;
+    std::vector<mlir::Block*> worklist;
+    reachable.insert(&region.front());
+    worklist.push_back(&region.front());
+    while (!worklist.empty()) {
+      mlir::Block* block = worklist.back();
+      worklist.pop_back();
+      for (mlir::Block* successor : block->getSuccessors()) {
+        if (reachable.insert(successor).second) worklist.push_back(successor);
+      }
+    }
+    // A dead subgraph that already holds only LLVM-dialect operations is
+    // valid input for LLVM export and is part of the unoptimized shape -O0
+    // preserves. Only dead blocks that can lead to operations a conversion
+    // pass would skip need removal before the verifier runs. Mark the dead
+    // blocks holding such operations, then everything unreachable that can
+    // branch into them (including LLVM-only dispatch blocks).
+    llvm::DenseSet<mlir::Block*> erase_set;
+    worklist.clear();
+    for (mlir::Block& block : region) {
+      if (reachable.contains(&block)) continue;
+      bool has_unconverted_op = false;
+      for (mlir::Operation& op : block) {
+        if (op.getDialect()->getNamespace() != "llvm") {
+          has_unconverted_op = true;
+          break;
+        }
+      }
+      if (has_unconverted_op && erase_set.insert(&block).second) {
+        worklist.push_back(&block);
+      }
+    }
+    while (!worklist.empty()) {
+      mlir::Block* block = worklist.back();
+      worklist.pop_back();
+      for (mlir::Block* predecessor : block->getPredecessors()) {
+        if (reachable.contains(predecessor)) continue;
+        if (erase_set.insert(predecessor).second) {
+          worklist.push_back(predecessor);
+        }
+      }
+    }
+    if (erase_set.empty()) return;
+    std::vector<mlir::Block*> doomed;
+    for (mlir::Block& block : region) {
+      if (erase_set.contains(&block)) doomed.push_back(&block);
+    }
+    for (mlir::Block* block : doomed) block->dropAllReferences();
+    for (mlir::Block* block : doomed) {
+      block->dropAllDefinedValueUses();
+      block->erase();
+    }
+  }
+};
+
 // The canonicalizer folds constants, removes trivially dead operations whose
 // results are unused, and simplifies control flow. SCCP then propagates known
 // constants through SSA values, block arguments, and conditional control flow,
@@ -1241,7 +1324,7 @@ void build_lowering_pipeline(mlir::PassManager& pm, bool optimize,
   if (optimize) {
     add_cleanup_passes(pm);
   } else {
-    pm.addPass(mlir::createTrivialDeadCodeEliminationPass());
+    pm.addPass(std::make_unique<EraseUnreachableBlocksPass>());
   }
 
   // Step 1: Lower nrq dialect ops to LLVM dialect calls.
