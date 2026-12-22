@@ -1,0 +1,18 @@
+{
+  "mode": "raw",
+  "args": ["help", "warnings"],
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "Warning options:",
+    "--warnings=<spec>",
+    "--warning-level=<l>",
+    "--no-warnings",
+    "--warning-confirm=<m>",
+    "High-severity warnings prompt for confirmation",
+    "NRQ4001",
+    "NRQ4002",
+    "NRQ4003",
+    "Answer Y to continue anyway or N to abort with exit code 5."
+  ],
+  "expect_stderr_not_contains": ["error["]
+}
