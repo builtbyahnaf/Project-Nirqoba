@@ -12,6 +12,148 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.075-beta
+
+### Summary of Changes (since `1.064-beta`)
+
+Release label `1.064-beta` -> `1.075-beta`. Project Nirqoba V2 Micro-Phase 18:
+portable process I/O and child-process control, extending the existing process
+runtime and standard library rather than adding a competing abstraction. The
+numeric CMake project version (`0.431.0`) is not changed by the release-label
+bump. Linux/concurrency work and macOS were intentionally left untouched.
+
+#### Process I/O and Child-Process Semantics
+
+- **Bounded spooled output (`stdio_stream()`, mode 3):** stdout/stderr can be
+  opened as a spooled pipe. The existing reader threads continue draining both
+  streams concurrently so large dual output cannot deadlock, while unread bytes
+  spill to a runtime-owned temporary file instead of growing memory without
+  bound. `Process.read_stream_bytes(stream, max_bytes, nonblocking)` (plus
+  `read_stdout_bytes`/`read_stderr_bytes`) returns a binary-safe `StreamChunk`
+  with `bytes`, `eof`, `length()` and `byte_at(index)`. Blocking calls wait for
+  at least one byte or EOF; non-blocking calls return an empty chunk when
+  nothing is pending. `eof` is set only after the reader reached EOF and every
+  buffered byte was returned. Spool storage is reclaimed as consumed bytes are
+  drained and released on close/free. Mode 3 is rejected on stdin; invalid
+  stream/size/pointer arguments return `87`, and reads on non-mode-3 streams
+  return `6`.
+- **Direct output-file redirection (mode 4):**
+  `Command.set_output_file(stream, path)`, `redirect_stdout(path)` and
+  `redirect_stderr(path)` send stdout/stderr directly to a file, with no bytes
+  passing through the parent. The file is created or truncated when `spawn()`
+  opens it before the child starts; relative paths resolve against the parent
+  process's current directory. `set_stdio` on a stream clears any file redirect
+  for that stream, and `run()`'s null-stdin/two-pipe override clears redirects.
+  Empty paths and stdin/non-output streams return `87`; open failures are
+  returned by `spawn()` as native error codes, and no process is launched on
+  failure. `SpawnError` is unchanged, preserving exhaustive matches.
+- **stdin, EOF and broken pipes:** stdin write/close operations use a separate
+  stdin lock from status/reap/close cleanup, so from another thread
+  `terminate()`, `wait()` or `exit_status()` can reap a child and close its
+  stdin pipe to unblock a writer stuck on a full pipe. Writing after the child
+  closed its read end reports broken pipe as `109`: on Windows,
+  `ERROR_NO_DATA` and `ERROR_PIPE_NOT_CONNECTED` are normalized to
+  `ERROR_BROKEN_PIPE` so the code matches the Linux/POSIX value.
+- **Lifecycle and cleanup:** already-exited detection, partial-initialization
+  cleanup, output-file/spool releases, repeated wait/close behavior, and Drop
+  cleanup are preserved. A dropped or closed `Process` still terminates and
+  reaps a running child; output-file open failure during spawn releases all
+  already-created resources. Process operations remain synchronous OS work and
+  are not connected to the async scheduler or cancellation tokens; there is no
+  process-level cancel token (documented as a limitation).
+
+#### Runtime ABI, Stdlib and Backend Architecture
+
+- **Shared ABI:** `runtime/include/nirqoba/runtime/process.h` adds stdio mode 3,
+  `nrq_process_command_set_output_file`,
+  `nrq_process_read_stream`, and the documented mode/validation semantics.
+  Existing declarations and the ABI used by the standard modules are preserved.
+- **Windows backend:** `runtime/src/process_windows.cpp` implements mode-3
+  spooling with a temporary file, explicit overlapped pipe I/O for incremental
+  reads, output-file handles included in the explicit inherited-handle list,
+  separate stdin locking, broken-pipe normalization, and cleanup on all failure
+  paths.
+- **Linux mirror:** `runtime/src/process_linux.cpp` mirrors the additions using
+  `mkstemp` + immediate unlink + `FD_CLOEXEC` spool storage with
+  `pread`/`pwrite`/`ftruncate`, and `open(O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC)`
+  for output files. It was not built or validated in this Windows-only phase;
+  Linux validation belongs to the separate Linux/networking workstream, and
+  macOS remains unimplemented.
+- **Stdlib:** `lib/std/process.nrqba` adds `stdio_stream()`, the output-file
+  methods, mode-3 read methods, and a `public class StreamChunk` (`bytes`,
+  `eof`, `length()`, `byte_at(index)`). Existing APIs and `run()` behavior are
+  unchanged apart from `run()` clearing output-file redirects as part of its
+  stdio override.
+- **Altair-oriented orchestration fixture:** added Nirqoba-only
+  `tests/integration/positive/std_process_altair_orchestration/`, modelling a
+  compiler/build-tool workflow without modifying the Altair repository. It
+  covers explicit compiler argv, `working_directory(build)`, an environment
+  override, separate writer/stdout/stderr, artifact creation and content,
+  warning-only exit 0, failed compilation exit 2 with stderr diagnostics via
+  `run()`, missing executable classified as `SpawnError.ProgramNotFound`,
+  incremental diagnostics with `stdio_stream()`, termination of a stalled
+  child, and temp-directory cleanup.
+
+#### Tests, Benchmarks and Validation
+
+- **Unit tests:** extended `tests/unit/process_test.cpp` with mode-3 dual large
+  output incremental reads, argument/mode validation, output-file redirects and
+  redirect clearing, broken-pipe normalization, blocked-stdin-writer
+  termination, and repeated stream-mode cleanup rounds. Unit suite ran `862`
+  tests, `862` passed.
+- **Integration fixtures:** added positive `std_process_io` (100 lines x
+  1024 bytes per stream, binary payload checks, mixed stream modes,
+  nonblocking empty read, delayed output, file redirects, spawn/validation
+  failures, redirect-clearing and `run()` override, temp cleanup) and
+  `std_process_altair_orchestration`. Existing `std_process_run`,
+  `std_process_api`, and `std_io_*` fixtures continue to pass.
+- **Memory-model fixture:** added `std_process_stream_cleanup`, covering 4
+  mode-3 stream rounds, 4 file-redirect rounds with size checks, 3 terminate
+  rounds and 3 drop rounds; owned-string and byte-array live counts return to
+  `0`, `0`. Existing `std_io_process_cleanup` continues to pass.
+- **Windows x64 validation:** build succeeded with the runtime parity check
+  (`435` invariant checks present in both configurations). Full integration and
+  memory-model suite: `1,387` total, `1,385` passed, `0` failed, `2` skipped
+  (pre-existing PGO profile-runtime fixtures). Linux and macOS were not
+  validated for this phase.
+- **Benchmark:** extended `benchmarks/io_process/` with `capture-memory`,
+  `stream-memory`, and `file-memory` modes (6 runs x 2 MiB per stream =
+  12,582,912 bytes per stream each) and Windows peak working-set measurement in
+  the runner. Recorded `1.075-beta` snapshot on `win32`: `run()` capture peak
+  working set `22,618,112` bytes (`322 ms`), `stdio_stream()` peak `11,997,184`
+  bytes (`382 ms`), and direct file redirect peak `11,866,112` bytes (`275 ms`);
+  all correctness flags and byte counts passed. Existing startup/capture/io
+  metrics were refreshed (startup `1515 ms`/40 runs, small capture
+  `1476 ms`/40, large capture `429 ms`/10). Peak working-set numbers are
+  single-machine observations, not portable performance contracts.
+- **Documentation:** updated `docs/io.md`, `docs/system-programming.md`,
+  `benchmarks/io_process/README.md`, `README.md`, `TODO.md` and this log.
+
+#### Limitations
+
+- No process-to-cancellation-token integration: task cancellation does not
+  interrupt a blocking child `wait()` or `read_stream_bytes()`. Use polling and
+  terminate/reap from another thread where needed.
+- Mode-3 bounded memory relies on a temporary-file spool: outstanding unread
+  output consumes disk space until drained or closed, and spool I/O failures
+  surface as native I/O errors.
+- Mode 1 (`stdio_pipe`) and `run()` still accumulate full output in memory by
+  design.
+- `write_stdin` may block on a full pipe and has no timeout/non-blocking write
+  variant; unblocking requires closing/reaping/terminating from another thread.
+- Windows pipe inheritance by a grandchild can keep reader threads waiting
+  after the direct child exits until the inherited handle closes.
+- Only Windows x64 was built and validated for this phase. The Linux process
+  mirror in `runtime/src/process_linux.cpp` is unvalidated here; macOS is
+  unimplemented.
+- A pre-existing compiler lifetime quirk was observed while writing fixtures:
+  an owned string returned from a chained method call and used inline (for
+  example `child.stdout_text().length`) can leave one live string slot;
+  binding the snapshot to a local drops correctly. It was not changed in this
+  phase.
+
+---
+
 ## Version 1.064-beta
 
 ### Summary of Changes (since `1.061-beta`)

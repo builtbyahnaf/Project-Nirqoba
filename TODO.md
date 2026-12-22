@@ -32,7 +32,11 @@ macOS gap list; Linux equivalents for the items marked POSIX are in the
 `*_linux.cpp` backends and are not described as validated outside networking
 and the integration suite above. Micro-Phase 9 concurrency builds and links on
 Linux x86_64 but its tests did not complete there; see the concurrency
-limitations section below.
+limitations section below. For Micro-Phase 18, the POSIX mode-3 spooled-stream
+and mode-4 output-file additions in `runtime/src/process_linux.cpp` were
+mirrored from the Windows backend but were not built or validated on Linux as
+part of the Windows-only phase; `runtime/src/io_linux.cpp` likewise exists but
+is outside the Phase 18 validation scope.
 
 **Original missing implementation record (Windows-only baseline):**
 
@@ -120,10 +124,50 @@ including `process.nrqba` and `io.nrqba`.
 strings preserve invalid UTF-8 byte sequences (no transcoding), but Nirqoba's
 string consumer boundary is NUL-terminated, so embedded NUL bytes truncate text
 accessors. Exact binary output including NUL is available through
-`Process.stdout_bytes()` / `Process.stderr_bytes()` after `Command.spawn()`;
-`process.run()` currently returns text fields only. Documented in
-`docs/io.md`; a future API addition could expose owned byte lists in
-`Output` if callers need exact binary capture through the one-shot helper.
+`Process.stdout_bytes()` / `Process.stderr_bytes()` after `Command.spawn()`, or
+incrementally and with bounded memory through `stdio_stream()` +
+`Process.read_stream_bytes()` / `StreamChunk`; `process.run()` still returns
+text fields only. Documented in `docs/io.md`; a future API addition could
+expose owned byte lists in `Output` if callers need exact binary capture
+through the one-shot helper.
+
+## Process I/O and child-process control (Micro-Phase 18) limitations
+
+**Status:** implemented and validated on Windows x64 (see `docs/io.md`). The
+release adds `stdio_stream()` mode-3 spooled output with incremental binary-safe
+reads, `set_output_file`/`redirect_stdout`/`redirect_stderr` mode-4 direct file
+redirection, separate stdin locking so reaping/termination unblocks a blocked
+writer, and broken-pipe normalization to error `109`. Linux POSIX mirrors were
+written in `runtime/src/process_linux.cpp` but were not built or validated in
+this Windows-only phase; Linux validation belongs to the separate Linux
+workstream, and macOS remains unimplemented.
+
+- **No process cancellation integration:** process operations are synchronous OS
+  calls independent of the async scheduler and cancellation tokens. There is no
+  process-level cancel token; canceling an async task does not interrupt a child
+  `wait()` or `read_stream_bytes()`. Stop children with `terminate()`/`wait()`
+  from another execution context and poll with `is_running()`/`exit_status()`.
+- **Mode-3 spool uses disk for unread output:** bounded memory is achieved by
+  spilling unread bytes to a temporary file in the system temp directory.
+  Outstanding unread output consumes disk space until drained or closed, and a
+  spool file creation/write failure is reported as an I/O error.
+- **Mode 1 and `run()` remain unbounded:** in-memory pipe capture still grows
+  with total output by design; use mode 3 or mode 4 for unbounded child output.
+- **Blocking stdin writes:** `write_stdin` can block when a child never reads.
+  It must be unblocked by closing/terminating/reaping the child from another
+  thread; there is no timeout or non-blocking stdin write API.
+- **Windows pipe inheritance:** a grandchild that inherits a captured pipe
+  handle keeps reader threads alive after the direct child exits until that
+  handle closes; children that break away should not inherit capture pipes.
+- **Owned-string temporary lifetime quirk:** while adding fixtures, an owned
+  string returned by a chained method call and used inline (for example
+  `child.stdout_text().length`) was observed not to be dropped, leaving one
+  `file.text_live_count()` slot live; binding the snapshot to a local releases
+  it correctly. This is an existing compiler lifetime issue unrelated to the
+  process additions and was not fixed in this phase.
+- **Platform validation:** Windows x64 was the only backend validated in
+  Micro-Phase 18. Do not report Linux or macOS process I/O as validated until
+  the POSIX backend is built and its suites pass.
 
 ## Altair integration
 

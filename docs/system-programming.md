@@ -24,8 +24,10 @@ the module's `error_message` helper for readable text. The process entry wrapper
 parses the native UTF-16 command line, so `env.args()` preserves non-ASCII
 arguments instead of losing them through the CRT narrow `argv` conversion.
 
-The guide is written for the current Windows-only backend. Cross-platform
-implementation contracts are listed at the end.
+The guide documents the Windows backend contract (validated on Windows x64 in
+Micro-Phase 18, `1.075-beta`). Linux POSIX backend sources exist in
+`runtime/src/*_linux.cpp` but are not validated by the Windows-only releases
+recorded here. Cross-platform implementation contracts are listed at the end.
 
 ## 1. Process execution (`import process;`)
 
@@ -49,10 +51,29 @@ implementation contracts are listed at the end.
   parent. `stdout_text()` / `stderr_text()` may be called while the child runs
   to snapshot the bytes read so far; `wait()` joins the readers and makes the
   full captured output final.
+- `stdio_stream()` on stdout and stderr is the bounded-memory pipe mode: the
+  reader thread continues draining the pipe concurrently, but unread bytes
+  spill to a runtime-owned temporary file instead of growing memory without
+  bound. Consume them incrementally with `read_stream_bytes` (or the stdout /
+  stderr convenience methods); bytes are binary-safe and reclaimed from the
+  spool as they are read. `stdio_stream()` is rejected on stdin.
+- `set_output_file(stream, path)` (or `redirect_stdout` / `redirect_stderr`)
+  sends a child output stream directly to a file created or truncated at
+  `spawn()`. No bytes pass through the parent. A relative path resolves against
+  the parent's current directory; a failed open is returned by `spawn()` as a
+  native error code. `set_stdio` on a stream clears any file redirect for that
+  stream; `run()`'s stdio override also clears redirects.
 - `stdio_pipe()` on stdin opens a writable parent pipe. Feed it with
   `write_stdin` / `write_stdin_text` and call `close_stdin()` so a child reading
   to EOF can exit. Writing more than the child consumes can block until the
-  child reads or the pipe is closed/terminated.
+  child reads or the pipe is closed/terminated. Writing after the child closed
+  its read end fails with `Err(109)` (broken pipe; Windows normalizes
+  `ERROR_NO_DATA` and `ERROR_PIPE_NOT_CONNECTED` to `ERROR_BROKEN_PIPE`).
+- Process calls are synchronous OS operations and are not connected to the
+  async task scheduler or cancellation tokens; there is no process-level
+  cancel token. From another thread, `terminate()`, `wait()`, or
+  `exit_status()` can reap a child and close its stdin pipe to unblock a stuck
+  `write_stdin`.
 - There is no unsafe pseudo-asynchronous API in this phase. Execution is
   synchronous at the Nirqoba level: `spawn()` returns immediately, and callers
   use non-blocking `is_running()` / `exit_status()` plus `wait()` when ready.
@@ -74,14 +95,17 @@ public struct ExitStatus {
 
 ### 1.3 Stdio and stream constants
 
-Signatures: `int function stdio_inherit()`, `stdio_pipe()`, `stdio_null()`;
-`int function stream_stdin()`, `stream_stdout()`, `stream_stderr()`.
+Signatures: `int function stdio_inherit()`, `stdio_pipe()`, `stdio_null()`,
+`stdio_stream()`; `int function stream_stdin()`, `stream_stdout()`,
+`stream_stderr()`.
 
 | Function | Value | Meaning |
 |---|---:|---|
 | `stdio_inherit()` | 0 | Inherit the parent's stream (default for all three streams). If the parent has no usable stream, NUL is used. |
-| `stdio_pipe()` | 1 | Create a pipe captured/controlled by `Process`. |
+| `stdio_pipe()` | 1 | Create a pipe captured/controlled by `Process` (in-memory capture for output streams; writable stdin pipe for stdin). |
 | `stdio_null()` | 2 | Redirect to the Windows `NUL` device. |
+| `stdio_stream()` | 3 | Output streams only: spooled pipe read incrementally with `read_stream_bytes`; unread bytes spill to a temporary file for bounded memory. Rejected on stdin. |
+| output file | 4 | Output streams only: created via `set_output_file` / `redirect_stdout` / `redirect_stderr`; not accepted directly by `set_stdio`. |
 | `stream_stdin()` | 0 | Selector for stdin. |
 | `stream_stdout()` | 1 | Selector for stdout. |
 | `stream_stderr()` | 2 | Selector for stderr. |
@@ -101,6 +125,9 @@ public class Command {
     public result.Result<bool, int> function set_env(string name, string value);
     public result.Result<bool, int> function remove_env(string name);
     public result.Result<bool, int> function set_stdio(int stream, int mode);
+    public result.Result<bool, int> function set_output_file(int stream, string path);
+    public result.Result<bool, int> function redirect_stdout(string path);
+    public result.Result<bool, int> function redirect_stderr(string path);
     public result.Result<Process, int> function spawn();
     public result.Result<Output, SpawnError> function run();
 }
@@ -142,14 +169,24 @@ public struct Output {
   contain `=`; invalid names return `Err(87)`. Values may be empty or Unicode.
 - **`remove_env(name)`**: Removes a variable from the child copy. Removing a
   name that is not present succeeds. Invalid names return `Err(87)`.
-- **`set_stdio(stream, mode)`**: Sets stdin/stdout/stderr independently. Returns
-  `Err(87)` for a selector outside 0..2 or a mode outside 0..2.
+- **`set_stdio(stream, mode)`**: Sets stdin/stdout/stderr independently. Modes
+  are `stdio_inherit()` (0), `stdio_pipe()` (1), `stdio_null()` (2), and, for
+  stdout/stderr only, `stdio_stream()` (3). Returns `Err(87)` for an invalid
+  selector or mode, for mode 3 on stdin, or for an attempt to set mode 4
+  directly. Calling it for a stream clears any output-file redirection set for
+  that stream.
+- **`set_output_file(stream, path)` / `redirect_stdout(path)` /
+  `redirect_stderr(path)`**: Redirect stdout or stderr directly to `path`.
+  Returns `Err(87)` for an empty path, stdin, or an invalid stream selector.
+  The file is created or truncated at `spawn()` before the child starts; a
+  relative path resolves against the parent's current directory. If opening the
+  file fails, `spawn()` fails with that native error code and launches nothing.
 - **`spawn()`**: Creates the process and returns `Ok(Process)` without waiting.
-  Failure returns the Win32 error from `CreateProcessW`, for example `2`
-  (`ERROR_FILE_NOT_FOUND`), `3` (`ERROR_PATH_NOT_FOUND`), `267`
+  Failure returns the Win32 error from `CreateProcessW` or output-file setup,
+  for example `2` (`ERROR_FILE_NOT_FOUND`), `3` (`ERROR_PATH_NOT_FOUND`), `267`
   (`ERROR_DIRECTORY`), `193` (`ERROR_BAD_EXE_FORMAT`), or `5`
   (`ERROR_ACCESS_DENIED`).
-- **`run()`**: One-shot execution with stdin set to the null device and stdout/stderr captured on separate pipes, overriding previous stdio choices on this builder. Waits for exit and returns `Ok(Output)` for any started process (including non-zero exit codes) or `Err(SpawnError)` for startup/pipe/wait failures. Arguments, working directory, and environment configuration are preserved. See `docs/io.md` for error classification, ownership, and NUL/UTF-8 output details.
+- **`run()`**: One-shot execution with stdin set to the null device and stdout/stderr captured on separate in-memory pipes, overriding previous stdio choices and clearing output-file redirects on this builder. Waits for exit and returns `Ok(Output)` for any started process (including non-zero exit codes) or `Err(SpawnError)` for startup/pipe/wait failures. Arguments, working directory, and environment configuration are preserved. See `docs/io.md` for error classification, ownership, and NUL/UTF-8 output details.
 
 `process.run(&command)` is a free convenience function equivalent to
 `command.run()`. `SpawnError` classifies Win32 startup failures as
@@ -176,9 +213,19 @@ public class Process {
     public result.Result<bool, int> function close_stdin();
     public string_owned function stdout_text();
     public string_owned function stderr_text();
+    public result.Result<StreamChunk, int> function read_stream_bytes(int stream, int max_bytes, bool nonblocking);
+    public result.Result<StreamChunk, int> function read_stdout_bytes(int max_bytes, bool nonblocking);
+    public result.Result<StreamChunk, int> function read_stderr_bytes(int max_bytes, bool nonblocking);
     public result.Result<list.List<uint8>, int> function stdout_bytes();
     public result.Result<list.List<uint8>, int> function stderr_bytes();
     public result.Result<bool, int> function close();
+}
+
+public class StreamChunk {
+    public list.List<uint8> bytes;
+    public bool eof;
+    public int function length();
+    public uint8 function byte_at(int index);
 }
 ```
 
@@ -198,17 +245,31 @@ public class Process {
 - **`write_stdin(data)` / `write_stdin_text(text)`**: Writes all bytes to a
   piped stdin and returns the number of bytes written. Returns `Err(6)`
   (`ERROR_INVALID_HANDLE`) when stdin is not a pipe. An empty write to a valid
-  pipe succeeds.
+  pipe succeeds. A child that closed its read end yields `Err(109)`
+  (`ERROR_BROKEN_PIPE`). A write can block on a full pipe; another thread can
+  reap/close the child through `terminate()`/`wait()`/`exit_status()` to unblock
+  it because stdin locking is separate from status cleanup.
 - **`close_stdin()`**: Closes the stdin pipe so the child sees EOF. Idempotent;
   succeeds as a no-op when stdin is not piped or already closed.
 - **`stdout_text()` / `stderr_text()`**: Return owned UTF-8 copies of captured
-  bytes (up to the current snapshot point). Empty when there is no output or
-  when allocation fails.
-- **`stdout_bytes()` / `stderr_bytes()`**: Return owned `List<uint8>` copies, or
-  `Err(code)` when allocation/copying fails. Empty capture returns an empty
-  list.
-- **`close()`**: Terminates and reaps a running child, closes OS resources, and
-  keeps status/output readable. Idempotent.
+  mode-1 bytes (up to the current snapshot point). Empty when there is no
+  output or when allocation fails. Embedded NUL truncates the text view.
+- **`read_stream_bytes(stream, max_bytes, nonblocking)`**: Reads up to
+  `max_bytes` (> 0) from a stdout/stderr stream opened with `stdio_stream()`.
+  Returns `Ok(StreamChunk)`. `chunk.bytes` is binary-safe; `chunk.length()` and
+  `chunk.byte_at(index)` (0 when out of range) access it. Blocking mode waits
+  for at least one byte or EOF; non-blocking mode returns an empty chunk when
+  nothing is pending. `chunk.eof` is true once the reader reached EOF and all
+  buffered bytes were returned; at EOF with no bytes the chunk is empty with
+  `eof == true`. Returns `Err(6)` when the stream was not opened with mode 3
+  and `Err(87)` for a bad stream/size/pointer. Unread bytes are spooled to a
+  temporary file and reclaimed as consumed; the spool is freed on close/drop.
+  `read_stdout_bytes` / `read_stderr_bytes` select the stream automatically.
+- **`stdout_bytes()` / `stderr_bytes()`**: Return owned `List<uint8>` copies of
+  mode-1 captured output, or `Err(code)` when allocation/copying fails. Empty
+  capture returns an empty list.
+- **`close()`**: Terminates and reaps a running child, closes OS resources
+  (including mode-3 spool files), and keeps status/output readable. Idempotent.
 
 ### 1.6 Module helpers
 
@@ -280,7 +341,15 @@ int function main() {
   direct child exits, `wait()` cannot finish joining the reader thread until
   the handle closes. Children that break away should not inherit capture pipes.
 - `write_stdin` blocks if the child does not read and the pipe buffer fills.
-  Keep readers active or close/terminate from another execution context.
+  Keep readers active or close/terminate from another thread.
+- Mode 3 spools unread output to a temporary file in the system temp directory:
+  RAM stays bounded, but outstanding unread bytes consume disk space until they
+  are drained or the process closes, and spool I/O failures surface as native
+  I/O errors.
+- Mode 1 (`stdio_pipe`) and `run()` still capture all output in memory.
+- Process calls are synchronous and independent of the async scheduler and
+  cancellation tokens; there is no process cancel token. Poll with
+  `is_running()`/`exit_status()` or terminate from another thread.
 - Exit code 1 from `TerminateProcess` is indistinguishable from a child that
   voluntarily exited with code 1.
 - Environment variable ordering uses Windows's case-insensitive environment
@@ -822,11 +891,18 @@ int function main() {
   - `io.h` / `io_windows.cpp`: `nrq_io_write_stdout` and
     `nrq_io_write_stderr` exact-byte complete-write loops with per-stream
     serialization, plus existing print/input runtime helpers.
-  - `process.h` / `process_windows.cpp`: command builder, `CreateProcessW`
-    launch, environment block construction, handle inheritance list, stdio
-    pipes, reader threads, wait/status/terminate, and cleanup. Micro-Phase 6
-    adds only the Nirqoba-level `SpawnError`/`Output`/`run()` wrapper over this
-    existing runtime; no duplicate process subsystem was added.
+  - `process.h` / `process_windows.cpp` (validated Windows backend) and
+    `process_linux.cpp` (POSIX mirror, not validated by this Windows-only
+    phase): command builder, direct executable launch (`CreateProcessW` /
+    POSIX spawn), environment block construction, handle inheritance/close-on-exec
+    setup, stdio pipes, mode-3 spooled streaming, mode-4 output-file
+    redirection, reader threads, wait/status/terminate, and cleanup.
+    Micro-Phase 6 added the Nirqoba-level `SpawnError`/`Output`/`run()` wrapper;
+    Micro-Phase 18 added stream/output-file stdio modes and incremental reads
+    to this same runtime. No duplicate process subsystem was added.
+  - `io.h` / `io_windows.cpp` and `io_linux.cpp`: exact-byte standard-stream
+    writes with per-stream serialization; Linux implementation is not
+    validated by this Windows-only phase.
   - `args.h` / `args_windows.cpp`: entry-wrapper argument bridge; the wrapper
     calls `nrq_args_build_unicode`, which parses `GetCommandLineW()` into
     persistent UTF-8 storage. `nrq_args_build` remains for ABI compatibility and
@@ -845,9 +921,10 @@ int function main() {
 
 ### 6.1 Cross-platform contracts for future backends
 
-A future non-Windows backend must preserve the public module contracts above.
-The concrete missing Linux/macOS implementation and validation work is tracked
-in `TODO.md`; those platforms are not implemented or validated in this checkout.
+A non-Windows backend must preserve the public module contracts above. Linux
+POSIX sources exist for the process and `io` runtime, but only Windows x64 is
+validated by the Micro-Phase 18 release; Linux validation is tracked separately
+in `TODO.md`, and macOS has no backend.
 
 1. **Standard streams**: exact-byte writes with no newline/prefix/suffix; empty
    string success no-op even on invalid/closed handles; non-empty write returns
@@ -858,10 +935,14 @@ in `TODO.md`; those platforms are not implemented or validated in this checkout.
 2. **Process**: direct execution without a shell by default; argv-safe argument
    passing with spaces, quotes, Unicode, and metacharacters; explicit working
    directory; child environment inherit/replace/modify; independent stdout/stderr
-   capture without deadlocks; stdin pipe feed/close; wait, non-blocking running
-   check, exit status with normal/abnormal classification, explicit terminate,
-   configurable stdio inheritance/null/pipe, and cleanup on drop. Error values
-   are platform error codes, documented per backend; error code 259 for "still
+   capture without deadlocks; stdin pipe feed/close with broken pipe reported as
+   109; wait, non-blocking running check, exit status with normal/abnormal
+   classification, explicit terminate, configurable stdio modes
+   inherit(0)/pipe(1)/null(2)/spooled stream(3)/output file(4), incremental
+   binary-safe stream reads with bounded memory and EOF reporting, validation
+   errors 6 (not a stream-mode handle) and 87 (invalid argument), cleanup on
+   drop, and no process/scheduler cancellation coupling. Error values are
+   platform error codes, documented per backend; error code 259 for "still
    running" in `exit_status` is a public contract shared across platforms.
 3. **Environment**: process-scoped read/exists/set/remove/enumerate; Unicode
    lossless; missing variable reports `Err(203)` or the documented portable
@@ -919,15 +1000,34 @@ Micro-Phase 6 (`1.014-beta`) additions verified on Windows:
 - Process-module distribution discrepancy fixed by regenerating the staged
   package; see `docs/io.md` section 3 for root cause and verification.
 
+Micro-Phase 18 (`1.075-beta`) additions verified on Windows:
+
+- `stdio_stream()` mode-3 spooled stdout/stderr with concurrent large dual
+  output, binary-safe incremental reads (`StreamChunk`, `read_stream_bytes` /
+  `read_stdout_bytes` / `read_stderr_bytes`), non-blocking empty reads, EOF
+  reporting, argument validation (`6` / `87`), and bounded spool storage.
+- `set_output_file` / `redirect_stdout` / `redirect_stderr` mode-4 direct file
+  redirection, create/truncate at spawn, relative-path parent-cwd resolution,
+  spawn open-failure propagation, and `set_stdio`/`run()` clearing redirects.
+- Separate stdin locking so terminating/reaping a child with a blocked stdin
+  writer unblocks the writer; broken-pipe normalization to `109`; partial-init
+  and repeated stream/file/terminate/drop cleanup verified by unit and
+  memory-model fixtures.
+- Nirqoba-only Altair-style orchestration fixture
+  (`std_process_altair_orchestration`) covering external compiler-style argv,
+  working-directory and environment overrides, separate stdout/stderr, artifact
+  creation, warning and failure diagnostics, missing executable classification,
+  streamed stderr, termination, and temp cleanup.
+
 Not in this phase / future work:
 
-- Non-Windows implementations (Linux/macOS) are intentionally absent. The
-  repository runtime is Windows-only and no POSIX backend exists; exact missing
-  implementation, dependencies, affected APIs, and validation requirements are
-  recorded in `TODO.md`. The contracts in section 6.1 are the design target.
-- True asynchronous process I/O and process-task combinators need a
-  language/runtime integration decision beyond blocking `write_stdin` and reader
-  threads.
+- Only Windows x64 was validated for Micro-Phase 18. Linux POSIX process/io
+  backend sources exist but were not built or validated in this phase; Linux
+  validation belongs to the separate Linux/networking workstream. macOS has no
+  backend. See `TODO.md`; the contracts in section 6.1 are the design target.
+- True asynchronous process I/O, process-task combinators, and process
+  cancellation-token integration need a language/runtime integration decision
+  beyond blocking `write_stdin`, reader threads, and polling.
 - No ACL/permission APIs, file locking API, filesystem watcher, or canonical
   real-path API in this phase.
 - Altair itself is not implemented. Remaining foundations Altair will build on:
@@ -949,9 +1049,11 @@ trade-off is that streaming reads keep memory bounded while whole-file reads are
 faster for small files, and `glob_many` avoids repeating directory traversal for
 overlapping patterns.
 
-`benchmarks/io_process/` measures the Micro-Phase 6 standard-stream and process
-facilities: redirected stdout/stderr small, large and repeated write
-throughput, process startup and exit-code propagation, small capture overhead,
-and large simultaneous stdout/stderr capture. It records checksums/flags and
+`benchmarks/io_process/` measures the standard-stream and process facilities:
+redirected stdout/stderr small, large and repeated write throughput, process
+startup and exit-code propagation, small capture overhead, large simultaneous
+stdout/stderr capture, and Micro-Phase 18 memory modes (`capture-memory`,
+`stream-memory`, `file-memory`) with Windows peak working-set measurements. It
+records correctness flags, byte counts, and timings in
 `benchmarks/io_process/results.json`; see its `README.md` for workload and
 interpretation details. The measured results are machine-dependent.
