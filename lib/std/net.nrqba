@@ -218,14 +218,14 @@ bool function has_dot(string text) {
 // whitespace and values above 255 are rejected.
 public result.Result<Ipv4, NetError> function parse_ipv4(string text) {
     if (text.length == 0) { return result.err(NetError.InvalidAddress); }
-    let list.List<string_owned> parts = string.split(text, ".");
-    if (list.list_len<string_owned>(&parts) != 4) {
+    let list.List<string_owned> parts = split(text, ".");
+    if (list_len<string_owned>(&parts) != 4) {
         return result.err(NetError.InvalidAddress);
     }
     var uint8[4] octets = [0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8];
     var int i = 0;
     while (i < 4) {
-        let string part = string.at(&parts, i);
+        let string part = at(&parts, i);
         let int len = part.length;
         if (len < 1 || len > 3) { return result.err(NetError.InvalidAddress); }
         if (len > 1 && ((part[0] as int) & 255) == 48) {
@@ -268,13 +268,13 @@ result.Result<list.List<uint16>, NetError> function parse_ipv6_side(
     string side,
     bool allow_ipv4_tail
 ) {
-    var list.List<uint16> parts = list.list_new<uint16>(1);
+    var list.List<uint16> parts = list_new<uint16>(1);
     if (side.length == 0) { return result.ok(parts); }
-    let list.List<string_owned> pieces = string.split(side, ":");
-    let int count = list.list_len<string_owned>(&pieces);
+    let list.List<string_owned> pieces = split(side, ":");
+    let int count = list_len<string_owned>(&pieces);
     var int i = 0;
     while (i < count) {
-        let string piece = string.at(&pieces, i);
+        let string piece = at(&pieces, i);
         if (piece.length == 0) { return result.err(NetError.InvalidAddress); }
         if (has_dot(piece)) {
             if (!allow_ipv4_tail || i != count - 1) {
@@ -283,11 +283,11 @@ result.Result<list.List<uint16>, NetError> function parse_ipv6_side(
             let result.Result<Ipv4, NetError> v4 = parse_ipv4(piece);
             switch (v4) {
                 case Result.Ok(Ipv4 value): {
-                    list.list_push<uint16>(
+                    list_push<uint16>(
                         &parts,
                         ((value.a as uint16) << (8 as uint16)) | (value.b as uint16)
                     );
-                    list.list_push<uint16>(
+                    list_push<uint16>(
                         &parts,
                         ((value.c as uint16) << (8 as uint16)) | (value.d as uint16)
                     );
@@ -304,7 +304,7 @@ result.Result<list.List<uint16>, NetError> function parse_ipv6_side(
                 value = value * 16 + digit;
                 j = j + 1;
             }
-            list.list_push<uint16>(&parts, value as uint16);
+            list_push<uint16>(&parts, value as uint16);
         }
         i = i + 1;
     }
@@ -355,20 +355,20 @@ public result.Result<Ipv6, NetError> function parse_ipv6(string text) {
             parse_ipv6_side(text, true);
         switch (parsed) {
             case Result.Ok(list.List<uint16> parts): {
-                if (list.list_len<uint16>(&parts) != 8) {
+                if (list_len<uint16>(&parts) != 8) {
                     return result.err(NetError.InvalidAddress);
                 }
                 var int p = 0;
                 while (p < 8) {
-                    groups[p] = list.list_get<uint16>(&parts, p);
+                    groups[p] = list_get<uint16>(&parts, p);
                     p = p + 1;
                 }
             }
             case Result.Err(NetError error): { return result.err(NetError.InvalidAddress); }
         }
     } else {
-        let string_owned left_text = string.substring(text, 0, double_at);
-        let string_owned right_text = string.substring(
+        let string_owned left_text = substring(text, 0, double_at);
+        let string_owned right_text = substring(
             text, double_at + 2, text.length
         );
         var int left_count = 0;
@@ -376,10 +376,10 @@ public result.Result<Ipv6, NetError> function parse_ipv6(string text) {
             parse_ipv6_side(left_text, false);
         switch (left) {
             case Result.Ok(list.List<uint16> parts): {
-                left_count = list.list_len<uint16>(&parts);
+                left_count = list_len<uint16>(&parts);
                 var int p = 0;
                 while (p < left_count) {
-                    groups[p] = list.list_get<uint16>(&parts, p);
+                    groups[p] = list_get<uint16>(&parts, p);
                     p = p + 1;
                 }
             }
@@ -389,13 +389,13 @@ public result.Result<Ipv6, NetError> function parse_ipv6(string text) {
             parse_ipv6_side(right_text, true);
         switch (right) {
             case Result.Ok(list.List<uint16> parts): {
-                let int right_count = list.list_len<uint16>(&parts);
+                let int right_count = list_len<uint16>(&parts);
                 if (left_count + right_count >= 8) {
                     return result.err(NetError.InvalidAddress);
                 }
                 var int r = 0;
                 while (r < right_count) {
-                    groups[8 - right_count + r] = list.list_get<uint16>(&parts, r);
+                    groups[8 - right_count + r] = list_get<uint16>(&parts, r);
                     r = r + 1;
                 }
             }
@@ -511,7 +511,7 @@ public result.Result<list.List<ResolvedAddress>, NetError> function resolve_fami
     if (host.length == 0 || (family != 0 && family != 4 && family != 6)) {
         return result.err(NetError.InvalidAddress);
     }
-    var list.List<ResolvedAddress> out = list.list_new<ResolvedAddress>(1);
+    var list.List<ResolvedAddress> out = list_new<ResolvedAddress>(1);
     @Nullable var ptr void raw = nullptr;
     var int32 detail = 0 as int32;
     let int32 status = nrq_net_resolve(
@@ -522,15 +522,15 @@ public result.Result<list.List<ResolvedAddress>, NetError> function resolve_fami
     }
     let string_owned text = "" + nrq_net_cstr_view(raw);
     nrq_net_free_text(raw);
-    var list.List<string_owned> lines = string.split(text, "\n");
-    let int count = list.list_len<string_owned>(&lines);
+    var list.List<string_owned> lines = split(text, "\n");
+    let int count = list_len<string_owned>(&lines);
     var int i = 0;
     while (i < count) {
-        let string line = string.at(&lines, i);
+        let string line = at(&lines, i);
         let int separator = string.find(line, "|");
         if (line.length > 2 && separator == 1) {
-            let string_owned family_text = string.substring(line, 0, 1);
-            let string_owned address_text = string.substring(
+            let string_owned family_text = substring(line, 0, 1);
+            let string_owned address_text = substring(
                 line, separator + 1, line.length
             );
             var int entry_family = 0;
@@ -541,7 +541,7 @@ public result.Result<list.List<ResolvedAddress>, NetError> function resolve_fami
                     parse_ip(address_text);
                 switch (parsed) {
                     case Result.Ok(IpAddress address): {
-                        list.list_push<ResolvedAddress>(&out, ResolvedAddress {
+                        list_push<ResolvedAddress>(&out, ResolvedAddress {
                             address: address,
                             family: entry_family
                         });
@@ -658,7 +658,7 @@ public class TcpStream {
     public result.Result<list.List<uint8>, NetError> function read(int max_bytes) {
         if (self.handle == nullptr) { return result.err(NetError.Closed); }
         if (max_bytes <= 0) { return result.err(NetError.InvalidArgument); }
-        var list.List<uint8> buffer = list.list_new<uint8>(max_bytes);
+        var list.List<uint8> buffer = list_new<uint8>(max_bytes);
         let result.Result<int, NetError> read_result = tcp_read_into(
             self.handle,
             &buffer,
@@ -980,12 +980,12 @@ public class UdpSocket {
         string text,
         int timeout_ms
     ) {
-        var list.List<uint8> bytes = list.list_new<uint8>(
+        var list.List<uint8> bytes = list_new<uint8>(
             text.length > 0 ? text.length : 1
         );
         var int i = 0;
         while (i < text.length) {
-            list.list_push<uint8>(&bytes, (text[i] as uint8));
+            list_push<uint8>(&bytes, (text[i] as uint8));
             i = i + 1;
         }
         return self.send_to(host, port, &bytes, timeout_ms);
@@ -999,7 +999,7 @@ public class UdpSocket {
         if (max_bytes <= 0 || max_bytes > 65535) {
             return result.err(NetError.InvalidArgument);
         }
-        var list.List<uint8> buffer = list.list_new<uint8>(max_bytes);
+        var list.List<uint8> buffer = list_new<uint8>(max_bytes);
         @Nullable var ptr void address_raw = nullptr;
         var uint16 port = 0 as uint16;
         let result.Result<int, NetError> received = udp_receive_into(
