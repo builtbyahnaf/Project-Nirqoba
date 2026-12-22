@@ -1,0 +1,244 @@
+// File-based TOML loading: success, I/O vs parse classification, path and
+// source-position preservation, depth limits, empty and large files, and the
+// preserved string-based and `parse_file` APIs.
+import fs;
+import result;
+import string;
+import tomlsupport;
+
+int function check_valid_file(string path) {
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlFileError> loaded =
+        tomlsupport.load_file(path);
+    switch (loaded) {
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
+            let tomlsupport.TomlSection root =
+                tomlsupport.TomlSection { node: doc.root(), path: "" + "" };
+            let result.Result<string, tomlsupport.TomlDiagnostic> title_r =
+                tomlsupport.require_string(&doc, &root, "title");
+            switch (title_r) {
+                case Result.Ok(string title): { print(title); }
+                case Result.Err(tomlsupport.TomlDiagnostic diag): { return 1; }
+            }
+            let result.Result<int64, tomlsupport.TomlDiagnostic> count_r =
+                tomlsupport.require_integer(&doc, &root, "count");
+            switch (count_r) {
+                case Result.Ok(int64 count): { print(count); }
+                case Result.Err(tomlsupport.TomlDiagnostic diag): { return 1; }
+            }
+            let result.Result<tomlsupport.TomlSection, tomlsupport.TomlDiagnostic> server_r =
+                tomlsupport.require_table(&doc, &root, "server");
+            switch (server_r) {
+                case Result.Ok(tomlsupport.TomlSection server): {
+                    let result.Result<string, tomlsupport.TomlDiagnostic> host_r =
+                        tomlsupport.require_string(&doc, &server, "host");
+                    switch (host_r) {
+                        case Result.Ok(string host): { print(host); }
+                        case Result.Err(tomlsupport.TomlDiagnostic diag): { return 1; }
+                    }
+                    let result.Result<tomlsupport.TomlSection, tomlsupport.TomlDiagnostic> tls_r =
+                        tomlsupport.require_table(&doc, &server, "tls");
+                    switch (tls_r) {
+                        case Result.Ok(tomlsupport.TomlSection tls): {
+                            let result.Result<bool, tomlsupport.TomlDiagnostic> enabled_r =
+                                tomlsupport.require_bool(&doc, &tls, "enabled");
+                            switch (enabled_r) {
+                                case Result.Ok(bool enabled): { print(enabled); }
+                                case Result.Err(tomlsupport.TomlDiagnostic diag): { return 1; }
+                            }
+                        }
+                        case Result.Err(tomlsupport.TomlDiagnostic diag): { return 1; }
+                    }
+                }
+                case Result.Err(tomlsupport.TomlDiagnostic diag): { return 1; }
+            }
+            let result.Result<tomlsupport.TomlSection, tomlsupport.TomlDiagnostic> workers_r =
+                tomlsupport.require_array_of_tables(&doc, &root, "worker");
+            switch (workers_r) {
+                case Result.Ok(tomlsupport.TomlSection workers): {
+                    print(doc.len(workers.node));
+                    let result.Result<tomlsupport.TomlSection, tomlsupport.TomlDiagnostic> second =
+                        tomlsupport.element_table(&doc, &workers, 1);
+                    switch (second) {
+                        case Result.Ok(tomlsupport.TomlSection worker): {
+                            let result.Result<string, tomlsupport.TomlDiagnostic> name_r =
+                                tomlsupport.require_string(&doc, &worker, "name");
+                            switch (name_r) {
+                                case Result.Ok(string name): { print(name); }
+                                case Result.Err(tomlsupport.TomlDiagnostic diag): { return 1; }
+                            }
+                        }
+                        case Result.Err(tomlsupport.TomlDiagnostic diag): { return 1; }
+                    }
+                }
+                case Result.Err(tomlsupport.TomlDiagnostic diag): { return 1; }
+            }
+            return 0;
+        }
+        case Result.Err(tomlsupport.TomlFileError error): {
+            print("unexpected load error " + tomlsupport.format_file_error(&error));
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int function main() {
+    let string prefix = "tests/integration/positive/std_toml_file_loading/";
+    let string_owned data_path = prefix + "data.toml";
+    let string_owned malformed_path = prefix + "malformed.toml";
+    let string_owned deep_path = prefix + "deep.toml";
+    let string_owned missing_path = prefix + "missing.toml";
+
+    if (check_valid_file(data_path) != 0) { return 1; }
+
+    // Preserve the string-based parse API and legacy parse_file result type.
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> parsed =
+        tomlsupport.parse("inline = true\n");
+    switch (parsed) {
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
+            let tomlsupport.TomlSection inline_root =
+                tomlsupport.TomlSection { node: doc.root(), path: "" + "" };
+            let result.Result<bool, tomlsupport.TomlDiagnostic> value_r =
+                tomlsupport.require_bool(&doc, &inline_root, "inline");
+            switch (value_r) {
+                case Result.Ok(bool value): { print(value); }
+                case Result.Err(tomlsupport.TomlDiagnostic diag): { return 1; }
+            }
+        }
+        case Result.Err(tomlsupport.TomlError error): { return 1; }
+    }
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> legacy =
+        tomlsupport.parse_file(data_path);
+    switch (legacy) {
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
+            print(doc.len(doc.root()) > (0 as int32));
+        }
+        case Result.Err(tomlsupport.TomlError error): { return 1; }
+    }
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> legacy_missing =
+        tomlsupport.parse_file(missing_path);
+    switch (legacy_missing) {
+        case Result.Ok(tomlsupport.TomlDocument d): { return 1; }
+        case Result.Err(tomlsupport.TomlError error): {
+            print(error.line == (1 as int32) && error.column == (1 as int32));
+        }
+    }
+
+    // Filesystem failure: distinct kind, OS code, explicit path, 1:1 position.
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlFileError> missing =
+        tomlsupport.load_file(missing_path);
+    switch (missing) {
+        case Result.Ok(tomlsupport.TomlDocument d): { return 1; }
+        case Result.Err(tomlsupport.TomlFileError error): {
+            print("missing " + tomlsupport.file_error_kind_name(error.kind));
+            print(error.kind == (tomlsupport.TOML_FILE_IO as int32));
+            print(error.io_code != (0 as int32));
+            print(error.line == (1 as int32) && error.column == (1 as int32));
+            print(error.path == missing_path);
+            let string_owned text = tomlsupport.format_file_error(&error);
+            print(string.contains(text, missing_path));
+            print(string.contains(text, "unable to read TOML file"));
+        }
+    }
+
+    // A directory is an unreadable TOML file, not a crash.
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlFileError> directory =
+        tomlsupport.load_file("tests/integration/positive/std_toml_file_loading");
+    switch (directory) {
+        case Result.Ok(tomlsupport.TomlDocument d): { return 1; }
+        case Result.Err(tomlsupport.TomlFileError error): {
+            print("directory io " + (error.kind == (tomlsupport.TOML_FILE_IO as int32) ? "true" : "false"));
+        }
+    }
+
+    // Parse failure: distinct kind, source line/column, path, no OS code.
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlFileError> malformed =
+        tomlsupport.load_file(malformed_path);
+    switch (malformed) {
+        case Result.Ok(tomlsupport.TomlDocument d): { return 1; }
+        case Result.Err(tomlsupport.TomlFileError error): {
+            print("malformed " + tomlsupport.file_error_kind_name(error.kind));
+            print(error.kind == (tomlsupport.TOML_FILE_PARSE as int32));
+            print(error.io_code == (0 as int32));
+            print(error.line == (3 as int32));
+            print(error.column == (23 as int32));
+            print(error.path == malformed_path);
+            print(string.contains(tomlsupport.format_file_error(&error), malformed_path + ":3:23:"));
+        }
+    }
+
+    // Depth limit: 4 nested arrays fail at depth 2 and succeed at depth 8.
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlFileError> shallow =
+        tomlsupport.load_file_with_depth(deep_path, 2 as int32);
+    switch (shallow) {
+        case Result.Ok(tomlsupport.TomlDocument d): { return 1; }
+        case Result.Err(tomlsupport.TomlFileError error): {
+            print("depth " + (error.kind == (tomlsupport.TOML_FILE_PARSE as int32) ? "parse" : "other"));
+        }
+    }
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlFileError> deep =
+        tomlsupport.load_file_with_depth(deep_path, 8 as int32);
+    switch (deep) {
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
+            print("deep ok " + (doc.len(doc.root()) == (1 as int32) ? "true" : "false"));
+        }
+        case Result.Err(tomlsupport.TomlFileError error): { return 1; }
+    }
+
+    // Empty and large files through the same explicit path API.
+    let result.Result<string_owned, int> temp = fs.create_temp_file("nrqtoml-", ".toml");
+    switch (temp) {
+        case Result.Ok(string_owned temp_path): {
+            let result.Result<bool, int> empty_write = fs.write_text(temp_path, "" + "");
+            switch (empty_write) {
+                case Result.Ok(bool wrote): {
+                    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlFileError> empty =
+                        tomlsupport.load_file(temp_path);
+                    switch (empty) {
+                        case Result.Ok(tomlsupport.TomlDocument d): {
+                            var tomlsupport.TomlDocument doc = d;
+                            print("empty ok " + (doc.len(doc.root()) == (0 as int32) ? "true" : "false"));
+                        }
+                        case Result.Err(tomlsupport.TomlFileError error): { return 1; }
+                    }
+                }
+                case Result.Err(int code): { return 1; }
+            }
+            var sb = string_builder.new();
+            var int i = 0;
+            while (i < 2048) {
+                string_builder.append(sb, "key");
+                string_builder.append(sb, string.from_int(i));
+                string_builder.append(sb, " = ");
+                string_builder.append(sb, string.from_int(i));
+                string_builder.append(sb, "\n");
+                i = i + 1;
+            }
+            let string_owned large_text = string_builder.build(sb);
+            let result.Result<bool, int> large_write = fs.write_text(temp_path, large_text);
+            switch (large_write) {
+                case Result.Ok(bool wrote): {
+                    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlFileError> large =
+                        tomlsupport.load_file(temp_path);
+                    switch (large) {
+                        case Result.Ok(tomlsupport.TomlDocument d): {
+                            var tomlsupport.TomlDocument doc = d;
+                            print("large ok " + (doc.len(doc.root()) == (2048 as int32) ? "true" : "false"));
+                        }
+                        case Result.Err(tomlsupport.TomlFileError error): { return 1; }
+                    }
+                }
+                case Result.Err(int code): { return 1; }
+            }
+            let result.Result<bool, int> removed = fs.remove_file(temp_path);
+        }
+        case Result.Err(int code): { return 1; }
+    }
+
+    print("toml_file_loading_ok");
+    return 0;
+}

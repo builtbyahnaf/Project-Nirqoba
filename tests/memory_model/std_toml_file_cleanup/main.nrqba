@@ -1,0 +1,71 @@
+// Memory-model check: repeated file loading, parse success, I/O failure and
+// parse failure release file contents, parsed documents, file-error paths and
+// formatted error text; live text count returns to zero.
+import file;
+import result;
+import string;
+import tomlsupport;
+
+bool function round_once() {
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlFileError> loaded =
+        tomlsupport.load_file("tests/integration/positive/std_toml_file_loading/data.toml");
+    switch (loaded) {
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
+            let tomlsupport.TomlSection root =
+                tomlsupport.TomlSection { node: doc.root(), path: "" + "" };
+            let result.Result<string, tomlsupport.TomlDiagnostic> title_r =
+                tomlsupport.require_string(&doc, &root, "title");
+            switch (title_r) {
+                case Result.Ok(string title): {
+                    if (title != "file demo") { return false; }
+                }
+                case Result.Err(tomlsupport.TomlDiagnostic diag): { return false; }
+            }
+            let result.Result<int64, tomlsupport.TomlDiagnostic> count_r =
+                tomlsupport.require_integer(&doc, &root, "count");
+            switch (count_r) {
+                case Result.Ok(int64 count): {
+                    if (count != (42 as int64)) { return false; }
+                }
+                case Result.Err(tomlsupport.TomlDiagnostic diag): { return false; }
+            }
+        }
+        case Result.Err(tomlsupport.TomlFileError error): { return false; }
+    }
+
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlFileError> missing =
+        tomlsupport.load_file("tests/integration/positive/std_toml_file_loading/missing.toml");
+    switch (missing) {
+        case Result.Ok(tomlsupport.TomlDocument d): { return false; }
+        case Result.Err(tomlsupport.TomlFileError error): {
+            let string_owned text = tomlsupport.format_file_error(&error);
+            if (error.kind != (tomlsupport.TOML_FILE_IO as int32)) { return false; }
+            if (!string.contains(text, "unable to read TOML file")) { return false; }
+        }
+    }
+
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlFileError> malformed =
+        tomlsupport.load_file("tests/integration/positive/std_toml_file_loading/malformed.toml");
+    switch (malformed) {
+        case Result.Ok(tomlsupport.TomlDocument d): { return false; }
+        case Result.Err(tomlsupport.TomlFileError error): {
+            let string_owned text = tomlsupport.format_file_error(&error);
+            if (error.kind != (tomlsupport.TOML_FILE_PARSE as int32)) { return false; }
+            if (text.length == 0) { return false; }
+        }
+    }
+    return true;
+}
+
+int function main() {
+    var bool ok = true;
+    var int round = 0;
+    while (round < 8) {
+        if (!round_once()) { ok = false; }
+        round = round + 1;
+    }
+    print(ok);
+    print(file.text_live_count());
+    return 0;
+}

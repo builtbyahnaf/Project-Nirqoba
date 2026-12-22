@@ -1,4 +1,4 @@
-module toml;
+module tomlsupport;
 
 import fs;
 import list;
@@ -45,6 +45,25 @@ const int32 TABLE_STATE_INLINE = 4;
 public struct TomlError {
     public int32 line;
     public int32 column;
+    public string_owned message;
+}
+
+// File-loading error classification. `TOML_FILE_IO` means the path could not
+// be read (the TOML text was never parsed); `TOML_FILE_PARSE` means the file
+// was read but its contents are not a valid TOML document.
+public const int32 TOML_FILE_IO = 1;
+public const int32 TOML_FILE_PARSE = 2;
+
+// Structured error returned by `load_file` and `load_file_with_depth`.
+// `line`/`column` are the TOML source position for parse failures and 1:1 for
+// I/O failures, which have no source text. `io_code` is the `fs` error code
+// for I/O failures and 0 for parse failures.
+public struct TomlFileError {
+    public int32 kind;
+    public string_owned path;
+    public int32 line;
+    public int32 column;
+    public int32 io_code;
     public string_owned message;
 }
 
@@ -765,7 +784,10 @@ struct ParseState {
     public bool failed;
     public int32 err_line;
     public int32 err_col;
-    public string_owned err_msg;
+    // Every parse failure message is a static literal passed to `fail_at`, so
+    // the state stores a borrowed view and allocates the owned `TomlError`
+    // message exactly once when the parse returns.
+    public string err_msg;
 }
 
 void function fail_at(borrow mut ptr ParseState st, string msg) {
@@ -773,7 +795,7 @@ void function fail_at(borrow mut ptr ParseState st, string msg) {
         (*st).failed = true;
         (*st).err_line = (*st).line;
         (*st).err_col = (*st).col;
-        (*st).err_msg = "" + msg;
+        (*st).err_msg = msg;
     }
 }
 
@@ -1848,7 +1870,7 @@ public result.Result<TomlDocument, TomlError> function parse_with_depth(
         failed: false,
         err_line: 1 as int32,
         err_col: 1 as int32,
-        err_msg: "" + ""
+        err_msg: ""
     };
     if (input.length >= 3) {
         let int b0 = (input[0] as int) & 255;
@@ -1942,6 +1964,8 @@ public result.Result<TomlDocument, TomlError> function parse_with_depth(
 
 // Reads a UTF-8 TOML file and parses it. A read failure is returned as a
 // `TomlError` at line 1, column 1 with the filesystem error code in the text.
+// New code should prefer `load_file`, which distinguishes I/O failures from
+// parse failures and carries the path.
 public result.Result<TomlDocument, TomlError> function parse_file(string path) {
     let result.Result<string_owned, int> read = fs.read_text(path);
     switch (read) {
@@ -1956,6 +1980,82 @@ public result.Result<TomlDocument, TomlError> function parse_file(string path) {
             });
         }
     }
+}
+
+// Loads and parses a UTF-8 TOML file from an explicit filesystem path using
+// the default nesting limit. Filesystem failures return `TOML_FILE_IO` and
+// TOML syntax failures return `TOML_FILE_PARSE`; both preserve the path and
+// source position (I/O failures report line 1, column 1). The parsed document
+// owns all of its strings and nodes, so the reader's file contents are
+// released when this function returns.
+public result.Result<TomlDocument, TomlFileError> function load_file(string path) {
+    return load_file_with_depth(path, TOML_DEFAULT_MAX_DEPTH);
+}
+
+// Loads and parses a UTF-8 TOML file with an explicit nesting limit. A limit
+// below 1 is raised to 1. An empty file is a valid empty TOML document.
+public result.Result<TomlDocument, TomlFileError> function load_file_with_depth(
+    string path,
+    int32 max_depth
+) {
+    let result.Result<string_owned, int> read = fs.read_text(path);
+    switch (read) {
+        case Result.Ok(string_owned content): {
+            let result.Result<TomlDocument, TomlError> parsed =
+                parse_with_depth(content, max_depth);
+            switch (parsed) {
+                case Result.Ok(TomlDocument doc): {
+                    return result.ok(doc);
+                }
+                case Result.Err(TomlError parse_error): {
+                    return result.err(TomlFileError {
+                        kind: TOML_FILE_PARSE as int32,
+                        path: "" + path,
+                        line: parse_error.line,
+                        column: parse_error.column,
+                        io_code: 0 as int32,
+                        message: "" + parse_error.message
+                    });
+                }
+            }
+        }
+        case Result.Err(int code): {
+            let string_owned reason = fs.error_message(code);
+            return result.err(TomlFileError {
+                kind: TOML_FILE_IO as int32,
+                path: "" + path,
+                line: 1 as int32,
+                column: 1 as int32,
+                io_code: code as int32,
+                message: "unable to read TOML file: " + reason +
+                    " (error " + string.from_int(code) + ")"
+            });
+        }
+    }
+}
+
+// Returns `"io"` or `"parse"` for a `TomlFileError.kind` value.
+public string function file_error_kind_name(int32 kind) {
+    if (kind == (TOML_FILE_IO as int32)) {
+        return "io";
+    }
+    if (kind == (TOML_FILE_PARSE as int32)) {
+        return "parse";
+    }
+    return "unknown";
+}
+
+// Formats a file-loading error as `path:line:column: message`.
+public string_owned function format_file_error(borrow ptr TomlFileError error) {
+    var sb = string_builder.new();
+    string_builder.append(sb, (*error).path);
+    string_builder.append(sb, ":");
+    string_builder.append(sb, string.from_int((*error).line as int));
+    string_builder.append(sb, ":");
+    string_builder.append(sb, string.from_int((*error).column as int));
+    string_builder.append(sb, ": ");
+    string_builder.append(sb, (*error).message);
+    return string_builder.build(sb);
 }
 
 bool function is_bare_key(string key) {

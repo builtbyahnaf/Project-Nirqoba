@@ -1,7 +1,7 @@
 import json;
 import result;
 import string;
-import toml;
+import tomlsupport;
 
 int function main() {
     // A one-byte slice of a two-byte UTF-8 sequence is invalid UTF-8.
@@ -29,10 +29,10 @@ int function main() {
         case Result.Ok(json.JsonDocument d): { print("json_high_ok"); }
         case Result.Err(json.JsonError e): { print(e.line == (1 as int32)); }
     }
-    let result.Result<toml.TomlDocument, toml.TomlError> tbad = toml.parse("a = \"" + invalid_byte + "\"\n");
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> tbad = tomlsupport.parse("a = \"" + invalid_byte + "\"\n");
     switch (tbad) {
-        case Result.Ok(toml.TomlDocument d): { print("toml_bad_ok"); }
-        case Result.Err(toml.TomlError e): { print(e.line == (1 as int32)); }
+        case Result.Ok(tomlsupport.TomlDocument d): { print("toml_bad_ok"); }
+        case Result.Err(tomlsupport.TomlError e): { print(e.line == (1 as int32)); }
     }
 
     // JSON serializer: valid text and control escaping round-trip.
@@ -88,55 +88,55 @@ int function main() {
     }
 
     // TOML serializer: escaped strings, keys and round trip.
-    var toml.TomlDocument tdoc = toml.TomlDocument.create();
+    var tomlsupport.TomlDocument tdoc = tomlsupport.TomlDocument.create();
     let int32 troot = tdoc.root();
     tdoc.table_set(troot, "control", tdoc.make_string("a\x01b\"c\\d\ne"));
     tdoc.table_set(troot, "unicode", tdoc.make_string("café 日本語 😀"));
     let int32 spaced = tdoc.make_table();
     tdoc.table_set(troot, "quoted key", spaced);
     tdoc.table_set(spaced, "inner.key", tdoc.make_string("ok"));
-    let string_owned tout = toml.stringify(&tdoc);
+    let string_owned tout = tomlsupport.stringify(&tdoc);
     print(string.contains(tout, "\"quoted key\""));
     print(string.contains(tout, "\"inner.key\" = \"ok\""));
     print(string.contains(tout, "café 日本語 😀"));
-    let result.Result<toml.TomlDocument, toml.TomlError> trt = toml.parse(tout);
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> trt = tomlsupport.parse(tout);
     switch (trt) {
-        case Result.Ok(toml.TomlDocument d4): {
-            var toml.TomlDocument doc4 = d4;
+        case Result.Ok(tomlsupport.TomlDocument d4): {
+            var tomlsupport.TomlDocument doc4 = d4;
             let int32 r4 = doc4.root();
             print(doc4.as_string(doc4.get(r4, "control")) == "a\x01b\"c\\d\ne");
             print(doc4.as_string(doc4.get(r4, "unicode")) == "café 日本語 😀");
             let int32 s4 = doc4.get(r4, "quoted key");
             print(doc4.as_string(doc4.get(s4, "inner.key")) == "ok");
         }
-        case Result.Err(toml.TomlError e): { print("trt_error"); }
+        case Result.Err(tomlsupport.TomlError e): { print("trt_error"); }
     }
 
     // TOML serializer: invalid value/key bytes are sanitized or rejected.
-    var toml.TomlDocument tweird = toml.TomlDocument.create();
+    var tomlsupport.TomlDocument tweird = tomlsupport.TomlDocument.create();
     let int32 twroot = tweird.root();
     tweird.table_set(twroot, "bad", tweird.make_string(invalid_byte));
-    let string_owned tsanitized = toml.stringify(&tweird);
+    let string_owned tsanitized = tomlsupport.stringify(&tweird);
     print(string.contains(tsanitized, replacement));
-    let result.Result<string_owned, toml.TomlError> tchecked = toml.try_stringify(&tweird);
+    let result.Result<string_owned, tomlsupport.TomlError> tchecked = tomlsupport.try_stringify(&tweird);
     switch (tchecked) {
         case Result.Ok(string_owned text): { print("toml_invalid_value_ok"); }
-        case Result.Err(toml.TomlError e): { print(e.line == (0 as int32)); }
+        case Result.Err(tomlsupport.TomlError e): { print(e.line == (0 as int32)); }
     }
-    let result.Result<toml.TomlDocument, toml.TomlError> treparse = toml.parse(tsanitized);
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> treparse = tomlsupport.parse(tsanitized);
     switch (treparse) {
-        case Result.Ok(toml.TomlDocument d5): { print("toml_sanitized_parses"); }
-        case Result.Err(toml.TomlError e): { print("toml_sanitized_bad"); }
+        case Result.Ok(tomlsupport.TomlDocument d5): { print("toml_sanitized_parses"); }
+        case Result.Err(tomlsupport.TomlError e): { print("toml_sanitized_bad"); }
     }
-    var toml.TomlDocument tbadkey = toml.TomlDocument.create();
+    var tomlsupport.TomlDocument tbadkey = tomlsupport.TomlDocument.create();
     let int32 broot2 = tbadkey.root();
     tbadkey.table_set(broot2, invalid_byte, tbadkey.make_integer(1 as int64));
-    let string_owned tkeyout = toml.stringify(&tbadkey);
+    let string_owned tkeyout = tomlsupport.stringify(&tbadkey);
     print(string.contains(tkeyout, replacement));
-    let result.Result<string_owned, toml.TomlError> tkeychecked = toml.try_stringify(&tbadkey);
+    let result.Result<string_owned, tomlsupport.TomlError> tkeychecked = tomlsupport.try_stringify(&tbadkey);
     switch (tkeychecked) {
         case Result.Ok(string_owned text): { print("toml_invalid_key_ok"); }
-        case Result.Err(toml.TomlError e): { print(e.line == (0 as int32)); }
+        case Result.Err(tomlsupport.TomlError e): { print(e.line == (0 as int32)); }
     }
 
     print("serialization_utf8_ok");

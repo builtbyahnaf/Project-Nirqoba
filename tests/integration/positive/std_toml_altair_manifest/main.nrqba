@@ -1,6 +1,6 @@
 import result;
 import string;
-import toml;
+import tomlsupport;
 
 int function main() {
     let string_owned manifest = ""
@@ -54,10 +54,10 @@ int function main() {
         + "\n"
         + "[env.production]\n"
         + "NRQ_LOG = \"warn\"\n";
-    let result.Result<toml.TomlDocument, toml.TomlError> parsed = toml.parse(manifest);
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> parsed = tomlsupport.parse(manifest);
     switch (parsed) {
-        case Result.Ok(toml.TomlDocument d): {
-            var toml.TomlDocument doc = d;
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
             let int32 root = doc.root();
             let int32 pkg = doc.get(root, "package");
             print(doc.as_string(doc.get(pkg, "name")));
@@ -114,11 +114,11 @@ int function main() {
             print(doc.as_string(doc.get(doc.get(env, "production"), "NRQ_LOG")));
 
             // Serialize, reparse, and compare nested values.
-            let string_owned rendered = toml.stringify(&doc);
-            let result.Result<toml.TomlDocument, toml.TomlError> parsed_again = toml.parse(rendered);
+            let string_owned rendered = tomlsupport.stringify(&doc);
+            let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> parsed_again = tomlsupport.parse(rendered);
             switch (parsed_again) {
-                case Result.Ok(toml.TomlDocument d2): {
-                    var toml.TomlDocument doc2 = d2;
+                case Result.Ok(tomlsupport.TomlDocument d2): {
+                    var tomlsupport.TomlDocument doc2 = d2;
                     let int32 r2 = doc2.root();
                     let int32 pkg2 = doc2.get(r2, "package");
                     print(doc2.as_string(doc2.get(pkg2, "name")));
@@ -132,7 +132,7 @@ int function main() {
                     print(doc2.as_string(doc2.get(doc2.get(env2, "production"), "NRQ_LOG")));
                     print(doc2.as_string(doc2.get(doc2.get(doc2.get(r2, "dependencies"), "http"), "version")));
                 }
-                case Result.Err(toml.TomlError e): {
+                case Result.Err(tomlsupport.TomlError e): {
                     print("manifest_reparse_error");
                     print(e.line);
                     print(e.column);
@@ -141,7 +141,7 @@ int function main() {
                 }
             }
         }
-        case Result.Err(toml.TomlError e): {
+        case Result.Err(tomlsupport.TomlError e): {
             print("manifest_parse_error");
             print(e.line);
             print(e.column);

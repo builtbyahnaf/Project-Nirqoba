@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "file demo\n42\nlocalhost\ntrue\n2\ntwo\ntrue\ntrue\ntrue\nmissing io\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ndirectory io true\nmalformed parse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ndepth parse\ndeep ok true\nempty ok true\nlarge ok true\ntoml_file_loading_ok\n"
+}

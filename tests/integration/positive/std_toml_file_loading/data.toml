@@ -1,0 +1,14 @@
+title = "file demo"
+count = 42
+
+[server]
+host = "localhost"
+
+[server.tls]
+enabled = true
+
+[[worker]]
+name = "one"
+
+[[worker]]
+name = "two"

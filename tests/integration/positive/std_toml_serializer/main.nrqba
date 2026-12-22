@@ -1,6 +1,6 @@
 import result;
 import string;
-import toml;
+import tomlsupport;
 
 int function main() {
     let string_owned src = "title = \"hello world\"\n"
@@ -28,12 +28,12 @@ int function main() {
         + "id = 1\n"
         + "[[items.parts]]\n"
         + "id = 2\n";
-    let result.Result<toml.TomlDocument, toml.TomlError> parsed = toml.parse(src);
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> parsed = tomlsupport.parse(src);
     switch (parsed) {
-        case Result.Ok(toml.TomlDocument d): {
-            var toml.TomlDocument doc = d;
-            let string_owned out = toml.stringify(&doc);
-            let string_owned out_again = toml.stringify(&doc);
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
+            let string_owned out = tomlsupport.stringify(&doc);
+            let string_owned out_again = tomlsupport.stringify(&doc);
             print(out == out_again);
             print(string.contains(out, "\"a b\" = 1"));
             print(string.contains(out, "\"back\\\\key\" = 2"));
@@ -52,16 +52,16 @@ int function main() {
             print(string.contains(out, "[items.meta]"));
             print(string.contains(out, "[[items.parts]]"));
 
-            let result.Result<string_owned, toml.TomlError> checked = toml.try_stringify(&doc);
+            let result.Result<string_owned, tomlsupport.TomlError> checked = tomlsupport.try_stringify(&doc);
             switch (checked) {
                 case Result.Ok(string_owned strict): { print(strict == out); }
-                case Result.Err(toml.TomlError e): { print("unexpected_try_error"); }
+                case Result.Err(tomlsupport.TomlError e): { print("unexpected_try_error"); }
             }
 
-            let result.Result<toml.TomlDocument, toml.TomlError> reparsed = toml.parse(out);
+            let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> reparsed = tomlsupport.parse(out);
             switch (reparsed) {
-                case Result.Ok(toml.TomlDocument d2): {
-                    var toml.TomlDocument doc2 = d2;
+                case Result.Ok(tomlsupport.TomlDocument d2): {
+                    var tomlsupport.TomlDocument doc2 = d2;
                     let int32 r2 = doc2.root();
                     print(doc2.as_string(doc2.get(r2, "title")));
                     print(doc2.as_integer(doc2.get(r2, "a b")));
@@ -89,10 +89,10 @@ int function main() {
                     print(doc2.as_string(doc2.get(doc2.get(doc2.get(r2, "dotted"), "deep"), "key")));
                     print(doc2.as_integer(doc2.get(doc2.get(r2, "nested"), "child")) == 0 as int64);
 
-                    let string_owned out2 = toml.stringify(&doc2);
+                    let string_owned out2 = tomlsupport.stringify(&doc2);
                     print(out2 == out);
                 }
-                case Result.Err(toml.TomlError e): {
+                case Result.Err(tomlsupport.TomlError e): {
                     print("reparse_error");
                     print(e.line);
                     print(e.column);
@@ -101,7 +101,7 @@ int function main() {
                 }
             }
         }
-        case Result.Err(toml.TomlError e): {
+        case Result.Err(tomlsupport.TomlError e): {
             print("parse_error");
             print(e.line);
             print(e.column);

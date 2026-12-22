@@ -5,12 +5,20 @@
 This guide documents the TOML 1.0.0 and RFC 8259 JSON modules added for
 Nirqoba V2 Micro-Phase 2. Both modules are stored in `lib/std/`:
 
-- `lib/std/toml.nrqba` — `import toml;`
+- `lib/std/tomlsupport.nrqba` — `import tomlsupport;`
 - `lib/std/json.nrqba` — `import json;`
 
 Both are written in Nirqoba and use flat node-pool documents owned by CDMM.
 No public API exposes Windows or runtime details. `Nirqoba.toml` parsing by
 the compiler is separate; this phase does not change the compiler or runtime.
+
+The TOML module was renamed from `lib/std/toml.nrqba` (`import toml;`) to the
+canonical `lib/std/tomlsupport.nrqba` (`import tomlsupport;`) in V2 Micro-Phase
+20. Nirqoba has no module re-export mechanism, so the old module name is no
+longer available; every standard-library consumer in the repository was
+migrated to `tomlsupport`, and all parsing, typed access, diagnostics, builders,
+mutation and serialization APIs keep the same names and semantics under the new
+module namespace.
 
 ---
 
@@ -38,7 +46,7 @@ backing list deterministically when its scope ends.
 provides UTF-8 validation, per-sequence length checks, replacement of invalid
 bytes with U+FFFD, safe UTF-8 code-point appends, byte-table appends, hex-digit
 conversion and hexadecimal escape emission. It has no public document API; use
-`json` or `toml` directly.
+`json` or `tomlsupport` directly.
 
 ### 1.3 Error objects and positions
 
@@ -82,10 +90,10 @@ The message is an owned string released with the error value.
 - A parsed document is returned by value inside `Result.Ok`; the document owns
   all its nodes, strings and list blocks. Dropping the document drops them.
 - `doc.as_string(...)`, `doc.entry_key(...)`, `doc.key_at(...)` and
-  `toml.text_of(...)` return borrowed views into the document. Do not use a view
-  after the document is dropped.
-- `toml.stringify`, `json.stringify`, `json.stringify_pretty`,
-  `json.stringify_node` and `toml.try_stringify` return a newly owned
+  `tomlsupport.text_of(...)` return borrowed views into the document. Do not use
+  a view after the document is dropped.
+- `tomlsupport.stringify`, `json.stringify`, `json.stringify_pretty`,
+  `json.stringify_node` and `tomlsupport.try_stringify` return a newly owned
   `string_owned` (or a `Result` containing one). Release it with normal scope
   rules.
 - Builder functions copy a string value into the pool. Reusing or copying a
@@ -94,7 +102,7 @@ The message is an owned string released with the error value.
 
 ---
 
-## 2. TOML module (`import toml;`)
+## 2. TOML module (`import tomlsupport;`)
 
 Target: **TOML 1.0.0**. The parser is a recursive-descent parser with TOML
 table-definition state, not a line-by-line key/value splitter.
@@ -160,9 +168,60 @@ public result.Result<TomlDocument, TomlError> function parse_file(string path);
 
 - `parse(input)`: parses one complete document with the default depth limit.
 - `parse_with_depth(input, max_depth)`: same with an explicit depth limit.
-- `parse_file(path)`: reads a UTF-8 file through `fs.read_text` and parses it.
-  A read failure returns `Err` at line 1, column 1 with the filesystem error
-  code in the message.
+- `parse_file(path)`: legacy convenience wrapper that reads a UTF-8 file through
+  `fs.read_text` and parses it. A read failure returns `TomlError` at line 1,
+  column 1 with the filesystem error code in the message; its result type is
+  unchanged for existing callers. New code should prefer `load_file`, which
+  classifies filesystem and parse failures separately and preserves the path.
+
+#### File loading API
+
+```nrqba
+public const int32 TOML_FILE_IO = 1;
+public const int32 TOML_FILE_PARSE = 2;
+
+public struct TomlFileError {
+    public int32 kind;
+    public string_owned path;
+    public int32 line;
+    public int32 column;
+    public int32 io_code;
+    public string_owned message;
+}
+
+public result.Result<TomlDocument, TomlFileError> function load_file(string path);
+public result.Result<TomlDocument, TomlFileError> function load_file_with_depth(
+    string path,
+    int32 max_depth
+);
+public string function file_error_kind_name(int32 kind);
+public string_owned function format_file_error(borrow ptr TomlFileError error);
+```
+
+- `load_file(path)` reads the complete file as UTF-8 text through `fs.read_text`
+  and parses it with the default nesting limit. `load_file_with_depth` takes an
+  explicit limit; a limit below `1` is raised to `1`.
+- Failure kinds are separate: `TOML_FILE_IO` means the path could not be read
+  and no TOML was parsed (`io_code` is the platform `fs` error code, line and
+  column are `1`); `TOML_FILE_PARSE` means the file was read but its TOML syntax
+  is invalid (`io_code` is `0`, line and column are the parser's 1-based
+  position). `message` is `"unable to read TOML file: <reason> (error N)"` for
+  I/O failures and the parser message for syntax failures. Missing files,
+  unreadable paths and directories therefore report `TOML_FILE_IO` rather than
+  crashing or being misclassified as malformed TOML.
+- `error.path` is an owned copy of the caller's path, so it stays valid after
+  the call. `path` is not normalized or resolved against a hidden current
+  directory: `load_file` reads exactly the path it is given and performs no
+  global or cached state lookup.
+- An empty file is a valid empty TOML document; a large file is read whole into
+  memory before parsing, since the parser is not streaming.
+- The reader's file contents are owned by the call and released when it
+  returns. On success the returned `TomlDocument` owns all nodes and strings; on
+  failure the returned `TomlFileError` owns `path` and `message`, which are
+  released with the error value.
+- `file_error_kind_name(kind)` returns `"io"`, `"parse"` or `"unknown"`.
+  `format_file_error` returns an owned string formatted as
+  `path:line:column: message`.
 
 A leading UTF-8 BOM is accepted. Input must be valid UTF-8; invalid byte
 sequences are rejected before parsing. Newlines may be LF or CRLF. A bare CR is
@@ -664,21 +723,22 @@ Notes:
 ```nrqba
 import result;
 import string;
-import toml;
+import tomlsupport;
 
 int function main() {
     let string_owned src = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
         + "deps = [{ path = \"../utils\" }]\n";
-    let result.Result<toml.TomlDocument, toml.TomlError> parsed = toml.parse(src);
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> parsed =
+        tomlsupport.parse(src);
     switch (parsed) {
-        case Result.Ok(toml.TomlDocument d): {
-            var toml.TomlDocument doc = d;
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
             let int32 pkg = doc.get(doc.root(), "package");
             print(doc.as_string(doc.get(pkg, "name")));
-            let string_owned out = toml.stringify(&doc);
+            let string_owned out = tomlsupport.stringify(&doc);
             print(out);
         }
-        case Result.Err(toml.TomlError e): {
+        case Result.Err(tomlsupport.TomlError e): {
             print(e.line);
             print(e.column);
             print(e.message);
@@ -689,65 +749,64 @@ int function main() {
 }
 ```
 
-### 4.2 TOML typed configuration
+### 4.2 TOML typed configuration and file loading
 
 ```nrqba
 import list;
 import result;
-import toml;
+import tomlsupport;
 
 int function main() {
-    let string src =
-        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nport = 8080\n";
-    let result.Result<toml.TomlDocument, toml.TomlError> parsed = toml.parse(src);
-    switch (parsed) {
-        case Result.Ok(toml.TomlDocument d): {
-            var toml.TomlDocument doc = d;
-            let toml.TomlSection root = toml.TomlSection { node: doc.root(), path: "" + "" };
-            let result.Result<toml.TomlSection, toml.TomlDiagnostic> pkg_r =
-                toml.require_table(&doc, &root, "package");
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlFileError> loaded =
+        tomlsupport.load_file("altair.toml");
+    switch (loaded) {
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
+            let tomlsupport.TomlSection root = tomlsupport.root_section(&doc);
+            let result.Result<tomlsupport.TomlSection, tomlsupport.TomlDiagnostic> pkg_r =
+                tomlsupport.require_table(&doc, &root, "package");
             switch (pkg_r) {
-                case Result.Ok(toml.TomlSection pkg): {
-                    let result.Result<string, toml.TomlDiagnostic> name_r =
-                        toml.require_string(&doc, &pkg, "name");
+                case Result.Ok(tomlsupport.TomlSection pkg): {
+                    let result.Result<string, tomlsupport.TomlDiagnostic> name_r =
+                        tomlsupport.require_string(&doc, &pkg, "name");
                     switch (name_r) {
                         case Result.Ok(string name): { print(name); }
-                        case Result.Err(toml.TomlDiagnostic diag): {
-                            print(toml.format_diagnostic(&diag));
+                        case Result.Err(tomlsupport.TomlDiagnostic diag): {
+                            print(tomlsupport.format_diagnostic(&diag));
                             return 1;
                         }
                     }
-                    let toml.TomlLookup<int64> port_l = toml.optional_integer(&doc, &pkg, "port");
+                    let tomlsupport.TomlLookup<int64> port_l =
+                        tomlsupport.optional_integer(&doc, &pkg, "port");
                     switch (port_l) {
-                        case toml.TomlLookup.Found(int64 port): { print(port); }
-                        case toml.TomlLookup.Missing: { print("no port"); }
-                        case toml.TomlLookup.Invalid(toml.TomlDiagnostic diag): {
-                            print(toml.format_diagnostic(&diag));
-                        }
-                    }
-                    var list.List<string_owned> allowed = list.list_new<string_owned>(2);
-                    list.list_push<string_owned>(&allowed, "" + "name");
-                    list.list_push<string_owned>(&allowed, "" + "version");
-                    let result.Result<bool, toml.TomlDiagnostic> keys_r =
-                        toml.validate_allowed_keys(&doc, &pkg, &allowed);
-                    switch (keys_r) {
-                        case Result.Ok(bool ok): { print("keys ok"); }
-                        case Result.Err(toml.TomlDiagnostic diag): {
-                            print(toml.format_diagnostic(&diag));
+                        case tomlsupport.TomlLookup.Found(int64 port): { print(port); }
+                        case tomlsupport.TomlLookup.Missing: { print("no port"); }
+                        case tomlsupport.TomlLookup.Invalid(tomlsupport.TomlDiagnostic diag): {
+                            print(tomlsupport.format_diagnostic(&diag));
                         }
                     }
                 }
-                case Result.Err(toml.TomlDiagnostic diag): {
-                    print(toml.format_diagnostic(&diag));
+                case Result.Err(tomlsupport.TomlDiagnostic diag): {
+                    print(tomlsupport.format_diagnostic(&diag));
                     return 1;
                 }
             }
         }
-        case Result.Err(toml.TomlError e): { return 1; }
+        case Result.Err(tomlsupport.TomlFileError error): {
+            print(tomlsupport.file_error_kind_name(error.kind));
+            print(tomlsupport.format_file_error(&error));
+            return 1;
+        }
     }
     return 0;
 }
 ```
+
+For string-based input, use `tomlsupport.parse` or `tomlsupport.parse_with_depth`
+and match `TomlError`; typed helpers are the same as in the example above.
+Manifest schema checks (`validate_allowed_keys`, `value_error`) remain in the
+consumer, as shown in `tests/integration/positive/std_toml_file_altair` and
+`examples/altair_toml_loader/`.
 
 ### 4.3 JSON
 
@@ -820,6 +879,10 @@ Documented limits:
 - No streaming parser and no serializer error result from plain `stringify`
   beyond the documented U+FFFD replacement; use `try_stringify` for strict
   UTF-8 checking.
+- File loading reads the whole file into memory and takes an explicit path;
+  there is no streaming file loader, search-path probing, caching or implicit
+  current-directory lookup in `tomlsupport`. Manifest validation and semantic
+  cross-file checks belong to the consumer (see `examples/altair_toml_loader/`).
 
 ### 5.2 RFC 8259 JSON
 
@@ -861,7 +924,10 @@ Future non-Windows implementations must keep these public contracts:
 - Document ownership by the returned value; borrowed string views valid only
   while the document lives.
 - `parse_file` path and read errors reported as `JsonError` / `TomlError` with
-  the platform filesystem code in the message.
+  the platform filesystem code in the message. `tomlsupport.load_file` and
+  `load_file_with_depth` distinguish `TOML_FILE_IO` from `TOML_FILE_PARSE`,
+  preserve the explicit path and source position, and expose the same
+  `TomlFileError` fields and formatting on every supported platform.
 
 ### 5.4 Windows notes
 
@@ -911,8 +977,29 @@ Integration fixtures:
 - `tests/integration/negative/std_toml_typed_diagnostics/` — exact
   missing/type/structure/unexpected/value diagnostics including key paths,
   line/column positions, expected/actual types and formatted text.
-- `tests/memory_model/std_toml_typed_cleanup/` — eight parse/lookup/diagnostic
+- `tests/memory_model/std_toml_typed_cleanup/` – eight parse/lookup/diagnostic
   rounds with `file.text_live_count()` returning to zero.
+- `tests/integration/positive/std_toml_file_loading/` – `load_file` and
+  `load_file_with_depth` success paths, UTF-8 paths, missing-file and directory
+  `TOML_FILE_IO` classification, malformed-file `TOML_FILE_PARSE` positions,
+  depth-limit errors, empty and large files, path preservation, formatting and
+  the legacy `parse_file` wrapper.
+- `tests/integration/positive/std_toml_file_altair/` – a generic Altair-shaped
+  disk manifest loaded and validated through `tomlsupport.load_file`, with
+  traversal of targets and dependencies; schema violations and malformed TOML
+  produce source-positioned diagnostics, and missing files produce classified
+  I/O errors.
+- `tests/memory_model/std_toml_file_cleanup/` – repeated successful loads and
+  every file-loading error path with `file.text_live_count()` returning to
+  zero.
+- Module resolution fixtures: `tests/integration/projects/module_graph_dependencies/`
+  (direct, transitive, diamond and repeated imports),
+  `module_graph_missing_chain/` (missing transitive module with import chain),
+  `module_graph_cycle_chain/` (three-module cycle with chain reporting),
+  `module_mapping_conflict_loaded/` (mapping conflict against an already-loaded
+  file), `tests/integration/negative/module_transitive_import_not_visible/`
+  (imports stay module-scoped) and `tests/integration/positive/module_root_duplicate/`
+  (duplicate root arguments resolve once).
 
 Benchmarks: `benchmarks/serialization/` measures JSON and TOML parsing and
 serialization over nested, numeric-heavy, string-heavy, realistic TOML
@@ -921,25 +1008,32 @@ separate timed phases. `benchmarks/toml_access/` parses one 2,508-byte project
 manifest once, then times repeated typed lookups over every package, toolchain
 and dependency entry (500 rounds), nested server/target/profile traversal
 (300 rounds), and diagnostic construction plus formatting (500 rounds), each
-with a validated checksum. See the benchmark `README.md` and `results.json`
-files for the measured machine-dependent baseline. Memory usage is not measured
-by these benchmarks because there is no stable allocation counter exposed for
-it; ownership and cleanup are covered by the existing unit, integration and
-memory-model suites.
+with a validated checksum. `benchmarks/phase20_tooling/` measures repeated
+disk `load_file` calls over a generated 8,962-byte manifest with 100
+dependencies and 32 targets, missing and malformed file-error paths, and
+compiler `check` wall time for a generated 34-file, 97-edge module graph with
+repeated diamond imports and a compiled run. See the benchmark `README.md` and
+`results.json` files for the measured machine-dependent baseline. Memory usage
+is not measured by these benchmarks because there is no stable allocation
+counter exposed for it; ownership and cleanup are covered by the existing unit,
+integration and memory-model suites.
 
 ---
 
 ## 7. Remaining Altair dependencies
 
-Altair itself is not modified by this phase. Micro-Phase 19 enables the
-manifest-consumption capability a separate Altair loader needs: a parsed
-`altair.toml` document can be traversed with required/optional typed lookups,
-exact `int64`/float/boolean/date-time values, nested table and `[[target]]`
-array-of-table iteration, strict unexpected-key checks at each schema level,
-consumer semantic value diagnostics, and `path:line:column` error reporting.
-The Nirqoba-only fixture `std_toml_altair_typed` exercises package metadata,
-version, toolchain, source include/exclude directories, two targets,
-dependencies/dev-dependencies, dev/release profiles and environment tables
-through the public API. Remaining outside this phase are Altair's own project
-model, dependency resolution, build graph, compiler invocation and the mapping
-from those typed values into Altair's diagnostics.
+Altair itself is not modified by this phase. Micro-Phase 19 enabled
+manifest-consumption through typed lookups, and Micro-Phase 20 adds canonical
+`tomlsupport` file loading (`load_file` / `load_file_with_depth`) that
+separates I/O from parse failures and preserves the explicit path and source
+position. A separate Altair loader can now read an `altair.toml` from disk,
+traverse it with required/optional typed lookups, iterate `[[target]]` and
+dependency entries, reject unexpected keys and print
+`path:line:column: message` diagnostics. The Nirqoba-only fixtures
+`std_toml_altair_typed` and `std_toml_file_altair` exercise package metadata,
+version, toolchain, source include/exclude directories, targets,
+dependencies/dev-dependencies and profiles. `examples/altair_toml_loader/` is
+a standalone Nirqoba-only example of a loader; it is not an Altair project
+model. Remaining outside this phase are Altair's own project model, dependency
+resolution, build graph, compiler invocation and the mapping from those typed
+values into Altair's diagnostics.

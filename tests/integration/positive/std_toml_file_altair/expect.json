@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "package altair-demo\nversion 0.4.0\ntarget[0]\nname altair-demo\nkind bin\nentry src/main.nrqba\ntarget[1]\nname altair-core\nkind lib\nentry src/lib.nrqba\ndependency utils version 0.2.0\ndependency utils path ../utils\ndependency http version 1.2.3\nvalid true\npackage broken-demo\nversion 0.1.0\ntarget[0]\nname broken-demo\nkind script\ntarget[0]:5:1: target kind must be bin or lib\nentry src/main.nrqba\ndependencies.http:11:8: dependency 'http' needs either a version or a path\nvalid false\nkind parse\nline 5\ncolumn 1\nio_error false\npath preserved true\ntests/integration/positive/std_toml_file_altair/altair_malformed.toml:5:1: unterminated array\nkind io\nline 1\ncolumn 1\nio_error true\npath preserved true\nformatted true\nio message true\n"
+}

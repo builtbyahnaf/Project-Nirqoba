@@ -5,7 +5,7 @@ import file;
 import list;
 import result;
 import string;
-import toml;
+import tomlsupport;
 
 bool function round_once(int round) {
     let string_owned src = ""
@@ -19,97 +19,97 @@ bool function round_once(int round) {
         + "name = \"one\"\n"
         + "[[worker]]\n"
         + "name = \"two\"\n";
-    let result.Result<toml.TomlDocument, toml.TomlError> parsed = toml.parse(src);
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> parsed = tomlsupport.parse(src);
     switch (parsed) {
-        case Result.Ok(toml.TomlDocument d): {
-            var toml.TomlDocument doc = d;
-            let toml.TomlSection root = toml.TomlSection { node: doc.root(), path: "" + "" };
-            let result.Result<string, toml.TomlDiagnostic> name_r =
-                toml.require_string(&doc, &root, "name");
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
+            let tomlsupport.TomlSection root = tomlsupport.TomlSection { node: doc.root(), path: "" + "" };
+            let result.Result<string, tomlsupport.TomlDiagnostic> name_r =
+                tomlsupport.require_string(&doc, &root, "name");
             switch (name_r) {
                 case Result.Ok(string name): {
                     if (name != "demo") { return false; }
                 }
-                case Result.Err(toml.TomlDiagnostic diag): { return false; }
+                case Result.Err(tomlsupport.TomlDiagnostic diag): { return false; }
             }
-            let toml.TomlLookup<int64> bad_l = toml.optional_integer(&doc, &root, "port");
+            let tomlsupport.TomlLookup<int64> bad_l = tomlsupport.optional_integer(&doc, &root, "port");
             switch (bad_l) {
-                case toml.TomlLookup.Found(int64 value): { return false; }
-                case toml.TomlLookup.Missing: { return false; }
-                case toml.TomlLookup.Invalid(toml.TomlDiagnostic diag): {
-                    let string_owned text = toml.format_diagnostic(&diag);
+                case tomlsupport.TomlLookup.Found(int64 value): { return false; }
+                case tomlsupport.TomlLookup.Missing: { return false; }
+                case tomlsupport.TomlLookup.Invalid(tomlsupport.TomlDiagnostic diag): {
+                    let string_owned text = tomlsupport.format_diagnostic(&diag);
                     if (diag.path != "port" || text.length == 0) { return false; }
                 }
             }
-            let result.Result<toml.TomlSection, toml.TomlDiagnostic> server_r =
-                toml.require_table(&doc, &root, "server");
+            let result.Result<tomlsupport.TomlSection, tomlsupport.TomlDiagnostic> server_r =
+                tomlsupport.require_table(&doc, &root, "server");
             switch (server_r) {
-                case Result.Ok(toml.TomlSection server): {
-                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> tls_r =
-                        toml.require_table(&doc, &server, "tls");
+                case Result.Ok(tomlsupport.TomlSection server): {
+                    let result.Result<tomlsupport.TomlSection, tomlsupport.TomlDiagnostic> tls_r =
+                        tomlsupport.require_table(&doc, &server, "tls");
                     switch (tls_r) {
-                        case Result.Ok(toml.TomlSection tls): {
-                            let result.Result<bool, toml.TomlDiagnostic> enabled_r =
-                                toml.require_bool(&doc, &tls, "enabled");
+                        case Result.Ok(tomlsupport.TomlSection tls): {
+                            let result.Result<bool, tomlsupport.TomlDiagnostic> enabled_r =
+                                tomlsupport.require_bool(&doc, &tls, "enabled");
                             switch (enabled_r) {
                                 case Result.Ok(bool enabled): {
                                     if (!enabled) { return false; }
                                 }
-                                case Result.Err(toml.TomlDiagnostic diag): { return false; }
+                                case Result.Err(tomlsupport.TomlDiagnostic diag): { return false; }
                             }
                         }
-                        case Result.Err(toml.TomlDiagnostic diag): { return false; }
+                        case Result.Err(tomlsupport.TomlDiagnostic diag): { return false; }
                     }
-                    let result.Result<string, toml.TomlDiagnostic> missing_r =
-                        toml.require_string(&doc, &server, "absent");
+                    let result.Result<string, tomlsupport.TomlDiagnostic> missing_r =
+                        tomlsupport.require_string(&doc, &server, "absent");
                     switch (missing_r) {
                         case Result.Ok(string value): { return false; }
-                        case Result.Err(toml.TomlDiagnostic diag): {
-                            let string_owned text = toml.format_diagnostic(&diag);
+                        case Result.Err(tomlsupport.TomlDiagnostic diag): {
+                            let string_owned text = tomlsupport.format_diagnostic(&diag);
                             if (diag.path != "server.absent" || text.length == 0) {
                                 return false;
                             }
                         }
                     }
-                    let toml.TomlSection extra = toml.TomlSection { node: server.node, path: "" + "server" };
-                    let toml.TomlLookup<string> extra_l =
-                        toml.optional_string(&doc, &extra, "host");
+                    let tomlsupport.TomlSection extra = tomlsupport.TomlSection { node: server.node, path: "" + "server" };
+                    let tomlsupport.TomlLookup<string> extra_l =
+                        tomlsupport.optional_string(&doc, &extra, "host");
                     switch (extra_l) {
-                        case toml.TomlLookup.Found(string value): {
+                        case tomlsupport.TomlLookup.Found(string value): {
                             if (value != "localhost") { return false; }
                         }
-                        case toml.TomlLookup.Missing: { return false; }
-                        case toml.TomlLookup.Invalid(toml.TomlDiagnostic diag): { return false; }
+                        case tomlsupport.TomlLookup.Missing: { return false; }
+                        case tomlsupport.TomlLookup.Invalid(tomlsupport.TomlDiagnostic diag): { return false; }
                     }
                 }
-                case Result.Err(toml.TomlDiagnostic diag): { return false; }
+                case Result.Err(tomlsupport.TomlDiagnostic diag): { return false; }
             }
-            let result.Result<toml.TomlSection, toml.TomlDiagnostic> workers_r =
-                toml.require_array_of_tables(&doc, &root, "worker");
+            let result.Result<tomlsupport.TomlSection, tomlsupport.TomlDiagnostic> workers_r =
+                tomlsupport.require_array_of_tables(&doc, &root, "worker");
             switch (workers_r) {
-                case Result.Ok(toml.TomlSection workers): {
+                case Result.Ok(tomlsupport.TomlSection workers): {
                     if (doc.len(workers.node) != (2 as int32)) { return false; }
-                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> second =
-                        toml.element_table(&doc, &workers, 1);
+                    let result.Result<tomlsupport.TomlSection, tomlsupport.TomlDiagnostic> second =
+                        tomlsupport.element_table(&doc, &workers, 1);
                     switch (second) {
-                        case Result.Ok(toml.TomlSection worker): {
-                            let result.Result<string, toml.TomlDiagnostic> wname_r =
-                                toml.require_string(&doc, &worker, "name");
+                        case Result.Ok(tomlsupport.TomlSection worker): {
+                            let result.Result<string, tomlsupport.TomlDiagnostic> wname_r =
+                                tomlsupport.require_string(&doc, &worker, "name");
                             switch (wname_r) {
                                 case Result.Ok(string wname): {
                                     if (wname != "two") { return false; }
                                 }
-                                case Result.Err(toml.TomlDiagnostic diag): { return false; }
+                                case Result.Err(tomlsupport.TomlDiagnostic diag): { return false; }
                             }
                         }
-                        case Result.Err(toml.TomlDiagnostic diag): { return false; }
+                        case Result.Err(tomlsupport.TomlDiagnostic diag): { return false; }
                     }
                 }
-                case Result.Err(toml.TomlDiagnostic diag): { return false; }
+                case Result.Err(tomlsupport.TomlDiagnostic diag): { return false; }
             }
             if (round < 0) { return false; }
         }
-        case Result.Err(toml.TomlError error): { return false; }
+        case Result.Err(tomlsupport.TomlError error): { return false; }
     }
     return true;
 }

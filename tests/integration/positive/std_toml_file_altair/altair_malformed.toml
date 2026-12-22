@@ -1,0 +1,4 @@
+name = "broken"
+
+[package]
+port = [1, 2

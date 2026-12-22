@@ -2,7 +2,7 @@ import json;
 import result;
 import string;
 import time;
-import toml;
+import tomlsupport;
 
 // Serialization benchmark for the V2 Micro-Phase 2 modules.
 // Emits name/value pairs on separate lines so run_benchmark.py can record them.
@@ -224,14 +224,14 @@ int function measure_toml_parse(string src, int rounds) {
     var int ok = 0;
     var int r = 0;
     while (r < rounds) {
-        let result.Result<toml.TomlDocument, toml.TomlError> parsed = toml.parse(src);
+        let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> parsed = tomlsupport.parse(src);
         switch (parsed) {
-            case Result.Ok(toml.TomlDocument d): {
-                var toml.TomlDocument doc = d;
+            case Result.Ok(tomlsupport.TomlDocument d): {
+                var tomlsupport.TomlDocument doc = d;
                 sum = sum + (doc.node_count() as int64);
                 ok = ok + 1;
             }
-            case Result.Err(toml.TomlError e): { }
+            case Result.Err(tomlsupport.TomlError e): { }
         }
         r = r + 1;
     }
@@ -242,11 +242,11 @@ int function measure_toml_parse(string src, int rounds) {
     return 0;
 }
 
-int function measure_toml_serialize(borrow mut ptr toml.TomlDocument doc, int rounds) {
+int function measure_toml_serialize(borrow mut ptr tomlsupport.TomlDocument doc, int rounds) {
     var int64 sum = 0 as int64;
     var int r = 0;
     while (r < rounds) {
-        let string_owned out = toml.stringify(doc);
+        let string_owned out = tomlsupport.stringify(doc);
         sum = sum + (out.length as int64);
         r = r + 1;
     }
@@ -352,45 +352,45 @@ int function main() {
     let int unused_tman = measure_toml_parse(toml_manifest, 10);
     emit("toml_manifest_parse_ms", time.monotonic_ms() - t0);
 
-    let result.Result<toml.TomlDocument, toml.TomlError> tn = toml.parse(toml_nested);
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> tn = tomlsupport.parse(toml_nested);
     switch (tn) {
-        case Result.Ok(toml.TomlDocument d): {
-            var toml.TomlDocument doc = d;
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
             t0 = time.monotonic_ms();
             let int unused_t4 = measure_toml_serialize(&doc, 5);
             emit("toml_nested_stringify_ms", time.monotonic_ms() - t0);
         }
-        case Result.Err(toml.TomlError e): { emit("toml_nested_parse_error", 1); }
+        case Result.Err(tomlsupport.TomlError e): { emit("toml_nested_parse_error", 1); }
     }
-    let result.Result<toml.TomlDocument, toml.TomlError> tnum = toml.parse(toml_numeric);
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> tnum = tomlsupport.parse(toml_numeric);
     switch (tnum) {
-        case Result.Ok(toml.TomlDocument d): {
-            var toml.TomlDocument doc = d;
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
             t0 = time.monotonic_ms();
             let int unused_t5 = measure_toml_serialize(&doc, 5);
             emit("toml_numeric_stringify_ms", time.monotonic_ms() - t0);
         }
-        case Result.Err(toml.TomlError e): { emit("toml_numeric_parse_error", 1); }
+        case Result.Err(tomlsupport.TomlError e): { emit("toml_numeric_parse_error", 1); }
     }
-    let result.Result<toml.TomlDocument, toml.TomlError> tstr = toml.parse(toml_strings);
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> tstr = tomlsupport.parse(toml_strings);
     switch (tstr) {
-        case Result.Ok(toml.TomlDocument d): {
-            var toml.TomlDocument doc = d;
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
             t0 = time.monotonic_ms();
             let int unused_t6 = measure_toml_serialize(&doc, 5);
             emit("toml_strings_stringify_ms", time.monotonic_ms() - t0);
         }
-        case Result.Err(toml.TomlError e): { emit("toml_strings_parse_error", 1); }
+        case Result.Err(tomlsupport.TomlError e): { emit("toml_strings_parse_error", 1); }
     }
-    let result.Result<toml.TomlDocument, toml.TomlError> tman = toml.parse(toml_manifest);
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> tman = tomlsupport.parse(toml_manifest);
     switch (tman) {
-        case Result.Ok(toml.TomlDocument d): {
-            var toml.TomlDocument doc = d;
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
             t0 = time.monotonic_ms();
             let int unused_tman2 = measure_toml_serialize(&doc, 10);
             emit("toml_manifest_stringify_ms", time.monotonic_ms() - t0);
         }
-        case Result.Err(toml.TomlError e): { emit("toml_manifest_parse_error", 1); }
+        case Result.Err(tomlsupport.TomlError e): { emit("toml_manifest_parse_error", 1); }
     }
 
     print("benchmark_done");

@@ -1,0 +1,11 @@
+[package]
+name = "broken-demo"
+version = "0.1.0"
+
+[[target]]
+name = "broken-demo"
+kind = "script"
+entry = "src/main.nrqba"
+
+[dependencies]
+http = { optional = true }

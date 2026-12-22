@@ -1,34 +1,34 @@
 import result;
-import toml;
+import tomlsupport;
 
 bool function parses(string src) {
-    switch (toml.parse(src)) {
-        case Result.Ok(toml.TomlDocument d): { return true; }
-        case Result.Err(toml.TomlError e): { return false; }
+    switch (tomlsupport.parse(src)) {
+        case Result.Ok(tomlsupport.TomlDocument d): { return true; }
+        case Result.Err(tomlsupport.TomlError e): { return false; }
     }
 }
 
 bool function fails(string src) {
-    switch (toml.parse(src)) {
-        case Result.Ok(toml.TomlDocument d): { return false; }
-        case Result.Err(toml.TomlError e): { return true; }
+    switch (tomlsupport.parse(src)) {
+        case Result.Ok(tomlsupport.TomlDocument d): { return false; }
+        case Result.Err(tomlsupport.TomlError e): { return true; }
     }
 }
 
 bool function fails_at_depth(string src, int32 depth) {
-    switch (toml.parse_with_depth(src, depth)) {
-        case Result.Ok(toml.TomlDocument d): { return false; }
-        case Result.Err(toml.TomlError e): { return true; }
+    switch (tomlsupport.parse_with_depth(src, depth)) {
+        case Result.Ok(tomlsupport.TomlDocument d): { return false; }
+        case Result.Err(tomlsupport.TomlError e): { return true; }
     }
 }
 
 bool function value_matches(string src, string key, string expected) {
-    switch (toml.parse(src)) {
-        case Result.Ok(toml.TomlDocument d): {
-            var toml.TomlDocument doc = d;
+    switch (tomlsupport.parse(src)) {
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
             return doc.as_string(doc.get(doc.root(), key)) == expected;
         }
-        case Result.Err(toml.TomlError e): { return false; }
+        case Result.Err(tomlsupport.TomlError e): { return false; }
     }
     return false;
 }
