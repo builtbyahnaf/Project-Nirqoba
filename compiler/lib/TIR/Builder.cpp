@@ -7932,6 +7932,10 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         index.operand = index_val;
         index.result = element;
         function.add_operation(std::move(index));
+        // Indexing an owned buffer produced by an expression has no binding to
+        // release it, so the temporary base ends after the element read.
+        if (!denotes_existing_storage(base_expr))
+          release_owned_value(base_type, array, idx_expr.location(), function);
         return element;
       }
 
@@ -7951,6 +7955,10 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         read.arguments = {text, position};
         read.result = byte;
         function.add_operation(std::move(read));
+        // The byte is a plain char, so an owned text temporary used as the
+        // base is released once the byte has been read.
+        if (!denotes_existing_storage(base_expr))
+          release_owned_value(base_type, text, idx_expr.location(), function);
         return byte;
       }
 

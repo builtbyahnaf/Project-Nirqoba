@@ -1,0 +1,45 @@
+// Memory-model check: indexing an owned string or dynamic array that is a
+// temporary expression has no binding to release it, so the base ends after
+// the element read. Named receivers keep their buffer alive.
+import file;
+
+struct Holder {
+    string_owned text;
+    int n;
+}
+
+string_owned function make_text() { return "hi" + "-there"; }
+
+Holder function make_holder() {
+    return Holder { text: "hold" + "-text", n: 3 };
+}
+
+dynamic_array<int> function make_dyn() {
+    var d = memory.dynamic_array<int>();
+    memory.array_append(d, 7);
+    return d;
+}
+
+int function main() {
+    print(file.text_live_count());
+    print(make_text()[0] as int);
+    print(file.text_live_count());
+    print(("a" + "b")[0] as int);
+    print(file.text_live_count());
+    print((make_holder().text)[0] as int);
+    print(file.text_live_count());
+    print(memory.array_live_count());
+    print(make_dyn()[0]);
+    print(memory.array_live_count());
+    var kept = memory.dynamic_array<int>();
+    memory.array_append(kept, 1);
+    print(kept[0]);
+    print(memory.array_live_count());
+    {
+        var string_owned named = "named" + "-text";
+        print(named[0] as int);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    return 0;
+}
