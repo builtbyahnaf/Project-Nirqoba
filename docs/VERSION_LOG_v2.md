@@ -12,6 +12,55 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.055-beta
+
+### Summary of Changes (since `1.051-beta`)
+
+Release label `1.051-beta` -> `1.055-beta`. Project Nirqoba V2 Micro-Phase 14:
+explicit error propagation. The numeric CMake project version (`0.431.0`) is
+not changed by the release-label bump.
+
+#### Keyword and Semantics
+
+- **Chosen keyword:** `propagate` is a reserved keyword (`TokenKind::KwPropagate`) and a prefix unary expression (`propagate <operand>`). It was selected over `bubble`, `raise`, `try`, `pass`, `yield`, `unwrap` and verbose spellings because it states the typed early-return action without exception or panic connotation. The design record is `docs/propagation.md`.
+- **Result propagation:** `propagate expr` accepts a `Result<T, E>` from a call or binding. `Ok(payload)` yields `T`; `Err(error)` runs every live `defer`, automatic cleanup, user `Drop`, owned allocation release and CDMM region exit in LIFO order, then returns `Err` from the enclosing `Result`-returning function. A consumed binding's automatic cleanup is cancelled.
+- **Option propagation:** an `Option<T>` operand yields its `Some` payload and returns `Option.None` from an `Option`-returning function through the same full cleanup path. Cross-channel Result/Option propagation is rejected.
+- **Error conversion:** when the enclosing function's Result error type differs from the operand's, `propagate` selects the unique non-generic `impl Into<Target> for Source` with `function into()` returning `Target`. A missing conversion produces a focused diagnostic naming the required impl; two or more matching impls are diagnosed as ambiguous.
+- **Scopes and boundaries:** propagation always targets the enclosing function, including from nested blocks, loops, `match` arms and `attempt` groups. Inside an `attempt`, it leaves the function rather than resolving the attempt handler.
+- **Diagnostics:** clear errors cover non-Result/Option operands, wrong Result/Option return channels, missing and ambiguous conversions, non-call/non-binding operands, and use inside `comptime` functions. Generic functions clone and check `PropagateExpr` per instance.
+
+#### Compiler Architecture
+
+- **Frontend:** `Token.h`/`Token.cpp` reserve `KwPropagate`; `Parser.cpp` parses prefix propagation in `parse_unary`, rewrites operands in async/capture passes, and `AstPrinter.cpp` prints `propagate <operand>`; `Ast.h` adds `PropagateExpr` with an optional resolved conversion symbol.
+- **Sema:** `TypeChecker.cpp` adds `check_propagate` and `find_propagate_conversion`; `Type.h`/`Type.cpp` add `is_option()` and `option_value_type()`; propagation marks the binding consumed, validates return channel and conversion, and rejects compile-time use. `GenericInstantiation.cpp` clones `PropagateExpr` with its conversion symbol; `Comptime.cpp` reports a focused compile-time diagnostic.
+- **TIR:** `TirBuilder::lower_propagate` reads the variant tag, branches to success/failure, emits `emit_deferred_from(0, function)` on failure, projects the failure payload or absence, spills an error payload for an `Into` conversion call when needed, constructs `Err`/`None`, returns, and projects the success payload on the other edge.
+
+#### Compatibility
+
+Postfix `?` is unchanged: Result-only, call/binding-only, exact-error-type-only, with its existing cleanup and diagnostics. Existing `?` fixtures and parser expectations remain intact, and new regression fixtures prove `?` still rejects differing error types and `Option`. Migration guidance lives in `docs/propagation.md`: `call()?` may be written `propagate call()`; error conversion requires an explicit `Into<Target>` impl; `Option` propagation requires `propagate` in an `Option`-returning function.
+
+#### Ownership, Lifetime and CDMM Compatibility
+
+Failure lowering uses the same `emit_deferred_from(0, function)` path as `return`, so all lexical scopes, automatic cleanups, user destructors, owned arrays, owned text and CDMM region exits run before the early return. Tests verify defer LIFO order, destructor output, `file.text_live_count()` and `memory.array_live_count()` returning to zero on both success and failure paths, and rejection of reuse of a propagated binding. Linux/concurrency work and macOS were not modified.
+
+#### Tests and Documentation
+
+- **Unit tests:** added parser coverage for prefix precedence, binding/call operands and the preserved postfix `?` AST shape, plus a reserved-keyword rejection test. Unit suite: `853/853` passed.
+- **Integration and memory-model fixtures:** added 7 positive fixtures (`propagate_result_runtime`, `propagate_option_runtime`, `propagate_error_conversion`, `propagate_cleanup_ownership`, `propagate_generic`, `propagate_attempt_boundary`, `propagate_mixed_error_apis`), 9 negative fixtures (non-Result operand, wrong Result return, wrong Option return, missing conversion, ambiguous conversion, non-call/binding operand, `comptime` use, and two `?` regression cases), and 3 memory-model fixtures (`propagate_result_cleanup`, `propagate_option_cleanup`, `propagate_consumed_binding`). Full Windows integration and memory-model suite: `1,375` total, `1,373` passed, `0` failed, `2` skipped (pre-existing PGO toolchain fixtures).
+- **Documentation:** added `docs/propagation.md` with keyword evaluation, grammar, semantic rules, diagnostics, cleanup guarantees and `?` migration guidance; updated `docs/SYNTAX_GUIDELINES.md`, `docs/CODING_AGENTS.md`, `docs/LANGUAGE_BASELINE.md`, `lib/std/result.nrqba`, `TODO.md`, `README.md` and this log.
+
+#### Limitations
+
+- `propagate` is a reserved keyword; programs using it as an identifier must rename it.
+- Operand must be a call or binding, and a propagated binding is consumed.
+- Error conversion requires a unique non-generic `impl Into<Target> for Source` with a zero-argument `into()`; generic conversion impl templates and implicit conversions are not supported.
+- Result and Option propagation do not cross channels.
+- `propagate` is run-time only and is rejected in `comptime` functions and constant initializers.
+- `propagate` inside `attempt` targets the function; local recovery still uses `attempt`/`fallback`/`resolve`.
+- Only Windows x64 was validated; Linux, concurrency and macOS were not validated for this phase.
+
+---
+
 ## Version 1.051-beta
 
 ### Summary of Changes (since `1.047-beta`)
