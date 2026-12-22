@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "'?' propagates 'LowError' but the enclosing function returns errors of type 'HighError'"
+}

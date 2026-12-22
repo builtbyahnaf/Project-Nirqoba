@@ -1,0 +1,30 @@
+import result;
+
+// Postfix `?` keeps its exact-error-type rule even when an Into conversion
+// exists for the new explicit propagate form.
+
+struct LowError { int code; }
+struct HighError { int code; }
+
+interface Into<T> {
+    T function into();
+}
+
+impl Into<HighError> for LowError {
+    HighError function into() {
+        return HighError { code: self.code };
+    }
+}
+
+result.Result<int, LowError> function low(int value) {
+    return result.ok(value);
+}
+
+result.Result<int, HighError> function high(int value) {
+    let int scaled = low(value)?;
+    return result.ok(scaled);
+}
+
+int function main() {
+    return 0;
+}
