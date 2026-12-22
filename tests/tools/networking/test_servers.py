@@ -216,6 +216,26 @@ class Handler(socketserver.StreamRequestHandler):
             self.reply(302, "Found", [("Location", "/redirect-loop")], b"",
                        method)
             return
+        if path == "/header-echo":
+            echo_fields = [header("Authorization"), header("Cookie"),
+                           header("Host"), header("X-Keep")]
+            self.reply(200, "OK", [("Content-Type", "text/plain")],
+                       "|".join(echo_fields).encode("latin-1"), method)
+            return
+        if path == "/redirect-echo":
+            self.reply(302, "Found", [("Location", "/header-echo")], b"",
+                       method)
+            return
+        if path == "/redirect-cross":
+            self.reply(302, "Found",
+                       [("Location", "http://127.0.0.1:19181/header-echo")],
+                       b"", method)
+            return
+        if path == "/redirect-downgrade":
+            self.reply(302, "Found",
+                       [("Location", "http://127.0.0.1:19180/hello")], b"",
+                       method)
+            return
         if path == "/redirect-file":
             self.reply(302, "Found", [("Location", "file:///etc/passwd")],
                        b"", method)
@@ -402,6 +422,7 @@ def main() -> int:
     parser.add_argument("--ready-file", required=True)
     parser.add_argument("--cert-dir", default="")
     parser.add_argument("--http-port", type=int, default=19180)
+    parser.add_argument("--cross-port", type=int, default=19181)
     parser.add_argument("--https-port", type=int, default=19443)
     parser.add_argument("--wrong-host-port", type=int, default=19444)
     parser.add_argument("--expired-port", type=int, default=19445)
@@ -425,6 +446,7 @@ def main() -> int:
     servers = []
     try:
         servers.append(serve_http(args.http_port, None, None))
+        servers.append(serve_http(args.cross_port, None, None))
         servers.append(serve_http(args.https_port, args.cert_dir, "normal"))
         servers.append(serve_http(args.wrong_host_port, args.cert_dir, "wrong"))
         servers.append(serve_http(args.expired_port, args.cert_dir, "expired"))

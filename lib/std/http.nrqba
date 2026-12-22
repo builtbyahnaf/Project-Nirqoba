@@ -843,6 +843,9 @@ class NetChannel {
         }
         switch (got) {
             case Result.Ok(int count): {
+                if (count < 0 || count > max_bytes) {
+                    return result.err(HttpError.ProtocolError(1));
+                }
                 buffer.len = count;
                 return result.ok(buffer);
             }
@@ -1053,6 +1056,32 @@ result.Result<int64, HttpError> function request_body_length(
     return result.ok(0 as int64);
 }
 
+int function explicit_or_default_port(string scheme, int port) {
+    if (port > 0) { return port; }
+    if (to_lower(scheme) == "https") { return 443; }
+    return 80;
+}
+
+bool function same_origin(
+    string first_scheme,
+    string first_host,
+    int first_port,
+    string second_scheme,
+    string second_host,
+    int second_port
+) {
+    if (to_lower(first_scheme) != to_lower(second_scheme)) {
+        return false;
+    }
+    if (to_lower(first_host) != to_lower(second_host)) {
+        return false;
+    }
+    if (first_port != second_port) {
+        return false;
+    }
+    return true;
+}
+
 result.Result<string_owned, HttpError> function build_request_head(
     borrow ptr Request request,
     string method,
@@ -1064,6 +1093,14 @@ result.Result<string_owned, HttpError> function build_request_head(
     if (!path_is_safe_for_request(target_text)) {
         return result.err(HttpError.InvalidUrl(0));
     }
+    let bool cross_origin = !same_origin(
+        (*request).target.scheme,
+        (*request).target.host,
+        explicit_or_default_port((*request).target.scheme, (*request).target.port),
+        (*target).scheme,
+        (*target).host,
+        explicit_or_default_port((*target).scheme, (*target).port)
+    );
     var sb = string_builder.new();
     string_builder.append(sb, method);
     string_builder.append(sb, " ");
@@ -1087,27 +1124,32 @@ result.Result<string_owned, HttpError> function build_request_head(
         if (lower == "transfer-encoding") {
             return result.err(HttpError.Unsupported);
         }
-        if (lower == "host") {
-            if (has_host) { return result.err(HttpError.InvalidHeader); }
-            if (string.find(value, " ") >= 0 || string.find(value, "\t") >= 0 ||
-                value.length == 0) {
-                return result.err(HttpError.InvalidHeader);
+        let bool sensitive = lower == "authorization" ||
+            lower == "proxy-authorization" || lower == "cookie" ||
+            lower == "host";
+        if (!(cross_origin && sensitive)) {
+            if (lower == "host") {
+                if (has_host) { return result.err(HttpError.InvalidHeader); }
+                if (string.find(value, " ") >= 0 || string.find(value, "\t") >= 0 ||
+                    value.length == 0) {
+                    return result.err(HttpError.InvalidHeader);
+                }
+                has_host = true;
             }
-            has_host = true;
-        }
-        if (lower == "connection") { has_connection = true; }
-        if (lower == "content-length") {
-            if (has_content_length) { return result.err(HttpError.InvalidHeader); }
-            let int64 given = parse_content_length(value);
-            if (given < 0 || given != body_length) {
-                return result.err(HttpError.InvalidHeader);
+            if (lower == "connection") { has_connection = true; }
+            if (lower == "content-length") {
+                if (has_content_length) { return result.err(HttpError.InvalidHeader); }
+                let int64 given = parse_content_length(value);
+                if (given < 0 || given != body_length) {
+                    return result.err(HttpError.InvalidHeader);
+                }
+                has_content_length = true;
             }
-            has_content_length = true;
+            string_builder.append(sb, name);
+            string_builder.append(sb, ": ");
+            string_builder.append(sb, value);
+            string_builder.append(sb, "\r\n");
         }
-        string_builder.append(sb, name);
-        string_builder.append(sb, ": ");
-        string_builder.append(sb, value);
-        string_builder.append(sb, "\r\n");
         i = i + 1;
     }
     if (!has_host) {
@@ -1445,6 +1487,10 @@ public class HttpStream {
                                     stream.finish();
                                     return result.err(HttpError.RedirectScheme);
                                 }
+                                if (scheme == "https" && next_scheme == "http") {
+                                    stream.finish();
+                                    return result.err(HttpError.RedirectScheme);
+                                }
                                 let bool switch_to_get = redirect_status == 303 ||
                                     ((redirect_status == 301 ||
                                       redirect_status == 302) &&
@@ -1568,7 +1614,8 @@ public class HttpStream {
                 }
                 var int j = self.buffer_pos;
                 while (j < i - 1) {
-                    if ((self.buffer.items[j] as int) == 13) {
+                    if ((self.buffer.items[j] as int) == 13 ||
+                        (self.buffer.items[j] as int) == 0) {
                         return result.err(HttpError.ProtocolError(1));
                     }
                     j = j + 1;

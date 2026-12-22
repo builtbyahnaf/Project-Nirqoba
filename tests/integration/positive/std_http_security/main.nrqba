@@ -63,6 +63,39 @@ bool function expect_probe(
     return true;
 }
 
+string_owned function send_with_headers(
+    borrow ptr http.Client client,
+    string target
+) {
+    let result.Result<http.Request, http.HttpError> made =
+        http.request_create("GET", target);
+    switch (made) {
+        case Result.Ok(http.Request req): {
+            var http.Request request = req;
+            let result.Result<bool, http.HttpError> h1 =
+                request.set_header("Authorization", "Bearer token");
+            let result.Result<bool, http.HttpError> h2 =
+                request.set_header("Cookie", "sid=secret");
+            let result.Result<bool, http.HttpError> h3 =
+                request.set_header("Host", "127.0.0.1:19180");
+            let result.Result<bool, http.HttpError> h4 =
+                request.set_header("X-Keep", "keep");
+            let result.Result<http.Response, http.HttpError> sent =
+                client.send(&request);
+            switch (sent) {
+                case Result.Ok(http.Response response): {
+                    return response.text();
+                }
+                case Result.Err(http.HttpError e): {
+                    return "" + "err:" + http.error_name(e);
+                }
+            }
+        }
+        case Result.Err(http.HttpError e): { return "" + "create_err"; }
+    }
+    return "" + "unreachable";
+}
+
 int function main() {
     var bool ok = true;
     var http.Client client = http.Client.create();
@@ -132,6 +165,24 @@ int function main() {
             }
         }
         case Result.Err(http.HttpError e): { print("fail: request create"); ok = false; }
+    }
+
+    // Redirects retain sensitive headers only on the same origin.
+    let string_owned same_origin = send_with_headers(
+        &client, "http://127.0.0.1:19180/redirect-echo"
+    );
+    if (same_origin != "Bearer token|sid=secret|127.0.0.1:19180|keep") {
+        print("fail: same-origin redirect headers");
+        print(same_origin);
+        ok = false;
+    }
+    let string_owned cross_origin = send_with_headers(
+        &client, "http://127.0.0.1:19180/redirect-cross"
+    );
+    if (cross_origin != "||127.0.0.1:19181|keep") {
+        print("fail: cross-origin redirect headers");
+        print(cross_origin);
+        ok = false;
     }
 
     if (!ok) { return 1; }

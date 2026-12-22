@@ -133,6 +133,28 @@ int function run_https_tests(borrow ptr http.Client client) {
         }
     }
 
+    // HTTPS downgrade redirects are rejected instead of followed in clear text.
+    let result.Result<http.Request, http.HttpError> downgrade_req =
+        http.request_create("GET", "https://localhost:19443/redirect-downgrade");
+    switch (downgrade_req) {
+        case Result.Ok(http.Request req): {
+            let result.Result<http.Response, http.HttpError> sent = client.send(&req);
+            switch (sent) {
+                case Result.Ok(http.Response r): {
+                    print("fail: accepted https downgrade redirect"); ok = false;
+                }
+                case Result.Err(http.HttpError e): {
+                    if (http.error_name(e) != "redirect_scheme") {
+                        print("fail: https downgrade error name");
+                        print(http.error_name(e));
+                        ok = false;
+                    }
+                }
+            }
+        }
+        case Result.Err(http.HttpError e): { print("fail: https downgrade create"); ok = false; }
+    }
+
     // Verified HTTPS chunked response, redirect and 404.
     let result.Result<http.Response, http.HttpError> chunked =
         send_req(client, "GET", "https://localhost:19443/chunked", "", "", "");
