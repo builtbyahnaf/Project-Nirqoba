@@ -539,6 +539,388 @@ class TypeChecker::ComptimeEvaluator {
                 "'");
   }
 
+  // -- pattern matching -----------------------------------------------------
+
+  Type pattern_binding_type(const PatternBinding& binding,
+                            const Type& fallback) {
+    if (binding.type.is_valid()) {
+      const Type resolved = checker_.resolve_aggregate_type(binding.type);
+      if (resolved.is_valid()) return resolved;
+    }
+    return fallback;
+  }
+
+  bool bind_pattern_value(const Pattern& pattern, const Value& subject,
+                          std::unordered_map<std::string, Value>& bindings) {
+    const std::string& name = pattern.binding.name;
+    if (name.empty() || name == "_") return true;
+    Value bound = subject;
+    const Type declared = pattern_binding_type(pattern.binding, subject.type);
+    if (declared.is_valid()) {
+      if (!assignable(declared, subject.type) && subject.type.is_valid() &&
+          !declared.is_readonly_reference())
+        return false;
+      bound.type = declared;
+    }
+    bindings[name] = bound;
+    return true;
+  }
+
+  bool literal_matches(const Pattern& pattern, const Value& subject) {
+    const FoldedConstant& value = subject.constant;
+    switch (pattern.literal_kind) {
+      case PatternLiteralKind::Integer:
+        return value.kind == FoldedConstant::Kind::Int &&
+               value.int_value == pattern.int_value;
+      case PatternLiteralKind::Float:
+        return value.kind == FoldedConstant::Kind::Float &&
+               value.float_value == pattern.float_value;
+      case PatternLiteralKind::Char:
+        if (value.kind == FoldedConstant::Kind::Char)
+          return static_cast<long long>(value.char_value) == pattern.int_value;
+        return value.kind == FoldedConstant::Kind::Int &&
+               value.int_value == pattern.int_value;
+      case PatternLiteralKind::Bool:
+        return value.kind == FoldedConstant::Kind::Bool &&
+               value.bool_value == pattern.bool_value;
+      case PatternLiteralKind::String:
+        return value.kind == FoldedConstant::Kind::String &&
+               value.string_value == pattern.string_value;
+      case PatternLiteralKind::EnumVariant:
+        if (value.kind == FoldedConstant::Kind::Int)
+          return value.int_value == pattern.resolved_enum_value;
+        return value.kind == FoldedConstant::Kind::EnumVariant &&
+               value.variant_name == pattern.enum_variant_name;
+      case PatternLiteralKind::AdtUnitVariant:
+        return value.kind == FoldedConstant::Kind::EnumVariant &&
+               (pattern.resolved_adt_tag < 0 ||
+                value.variant_tag == pattern.resolved_adt_tag);
+      case PatternLiteralKind::None: {
+        // Before semantic analysis fills the literal fields (a comptime call
+        // folded ahead of body checking), fall back to the source expression.
+        if (!pattern.literal_expr) return true;
+        Value label;
+        if (!eval_expr(*pattern.literal_expr, subject.type, label)) {
+          error_.clear();
+          return false;
+        }
+        return deep_equal(label.constant, value);
+      }
+    }
+    return true;
+  }
+
+  bool read_range_endpoint(const Pattern* endpoint, long long& value) {
+    if (endpoint == nullptr) return false;
+    if (endpoint->kind == PatternKind::Literal) {
+      if (endpoint->literal_kind == PatternLiteralKind::Integer ||
+          endpoint->literal_kind == PatternLiteralKind::Char) {
+        value = endpoint->int_value;
+        return true;
+      }
+      if (endpoint->literal_kind == PatternLiteralKind::None &&
+          endpoint->literal_expr) {
+        Value folded;
+        if (eval_expr(*endpoint->literal_expr, Type::int_type(), folded)) {
+          if (folded.constant.kind == FoldedConstant::Kind::Int) {
+            value = folded.constant.int_value;
+            return true;
+          }
+          if (folded.constant.kind == FoldedConstant::Kind::Char) {
+            value = static_cast<long long>(folded.constant.char_value);
+            return true;
+          }
+        }
+        error_.clear();
+      }
+      return false;
+    }
+    if (endpoint->kind == PatternKind::Binding &&
+        !endpoint->binding.name.empty()) {
+      if (const ConstInfo* info = checker_.find_const(endpoint->binding.name)) {
+        if (info->value.kind == FoldedConstant::Kind::Int) {
+          value = info->value.int_value;
+          return true;
+        }
+        if (info->value.kind == FoldedConstant::Kind::Char) {
+          value = static_cast<long long>(info->value.char_value);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  bool resolve_enum_pattern_value(const Pattern& pattern,
+                                  const Type& subject_type,
+                                  long long& value) {
+    if (pattern.resolved_enum_value != 0) {
+      value = pattern.resolved_enum_value;
+      return true;
+    }
+    std::string enum_name = pattern.enum_type_name;
+    if (enum_name.empty()) enum_name = pattern.pattern_enum_name;
+    if (enum_name.empty() && subject_type.is_enum())
+      enum_name = subject_type.enum_name();
+    const std::string variant_name =
+        !pattern.enum_variant_name.empty() ? pattern.enum_variant_name
+                                           : pattern.pattern_variant_name;
+    if (const EnumInfo* info = checker_.find_enum(enum_name)) {
+      for (const auto& variant : info->variants) {
+        if (variant.first == variant_name) {
+          value = variant.second;
+          return true;
+        }
+      }
+    }
+    value = pattern.resolved_enum_value;
+    return false;
+  }
+
+  bool match_pattern(const Pattern& pattern, const Value& subject,
+                     std::unordered_map<std::string, Value>& bindings) {
+    if (!charge_step()) return false;
+    switch (pattern.kind) {
+      case PatternKind::Wildcard:
+      case PatternKind::Rest:
+        return true;
+      case PatternKind::Binding: {
+        if (pattern.subpattern &&
+            !match_pattern(*pattern.subpattern, subject, bindings))
+          return false;
+        return bind_pattern_value(pattern, subject, bindings);
+      }
+      case PatternKind::Literal:
+        return literal_matches(pattern, subject);
+      case PatternKind::Range: {
+        long long value = 0;
+        if (subject.constant.kind == FoldedConstant::Kind::Int) {
+          value = subject.constant.int_value;
+        } else if (subject.constant.kind == FoldedConstant::Kind::Char) {
+          value = static_cast<long long>(subject.constant.char_value);
+        } else {
+          return false;
+        }
+        long long low = pattern.range_low;
+        long long high = pattern.range_high;
+        long long endpoint_value = 0;
+        if (pattern.range_lower &&
+            read_range_endpoint(pattern.range_lower.get(), endpoint_value))
+          low = endpoint_value;
+        if (pattern.range_upper &&
+            read_range_endpoint(pattern.range_upper.get(), endpoint_value))
+          high = endpoint_value;
+        if (value < low) return false;
+        return pattern.range_inclusive ? value <= high : value < high;
+      }
+      case PatternKind::Or: {
+        for (const auto& alternative : pattern.elements) {
+          if (!alternative) return true;
+          std::unordered_map<std::string, Value> alternative_bindings;
+          if (match_pattern(*alternative, subject, alternative_bindings)) {
+            for (auto& entry : alternative_bindings)
+              bindings[entry.first] = std::move(entry.second);
+            return true;
+          }
+        }
+        return false;
+      }
+      case PatternKind::Variant: {
+        if (subject.constant.kind == FoldedConstant::Kind::Int) {
+          long long enum_value = 0;
+          resolve_enum_pattern_value(pattern, subject.type, enum_value);
+          return subject.constant.int_value == enum_value;
+        }
+        if (subject.constant.kind != FoldedConstant::Kind::EnumVariant)
+          return false;
+        const FoldedConstant& value = subject.constant;
+        const bool tag_matches =
+            pattern.resolved_adt_tag >= 0
+                ? value.variant_tag == pattern.resolved_adt_tag
+                : value.variant_name == pattern.pattern_variant_name;
+        if (!tag_matches) return false;
+        std::vector<Type> payload_types;
+        if (subject.type.is_adt()) {
+          for (const AdtVariant& variant : subject.type.adt_variants()) {
+            const bool same = pattern.resolved_adt_tag >= 0
+                                  ? variant.tag == pattern.resolved_adt_tag
+                                  : variant.name == pattern.pattern_variant_name;
+            if (!same) continue;
+            payload_types = variant.payload_types;
+            break;
+          }
+        }
+        std::size_t payload_index = 0;
+        for (const auto& element : pattern.elements) {
+          if (!element) {
+            ++payload_index;
+            continue;
+          }
+          if (element->kind == PatternKind::Rest) {
+            const std::size_t remaining = pattern.elements.size() - payload_index - 1;
+            if (value.elements.size() < payload_index + remaining) return false;
+            payload_index = value.elements.size() - remaining;
+            continue;
+          }
+          const std::size_t index =
+              element->resolved_field_index >= 0
+                  ? static_cast<std::size_t>(element->resolved_field_index)
+                  : payload_index;
+          if (index >= value.elements.size()) return false;
+          Value payload;
+          payload.constant = value.elements[index];
+          if (index < payload_types.size())
+            payload.type = checker_.resolve_aggregate_type(payload_types[index]);
+          if (!match_pattern(*element, payload, bindings)) return false;
+          ++payload_index;
+        }
+        return true;
+      }
+      case PatternKind::Struct: {
+        if (subject.constant.kind != FoldedConstant::Kind::Struct)
+          return false;
+        if (!pattern.struct_name.empty() && subject.type.is_struct() &&
+            !subject.type.struct_name().empty() &&
+            pattern.struct_name != subject.type.struct_name() &&
+            pattern.struct_name != subject.constant.type_name)
+          return false;
+        const auto& subject_fields = subject.type.is_struct()
+                                         ? subject.type.struct_fields()
+                                         : std::vector<std::pair<std::string, Type>>{};
+        for (const PatternField& field : pattern.fields) {
+          std::size_t index = field.field_index >= 0
+                                  ? static_cast<std::size_t>(field.field_index)
+                                  : subject_fields.size();
+          if (index == subject_fields.size()) {
+            for (std::size_t i = 0; i < subject_fields.size(); ++i) {
+              if (subject_fields[i].first == field.name) {
+                index = i;
+                break;
+              }
+            }
+          }
+          if (index >= subject.constant.elements.size()) return false;
+          Value field_value;
+          field_value.constant = subject.constant.elements[index];
+          if (index < subject_fields.size())
+            field_value.type =
+                checker_.resolve_aggregate_type(subject_fields[index].second);
+          if (field.pattern &&
+              !match_pattern(*field.pattern, field_value, bindings))
+            return false;
+        }
+        return true;
+      }
+      case PatternKind::Tuple: {
+        if (subject.constant.kind != FoldedConstant::Kind::Tuple) return false;
+        const auto& tuple_types = subject.type.is_tuple()
+                                      ? subject.type.tuple_elements()
+                                      : std::vector<Type>{};
+        if (pattern.elements.size() != subject.constant.elements.size())
+          return false;
+        for (std::size_t i = 0; i < pattern.elements.size(); ++i) {
+          if (!pattern.elements[i]) continue;
+          Value element;
+          element.constant = subject.constant.elements[i];
+          if (i < tuple_types.size())
+            element.type = checker_.resolve_aggregate_type(tuple_types[i]);
+          if (!match_pattern(*pattern.elements[i], element, bindings))
+            return false;
+        }
+        return true;
+      }
+      case PatternKind::Array: {
+        if (subject.constant.kind != FoldedConstant::Kind::Array) return false;
+        const Type element_type =
+            subject.type.is_array()
+                ? checker_.resolve_aggregate_type(subject.type.element_type())
+                : Type{};
+        const std::size_t length = subject.constant.elements.size();
+        std::size_t rest_position = pattern.elements.size();
+        for (std::size_t i = 0; i < pattern.elements.size(); ++i) {
+          if (pattern.elements[i] &&
+              pattern.elements[i]->kind == PatternKind::Rest) {
+            rest_position = i;
+            break;
+          }
+        }
+        if (rest_position == pattern.elements.size()) {
+          if (pattern.elements.size() != length) return false;
+          for (std::size_t i = 0; i < pattern.elements.size(); ++i) {
+            if (!pattern.elements[i]) continue;
+            Value element;
+            element.type = element_type;
+            element.constant = subject.constant.elements[i];
+            if (!match_pattern(*pattern.elements[i], element, bindings))
+              return false;
+          }
+          return true;
+        }
+        const std::size_t fixed = pattern.elements.size() - 1;
+        if (length < fixed) return false;
+        for (std::size_t i = 0; i < pattern.elements.size(); ++i) {
+          if (i == rest_position) continue;
+          const std::size_t target =
+              i < rest_position
+                  ? i
+                  : length - (pattern.elements.size() - rest_position - 1) +
+                        (i - rest_position - 1);
+          Value element;
+          element.type = element_type;
+          element.constant = subject.constant.elements[target];
+          if (!match_pattern(*pattern.elements[i], element, bindings))
+            return false;
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool eval_is_test(const IsExpr& test, bool& matched,
+                    std::unordered_map<std::string, Value>& bindings) {
+    Value subject;
+    if (!eval_expr(test.subject(), Type{}, subject)) return false;
+    bindings.clear();
+    if (test.pattern() != nullptr) {
+      matched = match_pattern(*test.pattern(), subject, bindings);
+      return true;
+    }
+    if (subject.constant.kind == FoldedConstant::Kind::EnumVariant) {
+      matched = test.resolved_tag() >= 0
+                    ? subject.constant.variant_tag == test.resolved_tag()
+                    : subject.constant.variant_name == test.variant_name();
+    } else if (subject.constant.kind == FoldedConstant::Kind::Int) {
+      matched = test.resolved_tag() >= 0
+                    ? subject.constant.int_value == test.resolved_tag()
+                    : false;
+    } else {
+      matched = false;
+    }
+    if (matched) {
+      const auto& names = test.bindings();
+      for (std::size_t i = 0; i < names.size(); ++i) {
+        const SwitchPatternBinding& binding = names[i];
+        if (binding.name.empty() || binding.name == "_") continue;
+        if (i >= subject.constant.elements.size()) continue;
+        Value payload;
+        payload.constant = subject.constant.elements[i];
+        bindings[binding.name] = payload;
+      }
+    }
+    return true;
+  }
+
+  bool declare_pattern_bindings(
+      const std::unordered_map<std::string, Value>& bindings,
+      bool assignable_flag) {
+    for (const auto& entry : bindings) {
+      if (!declare_local(entry.first, entry.second, assignable_flag))
+        return false;
+    }
+    return true;
+  }
+
   // -- expression evaluation ------------------------------------------------
 
   bool eval_expr(const Expr& expr, const Type& expected, Value& out) {
@@ -908,6 +1290,56 @@ class TypeChecker::ComptimeEvaluator {
                                 expected, out);
       case Expr::Kind::Call:
         return eval_call(static_cast<const CallExpr&>(expr), expected, out);
+      case Expr::Kind::Match: {
+        const auto& match = static_cast<const MatchExpr&>(expr);
+        Value subject;
+        if (!eval_expr(match.subject(), Type{}, subject)) return false;
+        for (const MatchArm& arm : match.arms()) {
+          std::unordered_map<std::string, Value> bindings;
+          const bool matched =
+              arm.pattern ? match_pattern(*arm.pattern, subject, bindings)
+                          : true;
+          if (!matched) continue;
+          scopes_.emplace_back();
+          if (!declare_pattern_bindings(bindings, false)) {
+            scopes_.pop_back();
+            return false;
+          }
+          if (arm.guard) {
+            bool guard_ok = false;
+            if (!eval_condition(*arm.guard, guard_ok)) {
+              scopes_.pop_back();
+              return false;
+            }
+            if (!guard_ok) {
+              scopes_.pop_back();
+              continue;
+            }
+          }
+          Value result;
+          const bool ok = arm.body && eval_expr(*arm.body, expected, result);
+          scopes_.pop_back();
+          if (!ok) {
+            if (!arm.body) fail("a 'match' arm has no body");
+            return false;
+          }
+          out = std::move(result);
+          return true;
+        }
+        return fail("'match' at compile time found no arm that matches the "
+                    "subject");
+      }
+      case Expr::Kind::Is: {
+        bool matched = false;
+        std::unordered_map<std::string, Value> bindings;
+        if (!eval_is_test(static_cast<const IsExpr&>(expr), matched, bindings))
+          return false;
+        out = Value{};
+        out.type = Type::bool_type();
+        out.constant.kind = FoldedConstant::Kind::Bool;
+        out.constant.bool_value = matched;
+        return true;
+      }
       default:
         return fail("this expression is not supported in compile-time "
                     "evaluation");
@@ -1371,6 +1803,30 @@ class TypeChecker::ComptimeEvaluator {
       }
       case Stmt::Kind::If: {
         const auto& branch = static_cast<const IfStmt&>(statement);
+        if (branch.condition().kind() == Expr::Kind::Is) {
+          bool matched = false;
+          std::unordered_map<std::string, Value> bindings;
+          if (!eval_is_test(static_cast<const IsExpr&>(branch.condition()),
+                            matched, bindings))
+            return false;
+          if (matched) {
+            scopes_.emplace_back();
+            if (!declare_pattern_bindings(bindings, false)) {
+              scopes_.pop_back();
+              return false;
+            }
+            const bool ok = exec_block(branch.then_branch(), flow);
+            scopes_.pop_back();
+            return ok;
+          }
+          if (branch.has_else()) {
+            if (branch.else_branch()->kind() == Stmt::Kind::Block)
+              return exec_block(
+                  static_cast<const BlockStmt&>(*branch.else_branch()), flow);
+            return exec_statement(*branch.else_branch(), flow);
+          }
+          return true;
+        }
         bool condition = false;
         if (!eval_condition(branch.condition(), condition)) return false;
         if (condition) return exec_block(branch.then_branch(), flow);
@@ -1523,6 +1979,110 @@ class TypeChecker::ComptimeEvaluator {
         }
         --loop_depth_;
         return ok;
+      }
+      case Stmt::Kind::Destructuring: {
+        const auto& dest = static_cast<const DestructuringStmt&>(statement);
+        Value value;
+        if (!eval_expr(dest.value(), Type{}, value)) return false;
+        if (dest.pattern_ptr() != nullptr) {
+          std::unordered_map<std::string, Value> bindings;
+          if (!match_pattern(*dest.pattern_ptr(), value, bindings))
+            return fail("destructuring pattern does not match the "
+                        "compile-time value");
+          return declare_pattern_bindings(
+              bindings, dest.binding() == BindingKind::Var);
+        }
+        if (dest.names().size() > value.constant.elements.size())
+          return fail("destructuring has more names than the compile-time "
+                      "value has elements");
+        for (std::size_t i = 0; i < dest.names().size(); ++i) {
+          Value element;
+          element.constant = value.constant.elements[i];
+          if (value.type.is_tuple() && i < value.type.tuple_elements().size())
+            element.type =
+                checker_.resolve_aggregate_type(value.type.tuple_elements()[i]);
+          else if (value.type.is_array())
+            element.type =
+                checker_.resolve_aggregate_type(value.type.element_type());
+          if (!declare_local(dest.names()[i], element,
+                             dest.binding() == BindingKind::Var))
+            return false;
+        }
+        return true;
+      }
+      case Stmt::Kind::Match: {
+        const auto& match = static_cast<const MatchStmt&>(statement);
+        Value subject;
+        if (!eval_expr(match.subject(), Type{}, subject)) return false;
+        for (const MatchStmtArm& arm : match.arms()) {
+          std::unordered_map<std::string, Value> bindings;
+          const bool matched =
+              arm.pattern ? match_pattern(*arm.pattern, subject, bindings)
+                          : true;
+          if (!matched) continue;
+          scopes_.emplace_back();
+          if (!declare_pattern_bindings(bindings, false)) {
+            scopes_.pop_back();
+            return false;
+          }
+          if (arm.guard) {
+            bool guard_ok = false;
+            if (!eval_condition(*arm.guard, guard_ok)) {
+              scopes_.pop_back();
+              return false;
+            }
+            if (!guard_ok) {
+              scopes_.pop_back();
+              continue;
+            }
+          }
+          bool ok = true;
+          if (arm.body) ok = exec_block(*arm.body, flow);
+          scopes_.pop_back();
+          return ok;
+        }
+        return fail("'match' statement at compile time found no arm that "
+                    "matches the subject");
+      }
+      case Stmt::Kind::Switch: {
+        const auto& sw = static_cast<const SwitchStmt&>(statement);
+        Value subject;
+        if (!eval_expr(sw.subject(), Type{}, subject)) return false;
+        for (const SwitchCase& arm : sw.cases()) {
+          std::unordered_map<std::string, Value> bindings;
+          bool matched = false;
+          if (arm.pattern) {
+            matched = match_pattern(*arm.pattern, subject, bindings);
+          } else if (arm.is_default || !arm.label) {
+            matched = true;
+          } else {
+            Value label;
+            if (!eval_expr(*arm.label, Type{}, label)) return false;
+            matched = deep_equal(label.constant, subject.constant);
+          }
+          if (!matched) continue;
+          scopes_.emplace_back();
+          if (!declare_pattern_bindings(bindings, false)) {
+            scopes_.pop_back();
+            return false;
+          }
+          if (arm.guard) {
+            bool guard_ok = false;
+            if (!eval_condition(*arm.guard, guard_ok)) {
+              scopes_.pop_back();
+              return false;
+            }
+            if (!guard_ok) {
+              scopes_.pop_back();
+              continue;
+            }
+          }
+          bool ok = true;
+          if (arm.body) ok = exec_block(*arm.body, flow);
+          scopes_.pop_back();
+          return ok;
+        }
+        return true;
       }
       case Stmt::Kind::Break: {
         if (loop_depth_ == 0) return fail("'break' outside a loop");
