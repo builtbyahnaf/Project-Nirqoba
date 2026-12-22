@@ -149,7 +149,7 @@ void function bw_write(
     var uint32 buffer = (*writer).buffer | placed;
     var int count = (*writer).count + nbits;
     while (count >= 8) {
-        list.list_push<uint8>(&(*out), (buffer & (255 as uint32)) as uint8);
+        list_push<uint8>(&(*out), (buffer & (255 as uint32)) as uint8);
         buffer = buffer >> (8 as uint32);
         count = count - 8;
     }
@@ -171,7 +171,7 @@ void function bw_flush(
     borrow mut ptr list.List<uint8> out
 ) {
     if ((*writer).count > 0) {
-        list.list_push<uint8>(&(*out), ((*writer).buffer & (255 as uint32)) as uint8);
+        list_push<uint8>(&(*out), ((*writer).buffer & (255 as uint32)) as uint8);
         (*writer).buffer = 0 as uint32;
         (*writer).count = 0;
     }
@@ -237,7 +237,7 @@ bool function inflate_push(
     if (((*out).len as int64) >= max_output) {
         return false;
     }
-    list.list_push<uint8>(out, value);
+    list_push<uint8>(out, value);
     return true;
 }
 
@@ -412,26 +412,26 @@ bool function build_huffman_table(
         }
         len_index = len_index + 1;
     }
-    var list.List<int> offsets = list.list_new<int>(17);
+    var list.List<int> offsets = list_new<int>(17);
     var int k = 0;
     while (k < 17) {
-        list.list_push<int>(&offsets, 0);
+        list_push<int>(&offsets, 0);
         k = k + 1;
     }
     k = 1;
     while (k <= 15) {
-        let int next_offset = list.list_get<int>(&offsets, k) +
+        let int next_offset = list_get<int>(&offsets, k) +
                               (*counts).items[k];
-        list.list_set<int>(&offsets, k + 1, next_offset);
+        list_set<int>(&offsets, k + 1, next_offset);
         k = k + 1;
     }
     i = 0;
     while (i < count) {
         let int len = (*lengths).items[i];
         if (len > 0) {
-            let int position = list.list_get<int>(&offsets, len);
+            let int position = list_get<int>(&offsets, len);
             (*symbols).items[position] = i;
-            list.list_set<int>(&offsets, len, position + 1);
+            list_set<int>(&offsets, len, position + 1);
         }
         i = i + 1;
     }
@@ -518,17 +518,17 @@ int function append_match(
     while (i < length) {
         let int source = (*out).len - distance;
         let uint8 value = (*out).items[source];
-        list.list_push<uint8>(out, value);
+        list_push<uint8>(out, value);
         i = i + 1;
     }
     return 0;
 }
 
 list.List<int> function int_zeros(int count) {
-    var list.List<int> out = list.list_new<int>(count);
+    var list.List<int> out = list_new<int>(count);
     var int i = 0;
     while (i < count) {
-        list.list_push<int>(&out, 0);
+        list_push<int>(&out, 0);
         i = i + 1;
     }
     return out;
@@ -612,7 +612,7 @@ int function read_dynamic_lengths(
         if ((*reader).failed) {
             return ERR_TRUNCATED;
         }
-        list.list_set<int>(&code_lengths, code_length_order(i), len);
+        list_set<int>(&code_lengths, code_length_order(i), len);
         i = i + 1;
     }
     var list.List<int> code_counts = int_zeros(16);
@@ -698,7 +698,7 @@ int function inflate_dynamic_block(
     if (read_error != 0) {
         return read_error;
     }
-    if (list.list_get<int>(&lengths, 256) == 0) {
+    if (list_get<int>(&lengths, 256) == 0) {
         return ERR_MALFORMED;
     }
 
@@ -706,14 +706,14 @@ int function inflate_dynamic_block(
     var list.List<int> distance_lengths = int_zeros(distance_count);
     var int i = 0;
     while (i < literal_count) {
-        list.list_set<int>(&literal_lengths, i,
-                           list.list_get<int>(&lengths, i));
+        list_set<int>(&literal_lengths, i,
+                           list_get<int>(&lengths, i));
         i = i + 1;
     }
     i = 0;
     while (i < distance_count) {
-        list.list_set<int>(&distance_lengths, i,
-                           list.list_get<int>(&lengths, literal_count + i));
+        list_set<int>(&distance_lengths, i,
+                           list_get<int>(&lengths, literal_count + i));
         i = i + 1;
     }
     var list.List<int> literal_counts = int_zeros(16);
@@ -825,7 +825,7 @@ int function inflate_core(
                 if (reader.failed) {
                     return ERR_TRUNCATED;
                 }
-                list.list_push<uint8>(out, value as uint8);
+                list_push<uint8>(out, value as uint8);
                 i = i + 1;
             }
         } else if (block_type == (1 as uint32)) {
@@ -865,7 +865,7 @@ public result.Result<list.List<uint8>, int> function inflate_with_limit(
     if (max_output_bytes < 0) {
         return result.err(ERR_INVALID_ARGUMENT);
     }
-    var list.List<uint8> out = list.list_new<uint8>((*input).len * 2 + 16);
+    var list.List<uint8> out = list_new<uint8>((*input).len * 2 + 16);
     var int consumed = 0;
     let int error = inflate_core(input, 0, max_output_bytes, &out, &consumed);
     if (error != 0) {
@@ -947,13 +947,13 @@ list.List<uint8> function deflate_stored(
     borrow ptr list.List<uint8> input
 ) {
     let int total = (*input).len;
-    var list.List<uint8> out = list.list_new<uint8>(total + 16);
+    var list.List<uint8> out = list_new<uint8>(total + 16);
     if (total == 0) {
-        list.list_push<uint8>(&out, 1 as uint8);
-        list.list_push<uint8>(&out, 0 as uint8);
-        list.list_push<uint8>(&out, 0 as uint8);
-        list.list_push<uint8>(&out, 255 as uint8);
-        list.list_push<uint8>(&out, 255 as uint8);
+        list_push<uint8>(&out, 1 as uint8);
+        list_push<uint8>(&out, 0 as uint8);
+        list_push<uint8>(&out, 0 as uint8);
+        list_push<uint8>(&out, 255 as uint8);
+        list_push<uint8>(&out, 255 as uint8);
         return out;
     }
     var int pos = 0;
@@ -963,15 +963,15 @@ list.List<uint8> function deflate_stored(
             chunk = 65535;
         }
         let bool final_block = pos + chunk >= total;
-        list.list_push<uint8>(&out, final_block ? (1 as uint8) : (0 as uint8));
-        list.list_push<uint8>(&out, (chunk & 255) as uint8);
-        list.list_push<uint8>(&out, ((chunk >> 8) & 255) as uint8);
+        list_push<uint8>(&out, final_block ? (1 as uint8) : (0 as uint8));
+        list_push<uint8>(&out, (chunk & 255) as uint8);
+        list_push<uint8>(&out, ((chunk >> 8) & 255) as uint8);
         let int invert = chunk ^ 0xFFFF;
-        list.list_push<uint8>(&out, (invert & 255) as uint8);
-        list.list_push<uint8>(&out, ((invert >> 8) & 255) as uint8);
+        list_push<uint8>(&out, (invert & 255) as uint8);
+        list_push<uint8>(&out, ((invert >> 8) & 255) as uint8);
         var int i = 0;
         while (i < chunk) {
-            list.list_push<uint8>(&out, (*input).items[pos + i]);
+            list_push<uint8>(&out, (*input).items[pos + i]);
             i = i + 1;
         }
         pos = pos + chunk;
@@ -987,7 +987,7 @@ public result.Result<list.List<uint8>, int> function deflate(
     borrow ptr list.List<uint8> input
 ) {
     let int total = (*input).len;
-    var list.List<uint8> out = list.list_new<uint8>(total + 16);
+    var list.List<uint8> out = list_new<uint8>(total + 16);
     var BitWriterState writer = BitWriterState {
         buffer: 0 as uint32,
         count: 0
@@ -1005,7 +1005,7 @@ public result.Result<list.List<uint8>, int> function deflate(
         var int match_distance = 0;
         if (pos + 3 <= total) {
             let int slot = lz_hash(input, pos);
-            let int stored = list.list_get<int>(&table, slot);
+            let int stored = list_get<int>(&table, slot);
             if (stored > 0) {
                 let int previous = stored - 1;
                 let int distance = pos - previous;
@@ -1051,7 +1051,7 @@ public result.Result<list.List<uint8>, int> function deflate(
                 let int index = pos + consumed;
                 if (index + 3 <= total) {
                     let int slot = lz_hash(input, index);
-                    list.list_set<int>(&table, slot, index + 1);
+                    list_set<int>(&table, slot, index + 1);
                 }
                 consumed = consumed + 1;
             }
@@ -1060,7 +1060,7 @@ public result.Result<list.List<uint8>, int> function deflate(
             bw_write_fixed_symbol(&writer, &out, ((*input).items[pos] as int) & 255);
             if (pos + 3 <= total) {
                 let int slot = lz_hash(input, pos);
-                list.list_set<int>(&table, slot, pos + 1);
+                list_set<int>(&table, slot, pos + 1);
             }
             pos = pos + 1;
         }
@@ -1069,7 +1069,7 @@ public result.Result<list.List<uint8>, int> function deflate(
     bw_flush(&writer, &out);
 
     var list.List<uint8> stored = deflate_stored(input);
-    if (list.list_len<uint8>(&stored) <= list.list_len<uint8>(&out)) {
+    if (list_len<uint8>(&stored) <= list_len<uint8>(&out)) {
         return result.ok(stored);
     }
     return result.ok(out);
@@ -1080,15 +1080,15 @@ public result.Result<list.List<uint8>, int> function deflate(
 // ---------------------------------------------------------------------------
 
 void function append_u16_le(borrow mut ptr list.List<uint8> out, int value) {
-    list.list_push<uint8>(out, (value & 255) as uint8);
-    list.list_push<uint8>(out, ((value >> 8) & 255) as uint8);
+    list_push<uint8>(out, (value & 255) as uint8);
+    list_push<uint8>(out, ((value >> 8) & 255) as uint8);
 }
 
 void function append_u32_le(borrow mut ptr list.List<uint8> out, uint32 value) {
-    list.list_push<uint8>(out, (value & (255 as uint32)) as uint8);
-    list.list_push<uint8>(out, ((value >> (8 as uint32)) & (255 as uint32)) as uint8);
-    list.list_push<uint8>(out, ((value >> (16 as uint32)) & (255 as uint32)) as uint8);
-    list.list_push<uint8>(out, ((value >> (24 as uint32)) & (255 as uint32)) as uint8);
+    list_push<uint8>(out, (value & (255 as uint32)) as uint8);
+    list_push<uint8>(out, ((value >> (8 as uint32)) & (255 as uint32)) as uint8);
+    list_push<uint8>(out, ((value >> (16 as uint32)) & (255 as uint32)) as uint8);
+    list_push<uint8>(out, ((value >> (24 as uint32)) & (255 as uint32)) as uint8);
 }
 
 // Compresses `input` into a deterministic GZIP member: fixed 10-byte header
@@ -1101,18 +1101,18 @@ public result.Result<list.List<uint8>, int> function gzip_compress(
     switch (packed) {
         case Result.Ok(list.List<uint8> compressed_data): {
             var list.List<uint8> compressed = compressed_data;
-            let int n = list.list_len<uint8>(&compressed);
-            var list.List<uint8> out = list.list_new<uint8>(n + 18);
-            list.list_push<uint8>(&out, 31 as uint8);
-            list.list_push<uint8>(&out, 139 as uint8);
-            list.list_push<uint8>(&out, 8 as uint8);
-            list.list_push<uint8>(&out, 0 as uint8);
+            let int n = list_len<uint8>(&compressed);
+            var list.List<uint8> out = list_new<uint8>(n + 18);
+            list_push<uint8>(&out, 31 as uint8);
+            list_push<uint8>(&out, 139 as uint8);
+            list_push<uint8>(&out, 8 as uint8);
+            list_push<uint8>(&out, 0 as uint8);
             append_u32_le(&out, 0 as uint32);
-            list.list_push<uint8>(&out, 0 as uint8);
-            list.list_push<uint8>(&out, 255 as uint8);
+            list_push<uint8>(&out, 0 as uint8);
+            list_push<uint8>(&out, 255 as uint8);
             var int i = 0;
             while (i < n) {
-                list.list_push<uint8>(&out, list.list_get<uint8>(&compressed, i));
+                list_push<uint8>(&out, list_get<uint8>(&compressed, i));
                 i = i + 1;
             }
             append_u32_le(&out, crc32(input));
@@ -1249,7 +1249,7 @@ public result.Result<list.List<uint8>, int> function gzip_decompress_with_limit(
     if (total == 0) {
         return result.err(ERR_TRUNCATED);
     }
-    var list.List<uint8> out = list.list_new<uint8>(total * 2 + 16);
+    var list.List<uint8> out = list_new<uint8>(total * 2 + 16);
     var int offset = 0;
     while (offset < total) {
         var int payload_offset = 0;
@@ -1257,7 +1257,7 @@ public result.Result<list.List<uint8>, int> function gzip_decompress_with_limit(
         if (header_error != 0) {
             return result.err(header_error);
         }
-        let int member_start = list.list_len<uint8>(&out);
+        let int member_start = list_len<uint8>(&out);
         var int consumed = 0;
         let int inflate_error = inflate_core(input, payload_offset, max_output_bytes,
                                              &out, &consumed);
@@ -1268,10 +1268,10 @@ public result.Result<list.List<uint8>, int> function gzip_decompress_with_limit(
             return result.err(ERR_TRUNCATED);
         }
         var uint32 crc_state = 0xFFFFFFFF as uint32;
-        let int member_end = list.list_len<uint8>(&out);
+        let int member_end = list_len<uint8>(&out);
         var int k = member_start;
         while (k < member_end) {
-            crc_state = crc32_step(crc_state, list.list_get<uint8>(&out, k));
+            crc_state = crc32_step(crc_state, list_get<uint8>(&out, k));
             k = k + 1;
         }
         let uint32 actual_crc = crc_state ^ (0xFFFFFFFF as uint32);
@@ -1300,7 +1300,7 @@ int function gzip_write_all(
     let result.Result<int, int> wrote = file.write_bytes(bytes);
     switch (wrote) {
         case Result.Ok(int count): {
-            return count == list.list_len<uint8>(bytes) ? 0 : ERR_IO;
+            return count == list_len<uint8>(bytes) ? 0 : ERR_IO;
         }
         case Result.Err(int code): { return ERR_IO; }
     }
@@ -1315,7 +1315,7 @@ int function gzip_compress_chunk_to_file(
     *out_error = 0;
     switch (piece) {
         case Result.Ok(list.List<uint8> chunk): {
-            let int count = list.list_len<uint8>(&chunk);
+            let int count = list_len<uint8>(&chunk);
             if (count == 0) {
                 return 0;
             }
@@ -1359,13 +1359,13 @@ public result.Result<bool, int> function gzip_compress_file_with_buffer(
     if (chunk_size < 1) {
         return result.err(ERR_INVALID_ARGUMENT);
     }
-    let result.Result<fs.File, int> source_open = fs.File.open_existing(source_path);
+    let result.Result<fs.File, int> source_open = File.open_existing(source_path);
     switch (source_open) {
         case Result.Ok(fs.File source_file): {
             var fs.File reader = source_file;
-            let int mode = fs.open_read() | fs.open_write() | fs.open_create() | fs.open_truncate();
+            let int mode = open_read() | open_write() | open_create() | open_truncate();
             let result.Result<fs.File, int> destination_open =
-                fs.File.open(destination_path, mode);
+                File.open(destination_path, mode);
             switch (destination_open) {
                 case Result.Ok(fs.File destination_file): {
                     var fs.File writer = destination_file;
@@ -1431,7 +1431,7 @@ public result.Result<bool, int> function gzip_decompress_file_with_limit(
     string destination_path,
     int64 max_output_bytes
 ) {
-    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(source_path);
+    let result.Result<list.List<uint8>, int> loaded = read_bytes(source_path);
     switch (loaded) {
         case Result.Ok(list.List<uint8> compressed_data): {
             var list.List<uint8> input = compressed_data;
@@ -1441,7 +1441,7 @@ public result.Result<bool, int> function gzip_decompress_file_with_limit(
                 case Result.Ok(list.List<uint8> output_data): {
                     var list.List<uint8> output = output_data;
                     let result.Result<int, int> wrote =
-                        fs.write_bytes(destination_path, &output);
+                        write_bytes(destination_path, &output);
                     switch (wrote) {
                         case Result.Ok(int count): { return result.ok(true); }
                         case Result.Err(int code): { return result.err(ERR_IO); }
