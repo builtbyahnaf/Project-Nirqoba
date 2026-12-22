@@ -52,8 +52,8 @@ public string_owned function digest_hex(borrow ptr HashDigest digest) {
         let int value = digest_byte_at(digest, i);
         let int high = (value >> 4) & 15;
         let int low = value & 15;
-        text_codec.append_byte(sb, high < 10 ? (48 + high) : (87 + high));
-        text_codec.append_byte(sb, low < 10 ? (48 + low) : (87 + low));
+        append_byte(sb, high < 10 ? (48 + high) : (87 + high));
+        append_byte(sb, low < 10 ? (48 + low) : (87 + low));
         i = i + 1;
     }
     return string_builder.build(sb);
@@ -84,8 +84,8 @@ public string_owned function hex_encode(borrow ptr list.List<uint8> bytes) {
         let int value = ((*bytes).items[i] as int) & 255;
         let int high = (value >> 4) & 15;
         let int low = value & 15;
-        text_codec.append_byte(sb, high < 10 ? (48 + high) : (87 + high));
-        text_codec.append_byte(sb, low < 10 ? (48 + low) : (87 + low));
+        append_byte(sb, high < 10 ? (48 + high) : (87 + high));
+        append_byte(sb, low < 10 ? (48 + low) : (87 + low));
         i = i + 1;
     }
     return string_builder.build(sb);
@@ -100,7 +100,7 @@ public result.Result<list.List<uint8>, int> function hex_decode(string hex) {
         return result.err(1);
     }
     let int count = length / 2;
-    var list.List<uint8> out = list.list_new<uint8>(count);
+    var list.List<uint8> out = list_new<uint8>(count);
     var int i = 0;
     while (i < count) {
         let int high = hex_nibble(hex[i * 2]);
@@ -108,7 +108,7 @@ public result.Result<list.List<uint8>, int> function hex_decode(string hex) {
         if (high < 0 || low < 0) {
             return result.err(2);
         }
-        list.list_push<uint8>(&out, ((high * 16 + low) & 255) as uint8);
+        list_push<uint8>(&out, ((high * 16 + low) & 255) as uint8);
         i = i + 1;
     }
     return result.ok(out);
@@ -118,10 +118,10 @@ public result.Result<list.List<uint8>, int> function hex_decode(string hex) {
 // byte list is owned by the caller.
 public list.List<uint8> function digest_bytes(borrow ptr HashDigest digest) {
     let int count = digest_length(digest);
-    var list.List<uint8> out = list.list_new<uint8>(count);
+    var list.List<uint8> out = list_new<uint8>(count);
     var int i = 0;
     while (i < count) {
-        list.list_push<uint8>(&out, (digest_byte_at(digest, i) & 255) as uint8);
+        list_push<uint8>(&out, (digest_byte_at(digest, i) & 255) as uint8);
         i = i + 1;
     }
     return out;
@@ -506,7 +506,7 @@ int function sha256_consume_chunk(
     *out_error = 0;
     switch (piece) {
         case Result.Ok(list.List<uint8> bytes): {
-            let int count = list.list_len<uint8>(&bytes);
+            let int count = list_len<uint8>(&bytes);
             if (count > 0) {
                 ctx.update(&bytes);
             }
@@ -538,7 +538,7 @@ public result.Result<HashDigest, int> function sha256_file_with_buffer(
     if (chunk_size < 1) {
         chunk_size = 1;
     }
-    let result.Result<fs.File, int> opened = fs.File.open_existing(path);
+    let result.Result<fs.File, int> opened = File.open_existing(path);
     switch (opened) {
         case Result.Ok(fs.File file): {
             var fs.File reader = file;
@@ -939,7 +939,7 @@ int function sha512_consume_chunk(
     *out_error = 0;
     switch (piece) {
         case Result.Ok(list.List<uint8> bytes): {
-            let int count = list.list_len<uint8>(&bytes);
+            let int count = list_len<uint8>(&bytes);
             if (count > 0) {
                 ctx.update(&bytes);
             }
@@ -971,7 +971,7 @@ public result.Result<HashDigest, int> function sha512_file_with_buffer(
     if (chunk_size < 1) {
         chunk_size = 1;
     }
-    let result.Result<fs.File, int> opened = fs.File.open_existing(path);
+    let result.Result<fs.File, int> opened = File.open_existing(path);
     switch (opened) {
         case Result.Ok(fs.File file): {
             var fs.File reader = file;
