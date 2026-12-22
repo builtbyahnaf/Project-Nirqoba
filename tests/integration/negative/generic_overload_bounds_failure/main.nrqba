@@ -1,0 +1,17 @@
+// The shape-matching overload's constraint fails while the other overload's
+// parameter type does not match; the bound contract is what gets reported.
+interface Show {
+    int function show();
+}
+
+int function show_it<T>(T value, int flag) where T: Show {
+    return 1;
+}
+
+int function show_it<T>(T value, string flag) {
+    return 2;
+}
+
+int function main() {
+    return show_it(5, 1);
+}

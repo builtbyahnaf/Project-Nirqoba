@@ -1,0 +1,11 @@
+int function choose<T>(T value, int flag) {
+    return 1;
+}
+
+int function choose<T>(T value, string flag) {
+    return 2;
+}
+
+int function main() {
+    return choose<int>(1, true);
+}

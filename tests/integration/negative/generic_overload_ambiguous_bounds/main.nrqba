@@ -1,0 +1,33 @@
+// Two overloads match with one `where` constraint each; no rule chooses.
+interface Named {
+    int function name();
+}
+
+interface Counted {
+    int function count();
+}
+
+struct Thing {
+    int x;
+}
+
+impl Named for Thing {
+    int function name() { return 1; }
+}
+
+impl Counted for Thing {
+    int function count() { return 2; }
+}
+
+int function pick<T>(T value) where T: Named {
+    return 1;
+}
+
+int function pick<T>(T value) where T: Counted {
+    return 2;
+}
+
+int function main() {
+    let Thing t = Thing { x: 0 };
+    return pick(t);
+}

@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "call to generic function 'pick' is ambiguous: 2 overloads match these arguments equally well (1 'where' constraint)"
+}
