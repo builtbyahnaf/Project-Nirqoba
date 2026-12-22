@@ -152,15 +152,15 @@ public class StreamChunk {
 
     // Number of bytes in this chunk.
     public int function length() {
-        return list.list_len<uint8>(&self.bytes);
+        return list_len<uint8>(&self.bytes);
     }
 
     // Returns the byte at `index`, or `0` when out of bounds.
     public uint8 function byte_at(int index) {
-        if (index < 0 || index >= list.list_len<uint8>(&self.bytes)) {
+        if (index < 0 || index >= list_len<uint8>(&self.bytes)) {
             return 0 as uint8;
         }
-        return list.list_get<uint8>(&self.bytes, index);
+        return list_get<uint8>(&self.bytes, index);
     }
 }
 
@@ -254,10 +254,10 @@ public class Command {
     // Appends every argument in `values` in list order. On the first failure
     // the arguments added so far stay in the builder.
     public result.Result<bool, int> function args(borrow ptr list.List<string_owned> values) {
-        let int count = list.list_len<string_owned>(values);
+        let int count = list_len<string_owned>(values);
         var int i = 0;
         while (i < count) {
-            let string value = string.at(values, i);
+            let string value = at(values, i);
             let int32 status = nrq_process_command_add_arg(self.handle, value);
             if (status != (0 as int32)) {
                 return result.err(status as int);
@@ -587,10 +587,10 @@ public class Process {
             return result.err(status as int);
         }
         let int count = len as int;
-        var list.List<uint8> out = list.list_new<uint8>(count > 0 ? count : 1);
+        var list.List<uint8> out = list_new<uint8>(count > 0 ? count : 1);
         var int i = 0;
         while (i < count) {
-            list.list_push<uint8>(&out, nrq_process_byte_at(raw, i as int64));
+            list_push<uint8>(&out, nrq_process_byte_at(raw, i as int64));
             i = i + 1;
         }
         nrq_process_free_bytes(raw);
@@ -626,10 +626,10 @@ public class Process {
             return result.err(status as int);
         }
         let int count = len as int;
-        var list.List<uint8> out = list.list_new<uint8>(count);
+        var list.List<uint8> out = list_new<uint8>(count);
         var int i = 0;
         while (i < count) {
-            list.list_push<uint8>(&out, nrq_process_byte_at(raw, i as int64));
+            list_push<uint8>(&out, nrq_process_byte_at(raw, i as int64));
             i = i + 1;
         }
         nrq_process_free_bytes(raw);
@@ -645,10 +645,10 @@ public class Process {
             return result.err(status as int);
         }
         let int count = len as int;
-        var list.List<uint8> out = list.list_new<uint8>(count);
+        var list.List<uint8> out = list_new<uint8>(count);
         var int i = 0;
         while (i < count) {
-            list.list_push<uint8>(&out, nrq_process_byte_at(raw, i as int64));
+            list_push<uint8>(&out, nrq_process_byte_at(raw, i as int64));
             i = i + 1;
         }
         nrq_process_free_bytes(raw);
