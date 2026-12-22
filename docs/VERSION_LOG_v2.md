@@ -12,6 +12,54 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.047-beta
+
+### Summary of Changes (since `1.039-beta`)
+
+Release label `1.039-beta` -> `1.047-beta`. Project Nirqoba V2 Micro-Phase 13:
+mature, type-safe generic programming across the language, compiler,
+compile-time evaluator, tests, benchmarks and documentation. The numeric CMake
+project version (`0.431.0`) is not changed by the release-label bump.
+
+#### Generic Language and Semantic Analysis
+
+- **Unified generic declarations** - type parameters now work consistently on functions, structs, enums, classes, interfaces, `impl` blocks, methods and type aliases, including multiple parameters, nested/recursive generic types, references, arrays, aggregates and ownership qualifiers. Generic type aliases (`type Name<T, ...> = Target;`) are transparent, expand through aliases-of-aliases and module qualification, and diagnose arity, missing arguments, private access and cycles.
+- **Constraints and bounds** - `where T: A + B` compound bounds and aggregate/method/impl `where` clauses are parsed and checked before layout/body instantiation. Unknown traits, duplicate bounds, non-parameter bound names and unsatisfied bounds report focused diagnostics; conditional generic impls are instantiated only when their concrete arguments satisfy their own bounds.
+- **Generic impls and interfaces** - generic `impl` blocks may implement generic interface templates (`impl<T> Into<T> for Box<T>`), target concrete or generic enums, coexist with generic struct `Drop` impls, and use deterministic sorted interface-name/source-line instantiation order with duplicate concrete impls diagnosed once. Dynamic interface coercion supports ADT/enum targets through the existing interface/vtable path.
+- **Generic methods and associated functions** - methods and static methods declare their own type parameters in addition to owner arguments, support explicit/inferred method arguments, ownership transfer of method arguments and bounds, and reject async generic methods, value-parameter methods and owner-parameter shadowing.
+- **Call-site inference** - omitted type arguments are deduced by unifying each argument once against nested patterns (including generic structs, fixed arrays, references and readonly borrows) and optionally against the expected result type when a parameter appears only in the return. Inference conflicts, shape mismatches and unresolved parameters keep focused diagnostics.
+- **Deterministic overload resolution** - same-named runtime generic function templates form overload sets filtered by generic arity/kind and argument shape, then ranked by `where` bound count; equal top specificity is ambiguous, alpha-equivalent duplicates are rejected, generic comptime templates cannot be overloaded, and generic/ordinary names cannot collide. Public overloads export together and selective imports copy all public overloads while excluding private ones.
+- **Impl method selection** - expected destination return type selects among matching impl methods before the plain method table; impls are sorted by interface name, and multiple matches with the same return type are reported as ambiguity with sorted impl names.
+
+#### Monomorphization, Compile-Time and Codegen
+
+- **Compile-time value parameters** - free generic functions accept interleaved `<T, const N: int>` parameters where `const N` is a non-negative compile-time integer usable in fixed-array lengths (`T[N]`, `int[N]`). Symbolic lengths substitute during monomorphization; negative/non-constant values, omitted value arguments, duplicate/shadowed parameters and unresolved/mismatched lengths are diagnosed.
+- **Generic comptime templates** - `ComptimeEvaluator::generic_call_cache_` evaluates generic `comptime` templates per concrete type/value argument set (cache bounded at 1,024), validates explicit or inferred type arguments and bounds, handles module-qualified calls, rejects runtime generic calls at compile time and preserves `is_comptime_` through cloning. Generic comptime methods and overloaded generic comptime templates remain unsupported and diagnosed.
+- **Monomorphization and safety** - type and value substitutions propagate through declarations, signatures, bodies, patterns and TIR lowering; identical argument sets reuse cached instances/symbols; bounded instantiation guards report unbounded polymorphic recursion instead of exhausting the compiler; deterministic specialization avoids unnecessary duplicate generated functions and adds no hidden runtime dispatch or allocation for ordinary generic calls.
+- **Cross-module fixes** - module-qualified generic calls keep explicit type arguments when a parameter shadows the imported module name (`list.list_grow<T>(list)` inside `list_push<T>`); generic enum/struct patterns match bare and qualified names across modules; private generic structs/enums and aliases are rejected through visibility checks.
+
+#### Ownership, Lifetime and CDMM Compatibility
+
+- Generic code is checked after concrete substitution, so moves, borrows, `Drop`, HMMM/CDMM field walks, `drop.in_place<T>`, managed references, owned text and destructor order behave as concrete code. Added memory-model fixtures confirm reverse generic struct drop order, single cleanup of generic owned text fields and managed generic array allocation/GC cleanup. Existing Linux/concurrency work was not modified.
+
+#### Tests, Benchmark and Documentation
+
+- **Unit tests** - added 10 Sema/evaluator tests in `tests/unit/sema_test.cpp` and `tests/unit/comptime_test.cpp` covering qualifier-preserving substitution, generic type aliases, compound/aggregate bounds, generic impl interface templates and enum targets, call-site inference, generic methods, value parameters and symbolic array lengths, overloads and generic comptime templates. Unit suite: `846/846` passed.
+- **Integration and memory-model fixtures** - added 26 positive fixtures (inference, ownership, methods, bounds, aliases, conditional impls, generic/comptime modules, overloads, selective imports, same-name modules, readonly, cross-module nested/ownership/shadowing) and 56 negative diagnostic fixtures (bounds, arity/kind, value parameters, inference, aliases, methods, overloads, impls, compile-time boundaries, polymorphic recursion, private cross-module types). Added `generic_drop_order`, `generic_owned_text_cleanup` and `generic_managed_allocation` memory-model fixtures. Full Windows integration and memory-model suite: `1,340` total, `1,338` passed, `0` failed, `2` skipped (pre-existing PGO toolchain fixtures).
+- **Benchmark** - added `benchmarks/generics/` with a deterministic 16-record-type generic workload (generic struct, bound-generic functions and overload set), a concrete hand-written baseline, alternating compile-time runner and README. Recorded `1.047-beta` medians: generic-heavy compile `247.037 ms` vs baseline `213.338 ms` (`+33.699 ms`, `1.1580x`), executable size `122,880` bytes both (`1.0x`), runtime `7,789,403` vs `7,816,782` cycles over 200,000 iterations (`16` instantiations), deterministic checksum `93822` matching baseline. No universal speedup or fixed compile overhead is claimed.
+- **Documentation** - added `docs/generics.md` covering syntax, inference, overloads/impl selection, value parameters, generic comptime templates, ownership, cross-module behavior, diagnostics, tests, benchmark and limitations; updated `docs/SYNTAX_GUIDELINES.md`, `docs/comptime.md`, `TODO.md`, `README.md`, `benchmarks/generics/README.md` and this log.
+
+#### Limitations
+
+- Overload ranking is bound-count based; equal constraint counts are ambiguous rather than partially ordered by bound specificity.
+- Generic `comptime` templates cannot be overloaded, and generic functions cannot share names with ordinary functions in the same scope.
+- Impl selection uses expected return type and sorted interface name; no explicit disambiguation syntax exists for two matching impls.
+- Compile-time value parameters are limited to generic free functions (not methods, aggregates, interfaces or aliases); runtime value-generic calls must spell every generic argument and value-generic runtime recursion is monomorphized eagerly.
+- Generic methods cannot be `async`, cannot declare value parameters and cannot shadow owner type parameters; generic `comptime` methods are unsupported.
+- Only Windows x64 was validated for this phase; Linux and macOS generic-programming validation is not claimed.
+
+---
+
 ## Version 1.039-beta
 
 ### Summary of Changes (since `1.035-beta`)
