@@ -124,7 +124,10 @@ TEST(TargetTest, PortableRejectsTargetOverrides) {
   }
   {
     OptimizationOptions options;
-    options.target_triple = "x86_64-unknown-linux-gnu";
+    options.target_triple =
+        default_target_triple() == "x86_64-unknown-linux-gnu"
+            ? "aarch64-unknown-linux-gnu"
+            : "x86_64-unknown-linux-gnu";
     DiagnosticEngine diagnostics;
     TargetConfiguration config;
     ASSERT_FALSE(resolve_target_configuration(options, config, diagnostics));

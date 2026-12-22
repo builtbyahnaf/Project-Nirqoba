@@ -2,5 +2,8 @@
   "mode": "build_and_run",
   "cwd": ".",
   "expect_exit": 0,
-  "expect_stdout": "true\nio_redirect_ok\n"
+  "expect_stdout": "true\nio_redirect_ok\n",
+  "platforms": [
+    "win32"
+  ]
 }

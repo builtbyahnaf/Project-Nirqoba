@@ -632,7 +632,15 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
         if (stderr_setup.parent_fd >= 0) ::close(stderr_setup.parent_fd);
         if (!working_dir.empty() && ::chdir(working_dir.c_str()) != 0) {
             const int error = errno;
-            (void)::write(error_pipe[1], &error, sizeof(error));
+            // Report a missing or non-directory working directory as the
+            // specific Win32 status std.process classifies, rather than the
+            // generic ENOENT/ENOTDIR file lookup failure. Negative values carry
+            // an already-translated Win32 code through the error pipe.
+            const int reported =
+                (error == ENOENT || error == ENOTDIR)
+                    ? -static_cast<int>(ERROR_DIRECTORY)
+                    : error;
+            (void)::write(error_pipe[1], &reported, sizeof(reported));
             ::_exit(127);
         }
         const int child_fds[3] = {stdin_setup.child_fd, stdout_setup.child_fd,
@@ -679,7 +687,9 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
     if (got == sizeof(child_errno)) {
         while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
         }
-        exec_error = nirq::posix::win32_from_errno(child_errno);
+        exec_error = child_errno < 0
+                         ? static_cast<int32_t>(-child_errno)
+                         : nirq::posix::win32_from_errno(child_errno);
         close_fd(stdin_setup.parent_fd);
         close_fd(stdout_setup.parent_fd);
         close_fd(stderr_setup.parent_fd);

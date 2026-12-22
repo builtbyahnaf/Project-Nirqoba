@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <strong>Current Release:</strong> <code>1.055-beta</code> &nbsp;|&nbsp;
+  <strong>Current Release:</strong> <code>1.061-beta</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
   <strong>Verification:</strong> 853/853 Unit Tests &middot; 1,373/1,375 Integration &amp; Memory-Model Tests (2 PGO skips)
 </p>
@@ -65,9 +65,9 @@ Nirqoba is developed around five fundamental principles:
 
 ---
 
-## Current Architectural Reality (`1.055-beta`)
+## Current Architectural Reality (`1.061-beta`)
 
-| Area | Current Status (`1.055-beta`) |
+| Area | Current Status (`1.061-beta`) |
 |---|---|
 | **Language Surface** | Feature-complete stable release: advanced generic programming (multiple type/value parameters, constraints and compound bounds, inference, generic aliases, generic methods, conditional/generic-interface `impl` templates, deterministic overload/impl selection, generic compile-time templates), compile-time functions, lazy folded constants, `static_assert` and type introspection, interfaces, `impl` blocks, OOP encapsulation (`public`/`private`), cross-module structs/classes/type aliases, path import aliasing (`import "path/to/module" as alias;`) with same-stem disambiguation, algebraic data types (`enum` with payloads + exhaustive `switch`/`match`), closures, `attempt` error handling, explicit `propagate` with `Option` and `Into<T>` error conversion, `Result<T, E>`, `Option<T>`, `Drop` destructors, modules & multi-file projects (`Nirqoba.toml` with `[build] link_libs`). |
 | **Numerics & HPC** | Full signed/unsigned integers (`int4`..`int64`, `uint4`..`uint64`), floating-point widths (`float4`, `float8`, `float12`, `float16`, `float24`, `float`, `double`), native 1.58-bit ternary and 4/8/16-bit quantization, and pure-SSA `register` bindings. |
@@ -75,7 +75,8 @@ Nirqoba is developed around five fundamental principles:
 | **Opt-In Media & Persistence Libraries** | Linked only when imported via `[build] link_libs`, never into the base runtime: `lib/sqlite` (SQLite with FTS5/JSON1, `Database`/`Statement`), `lib/std/image` (PNG/JPEG/BMP decoding via `stb_image`), `lib/audio` (polyphonic `miniaudio` mixing, headless mode for CI), and `lib/std/font` (TrueType metrics, glyph rasterization, atlas baking via `stb_truetype`). |
 | **Win32 & 2D Game Engine (`lib/win32/`)** | Native Windows x64 application & game engine foundation: `NativeWindow` & `window_proc` (`user32`), keyboard & mouse input (`WM_MOUSEMOVE`/`WM_LBUTTONDOWN`/`WM_LBUTTONUP`, `GetAsyncKeyState`), high-resolution QPC/QPF `Timer` (`kernel32`), CDMM-safe `PixelBuffer` with clipped ARGB `blit_alpha`, GDI `present`/`present_scaled`/`present_rect` (`SetDIBitsToDevice` / `StretchDIBits`), raw `data`/`data_mut` accessors (`gdi32`), async WAV playback (`audio` / `winmm`), and `VK_KHR_win32_surface` bridging (`win32/vulkan.nrqba`). |
 | **Vulkan 3D Foundation (`lib/vulkan/`)** | Hardware-accelerated Vulkan 1.x bindings (`x86_64-pc-windows-msvc`): 46 exact x64 `@repr(C)` core structs, dynamic entry/instance/device dispatch tables (`VulkanGlobal`, `VulkanInstance`, `VulkanDevice` via `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`), `Swapchain` + image views (with `recreate` and minimized-window `0x0` handling, and rollback of partially created handles), SPIR-V `.spv` loader (`fs.read_bytes`), color render pass, `GraphicsPipeline` (64-byte `Mat4` push constants), framebuffers, and bundled `vulkan-1.lib` import library with automatic `VULKAN_SDK`/`lib/vulkan` discovery. |
-| **Compiler Pipeline** | Multi-stage native compiler: Lexer (with `\e` & `\xNN` escapes) -> Parser -> AST -> Sema (TypeChecker + Generic Instantiation + Ownership/Borrow Checker) -> TIR -> MLIR (`nrq` dialect) -> LLVM IR (`LLVMEmitter`) -> COFF Object -> Native Executable. |
+| **Compiler Pipeline** | Multi-stage native compiler: Lexer (with `\e` & `\xNN` escapes) -> Parser -> AST -> Sema (TypeChecker + Generic Instantiation + Ownership/Borrow Checker) -> TIR -> MLIR (`nrq` dialect) -> LLVM IR (`LLVMEmitter`) -> Native Object -> Native Executable on Windows x64 and Linux x64. |
+| **Linux Support** | Portable POSIX runtime backends for I/O, files, filesystem, glob, environment, allocator, mapping, processes and networking/TLS; compiler include/library mapping, SysV x86_64 aggregate lowering, 8-byte GC span alignment, and scheduler shutdown/cancellation fixes; Linux unit and integration/memory-model suites validated. The Linux installer lives in its own repository. |
 | **Debug & Tooling** | Opt-in `--debug` flag emitting verified LLVM `DIBuilder` metadata (`DICompileUnit`, `DISubprogram`, `!dbg` `DILocation`) with the CodeView module flag so Windows debuggers can obtain a `.pdb`, relocatable paths and Rust-style debug diagnostics (`= help:` fix hints), `nirqoba --version` reporting release, copyright and license, with zero overhead on release builds. |
 | **Audit & Soundness** | The whole-codebase audit (`reports/nirqoba_audit_report.md`) was worked through across the parser, Sema, TIR (borrow flow, lifetime analysis, verifier), MLIR lowering, GC and allocators, scheduler and channels, stdlib, and installer. Lowering now traps on division and shift counts LLVM treats as undefined, and the runtime attributes and tail-call/effect passes only claim what they can prove. |
 | **Windows Installer** | Hardened installer and uninstaller: the uninstaller validates its target directory before elevating, never follows junctions or symlinks, and no longer shells out to `cmd.exe`; the installer bounds-checks its payload, blocks zip-slip paths, handles long paths, and never overwrites `PATH` after a failed registry read. |
@@ -196,7 +197,7 @@ Nirqoba follows a predictable, CPU-first model:
 
 ## Development Status & Roadmap
 
-Current active release: **`1.055-beta`** (explicit error propagation closeout; see `docs/VERSION_LOG_v2.md` and `docs/propagation.md`, plus `docs/patterns.md`, `docs/generics.md`, `docs/comptime.md` and `docs/readonly.md`). The `1.0-stable` release was the first stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`.
+Current active release: **`1.061-beta`** (Linux compatibility merge plus explicit error propagation closeout; see `docs/VERSION_LOG_v2.md` and `docs/propagation.md`, plus `docs/patterns.md`, `docs/generics.md`, `docs/comptime.md` and `docs/readonly.md`). The `1.0-stable` release was the first stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`.
 
 | Milestone | Scope | Status |
 |---|---|---|
@@ -215,6 +216,7 @@ Current active release: **`1.055-beta`** (explicit error propagation closeout; s
 | **0.998-prerelease** | Whole-codebase audit correctness pass across parser, Sema, TIR, lowering, runtime, stdlib, installer, and Vulkan (hardened uninstaller/installer, Vulkan handle rollback and minimized-window swapchain recovery) | Completed |
 | **1.0-stable** | Audit closure pass (borrow flow, verifier), 704 unit + 1,102 integration tests, Windows installer | **Released** |
 | **V2 Micro-Phases 1-14 (1.003-1.055-beta)** | System/io, serialization, hashing, archive/compression/imports, GC hardening, networking/TLS/HTTP, Linux networking validation, native concurrency runtime/builtins, source-aware readonly, recursive pattern matching and destructuring, compile-time functions/evaluation and introspection, mature generic programming, advanced pattern matching (match statements, interval range coverage, reference-aware and compile-time patterns, cross-module visibility), explicit error propagation (`propagate` keyword, Result and Option early return, `Into<T>` error conversion, full cleanup/CDMM paths); Windows full-suite validated, Linux networking/TLS validated, Linux Phase 9 concurrency build-only | Completed |
+| **1.061-beta** | Linux compatibility merge: portable POSIX runtime backends, SysV x86_64 aggregate lowering, driver library mapping/link ordering, 8-byte GC span alignment, await cancellation and scheduler shutdown fixes, portable Linux unit tests and CI dependencies; Linux unit and integration/memory-model suites validated | **Released** |
 | **Post-v1.0** | Native CodeView/PDB emission, tensors & autodiff graphs, GPU compute runtime, Linux/macOS targets | Planned |
 
 ---
@@ -223,7 +225,7 @@ Current active release: **`1.055-beta`** (explicit error propagation closeout; s
 
 ```text
 Project-Nirqoba/
-├── CMakeLists.txt           # Root build configuration (version 1.055-beta)
+├── CMakeLists.txt           # Root build configuration (version 1.061-beta)
 ├── compiler/                # Frontend, AST, Sema, TIR, MLIR lowering, LLVM codegen, CLI Driver
 │   ├── include/nirqoba/     # Public compiler headers
 │   └── lib/                 # Frontend, Sema, TIR, Lowering, Backend (LLVMEmitter, ObjectEmitter), Driver, CLI

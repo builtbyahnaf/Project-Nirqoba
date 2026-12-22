@@ -1,6 +1,11 @@
 #include "test_harness.h"
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "win32_errors_linux.h"
+#include <unistd.h>
+#endif
 
 #include <cstring>
 #include <filesystem>
@@ -14,7 +19,25 @@ using namespace std;
 
 namespace {
 
-string wide_to_utf8(const wstring& text) {
+long current_process_id() {
+#if defined(_WIN32)
+  return static_cast<long>(GetCurrentProcessId());
+#else
+  return static_cast<long>(::getpid());
+#endif
+}
+
+const char* shell_program() {
+#if defined(_WIN32)
+  return "cmd.exe";
+#else
+  return "/bin/sh";
+#endif
+}
+
+string path_to_utf8(const std::filesystem::path& path) {
+#if defined(_WIN32)
+  const wstring& text = path.wstring();
   if (text.empty()) return string();
   const int needed = WideCharToMultiByte(CP_UTF8, 0, text.data(),
                                          static_cast<int>(text.size()), nullptr,
@@ -24,8 +47,12 @@ string wide_to_utf8(const wstring& text) {
   WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
                       out.data(), needed, nullptr, nullptr);
   return out;
+#else
+  return path.string();
+#endif
 }
 
+#if defined(_WIN32)
 wstring utf8_to_wide(const string& text) {
   if (text.empty()) return wstring();
   const int needed = MultiByteToWideChar(CP_UTF8, 0, text.data(),
@@ -37,6 +64,7 @@ wstring utf8_to_wide(const string& text) {
                       out.data(), needed);
   return out;
 }
+#endif
 
 string trim_crlf(string text) {
   while (!text.empty() &&
@@ -65,8 +93,21 @@ void* create_command(const string& program) {
   return command;
 }
 
+void* create_shell_command() { return create_command(shell_program()); }
+
 void add_arg(void* command, const string& arg) {
   ASSERT_EQ(nrq_process_command_add_arg(command, arg.c_str()), int32_t{0});
+}
+
+void add_shell_script(void* command, const string& script) {
+#if defined(_WIN32)
+  add_arg(command, "/d");
+  add_arg(command, "/c");
+  add_arg(command, script);
+#else
+  add_arg(command, "-c");
+  add_arg(command, script);
+#endif
 }
 
 void set_stdio(void* command, int32_t stream, int32_t mode) {
@@ -118,7 +159,7 @@ TEST(ProcessRuntimeTest, CommandValidationAndCreationFailures) {
   ASSERT_EQ(nrq_process_close_stdin(nullptr),
             static_cast<int32_t>(ERROR_INVALID_PARAMETER));
 
-  command = create_command("cmd.exe");
+  command = create_shell_command();
   ASSERT_EQ(nrq_process_command_add_arg(command, nullptr),
             static_cast<int32_t>(ERROR_INVALID_PARAMETER));
   ASSERT_EQ(nrq_process_command_set_env(command, "BAD=NAME", "v"),
@@ -136,7 +177,7 @@ TEST(ProcessRuntimeTest, CommandValidationAndCreationFailures) {
   nrq_process_command_free(command);
   nrq_process_command_free(nullptr);
 
-  void* missing_cmd = create_command("nrq_definitely_missing_program_12345.exe");
+  void* missing_cmd = create_command("nrq_definitely_missing_program_12345");
   void* process = reinterpret_cast<void*>(static_cast<uintptr_t>(1));
   const int32_t missing_status = nrq_process_spawn(missing_cmd, &process);
   ASSERT_TRUE(missing_status != 0);
@@ -146,11 +187,11 @@ TEST(ProcessRuntimeTest, CommandValidationAndCreationFailures) {
   namespace fs = std::filesystem;
   const fs::path probe_dir =
       fs::current_path() /
-      ("nrq_process_missing_cwd_" + std::to_string(GetCurrentProcessId()));
+      ("nrq_process_missing_cwd_" + std::to_string(current_process_id()));
   std::error_code ec;
   fs::remove_all(probe_dir, ec);
-  void* cwd_cmd = create_command("cmd.exe");
-  const string bad_dir = wide_to_utf8(probe_dir.wstring());
+  void* cwd_cmd = create_shell_command();
+  const string bad_dir = path_to_utf8(probe_dir);
   ASSERT_EQ(nrq_process_command_set_working_directory(cwd_cmd, bad_dir.c_str()),
             int32_t{0});
   process = nullptr;
@@ -161,10 +202,8 @@ TEST(ProcessRuntimeTest, CommandValidationAndCreationFailures) {
 }
 
 TEST(ProcessRuntimeTest, RunsExecutableCapturesOutputAndWorkingDirectory) {
-  void* command = create_command("cmd.exe");
-  add_arg(command, "/d");
-  add_arg(command, "/c");
-  add_arg(command, "echo hello world");
+  void* command = create_shell_command();
+  add_shell_script(command, "echo hello world");
   set_stdio(command, 0, 2);
   set_stdio(command, 1, 1);
   set_stdio(command, 2, 1);
@@ -196,17 +235,19 @@ TEST(ProcessRuntimeTest, RunsExecutableCapturesOutputAndWorkingDirectory) {
   namespace fs = std::filesystem;
   const fs::path cwd_dir =
       fs::current_path() /
-      ("nrq_process cwd spaces " + std::to_string(GetCurrentProcessId()));
+      ("nrq_process cwd spaces " + std::to_string(current_process_id()));
+#if defined(_WIN32)
   const fs::path unicode_dir = cwd_dir / L"\x6D4B\x8BD5";
+#else
+  const fs::path unicode_dir = cwd_dir / "\xE6\xB5\x8B\xE8\xAF\x95";
+#endif
   std::error_code ec;
   fs::remove_all(cwd_dir, ec);
   ASSERT_TRUE(fs::create_directories(unicode_dir, ec));
-  const string cwd_utf8 = wide_to_utf8(cwd_dir.wstring());
+  const string cwd_utf8 = path_to_utf8(cwd_dir);
 
-  void* cwd_cmd = create_command("cmd.exe");
-  add_arg(cwd_cmd, "/d");
-  add_arg(cwd_cmd, "/c");
-  add_arg(cwd_cmd, "cd");
+  void* cwd_cmd = create_shell_command();
+  add_shell_script(cwd_cmd, "pwd");
   ASSERT_EQ(nrq_process_command_set_working_directory(cwd_cmd, cwd_utf8.c_str()),
             int32_t{0});
   set_stdio(cwd_cmd, 0, 2);
@@ -216,17 +257,19 @@ TEST(ProcessRuntimeTest, RunsExecutableCapturesOutputAndWorkingDirectory) {
   nrq_process_command_free(cwd_cmd);
   ASSERT_EQ(nrq_process_wait(cwd_process), int32_t{0});
   const string printed = trim_crlf(read_process_text(cwd_process, false));
+#if defined(_WIN32)
   const wstring printed_wide = utf8_to_wide(printed);
   ASSERT_TRUE(CompareStringOrdinal(printed_wide.c_str(), -1,
                                    cwd_dir.c_str(), -1, TRUE) ==
               CSTR_EQUAL);
+#else
+  ASSERT_EQ(printed, cwd_dir.string());
+#endif
   nrq_process_free(cwd_process);
 
-  const string unicode_utf8 = wide_to_utf8(unicode_dir.wstring());
-  void* unicode_cmd = create_command("cmd.exe");
-  add_arg(unicode_cmd, "/d");
-  add_arg(unicode_cmd, "/c");
-  add_arg(unicode_cmd, "exit 0");
+  const string unicode_utf8 = path_to_utf8(unicode_dir);
+  void* unicode_cmd = create_shell_command();
+  add_shell_script(unicode_cmd, "exit 0");
   ASSERT_EQ(nrq_process_command_set_working_directory(unicode_cmd,
                                                       unicode_utf8.c_str()),
             int32_t{0});
@@ -245,10 +288,8 @@ TEST(ProcessRuntimeTest, RunsExecutableCapturesOutputAndWorkingDirectory) {
 }
 
 TEST(ProcessRuntimeTest, SeparatesStreamsAndHandlesLargePipedIo) {
-  void* err_cmd = create_command("cmd.exe");
-  add_arg(err_cmd, "/d");
-  add_arg(err_cmd, "/c");
-  add_arg(err_cmd, "echo err-marker 1>&2");
+  void* err_cmd = create_shell_command();
+  add_shell_script(err_cmd, "echo err-marker 1>&2");
   set_stdio(err_cmd, 0, 2);
   set_stdio(err_cmd, 1, 1);
   set_stdio(err_cmd, 2, 1);
@@ -270,9 +311,13 @@ TEST(ProcessRuntimeTest, SeparatesStreamsAndHandlesLargePipedIo) {
     input.push_back('\n');
   }
 
+#if defined(_WIN32)
   void* echo_cmd = create_command("findstr.exe");
   add_arg(echo_cmd, "/n");
   add_arg(echo_cmd, ".*");
+#else
+  void* echo_cmd = create_command("cat");
+#endif
   set_stdio(echo_cmd, 0, 1);
   set_stdio(echo_cmd, 1, 1);
   set_stdio(echo_cmd, 2, 1);
@@ -287,7 +332,11 @@ TEST(ProcessRuntimeTest, SeparatesStreamsAndHandlesLargePipedIo) {
   const ProcessStatus echo_status = query_status(echo_process);
   ASSERT_EQ(echo_status.code, int64_t{0});
   const string echoed = read_process_text(echo_process, false);
+#if defined(_WIN32)
   ASSERT_TRUE(echoed.size() > input.size());
+#else
+  ASSERT_EQ(echoed.size(), input.size());
+#endif
   size_t line_count = 0;
   for (char ch : echoed) {
     if (ch == '\n') ++line_count;
@@ -295,10 +344,8 @@ TEST(ProcessRuntimeTest, SeparatesStreamsAndHandlesLargePipedIo) {
   ASSERT_TRUE(line_count >= static_cast<size_t>(input_lines));
   nrq_process_free(echo_process);
 
-  void* null_cmd = create_command("cmd.exe");
-  add_arg(null_cmd, "/d");
-  add_arg(null_cmd, "/c");
-  add_arg(null_cmd, "exit 0");
+  void* null_cmd = create_shell_command();
+  add_shell_script(null_cmd, "exit 0");
   set_stdio(null_cmd, 0, 2);
   set_stdio(null_cmd, 1, 2);
   set_stdio(null_cmd, 2, 2);
@@ -315,16 +362,19 @@ TEST(ProcessRuntimeTest, SeparatesStreamsAndHandlesLargePipedIo) {
 
 TEST(ProcessRuntimeTest, AppliesEnvironmentInheritanceOverridesAndReplacement) {
   const string base = string("NRQ_PROC_ENV_") +
-                      std::to_string(GetCurrentProcessId());
+                      std::to_string(current_process_id());
   const string var_a = base + "_A";
   const string var_b = base + "_B";
   ASSERT_EQ(nrq_env_set(var_a.c_str(), "parent-a"), int32_t{0});
   ASSERT_EQ(nrq_env_set(var_b.c_str(), "parent-b"), int32_t{0});
 
   auto run_echo = [&](void* command) {
-    add_arg(command, "/d");
-    add_arg(command, "/c");
-    add_arg(command, "echo %" + base + "_A%_%" + base + "_B%");
+#if defined(_WIN32)
+    add_shell_script(command, "echo %" + base + "_A%_%" + base + "_B%");
+#else
+    add_shell_script(command, "printf '%s_%s' \"$" + var_a + "\" \"$" +
+                                  var_b + "\"");
+#endif
     set_stdio(command, 0, 2);
     set_stdio(command, 1, 1);
     set_stdio(command, 2, 1);
@@ -334,31 +384,37 @@ TEST(ProcessRuntimeTest, AppliesEnvironmentInheritanceOverridesAndReplacement) {
     return process;
   };
 
-  void* inherited_cmd = create_command("cmd.exe");
+  void* inherited_cmd = create_shell_command();
   void* inherited_process = run_echo(inherited_cmd);
   const string inherited_out = read_process_text(inherited_process, false);
   ASSERT_TRUE(inherited_out.find("parent-a_parent-b") != string::npos);
   nrq_process_free(inherited_process);
 
-  void* override_cmd = create_command("cmd.exe");
+  void* override_cmd = create_shell_command();
   ASSERT_EQ(nrq_process_command_set_env(override_cmd, var_a.c_str(), "child-a"),
             int32_t{0});
   ASSERT_EQ(nrq_process_command_remove_env(override_cmd, var_b.c_str()),
             int32_t{0});
   void* override_process = run_echo(override_cmd);
   const string override_out = read_process_text(override_process, false);
+#if defined(_WIN32)
   ASSERT_TRUE(override_out.find("child-a_%" + base + "_B%") != string::npos);
+#else
+  ASSERT_EQ(override_out, string("child-a_"));
+#endif
   ASSERT_TRUE(override_out.find("parent-b") == string::npos);
   nrq_process_free(override_process);
 
-  void* replaced_cmd = create_command("cmd.exe");
+  void* replaced_cmd = create_shell_command();
   nrq_process_command_set_inherit_environment(replaced_cmd, 0);
   ASSERT_EQ(nrq_process_command_set_env(replaced_cmd, var_a.c_str(),
                                         "solo-child"),
             int32_t{0});
-  add_arg(replaced_cmd, "/d");
-  add_arg(replaced_cmd, "/c");
-  add_arg(replaced_cmd, "set");
+#if defined(_WIN32)
+  add_shell_script(replaced_cmd, "set");
+#else
+  add_shell_script(replaced_cmd, "env");
+#endif
   set_stdio(replaced_cmd, 0, 2);
   set_stdio(replaced_cmd, 1, 1);
   set_stdio(replaced_cmd, 2, 1);
@@ -375,10 +431,8 @@ TEST(ProcessRuntimeTest, AppliesEnvironmentInheritanceOverridesAndReplacement) {
 }
 
 TEST(ProcessRuntimeTest, ReportsExitCodesAbnormalExitAndTermination) {
-  void* exit_cmd = create_command("cmd.exe");
-  add_arg(exit_cmd, "/d");
-  add_arg(exit_cmd, "/c");
-  add_arg(exit_cmd, "exit 7");
+  void* exit_cmd = create_shell_command();
+  add_shell_script(exit_cmd, "exit 7");
   set_stdio(exit_cmd, 0, 2);
   set_stdio(exit_cmd, 1, 2);
   set_stdio(exit_cmd, 2, 2);
@@ -393,10 +447,12 @@ TEST(ProcessRuntimeTest, ReportsExitCodesAbnormalExitAndTermination) {
   ASSERT_EQ(status.code, int64_t{7});
   nrq_process_free(exit_process);
 
-  void* crash_cmd = create_command("cmd.exe");
-  add_arg(crash_cmd, "/d");
-  add_arg(crash_cmd, "/c");
-  add_arg(crash_cmd, "exit 3221225477");
+  void* crash_cmd = create_shell_command();
+#if defined(_WIN32)
+  add_shell_script(crash_cmd, "exit 3221225477");
+#else
+  add_shell_script(crash_cmd, "kill -SEGV $$");
+#endif
   set_stdio(crash_cmd, 0, 2);
   set_stdio(crash_cmd, 1, 2);
   set_stdio(crash_cmd, 2, 2);
@@ -404,14 +460,23 @@ TEST(ProcessRuntimeTest, ReportsExitCodesAbnormalExitAndTermination) {
   nrq_process_command_free(crash_cmd);
   ASSERT_EQ(nrq_process_wait(crash_process), int32_t{0});
   status = query_status(crash_process);
+#if defined(_WIN32)
   ASSERT_EQ(status.code, int64_t{0xC0000005});
+#else
+  ASSERT_EQ(status.code, int64_t{128 + 11});
+#endif
   ASSERT_EQ(status.abnormal, int32_t{1});
   nrq_process_free(crash_process);
 
+#if defined(_WIN32)
   void* long_cmd = create_command("ping.exe");
   add_arg(long_cmd, "-n");
   add_arg(long_cmd, "20");
   add_arg(long_cmd, "127.0.0.1");
+#else
+  void* long_cmd = create_command("sleep");
+  add_arg(long_cmd, "20");
+#endif
   set_stdio(long_cmd, 0, 2);
   set_stdio(long_cmd, 1, 1);
   set_stdio(long_cmd, 2, 1);
@@ -449,10 +514,15 @@ TEST(ProcessRuntimeTest, ReportsExitCodesAbnormalExitAndTermination) {
   ASSERT_EQ(running, int32_t{0});
   nrq_process_free(long_process);
 
+#if defined(_WIN32)
   void* drop_cmd = create_command("ping.exe");
   add_arg(drop_cmd, "-n");
   add_arg(drop_cmd, "20");
   add_arg(drop_cmd, "127.0.0.1");
+#else
+  void* drop_cmd = create_command("sleep");
+  add_arg(drop_cmd, "20");
+#endif
   set_stdio(drop_cmd, 0, 2);
   set_stdio(drop_cmd, 1, 1);
   set_stdio(drop_cmd, 2, 1);
@@ -467,10 +537,8 @@ TEST(ProcessRuntimeTest, ReportsExitCodesAbnormalExitAndTermination) {
 }
 
 TEST(ProcessRuntimeTest, ReleasesResourcesAndQueriesHostHelpers) {
-  void* warmup_cmd = create_command("cmd.exe");
-  add_arg(warmup_cmd, "/d");
-  add_arg(warmup_cmd, "/c");
-  add_arg(warmup_cmd, "exit 0");
+  void* warmup_cmd = create_shell_command();
+  add_shell_script(warmup_cmd, "exit 0");
   set_stdio(warmup_cmd, 0, 2);
   set_stdio(warmup_cmd, 1, 2);
   set_stdio(warmup_cmd, 2, 2);
@@ -479,14 +547,14 @@ TEST(ProcessRuntimeTest, ReleasesResourcesAndQueriesHostHelpers) {
   ASSERT_EQ(nrq_process_wait(warmup), int32_t{0});
   nrq_process_free(warmup);
 
+#if defined(_WIN32)
   DWORD handle_count_before = 0;
   ASSERT_TRUE(GetProcessHandleCount(GetCurrentProcess(), &handle_count_before));
+#endif
 
   for (int i = 0; i < 15; ++i) {
-    void* command = create_command("cmd.exe");
-    add_arg(command, "/d");
-    add_arg(command, "/c");
-    add_arg(command, "exit 3");
+    void* command = create_shell_command();
+    add_shell_script(command, "exit 3");
     set_stdio(command, 0, 2);
     set_stdio(command, 1, 1);
     set_stdio(command, 2, 1);
@@ -498,17 +566,23 @@ TEST(ProcessRuntimeTest, ReleasesResourcesAndQueriesHostHelpers) {
     nrq_process_free(process);
   }
 
+#if defined(_WIN32)
   DWORD handle_count_after = 0;
   ASSERT_TRUE(GetProcessHandleCount(GetCurrentProcess(), &handle_count_after));
   ASSERT_TRUE(handle_count_after <= handle_count_before + 2);
+#endif
 
   void* executable = nullptr;
   ASSERT_EQ(nrq_process_current_executable(&executable), int32_t{0});
   ASSERT_NE(executable, nullptr);
   const string exe_path(nrq_process_cstr_view(executable));
   ASSERT_TRUE(exe_path.size() > 4);
+#if defined(_WIN32)
   const wstring exe_wide = utf8_to_wide(exe_path);
   ASSERT_TRUE(GetFileAttributesW(exe_wide.c_str()) != INVALID_FILE_ATTRIBUTES);
+#else
+  ASSERT_TRUE(std::filesystem::exists(exe_path));
+#endif
   ASSERT_EQ(nrq_process_current_executable(nullptr),
             static_cast<int32_t>(ERROR_INVALID_PARAMETER));
   nrq_process_free_bytes(executable);

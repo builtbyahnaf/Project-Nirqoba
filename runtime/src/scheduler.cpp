@@ -237,6 +237,9 @@ struct WorkerPool {
   std::condition_variable cv;
   uint64_t work_seq = 0;
   std::atomic<bool> stopping{false};
+  // On a waiting shutdown, continue re-queueing tasks produced by a running
+  // step until the pool drains instead of dropping them as pending.
+  bool draining = false;
   std::vector<std::unique_ptr<WorkDeque>> deques;
   WorkDeque inject;
   std::vector<std::thread> workers;
@@ -437,8 +440,9 @@ void enqueue_task(Task* task) {
     // which sets `stopping` under the same mutex before draining the queues.
     // Lock order: wait_mutex, deque mutex, task mutex.
     std::lock_guard<std::mutex> wait_lock(pool.wait_mutex);
-    if (pool.stopping.load(std::memory_order_relaxed)) {
-      // During shutdown, release the queue reference instead of leaking.
+    if (pool.stopping.load(std::memory_order_relaxed) && !pool.draining) {
+      // During a terminating shutdown, release the queue reference instead of
+      // leaking. A waiting shutdown drains queued work to completion first.
       release_task(task);
       return;
     }
@@ -917,6 +921,7 @@ void ensure_scheduler_initialized() {
     {
       std::lock_guard<std::mutex> lock(pool.wait_mutex);
       pool.stopping.store(false, std::memory_order_relaxed);
+      pool.draining = false;
       pool.work_seq = 0;
       pool.deques.clear();
       pool.deques.reserve(static_cast<size_t>(count));
@@ -1072,6 +1077,7 @@ void shutdown_scheduler(bool wait) noexcept {
   auto stop_pool = [wait](WorkerPool& pool) {
     {
       std::lock_guard<std::mutex> lock(pool.wait_mutex);
+      pool.draining = wait;
       pool.stopping.store(true, std::memory_order_release);
     }
     pool.cv.notify_all();
@@ -1080,6 +1086,10 @@ void shutdown_scheduler(bool wait) noexcept {
       else if (worker.joinable()) worker.detach();
     }
     pool.workers.clear();
+    if (wait) {
+      std::lock_guard<std::mutex> lock(pool.wait_mutex);
+      pool.draining = false;
+    }
   };
   stop_pool(sched.cpu_pool);
   stop_pool(sched.io_pool);
@@ -1683,8 +1693,13 @@ int32_t nrq_task_suspend_on(void* target_handle) {
   if (!current) return 1;
 
   if (task_is_cancelled(current)) {
+    // Report the cancellation without suspending: the caller falls through to
+    // the post-suspend cancellation guard, which releases any owned await
+    // temporary (such as a just-created sleep timer) before finishing. Returning
+    // 1 here would park a machine that the coordinator then treats as already
+    // terminal, stranding that temporary until its own deadline.
     tls_step_status = NRQ_TASK_STEP_CANCELLED;
-    return 1;
+    return 0;
   }
 
   Task* target = static_cast<Task*>(target_handle);

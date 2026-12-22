@@ -1,6 +1,11 @@
 #include "test_harness.h"
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "win32_errors_linux.h"
+#include <unistd.h>
+#endif
 
 #include <cstdlib>
 #include <cstring>
@@ -12,9 +17,17 @@ using namespace std;
 
 namespace {
 
+long current_process_id() {
+#if defined(_WIN32)
+  return static_cast<long>(GetCurrentProcessId());
+#else
+  return static_cast<long>(::getpid());
+#endif
+}
+
 string unique_name(const char* suffix) {
   return string("NRQ_UNIT_ENV_") + suffix + "_" +
-         std::to_string(GetCurrentProcessId());
+         std::to_string(current_process_id());
 }
 
 }  // namespace

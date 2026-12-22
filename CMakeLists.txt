@@ -8,7 +8,7 @@ project(nirqoba VERSION 0.431.0 LANGUAGES C CXX)
 # Human-readable release label shown by the compiler and the runtime. The
 # canonical numeric version lives in the project() call above; this label adds
 # the pre-release channel (e.g. -beta) that the numeric form cannot express.
-set(NIRQOBA_VERSION_LABEL "1.055-beta")
+set(NIRQOBA_VERSION_LABEL "1.061-beta")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -56,6 +56,13 @@ include(HandleLLVMOptions)
 # Compiler definitions required by LLVM headers
 # ---------------------------------------------------------------------------
 add_definitions(${LLVM_DEFINITIONS})
+
+# The LLVM/MLIR SDK is built with RTTI disabled (LLVM_ENABLE_RTTI=OFF). Targets
+# that derive from MLIR/LLVM polymorphic classes must also disable RTTI or the
+# linker looks for typeinfo symbols the SDK does not contain.
+if(NOT MSVC)
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+endif()
 
 # ---------------------------------------------------------------------------
 # MLIR / LLVM include directories (available to all targets below)

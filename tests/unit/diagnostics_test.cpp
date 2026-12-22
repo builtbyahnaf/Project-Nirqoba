@@ -39,14 +39,23 @@ TEST(DiagnosticsTest, RenderingWithSourceFile) {
 }
 
 TEST(DiagnosticsTest, DebugRendererProducesRelocatableRustStyleAndFixHints) {
-  SourceFile src("D:\\workspace\\proj\\src\\demo.nrqba",
+#if defined(_WIN32)
+  const std::string source_path = "D:\\workspace\\proj\\src\\demo.nrqba";
+  const std::string base_dir = "D:\\workspace\\proj";
+  const std::string absolute_prefix = "D:\\";
+#else
+  const std::string source_path = "/workspace/proj/src/demo.nrqba";
+  const std::string base_dir = "/workspace/proj";
+  const std::string absolute_prefix = "/workspace";
+#endif
+  SourceFile src(source_path,
                  "int function main() {\n"
                  "    let x = 1;\n"
                  "    x = 2;\n"
                  "    return x;\n"
                  "}\n");
   SourceLocation loc;
-  loc.file = "D:\\workspace\\proj\\src\\demo.nrqba";
+  loc.file = source_path;
   loc.line = 3;
   loc.column = 5;
   loc.length = 1;
@@ -67,7 +76,7 @@ TEST(DiagnosticsTest, DebugRendererProducesRelocatableRustStyleAndFixHints) {
 
   DiagnosticRenderOptions debug_opts;
   debug_opts.debug_style = true;
-  debug_opts.base_dir = "D:\\workspace\\proj";
+  debug_opts.base_dir = base_dir;
   const std::string debug_out = format_diagnostic(d, &src, debug_opts);
   ASSERT_TRUE(debug_out.find("error[NRQ3014]: cannot assign to immutable variable 'x'") !=
               std::string::npos);
@@ -75,5 +84,5 @@ TEST(DiagnosticsTest, DebugRendererProducesRelocatableRustStyleAndFixHints) {
   ASSERT_TRUE(debug_out.find("3 |     x = 2;") != std::string::npos);
   ASSERT_TRUE(debug_out.find("= help: declare 'x' with `var` instead of `let`") !=
               std::string::npos);
-  ASSERT_TRUE(debug_out.find("D:\\") == std::string::npos);
+  ASSERT_TRUE(debug_out.find(absolute_prefix) == std::string::npos);
 }

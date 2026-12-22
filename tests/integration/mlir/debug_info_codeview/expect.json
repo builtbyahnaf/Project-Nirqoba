@@ -1,8 +1,15 @@
 {
   "mode": "build",
-  "args": ["--emit=llvm-raw", "--debug"],
+  "args": [
+    "--emit=llvm-raw",
+    "--debug"
+  ],
   "expect_ir_contains": [
-    "CodeView",
     "Dwarf Version"
-  ]
+  ],
+  "expect_ir_contains_by_platform": {
+    "win32": [
+      "CodeView"
+    ]
+  }
 }

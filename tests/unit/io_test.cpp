@@ -1,6 +1,11 @@
 #include "test_harness.h"
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <atomic>
 #include <cstdint>
@@ -17,6 +22,18 @@ using namespace std;
 
 namespace {
 
+vector<uint8_t> read_all(const filesystem::path& path) {
+  ifstream in(path, ios::binary);
+  return vector<uint8_t>((istreambuf_iterator<char>(in)),
+                         istreambuf_iterator<char>());
+}
+
+int32_t write_bytes_to_stdout(const string& data) {
+  return nrq_io_write_stdout(data.data(),
+                             static_cast<int64_t>(data.size()));
+}
+
+#if defined(_WIN32)
 struct TemporaryFile {
   filesystem::path path;
   HANDLE handle = INVALID_HANDLE_VALUE;
@@ -42,33 +59,57 @@ struct TemporaryFile {
     return value;
   }
 };
+#else
+struct TemporaryFile {
+  filesystem::path path;
+  int fd = -1;
 
-vector<uint8_t> read_all(const filesystem::path& path) {
-  ifstream in(path, ios::binary);
-  return vector<uint8_t>((istreambuf_iterator<char>(in)),
-                         istreambuf_iterator<char>());
-}
+  explicit TemporaryFile(const string& name) {
+    static atomic<unsigned> counter{0};
+    path = filesystem::temp_directory_path() /
+           ("nirqoba-io-test-" + to_string(++counter) + "-" + name);
+    fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  }
 
-int32_t write_bytes_to_stdout(const string& data) {
-  return nrq_io_write_stdout(data.data(),
-                             static_cast<int64_t>(data.size()));
-}
+  ~TemporaryFile() {
+    if (fd >= 0) ::close(fd);
+    error_code error;
+    filesystem::remove(path, error);
+  }
+};
+#endif
+
+#if defined(_WIN32)
+vector<uint8_t> read_all(const filesystem::path& path);
+#endif
 
 }  // namespace
 
 TEST(IoTest, WritesExactBytesAndHandlesEmptyAndInvalidStreams) {
+  const string out_text = string("alpha\r\n") + "\xE6\x97\xA5\xE6\x9C\xAC" +
+                          '\0' + "tail";
+  const string err_text = "stderr-only\nsecond";
+
+#if defined(_WIN32)
   HANDLE saved_out = GetStdHandle(STD_OUTPUT_HANDLE);
   HANDLE saved_err = GetStdHandle(STD_ERROR_HANDLE);
-
   TemporaryFile out_file(L"stdout.bin");
   TemporaryFile err_file(L"stderr.bin");
   ASSERT_TRUE(out_file.handle != INVALID_HANDLE_VALUE);
   ASSERT_TRUE(err_file.handle != INVALID_HANDLE_VALUE);
-
   ASSERT_TRUE(SetStdHandle(STD_OUTPUT_HANDLE, out_file.handle));
   ASSERT_TRUE(SetStdHandle(STD_ERROR_HANDLE, err_file.handle));
-  const string out_text = string("alpha\r\n日本語") + '\0' + "tail";
-  const string err_text = "stderr-only\nsecond";
+#else
+  const int saved_out = ::dup(STDOUT_FILENO);
+  const int saved_err = ::dup(STDERR_FILENO);
+  TemporaryFile out_file("stdout.bin");
+  TemporaryFile err_file("stderr.bin");
+  ASSERT_TRUE(out_file.fd >= 0);
+  ASSERT_TRUE(err_file.fd >= 0);
+  ASSERT_EQ(::dup2(out_file.fd, STDOUT_FILENO), STDOUT_FILENO);
+  ASSERT_EQ(::dup2(err_file.fd, STDERR_FILENO), STDERR_FILENO);
+#endif
+
   const int32_t out_status = nrq_io_write_stdout(
       out_text.data(), static_cast<int64_t>(out_text.size()));
   const int32_t err_status = nrq_io_write_stderr(
@@ -77,17 +118,32 @@ TEST(IoTest, WritesExactBytesAndHandlesEmptyAndInvalidStreams) {
   const int32_t negative_status = nrq_io_write_stdout("x", -1);
   const int32_t null_data_status = nrq_io_write_stdout(nullptr, 1);
 
+#if defined(_WIN32)
   SetStdHandle(STD_OUTPUT_HANDLE, nullptr);
+#else
+  ::close(STDOUT_FILENO);
+#endif
   const int32_t empty_invalid_status = nrq_io_write_stdout("", 0);
   const int32_t invalid_status = write_bytes_to_stdout("x");
+#if defined(_WIN32)
   SetStdHandle(STD_ERROR_HANDLE, INVALID_HANDLE_VALUE);
+#else
+  ::close(STDERR_FILENO);
+#endif
   const int32_t err_empty_invalid_status = nrq_io_write_stderr("", 0);
   const int32_t err_invalid_status = nrq_io_write_stderr("x", 1);
 
+#if defined(_WIN32)
   SetStdHandle(STD_OUTPUT_HANDLE, saved_out);
   SetStdHandle(STD_ERROR_HANDLE, saved_err);
   CloseHandle(out_file.release_handle());
   CloseHandle(err_file.release_handle());
+#else
+  ASSERT_EQ(::dup2(saved_out, STDOUT_FILENO), STDOUT_FILENO);
+  ASSERT_EQ(::dup2(saved_err, STDERR_FILENO), STDERR_FILENO);
+  ::close(saved_out);
+  ::close(saved_err);
+#endif
 
   ASSERT_EQ(out_status, int32_t{0});
   ASSERT_EQ(err_status, int32_t{0});
@@ -106,34 +162,52 @@ TEST(IoTest, WritesExactBytesAndHandlesEmptyAndInvalidStreams) {
 }
 
 TEST(IoTest, LargePipeWriteLoopsUntilEveryByteIsWritten) {
-  HANDLE saved_out = GetStdHandle(STD_OUTPUT_HANDLE);
-  HANDLE read_end = nullptr;
-  HANDLE write_end = nullptr;
-  ASSERT_TRUE(CreatePipe(&read_end, &write_end, nullptr, 0));
-
-  vector<uint8_t> received;
-  thread reader([&]() {
-    uint8_t buffer[4096];
-    DWORD got = 0;
-    while (ReadFile(read_end, buffer, sizeof(buffer), &got, nullptr) && got > 0) {
-      received.insert(received.end(), buffer, buffer + got);
-      // Slow the reader so the writer meets partial pipe writes and blocks
-      // until the reader drains the pipe.
-      Sleep(1);
-    }
-  });
-
-  ASSERT_TRUE(SetStdHandle(STD_OUTPUT_HANDLE, write_end));
   const size_t total = 1024 * 1024 + 137;
   string data(total, '\0');
   for (size_t i = 0; i < total; ++i) {
     data[i] = static_cast<char>((i * 37 + 11) & 0xff);
   }
+  vector<uint8_t> received;
+
+#if defined(_WIN32)
+  HANDLE saved_out = GetStdHandle(STD_OUTPUT_HANDLE);
+  HANDLE read_end = nullptr;
+  HANDLE write_end = nullptr;
+  ASSERT_TRUE(CreatePipe(&read_end, &write_end, nullptr, 0));
+  thread reader([&]() {
+    uint8_t buffer[4096];
+    DWORD got = 0;
+    while (ReadFile(read_end, buffer, sizeof(buffer), &got, nullptr) && got > 0) {
+      received.insert(received.end(), buffer, buffer + got);
+      Sleep(1);
+    }
+  });
+  ASSERT_TRUE(SetStdHandle(STD_OUTPUT_HANDLE, write_end));
   const int32_t status = write_bytes_to_stdout(data);
   SetStdHandle(STD_OUTPUT_HANDLE, saved_out);
   CloseHandle(write_end);
   reader.join();
   CloseHandle(read_end);
+#else
+  const int saved_out = ::dup(STDOUT_FILENO);
+  int pipe_fds[2] = {-1, -1};
+  ASSERT_EQ(::pipe(pipe_fds), 0);
+  thread reader([&]() {
+    uint8_t buffer[4096];
+    for (;;) {
+      const ssize_t got = ::read(pipe_fds[0], buffer, sizeof(buffer));
+      if (got <= 0) break;
+      received.insert(received.end(), buffer, buffer + got);
+    }
+  });
+  ASSERT_EQ(::dup2(pipe_fds[1], STDOUT_FILENO), STDOUT_FILENO);
+  const int32_t status = write_bytes_to_stdout(data);
+  ASSERT_EQ(::dup2(saved_out, STDOUT_FILENO), STDOUT_FILENO);
+  ::close(saved_out);
+  ::close(pipe_fds[1]);
+  reader.join();
+  ::close(pipe_fds[0]);
+#endif
 
   ASSERT_EQ(status, int32_t{0});
   ASSERT_EQ(received.size(), total);
@@ -141,16 +215,24 @@ TEST(IoTest, LargePipeWriteLoopsUntilEveryByteIsWritten) {
 }
 
 TEST(IoTest, ConcurrentWritesAreSerializedPerStream) {
-  HANDLE saved_out = GetStdHandle(STD_OUTPUT_HANDLE);
-  TemporaryFile out_file(L"concurrent.bin");
-  ASSERT_TRUE(out_file.handle != INVALID_HANDLE_VALUE);
-  ASSERT_TRUE(SetStdHandle(STD_OUTPUT_HANDLE, out_file.handle));
-
   const size_t block_size = 8192;
   const int thread_count = 8;
   const int calls_per_thread = 4;
   vector<int32_t> statuses(thread_count, -1);
   vector<thread> workers;
+
+#if defined(_WIN32)
+  HANDLE saved_out = GetStdHandle(STD_OUTPUT_HANDLE);
+  TemporaryFile out_file(L"concurrent.bin");
+  ASSERT_TRUE(out_file.handle != INVALID_HANDLE_VALUE);
+  ASSERT_TRUE(SetStdHandle(STD_OUTPUT_HANDLE, out_file.handle));
+#else
+  const int saved_out = ::dup(STDOUT_FILENO);
+  TemporaryFile out_file("concurrent.bin");
+  ASSERT_TRUE(out_file.fd >= 0);
+  ASSERT_EQ(::dup2(out_file.fd, STDOUT_FILENO), STDOUT_FILENO);
+#endif
+
   for (int id = 0; id < thread_count; ++id) {
     workers.emplace_back([&, id]() {
       string block(block_size, static_cast<char>('A' + id));
@@ -162,8 +244,14 @@ TEST(IoTest, ConcurrentWritesAreSerializedPerStream) {
     });
   }
   for (thread& worker : workers) worker.join();
+
+#if defined(_WIN32)
   SetStdHandle(STD_OUTPUT_HANDLE, saved_out);
   CloseHandle(out_file.release_handle());
+#else
+  ASSERT_EQ(::dup2(saved_out, STDOUT_FILENO), STDOUT_FILENO);
+  ::close(saved_out);
+#endif
 
   for (int id = 0; id < thread_count; ++id) ASSERT_EQ(statuses[id], int32_t{0});
   const vector<uint8_t> bytes = read_all(out_file.path);

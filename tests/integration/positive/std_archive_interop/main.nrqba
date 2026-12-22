@@ -54,12 +54,10 @@ bool function build_tar(string path) {
     return writer.write_to_file(path).is_ok();
 }
 
-int function main() {
-    fs.remove_file("interop.zip");
-    fs.remove_file("interop.tar");
-    print(build_zip("interop.zip"));
-    print(build_tar("interop.tar"));
-    let result.Result<process.Command, int> made = process.Command.new("python");
+// Returns 0 when `program` could not be launched, 1 when the verification ran
+// (printing its result and, on failure, its captured output).
+int function verify_with(string program) {
+    let result.Result<process.Command, int> made = process.Command.new(program);
     switch (made) {
         case Result.Ok(process.Command command): {
             command.arg("verify_interop.py");
@@ -80,14 +78,34 @@ int function main() {
                                 print(child.stdout_text());
                                 print(child.stderr_text());
                             }
+                            return 1;
                         }
-                        case Result.Err(int code): { print(false); print(child.stderr_text()); }
+                        case Result.Err(int code): {
+                            print(false);
+                            print(child.stderr_text());
+                            return 1;
+                        }
                     }
                 }
-                case Result.Err(int code): { print(false); }
+                case Result.Err(int code): { return 0; }
             }
         }
-        case Result.Err(int code): { print(false); }
+        case Result.Err(int code): { return 0; }
+    }
+    return 0;
+}
+
+int function main() {
+    fs.remove_file("interop.zip");
+    fs.remove_file("interop.tar");
+    print(build_zip("interop.zip"));
+    print(build_tar("interop.tar"));
+    let int ran = verify_with("python");
+    if (ran == 0) {
+        let int fallback = verify_with("python3");
+        if (fallback == 0) {
+            print(false);
+        }
     }
     fs.remove_file("interop.zip");
     fs.remove_file("interop.tar");

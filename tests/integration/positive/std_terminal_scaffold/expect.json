@@ -1,5 +1,8 @@
 {
   "mode": "build_and_run",
   "expect_exit": 0,
-  "expect_stdout": "false\nfalse\nterm_ok\n"
+  "expect_stdout": "false\nfalse\nterm_ok\n",
+  "platforms": [
+    "win32"
+  ]
 }

@@ -29,17 +29,13 @@ string_owned function absolute_path(string relative) {
     return "" + relative;
 }
 
-bool function make_junction(string link_path, string target_path) {
-    let string_owned full_link = absolute_path(link_path);
-    let string_owned full_target = absolute_path(target_path);
-    let result.Result<process.Command, int> made = process.Command.new("cmd.exe");
+bool function make_symlink(string full_link, string full_target) {
+    let result.Result<process.Command, int> made = process.Command.new("ln");
     switch (made) {
         case Result.Ok(process.Command command): {
-            command.arg("/c");
-            command.arg("mklink");
-            command.arg("/J");
-            command.arg(full_link);
+            command.arg("-s");
             command.arg(full_target);
+            command.arg(full_link);
             command.set_stdio(process.stream_stdin(), process.stdio_null());
             command.set_stdio(process.stream_stdout(), process.stdio_null());
             command.set_stdio(process.stream_stderr(), process.stdio_null());
@@ -60,6 +56,45 @@ bool function make_junction(string link_path, string target_path) {
         case Result.Err(int code): { return false; }
     }
     return false;
+}
+
+bool function make_junction(string link_path, string target_path) {
+    let string_owned full_link = absolute_path(link_path);
+    let string_owned full_target = absolute_path(target_path);
+    var bool created = false;
+    let result.Result<process.Command, int> made = process.Command.new("cmd.exe");
+    switch (made) {
+        case Result.Ok(process.Command command): {
+            command.arg("/c");
+            command.arg("mklink");
+            command.arg("/J");
+            command.arg(full_link);
+            command.arg(full_target);
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_null());
+            command.set_stdio(process.stream_stderr(), process.stdio_null());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    let waited = child.wait();
+                    if (!waited.is_ok()) { created = false; }
+                    else {
+                        let status = child.exit_status();
+                        switch (status) {
+                            case Result.Ok(process.ExitStatus value): { created = value.success; }
+                            case Result.Err(int code): { created = false; }
+                        }
+                    }
+                }
+                case Result.Err(int code): { created = false; }
+            }
+        }
+        case Result.Err(int code): { created = false; }
+    }
+    if (created) { return true; }
+    // POSIX has no directory junctions; a symbolic link is reported as a
+    // reparse point by fs.metadata and is removed by fs.remove_dir the same way.
+    return make_symlink(full_link, full_target);
 }
 
 bool function is_reparse_point(string path) {

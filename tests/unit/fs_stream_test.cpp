@@ -1,6 +1,10 @@
 #include "test_harness.h"
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "win32_errors_linux.h"
+#endif
 
 #include <cstring>
 #include <filesystem>
@@ -172,6 +176,7 @@ TEST(FsStreamRuntimeTest, LockedFileAndPermissionFailuresAreReported) {
   const fs::path path = root / "locked.txt";
   ASSERT_EQ(nrq_fs_write_bytes(path.string().c_str(), "lock", 4), int32_t{0});
 
+#if defined(_WIN32)
   // Hold the file with no sharing so the runtime open must report a violation.
   HANDLE exclusive = CreateFileW(path.wstring().c_str(), GENERIC_READ, 0,
                                  nullptr, OPEN_EXISTING,
@@ -182,6 +187,11 @@ TEST(FsStreamRuntimeTest, LockedFileAndPermissionFailuresAreReported) {
             static_cast<int32_t>(ERROR_SHARING_VIOLATION));
   ASSERT_EQ(file, nullptr);
   CloseHandle(exclusive);
+#else
+  // POSIX has no mandatory sharing lock; the read-only handle check below is
+  // the cross-platform part of this contract.
+  void* file = nullptr;
+#endif
 
   ASSERT_EQ(nrq_fs_open(path.string().c_str(), kRead, &file), int32_t{0});
   ASSERT_EQ(nrq_fs_file_write(file, "x", 1),
@@ -190,8 +200,14 @@ TEST(FsStreamRuntimeTest, LockedFileAndPermissionFailuresAreReported) {
 
   const string missing_dir_file =
       (root / "no_such_dir" / "file.txt").string();
+#if defined(_WIN32)
   ASSERT_EQ(nrq_fs_open(missing_dir_file.c_str(), kWrite | kCreate, &file),
             static_cast<int32_t>(ERROR_PATH_NOT_FOUND));
+#else
+  // POSIX reports ENOENT for a missing parent, which maps to FILE_NOT_FOUND.
+  ASSERT_EQ(nrq_fs_open(missing_dir_file.c_str(), kWrite | kCreate, &file),
+            static_cast<int32_t>(ERROR_FILE_NOT_FOUND));
+#endif
   fs::remove_all(root, ec);
 }
 

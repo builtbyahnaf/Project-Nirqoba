@@ -289,8 +289,20 @@ int32_t nrq_file_exists(const char* path) {
 
 void* nrq_file_open_handle(const char* path, int32_t writable) {
     if (!path || !*path) return nullptr;
+    // The Nirqoba standard library and its fixtures use the Windows null
+    // device name; map it to the POSIX equivalent instead of creating a file
+    // literally named `NUL` in the working directory.
+    std::string resolved_path(path);
+    std::string device_name = resolved_path;
+    if (!device_name.empty() && device_name.back() == ':')
+        device_name.pop_back();
+    for (char& ch : device_name) {
+        if (ch >= 'A' && ch <= 'Z')
+            ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    if (device_name == "nul") resolved_path = "/dev/null";
     const int flags = (writable ? (O_RDWR | O_CREAT) : O_RDONLY) | O_CLOEXEC;
-    const int fd = ::open(path, flags, 0666);
+    const int fd = ::open(resolved_path.c_str(), flags, 0666);
     if (fd < 0) return nullptr;
     try {
         auto resource = std::make_shared<FileResource>(fd);

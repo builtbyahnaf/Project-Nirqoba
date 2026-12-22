@@ -390,8 +390,9 @@ struct nrq_gc_allocation_facts {
 };
 struct nrq_gc_allocation_facts nrq_gc_get_allocation_facts(void);
 // Bytes of page-local metadata an ordinary page carries. The start, mark, and
-// remembered bitmaps each cover every max_align_t slot in the page; the total
-// is the per-page cost that AOR extraction trades against per-object bytes.
+// remembered bitmaps each cover every object-start grid slot in the page; the
+// total is the per-page cost that AOR extraction trades against per-object
+// bytes.
 struct nrq_gc_page_metadata_facts {
   size_t page_bytes;
   size_t object_start_bitmap_bytes;

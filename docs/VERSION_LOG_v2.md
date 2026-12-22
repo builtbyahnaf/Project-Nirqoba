@@ -12,6 +12,43 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.061-beta
+
+### Summary of Changes (since `1.051-beta`)
+
+Release label `1.051-beta` -> `1.061-beta`. Project Nirqoba Linux
+compatibility: the `linux-variant` work was merged into `main` while preserving
+newer `main` features and tests. The numeric CMake project version (`0.431.0`)
+is not changed by the release-label bump.
+
+#### Compiler, ABI and Driver
+
+- **Build configuration** - aligned RTTI handling with the Windows build and kept the independent `linux_installer/` checkout ignored by the parent repository.
+- **Linux driver linking** - added compiler include/library mapping and moved Linux system libraries (`-pthread -ldl -lm -lssl -lcrypto`) after runtime and user inputs so `--as-needed` links resolve; mapped both `vulkan-1` and `vulkan-1.lib`, and filtered `secur32` on non-Windows hosts.
+- **SysV x86_64 aggregate lowering** - `@repr(C)` eightbyte arguments now handle array fields and `f16` as SSE, load partial eightbytes at their exact byte width with zero extension, and leave aggregates over 16 bytes or in the MEMORY class to the generic by-value path instead of passing a pointer.
+- **Await cancellation** - `nrq_task_suspend_on` returns `0` on a cancelled task so generated code reaches the post-suspend cancellation guard and releases owned await temporaries.
+
+#### Runtime
+
+- **Portable POSIX/Linux backends** - restored and kept Linux implementations for I/O, files, filesystem, glob, environment, processes, allocator, mapping, networking/TLS and runtime shutdown. File removal and stats trim trailing separators before `lstat`/`unlink`/`rmdir` so paths such as `link/` do not follow or remove the wrong entry.
+- **GC span alignment** - Linux GC span starts now use the shared 8-byte `NRQ_GC_INLINE_SPAN_ALIGNMENT` grid instead of `alignof(std::max_align_t)`; metadata descriptions and the stale declaration that broke `-Werror` were corrected.
+- **Scheduler shutdown** - waiting scheduler shutdown now continues draining tasks that yield during shutdown until they finish, while process-exit shutdown still drops detached work; fixed the shutdown active-task race and made scheduler test cleanup cancel timers and child tasks before releasing them.
+
+#### Tests, CI and Installer Metadata
+
+- **Unit and integration tests** - enabled portable unit tests on Linux (`allocator`, `mapping`, `file`, `io`, `env`, `fs_stream`, `fs_system`, `glob`, `process`, `runtime_shutdown`) while keeping `socket_test.cpp` Windows-only and retaining newer `main` tests; restored UTF-8 temp-path conversion and unique temp names in allocator/mapping tests, removed a stray `#endif` in `runtime_args_test.cpp`, and added Linux branches to platform tests.
+- **CI** - combined Linux test dependencies, added `libssl-dev` to compiler quality, captured stdout and stderr for Linux configure/build logs, and added failure summaries.
+- **Validation (Linux x86_64)** - `845/845` unit tests passed (including repeated scheduler shutdown/cancellation stress runs); `1,343/1,356` integration and memory-model fixtures passed, `0` failed, `13` skipped (Windows-only fixtures, no Vulkan ICD, and missing PGO profile runtime). Windows validation is carried forward from `1.051-beta`; this release's suite was run on Linux.
+- **Installer metadata** - synchronized the independent Linux installer repository metadata and README package example to `1.061-beta`. Its GUI was not exercised during this validation.
+
+#### Limitations
+
+- Linux validation covers x86_64 only; Windows-only, graphics/ICD-dependent and PGO compiler-rt fixtures remain skipped on this host.
+- The Linux installer remains a separate repository; its latest packaging and UI changes still require live installer validation.
+- Handwritten raw C step functions that call `nrq_task_suspend_on` directly should check cancellation after the call before continuing.
+
+---
+
 ## Version 1.055-beta
 
 ### Summary of Changes (since `1.051-beta`)

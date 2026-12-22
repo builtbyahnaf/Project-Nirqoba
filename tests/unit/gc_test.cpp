@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "nirqoba/runtime/gc_inline.h"
 #include "nirqoba/runtime/gc.h"
 #include "nirqoba/runtime/allocator.h"
 #include "nirqoba/runtime/cache_line.h"
@@ -95,22 +96,24 @@ TEST(GcTest, ObjectHeaderStaysWithinItsMetadataBudget) {
   // The largest standard representation is the extended header at 16 bytes; a
   // compact object spends 8 and a headerless one nothing. The reference map,
   // payload size, element size and trace callback live in the shared layout
-  // descriptor, and a small record keeps its payload max_align_t aligned because
-  // the headerless representation starts the payload at the span start.
+  // descriptor, and a small record keeps its payload aligned to the shared
+  // object-start grid because the headerless representation starts the payload
+  // at the span start.
+  const nrq_gc_representation_facts facts = nrq_gc_get_representation_facts();
   ASSERT_EQ(nrq_gc_object_header_bytes(), size_t{16});
   ASSERT_EQ(nrq_gc_object_header_bytes() % alignof(std::max_align_t), size_t{0});
 
   void* object = nrq_gc_allocate(8, nullptr);
   ASSERT_NE(object, nullptr);
-  ASSERT_EQ(reinterpret_cast<uintptr_t>(object) % alignof(std::max_align_t),
+  ASSERT_EQ(reinterpret_cast<uintptr_t>(object) % facts.headerless_payload_alignment,
             uintptr_t{0});
 }
 
 TEST(GcTest, PageMetadataFactsMatchTheBitmaps) {
-  // A 64 KiB page has 8192 max_align_t slots on this target. Each bitmap
-  // therefore needs 128 64-bit words, or 1024 bytes; Phase 2 carries three of
-  // them (start, mark, remembered). Measuring the total stops page metadata
-  // from being hidden in the header-reduction accounting.
+  // A 64 KiB page has 8192 slots on the shared 8-byte object-start grid. Each
+  // bitmap therefore needs 128 64-bit words, or 1024 bytes; Phase 2 carries
+  // three of them (start, mark, remembered). Measuring the total stops page
+  // metadata from being hidden in the header-reduction accounting.
   const nrq_gc_page_metadata_facts facts = nrq_gc_get_page_metadata_facts();
   ASSERT_EQ(facts.page_bytes, size_t{65536});
   ASSERT_EQ(facts.object_start_bitmap_bytes, size_t{1024});
@@ -719,7 +722,7 @@ TEST(GcTest, BumpRegionsAlignMixedObjectSizesAndReclaimEmptyPages) {
     const size_t size = (index % 7 == 0) ? 4097 : 1 + (index * 13) % 257;
     void* object = nrq_gc_allocate(size, nullptr);
     ASSERT_NE(object, nullptr);
-    ASSERT_EQ(reinterpret_cast<uintptr_t>(object) % alignof(std::max_align_t),
+    ASSERT_EQ(reinterpret_cast<uintptr_t>(object) % NRQ_GC_INLINE_SPAN_ALIGNMENT,
               uintptr_t{0});
   }
   ASSERT_EQ(nrq_gc_get_live_objects(), baseline + kObjectCount);

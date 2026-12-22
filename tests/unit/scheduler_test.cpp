@@ -42,6 +42,7 @@ int64_t chain_step(void* raw) {
   }
   if (frame->state == 1) {
     if (nrq_task_check_cancel() != 0) {
+      nrq_task_cancel(frame->child);
       nrq_task_release(frame->child);
       frame->child = nullptr;
       return nrq_task_poll_step_status();
@@ -57,6 +58,7 @@ int64_t chain_step(void* raw) {
   }
   if (frame->state == 2) {
     if (nrq_task_check_cancel() != 0) {
+      nrq_task_cancel(frame->child);
       nrq_task_release(frame->child);
       frame->child = nullptr;
       return nrq_task_poll_step_status();
@@ -90,6 +92,7 @@ int64_t sleep_and_count_step(void* raw) {
   }
   if (frame->state == 1) {
     if (nrq_task_check_cancel() != 0) {
+      nrq_task_cancel(frame->timer);
       nrq_task_release(frame->timer);
       frame->timer = nullptr;
       if (frame->cancelled != nullptr) {
@@ -126,6 +129,7 @@ int64_t fail_after_delay_step(void* raw) {
     frame->state = 1;
   }
   if (frame->state == 1) {
+    nrq_task_cancel(frame->timer);
     nrq_task_release(frame->timer);
     frame->timer = nullptr;
     nrq_task_fail_current(frame->error_code);
