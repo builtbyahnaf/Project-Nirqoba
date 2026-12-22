@@ -120,6 +120,22 @@ TEST(SyncTest, CondvarWaitTimesOutAndWakesOnNotify) {
   nrq_mutex_destroy(mutex);
 }
 
+TEST(SyncTest, CondvarWaitForDoesNotReportSpuriousWakeAsNotification) {
+  void* mutex = nrq_mutex_create();
+  void* condvar = nrq_condvar_create();
+  ASSERT_NE(mutex, nullptr);
+  ASSERT_NE(condvar, nullptr);
+
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    nrq_mutex_lock(mutex);
+    EXPECT_EQ(nrq_condvar_wait_for(condvar, mutex, 1), int32_t{0});
+    nrq_mutex_unlock(mutex);
+  }
+
+  nrq_condvar_destroy(condvar);
+  nrq_mutex_destroy(mutex);
+}
+
 TEST(SyncTest, CondvarWaitForWakesOnNotify) {
   void* mutex = nrq_mutex_create();
   void* condvar = nrq_condvar_create();
