@@ -1,0 +1,13 @@
+{
+  "mode": "check",
+  "args": ["--warning-confirm=never"],
+  "expect_exit": 0,
+  "expect_stderr_contains": [
+    "warning[NRQ4001]: module qualification 'mathlib.add' is unnecessary; 'add' is already available unqualified",
+    "main.nrqba:4:21: warning[NRQ4001]",
+    "    let int total = mathlib.add(1, 2);",
+    "                    ^~~~~~~~~~~",
+    "= suggestion: add"
+  ],
+  "expect_stderr_not_contains": ["error["]
+}

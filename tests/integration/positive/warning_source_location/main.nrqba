@@ -1,0 +1,7 @@
+import mathlib;
+
+int function main() {
+    let int total = mathlib.add(1, 2);
+    print(total);
+    return 0;
+}
