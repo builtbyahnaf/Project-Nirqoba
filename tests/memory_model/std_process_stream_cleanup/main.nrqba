@@ -1,0 +1,237 @@
+// Memory-model check: bounded streaming reads, output-file redirects and
+// lifecycle operations repeatedly create and release process handles, spool
+// files, pipes and the temporary chunk lists. Drop of a still-running child
+// and explicit termination must reap the child, and all owned text/array
+// allocations return to the baseline after the last process is gone.
+import env;
+import fs;
+import io;
+import list;
+import path;
+import process;
+import result;
+import string;
+import time;
+
+int function child_mode(string mode) {
+    if (mode == "stream") {
+        var int i = 0;
+        while (i < 64) {
+            if (!io.write_stdout("SOUT-line-0123456789")) { return 2; }
+            if (!io.write_stderr("SERR-line-0123456789")) { return 3; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    if (mode == "sleep") {
+        time.sleep_ms(30000 as int32);
+        return 0;
+    }
+    if (mode == "exit3") {
+        if (!io.write_stdout("exit-out")) { return 2; }
+        if (!io.write_stderr("exit-err")) { return 3; }
+        return 3;
+    }
+    return 4;
+}
+
+int function drain(borrow ptr process.Process child, int stream) {
+    var int total = 0;
+    var bool done = false;
+    while (!done) {
+        let result.Result<process.StreamChunk, int> got =
+            child.read_stream_bytes(stream, 1024, false);
+        switch (got) {
+            case Result.Ok(process.StreamChunk chunk): {
+                total = total + chunk.length();
+                if (chunk.eof) { done = true; }
+            }
+            case Result.Err(int code): { return -1; }
+        }
+    }
+    return total;
+}
+
+bool function stream_round(string exe, int expected) {
+    let result.Result<process.Command, int> made = process.Command.new(exe);
+    switch (made) {
+        case Result.Ok(process.Command command): {
+            command.arg("stream");
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_stream());
+            command.set_stdio(process.stream_stderr(), process.stdio_stream());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    let int out_total = drain(&child, process.stream_stdout());
+                    let int err_total = drain(&child, process.stream_stderr());
+                    let bool waited = child.wait().is_ok();
+                    let string_owned out_text = child.stdout_text();
+                    let string_owned err_text = child.stderr_text();
+                    var bool ok = out_total == expected &&
+                        err_total == expected &&
+                        waited &&
+                        out_text.length == 0 &&
+                        err_text.length == 0;
+                    let result.Result<process.ExitStatus, int> finished =
+                        child.exit_status();
+                    switch (finished) {
+                        case Result.Ok(process.ExitStatus status): {
+                            ok = ok && status.success && status.code == (0 as int64);
+                        }
+                        case Result.Err(int code): { ok = false; }
+                    }
+                    return ok;
+                }
+                case Result.Err(int code): { return false; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function file_round(string exe, string out_path, string err_path, int64 expected) {
+    let result.Result<process.Command, int> made = process.Command.new(exe);
+    switch (made) {
+        case Result.Ok(process.Command command): {
+            command.arg("stream");
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            if (command.redirect_stdout(out_path).is_err()) { return false; }
+            if (command.redirect_stderr(err_path).is_err()) { return false; }
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    let bool waited = child.wait().is_ok();
+                    var bool ok = waited && !child.is_running();
+                    switch (fs.file_size(out_path)) {
+                        case Result.Ok(int64 size): { ok = ok && size == expected; }
+                        case Result.Err(int code): { ok = false; }
+                    }
+                    switch (fs.file_size(err_path)) {
+                        case Result.Ok(int64 size): { ok = ok && size == expected; }
+                        case Result.Err(int code): { ok = false; }
+                    }
+                    return ok;
+                }
+                case Result.Err(int code): { return false; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function terminate_round(string exe) {
+    let result.Result<process.Command, int> made = process.Command.new(exe);
+    switch (made) {
+        case Result.Ok(process.Command command): {
+            command.arg("sleep");
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_null());
+            command.set_stdio(process.stream_stderr(), process.stdio_null());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    let bool running = child.is_running();
+                    let bool terminated = child.terminate().is_ok();
+                    let bool waited = child.wait().is_ok();
+                    var bool ok = running && terminated && waited && !child.is_running();
+                    let result.Result<process.ExitStatus, int> finished =
+                        child.exit_status();
+                    switch (finished) {
+                        case Result.Ok(process.ExitStatus status): {
+                            ok = ok && !status.success && status.code != (0 as int64);
+                        }
+                        case Result.Err(int code): { ok = false; }
+                    }
+                    return ok;
+                }
+                case Result.Err(int code): { return false; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function drop_round(string exe) {
+    let result.Result<process.Command, int> made = process.Command.new(exe);
+    switch (made) {
+        case Result.Ok(process.Command command): {
+            command.arg("sleep");
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_null());
+            command.set_stdio(process.stream_stderr(), process.stdio_null());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    return child.is_running();
+                    // Dropping `child` here must terminate and reap it.
+                }
+                case Result.Err(int code): { return false; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+int function main() {
+    {
+        let list.List<string_owned> arguments = env.args();
+        if (list.list_len<string_owned>(&arguments) > 0) {
+            return child_mode(string.at(&arguments, 0));
+        }
+    }
+
+    {
+    var string_owned exe = "" + "";
+    let result.Result<string_owned, int> current = process.current_executable();
+    switch (current) {
+        case Result.Ok(string_owned path_value): { exe = "" + path_value; }
+        case Result.Err(int code): { print("exe_err"); return 1; }
+    }
+
+    const int stream_bytes = 64 * 20;
+    var bool streams_ok = true;
+    var int round = 0;
+    while (round < 4) {
+        if (!stream_round(exe, stream_bytes)) { streams_ok = false; }
+        round = round + 1;
+    }
+    print(streams_ok);
+
+    var bool files_ok = true;
+    let result.Result<string_owned, int> temp = fs.create_temp_dir("nrqprocstream-");
+    switch (temp) {
+        case Result.Ok(string_owned root): {
+            let string_owned out_path = path.join(root, "out.txt");
+            let string_owned err_path = path.join(root, "err.txt");
+            round = 0;
+            while (round < 4) {
+                if (!file_round(exe, out_path, err_path, stream_bytes as int64)) {
+                    files_ok = false;
+                }
+                round = round + 1;
+            }
+            if (fs.remove_dir_all(root).is_err()) { files_ok = false; }
+        }
+        case Result.Err(int code): { files_ok = false; }
+    }
+    print(files_ok);
+
+    var bool lifecycle_ok = true;
+    round = 0;
+    while (round < 3) {
+        if (!terminate_round(exe)) { lifecycle_ok = false; }
+        if (!drop_round(exe)) { lifecycle_ok = false; }
+        round = round + 1;
+    }
+    print(lifecycle_ok);
+    }
+
+    print(file.text_live_count());
+    print(memory.array_live_count());
+    return 0;
+}

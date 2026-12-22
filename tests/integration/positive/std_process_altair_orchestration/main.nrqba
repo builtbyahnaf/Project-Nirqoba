@@ -1,0 +1,347 @@
+// Altair-oriented process orchestration capability fixture. Altair itself is
+// not modified: the fixture drives a separate executable with explicit argv,
+// cwd and environment overrides, separates compiler stdout diagnostics from
+// stderr diagnostics, checks wait/exit status for success and nonzero exits,
+// classifies a missing compiler executable, terminates a stalled tool, and
+// cleans up its temporary project tree.
+import env;
+import fs;
+import io;
+import list;
+import path;
+import process;
+import result;
+import string;
+import time;
+
+int function child_mode(string mode, borrow ptr list.List<string_owned> arguments) {
+    if (mode == "compiler") {
+        let string source = string.at(arguments, 1);
+        let string output = string.at(arguments, 2);
+        var string_owned profile = "" + "missing";
+        switch (env.var("NIRQOBA_PROCESS_PROFILE")) {
+            case Result.Ok(string_owned value): { profile = "" + value; }
+            case Result.Err(int code): { profile = "" + "missing"; }
+        }
+        var string_owned cwd_name = "" + "";
+        switch (fs.current_dir()) {
+            case Result.Ok(string_owned dir): { cwd_name = "" + path.basename(dir); }
+            case Result.Err(int code): { cwd_name = "" + "cwd-missing"; }
+        }
+        let string_owned artifact = "artifact:" + source;
+        switch (fs.write_text(output, artifact)) {
+            case Result.Ok(bool wrote): {
+                if (!wrote) { return 4; }
+            }
+            case Result.Err(int code): { return 4; }
+        }
+        let string_owned out_line = "compiler-stdout:" + source + ":" + profile;
+        let string_owned err_line = "compiler-stderr:" + cwd_name;
+        if (!io.write_stdout(out_line)) { return 5; }
+        if (!io.write_stderr(err_line)) { return 6; }
+        return 0;
+    }
+    if (mode == "compiler-warn") {
+        if (!io.write_stdout("artifact-ready")) { return 2; }
+        if (!io.write_stderr("warning[ALT101]: unused import")) { return 3; }
+        return 0;
+    }
+    if (mode == "compiler-fail") {
+        if (!io.write_stdout("compiling")) { return 2; }
+        if (!io.write_stderr("error[ALT201]: unexpected token")) { return 3; }
+        return 2;
+    }
+    if (mode == "stalled") {
+        time.sleep_ms(30000 as int32);
+        return 0;
+    }
+    return 7;
+}
+
+bool function drain_stream(borrow ptr process.Process child, int stream, string expected) {
+    var int total = 0;
+    var bool done = false;
+    var bool matches = true;
+    while (!done) {
+        let result.Result<process.StreamChunk, int> got =
+            child.read_stream_bytes(stream, 64, false);
+        switch (got) {
+            case Result.Ok(process.StreamChunk chunk): {
+                let int n = chunk.length();
+                var int i = 0;
+                while (i < n) {
+                    if (total >= expected.length) {
+                        matches = false;
+                    } else if ((chunk.byte_at(i) as int) != (expected[total] as int)) {
+                        matches = false;
+                    }
+                    total = total + 1;
+                    i = i + 1;
+                }
+                if (chunk.eof) { done = true; }
+            }
+            case Result.Err(int code): { return false; }
+        }
+    }
+    return matches && total == expected.length;
+}
+
+int function main() {
+    {
+        let list.List<string_owned> arguments = env.args();
+        if (list.list_len<string_owned>(&arguments) > 0) {
+            return child_mode(string.at(&arguments, 0), &arguments);
+        }
+    }
+
+    var string_owned exe = "" + "";
+    let result.Result<string_owned, int> current = process.current_executable();
+    switch (current) {
+        case Result.Ok(string_owned path_value): { exe = "" + path_value; }
+        case Result.Err(int code): { print("exe_err"); return 1; }
+    }
+
+    var bool ok = true;
+    let result.Result<string_owned, int> temp = fs.create_temp_dir("nrqaltairproc-");
+    switch (temp) {
+        case Result.Ok(string_owned root): {
+            let string_owned src_dir = path.join(root, "src");
+            let string_owned build_dir = path.join(root, "build");
+            let string_owned source_path = path.join(src_dir, "main.nrqba");
+            let string_owned artifact_path = path.join(build_dir, "artifact.txt");
+            if (fs.create_dir_all(src_dir).is_err()) { ok = false; }
+            if (fs.create_dir_all(build_dir).is_err()) { ok = false; }
+            if (fs.write_text(source_path, "int function main() { return 0; }").is_err()) {
+                ok = false;
+            }
+
+            var bool configure_ok = true;
+            let result.Result<process.Command, int> made = process.Command.new(exe);
+            switch (made) {
+                case Result.Ok(process.Command command): {
+                    if (command.arg("compiler").is_err()) { configure_ok = false; }
+                    if (command.arg("main.nrqba").is_err()) { configure_ok = false; }
+                    if (command.arg("artifact.txt").is_err()) { configure_ok = false; }
+                    if (command.working_directory(build_dir).is_err()) { configure_ok = false; }
+                    if (command.set_env("NIRQOBA_PROCESS_PROFILE", "release").is_err()) {
+                        configure_ok = false;
+                    }
+                    if (command.set_stdio(process.stream_stdin(), process.stdio_null()).is_err()) {
+                        configure_ok = false;
+                    }
+                    if (command.set_stdio(process.stream_stdout(), process.stdio_pipe()).is_err()) {
+                        configure_ok = false;
+                    }
+                    if (command.set_stdio(process.stream_stderr(), process.stdio_pipe()).is_err()) {
+                        configure_ok = false;
+                    }
+                    let result.Result<process.Process, int> spawned = command.spawn();
+                    switch (spawned) {
+                        case Result.Ok(process.Process child): {
+                            let bool waited = child.wait().is_ok();
+                            let bool stopped = !child.is_running();
+                            var bool exited_ok = false;
+                            let result.Result<process.ExitStatus, int> finished =
+                                child.exit_status();
+                            switch (finished) {
+                                case Result.Ok(process.ExitStatus status): {
+                                    exited_ok = status.success && status.code == (0 as int64);
+                                }
+                                case Result.Err(int code): { exited_ok = false; }
+                            }
+                            let string_owned compiler_out = child.stdout_text();
+                            let string_owned compiler_err = child.stderr_text();
+                            let bool stdout_ok =
+                                compiler_out == "compiler-stdout:main.nrqba:release";
+                            let bool stderr_ok = compiler_err == "compiler-stderr:build";
+                            print(configure_ok && waited && stopped && exited_ok && stdout_ok && stderr_ok);
+                        }
+                        case Result.Err(int code): { print(false); }
+                    }
+                }
+                case Result.Err(int code): { print(false); }
+            }
+
+            var bool artifact_ok = false;
+            let result.Result<string_owned, int> artifact = fs.read_text(artifact_path);
+            switch (artifact) {
+                case Result.Ok(string_owned text): {
+                    artifact_ok = text == "artifact:main.nrqba";
+                }
+                case Result.Err(int code): { artifact_ok = false; }
+            }
+            print(artifact_ok);
+
+            // Warning-only compilation: one-shot run keeps diagnostics separate.
+            var bool warn_ok = false;
+            let result.Result<process.Command, int> warn_made = process.Command.new(exe);
+            switch (warn_made) {
+                case Result.Ok(process.Command command): {
+                    if (command.arg("compiler-warn").is_err()) { ok = false; }
+                    command.set_stdio(process.stream_stdin(), process.stdio_null());
+                    command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+                    command.set_stdio(process.stream_stderr(), process.stdio_pipe());
+                    let result.Result<process.Process, int> spawned = command.spawn();
+                    switch (spawned) {
+                        case Result.Ok(process.Process child): {
+                            let bool waited = child.wait().is_ok();
+                            var bool code_ok = false;
+                            let result.Result<process.ExitStatus, int> finished =
+                                child.exit_status();
+                            switch (finished) {
+                                case Result.Ok(process.ExitStatus status): {
+                                    code_ok = status.success && status.code == (0 as int64);
+                                }
+                                case Result.Err(int code): { code_ok = false; }
+                            }
+                            let string_owned warn_out = child.stdout_text();
+                            let string_owned warn_err = child.stderr_text();
+                            warn_ok = waited && code_ok &&
+                                warn_out == "artifact-ready" &&
+                                warn_err == "warning[ALT101]: unused import";
+                        }
+                        case Result.Err(int code): { warn_ok = false; }
+                    }
+                }
+                case Result.Err(int code): { warn_ok = false; }
+            }
+            print(warn_ok);
+
+            // Failed compilation is a successful launch with a nonzero exit and
+            // structured diagnostics on stderr.
+            var bool fail_ok = false;
+            let result.Result<process.Command, int> fail_made = process.Command.new(exe);
+            switch (fail_made) {
+                case Result.Ok(process.Command command): {
+                    if (command.arg("compiler-fail").is_err()) { ok = false; }
+                    let result.Result<process.Output, process.SpawnError> ran = command.run();
+                    switch (ran) {
+                        case Result.Ok(process.Output output): {
+                            let string_owned fail_out = "" + output.stdout;
+                            let string_owned fail_err = "" + output.stderr;
+                            fail_ok = output.exit_code == 2 &&
+                                fail_out == "compiling" &&
+                                fail_err == "error[ALT201]: unexpected token";
+                        }
+                        case Result.Err(process.SpawnError error): { fail_ok = false; }
+                    }
+                }
+                case Result.Err(int code): { fail_ok = false; }
+            }
+            print(fail_ok);
+
+            // A missing compiler executable is classified as ProgramNotFound.
+            var bool missing_ok = false;
+            let string_owned missing_exe = path.join(root, "missing-compiler.exe");
+            let result.Result<process.Command, int> missing_made =
+                process.Command.new(missing_exe);
+            switch (missing_made) {
+                case Result.Ok(process.Command command): {
+                    if (command.arg("main.nrqba").is_err()) { ok = false; }
+                    command.set_stdio(process.stream_stdin(), process.stdio_null());
+                    command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+                    command.set_stdio(process.stream_stderr(), process.stdio_pipe());
+                    let result.Result<process.Process, int> starter = command.spawn();
+                    switch (starter) {
+                        case Result.Ok(process.Process child): { missing_ok = false; }
+                        case Result.Err(int code): { missing_ok = code != 0; }
+                    }
+                    let result.Result<process.Output, process.SpawnError> ran = command.run();
+                    switch (ran) {
+                        case Result.Ok(process.Output output): { missing_ok = false; }
+                        case Result.Err(process.SpawnError error): {
+                            switch (error) {
+                                case SpawnError.ProgramNotFound: { missing_ok = true; }
+                                case SpawnError.PermissionDenied: { missing_ok = false; }
+                                case SpawnError.InvalidWorkingDirectory: { missing_ok = false; }
+                                case SpawnError.IoError(int code): { missing_ok = false; }
+                            }
+                        }
+                    }
+                }
+                case Result.Err(int code): { missing_ok = false; }
+            }
+            print(missing_ok);
+
+            // Streaming compiler diagnostics with a bounded-memory stdout/stderr
+            // read while the child runs.
+            var bool stream_ok = false;
+            let result.Result<process.Command, int> stream_made = process.Command.new(exe);
+            switch (stream_made) {
+                case Result.Ok(process.Command command): {
+                    if (command.arg("compiler-warn").is_err()) { ok = false; }
+                    if (command.set_stdio(process.stream_stdin(), process.stdio_null()).is_err()) {
+                        ok = false;
+                    }
+                    if (command.set_stdio(process.stream_stdout(), process.stdio_pipe()).is_err()) {
+                        ok = false;
+                    }
+                    if (command.set_stdio(process.stream_stderr(), process.stdio_stream()).is_err()) {
+                        ok = false;
+                    }
+                    let result.Result<process.Process, int> spawned = command.spawn();
+                    switch (spawned) {
+                        case Result.Ok(process.Process child): {
+                            let bool streamed = drain_stream(
+                                &child,
+                                process.stream_stderr(),
+                                "warning[ALT101]: unused import"
+                            );
+                            let bool waited = child.wait().is_ok();
+                            let string_owned stream_out = child.stdout_text();
+                            stream_ok = streamed && waited && stream_out == "artifact-ready";
+                        }
+                        case Result.Err(int code): { stream_ok = false; }
+                    }
+                }
+                case Result.Err(int code): { stream_ok = false; }
+            }
+            print(stream_ok);
+
+            // A stalled compiler can be terminated and reaped cleanly.
+            var bool stall_ok = false;
+            let result.Result<process.Command, int> stall_made = process.Command.new(exe);
+            switch (stall_made) {
+                case Result.Ok(process.Command command): {
+                    if (command.arg("stalled").is_err()) { ok = false; }
+                    command.set_stdio(process.stream_stdin(), process.stdio_null());
+                    command.set_stdio(process.stream_stdout(), process.stdio_null());
+                    command.set_stdio(process.stream_stderr(), process.stdio_null());
+                    let result.Result<process.Process, int> spawned = command.spawn();
+                    switch (spawned) {
+                        case Result.Ok(process.Process child): {
+                            let bool running = child.is_running();
+                            let bool requested = child.terminate().is_ok();
+                            let bool waited = child.wait().is_ok();
+                            var bool not_success = false;
+                            let result.Result<process.ExitStatus, int> finished =
+                                child.exit_status();
+                            switch (finished) {
+                                case Result.Ok(process.ExitStatus status): {
+                                    not_success = !status.success && status.code != (0 as int64);
+                                }
+                                case Result.Err(int code): { not_success = false; }
+                            }
+                            stall_ok = running && requested && waited && not_success &&
+                                !child.is_running();
+                        }
+                        case Result.Err(int code): { stall_ok = false; }
+                    }
+                }
+                case Result.Err(int code): { stall_ok = false; }
+            }
+            print(stall_ok);
+
+            var bool cleanup_ok = false;
+            if (fs.remove_dir_all(root).is_ok()) {
+                cleanup_ok = !fs.exists(root);
+            }
+            print(cleanup_ok);
+        }
+        case Result.Err(int code): { ok = false; }
+    }
+
+    print(ok);
+    print("altair_process_orchestration_ok");
+    return 0;
+}

@@ -1,0 +1,476 @@
+import env;
+import fs;
+import io;
+import list;
+import path;
+import process;
+import result;
+import string;
+import time;
+
+bool function drain_stream(
+    borrow ptr process.Process child,
+    int stream,
+    int expected_count,
+    uint8 marker
+) {
+    var int total = 0;
+    var bool done = false;
+    var bool ok = true;
+    while (!done) {
+        let result.Result<process.StreamChunk, int> got =
+            child.read_stream_bytes(stream, 4096, false);
+        switch (got) {
+            case Result.Ok(process.StreamChunk chunk): {
+                let int n = chunk.length();
+                var int i = 0;
+                while (i < n) {
+                    let uint8 value = chunk.byte_at(i);
+                    if (value != marker) { ok = false; }
+                    i = i + 1;
+                }
+                total = total + n;
+                if (chunk.eof) { done = true; }
+            }
+            case Result.Err(int code): { return false; }
+        }
+    }
+    return ok && total == expected_count;
+}
+
+int function drain_total(borrow ptr process.Process child, int stream) {
+    var int total = 0;
+    var bool done = false;
+    while (!done) {
+        let result.Result<process.StreamChunk, int> got =
+            child.read_stream_bytes(stream, 4096, false);
+        switch (got) {
+            case Result.Ok(process.StreamChunk chunk): {
+                total = total + chunk.length();
+                if (chunk.eof) { done = true; }
+            }
+            case Result.Err(int code): { return -1; }
+        }
+    }
+    return total;
+}
+
+bool function confirm_eof(borrow ptr process.Process child, int stream) {
+    let result.Result<process.StreamChunk, int> got =
+        child.read_stream_bytes(stream, 4096, false);
+    switch (got) {
+        case Result.Ok(process.StreamChunk chunk): {
+            return chunk.eof && chunk.length() == 0;
+        }
+        case Result.Err(int code): { return false; }
+    }
+}
+
+bool function confirm_nonblocking_empty(borrow ptr process.Process child, int stream) {
+    let result.Result<process.StreamChunk, int> got =
+        child.read_stream_bytes(stream, 16, true);
+    switch (got) {
+        case Result.Ok(process.StreamChunk chunk): {
+            return !chunk.eof && chunk.length() == 0;
+        }
+        case Result.Err(int code): { return false; }
+    }
+}
+
+int function child_mode(string mode) {
+    if (mode == "stream-big" || mode == "file-big") {
+        var ob = string_builder.new();
+        var int p = 0;
+        while (p < 128) {
+            string_builder.append(ob, "OOOOOOOO");
+            p = p + 1;
+        }
+        let string_owned out_line = string_builder.build(ob);
+        var eb = string_builder.new();
+        p = 0;
+        while (p < 128) {
+            string_builder.append(eb, "EEEEEEEE");
+            p = p + 1;
+        }
+        let string_owned err_line = string_builder.build(eb);
+        var int i = 0;
+        while (i < 100) {
+            if (!io.write_stdout(out_line)) { return 2; }
+            if (!io.write_stderr(err_line)) { return 3; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    if (mode == "stream-binary") {
+        let string_owned bad = "\xFF\xFE" + "ok";
+        if (!io.write_stdout(bad)) { return 4; }
+        if (!io.write_stderr("err-stream")) { return 5; }
+        return 0;
+    }
+    if (mode == "basic-file") {
+        if (!io.write_stdout("file-out")) { return 6; }
+        if (!io.write_stderr("file-err")) { return 7; }
+        return 7;
+    }
+    if (mode == "exit-5") {
+        if (!io.write_stdout("out-exit")) { return 8; }
+        if (!io.write_stderr("err-exit")) { return 9; }
+        return 5;
+    }
+    if (mode == "stream-delayed") {
+        time.sleep_ms(300 as int32);
+        if (!io.write_stdout("late")) { return 10; }
+        return 0;
+    }
+    return 11;
+}
+
+int function main() {
+    let list.List<string_owned> arguments = env.args();
+    if (list.list_len<string_owned>(&arguments) > 0) {
+        return child_mode(string.at(&arguments, 0));
+    }
+
+    var string_owned exe = "" + "";
+    let result.Result<string_owned, int> exe_result = process.current_executable();
+    switch (exe_result) {
+        case Result.Ok(string_owned path_value): { exe = "" + path_value; }
+        case Result.Err(int code): { print("exe_err"); return 1; }
+    }
+
+    // Bounded-memory streaming on both streams simultaneously.
+    let result.Result<process.Command, int> big_made = process.Command.new(exe);
+    switch (big_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("stream-big");
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_stream());
+            command.set_stdio(process.stream_stderr(), process.stdio_stream());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    let bool out_ok = drain_stream(
+                        &child,
+                        process.stream_stdout(),
+                        102400,
+                        (79 as uint8)
+                    );
+                    let bool err_ok = drain_stream(
+                        &child,
+                        process.stream_stderr(),
+                        102400,
+                        (69 as uint8)
+                    );
+                    print(out_ok);
+                    print(err_ok);
+                    print(confirm_eof(&child, process.stream_stdout()));
+                    print(confirm_eof(&child, process.stream_stderr()));
+                    print(child.wait().is_ok());
+                    var bool status_ok = false;
+                    let result.Result<process.ExitStatus, int> finished = child.exit_status();
+                    switch (finished) {
+                        case Result.Ok(process.ExitStatus status): {
+                            status_ok = status.success && status.code == (0 as int64);
+                        }
+                        case Result.Err(int code): { status_ok = false; }
+                    }
+                    print(status_ok);
+                    print(child.stdout_text().length == 0);
+                    print(child.stderr_text().length == 0);
+                }
+                case Result.Err(int code): { print("big_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("big_cmd_err"); }
+    }
+
+    // Binary-safe streaming and per-stream separation, read after exit.
+    let result.Result<process.Command, int> bin_made = process.Command.new(exe);
+    switch (bin_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("stream-binary");
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_stream());
+            command.set_stdio(process.stream_stderr(), process.stdio_stream());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    print(child.wait().is_ok());
+                    let result.Result<process.StreamChunk, int> out_res =
+                        child.read_stream_bytes(process.stream_stdout(), 16, false);
+                    switch (out_res) {
+                        case Result.Ok(process.StreamChunk chunk): {
+                            var bool ok = chunk.eof && chunk.length() == 4;
+                            if (ok) {
+                                ok = (chunk.byte_at(0) as int) == 255 &&
+                                    (chunk.byte_at(1) as int) == 254 &&
+                                    (chunk.byte_at(2) as int) == 111 &&
+                                    (chunk.byte_at(3) as int) == 107;
+                            }
+                            print(ok);
+                        }
+                        case Result.Err(int code): { print("bin_out_err"); }
+                    }
+                    let result.Result<process.StreamChunk, int> err_res =
+                        child.read_stream_bytes(process.stream_stderr(), 16, false);
+                    switch (err_res) {
+                        case Result.Ok(process.StreamChunk chunk): {
+                            print(
+                                chunk.eof &&
+                                chunk.length() == 10 &&
+                                (chunk.byte_at(0) as int) == 101 &&
+                                (chunk.byte_at(9) as int) == 109
+                            );
+                        }
+                        case Result.Err(int code): { print("bin_err_err"); }
+                    }
+                    print(confirm_eof(&child, process.stream_stdout()));
+                }
+                case Result.Err(int code): { print("bin_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("bin_cmd_err"); }
+    }
+
+    // Mixed stream modes, non-zero exit code and validation errors.
+    let result.Result<process.Command, int> mixed_made = process.Command.new(exe);
+    switch (mixed_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("exit-5");
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_stream());
+            command.set_stdio(process.stream_stderr(), process.stdio_pipe());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    print(child.wait().is_ok());
+                    var bool status_ok = false;
+                    let result.Result<process.ExitStatus, int> finished = child.exit_status();
+                    switch (finished) {
+                        case Result.Ok(process.ExitStatus status): {
+                            status_ok = !status.success && status.code == (5 as int64);
+                        }
+                        case Result.Err(int code): { status_ok = false; }
+                    }
+                    print(status_ok);
+                    let result.Result<process.StreamChunk, int> chunk_res =
+                        child.read_stream_bytes(process.stream_stdout(), 64, false);
+                    switch (chunk_res) {
+                        case Result.Ok(process.StreamChunk chunk): {
+                            print(
+                                chunk.eof &&
+                                chunk.length() == 8
+                            );
+                        }
+                        case Result.Err(int code): { print("mixed_chunk_err"); }
+                    }
+                    print(child.stderr_text() == "err-exit");
+                    let result.Result<process.StreamChunk, int> wrong_mode =
+                        child.read_stream_bytes(process.stream_stderr(), 16, false);
+                    switch (wrong_mode) {
+                        case Result.Ok(process.StreamChunk chunk): { print("wrong_mode_ok"); }
+                        case Result.Err(int code): { print(code == 6); }
+                    }
+                    let result.Result<process.StreamChunk, int> bad_stream =
+                        child.read_stream_bytes(process.stream_stdin(), 16, false);
+                    switch (bad_stream) {
+                        case Result.Ok(process.StreamChunk chunk): { print("bad_stream_ok"); }
+                        case Result.Err(int code): { print(code == 87); }
+                    }
+                }
+                case Result.Err(int code): { print("mixed_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("mixed_cmd_err"); }
+    }
+
+    // Nonblocking read returns empty without EOF while the child is quiet.
+    let result.Result<process.Command, int> delay_made = process.Command.new(exe);
+    switch (delay_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("stream-delayed");
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_stream());
+            command.set_stdio(process.stream_stderr(), process.stdio_null());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    print(confirm_nonblocking_empty(&child, process.stream_stdout()));
+                    print(drain_total(&child, process.stream_stdout()) == 4);
+                    print(confirm_eof(&child, process.stream_stdout()));
+                    print(child.wait().is_ok());
+                }
+                case Result.Err(int code): { print("delay_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("delay_cmd_err"); }
+    }
+
+    // Output-file redirection for both streams, including large output.
+    let result.Result<string_owned, int> temp_dir = fs.create_temp_dir("nrqprocio-");
+    switch (temp_dir) {
+        case Result.Ok(string_owned root): {
+            let string_owned out_path = path.join(root, "out.txt");
+            let string_owned err_path = path.join(root, "err.txt");
+            let result.Result<process.Command, int> file_made = process.Command.new(exe);
+            switch (file_made) {
+                case Result.Ok(process.Command command): {
+                    command.arg("basic-file");
+                    command.set_stdio(process.stream_stdin(), process.stdio_null());
+                    print(command.set_output_file(process.stream_stdout(), out_path).is_ok());
+                    print(command.redirect_stderr(err_path).is_ok());
+                    let result.Result<process.Process, int> spawned = command.spawn();
+                    switch (spawned) {
+                        case Result.Ok(process.Process child): {
+                            print(child.wait().is_ok());
+                            var bool code_ok = false;
+                            let result.Result<process.ExitStatus, int> finished = child.exit_status();
+                            switch (finished) {
+                                case Result.Ok(process.ExitStatus status): {
+                                    code_ok = status.code == (7 as int64);
+                                }
+                                case Result.Err(int code): { code_ok = false; }
+                            }
+                            print(code_ok);
+                            print(child.stdout_text().length == 0);
+                        }
+                        case Result.Err(int code): { print("file_spawn_err"); }
+                    }
+                }
+                case Result.Err(int code): { print("file_cmd_err"); }
+            }
+            let result.Result<string_owned, int> out_read = fs.read_text(out_path);
+            switch (out_read) {
+                case Result.Ok(string_owned text): { print(text == "file-out"); }
+                case Result.Err(int code): { print("out_read_err"); }
+            }
+            let result.Result<string_owned, int> err_read = fs.read_text(err_path);
+            switch (err_read) {
+                case Result.Ok(string_owned text): { print(text == "file-err"); }
+                case Result.Err(int code): { print("err_read_err"); }
+            }
+
+            let string_owned big_out = path.join(root, "big-out.txt");
+            let string_owned big_err = path.join(root, "big-err.txt");
+            let result.Result<process.Command, int> big_file_made = process.Command.new(exe);
+            switch (big_file_made) {
+                case Result.Ok(process.Command command): {
+                    command.arg("file-big");
+                    command.set_stdio(process.stream_stdin(), process.stdio_null());
+                    print(command.redirect_stdout(big_out).is_ok());
+                    print(command.redirect_stderr(big_err).is_ok());
+                    let result.Result<process.Process, int> spawned = command.spawn();
+                    switch (spawned) {
+                        case Result.Ok(process.Process child): {
+                            print(child.wait().is_ok());
+                            print(!child.is_running());
+                        }
+                        case Result.Err(int code): { print("big_file_spawn_err"); }
+                    }
+                }
+                case Result.Err(int code): { print("big_file_cmd_err"); }
+            }
+            let result.Result<int64, int> out_size = fs.file_size(big_out);
+            switch (out_size) {
+                case Result.Ok(int64 size): { print(size == (102400 as int64)); }
+                case Result.Err(int code): { print("out_size_err"); }
+            }
+            let result.Result<int64, int> err_size = fs.file_size(big_err);
+            switch (err_size) {
+                case Result.Ok(int64 size): { print(size == (102400 as int64)); }
+                case Result.Err(int code): { print("err_size_err"); }
+            }
+
+            // Validation: invalid stream/path and spawn failure for a missing dir.
+            let string_owned invalid_path = path.join(root, "invalid.txt");
+            let result.Result<process.Command, int> invalid_made = process.Command.new(exe);
+            switch (invalid_made) {
+                case Result.Ok(process.Command command): {
+                    let result.Result<bool, int> bad_stream =
+                        command.set_output_file(process.stream_stdin(), invalid_path);
+                    switch (bad_stream) {
+                        case Result.Ok(bool ok): { print("bad_stream_ok"); }
+                        case Result.Err(int code): { print(code == 87); }
+                    }
+                    let result.Result<bool, int> empty_path =
+                        command.set_output_file(process.stream_stdout(), "");
+                    switch (empty_path) {
+                        case Result.Ok(bool ok): { print("empty_path_ok"); }
+                        case Result.Err(int code): { print(code == 87); }
+                    }
+                    let result.Result<bool, int> bad_mode =
+                        command.set_stdio(process.stream_stdin(), process.stdio_stream());
+                    switch (bad_mode) {
+                        case Result.Ok(bool ok): { print("bad_mode_ok"); }
+                        case Result.Err(int code): { print(code == 87); }
+                    }
+                    let string_owned missing = path.join(root, "missing");
+                    let string_owned missing_file = path.join(missing, "out.txt");
+                    print(command.redirect_stdout(missing_file).is_ok());
+                    command.arg("basic-file");
+                    let result.Result<process.Process, int> missing_spawn = command.spawn();
+                    switch (missing_spawn) {
+                        case Result.Ok(process.Process child): { print("missing_spawn_ok"); }
+                        case Result.Err(int code): { print(code != 0); }
+                    }
+                }
+                case Result.Err(int code): { print("invalid_cmd_err"); }
+            }
+
+            // set_stdio clears a prior redirect and run() overrides redirects.
+            let string_owned cleared_path = path.join(root, "cleared.txt");
+            let result.Result<process.Command, int> clear_made = process.Command.new(exe);
+            switch (clear_made) {
+                case Result.Ok(process.Command command): {
+                    command.arg("basic-file");
+                    print(command.redirect_stdout(cleared_path).is_ok());
+                    print(command.set_stdio(process.stream_stdin(), process.stdio_null()).is_ok());
+                    print(command.set_stdio(process.stream_stdout(), process.stdio_pipe()).is_ok());
+                    print(command.set_stdio(process.stream_stderr(), process.stdio_pipe()).is_ok());
+                    let result.Result<process.Process, int> spawned = command.spawn();
+                    switch (spawned) {
+                        case Result.Ok(process.Process child): {
+                            print(child.wait().is_ok());
+                            print(child.stdout_text() == "file-out");
+                            print(child.stderr_text() == "file-err");
+                        }
+                        case Result.Err(int code): { print("clear_spawn_err"); }
+                    }
+                    print(!fs.exists(cleared_path));
+                }
+                case Result.Err(int code): { print("clear_cmd_err"); }
+            }
+
+            let string_owned run_out = path.join(root, "run-out.txt");
+            let string_owned run_err = path.join(root, "run-err.txt");
+            let result.Result<process.Command, int> run_made = process.Command.new(exe);
+            switch (run_made) {
+                case Result.Ok(process.Command command): {
+                    command.arg("exit-5");
+                    print(command.redirect_stdout(run_out).is_ok());
+                    print(command.redirect_stderr(run_err).is_ok());
+                    let result.Result<process.Output, process.SpawnError> ran = command.run();
+                    switch (ran) {
+                        case Result.Ok(process.Output output): {
+                            print(
+                                output.exit_code == 5 &&
+                                output.stdout == "out-exit" &&
+                                output.stderr == "err-exit"
+                            );
+                        }
+                        case Result.Err(process.SpawnError error): { print("run_override_err"); }
+                    }
+                    print(!fs.exists(run_out));
+                    print(!fs.exists(run_err));
+                }
+                case Result.Err(int code): { print("run_cmd_err"); }
+            }
+
+            print(fs.remove_dir_all(root).is_ok());
+        }
+        case Result.Err(int code): { print("temp_dir_err"); }
+    }
+
+    print("process_io_ok");
+    return 0;
+}
