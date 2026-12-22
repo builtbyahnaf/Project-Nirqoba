@@ -88,9 +88,12 @@ int function main() {
     print(open_fails("fixtures/zip_encrypted.zip", archive.ERR_UNSUPPORTED));
     print(open_fails("fixtures/zip_unsupported_method.zip", archive.ERR_UNSUPPORTED));
     print(open_fails("fixtures/zip_truncated.zip", archive.ERR_TRUNCATED));
+    print(open_fails("fixtures/zip_cd_name_oob.zip", archive.ERR_TRUNCATED));
     print(open_fails("fixtures/zip_local_name_mismatch.zip", archive.ERR_MALFORMED));
     print(open_fails("fixtures/tar_truncated.tar", archive.ERR_TRUNCATED));
     print(open_fails("fixtures/tar_bad_checksum.tar", archive.ERR_MALFORMED));
+    print(open_fails("fixtures/tar_invalid_utf8_name.tar", archive.ERR_MALFORMED));
+    print(open_fails("fixtures/tar_invalid_utf8_prefix.tar", archive.ERR_MALFORMED));
     print(open_fails("fixtures/no_such_archive.zip", archive.ERR_NOT_FOUND));
 
     // Unsafe path names (ZIP and TAR).
@@ -182,6 +185,8 @@ int function main() {
     print(archive_error(writer.add_file("C:/drive.txt", &payload)) == archive.ERR_UNSAFE_PATH);
     print(archive_error(writer.add_file("\\\\server\\share\\unc.txt", &payload)) == archive.ERR_UNSAFE_PATH);
     print(archive_error(writer.add_file("CON", &payload)) == archive.ERR_UNSAFE_PATH);
+    print(archive_error(writer.add_file("CON .txt", &payload)) == archive.ERR_UNSAFE_PATH);
+    print(archive_error(writer.add_file("nul .log", &payload)) == archive.ERR_UNSAFE_PATH);
     print(archive_error(writer.add_file("../escape.txt", &payload)) == archive.ERR_UNSAFE_PATH);
     print(archive_error(writer.add_file("bad\\..\\escape.txt", &payload)) == archive.ERR_UNSAFE_PATH);
 
