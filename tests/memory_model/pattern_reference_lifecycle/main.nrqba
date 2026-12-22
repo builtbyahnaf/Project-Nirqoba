@@ -1,0 +1,22 @@
+// Memory-model case: readonly reference patterns borrow without consuming or
+// releasing the referent. The source array stays usable, changes are visible
+// through the reference on the next loop iteration, and no borrow escapes.
+int function main() {
+    var int[4] values = [1, 2, 3, 4];
+    var int checksum = 0;
+    var int i = 0;
+    while (i < 3) {
+        readonly int[4]& view = values;
+        let [first, .., last] = view;
+        checksum += match view {
+            [1, b, .., d] => b + d,
+            _ => 0
+        };
+        print(first + last);
+        values[i] = i + 5;
+        i += 1;
+    }
+    print(checksum);
+    print(values[0] * 1000 + values[1] * 100 + values[2] * 10 + values[3]);
+    return 0;
+}
