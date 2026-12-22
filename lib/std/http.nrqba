@@ -143,21 +143,21 @@ public class Headers {
 
     public static function create() -> Headers {
         return Headers {
-            names: list.list_new<string_owned>(8),
-            values: list.list_new<string_owned>(8)
+            names: list_new<string_owned>(8),
+            values: list_new<string_owned>(8)
         };
     }
 
     public int function count() {
-        return list.list_len<string_owned>(&self.names);
+        return list_len<string_owned>(&self.names);
     }
 
     public string function name_at(int index) {
-        return string.at(&self.names, index);
+        return at(&self.names, index);
     }
 
     public string function value_at(int index) {
-        return string.at(&self.values, index);
+        return at(&self.values, index);
     }
 
     public result.Result<bool, HttpError> function add(
@@ -167,8 +167,8 @@ public class Headers {
         if (!is_valid_header_name(name) || !is_valid_header_value(value)) {
             return result.err(HttpError.InvalidHeader);
         }
-        list.list_push<string_owned>(&self.names, "" + name);
-        list.list_push<string_owned>(&self.values, "" + value);
+        list_push<string_owned>(&self.names, "" + name);
+        list_push<string_owned>(&self.values, "" + value);
         return result.ok(true);
     }
 
@@ -179,27 +179,27 @@ public class Headers {
         if (!is_valid_header_name(name) || !is_valid_header_value(value)) {
             return result.err(HttpError.InvalidHeader);
         }
-        let int count = list.list_len<string_owned>(&self.names);
+        let int count = list_len<string_owned>(&self.names);
         var int i = 0;
         while (i < count) {
-            let string current = string.at(&self.names, i);
-            if (string.to_lower(current) == string.to_lower(name)) {
-                list.list_set<string_owned>(&self.values, i, "" + value);
+            let string current = at(&self.names, i);
+            if (to_lower(current) == to_lower(name)) {
+                list_set<string_owned>(&self.values, i, "" + value);
                 return result.ok(true);
             }
             i = i + 1;
         }
-        list.list_push<string_owned>(&self.names, "" + name);
-        list.list_push<string_owned>(&self.values, "" + value);
+        list_push<string_owned>(&self.names, "" + name);
+        list_push<string_owned>(&self.values, "" + value);
         return result.ok(true);
     }
 
     public bool function has(string name) {
-        let int count = list.list_len<string_owned>(&self.names);
+        let int count = list_len<string_owned>(&self.names);
         var int i = 0;
         while (i < count) {
-            if (string.to_lower(string.at(&self.names, i)) ==
-                string.to_lower(name)) {
+            if (to_lower(at(&self.names, i)) ==
+                to_lower(name)) {
                 return true;
             }
             i = i + 1;
@@ -208,12 +208,12 @@ public class Headers {
     }
 
     public string_owned function get(string name) {
-        let int count = list.list_len<string_owned>(&self.names);
+        let int count = list_len<string_owned>(&self.names);
         var int i = 0;
         while (i < count) {
-            if (string.to_lower(string.at(&self.names, i)) ==
-                string.to_lower(name)) {
-                return "" + string.at(&self.values, i);
+            if (to_lower(at(&self.names, i)) ==
+                to_lower(name)) {
+                return "" + at(&self.values, i);
             }
             i = i + 1;
         }
@@ -222,14 +222,14 @@ public class Headers {
 
     public Headers function clone() {
         var out = Headers.create();
-        let int count = list.list_len<string_owned>(&self.names);
+        let int count = list_len<string_owned>(&self.names);
         var int i = 0;
         while (i < count) {
-            list.list_push<string_owned>(
-                &out.names, "" + string.at(&self.names, i)
+            list_push<string_owned>(
+                &out.names, "" + at(&self.names, i)
             );
-            list.list_push<string_owned>(
-                &out.values, "" + string.at(&self.values, i)
+            list_push<string_owned>(
+                &out.values, "" + at(&self.values, i)
             );
             i = i + 1;
         }
@@ -302,14 +302,14 @@ public class Request {
         string method,
         string url_text
     ) -> result.Result<Request, HttpError> {
-        let string_owned upper = string.to_upper(method);
+        let string_owned upper = to_upper(method);
         if (!is_supported_method(upper)) {
             return result.err(HttpError.InvalidMethod);
         }
-        let result.Result<url.Url, url.UrlError> parsed = url.parse(url_text);
+        let result.Result<url.Url, url.UrlError> parsed = parse(url_text);
         switch (parsed) {
             case Result.Ok(url.Url target): {
-                let string_owned scheme = string.to_lower(target.scheme);
+                let string_owned scheme = to_lower(target.scheme);
                 if (scheme != "http" && scheme != "https") {
                     return result.err(HttpError.UnsupportedScheme);
                 }
@@ -317,7 +317,7 @@ public class Request {
                     method: upper,
                     target: target,
                     headers: Headers.create(),
-                    body: list.list_new<uint8>(16),
+                    body: list_new<uint8>(16),
                     has_body: false,
                     body_file: "" + "",
                     has_body_file: false,
@@ -338,7 +338,7 @@ public class Request {
     }
 
     public url.Url function clone_target() {
-        return url.clone(&self.target);
+        return clone(&self.target);
     }
 
     public int function body_size() {
@@ -346,17 +346,17 @@ public class Request {
     }
 
     public list.List<uint8> function copy_body() {
-        var list.List<uint8> out = list.list_new<uint8>(16);
+        var list.List<uint8> out = list_new<uint8>(16);
         var int i = 0;
         while (i < self.body.len) {
-            list.list_push<uint8>(&out, self.body.items[i]);
+            list_push<uint8>(&out, self.body.items[i]);
             i = i + 1;
         }
         return out;
     }
 
     public result.Result<int64, HttpError> function body_file_length() {
-        let result.Result<int64, int> size = fs.file_size(self.body_file);
+        let result.Result<int64, int> size = file_size(self.body_file);
         switch (size) {
             case Result.Ok(int64 value): { return result.ok(value); }
             case Result.Err(int code): {
@@ -368,7 +368,7 @@ public class Request {
 
     public result.Result<fs.File, HttpError> function open_body_file() {
         let result.Result<fs.File, int> opened =
-            fs.File.open_existing(self.body_file);
+            File.open_existing(self.body_file);
         switch (opened) {
             case Result.Ok(fs.File file): { return result.ok(file); }
             case Result.Err(int code): {
@@ -413,10 +413,10 @@ public class Request {
     }
 
     public result.Result<bool, HttpError> function set_body_text(string text) {
-        list.list_clear<uint8>(&self.body);
+        list_clear<uint8>(&self.body);
         var int i = 0;
         while (i < text.length) {
-            list.list_push<uint8>(&self.body, (text[i] as uint8));
+            list_push<uint8>(&self.body, (text[i] as uint8));
             i = i + 1;
         }
         self.has_body = true;
@@ -429,11 +429,11 @@ public class Request {
     public result.Result<bool, HttpError> function set_body_bytes(
         borrow ptr list.List<uint8> data
     ) {
-        list.list_clear<uint8>(&self.body);
+        list_clear<uint8>(&self.body);
         let int count = (*data).len;
         var int i = 0;
         while (i < count) {
-            list.list_push<uint8>(&self.body, (*data).items[i]);
+            list_push<uint8>(&self.body, (*data).items[i]);
             i = i + 1;
         }
         self.has_body = true;
@@ -446,13 +446,13 @@ public class Request {
     // Configures a streaming request body read from a file. The file is opened
     // only during sending and is never loaded into memory as a whole.
     public result.Result<bool, HttpError> function set_body_file(string path) {
-        let result.Result<int64, int> size = fs.file_size(path);
+        let result.Result<int64, int> size = file_size(path);
         var int64 actual = 0 as int64;
         switch (size) {
             case Result.Ok(int64 value): { actual = value; }
             case Result.Err(int code): { return result.err(HttpError.IoError(code)); }
         }
-        list.list_clear<uint8>(&self.body);
+        list_clear<uint8>(&self.body);
         self.has_body = false;
         self.has_body_file = true;
         drop.in_place<string_owned>(&self.body_file);
@@ -466,8 +466,8 @@ public class Request {
         string value
     ) {
         if (name.length == 0) { return result.err(HttpError.InvalidArgument); }
-        let string_owned encoded_name = url.percent_encode(name);
-        let string_owned encoded_value = url.percent_encode(value);
+        let string_owned encoded_name = percent_encode(name);
+        let string_owned encoded_value = percent_encode(value);
         var sb = string_builder.new();
         if (self.target.has_query && self.target.query.length > 0) {
             string_builder.append(sb, self.target.query);
@@ -737,10 +737,10 @@ class NetChannel {
         string ca_pem
     ) -> result.Result<NetChannel, HttpError> {
         if (secure) {
-            if (!tls.is_supported()) {
+            if (!is_supported()) {
                 return result.err(HttpError.TlsUnsupported);
             }
-            let tls.ClientConfig config = tls.ClientConfig {
+            let tls.ClientConfig config = ClientConfig {
                 connect_timeout_ms: connect_timeout_ms,
                 read_timeout_ms: read_timeout_ms,
                 write_timeout_ms: write_timeout_ms,
@@ -749,7 +749,7 @@ class NetChannel {
                 ca_pem: "" + ca_pem
             };
             let result.Result<tls.TlsStream, tls.TlsError> connected =
-                tls.TlsStream.connect(host, port, &config);
+                TlsStream.connect(host, port, &config);
             switch (connected) {
                 case Result.Ok(tls.TlsStream stream): {
                     let ptr void raw = stream.into_raw();
@@ -766,7 +766,7 @@ class NetChannel {
             }
         }
         let result.Result<net.TcpStream, net.NetError> connected =
-            net.TcpStream.connect(host, port, connect_timeout_ms);
+            TcpStream.connect(host, port, connect_timeout_ms);
         switch (connected) {
             case Result.Ok(net.TcpStream stream): {
                 let ptr void raw = stream.into_raw();
@@ -787,14 +787,14 @@ class NetChannel {
         return match error {
             net.NetError.ResolveFailed(code) => HttpError.ResolveFailed(code),
             net.NetError.ConnectFailed(code) => HttpError.ConnectFailed(code),
-            net.NetError.Timeout => HttpError.Timeout,
-            net.NetError.Closed => HttpError.ConnectionClosed,
-            net.NetError.ConnectionReset => HttpError.ConnectionClosed,
+            NetError.Timeout => HttpError.Timeout,
+            NetError.Closed => HttpError.ConnectionClosed,
+            NetError.ConnectionReset => HttpError.ConnectionClosed,
             net.NetError.IoError(code) => HttpError.IoError(code),
-            net.NetError.Unsupported => HttpError.Unsupported,
-            net.NetError.InvalidAddress => HttpError.InvalidArgument,
-            net.NetError.InvalidPort => HttpError.InvalidArgument,
-            net.NetError.InvalidArgument => HttpError.InvalidArgument,
+            NetError.Unsupported => HttpError.Unsupported,
+            NetError.InvalidAddress => HttpError.InvalidArgument,
+            NetError.InvalidPort => HttpError.InvalidArgument,
+            NetError.InvalidArgument => HttpError.InvalidArgument,
             net.NetError.BindFailed(code) => HttpError.ConnectFailed(code),
             net.NetError.AcceptFailed(code) => HttpError.ConnectFailed(code)
         };
@@ -802,18 +802,18 @@ class NetChannel {
 
     public static function tls_error_to_http(tls.TlsError error) -> HttpError {
         return match error {
-            tls.TlsError.InvalidConfiguration => HttpError.InvalidArgument,
+            TlsError.InvalidConfiguration => HttpError.InvalidArgument,
             tls.TlsError.ResolveFailed(code) => HttpError.ResolveFailed(code),
             tls.TlsError.ConnectFailed(code) => HttpError.ConnectFailed(code),
-            tls.TlsError.Timeout => HttpError.Timeout,
-            tls.TlsError.Closed => HttpError.ConnectionClosed,
-            tls.TlsError.ConnectionReset => HttpError.ConnectionClosed,
+            TlsError.Timeout => HttpError.Timeout,
+            TlsError.Closed => HttpError.ConnectionClosed,
+            TlsError.ConnectionReset => HttpError.ConnectionClosed,
             tls.TlsError.HandshakeFailed(code) =>
                 HttpError.TlsHandshakeFailed(code),
             tls.TlsError.CertificateRejected(code) =>
                 HttpError.TlsCertificateRejected(code),
             tls.TlsError.IoError(code) => HttpError.TlsIoFailed(code),
-            tls.TlsError.Unsupported => HttpError.TlsUnsupported
+            TlsError.Unsupported => HttpError.TlsUnsupported
         };
     }
 
@@ -828,7 +828,7 @@ class NetChannel {
             return result.err(HttpError.ConnectionClosed);
         }
         if (max_bytes <= 0) { return result.err(HttpError.InvalidArgument); }
-        var list.List<uint8> buffer = list.list_new<uint8>(max_bytes);
+        var list.List<uint8> buffer = list_new<uint8>(max_bytes);
         var result.Result<int, HttpError> got = result.err(
             HttpError.IoError(0)
         );
@@ -951,7 +951,7 @@ public string_owned function bytes_to_text(borrow ptr list.List<uint8> data) {
     while (i < count) {
         let int value = (*data).items[i] as int;
         if (value >= 1 && value <= 255) {
-            text_codec.append_byte(sb, value);
+            append_byte(sb, value);
         }
         i = i + 1;
     }
@@ -968,7 +968,7 @@ string_owned function bytes_range_to_text(
     while (i < end) {
         let int value = (*data).items[i] as int;
         if (value >= 1 && value <= 255) {
-            text_codec.append_byte(sb, value);
+            append_byte(sb, value);
         }
         i = i + 1;
     }
@@ -984,7 +984,7 @@ string_owned function trim_ows(string text) {
     while (end > start && (text[end - 1] == ' ' || text[end - 1] == '\t')) {
         end = end - 1;
     }
-    return string.substring(text, start, end);
+    return substring(text, start, end);
 }
 
 int function hex_digit_value(int code) {
@@ -1083,7 +1083,7 @@ result.Result<string_owned, HttpError> function build_request_head(
         if (!is_valid_header_name(name) || !is_valid_header_value(value)) {
             return result.err(HttpError.InvalidHeader);
         }
-        let string_owned lower = string.to_lower(name);
+        let string_owned lower = to_lower(name);
         if (lower == "transfer-encoding") {
             return result.err(HttpError.Unsupported);
         }
@@ -1119,8 +1119,8 @@ result.Result<string_owned, HttpError> function build_request_head(
         } else {
             string_builder.append(sb, (*target).host);
         }
-        let int port = url.effective_port(target);
-        let int default_port = url.default_port((*target).scheme);
+        let int port = effective_port(target);
+        let int default_port = default_port((*target).scheme);
         if (port > 0 && port != default_port) {
             string_builder.append(sb, ":");
             string_builder.append(sb, string.from_int(port));
@@ -1231,11 +1231,11 @@ result.Result<int, HttpError> function append_response_chunk(
 ) {
     switch (piece) {
         case Result.Ok(list.List<uint8> bytes): {
-            let int count = list.list_len<uint8>(&bytes);
+            let int count = list_len<uint8>(&bytes);
             var int i = 0;
             while (i < count) {
-                list.list_push<uint8>(
-                    out, list.list_get<uint8>(&bytes, i)
+                list_push<uint8>(
+                    out, list_get<uint8>(&bytes, i)
                 );
                 i = i + 1;
             }
@@ -1323,12 +1323,12 @@ public class HttpStream {
         bool include_body,
         int redirects
     ) -> result.Result<HttpStream, HttpError> {
-        let string_owned scheme = string.to_lower((*target).scheme);
+        let string_owned scheme = to_lower((*target).scheme);
         if (scheme != "http" && scheme != "https") {
             return result.err(HttpError.UnsupportedScheme);
         }
         let bool secure = scheme == "https";
-        let int port = url.effective_port(target);
+        let int port = effective_port(target);
         if (port <= 0 || port > 65535) {
             return result.err(HttpError.InvalidUrl(0));
         }
@@ -1392,7 +1392,7 @@ public class HttpStream {
                 }
                 var HttpStream stream = HttpStream {
                     transport: transport,
-                    buffer: list.list_new<uint8>(16384),
+                    buffer: list_new<uint8>(16384),
                     buffer_pos: 0,
                     eof_reached: false,
                     status: 0,
@@ -1439,7 +1439,7 @@ public class HttpStream {
                         switch (resolved) {
                             case Result.Ok(url.Url next): {
                                 let string_owned next_scheme =
-                                    string.to_lower(next.scheme);
+                                    to_lower(next.scheme);
                                 if (next_scheme != "http" &&
                                     next_scheme != "https") {
                                     stream.finish();
@@ -1468,8 +1468,8 @@ public class HttpStream {
                                 }
                                 let int scheme_end = string.find(location_trimmed, "://");
                                 if (scheme_end > 0) {
-                                    let string_owned redirect_scheme = string.to_lower(
-                                        string.substring(location_trimmed, 0, scheme_end)
+                                    let string_owned redirect_scheme = to_lower(
+                                        substring(location_trimmed, 0, scheme_end)
                                     );
                                     if (redirect_scheme != "http" && redirect_scheme != "https") {
                                         return result.err(HttpError.RedirectScheme);
@@ -1481,7 +1481,7 @@ public class HttpStream {
                     }
                 }
                 drop.in_place<string_owned>(&stream.final_url);
-                stream.final_url = url.format(target);
+                stream.final_url = format(target);
                 stream.redirects = redirects;
                 return result.ok(stream);
             }
@@ -1515,8 +1515,8 @@ public class HttpStream {
                 }
                 var int i = 0;
                 while (i < bytes.len) {
-                    list.list_push<uint8>(
-                        &self.buffer, list.list_get<uint8>(&bytes, i)
+                    list_push<uint8>(
+                        &self.buffer, list_get<uint8>(&bytes, i)
                     );
                     i = i + 1;
                 }
@@ -1621,8 +1621,8 @@ public class HttpStream {
                 if (colon <= 0) {
                     return result.err(HttpError.ProtocolError(13));
                 }
-                let string_owned name = string.substring(hline, 0, colon);
-                let string_owned raw_value = string.substring(
+                let string_owned name = substring(hline, 0, colon);
+                let string_owned raw_value = substring(
                     hline, colon + 1, hline.length
                 );
                 let string_owned value = trim_ows(raw_value);
@@ -1656,9 +1656,9 @@ public class HttpStream {
                 if (colon <= 0) {
                     return result.err(HttpError.ProtocolError(52));
                 }
-                let string_owned name = string.substring(line, 0, colon);
+                let string_owned name = substring(line, 0, colon);
                 let string_owned value = trim_ows(
-                    string.substring(line, colon + 1, line.length)
+                    substring(line, colon + 1, line.length)
                 );
                 if (!is_valid_header_name(name) ||
                     !is_valid_header_value(value)) {
@@ -1687,7 +1687,7 @@ public class HttpStream {
         if (first_space < 0) {
             return result.err(HttpError.ProtocolError(10));
         }
-        let string_owned version = string.substring(line, 0, first_space);
+        let string_owned version = substring(line, 0, first_space);
         let bool version_ok = version == "HTTP/1.1" || version == "HTTP/1.0";
         if (!version_ok) {
             return result.err(HttpError.ProtocolError(10));
@@ -1715,7 +1715,7 @@ public class HttpStream {
         }
         while (pos < line.length && line[pos] == ' ') { pos = pos + 1; }
         drop.in_place<string_owned>(&self.status_text);
-        self.status_text = string.substring(line, pos, line.length);
+        self.status_text = substring(line, pos, line.length);
         var int j = 0;
         while (j < self.status_text.length) {
             let int code = (self.status_text[j] as int) & 255;
@@ -1747,7 +1747,7 @@ public class HttpStream {
         while (i < count) {
             let string name = self.headers.name_at(i);
             let string value = self.headers.value_at(i);
-            let string_owned lower = string.to_lower(name);
+            let string_owned lower = to_lower(name);
             if (lower == "content-length") {
                 let int64 parsed_cl = parse_content_length(trim_ows(value));
                 if (parsed_cl < 0) {
@@ -1764,7 +1764,7 @@ public class HttpStream {
                     return result.err(HttpError.ProtocolError(21));
                 }
                 has_te = true;
-                let string_owned lowered = string.to_lower(trim_ows(value));
+                let string_owned lowered = to_lower(trim_ows(value));
                 if (lowered == "chunked") {
                     te_chunked = true;
                 } else {
@@ -1885,12 +1885,12 @@ public class HttpStream {
             return result.err(HttpError.InvalidArgument);
         }
         if (self.complete) {
-            return result.ok(list.list_new<uint8>(1));
+            return result.ok(list_new<uint8>(1));
         }
         if (self.body_mode == 1) {
             if (self.remaining <= 0) {
                 self.complete = true;
-                return result.ok(list.list_new<uint8>(1));
+                return result.ok(list_new<uint8>(1));
             }
             var int want = max_bytes;
             if (self.remaining < (want as int64)) {
@@ -1903,11 +1903,11 @@ public class HttpStream {
                 case Result.Ok(bool value): { available = value; }
                 case Result.Err(HttpError error): { return result.err(error); }
             }
-            var list.List<uint8> out = list.list_new<uint8>(want);
+            var list.List<uint8> out = list_new<uint8>(want);
             if (available) {
                 var int i = 0;
                 while (i < want) {
-                    list.list_push<uint8>(
+                    list_push<uint8>(
                         &out,
                         self.buffer.items[self.buffer_pos + i]
                     );
@@ -1932,7 +1932,7 @@ public class HttpStream {
         }
         if (self.body_mode == 3) {
             // Close-delimited body: EOF is the only end marker.
-            var list.List<uint8> out = list.list_new<uint8>(max_bytes);
+            var list.List<uint8> out = list_new<uint8>(max_bytes);
             var int available_count = self.buffer.len - self.buffer_pos;
             if (available_count == 0) {
                 let result.Result<int, HttpError> more = self.read_more();
@@ -1940,7 +1940,7 @@ public class HttpStream {
                     case Result.Ok(int value): {
                         if (value == 0) {
                             self.complete = true;
-                            return result.ok(list.list_new<uint8>(1));
+                            return result.ok(list_new<uint8>(1));
                         }
                     }
                     case Result.Err(HttpError error): {
@@ -1953,7 +1953,7 @@ public class HttpStream {
             if (take > max_bytes) { take = max_bytes; }
             var int j = 0;
             while (j < take) {
-                list.list_push<uint8>(
+                list_push<uint8>(
                     &out, self.buffer.items[self.buffer_pos + j]
                 );
                 j = j + 1;
@@ -1972,7 +1972,7 @@ public class HttpStream {
             return self.read_chunked_piece(max_bytes);
         }
         self.complete = true;
-        return result.ok(list.list_new<uint8>(1));
+        return result.ok(list_new<uint8>(1));
     }
 
     private result.Result<list.List<uint8>, HttpError> function
@@ -2017,10 +2017,10 @@ public class HttpStream {
                 if (!available) {
                     return result.err(HttpError.ProtocolError(51));
                 }
-                var list.List<uint8> out = list.list_new<uint8>(want);
+                var list.List<uint8> out = list_new<uint8>(want);
                 var int i = 0;
                 while (i < want) {
-                    list.list_push<uint8>(
+                    list_push<uint8>(
                         &out,
                         self.buffer.items[self.buffer_pos + i]
                     );
@@ -2062,7 +2062,7 @@ public class HttpStream {
                     }
                 }
                 self.complete = true;
-                return result.ok(list.list_new<uint8>(1));
+                return result.ok(list_new<uint8>(1));
             } else {
                 return result.err(HttpError.ProtocolError(53));
             }
@@ -2071,7 +2071,7 @@ public class HttpStream {
     }
 
     public result.Result<list.List<uint8>, HttpError> function read_all() {
-        var list.List<uint8> out = list.list_new<uint8>(16384);
+        var list.List<uint8> out = list_new<uint8>(16384);
         var int64 total = 0 as int64;
         var bool failed = false;
         while (!self.complete && !failed) {
@@ -2218,10 +2218,10 @@ public result.Result<DownloadResult, HttpError> function download_to_file(
         HttpStream.open(request, client);
     switch (opened) {
         case Result.Ok(HttpStream hstream): {
-            let int flags = fs.open_write() | fs.open_create() |
-                fs.open_truncate();
+            let int flags = open_write() | open_create() |
+                open_truncate();
             let result.Result<fs.File, int> file_opened =
-                fs.File.open(path, flags);
+                File.open(path, flags);
             switch (file_opened) {
                 case Result.Ok(fs.File file_value): {
                     var fs.File file = file_value;
@@ -2246,12 +2246,12 @@ public result.Result<DownloadResult, HttpError> function download_to_file(
                     file.close();
                     if (failed) {
                         hstream.finish();
-                        fs.remove_file(path);
+                        remove_file(path);
                         return result.err(failure);
                     }
                     if (!hstream.is_complete()) {
                         hstream.finish();
-                        fs.remove_file(path);
+                        remove_file(path);
                         return result.err(HttpError.ProtocolError(60));
                     }
                     let DownloadResult result_value = DownloadResult {
