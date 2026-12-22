@@ -43,8 +43,6 @@ def default_binary() -> Path:
 
 
 def kill_process_tree(process: subprocess.Popen) -> None:
-    if process.poll() is not None:
-        return
     if sys.platform == "win32":
         try:
             subprocess.run(

@@ -81,8 +81,6 @@ def parse_metrics(lines: list[str]) -> dict[str, int]:
 
 
 def kill_process_tree(process: subprocess.Popen) -> None:
-    if process.poll() is not None:
-        return
     if sys.platform == "win32":
         try:
             subprocess.run(
@@ -132,6 +130,15 @@ def main() -> int:
     parser.add_argument("--tasks", type=int, default=1000)
     parser.add_argument("--task-iterations", type=int, default=1000)
     args = parser.parse_args()
+    for option, value in (
+        ("--timeout", args.timeout),
+        ("--tcp-small-rounds", args.tcp_small_rounds),
+        ("--tcp-bulk-bytes", args.tcp_bulk_bytes),
+        ("--tasks", args.tasks),
+        ("--task-iterations", args.task_iterations),
+    ):
+        if value <= 0:
+            parser.error(f"{option} must be positive")
 
     compiler = Path(args.compiler).resolve()
     if not compiler.exists():
@@ -239,6 +246,7 @@ def main() -> int:
     for name in (
         "tcp_small_total_us",
         "tcp_bulk_total_us",
+        "tcp_bulk_bytes",
         "tasks_total_us",
         "tasks_count",
         "tasks_iterations",
@@ -249,6 +257,7 @@ def main() -> int:
     if (
         metrics["tcp_small_total_us"] <= 0
         or metrics["tcp_bulk_total_us"] <= 0
+        or metrics["tcp_bulk_bytes"] <= 0
         or metrics["tasks_total_us"] <= 0
     ):
         print("benchmark reported non-positive timing", file=sys.stderr)

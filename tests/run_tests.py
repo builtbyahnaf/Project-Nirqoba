@@ -45,9 +45,9 @@ def case_timeout(seconds):
 
 def _kill_process_tree(proc):
     """Kills a timed-out child and, on POSIX, anything it spawned."""
-    if proc.poll() is not None:
-        return
     if sys.platform == "win32":
+        # Always ask taskkill for the whole tree: the leader may already have
+        # exited while a descendant still holds inherited pipes open.
         try:
             subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
@@ -62,6 +62,9 @@ def _kill_process_tree(proc):
         except OSError:
             pass
         return
+    # On POSIX the child is started in its own session/process group. The
+    # group can outlive a leader that already exited, so always signal it and
+    # ignore ProcessLookupError when nothing is left.
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError, OSError):
