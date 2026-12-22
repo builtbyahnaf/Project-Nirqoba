@@ -1,5 +1,5 @@
 {
   "mode": "check",
   "expect_exit": 1,
-  "expect_stderr_contains": "'Box<int>' already implements 'One<int>'"
+  "expect_stderr_contains": "'Box' already implements 'One'"
 }

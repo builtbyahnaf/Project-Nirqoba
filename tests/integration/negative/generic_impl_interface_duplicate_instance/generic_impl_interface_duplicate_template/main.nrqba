@@ -1,6 +1,6 @@
-// A generic interface impl can specialize to the same interface instance as a
-// hand-written concrete impl. The collision is reported once, not silently
-// resolved by declaration order.
+// Two generic impl templates for the same target and interface collide before
+// either can be instantiated. The collision is reported once instead of one
+// template silently winning.
 interface One<T> {
     T function one();
 }
@@ -9,8 +9,8 @@ struct Box<T> {
     T value;
 }
 
-impl One<int> for Box<int> {
-    int function one() {
+impl<T> One<T> for Box<T> {
+    T function one() {
         return self.value;
     }
 }

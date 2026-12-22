@@ -1,5 +1,5 @@
 {
   "mode": "check",
   "expect_exit": 1,
-  "expect_stderr_contains": "after it was moved"
+  "expect_stderr_contains": "use of an aggregate field after it was moved"
 }
