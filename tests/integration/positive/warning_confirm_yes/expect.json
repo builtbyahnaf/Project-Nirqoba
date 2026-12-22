@@ -1,0 +1,13 @@
+{
+  "mode": "build_and_run",
+  "args": ["--warning-confirm=always"],
+  "stdin": "Y\n",
+  "expect_exit": 0,
+  "expect_stdout": "3\n7\n",
+  "expect_stderr_contains": [
+    "warning[NRQ4001]",
+    "Do you want to ignore this warning and still continue anyway? (Not recommended)",
+    "Y = Confirm. N = Abort."
+  ],
+  "expect_stderr_not_contains": ["error["]
+}
