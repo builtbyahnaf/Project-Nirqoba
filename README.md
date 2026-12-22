@@ -12,9 +12,9 @@
 </p>
 
 <p align="center">
-  <strong>Current Release:</strong> <code>1.047-beta</code> &nbsp;|&nbsp;
+  <strong>Current Release:</strong> <code>1.051-beta</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
-  <strong>Verification:</strong> 846/846 Unit Tests &middot; 1,338/1,340 Integration &amp; Memory-Model Tests (2 PGO skips)
+  <strong>Verification:</strong> 851/851 Unit Tests &middot; 1,354/1,356 Integration &amp; Memory-Model Tests (2 PGO skips)
 </p>
 
 <p align="center">
@@ -65,9 +65,9 @@ Nirqoba is developed around five fundamental principles:
 
 ---
 
-## Current Architectural Reality (`1.047-beta`)
+## Current Architectural Reality (`1.051-beta`)
 
-| Area | Current Status (`1.047-beta`) |
+| Area | Current Status (`1.051-beta`) |
 |---|---|
 | **Language Surface** | Feature-complete stable release: advanced generic programming (multiple type/value parameters, constraints and compound bounds, inference, generic aliases, generic methods, conditional/generic-interface `impl` templates, deterministic overload/impl selection, generic compile-time templates), compile-time functions, lazy folded constants, `static_assert` and type introspection, interfaces, `impl` blocks, OOP encapsulation (`public`/`private`), cross-module structs/classes/type aliases, path import aliasing (`import "path/to/module" as alias;`) with same-stem disambiguation, algebraic data types (`enum` with payloads + exhaustive `switch`/`match`), closures, `attempt` error handling, `Result<T, E>`, `Option<T>`, `Drop` destructors, modules & multi-file projects (`Nirqoba.toml` with `[build] link_libs`). |
 | **Numerics & HPC** | Full signed/unsigned integers (`int4`..`int64`, `uint4`..`uint64`), floating-point widths (`float4`, `float8`, `float12`, `float16`, `float24`, `float`, `double`), native 1.58-bit ternary and 4/8/16-bit quantization, and pure-SSA `register` bindings. |
@@ -196,7 +196,7 @@ Nirqoba follows a predictable, CPU-first model:
 
 ## Development Status & Roadmap
 
-Current active release: **`1.047-beta`** (V2 Micro-Phase 13 closeout; see `docs/VERSION_LOG_v2.md`, `docs/generics.md`, `docs/comptime.md`, `docs/patterns.md` and `docs/readonly.md`). The `1.0-stable` release was the first stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`.
+Current active release: **`1.051-beta`** (V2 Micro-Phase 14 closeout; see `docs/VERSION_LOG_v2.md`, `docs/patterns.md`, `docs/generics.md`, `docs/comptime.md` and `docs/readonly.md`). The `1.0-stable` release was the first stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`.
 
 | Milestone | Scope | Status |
 |---|---|---|
@@ -214,7 +214,7 @@ Current active release: **`1.047-beta`** (V2 Micro-Phase 13 closeout; see `docs/
 | **0.997-prerelease** | SQLite, JSON, image decoding, polyphonic audio, TrueType fonts, path/fs/string/time/random stdlib, opt-in static libraries | Completed |
 | **0.998-prerelease** | Whole-codebase audit correctness pass across parser, Sema, TIR, lowering, runtime, stdlib, installer, and Vulkan (hardened uninstaller/installer, Vulkan handle rollback and minimized-window swapchain recovery) | Completed |
 | **1.0-stable** | Audit closure pass (borrow flow, verifier), 704 unit + 1,102 integration tests, Windows installer | **Released** |
-| **V2 Micro-Phases 1-13 (1.003-1.047-beta)** | System/io, serialization, hashing, archive/compression/imports, GC hardening, networking/TLS/HTTP, Linux networking validation, native concurrency runtime/builtins, source-aware readonly, recursive pattern matching and destructuring, compile-time functions/evaluation and introspection, mature generic programming across language/compiler/evaluator/tooling; Windows full-suite validated, Linux networking/TLS validated, Linux Phase 9 concurrency build-only | Completed |
+| **V2 Micro-Phases 1-14 (1.003-1.051-beta)** | System/io, serialization, hashing, archive/compression/imports, GC hardening, networking/TLS/HTTP, Linux networking validation, native concurrency runtime/builtins, source-aware readonly, recursive pattern matching and destructuring, compile-time functions/evaluation and introspection, mature generic programming, advanced pattern matching (match statements, interval range coverage, reference-aware and compile-time patterns, cross-module visibility); Windows full-suite validated, Linux networking/TLS validated, Linux Phase 9 concurrency build-only | Completed |
 | **Post-v1.0** | Native CodeView/PDB emission, tensors & autodiff graphs, GPU compute runtime, Linux/macOS targets | Planned |
 
 ---
@@ -223,7 +223,7 @@ Current active release: **`1.047-beta`** (V2 Micro-Phase 13 closeout; see `docs/
 
 ```text
 Project-Nirqoba/
-├── CMakeLists.txt           # Root build configuration (version 1.047-beta)
+├── CMakeLists.txt           # Root build configuration (version 1.051-beta)
 ├── compiler/                # Frontend, AST, Sema, TIR, MLIR lowering, LLVM codegen, CLI Driver
 │   ├── include/nirqoba/     # Public compiler headers
 │   └── lib/                 # Frontend, Sema, TIR, Lowering, Backend (LLVMEmitter, ObjectEmitter), Driver, CLI
@@ -236,7 +236,7 @@ Project-Nirqoba/
 │   ├── audio/               # Opt-in polyphonic game audio (AudioEngine, Sound)
 │   ├── win32/               # Native Win32 windowing, GDI PixelBuffer, QPC Timer, audio, win32_vulkan bridge
 │   └── vulkan/              # Vulkan 1.x types, dynamic loader, swapchain, SPIR-V pipeline, vulkan-1.lib
-├── tests/                   # Test suites (836 C++ unit tests + 1,253 integration & memory-model cases)
+├── tests/                   # Test suites (851 C++ unit tests + 1,356 integration & memory-model cases)
 │   ├── unit/                # GoogleTest unit test suite
 │   ├── integration/         # End-to-end positive, negative, MLIR, CLI, PGO, and project tests
 │   ├── memory_model/        # Ownership, borrow, arena, pool, shared, manual, and GC contract tests
@@ -288,7 +288,7 @@ Project-Nirqoba/
 # Build compiler and runtime in RelWithDebInfo
 .\scripts\build.ps1 -Configuration RelWithDebInfo
 
-# Run all 836 C++ unit tests and 1,253 integration & memory-model tests (2 PGO skips expected on this toolchain)
+# Run all 851 C++ unit tests and 1,356 integration & memory-model tests (2 PGO skips expected on this toolchain)
 .\scripts\test.ps1 -Configuration RelWithDebInfo
 ```
 
