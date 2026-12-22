@@ -61,11 +61,11 @@ result.Result<list.List<string_owned>, int> function finish_request(ptr void req
         return result.err(run_status as int);
     }
     let int count = nrq_glob_request_count(request) as int;
-    var list.List<string_owned> out = list.list_new<string_owned>(count);
+    var list.List<string_owned> out = list_new<string_owned>(count);
     var int i = 0;
     while (i < count) {
         let string entry = nrq_glob_request_entry(request, i as int64);
-        list.list_push<string_owned>(&out, "" + entry);
+        list_push<string_owned>(&out, "" + entry);
         i = i + 1;
     }
     nrq_glob_request_free(request);
@@ -104,10 +104,10 @@ public result.Result<list.List<string_owned>, int> function glob_excluding(
         nrq_glob_request_free(request);
         return result.err(add_status as int);
     }
-    let int exclude_count = list.list_len<string_owned>(excludes);
+    let int exclude_count = list_len<string_owned>(excludes);
     var int i = 0;
     while (i < exclude_count) {
-        let string exclude = string.at(excludes, i);
+        let string exclude = at(excludes, i);
         let int32 exclude_status = nrq_glob_request_add_exclude(request, exclude);
         if (exclude_status != (0 as int32)) {
             nrq_glob_request_free(request);
@@ -132,10 +132,10 @@ public result.Result<list.List<string_owned>, int> function glob_many(
     if (request == nullptr) {
         return result.err(8);
     }
-    let int pattern_count = list.list_len<string_owned>(patterns);
+    let int pattern_count = list_len<string_owned>(patterns);
     var int i = 0;
     while (i < pattern_count) {
-        let string pattern = string.at(patterns, i);
+        let string pattern = at(patterns, i);
         let int32 add_status = nrq_glob_request_add_pattern(request, pattern);
         if (add_status != (0 as int32)) {
             nrq_glob_request_free(request);
@@ -143,10 +143,10 @@ public result.Result<list.List<string_owned>, int> function glob_many(
         }
         i = i + 1;
     }
-    let int exclude_count = list.list_len<string_owned>(excludes);
+    let int exclude_count = list_len<string_owned>(excludes);
     var int j = 0;
     while (j < exclude_count) {
-        let string exclude = string.at(excludes, j);
+        let string exclude = at(excludes, j);
         let int32 exclude_status = nrq_glob_request_add_exclude(request, exclude);
         if (exclude_status != (0 as int32)) {
             nrq_glob_request_free(request);
