@@ -1772,3 +1772,97 @@ TEST(SemaTest, GenericFunctionOverloads) {
         "provide it with return type 'int'; no rule chooses between them"));
   }
 }
+
+TEST(SemaTest, MatchStatementRequiresBlockArmsAndExhaustiveness) {
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  var int n = 2;\n"
+        "  var int out = 0;\n"
+        "  match n {\n"
+        "    0 => { out = 1; }\n"
+        "    1..=3 => { out = 2; }\n"
+        "    _ => { out = 3; }\n"
+        "  }\n"
+        "  return out;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_TRUE(checker.check(*prog));
+    ASSERT_FALSE(diag.has_errors());
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  var int n = 2;\n"
+        "  match n {\n"
+        "    0 => { return 1; }\n"
+        "  }\n"
+        "  return 0;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(diag, "'match' on 'int' needs a '_' arm"));
+  }
+}
+
+TEST(SemaTest, RejectsUnreachableRangeArmByIntervalCoverage) {
+  for (const char* body : {
+           "    0..=10 => 1,\n    5..=7 => 2,\n    _ => 3\n",
+           "    0..=10 => 1,\n    5 => 2,\n    _ => 3\n"}) {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        std::string("int function main() {\n  var int n = 2;\n  return match n {\n") +
+            body + "  };\n}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(diag, "unreachable"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function main() {\n"
+        "  var char c = 'm';\n"
+        "  return match c {\n"
+        "    'a'..='z' => 1,\n"
+        "    'm' => 2,\n"
+        "    _ => 3\n"
+        "  };\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(diag, "unreachable"));
+  }
+}
+
+TEST(SemaTest, ReadonlyReferencePatternBorrowsTrackableSubject) {
+  DiagnosticEngine diag;
+  auto prog = parse_string(
+      "struct Point { int x; int y; }\n"
+      "enum Option<T> { Some(T), None }\n"
+      "int function sum(readonly Point& view) {\n"
+      "  return match view { Point { x, y } => x + y };\n"
+      "}\n"
+      "int function read(readonly Option<int>& value) {\n"
+      "  return match value { Option.Some(v) => v, Option.None => 0 };\n"
+      "}\n"
+      "int function main() {\n"
+      "  var Point p = Point { x: 1, y: 2 };\n"
+      "  var Option<int> o = Option.Some(3);\n"
+      "  return sum(&p) + read(&o);\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  ASSERT_FALSE(diag.has_errors());
+}
