@@ -1,0 +1,4 @@
+int function main() {
+    let int value = propagate 5;
+    return value;
+}
