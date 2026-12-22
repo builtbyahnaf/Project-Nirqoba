@@ -263,6 +263,10 @@ public class TomlDocument {
     public int32 function last_child_of(int32 id);
     public int32 function next_sibling_of(int32 id);
     public string function entry_key(int32 id);
+
+    public void function set_location(int32 id, int32 line, int32 column);
+    public int32 function line_of(int32 id);
+    public int32 function column_of(int32 id);
 }
 ```
 
@@ -293,6 +297,10 @@ Parameter and return notes:
 - `get`/`find_key` return the child handle or `TOML_NONE`. `at` indexes either
   an array or a table's entry order. `key_at` returns the key of a table entry.
   `entry_key` returns the key stored on a child node.
+- `set_location` records a 1-based source position for a node; the parser sets
+  it while parsing. `line_of` and `column_of` return the stored line and byte
+  column, or `0` for builder-created nodes without a source position or for an
+  invalid handle.
 - Internal parser state helpers (`table_state`, `set_table_state`,
   `make_table_with_state`) are public so the module's free functions can use
   them; application code normally does not call them.
@@ -330,6 +338,166 @@ output stays valid UTF-8/TOML. `try_stringify` rejects any invalid UTF-8 string
 or key with `Err` at line 0, column 0 instead. Both functions preserve the
 window of supported values; parse → stringify → parse round trips are covered by
 the integration fixtures.
+
+### 2.6 Typed configuration access and diagnostics
+
+The typed helpers sit on top of the existing `TomlDocument` node pool. They do
+not parse a second time, copy the document or re-serialize it, and they stay
+schema-agnostic: required keys, allowed-key sets and value ranges are chosen by
+the consumer such as a project manifest loader.
+
+```nrqba
+public const int32 TOML_DIAG_MISSING = 1;
+public const int32 TOML_DIAG_TYPE = 2;
+public const int32 TOML_DIAG_STRUCTURE = 3;
+public const int32 TOML_DIAG_UNEXPECTED = 4;
+public const int32 TOML_DIAG_VALUE = 5;
+
+public struct TomlDiagnostic {
+    public int32 code;
+    public string_owned path;
+    public int32 line;
+    public int32 column;
+    public string_owned expected;
+    public string_owned actual;
+    public string_owned message;
+}
+
+public enum TomlLookup<T> {
+    Found(T),
+    Missing,
+    Invalid(TomlDiagnostic)
+}
+
+public struct TomlSection {
+    public int32 node;
+    public string_owned path;
+}
+```
+
+- `TomlSection` is a node handle plus its TOML-style diagnostic path. The
+  handle is valid only while the document that produced it lives.
+- `TomlLookup<T>` separates an absent key (`Missing`) from a present key that
+  cannot satisfy the requested type (`Invalid`). `Found` carries the typed
+  value. A found `string` is a borrowed view into the document.
+- `TomlDiagnostic.path` quotes non-bare keys as TOML does and uses `[index]`
+  for array elements, for example `package.name`, `package."build-mode"` or
+  `target[1].path`. `line` and `column` are 1-based positions of a parsed value
+  or table header; they are `0`/`0` for builder-created nodes and unavailable
+  locations. Missing-key diagnostics use the parent section's position.
+- `expected` and `actual` hold the expected type name and the actual kind name
+  (`string`, `integer`, `float`, `boolean`, `datetime`, `local_datetime`,
+  `local_date`, `local_time`, `array`, `array of tables`, `table` or
+  `missing`). `message` is human-readable context. Type diagnostics repeat the
+  expected/found wording in both `message` and the formatted diagnostic suffix.
+
+Section constructors and name helpers:
+
+```nrqba
+public TomlSection function root_section(borrow mut ptr TomlDocument doc);
+public TomlSection function section(int32 node_id, string path);
+public string function kind_name(int32 kind);
+public string function diagnostic_code_name(int32 code);
+```
+
+`root_section` returns the root table with an empty path. `section` wraps a
+known node handle with a caller-supplied path; the caller keeps the document
+alive. Child sections append TOML-quoted keys to the parent path. `kind_name`
+and `diagnostic_code_name` map constants to the names above and to
+`missing_key`, `type_mismatch`, `invalid_structure`, `unexpected_key` and
+`invalid_value`.
+
+Optional and required lookups, each taking
+`(borrow mut ptr TomlDocument doc, borrow ptr TomlSection parent, string key)`:
+
+```nrqba
+public TomlLookup<string> function optional_string(...);
+public TomlLookup<int64> function optional_integer(...);
+public TomlLookup<double> function optional_float(...);
+public TomlLookup<bool> function optional_bool(...);
+public TomlLookup<TomlDateTime> function optional_datetime(...);
+public TomlLookup<TomlSection> function optional_array(...);
+public TomlLookup<TomlSection> function optional_array_of_tables(...);
+public TomlLookup<TomlSection> function optional_table(...);
+
+public result.Result<string, TomlDiagnostic> function require_string(...);
+public result.Result<int64, TomlDiagnostic> function require_integer(...);
+public result.Result<double, TomlDiagnostic> function require_float(...);
+public result.Result<bool, TomlDiagnostic> function require_bool(...);
+public result.Result<TomlDateTime, TomlDiagnostic> function require_datetime(...);
+public result.Result<TomlSection, TomlDiagnostic> function require_array(...);
+public result.Result<TomlSection, TomlDiagnostic> function require_array_of_tables(...);
+public result.Result<TomlSection, TomlDiagnostic> function require_table(...);
+```
+
+- Required lookups return the typed value or `Err` with the same diagnostic an
+  optional lookup would place in `Invalid`; for an absent key the error is
+  `TOML_DIAG_MISSING` at the parent section position.
+- An optional lookup whose parent section is not a table returns
+  `Invalid`/`Err` with `TOML_DIAG_STRUCTURE`.
+- There is no implicit conversion: an integer is not accepted as a float, a
+  float is not accepted as an integer, and strings are not parsed into numbers
+  or booleans. Exact `int64` values, special floats, and date/time kind flags,
+  nanoseconds and offsets pass through unchanged from the node storage.
+
+Nested traversal and existing-node value checks:
+
+```nrqba
+public result.Result<TomlSection, TomlDiagnostic> function element_section(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection array_section,
+    int index
+);
+public result.Result<TomlSection, TomlDiagnostic> function element_table(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection array_section,
+    int index
+);
+public result.Result<string, TomlDiagnostic> function value_string(...);
+public result.Result<int64, TomlDiagnostic> function value_integer(...);
+public result.Result<double, TomlDiagnostic> function value_float(...);
+public result.Result<bool, TomlDiagnostic> function value_bool(...);
+public result.Result<TomlDateTime, TomlDiagnostic> function value_datetime(...);
+```
+
+- `element_section` indexes an array and reports non-array or out-of-bounds
+  access as `TOML_DIAG_STRUCTURE`, with path `arr[index]` for an element.
+- `element_table` additionally requires the element to be a table; it is the
+  traversal primitive for `[[array_of_tables]]` entries.
+- `value_string`, `value_integer`, `value_float`, `value_bool` and
+  `value_datetime` type-check a section's existing node without another key
+  lookup. They take `(borrow mut ptr TomlDocument doc, borrow ptr TomlSection section_value)`.
+
+Strict keys, consumer value errors and formatting:
+
+```nrqba
+public result.Result<bool, TomlDiagnostic> function validate_allowed_keys(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection section_value,
+    borrow ptr list.List<string_owned> allowed
+);
+public TomlDiagnostic function value_error(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection section_value,
+    string message
+);
+public string_owned function format_diagnostic(borrow ptr TomlDiagnostic diagnostic);
+```
+
+- `validate_allowed_keys` walks table entries in insertion order and returns
+  `Err` with `TOML_DIAG_UNEXPECTED` for the first key not in `allowed`. A
+  non-table section returns `TOML_DIAG_STRUCTURE`. The consumer decides which
+  keys are allowed at each schema level.
+- `value_error` builds a `TOML_DIAG_VALUE` diagnostic at the section's path and
+  position for semantic checks such as version spelling or numeric ranges. It
+  does not inspect the value itself; the consumer decides whether the check
+  failed.
+- `format_diagnostic` returns an owned string formatted as
+  `path:line:column: message`, appending ` (expected X, found Y)` when
+  `expected` is non-empty. An empty path is printed as `<root>`.
+
+All helpers borrow the document and section; none mutates the document, and
+none adds schema rules to the generic parser.
 
 ---
 
@@ -521,7 +689,67 @@ int function main() {
 }
 ```
 
-### 4.2 JSON
+### 4.2 TOML typed configuration
+
+```nrqba
+import list;
+import result;
+import toml;
+
+int function main() {
+    let string src =
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nport = 8080\n";
+    let result.Result<toml.TomlDocument, toml.TomlError> parsed = toml.parse(src);
+    switch (parsed) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            let toml.TomlSection root = toml.TomlSection { node: doc.root(), path: "" + "" };
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> pkg_r =
+                toml.require_table(&doc, &root, "package");
+            switch (pkg_r) {
+                case Result.Ok(toml.TomlSection pkg): {
+                    let result.Result<string, toml.TomlDiagnostic> name_r =
+                        toml.require_string(&doc, &pkg, "name");
+                    switch (name_r) {
+                        case Result.Ok(string name): { print(name); }
+                        case Result.Err(toml.TomlDiagnostic diag): {
+                            print(toml.format_diagnostic(&diag));
+                            return 1;
+                        }
+                    }
+                    let toml.TomlLookup<int64> port_l = toml.optional_integer(&doc, &pkg, "port");
+                    switch (port_l) {
+                        case toml.TomlLookup.Found(int64 port): { print(port); }
+                        case toml.TomlLookup.Missing: { print("no port"); }
+                        case toml.TomlLookup.Invalid(toml.TomlDiagnostic diag): {
+                            print(toml.format_diagnostic(&diag));
+                        }
+                    }
+                    var list.List<string_owned> allowed = list.list_new<string_owned>(2);
+                    list.list_push<string_owned>(&allowed, "" + "name");
+                    list.list_push<string_owned>(&allowed, "" + "version");
+                    let result.Result<bool, toml.TomlDiagnostic> keys_r =
+                        toml.validate_allowed_keys(&doc, &pkg, &allowed);
+                    switch (keys_r) {
+                        case Result.Ok(bool ok): { print("keys ok"); }
+                        case Result.Err(toml.TomlDiagnostic diag): {
+                            print(toml.format_diagnostic(&diag));
+                        }
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): {
+                    print(toml.format_diagnostic(&diag));
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(toml.TomlError e): { return 1; }
+    }
+    return 0;
+}
+```
+
+### 4.3 JSON
 
 ```nrqba
 import json;
@@ -575,6 +803,17 @@ Documented limits:
 - Seconds must be 00–59, matching TOML 1.0.0; leap second `60` is rejected.
   No UTC normalization or timezone conversion is performed.
 - Integer values are limited to signed 64-bit range.
+- Typed access is schema-agnostic: required keys, allowed-key sets and
+  semantic value ranges belong to the consumer (for example a manifest loader),
+  not to the generic parser. `value_error` only constructs the diagnostic for a
+  check the consumer already made; there is no declarative schema, default
+  value or `serde`-style derivation layer.
+- In the current compiler build, binding the direct `TomlSection` returns from
+  `root_section`/`section` or the direct `TomlDiagnostic` return from
+  `value_error` can leave one owned text slot live per binding due to aggregate
+  return cleanup. `Result` and `TomlLookup` returns do not show this behavior;
+  cleanup-sensitive code can construct the struct literal or receive it through
+  `Result` instead. This is a compiler limitation outside the TOML module.
 - `stringify` normalizes dotted-key and inline-table layout to standard tables;
   it does not preserve comments, whitespace, quoting style or exact numeric
   spelling. The logical TOML values round-trip.
@@ -616,6 +855,9 @@ Future non-Windows implementations must keep these public contracts:
 - Deterministic insertion-order serialization and deterministic error reporting.
 - 1-based line and byte-column positions; serializer errors at line/column 0.
 - Configurable depth limits and strict `try_stringify` checks.
+- Typed lookup distinguishes `Missing` from `Invalid` without coercion, reports
+  diagnostics with key path, expected/actual type and source position, and
+  preserves exact `int64` and date/time semantics.
 - Document ownership by the returned value; borrowed string views valid only
   while the document lives.
 - `parse_file` path and read errors reported as `JsonError` / `TomlError` with
@@ -654,24 +896,50 @@ Integration fixtures:
   tables, including idempotent reparse and `try_stringify`.
 - `tests/integration/positive/std_serialization_utf8/` — invalid UTF-8 parse
   rejection, sanitization, `try_stringify` and control-character escapes.
+- `tests/integration/positive/std_toml_typed_access/` — typed optional and
+  required lookups for every value kind, missing-vs-invalid separation, exact
+  `int64` minimum/maximum, no integer/float coercion, date/time flags and
+  offsets, nested sections, array-of-tables traversal, strict allowed keys,
+  consumer `value_error`, diagnostic formatting, builder-node `0:0` positions,
+  and malformed/deep-input parser errors.
+- `tests/integration/positive/std_toml_altair_typed/` — realistic Nirqoba-only
+  `altair.toml` manifest consumed through the typed API: package metadata,
+  version, toolchain, source include/exclude directories, two `[[target]]`
+  entries, dependencies and dev-dependencies, dev/release profiles and
+  environment tables, with strict keys at schema levels, dynamic dependency
+  iteration, semantic range checks and a typed stringify round trip.
+- `tests/integration/negative/std_toml_typed_diagnostics/` — exact
+  missing/type/structure/unexpected/value diagnostics including key paths,
+  line/column positions, expected/actual types and formatted text.
+- `tests/memory_model/std_toml_typed_cleanup/` — eight parse/lookup/diagnostic
+  rounds with `file.text_live_count()` returning to zero.
 
 Benchmarks: `benchmarks/serialization/` measures JSON and TOML parsing and
 serialization over nested, numeric-heavy, string-heavy, realistic TOML
 manifest and application-config documents, with fixed in-memory inputs and
-separate timed phases. See its `README.md` and
-`results.json` for the measured machine-dependent baseline and checksums.
-Memory usage is not measured by this benchmark because there is no stable
-allocation counter exposed for it; ownership and cleanup are covered by the
-existing unit, integration and memory-model suites.
+separate timed phases. `benchmarks/toml_access/` parses one 2,508-byte project
+manifest once, then times repeated typed lookups over every package, toolchain
+and dependency entry (500 rounds), nested server/target/profile traversal
+(300 rounds), and diagnostic construction plus formatting (500 rounds), each
+with a validated checksum. See the benchmark `README.md` and `results.json`
+files for the measured machine-dependent baseline. Memory usage is not measured
+by these benchmarks because there is no stable allocation counter exposed for
+it; ownership and cleanup are covered by the existing unit, integration and
+memory-model suites.
 
 ---
 
 ## 7. Remaining Altair dependencies
 
-Altair itself is not part of this phase. The TOML module now covers the value
-forms a project manifest needs: package metadata, nested tables, inline
-dependencies, dev dependencies, build target arrays of tables, profiles,
-platform-specific tables and environment tables. `parse_file` can load a
-manifest from disk. Work that remains outside this phase includes Altair's
-project model, dependency resolution, build graph, compiler invocation and
-diagnostics built on top of these values.
+Altair itself is not modified by this phase. Micro-Phase 19 enables the
+manifest-consumption capability a separate Altair loader needs: a parsed
+`altair.toml` document can be traversed with required/optional typed lookups,
+exact `int64`/float/boolean/date-time values, nested table and `[[target]]`
+array-of-table iteration, strict unexpected-key checks at each schema level,
+consumer semantic value diagnostics, and `path:line:column` error reporting.
+The Nirqoba-only fixture `std_toml_altair_typed` exercises package metadata,
+version, toolchain, source include/exclude directories, two targets,
+dependencies/dev-dependencies, dev/release profiles and environment tables
+through the public API. Remaining outside this phase are Altair's own project
+model, dependency resolution, build graph, compiler invocation and the mapping
+from those typed values into Altair's diagnostics.

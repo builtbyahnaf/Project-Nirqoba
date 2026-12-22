@@ -12,6 +12,140 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.078-beta
+
+### Summary of Changes (since `1.075-beta`)
+
+Release label `1.075-beta` -> `1.078-beta`. Project Nirqoba V2 Micro-Phase 19:
+mature TOML typed configuration access and diagnostics, extending the existing
+`lib/std/toml.nrqba` parser and node-pool document model rather than adding a
+competing parser, document type or duplicate value representation. The numeric
+CMake project version (`0.431.0`) is not changed by the release-label bump.
+Only the TOML standard module, fixtures, benchmark and documentation changed;
+the compiler, runtime and Altair repository were not modified. Only Windows x64
+was built and validated for this phase.
+
+#### Audited Existing TOML Foundation
+
+- **Parser and document model:** `lib/std/toml.nrqba` already had the complete
+  TOML 1.0.0 recursive-descent parser, table-definition state rules, UTF-8 and
+  depth checks, flat CDMM-owned node-pool `TomlDocument` with insertion-ordered
+  tables, `TomlError` with 1-based line/byte-column positions, `TomlDateTime`,
+  builder/mutation APIs, raw node-handle lookup and type inspectors, `as_*`
+  accessors, date/time decoding and deterministic `stringify`/`try_stringify`.
+- **Phase 19 approach:** existing handles, node storage and serialization are
+  reused unchanged. Typed access and diagnostics are additive helpers over the
+  same nodes, and the generic parser remains schema-agnostic.
+
+#### Typed Access and Diagnostics
+
+- **Diagnostic model:** added codes `TOML_DIAG_MISSING` (`1`), `TOML_DIAG_TYPE`
+  (`2`), `TOML_DIAG_STRUCTURE` (`3`), `TOML_DIAG_UNEXPECTED` (`4`) and
+  `TOML_DIAG_VALUE` (`5`); `struct TomlDiagnostic { code, path, line, column,
+  expected, actual, message }`; `enum TomlLookup<T> { Found(T), Missing,
+  Invalid(TomlDiagnostic) }`; and `struct TomlSection { node, path }` carrying
+  the node handle plus a TOML-style key path (quoted keys preserved,
+  array elements as `arr[index]`).
+- **Optional and required lookups:** `optional_string`, `optional_integer`,
+  `optional_float`, `optional_bool`, `optional_datetime`, `optional_array`,
+  `optional_array_of_tables` and `optional_table` return `TomlLookup<T>` so an
+  absent key (`Missing`) is distinct from a present value of the wrong type
+  (`Invalid`). Matching `require_*` functions return
+  `Result<T, TomlDiagnostic>`. Checks are strict with no coercion: integer and
+  float kinds are distinct, and strings are never parsed into numbers or
+  booleans. Exact `int64` values, special floats and date/time kind flags,
+  nanoseconds and offsets pass through from the existing node storage.
+- **Nested traversal and value checks:** `root_section`, `section`,
+  `element_section` and `element_table` support nested table traversal and
+  array-of-table iteration with structure diagnostics for non-tables and
+  out-of-bounds indexes. `value_string`, `value_integer`, `value_float`,
+  `value_bool` and `value_datetime` type-check an existing section node.
+- **Schema-level primitives:** `validate_allowed_keys` walks entries in
+  insertion order and reports the first unexpected key as
+  `TOML_DIAG_UNEXPECTED`. `value_error` builds a `TOML_DIAG_VALUE` diagnostic
+  for consumer semantic checks, and `format_diagnostic` renders
+  `path:line:column: message` with expected/actual context. Schema decisions
+  stay in the consumer.
+- **Source positions:** the parser now records 1-based value-start positions
+  for values and header positions for tables/array-of-table elements, exposed
+  through `TomlDocument.set_location`, `line_of` and `column_of`. Builder nodes
+  report `0:0`; missing-key diagnostics use the parent section's position.
+  Malformed/deep-input parser behavior, deterministic serialization and
+  ownership are preserved.
+
+#### Altair `altair.toml` Capability Enabled
+
+- **Nirqoba-only capability fixture:** added
+  `tests/integration/positive/std_toml_altair_typed/`, a realistic
+  `altair.toml` manifest consumed through the public typed API. It covers
+  package metadata and version, toolchain fields, source include/exclude
+  directories, two `[[target]]` entries, dependency and dev-dependency tables,
+  dev/release profiles and environment tables, with strict allowed keys at
+  each schema level, dynamic dependency iteration, semantic range checks, a
+  typed `stringify` round trip and full manifest validation.
+- **What this enables:** a separate Altair loader can now parse `altair.toml`
+  once and retrieve typed required/optional values, iterate `[[target]]`
+  entries, reject unexpected keys and produce `path:line:column` diagnostics
+  without raw handle checks or silent coercion. Altair itself was not modified;
+  its project model, dependency resolution, build graph, compiler invocation
+  and diagnostic rendering remain in Altair.
+
+#### Tests, Benchmarks and Validation
+
+- **Fixtures:** added positive `std_toml_typed_access` (all value kinds,
+  missing-vs-invalid, exact `int64` extremes, no integer/float coercion,
+  date/time flags/offsets, nested sections, array-of-tables traversal, strict
+  allowed keys, `value_error`, formatting, builder `0:0` locations and
+  malformed/deep errors), positive `std_toml_altair_typed`, negative
+  `std_toml_typed_diagnostics` (exact missing/type/structure/unexpected/value
+  diagnostics with key path, line/column, expected/actual types and formatted
+  text) and memory-model `std_toml_typed_cleanup` (8 parse/lookup/diagnostic
+  rounds; live text count returns to zero). Existing `std_toml_api`,
+  `std_toml_conformance`, `std_toml_serializer`,
+  `std_toml_altair_manifest` and `std_serialization_utf8` regressions continue
+  to pass.
+- **Windows x64 validation:** build succeeded with `440` runtime parity checks;
+  unit suite `880/880`; full integration and memory-model suite `1,394` total,
+  `1,392` passed, `0` failed, `2` skipped (pre-existing PGO profile-runtime
+  fixtures).
+- **Benchmark:** added `benchmarks/toml_access/` with a fixed 2,508-byte
+  manifest parsed once, then 500 lookup rounds (package, toolchain and 20
+  dependencies), 300 nested traversal rounds (server/TLS, 12 targets, release
+  profile) and 500 diagnostic rounds (wrong type, missing key, formatting),
+  each with a validated checksum. Recorded `1.078-beta` snapshot on `win32`
+  (`RelWithDebInfo`): lookup `26 ms` (checksum `149500`), nested `7 ms`
+  (checksum `2518500`), diagnostic `3 ms` (checksum `5571500`); all phase
+  correctness flags passed. Whole-millisecond timings are a single-machine
+  baseline, not a portable performance contract.
+- **Documentation:** updated `docs/serialization.md`,
+  `benchmarks/toml_access/README.md`, `tests/memory_model/README.md`,
+  `README.md`, `TODO.md` and this log.
+
+#### Limitations
+
+- Typed access is schema-agnostic; there is no declarative schema,
+  required-field list, default-value layer or `serde`-style derivation.
+  `validate_allowed_keys` and `value_error` are consumer-invoked primitives;
+  `value_error` constructs a diagnostic and does not validate a value itself.
+- Type checking never coerces; callers that want conversion must perform an
+  explicit semantic check.
+- Diagnostic positions are value-start or table-header positions recorded by
+  the parser; builder-created nodes report line `0`, column `0`, and missing-key
+  diagnostics use the parent section's position.
+- Compiler limitation observed while building fixtures (not changed in this
+  phase): binding the direct `TomlSection` return from `root_section`/`section`
+  or the direct `TomlDiagnostic` return from `value_error` can leave one owned
+  text slot live per binding due to aggregate-return cleanup. `Result` and
+  `TomlLookup` returns do not show this behavior; cleanup-sensitive code
+  constructs the struct literal or receives it through `Result`, and the TOML
+  memory fixture reports zero live text using that path.
+- TOML 1.1 extensions, streaming parsing, comment/whitespace preservation on
+  serialization and timezone conversion remain out of scope; see
+  `docs/serialization.md` section 5.1.
+- Only Windows x64 was built and validated for this phase.
+
+---
+
 ## Version 1.075-beta
 
 ### Summary of Changes (since `1.064-beta`)

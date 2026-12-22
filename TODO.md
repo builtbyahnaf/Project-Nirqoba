@@ -175,7 +175,38 @@ workstream, and macOS remains unimplemented.
 **Status:** intentionally out of scope for this repository phase. The contract
 for a separate Altair task is documented in `docs/io.md` section 4; Altair was
 not modified, no build graph or shell engine was added, and Phase 4 archive,
-compression, and import-resolution work was preserved.
+compression, and import-resolution work was preserved. Micro-Phase 19
+(`1.078-beta`) added typed TOML configuration access and diagnostics plus a
+Nirqoba-only `altair.toml` capability fixture in `lib/std/toml.nrqba`; the
+Altair-side loader, project model, dependency resolution, build graph and
+compiler invocation remain in Altair.
+
+## TOML typed access (Micro-Phase 19) limitations
+
+**Status:** typed access and diagnostics are implemented in `lib/std/toml.nrqba`
+and validated on Windows x64. The generic TOML 1.0 parser and document model
+were audited and reused, not rewritten.
+
+- Schema decisions stay in the consumer. The module does not provide a
+  declarative schema, required-field list, default values, `serde`-style
+  derivation, or an automatic allowed-key set; `validate_allowed_keys` and
+  `value_error` are primitives the consumer calls at the schema levels it owns.
+- `value_error` does not validate a value. The consumer performs semantic
+  range/format checks and constructs the diagnostic only when a check fails.
+- Type checking is strict and never coerces: integer and float kinds are
+  distinct, and strings are not parsed into numeric or boolean values.
+- `TomlDiagnostic` positions are value-start or table-header positions recorded
+  by the parser. Builder-created nodes report line `0`, column `0`, and a
+  missing key reports the parent section's position.
+- In the current compiler build, binding the direct `TomlSection` returns from
+  `root_section`/`section` or the direct `TomlDiagnostic` return from
+  `value_error` can leave one owned text slot live per binding; `Result` and
+  `TomlLookup` returns do not. Cleanup-sensitive code constructs the struct
+  literal or receives it through `Result`. The compiler was not changed in
+  this phase.
+- TOML 1.1 extensions, streaming parsing, comment/whitespace preservation on
+  serialize, and timezone conversion remain out of scope as documented in
+  `docs/serialization.md`.
 
 ## Networking, TLS, URL and HTTP (Micro-Phase 7 gaps and deferred work)
 
