@@ -68,6 +68,11 @@ class ModuleResolver {
   std::string import_chain(const std::string& module_name,
                            const std::string& next) const;
 
+  // Per-resolve cache for canonical path keys and module file lookups.
+  std::string canonical_key(const std::filesystem::path& path);
+  std::unordered_map<std::string, std::string> canonical_cache_;
+  std::unordered_map<std::string, std::filesystem::path> resolution_cache_;
+
   DiagnosticEngine& diagnostics_;
   std::vector<std::filesystem::path> search_paths_;
   std::unordered_map<std::string, std::unique_ptr<ModuleUnit>> loaded_modules_;

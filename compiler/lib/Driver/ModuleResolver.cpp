@@ -97,6 +97,17 @@ string ModuleResolver::import_chain(const string& module_name,
   return text;
 }
 
+string ModuleResolver::canonical_key(const filesystem::path& path) {
+  const string lookup = path.generic_string();
+  if (const auto found = canonical_cache_.find(lookup);
+      found != canonical_cache_.end()) {
+    return found->second;
+  }
+  string key = canonical_path_key(path);
+  canonical_cache_.emplace(lookup, key);
+  return key;
+}
+
 vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
     const vector<filesystem::path>& root_files) {
   loaded_modules_.clear();
@@ -105,12 +116,14 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
   failed_sources_.clear();
   load_order_.clear();
   parent_module_.clear();
+  canonical_cache_.clear();
+  resolution_cache_.clear();
 
   vector<string> root_module_names;
   for (const auto& root_file : root_files) {
     // Naming the same root file twice compiles it once: a second unit would
     // register every declaration again under a renamed module identity.
-    const string root_key = canonical_path_key(root_file);
+    const string root_key = canonical_key(root_file);
     if (loaded_paths_.find(root_key) != loaded_paths_.end()) continue;
 
     string mod_name;
@@ -163,7 +176,7 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
       // file in the tree can both point at it, and loading it twice would
       // define every declaration in it twice. The canonical key also catches
       // the same file reached through a relative spelling or path casing.
-      const string target_key = canonical_path_key(target_file);
+      const string target_key = canonical_key(target_file);
       string loaded_name;
       if (const auto already = loaded_paths_.find(target_key);
           already != loaded_paths_.end()) {
@@ -340,6 +353,23 @@ filesystem::path ModuleResolver::find_module_file(
     return mapping->second;
   }
 
+  // Lookup order depends on the referencing directory and the module name, so
+  // both are part of the key. Only found files are cached; a missing module
+  // stops resolution with a diagnostic.
+  const string directory = referencing_file.parent_path().generic_string();
+  string cache_key = to_string(directory.size());
+  cache_key += ':';
+  cache_key += directory;
+  cache_key += module_name;
+  if (const auto found = resolution_cache_.find(cache_key);
+      found != resolution_cache_.end()) {
+    return found->second;
+  }
+  const auto remember = [&](const filesystem::path& found) {
+    resolution_cache_.emplace(cache_key, found);
+    return found;
+  };
+
   auto candidate_in = [&](const filesystem::path& base,
                           const string& rel) -> filesystem::path {
     const string ext = ".nrqba";
@@ -359,7 +389,7 @@ filesystem::path ModuleResolver::find_module_file(
     filesystem::path candidate =
         candidate_in(referencing_file.parent_path(), module_name);
     if (!candidate.empty()) {
-      return candidate;
+      return remember(candidate);
     }
   }
 
@@ -367,7 +397,7 @@ filesystem::path ModuleResolver::find_module_file(
   for (const auto& sp : search_paths_) {
     filesystem::path candidate = candidate_in(sp, module_name);
     if (!candidate.empty()) {
-      return candidate;
+      return remember(candidate);
     }
   }
 
@@ -383,7 +413,7 @@ filesystem::path ModuleResolver::find_module_file(
       filesystem::path candidate = sp / sub_dir / (stem + ".nrqba");
       std::error_code error;
       if (filesystem::is_regular_file(candidate, error)) {
-        return candidate;
+        return remember(candidate);
       }
     }
   }
