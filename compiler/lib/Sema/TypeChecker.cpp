@@ -2292,6 +2292,7 @@ bool TypeChecker::check(Program& program) {
   module_unqualified_imports_.clear();
   module_selective_names_.clear();
   reported_import_ambiguities_.clear();
+  reported_redundant_qualifications_.clear();
   instantiating_adts_.clear();
   expected_result_type_ = Type{};
   expected_value_type_ = Type{};
@@ -2657,6 +2658,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   module_unqualified_imports_.clear();
   module_selective_names_.clear();
   reported_import_ambiguities_.clear();
+  reported_redundant_qualifications_.clear();
   instantiating_adts_.clear();
   expected_result_type_ = Type{};
   expected_value_type_ = Type{};
@@ -2881,6 +2883,14 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
       }
       local_bindings.emplace(local_name, canonical);
       if (imp->is_aliased()) {
+        if (imp->alias() == stem || imp->alias() == canonical) {
+          diagnostics_.warning(
+              diag::kRedundantModuleAlias, imp->location(),
+              "import alias '" + imp->alias() +
+                  "' repeats the module's existing name",
+              "the module is already bound under this name without an alias",
+              "remove 'as " + imp->alias() + "'");
+        }
         aliased_stems.insert(stem);
         aliased_stems.insert(canonical);
       } else {
@@ -3026,12 +3036,22 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   // per-importing-module in `module_import_bindings_`.
   for (const auto& unit : modules) {
     if (!unit || !unit->ast) continue;
+    unordered_set<string> seen_selective;
     for (const auto& imp : unit->ast->imports()) {
       const string module = imp->has_resolved_module()
                                 ? imp->resolved_module()
                                 : imp->module_name();
 
       if (imp->is_selective()) {
+        const string selective_key = module + "." + imp->item_name();
+        if (!seen_selective.insert(selective_key).second) {
+          diagnostics_.warning(
+              diag::kDuplicateSelectiveImport, imp->location(),
+              "selective import '" + selective_key +
+                  "' is written more than once in module '" + unit->name + "'",
+              "one selective import already brings this symbol into scope",
+              "remove the duplicate import of '" + imp->item_name() + "'");
+        }
         module_selective_names_[unit->name].insert(imp->item_name());
         const string qualified = module + "." + imp->item_name();
         auto fn = functions_.find(qualified);
@@ -11327,6 +11347,7 @@ Type TypeChecker::check_static_call(CallExpr& call,
   call.set_resolved_symbol(
       emitted != nullptr && !emitted->symbol.empty() ? emitted->symbol
                                                     : declaration.name());
+  warn_redundant_static_call_qualification(call, type_name, member);
   if (!owner->module_name.empty()) {
     const std::string saved_module = current_module_;
     current_module_ = owner->module_name;
@@ -12090,6 +12111,555 @@ bool TypeChecker::is_suppressed_module_qualifier(const std::string& name) const 
   const auto sup_it = module_suppressed_names_.find(current_module_);
   return sup_it != module_suppressed_names_.end() &&
          sup_it->second.count(prefix) != 0;
+}
+
+bool TypeChecker::rewrite_import_qualification(const std::string& written,
+                                               std::string& canonical,
+                                               std::string& bare) const {
+  const std::size_t dot = written.find('.');
+  if (dot == std::string::npos || dot == 0 || dot + 1 >= written.size())
+    return false;
+  const std::string root = written.substr(0, dot);
+  const std::string rest = written.substr(dot + 1);
+  const auto mod_it = module_import_bindings_.find(current_module_);
+  if (mod_it == module_import_bindings_.end()) return false;
+  const auto bind_it = mod_it->second.find(root);
+  if (bind_it == mod_it->second.end()) return false;
+  canonical = bind_it->second + "." + rest;
+  bare = rest;
+  return true;
+}
+
+bool TypeChecker::bare_identifier_is_shadowed(const std::string& name) const {
+  if (symbols_.lookup(name) != nullptr) return true;
+  for (std::size_t index = enclosing_frames_.size(); index-- > 0;) {
+    if (enclosing_frames_[index].symbols.lookup(name) != nullptr) return true;
+  }
+  return false;
+}
+
+void TypeChecker::report_redundant_qualification(
+    const std::string& written, const std::string& replacement,
+    const SourceLocation& location) {
+  if (written.empty() || replacement.empty() || written == replacement) return;
+  const std::string dedup = current_module_ + "|" + location.file + "|" +
+                            std::to_string(location.offset) + "|" + written;
+  if (!reported_redundant_qualifications_.insert(dedup).second) return;
+  const std::string message =
+      "module qualification '" + written +
+      "' is unnecessary; '" + replacement +
+      "' is already available unqualified";
+  const std::string help =
+      "remove the module prefix; qualification is only needed to disambiguate "
+      "an unqualified name or reach a symbol that is not exported";
+  SourceLocation underline = location;
+  underline.length = written.size();
+  diagnostics_.warning(diag::kRedundantModuleQualification, underline, message,
+                       help, replacement);
+}
+
+std::vector<std::string> TypeChecker::generic_function_identities(
+    const std::string& key, bool require_public) const {
+  std::vector<std::string> result;
+  const auto primary = generic_functions_.find(key);
+  if (primary != generic_functions_.end() &&
+      (!require_public || primary->second.visibility == Visibility::Public))
+    result.push_back(primary->second.symbol);
+  const auto overloads = generic_function_overloads_.find(key);
+  if (overloads != generic_function_overloads_.end()) {
+    for (const GenericFunctionInfo& info : overloads->second) {
+      if (!require_public || info.visibility == Visibility::Public)
+        result.push_back(info.symbol);
+    }
+  }
+  return result;
+}
+
+TypeChecker::BareGenericProbe TypeChecker::probe_bare_generic_functions(
+    const std::string& bare) const {
+  BareGenericProbe probe;
+  if (!current_module_.empty()) {
+    auto local =
+        generic_function_identities(current_module_ + "." + bare, false);
+    if (!local.empty())
+      return BareGenericProbe{BareBindingStatus::Unique, std::move(local)};
+  }
+  if (is_selectively_imported(bare)) {
+    auto selective = generic_function_identities(bare, false);
+    if (!selective.empty())
+      return BareGenericProbe{BareBindingStatus::Unique,
+                              std::move(selective)};
+  }
+  const auto imports = module_unqualified_imports_.find(current_module_);
+  if (imports != module_unqualified_imports_.end()) {
+    std::vector<std::string> matches;
+    std::vector<std::string> identities;
+    for (const std::string& module : imports->second) {
+      const std::string key = module + "." + bare;
+      auto found = generic_function_identities(key, true);
+      if (found.empty()) continue;
+      if (std::find(matches.begin(), matches.end(), key) != matches.end())
+        continue;
+      matches.push_back(key);
+      if (matches.size() == 1) identities = std::move(found);
+    }
+    if (matches.size() > 1)
+      return BareGenericProbe{BareBindingStatus::Ambiguous, {}};
+    if (matches.size() == 1)
+      return BareGenericProbe{BareBindingStatus::Unique,
+                              std::move(identities)};
+  }
+  auto fallback = generic_function_identities(bare, false);
+  if (!fallback.empty())
+    return BareGenericProbe{BareBindingStatus::Unique, std::move(fallback)};
+  return probe;
+}
+
+bool TypeChecker::bare_callee_is_builtin(const std::string& name) {
+  return name == "print" || name == "input" || name == "static_assert" ||
+         name == "sizeof" || name == "alignof" || name == "type_name" ||
+         name == "is_integer_type" || name == "is_float_type" ||
+         name == "is_bool_type" || name == "is_pointer_type" ||
+         name == "is_array_type" || name == "is_struct_type" ||
+         name == "is_enum_type" || name == "is_unsigned_type";
+}
+
+std::string TypeChecker::format_type_arguments(
+    const std::vector<Type>& arguments) const {
+  if (arguments.empty()) return {};
+  std::string text = "<";
+  for (std::size_t index = 0; index < arguments.size(); ++index) {
+    if (index != 0) text += ", ";
+    std::string rendered = arguments[index].to_string();
+    if (!current_module_.empty()) {
+      const std::string prefix = current_module_ + ".";
+      for (std::size_t at = rendered.find(prefix); at != std::string::npos;
+           at = rendered.find(prefix, at)) {
+        rendered.erase(at, prefix.size());
+      }
+    }
+    text += rendered;
+  }
+  text += ">";
+  return text;
+}
+
+void TypeChecker::warn_redundant_call_qualification(const CallExpr& call) {
+  if (call.receiver() != nullptr || !call.value_arguments().empty()) return;
+  const std::string& written = call.callee();
+  if (written.find('.') == std::string::npos) return;
+  std::string canonical, bare;
+  if (!rewrite_import_qualification(written, canonical, bare)) return;
+  if (bare.find('.') != std::string::npos) return;
+  if (bare_callee_is_builtin(bare) || bare_identifier_is_shadowed(bare))
+    return;
+  const auto qualified = functions_.find(canonical);
+  if (qualified == functions_.end()) return;
+  const auto identity = [](const FunctionSignature& sig) {
+    return sig.module_name + "|" + sig.name;
+  };
+  const auto probe = probe_bare_binding(
+      functions_, bare,
+      [](const FunctionSignature& sig) {
+        return sig.visibility == Visibility::Public;
+      },
+      identity);
+  if (probe.status != BareBindingStatus::Unique ||
+      probe.identity != identity(qualified->second))
+    return;
+  const std::string suffix = format_type_arguments(call.type_arguments());
+  report_redundant_qualification(written + suffix, bare + suffix,
+                                 call.location());
+}
+
+void TypeChecker::warn_redundant_generic_call_qualification(
+    const CallExpr& call,
+    const std::vector<const GenericFunctionInfo*>& qualified) {
+  if (call.receiver() != nullptr || !call.value_arguments().empty()) return;
+  if (qualified.empty()) return;
+  const std::string& written = call.callee();
+  if (written.find('.') == std::string::npos) return;
+  std::string canonical, bare;
+  if (!rewrite_import_qualification(written, canonical, bare)) return;
+  if (bare.find('.') != std::string::npos) return;
+  if (bare_callee_is_builtin(bare) || bare_identifier_is_shadowed(bare))
+    return;
+  for (const GenericFunctionInfo* info : qualified) {
+    if (info == nullptr) return;
+    if (!info->value_parameters.empty()) return;
+  }
+  // A non-generic function of the same bare name would be found first.
+  const auto function_probe = probe_bare_binding(
+      functions_, bare,
+      [](const FunctionSignature& sig) {
+        return sig.visibility == Visibility::Public;
+      },
+      [](const FunctionSignature& sig) {
+        return sig.module_name + "|" + sig.name;
+      });
+  if (function_probe.status != BareBindingStatus::Missing) return;
+  std::vector<std::string> qualified_identities;
+  qualified_identities.reserve(qualified.size());
+  for (const GenericFunctionInfo* info : qualified)
+    qualified_identities.push_back(info->symbol);
+  const auto probe = probe_bare_generic_functions(bare);
+  if (probe.status != BareBindingStatus::Unique ||
+      probe.identities != qualified_identities)
+    return;
+  const std::string suffix = format_type_arguments(call.type_arguments());
+  report_redundant_qualification(written + suffix, bare + suffix,
+                                 call.location());
+}
+
+void TypeChecker::warn_redundant_variant_qualification(
+    const std::string& written_base, const std::string& variant,
+    const std::vector<Type>& type_arguments, bool generic_enum,
+    const SourceLocation& location) {
+  if (written_base.find('.') == std::string::npos) return;
+  std::string canonical, bare;
+  if (!rewrite_import_qualification(written_base, canonical, bare)) return;
+  if (bare.find('.') != std::string::npos) return;
+  if (bare_identifier_is_shadowed(bare)) return;
+  const auto adt_probe = [&]() {
+    return probe_bare_binding(
+        adts_, bare,
+        [](const AdtInfo& info) {
+          return info.visibility == Visibility::Public;
+        },
+        [](const AdtInfo& info) {
+          return info.module_name + "|" + info.name;
+        });
+  };
+  const auto generic_enum_probe = [&]() {
+    return probe_bare_binding(
+        generic_enums_, bare,
+        [](const GenericEnumInfo& info) {
+          return info.visibility == Visibility::Public;
+        },
+        [](const GenericEnumInfo& info) {
+          return info.module_name + "|" + info.name;
+        });
+  };
+  const auto enum_probe = [&]() {
+    return probe_bare_binding(
+        enums_, bare,
+        [](const EnumInfo& info) {
+          return info.visibility == Visibility::Public;
+        },
+        [](const EnumInfo& info) {
+          return info.module_name + "|" + info.name;
+        });
+  };
+  const auto alias_probe = [&]() {
+    return probe_bare_binding(
+        type_aliases_, bare,
+        [](const TypeAliasInfo& info) {
+          return info.visibility == Visibility::Public;
+        },
+        [](const TypeAliasInfo& info) {
+          return info.module_name + "|" + info.name;
+        });
+  };
+  const auto generic_struct_probe = [&]() {
+    return probe_bare_binding(
+        generic_structs_, bare,
+        [](const GenericStructInfo& info) {
+          return info.visibility == Visibility::Public;
+        },
+        [](const GenericStructInfo& info) {
+          return info.module_name + "|" + info.name;
+        });
+  };
+  const auto generic_struct_suffix_exists = [&]() {
+    const std::string suffix = "." + bare;
+    for (const auto& entry : generic_structs_) {
+      const std::string& key = entry.first;
+      if (key.size() > suffix.size() &&
+          key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)
+        return true;
+    }
+    return false;
+  };
+  const auto generic_enum_suffix_exists = [&]() {
+    const std::string suffix = "." + bare;
+    for (const auto& entry : generic_enums_) {
+      const std::string& key = entry.first;
+      if (key.size() > suffix.size() &&
+          key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)
+        return true;
+    }
+    return false;
+  };
+
+  const auto adt_entry = adts_.find(canonical);
+  const auto generic_entry = generic_enums_.find(canonical);
+  const auto enum_entry = enums_.find(canonical);
+  const bool in_adts = adt_entry != adts_.end();
+  const bool in_generic = generic_entry != generic_enums_.end();
+  const bool in_enums = enum_entry != enums_.end();
+  bool use_generic = false;
+  if (in_adts && in_generic)
+    use_generic = generic_enum;
+  else if (in_generic)
+    use_generic = true;
+  else if (in_adts || in_enums)
+    use_generic = false;
+  else
+    return;
+
+  if (use_generic) {
+    if (!in_generic) return;
+    if (adt_probe().status != BareBindingStatus::Missing) return;
+    if (alias_probe().status != BareBindingStatus::Missing) return;
+    if (generic_struct_probe().status != BareBindingStatus::Missing) return;
+    if (generic_struct_suffix_exists()) return;
+    const auto probe = generic_enum_probe();
+    if (probe.status != BareBindingStatus::Unique) return;
+    if (probe.identity !=
+        generic_entry->second.module_name + "|" + generic_entry->second.name)
+      return;
+  } else if (in_adts) {
+    const auto probe = adt_probe();
+    if (probe.status != BareBindingStatus::Unique) return;
+    if (probe.identity !=
+        adt_entry->second.module_name + "|" + adt_entry->second.name)
+      return;
+  } else {
+    if (adt_probe().status != BareBindingStatus::Missing) return;
+    const auto generic_probe = generic_enum_probe();
+    if (generic_probe.status != BareBindingStatus::Missing) return;
+    if (generic_enum_suffix_exists()) return;
+    const auto probe = enum_probe();
+    if (probe.status != BareBindingStatus::Unique) return;
+    if (probe.identity !=
+        enum_entry->second.module_name + "|" + enum_entry->second.name)
+      return;
+  }
+  const std::string suffix = format_type_arguments(type_arguments);
+  report_redundant_qualification(
+      written_base + suffix + "." + variant,
+      bare + suffix + "." + variant, location);
+}
+
+void TypeChecker::warn_redundant_static_call_qualification(
+    const CallExpr& call, const std::string& type_name,
+    const std::string& member) {
+  if (type_name.find('.') == std::string::npos) return;
+  std::string canonical, bare;
+  if (!rewrite_import_qualification(type_name, canonical, bare)) return;
+  if (bare.find('.') != std::string::npos) return;
+  if (bare_identifier_is_shadowed(bare)) return;
+  const auto adt_probe = [&]() {
+    return probe_bare_binding(
+        adts_, bare,
+        [](const AdtInfo& info) {
+          return info.visibility == Visibility::Public;
+        },
+        [](const AdtInfo& info) {
+          return info.module_name + "|" + info.name;
+        });
+  };
+  const auto enum_probe = [&]() {
+    return probe_bare_binding(
+        enums_, bare,
+        [](const EnumInfo& info) {
+          return info.visibility == Visibility::Public;
+        },
+        [](const EnumInfo& info) {
+          return info.module_name + "|" + info.name;
+        });
+  };
+  const auto generic_struct_probe = [&]() {
+    return probe_bare_binding(
+        generic_structs_, bare,
+        [](const GenericStructInfo& info) {
+          return info.visibility == Visibility::Public;
+        },
+        [](const GenericStructInfo& info) {
+          return info.module_name + "|" + info.name;
+        });
+  };
+  const auto class_probe = [&]() {
+    return probe_bare_binding(
+        classes_, bare,
+        [this](const ClassInfo& info) {
+          const std::string key =
+              info.module_name.empty() ? info.name
+                                       : info.module_name + "." + info.name;
+          const auto shape = structs_.find(key);
+          return shape == structs_.end() ||
+                 shape->second.visibility == Visibility::Public;
+        },
+        [](const ClassInfo& info) {
+          return info.module_name + "|" + info.name;
+        });
+  };
+  const auto generic_struct_suffix_exists = [&]() {
+    const std::string suffix = "." + bare;
+    for (const auto& entry : generic_structs_) {
+      const std::string& key = entry.first;
+      if (key.size() > suffix.size() &&
+          key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)
+        return true;
+    }
+    return false;
+  };
+  if (adt_probe().status != BareBindingStatus::Missing ||
+      enum_probe().status != BareBindingStatus::Missing)
+    return;
+  const auto generic_entry = generic_structs_.find(canonical);
+  const auto class_entry = classes_.find(canonical);
+  if (generic_entry != generic_structs_.end()) {
+    const auto probe = generic_struct_probe();
+    if (probe.status != BareBindingStatus::Unique) return;
+    if (probe.identity !=
+        generic_entry->second.module_name + "|" + generic_entry->second.name)
+      return;
+  } else if (class_entry != classes_.end()) {
+    if (generic_struct_probe().status != BareBindingStatus::Missing ||
+        generic_struct_suffix_exists())
+      return;
+    const auto probe = class_probe();
+    if (probe.status != BareBindingStatus::Unique) return;
+    if (probe.identity !=
+        class_entry->second.module_name + "|" + class_entry->second.name)
+      return;
+  } else {
+    return;
+  }
+  const std::string class_suffix = format_type_arguments(call.type_arguments());
+  const std::string method_suffix =
+      format_type_arguments(call.method_type_arguments());
+  report_redundant_qualification(
+      type_name + class_suffix + "." + member + method_suffix,
+      bare + class_suffix + "." + member + method_suffix, call.location());
+}
+
+void TypeChecker::warn_redundant_const_qualification(
+    const std::string& written, const std::string& base_name,
+    const std::string& member, const SourceLocation& location) {
+  (void)base_name;
+  (void)member;
+  if (written.find('.') == std::string::npos) return;
+  std::string canonical, bare;
+  if (!rewrite_import_qualification(written, canonical, bare)) return;
+  if (bare.find('.') != std::string::npos) return;
+  if (bare_identifier_is_shadowed(bare)) return;
+  const auto qualified = consts_.find(canonical);
+  if (qualified == consts_.end()) return;
+  const auto identity = [](const ConstInfo& info) {
+    return info.module_name + "|" + info.name;
+  };
+  const auto probe = probe_bare_binding(
+      consts_, bare,
+      [](const ConstInfo& info) {
+        return info.visibility == Visibility::Public;
+      },
+      identity);
+  if (probe.status != BareBindingStatus::Unique ||
+      probe.identity != identity(qualified->second))
+    return;
+  report_redundant_qualification(written, bare, location);
+}
+
+void TypeChecker::warn_redundant_struct_init_qualification(
+    const StructInitExpr& expr, const std::string& written_struct) {
+  if (written_struct.find('.') == std::string::npos) return;
+  std::string canonical, bare;
+  if (!rewrite_import_qualification(written_struct, canonical, bare)) return;
+  if (bare.find('.') != std::string::npos) return;
+  if (bare_identifier_is_shadowed(bare)) return;
+  const auto alias_probe = [&]() {
+    return probe_bare_binding(
+        type_aliases_, bare,
+        [](const TypeAliasInfo& info) {
+          return info.visibility == Visibility::Public;
+        },
+        [](const TypeAliasInfo& info) {
+          return info.module_name + "|" + info.name;
+        });
+  };
+  const auto generic_struct_probe = [&]() {
+    return probe_bare_binding(
+        generic_structs_, bare,
+        [](const GenericStructInfo& info) {
+          return info.visibility == Visibility::Public;
+        },
+        [](const GenericStructInfo& info) {
+          return info.module_name + "|" + info.name;
+        });
+  };
+  const auto struct_probe = [&]() {
+    return probe_bare_binding(
+        structs_, bare,
+        [](const StructInfo& info) {
+          return info.visibility == Visibility::Public;
+        },
+        [](const StructInfo& info) {
+          return info.module_name + "|" + info.name;
+        });
+  };
+  const auto generic_struct_suffix_exists = [&]() {
+    const std::string suffix = "." + bare;
+    for (const auto& entry : generic_structs_) {
+      const std::string& key = entry.first;
+      if (key.size() > suffix.size() &&
+          key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)
+        return true;
+    }
+    return false;
+  };
+  const auto alias_entry = type_aliases_.find(canonical);
+  const auto generic_entry = generic_structs_.find(canonical);
+  const auto struct_entry = structs_.find(canonical);
+  if (!expr.type_arguments().empty()) {
+    if (alias_entry != type_aliases_.end()) {
+      const auto probe = alias_probe();
+      if (probe.status != BareBindingStatus::Unique) return;
+      if (probe.identity !=
+          alias_entry->second.module_name + "|" + alias_entry->second.name)
+        return;
+    } else if (generic_entry != generic_structs_.end()) {
+      if (alias_probe().status != BareBindingStatus::Missing) return;
+      const auto probe = generic_struct_probe();
+      if (probe.status != BareBindingStatus::Unique) return;
+      if (probe.identity !=
+          generic_entry->second.module_name + "|" + generic_entry->second.name)
+        return;
+    } else {
+      return;
+    }
+  } else if (generic_entry != generic_structs_.end()) {
+    const auto probe = generic_struct_probe();
+    if (probe.status != BareBindingStatus::Unique) return;
+    if (probe.identity !=
+        generic_entry->second.module_name + "|" + generic_entry->second.name)
+      return;
+  } else if (alias_entry != type_aliases_.end()) {
+    if (generic_struct_probe().status != BareBindingStatus::Missing ||
+        generic_struct_suffix_exists())
+      return;
+    const auto probe = alias_probe();
+    if (probe.status != BareBindingStatus::Unique) return;
+    if (probe.identity !=
+        alias_entry->second.module_name + "|" + alias_entry->second.name)
+      return;
+  } else if (struct_entry != structs_.end()) {
+    if (generic_struct_probe().status != BareBindingStatus::Missing ||
+        generic_struct_suffix_exists())
+      return;
+    if (alias_probe().status != BareBindingStatus::Missing) return;
+    const auto probe = struct_probe();
+    if (probe.status != BareBindingStatus::Unique) return;
+    if (probe.identity !=
+        struct_entry->second.module_name + "|" + struct_entry->second.name)
+      return;
+  } else {
+    return;
+  }
+  const std::string suffix = format_type_arguments(expr.type_arguments());
+  report_redundant_qualification(written_struct + suffix, bare + suffix,
+                                 expr.location());
 }
 
 const FunctionSignature* TypeChecker::find_function(const string& name) const {
@@ -14479,7 +15049,9 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
       }
       Type adt_type;
       const AdtInfo* adt_info = nullptr;
+      bool used_generic_enum = false;
       if (!expr.type_arguments().empty()) {
+        used_generic_enum = true;
         adt_type = resolve_aggregate_type(
             Type::generic_type(base_name, expr.type_arguments()));
         if (adt_type.is_adt()) adt_info = find_adt(adt_type.adt_name());
@@ -14489,6 +15061,7 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
                                   direct_adt->generic_base_name,
                                   direct_adt->type_arguments);
       } else if (const GenericEnumInfo* ge = find_generic_enum(base_name)) {
+        used_generic_enum = true;
         if (expected_value_type_.is_adt() &&
             (expected_value_type_.generic_base_name() == ge->name ||
              expected_value_type_.generic_base_name() == base_name ||
@@ -14519,6 +15092,9 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
           expr.set_adt_unit_variant(adt_type, variant.tag);
           if (adt_owns_resources(adt_type))
             expr.set_ownership(ValueOwnership::Owned);
+          warn_redundant_variant_qualification(
+              base_name, expr.member(), expr.type_arguments(),
+              used_generic_enum, expr.location());
           return adt_type;
         }
         diagnostics_.error(diag::kUnknownField, expr.location(),
@@ -14530,6 +15106,8 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
         for (const auto& variant : info->variants) {
           if (variant.first != expr.member()) continue;
           expr.set_enum_variant(info->name, variant.first, variant.second);
+          warn_redundant_variant_qualification(
+              base_name, expr.member(), {}, false, expr.location());
           return Type::enum_type(info->name);
         }
         diagnostics_.error(diag::kUnknownField, expr.location(),
@@ -14546,6 +15124,9 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
           return Type::error();
         }
         expr.set_folded_constant(constant->value);
+        warn_redundant_const_qualification(
+            base_name + "." + expr.member(), base_name, expr.member(),
+            expr.location());
         return constant->type;
       }
     }
@@ -14724,6 +15305,7 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
 }
 
 Type TypeChecker::check_struct_init(StructInitExpr& expr) {
+  const std::string written_struct = expr.struct_name();
   auto resolve_struct_init_name = [&]() -> Type {
     if (!expr.type_arguments().empty()) {
       Type resolved = resolve_aggregate_type(
@@ -14879,6 +15461,7 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
       return Type::error();
     }
   }
+  warn_redundant_struct_init_qualification(expr, written_struct);
 
   const vector<Parameter>& fields = info->fields;
   aggregate_borrows_[&expr].clear();
@@ -19923,7 +20506,13 @@ Type TypeChecker::check_call(CallExpr& call) {
           check_expression(const_cast<Expr&>(*arg));
         return Type::error();
       }
-      return check_adt_constructor(call, prefix, variant);
+      const Type constructed = check_adt_constructor(call, prefix, variant);
+      if (constructed.is_valid()) {
+        warn_redundant_variant_qualification(
+            prefix, variant, call.type_arguments(),
+            !call.type_arguments().empty(), call.location());
+      }
+      return constructed;
     }
   }
 
@@ -19932,11 +20521,12 @@ Type TypeChecker::check_call(CallExpr& call) {
   // checker monomorphizes that body for them before the ordinary argument rules
   // run against concrete parameter types.
   const FunctionSignature* resolved = find_function(call.callee());
+  std::vector<const GenericFunctionInfo*> resolved_generics;
   if (resolved == nullptr) {
-    const auto generics = find_generic_functions(call.callee());
-    if (!generics.empty()) {
+    resolved_generics = find_generic_functions(call.callee());
+    if (!resolved_generics.empty()) {
       const std::string instance = resolve_generic_call(
-          call, generics, &prechecked_arguments);
+          call, resolved_generics, &prechecked_arguments);
       if (instance.empty()) return Type::error();
       call.set_resolved_symbol(instance);
       resolved = find_function(instance);
@@ -19963,6 +20553,11 @@ Type TypeChecker::check_call(CallExpr& call) {
     diagnostics_.error(diag::kPrivateAccessViolation, call.location(),
                        "cannot access private function '" + sig.name +
                            "' from outside module '" + sig.module_name + "'");
+  }
+  if (!resolved_generics.empty()) {
+    warn_redundant_generic_call_qualification(call, resolved_generics);
+  } else {
+    warn_redundant_call_qualification(call);
   }
   // Record the link-time symbol so TIR lowering does not have to repeat the
   // module-aware name resolution.

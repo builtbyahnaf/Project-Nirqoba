@@ -864,6 +864,106 @@ class TypeChecker {
       module_selective_names_;
   // Deduplicates ambiguity diagnostics for one importing module and name.
   mutable std::unordered_set<std::string> reported_import_ambiguities_;
+  // Deduplicates NRQ4001 warnings so a folded or re-checked expression reports
+  // its redundant qualification once per source position.
+  mutable std::unordered_set<std::string> reported_redundant_qualifications_;
+  // What resolving a bare name through the import-aware lookup order would find
+  // without reporting any diagnostic. Warning detection uses this probe instead
+  // of the ordinary finders because those emit NRQ3042 on ambiguous imports.
+  enum class BareBindingStatus { Missing, Unique, Ambiguous };
+  struct BareBindingProbe {
+    BareBindingStatus status = BareBindingStatus::Missing;
+    std::string identity;
+  };
+  template <typename Map, typename Predicate, typename Identity>
+  BareBindingProbe probe_bare_binding(const Map& catalog,
+                                      const std::string& bare,
+                                      Predicate is_public,
+                                      Identity identity) const {
+    const auto resolved_entry = [&](const typename Map::value_type& entry) {
+      BareBindingProbe probe;
+      probe.status = BareBindingStatus::Unique;
+      probe.identity = identity(entry.second);
+      return probe;
+    };
+    if (!current_module_.empty()) {
+      const auto local = catalog.find(current_module_ + "." + bare);
+      if (local != catalog.end()) return resolved_entry(*local);
+    }
+    if (is_selectively_imported(bare)) {
+      const auto selective = catalog.find(bare);
+      if (selective != catalog.end()) return resolved_entry(*selective);
+    }
+    const auto imports = module_unqualified_imports_.find(current_module_);
+    if (imports != module_unqualified_imports_.end()) {
+      std::vector<std::string> matches;
+      for (const std::string& module : imports->second) {
+        const std::string key = module + "." + bare;
+        const auto entry = catalog.find(key);
+        if (entry == catalog.end() || !is_public(entry->second)) continue;
+        if (std::find(matches.begin(), matches.end(), key) == matches.end())
+          matches.push_back(key);
+      }
+      if (matches.size() > 1)
+        return BareBindingProbe{BareBindingStatus::Ambiguous, {}};
+      if (matches.size() == 1)
+        return resolved_entry(*catalog.find(matches.front()));
+    }
+    const auto fallback = catalog.find(bare);
+    if (fallback != catalog.end()) return resolved_entry(*fallback);
+    return {};
+  }
+  // Rewrites a written qualified spelling through the importing module's import
+  // binding table. Returns false when its first segment is not an imported
+  // module binding, which means the qualification is not redundant-by-import.
+  bool rewrite_import_qualification(const std::string& written,
+                                    std::string& canonical,
+                                    std::string& bare) const;
+  // True when a local or enclosing captured binding would intercept the bare
+  // spelling before import-aware lookup reaches the catalog entry.
+  bool bare_identifier_is_shadowed(const std::string& name) const;
+  // Emits NRQ4001 for `written` at the root token location, underlining the
+  // written qualification and suggesting `replacement`.
+  void report_redundant_qualification(const std::string& written,
+                                      const std::string& replacement,
+                                      const SourceLocation& location);
+  // Every symbol of a generic function template set under `key`, in the order
+  // find_generic_functions returns them. Used to compare qualified and bare
+  // template identity without triggering ambiguity diagnostics.
+  std::vector<std::string> generic_function_identities(
+      const std::string& key, bool require_public) const;
+  struct BareGenericProbe {
+    BareBindingStatus status = BareBindingStatus::Missing;
+    std::vector<std::string> identities;
+  };
+  BareGenericProbe probe_bare_generic_functions(
+      const std::string& bare) const;
+  // True for names that the checker intercepts as language builtins before any
+  // user-function lookup, so qualification cannot be dropped safely.
+  static bool bare_callee_is_builtin(const std::string& name);
+  // Renders type arguments in source-like form for warning messages. Types
+  // declared in the current module carry its canonical prefix internally, so
+  // that prefix is stripped to match how the module's own source spells them.
+  std::string format_type_arguments(const std::vector<Type>& arguments) const;
+  // Warning hooks for each expression shape that carries a module-qualified
+  // reference. Each checks availability, identity and shadowing before warning.
+  void warn_redundant_call_qualification(const CallExpr& call);
+  void warn_redundant_generic_call_qualification(
+      const CallExpr& call,
+      const std::vector<const GenericFunctionInfo*>& qualified);
+  void warn_redundant_variant_qualification(
+      const std::string& written_base, const std::string& variant,
+      const std::vector<Type>& type_arguments, bool generic_enum,
+      const SourceLocation& location);
+  void warn_redundant_static_call_qualification(const CallExpr& call,
+                                                const std::string& type_name,
+                                                const std::string& member);
+  void warn_redundant_const_qualification(const std::string& written,
+                                          const std::string& base_name,
+                                          const std::string& member,
+                                          const SourceLocation& location);
+  void warn_redundant_struct_init_qualification(
+      const StructInitExpr& expr, const std::string& written_struct);
   // Finds a public export `name` in one of `current_module_`'s unqualified
   // imported modules. A single candidate returns its catalog entry; two or more
   // candidates emit NRQ3042 and return null so no arbitrary winner is chosen.
