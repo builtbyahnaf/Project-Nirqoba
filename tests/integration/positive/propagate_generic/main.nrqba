@@ -1,0 +1,46 @@
+import result;
+import option;
+
+// Generic functions clone and check `propagate` for each concrete instance.
+// Both Result and Option propagation work with type-parameter payloads.
+
+result.Result<T, string> function forward<T>(result.Result<T, string> pending) {
+    let T value = propagate pending;
+    return result.ok(value);
+}
+
+result.Result<T, string> function first_of<T>(result.Result<T, string> first, result.Result<T, string> second) {
+    let T a = propagate first;
+    let T b = propagate second;
+    return result.ok(a);
+}
+
+option.Option<T> function require_some<T>(option.Option<T> value) {
+    return option.Option<T>.Some(propagate value);
+}
+
+int function main() {
+    result.Result<int, string> ok_int = result.ok(17);
+    result.Result<string, string> ok_text = result.ok("alpha");
+    print(forward<int>(ok_int).unwrap());
+    print(forward<string>(ok_text).unwrap());
+
+    result.Result<int, string> bad_int = result.err("missing-int");
+    var failed = forward<int>(bad_int);
+    if (failed.is_err()) {
+        print(failed.unwrap_err());
+    }
+
+    result.Result<int, string> first_bad = result.err("first-failed");
+    result.Result<int, string> second_good = result.ok(9);
+    var stopped = first_of<int>(first_bad, second_good);
+    if (stopped.is_err()) {
+        print(stopped.unwrap_err());
+    }
+
+    var some = option.Option<int>.Some(23);
+    print(require_some<int>(some).unwrap());
+    var none = option.Option<int>.None;
+    print(require_some<int>(none).is_none());
+    return 0;
+}
