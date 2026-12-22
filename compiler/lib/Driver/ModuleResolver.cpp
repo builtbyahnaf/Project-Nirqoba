@@ -1,7 +1,9 @@
 #include "nirqoba/Driver/ModuleResolver.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <unordered_set>
 
@@ -286,9 +288,40 @@ bool ModuleResolver::load_module(const filesystem::path& file_path, bool is_root
     return false;
   }
 
-  ostringstream ss;
-  ss << file.rdbuf();
-  string source_text = ss.str();
+  // Read the file once into the final string when its size is known. The old
+  // stream-buffer path copied every byte through an extra ostringstream buffer;
+  // unusual or shrinking files still fall back to that path.
+  string source_text;
+  bool read_directly = false;
+  file.seekg(0, ios::end);
+  const streamoff end = file.tellg();
+  if (end == 0) {
+    file.seekg(0, ios::beg);
+    read_directly = static_cast<bool>(file);
+  } else if (end > 0 &&
+             static_cast<uint64_t>(end) <=
+                 static_cast<uint64_t>(numeric_limits<size_t>::max()) &&
+             static_cast<uint64_t>(end) <=
+                 static_cast<uint64_t>(numeric_limits<streamsize>::max())) {
+    const size_t size = static_cast<size_t>(end);
+    if (size <= source_text.max_size()) {
+      source_text.resize(size);
+      const streamsize count = static_cast<streamsize>(size);
+      file.seekg(0, ios::beg);
+      if (file && file.read(&source_text[0], count) &&
+          file.gcount() == count) {
+        read_directly = true;
+      }
+    }
+  }
+  if (!read_directly) {
+    source_text.clear();
+    file.clear();
+    file.seekg(0, ios::beg);
+    ostringstream ss;
+    ss << file.rdbuf();
+    source_text = ss.str();
+  }
 
   auto src = make_unique<SourceFile>(file_path.string(), move(source_text));
   Lexer lexer(*src, diagnostics_);
