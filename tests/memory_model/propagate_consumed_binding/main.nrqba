@@ -1,0 +1,18 @@
+import result;
+
+// Propagation consumes the binding that holds the Result. A second propagation
+// of the same moved binding is rejected before lowering.
+result.Result<string_owned, string> function make() {
+    return result.ok("a" + "b");
+}
+
+result.Result<string_owned, string> function consume() {
+    var pending = make();
+    let string_owned text = propagate pending;
+    var again = propagate pending;
+    return result.ok(text);
+}
+
+int function main() {
+    return 0;
+}
