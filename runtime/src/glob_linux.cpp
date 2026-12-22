@@ -79,7 +79,12 @@ bool has_wildcard(const std::string& text) {
 bool parse_pattern(const std::string& input, CompiledPattern& out) {
     out = CompiledPattern();
     if (input.empty()) return false;
-    const std::string& p = input;
+    // Both separators are accepted lexically, matching the Windows backend and
+    // the portable glob.matches contract.
+    std::string p = input;
+    for (char& ch : p) {
+        if (ch == '\\') ch = '/';
+    }
     size_t pos = 0;
     if (!p.empty() && p[0] == '/') {
         out.root = "/";

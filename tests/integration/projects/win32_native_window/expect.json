@@ -1,5 +1,8 @@
 {
   "mode": "project_run",
   "expect_exit": 0,
-  "expect_stdout": "8\n48\n80\nwindow_created\nloop_exited\n"
+  "expect_stdout": "8\n48\n80\nwindow_created\nloop_exited\n",
+  "platforms": [
+    "win32"
+  ]
 }

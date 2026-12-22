@@ -78,22 +78,20 @@ add_executable(nirqoba_unit_tests
   unit/image_shim_test.cpp
   unit/audio_shim_test.cpp
   unit/font_shim_test.cpp
+  unit/allocator_test.cpp
+  unit/mapping_test.cpp
+  unit/file_test.cpp
+  unit/io_test.cpp
+  unit/env_test.cpp
+  unit/fs_stream_test.cpp
+  unit/fs_system_test.cpp
+  unit/glob_test.cpp
+  unit/process_test.cpp
+  unit/runtime_shutdown_test.cpp
 )
 
 if(WIN32)
-  target_sources(nirqoba_unit_tests PRIVATE
-    unit/socket_test.cpp
-    unit/allocator_test.cpp
-    unit/mapping_test.cpp
-    unit/file_test.cpp
-    unit/io_test.cpp
-    unit/env_test.cpp
-    unit/fs_stream_test.cpp
-    unit/fs_system_test.cpp
-    unit/glob_test.cpp
-    unit/process_test.cpp
-    unit/runtime_shutdown_test.cpp
-  )
+  target_sources(nirqoba_unit_tests PRIVATE unit/socket_test.cpp)
 endif()
 
 if(WIN32 AND EXISTS "${CMAKE_SOURCE_DIR}/windows_installer/src/installer_safety.h")

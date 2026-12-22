@@ -1,6 +1,11 @@
 #include "test_harness.h"
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "win32_errors_linux.h"
+#include <sys/stat.h>
+#endif
 
 #include <cstring>
 #include <filesystem>
@@ -213,8 +218,12 @@ TEST(FsSystemRuntimeTest, RecursiveRemovalDeletesReadOnlyAndNestedEntries) {
 
   const fs::path read_only = deep / "locked.txt";
   ASSERT_EQ(nrq_fs_write_bytes(read_only.string().c_str(), "x", 1), int32_t{0});
+#if defined(_WIN32)
   SetFileAttributesW(read_only.wstring().c_str(),
                      FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_NORMAL);
+#else
+  ASSERT_EQ(::chmod(read_only.string().c_str(), 0444), 0);
+#endif
 
   const fs::path plain = root / "plain.txt";
   ASSERT_EQ(nrq_fs_write_bytes(plain.string().c_str(), "y", 1), int32_t{0});
@@ -270,6 +279,8 @@ TEST(FsSystemRuntimeTest, MetadataReportsSizeTimesTypesAndReadOnlyState) {
   ASSERT_EQ(nrq_fs_stats(path.c_str(), nullptr, nullptr, nullptr, &attrs),
             int32_t{0});
   ASSERT_TRUE((attrs & 1) != 0);
+  // The portable read-only attribute blocks removal on every backend until it
+  // is cleared, matching the Windows DeleteFile contract.
   ASSERT_NE(nrq_fs_remove_file(path.c_str()), int32_t{0});
   ASSERT_EQ(nrq_fs_exists(path.c_str()), int32_t{1});
   ASSERT_EQ(nrq_fs_set_readonly(path.c_str(), 0), int32_t{0});

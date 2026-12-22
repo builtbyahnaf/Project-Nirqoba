@@ -357,7 +357,7 @@ struct GcPage {
   uint64_t* remembered_bits = nullptr;
   size_t remembered_words = 0;
   size_t remembered_objects = 0;
-  // Page-local object-start metadata. One bit per max_align_t-sized slot lets
+  // Page-local object-start metadata. One bit per object-start grid slot lets
   // reference resolution validate an address and derive its header without a
   // global hash probe. Pages larger than kGcPageBytes are not indexed; their
   // references keep using ObjectIndex.
@@ -724,9 +724,10 @@ void clear_object_start(GcPage& page, size_t offset) {
 //   H8   compact      {state, layout_id}; one element by definition
 //   H16  extended     {element_count, state, layout_id, link}; arrays and large
 //
-// The object-start bitmap indexes span starts, which are always 16-aligned. A
-// payload is `span_start + header_bytes`, so an H8 payload keeps an 8-byte
-// alignment and an H0 or H16 payload keeps the full 16.
+// The object-start bitmap indexes span starts, which are aligned to the shared
+// 8-byte object-start grid. A payload is `span_start + header_bytes`, so an H8
+// payload keeps an 8-byte alignment and an H0 or H16 payload keeps the grid
+// alignment.
 // ---------------------------------------------------------------------------
 
 // Mutable state encoding, shared by H8 and H16 and composed for H0. Bit 1 is
@@ -1063,9 +1064,8 @@ static_assert(page_header_bytes(PageKind::Extended) <= 16,
 // alignment the bump allocator uses. The header size is a parameter instead of a
 // constant: that is the whole of the representation change at this level.
 inline size_t object_span_bytes(size_t header_bytes, size_t payload_bytes) {
-  constexpr size_t alignment = alignof(std::max_align_t);
   const size_t raw = header_bytes + payload_bytes;
-  return (raw + alignment - 1) & ~(alignment - 1);
+  return (raw + kObjectStartAlignment - 1) & ~(kObjectStartAlignment - 1);
 }
 
 // The payload size an object reports: its element count times the element size
@@ -1324,7 +1324,6 @@ const nrq_object_layout* layout_for_allocation(size_t bytes,
 // defined with the page pool below, declared here because sweeping reaches them.
 void release_span_locked(GcPage& page, size_t offset, size_t span);
 void set_page_max_free_span_locked(GcPage& page, size_t span, size_t count);
-GcPage* take_free_span_locked(size_t span, size_t& offset, PageKind kind);
 
 // Marking keeps a FIFO ring of pending headers. Contiguous storage avoids
 // chasing an intrusive list through the heap and visits a graph level by level,

@@ -76,8 +76,7 @@ TEST(RuntimeArgsTest, CommandLineWithoutArgumentsReportsEmptyArray) {
   NrqStringArray* empty = nrq_args_build_wide(L"");
   ASSERT_EQ(nrq_args_length(empty), int64_t{0});
 }
-
-#endif
+#endif  // defined(_WIN32)
 
 TEST(RuntimeArgsTest, StringLengthHandlesNullAndText) {
   ASSERT_EQ(nrq_strlen(nullptr), int64_t{0});

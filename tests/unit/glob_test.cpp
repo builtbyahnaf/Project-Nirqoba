@@ -1,6 +1,11 @@
 #include "test_harness.h"
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "win32_errors_linux.h"
+#include <sys/stat.h>
+#endif
 
 #include <cstring>
 #include <filesystem>
@@ -17,23 +22,21 @@ namespace {
 class CwdGuard {
  public:
   CwdGuard() {
-    const DWORD needed = GetCurrentDirectoryW(0, nullptr);
-    if (needed > 0) {
-      original_.resize(needed);
-      const DWORD length =
-          GetCurrentDirectoryW(needed, original_.data());
-      if (length > 0) original_.resize(length);
-      else original_.clear();
-    }
+    std::error_code ec;
+    original_ = std::filesystem::current_path(ec);
+    valid_ = !ec;
   }
   ~CwdGuard() {
-    if (!original_.empty()) SetCurrentDirectoryW(original_.c_str());
+    if (!valid_) return;
+    std::error_code ec;
+    std::filesystem::current_path(original_, ec);
   }
   CwdGuard(const CwdGuard&) = delete;
   CwdGuard& operator=(const CwdGuard&) = delete;
 
  private:
-  std::wstring original_;
+  std::filesystem::path original_;
+  bool valid_ = false;
 };
 
 struct GlobOutcome {
@@ -133,9 +136,11 @@ void make_tree(const std::filesystem::path& root) {
     nrq_fs_create_dir_all(parent.c_str());
     nrq_fs_write_bytes(full.c_str(), "x", 1);
   }
+#if defined(_WIN32)
   const std::filesystem::path hidden = root / "hidden_attr.txt";
   SetFileAttributesW(hidden.wstring().c_str(),
                      FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_NORMAL);
+#endif
 }
 
 }  // namespace
@@ -145,6 +150,7 @@ TEST(GlobMatchTest, WildcardsRespectComponentAndUnicodeBoundaries) {
   ASSERT_EQ(nrq_glob_match("*.nrqba", "src/main.nrqba"), int32_t{0});
   ASSERT_EQ(nrq_glob_match("*.NRQBA", "main.nrqba"), int32_t{1});
   ASSERT_EQ(nrq_glob_match("SRC/*.nrqba", "src/app.nrqba"), int32_t{1});
+  // Both `/` and `\` are accepted lexically as component separators.
   ASSERT_EQ(nrq_glob_match("src/*.nrqba", "src\\app.nrqba"), int32_t{1});
   ASSERT_EQ(nrq_glob_match("assets/*", "assets/logo.png"), int32_t{1});
   ASSERT_EQ(nrq_glob_match("assets/*", "assets/icons/arrow.png"), int32_t{0});
@@ -185,6 +191,7 @@ TEST(GlobMatchTest, RecursiveHiddenAndAbsoluteRules) {
   ASSERT_EQ(nrq_glob_match("**/.dir/a.txt", ".dir/a.txt"), int32_t{1});
   ASSERT_EQ(nrq_glob_match("**/*.txt", "ok/a.txt"), int32_t{1});
 
+#if defined(_WIN32)
   ASSERT_EQ(nrq_glob_match("C:/proj/*.nrqba", "c:\\proj\\main.nrqba"),
             int32_t{1});
   ASSERT_EQ(nrq_glob_match("C:/proj/*.nrqba", "D:/proj/main.nrqba"),
@@ -195,6 +202,11 @@ TEST(GlobMatchTest, RecursiveHiddenAndAbsoluteRules) {
             int32_t{0});
   ASSERT_EQ(nrq_glob_match("src/*.nrqba", "C:/proj/src/a.nrqba"),
             int32_t{0});
+#else
+  // POSIX paths have no drive letters or UNC shares.
+  ASSERT_EQ(nrq_glob_match("/proj/*.nrqba", "/proj/main.nrqba"), int32_t{1});
+  ASSERT_EQ(nrq_glob_match("/other/*.nrqba", "/proj/main.nrqba"), int32_t{0});
+#endif
 }
 
 TEST(GlobRuntimeTest, TraversalCoversRequiredPatternsDeterministically) {
@@ -205,7 +217,11 @@ TEST(GlobRuntimeTest, TraversalCoversRequiredPatternsDeterministically) {
   make_tree(root);
 
   CwdGuard guard;
-  ASSERT_TRUE(SetCurrentDirectoryW(root.wstring().c_str()) != 0);
+  {
+    std::error_code cwd_ec;
+    std::filesystem::current_path(root, cwd_ec);
+    ASSERT_FALSE(cwd_ec);
+  }
 
   expect_entries(run_request({"*.nrqba"}, {}), {"main.nrqba"});
   expect_entries(run_request({"*.cpp"}, {}), {"core.cpp"});
@@ -215,9 +231,18 @@ TEST(GlobRuntimeTest, TraversalCoversRequiredPatternsDeterministically) {
                   "src/sub/nested.nrqba"});
   expect_entries(run_request({"assets/*"}, {}),
                  {"assets/font.ttf", "assets/icons", "assets/logo.png"});
+#if defined(_WIN32)
   expect_entries(run_request({"**/*.txt"}, {}),
                  {"docs/guide/intro.txt", "docs/readme.txt", "notes.txt",
                   "unicode/caf\xC3\xA9.txt"});
+#else
+  // hidden_attr.txt only carries the Windows hidden attribute, so on POSIX it
+  // is an ordinary visible file.
+  expect_entries(run_request({"**/*.txt"}, {}),
+                 {"docs/guide/intro.txt", "docs/readme.txt",
+                  "hidden_attr.txt", "notes.txt",
+                  "unicode/caf\xC3\xA9.txt"});
+#endif
   expect_entries(run_request({"unicode/*.nrqba"}, {}),
                  {"unicode/\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E.nrqba"});
   expect_entries(run_request({"unicode/*"}, {}),
@@ -238,11 +263,21 @@ TEST(GlobRuntimeTest, HiddenEntriesExclusionsAndDuplicateElimination) {
   make_tree(root);
 
   CwdGuard guard;
-  ASSERT_TRUE(SetCurrentDirectoryW(root.wstring().c_str()) != 0);
+  {
+    std::error_code cwd_ec;
+    std::filesystem::current_path(root, cwd_ec);
+    ASSERT_FALSE(cwd_ec);
+  }
 
   expect_entries(run_request({".hidden.txt"}, {}), {".hidden.txt"});
   expect_entries(run_request({"hidden_attr.txt"}, {}), {"hidden_attr.txt"});
+#if defined(_WIN32)
   expect_entries(run_request({"hidden_*.txt"}, {}), {});
+#else
+  // Only dotfiles are hidden on POSIX; the Windows hidden attribute does not
+  // exist here.
+  expect_entries(run_request({"hidden_*.txt"}, {}), {"hidden_attr.txt"});
+#endif
   expect_entries(run_request({"hidden_*.txt"}, {}, true),
                  {"hidden_attr.txt"});
   expect_entries(run_request({".*"}, {}),
@@ -282,12 +317,20 @@ TEST(GlobRuntimeTest, InvalidPatternsAndMissingRootsReportPredictably) {
   fs::create_directories(root);
 
   CwdGuard guard;
-  ASSERT_TRUE(SetCurrentDirectoryW(root.wstring().c_str()) != 0);
+  {
+    std::error_code cwd_ec;
+    std::filesystem::current_path(root, cwd_ec);
+    ASSERT_FALSE(cwd_ec);
+  }
 
   ASSERT_EQ(run_request({""}, {}).status, int32_t{87});
   ASSERT_EQ(run_request({"../outside/*.txt"}, {}).status, int32_t{87});
+#if defined(_WIN32)
   ASSERT_EQ(run_request({"C:relative/*.txt"}, {}).status, int32_t{87});
   ASSERT_EQ(run_request({"//server"}, {}).status, int32_t{87});
+#else
+  ASSERT_EQ(run_request({"/"}, {}).status, int32_t{87});
+#endif
   const GlobOutcome missing = run_request({"missing/**/*.txt"}, {});
   ASSERT_EQ(missing.status, int32_t{0});
   ASSERT_TRUE(missing.entries.empty());

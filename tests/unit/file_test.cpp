@@ -1,7 +1,19 @@
 #include "test_harness.h"
 
+#if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include "win32_errors_linux.h"
+#endif
+
+static const char* null_device() {
+#if defined(_WIN32)
+  return "NUL";
+#else
+  return "/dev/null";
+#endif
+}
 
 #include <atomic>
 #include <thread>
@@ -13,11 +25,11 @@
 #include "nirqoba/runtime/fs_ops.h"
 
 TEST(FileTest, ClosedResourceTokensAreNeverReused) {
-  void* stale = nrq_file_open_handle("NUL", 1);
+  void* stale = nrq_file_open_handle(null_device(), 1);
   ASSERT_NE(stale, nullptr);
   ASSERT_EQ(nrq_file_close_handle(stale), int32_t{0});
 
-  void* current = nrq_file_open_handle("NUL", 1);
+  void* current = nrq_file_open_handle(null_device(), 1);
   ASSERT_NE(current, nullptr);
   ASSERT_NE(current, stale);
   ASSERT_EQ(nrq_file_write_handle(stale, "stale"),
@@ -28,7 +40,7 @@ TEST(FileTest, ClosedResourceTokensAreNeverReused) {
 }
 
 TEST(FileTest, ConcurrentOperationsAndCloseKeepResourceLifetimeSafe) {
-  void* handle = nrq_file_open_handle("NUL", 1);
+  void* handle = nrq_file_open_handle(null_device(), 1);
   ASSERT_NE(handle, nullptr);
   constexpr int kWorkers = 4;
   std::atomic<int> ready = 0;

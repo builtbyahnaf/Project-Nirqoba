@@ -5,9 +5,12 @@ import result;
 
 int function main() {
     var string ttf_path = "C:\\Windows\\Fonts\\consola.ttf";
-    if (!fs.exists(ttf_path)) {
-        ttf_path = "C:\\Windows\\Fonts\\arial.ttf";
-    }
+    if (!fs.exists(ttf_path)) { ttf_path = "C:\\Windows\\Fonts\\arial.ttf"; }
+    if (!fs.exists(ttf_path)) { ttf_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"; }
+    if (!fs.exists(ttf_path)) { ttf_path = "/usr/share/fonts/dejavu/DejaVuSans.ttf"; }
+    if (!fs.exists(ttf_path)) { ttf_path = "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"; }
+    if (!fs.exists(ttf_path)) { ttf_path = "/usr/share/fonts/truetype/inter-zorin-os/Inter-Regular.ttf"; }
+    if (!fs.exists(ttf_path)) { ttf_path = "/usr/share/fonts/truetype/springald-zorin-os/Springald-Regular.ttf"; }
 
     let result.Result<font.Font, string_owned> f_res = font.Font.load_file(ttf_path);
     switch (f_res) {
