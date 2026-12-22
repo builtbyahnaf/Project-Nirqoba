@@ -3142,15 +3142,23 @@ class FunctionTranslator {
   // allocation's result.
   void emit_arena_field_teardowns(mlir::Value handle, mlir::Value object,
                                   const Type& payload, mlir::Location loc,
-                                  bool pool_slot = false) {
+                                  bool pool_slot = false,
+                                  const std::string& explicit_drop = {}) {
+    const char* register_drop = pool_slot
+                                    ? "nrq_cdmm_pool_register_drop"
+                                    : "nrq_cdmm_arena_register_drop";
+    if (!explicit_drop.empty()) {
+      // The synthesized teardown owns the complete payload destruction, so
+      // the arena must not also run per-field teardowns on the same object.
+      emit_drop_symbol(register_drop, handle, object, explicit_drop, loc);
+      return;
+    }
     emit_field_teardowns(pool_slot ? "nrq_cdmm_pool_register_teardown"
                                    : "nrq_cdmm_arena_register_teardown",
                          handle, object, payload, loc);
     // Registered after the field records, and both registries run newest first,
     // so the program's destructor observes the payload before its fields go.
-    emit_object_drop(pool_slot ? "nrq_cdmm_pool_register_drop"
-                               : "nrq_cdmm_arena_register_drop",
-                     handle, object, payload, loc);
+    emit_object_drop(register_drop, handle, object, payload, loc);
   }
 
   // The address of a TIR function as a C function pointer. A `func.func` is not
@@ -3204,6 +3212,19 @@ class FunctionTranslator {
     return builder_
         .create<mlir::LLVM::AddressOfOp>(loc, llvm_ptr_type(ctx_), tramp_sym)
         .getResult();
+  }
+
+  void emit_drop_symbol(const char* register_fn_name, mlir::Value handle,
+                        mlir::Value object, const std::string& symbol,
+                        mlir::Location loc) {
+    if (!register_fn_name || !object || symbol.empty()) return;
+    mlir::Value drop_address = function_pointer(symbol, loc);
+    if (!drop_address) return;
+    auto register_fn = ensure_runtime_fn(
+        module_, builder_, register_fn_name, builder_.getI32Type(),
+        {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)});
+    builder_.create<mlir::LLVM::CallOp>(
+        loc, register_fn, mlir::ValueRange{handle, object, drop_address});
   }
 
   // Registers the payload's own destructor with the storage that owns it. The
@@ -7819,6 +7840,9 @@ class FunctionTranslator {
              op.callee == "closure.alloc_cell" ||
              op.callee == "interface.box") &&
             op.result.is_valid() && op.result.type.is_pointer()) {
+          const std::string cell_drop =
+              op.callee == "closure.alloc_cell" ? op.drop_callee
+                                                : std::string{};
           const auto stack_alloc = stack_allocations_.find(op.result.id);
           if (stack_alloc != stack_allocations_.end() &&
               stack_alloc->second.kind == StackAllocationLayout::Kind::RawPointer) {
@@ -7939,7 +7963,8 @@ class FunctionTranslator {
             mlir::Value storage = allocate_for_returned_storage(
                 handle, bytes, alignment, alignment_bytes, loc);
             set(op.result, storage);
-            emit_arena_field_teardowns(handle, storage, op.result.type, loc);
+            emit_arena_field_teardowns(handle, storage, op.result.type, loc,
+                                       /*pool_slot=*/false, cell_drop);
             return true;
           } else if (activation_sites_.count(op.result.id) != 0) {
             // A promoted activation fills its caller's chunk rather than opening
@@ -7959,7 +7984,7 @@ class FunctionTranslator {
             mark_fresh_allocation(arena_fn, alignment_bytes);
             set(op.result, call.getResult());
             emit_arena_field_teardowns(handle, call.getResult(), op.result.type,
-                                       loc);
+                                       loc, /*pool_slot=*/false, cell_drop);
             return true;
           } else if (const auto region = region_of_site_.find(op.result.id);
                      region != region_of_site_.end()) {
@@ -8001,7 +8026,7 @@ class FunctionTranslator {
               mark_fresh_allocation(pool_fn, regions_[region->second].alignment);
               set(op.result, call.getResult());
               emit_arena_field_teardowns(handle, call.getResult(), op.result.type,
-                                         loc, /*pool_slot=*/true);
+                                         loc, /*pool_slot=*/true, cell_drop);
               return true;
             }
             // The region's arena is pinned and its chunk window is published, so
@@ -8017,7 +8042,8 @@ class FunctionTranslator {
             }
             record_pointer_alignment(op.result, alignment_bytes);
             set(op.result, inlined);
-            emit_arena_field_teardowns(handle, inlined, op.result.type, loc);
+            emit_arena_field_teardowns(handle, inlined, op.result.type, loc,
+                                       /*pool_slot=*/false, cell_drop);
             return true;
           } else if (collector_sites_.count(op.result.id) != 0) {
             // The collector owns this storage. Every cheaper strategy had its
@@ -8087,16 +8113,21 @@ class FunctionTranslator {
                 loc, root_slot, root_type, bytes, offsets_pointer,
                 reference_count, plan, site);
             // A closure environment that captured owned, `Drop`, or shared values
-            // by value carries a synthesized destructor (`__nrq_drop_ClosureEnv_*`).
-            // Register it as a GC finalizer so sweeping the env tears down all
-            // captured values cleanly without double-releasing shared fields.
-            const auto env_drop =
-                payload.is_struct() &&
-                        payload.struct_name().rfind("ClosureEnv_", 0) == 0
-                    ? payload_drops_.find(payload.struct_name())
-                    : payload_drops_.end();
-            if (env_drop != payload_drops_.end() && !env_drop->second.empty()) {
-              mlir::Value drop_address = function_pointer(env_drop->second, loc);
+            // by value carries a synthesized destructor (`__nrq_drop_ClosureEnv_*`);
+            // a mutable-capture cell carries `__nrq_drop_cell_*` in its drop
+            // callee. Register either as a GC finalizer so sweeping the storage
+            // tears down all captured values exactly once.
+            std::string finalizer_drop;
+            if (payload.is_struct() &&
+                payload.struct_name().rfind("ClosureEnv_", 0) == 0) {
+              const auto env_drop = payload_drops_.find(payload.struct_name());
+              if (env_drop != payload_drops_.end())
+                finalizer_drop = env_drop->second;
+            } else if (op.callee == "closure.alloc_cell") {
+              finalizer_drop = op.drop_callee;
+            }
+            if (!finalizer_drop.empty()) {
+              mlir::Value drop_address = function_pointer(finalizer_drop, loc);
               if (drop_address) {
                 auto register_fn = ensure_runtime_fn(
                     module_, builder_, "nrq_gc_register_finalizer",

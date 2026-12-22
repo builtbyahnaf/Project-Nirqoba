@@ -504,6 +504,31 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
     }
 
     if (parameter.boxed_capture) {
+      std::string cell_cleanup;
+      if (!parameter.borrowed && !parameter.type.is_readonly_reference()) {
+        if (parameter.shared) {
+          cell_cleanup = "memory.shared_release";
+        } else if (parameter.type.is_owned_array()) {
+          cell_cleanup = "array.owned_release";
+        } else if (parameter.type.is_soa()) {
+          cell_cleanup = "soa.owned_release";
+        } else if (parameter.type.is_owned_string()) {
+          cell_cleanup = "file.free_text";
+        } else if (parameter.type.is_dynamic_array()) {
+          cell_cleanup = "nrq_array_free";
+        } else if (contains_owned_array(parameter.type) ||
+                   (!parameter.type.is_pointer() &&
+                    contains_owned_resource_tir(parameter.type))) {
+          cell_cleanup = "aggregate.owned_drop";
+        } else if (!parameter.resource_domain.empty()) {
+          cell_cleanup = cleanup_for_resource_domain(parameter.resource_domain);
+        } else if (parameter.type.is_pointer() &&
+                   !parameter.type.is_unowned_ffi_pointer()) {
+          cell_cleanup = "memory.deallocate";
+        }
+      }
+      const std::string cell_drop = ensure_cell_drop_function(
+          parameter.type, cell_cleanup, parameter.location);
       const Type cell_ptr_type = Type::pointer_type(parameter.type);
       tir::Value sz_val = function_ir->allocate_value(Type::u64_type());
       {
@@ -521,6 +546,7 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
         alloc_op.kind = tir::OpKind::Call;
         alloc_op.location = parameter.location;
         alloc_op.callee = "closure.alloc_cell";
+        alloc_op.drop_callee = cell_drop;
         alloc_op.arguments.push_back(sz_val);
         alloc_op.result = cell_ptr;
         function_ir->add_operation(move(alloc_op));
@@ -2761,6 +2787,8 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       }
 
       if (declaration.is_boxed_capture()) {
+        const std::string cell_drop = ensure_cell_drop_function(
+            slot_type, declaration.cleanup_callee(), declaration.location());
         const Type cell_ptr_type = Type::pointer_type(slot_type);
         tir::Value sz_val = function.allocate_value(Type::u64_type());
         {
@@ -2778,6 +2806,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           alloc_op.kind = tir::OpKind::Call;
           alloc_op.location = declaration.location();
           alloc_op.callee = "closure.alloc_cell";
+          alloc_op.drop_callee = cell_drop;
           alloc_op.arguments.push_back(sz_val);
           alloc_op.result = cell_ptr;
           function.add_operation(std::move(alloc_op));
@@ -8103,6 +8132,47 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
           clear_field.operand = empty;
           clear_field.result = field_ptr;
           function.add_operation(std::move(clear_field));
+          // Moving a capture out of a closure environment makes that field
+          // dead for the environment's own destructor. The field's liveness
+          // word lives beside the captures in the synthesized env struct.
+          if (pointee.struct_name().rfind("ClosureEnv_", 0) == 0 &&
+              member_index >= 0) {
+            const std::string alive_name =
+                "__nrq_alive_" + std::to_string(member_index);
+            int alive_index = -1;
+            for (size_t index = 0; index < pointee.struct_fields().size();
+                 ++index) {
+              if (pointee.struct_fields()[index].first == alive_name) {
+                alive_index = static_cast<int>(index);
+                break;
+              }
+            }
+            if (alive_index >= 0) {
+              tir::Value alive_ptr = function.allocate_value(Type::bool_type());
+              tir::Op alive_gep;
+              alive_gep.kind = tir::OpKind::GetElementPtr;
+              alive_gep.location = mem.location();
+              alive_gep.lhs = base_val;
+              alive_gep.field_index = alive_index;
+              alive_gep.string_value = alive_name;
+              alive_gep.result = alive_ptr;
+              function.add_operation(std::move(alive_gep));
+              tir::Value dead = function.allocate_value(Type::bool_type());
+              tir::Op dead_const;
+              dead_const.kind = tir::OpKind::ConstantInt;
+              dead_const.location = mem.location();
+              dead_const.result = dead;
+              dead_const.integer_value = 0;
+              function.add_operation(std::move(dead_const));
+              tir::Op clear_alive;
+              clear_alive.kind = tir::OpKind::Store;
+              clear_alive.location = mem.location();
+              clear_alive.lhs = alive_ptr;
+              clear_alive.operand = dead;
+              clear_alive.result = alive_ptr;
+              function.add_operation(std::move(clear_alive));
+            }
+          }
           if (loaded.ownership == ValueOwnership::Owned ||
               loaded.ownership == ValueOwnership::Shared) {
             tir::Value moved;
@@ -8344,6 +8414,13 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
 
       const Type env_struct = closure.env_struct_type();
       const Type env_ptr_type = Type::pointer_type(env_struct);
+      const auto struct_field_index = [](const Type& type,
+                                         const std::string& name) -> int {
+        const auto& fields = type.struct_fields();
+        for (std::size_t i = 0; i < fields.size(); ++i)
+          if (fields[i].first == name) return static_cast<int>(i);
+        return -1;
+      };
       tir::Value sz_val = function.allocate_value(Type::u64_type());
       {
         tir::Op sz_op;
@@ -8372,6 +8449,8 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         const Type stored_type = cap.by_cell ? Type::pointer_type(cap.type) : cap.type;
         tir::Value captured_val;
         tir::Value source_slot;
+        tir::Value outer_env_value;
+        int outer_capture_index = -1;
         const tir::Value local_slot = lookup_slot(cap.name);
         const ValueOwnership cap_ownership =
             (!cap.by_cell && cap.retains_shared)
@@ -8404,6 +8483,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
               load_env.result = outer_env;
               function.add_operation(std::move(load_env));
             }
+            outer_env_value = outer_env;
             const auto& outer_fields =
                 outer_env_slot.type.element_type().struct_fields();
             int outer_idx = -1;
@@ -8414,6 +8494,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
               }
             }
             if (outer_idx >= 0) {
+              outer_capture_index = outer_idx;
               tir::Value outer_field_ptr = function.allocate_value(stored_type);
               {
                 tir::Op gep;
@@ -8482,6 +8563,41 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
             set_drop_live_flag(local_slot, false, function, closure.location());
             if (conditional_depth_ == 0) suppress_automatic_cleanup(local_slot);
           }
+          if (outer_env_value.is_valid() && outer_capture_index >= 0) {
+            const int outer_alive_idx = struct_field_index(
+                outer_env_value.type.element_type(),
+                "__nrq_alive_" + std::to_string(outer_capture_index));
+            if (outer_alive_idx >= 0) {
+              tir::Value alive_ptr = function.allocate_value(Type::bool_type());
+              {
+                tir::Op gep;
+                gep.kind = tir::OpKind::GetElementPtr;
+                gep.location = closure.location();
+                gep.lhs = outer_env_value;
+                gep.field_index = outer_alive_idx;
+                gep.result = alive_ptr;
+                function.add_operation(std::move(gep));
+              }
+              tir::Value dead = function.allocate_value(Type::bool_type());
+              {
+                tir::Op c;
+                c.kind = tir::OpKind::ConstantInt;
+                c.location = closure.location();
+                c.result = dead;
+                c.integer_value = 0;
+                function.add_operation(std::move(c));
+              }
+              {
+                tir::Op st;
+                st.kind = tir::OpKind::Store;
+                st.location = closure.location();
+                st.lhs = alive_ptr;
+                st.operand = dead;
+                st.result = alive_ptr;
+                function.add_operation(std::move(st));
+              }
+            }
+          }
         }
 
         tir::Value field_ptr = function.allocate_value(stored_type);
@@ -8504,6 +8620,38 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
           store.result = field_ptr;
           function.add_operation(std::move(store));
         }
+        const int alive_idx = struct_field_index(
+            env_struct, "__nrq_alive_" + std::to_string(i));
+        if (alive_idx >= 0) {
+          tir::Value alive_ptr = function.allocate_value(Type::bool_type());
+          {
+            tir::Op gep;
+            gep.kind = tir::OpKind::GetElementPtr;
+            gep.location = closure.location();
+            gep.lhs = env_ptr;
+            gep.field_index = alive_idx;
+            gep.result = alive_ptr;
+            function.add_operation(std::move(gep));
+          }
+          tir::Value live = function.allocate_value(Type::bool_type());
+          {
+            tir::Op c;
+            c.kind = tir::OpKind::ConstantInt;
+            c.location = closure.location();
+            c.result = live;
+            c.integer_value = 1;
+            function.add_operation(std::move(c));
+          }
+          {
+            tir::Op st;
+            st.kind = tir::OpKind::Store;
+            st.location = closure.location();
+            st.lhs = alive_ptr;
+            st.operand = live;
+            st.result = alive_ptr;
+            function.add_operation(std::move(st));
+          }
+        }
       }
 
       if (needs_env_drop && current_module_ != nullptr) {
@@ -8524,6 +8672,48 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
             if (cap.by_cell ||
                 (!cap.transfers_ownership && !cap.retains_shared)) {
               continue;
+            }
+            const int alive_idx = struct_field_index(
+                env_struct, "__nrq_alive_" + std::to_string(idx));
+            int drop_label = -1;
+            int skip_label = -1;
+            if (alive_idx >= 0) {
+              tir::Value alive_ptr = drop_fn->allocate_value(Type::bool_type());
+              {
+                tir::Op gep;
+                gep.kind = tir::OpKind::GetElementPtr;
+                gep.location = closure.location();
+                gep.lhs = self;
+                gep.field_index = alive_idx;
+                gep.result = alive_ptr;
+                drop_fn->add_operation(std::move(gep));
+              }
+              tir::Value alive = drop_fn->allocate_value(Type::bool_type());
+              {
+                tir::Op ld;
+                ld.kind = tir::OpKind::Load;
+                ld.location = closure.location();
+                ld.lhs = alive_ptr;
+                ld.result = alive;
+                drop_fn->add_operation(std::move(ld));
+              }
+              drop_label = drop_fn->allocate_label();
+              skip_label = drop_fn->allocate_label();
+              {
+                tir::Op br;
+                br.kind = tir::OpKind::BranchCond;
+                br.location = closure.location();
+                br.operand = alive;
+                br.true_label = drop_label;
+                br.false_label = skip_label;
+                drop_fn->add_operation(std::move(br));
+              }
+              {
+                tir::Op lbl;
+                lbl.kind = tir::OpKind::Label;
+                lbl.label_id = drop_label;
+                drop_fn->add_operation(std::move(lbl));
+              }
             }
             tir::Value fptr = drop_fn->allocate_value(cap.type);
             {
@@ -8556,6 +8746,12 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
                                                  : "aggregate.owned_drop";
               rel.arguments.push_back(fval);
               drop_fn->add_operation(std::move(rel));
+              if (skip_label >= 0) {
+                tir::Op lbl;
+                lbl.kind = tir::OpKind::Label;
+                lbl.label_id = skip_label;
+                drop_fn->add_operation(std::move(lbl));
+              }
               continue;
             }
             const std::string user_drop = destructor_symbol_for(cap.type);
@@ -8629,6 +8825,12 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
               drop_fields.callee = "aggregate.owned_drop";
               drop_fields.arguments.push_back(fval);
               drop_fn->add_operation(std::move(drop_fields));
+            }
+            if (skip_label >= 0) {
+              tir::Op lbl;
+              lbl.kind = tir::OpKind::Label;
+              lbl.label_id = skip_label;
+              drop_fn->add_operation(std::move(lbl));
             }
           }
           tir::Op ret;
@@ -9542,6 +9744,97 @@ std::string TirBuilder::ensure_drop_function(const Type& entity_type) {
   finish.kind = tir::OpKind::Return;
   body->add_operation(std::move(finish));
   current_module_->add_function(std::move(body));
+  return symbol;
+}
+
+std::string TirBuilder::ensure_cell_drop_function(
+    const Type& payload_type, const std::string& cleanup_callee,
+    const SourceLocation& location) {
+  if (current_module_ == nullptr || !payload_type.is_valid()) return {};
+  const std::string user_drop = destructor_symbol_for(payload_type);
+  const bool owns_resources = contains_owned_resource_tir(payload_type);
+  const bool nested_drop = has_nested_destructor(payload_type);
+  if (user_drop.empty() && !owns_resources && !nested_drop &&
+      cleanup_callee.empty())
+    return {};
+  std::string target = payload_type.is_struct() ? payload_type.struct_name()
+                                                : payload_type.to_string();
+  for (char& ch : target) {
+    const bool safe = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                      (ch >= '0' && ch <= '9') || ch == '_';
+    if (!safe) ch = '_';
+  }
+  const bool type_release_handles_payload =
+      !user_drop.empty() || owns_resources || nested_drop;
+  // The type itself owns the teardown when it has a destructor, owned fields or
+  // nested destructors; otherwise the capture's cleanup callee is the only
+  // teardown and two different domains over the same payload need distinct
+  // helpers.
+  if (!type_release_handles_payload && !cleanup_callee.empty()) {
+    target += "__";
+    for (char ch : cleanup_callee) {
+      const bool safe = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '_';
+      target.push_back(safe ? ch : '_');
+    }
+  }
+  const std::string symbol = qualified_symbol("__nrq_drop_cell_" + target);
+  if (!drop_functions_.insert(symbol).second) return symbol;
+  auto drop_fn = std::make_unique<tir::Function>(symbol, Type::void_type());
+  drop_fn->set_compiler_generated(true);
+  drop_fn->set_location(location);
+  const Type self_type = Type::pointer_type(payload_type);
+  tir::Value self =
+      drop_fn->allocate_value(self_type, ValueOwnership::MutableBorrowed);
+  drop_fn->add_parameter("self", self_type, self);
+  // The cell allocation hands us a pointer to the payload; address the payload
+  // through a zero-index GEP before loading it by value, matching the layout the
+  // allocator and every other cell access use.
+  tir::Value zero = drop_fn->allocate_value(Type::u64_type());
+  {
+    tir::Op z;
+    z.kind = tir::OpKind::ConstantInt;
+    z.location = location;
+    z.result = zero;
+    z.integer_value = 0;
+    drop_fn->add_operation(std::move(z));
+  }
+  tir::Value elem_ptr = drop_fn->allocate_value(payload_type);
+  {
+    tir::Op gep;
+    gep.kind = tir::OpKind::GetElementPtr;
+    gep.location = location;
+    gep.lhs = self;
+    gep.operand = zero;
+    gep.field_index = -1;
+    gep.result = elem_ptr;
+    drop_fn->add_operation(std::move(gep));
+  }
+  tir::Value value = drop_fn->allocate_value(payload_type, ValueOwnership::Owned);
+  {
+    tir::Op load;
+    load.kind = tir::OpKind::Load;
+    load.location = location;
+    load.lhs = elem_ptr;
+    load.result = value;
+    drop_fn->add_operation(std::move(load));
+  }
+  if (type_release_handles_payload) {
+    release_owned_value(payload_type, value, location, *drop_fn);
+  } else {
+    tir::Op call;
+    call.kind = tir::OpKind::Call;
+    call.location = location;
+    call.callee = cleanup_callee;
+    value.ownership = ownership_for_release(cleanup_callee);
+    call.arguments.push_back(value);
+    drop_fn->add_operation(std::move(call));
+  }
+  tir::Op ret;
+  ret.kind = tir::OpKind::Return;
+  ret.location = location;
+  drop_fn->add_operation(std::move(ret));
+  current_module_->add_function(std::move(drop_fn));
   return symbol;
 }
 

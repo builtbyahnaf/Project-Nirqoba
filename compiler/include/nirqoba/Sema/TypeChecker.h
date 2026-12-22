@@ -613,6 +613,10 @@ class TypeChecker {
 
   Type check_expression(Expr& expr);
   Type check_closure(ClosureExpr& closure);
+  // Returns a description when `expr` is a closure (or a binding holding one)
+  // that captures storage bounded by the defining activation, and empty when
+  // the value may safely escape its defining frame.
+  std::string closure_escape_reason(const Expr& expr) const;
   // `attempt <expr> fetch_error { ... }`, `attempt { ... } fetch_error { ... }`,
   // and the bare `attempt <expr>` that bubbles. Checks the Result subject, the
   // error variants each arm names, exhaustiveness, and that every arm leaves

@@ -228,6 +228,13 @@ class TirBuilder {
   // takes the object pointer. Created once per type and module, and referenced by
   // slot 0 of every table the type appears in.
   std::string ensure_drop_function(const Type& concrete_type);
+  // Destructor for the payload stored in a mutable-capture cell: runs the
+  // payload's user `Drop` (if any), its owned/shared field walk, or the
+  // explicit cleanup callee for pointer-shaped owned values. Returns empty
+  // when the payload needs no teardown.
+  std::string ensure_cell_drop_function(const Type& payload_type,
+                                        const std::string& cleanup_callee,
+                                        const SourceLocation& location);
   // `__iface_drop`: release the object an interface owns by calling its table's
   // slot 0 with the object pointer.
   void emit_interface_drop(const DeferredCall& deferred, tir::Function& function);

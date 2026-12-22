@@ -4102,6 +4102,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
       symbol.capture_free_c_symbol = src->capture_free_c_symbol;
     }
   }
+  symbol.closure_escape_reason = closure_escape_reason(declaration.initializer());
   if (foreign_c_string_binding) {
     symbol.borrowed = true;
     symbol.owns_allocation = false;
@@ -5472,6 +5473,32 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
   if (target_type.is_valid()) expected_value_type_ = target_type;
   const Type value_type = check_expression(const_cast<Expr&>(assignment.value()));
   expected_value_type_ = outer_expected_value;
+  if (target_type.is_function()) {
+    const std::string capture_reason = closure_escape_reason(assignment.value());
+    if (!capture_reason.empty()) {
+      if (!assignment.is_simple_name()) {
+        diagnostics_.error(
+            diag::kClosureCaptureEscape, assignment.value().location(),
+            "closure storing a non-escaping capture cannot be assigned to a "
+            "field or element: it captures " + capture_reason);
+      } else if (Symbol* target_symbol = symbols_.lookup_mut(assignment.name());
+                 target_symbol != nullptr &&
+                 ((target_symbol->decl_node &&
+                   target_symbol->decl_node->is_boxed_capture()) ||
+                  (target_symbol->param_node &&
+                   target_symbol->param_node->boxed_capture))) {
+        diagnostics_.error(
+            diag::kClosureCaptureEscape, assignment.value().location(),
+            "closure storing a non-escaping capture cannot be assigned to "
+            "shared capture cell '" + assignment.name() + "': it captures " +
+                capture_reason);
+      }
+    }
+    if (assignment.is_simple_name()) {
+      if (Symbol* target_symbol = symbols_.lookup_mut(assignment.name()))
+        target_symbol->closure_escape_reason = capture_reason;
+    }
+  }
 
   // Writing a `@Nullable` scalar writes the box: a value fills it, nullptr empties
   // it. Neither moves nor borrows anything, so the general rules below - which
@@ -9444,6 +9471,99 @@ bool TypeChecker::promote_returned_local(ReturnStmt& statement) {
   return true;
 }
 
+std::string TypeChecker::closure_escape_reason(const Expr& expr) const {
+  switch (expr.kind()) {
+    case Expr::Kind::Closure: {
+      const auto& closure = static_cast<const ClosureExpr&>(expr);
+      for (const ClosureExpr::Capture& capture : closure.captures()) {
+        if (capture.non_escaping_reference)
+          return capture.non_escaping_reason;
+      }
+      return {};
+    }
+    case Expr::Kind::Name: {
+      const auto& name = static_cast<const NameExpr&>(expr);
+      const Symbol* symbol = symbols_.lookup(name.name());
+      if (symbol != nullptr) return symbol->closure_escape_reason;
+      return {};
+    }
+    case Expr::Kind::Conditional: {
+      const auto& conditional = static_cast<const ConditionalExpr&>(expr);
+      std::string reason = closure_escape_reason(conditional.then_value());
+      if (reason.empty()) reason = closure_escape_reason(conditional.else_value());
+      return reason;
+    }
+    case Expr::Kind::Cast:
+      return closure_escape_reason(static_cast<const CastExpr&>(expr).operand());
+    case Expr::Kind::Readonly:
+      return closure_escape_reason(
+          static_cast<const ReadonlyExpr&>(expr).operand());
+    case Expr::Kind::Propagate:
+      return closure_escape_reason(
+          static_cast<const PropagateExpr&>(expr).operand());
+    case Expr::Kind::Match: {
+      const auto& match = static_cast<const MatchExpr&>(expr);
+      for (const MatchArm& arm : match.arms()) {
+        if (!arm.body) continue;
+        const std::string reason = closure_escape_reason(*arm.body);
+        if (!reason.empty()) return reason;
+      }
+      return {};
+    }
+    case Expr::Kind::Attempt: {
+      // A grouped or inline `attempt` produces its value through the
+      // `resolve`/`fallback` statements of its blocks, so those are where a
+      // non-escaping closure could leave the expression.
+      const auto& attempt = static_cast<const AttemptExpr&>(expr);
+      auto scan_block = [&](const BlockStmt& block, auto&& self) -> std::string {
+        for (const StmtPtr& stmt : block.statements()) {
+          if (!stmt) continue;
+          if (stmt->kind() == Stmt::Kind::Block) {
+            const std::string reason =
+                self(static_cast<const BlockStmt&>(*stmt), self);
+            if (!reason.empty()) return reason;
+          } else if (stmt->kind() == Stmt::Kind::Resolve) {
+            const std::string reason = closure_escape_reason(
+                static_cast<const ResolveStmt&>(*stmt).value());
+            if (!reason.empty()) return reason;
+          } else if (stmt->kind() == Stmt::Kind::Fallback) {
+            const std::string reason = closure_escape_reason(
+                static_cast<const FallbackStmt&>(*stmt).value());
+            if (!reason.empty()) return reason;
+          }
+        }
+        return {};
+      };
+      if (attempt.form() == AttemptForm::Grouped) {
+        const std::string reason = scan_block(attempt.body(), scan_block);
+        if (!reason.empty()) return reason;
+      } else {
+        const std::string reason = closure_escape_reason(attempt.subject());
+        if (!reason.empty()) return reason;
+      }
+      for (const AttemptArm& arm : attempt.arms()) {
+        if (!arm.body) continue;
+        if (arm.body->kind() == Stmt::Kind::Block) {
+          const std::string reason =
+              scan_block(static_cast<const BlockStmt&>(*arm.body), scan_block);
+          if (!reason.empty()) return reason;
+        } else if (arm.body->kind() == Stmt::Kind::Resolve) {
+          const std::string reason = closure_escape_reason(
+              static_cast<const ResolveStmt&>(*arm.body).value());
+          if (!reason.empty()) return reason;
+        } else if (arm.body->kind() == Stmt::Kind::Fallback) {
+          const std::string reason = closure_escape_reason(
+              static_cast<const FallbackStmt&>(*arm.body).value());
+          if (!reason.empty()) return reason;
+        }
+      }
+      return {};
+    }
+    default:
+      return {};
+  }
+}
+
 void TypeChecker::check_return(ReturnStmt& statement) {
   // An inferred closure return still has to pass every escape and ownership
   // rule a spelled return type does. Inference only decides the type; it must
@@ -9497,6 +9617,16 @@ void TypeChecker::check_return(ReturnStmt& statement) {
     diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                        "arena-bound storage cannot escape through a return value");
   }
+  if (const std::string capture_reason =
+          closure_escape_reason(*statement.value());
+      !capture_reason.empty()) {
+    diagnostics_.error(
+        diag::kClosureCaptureEscape, statement.value()->location(),
+        "closure cannot escape through a return value because it captures " +
+            capture_reason +
+            "; only owned, shared, or plain value captures can outlive the "
+            "defining scope");
+  }
   if (statement.value()->ownership() == ValueOwnership::Manual) {
     diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                        "manual allocations cannot cross a function return; "
@@ -9541,6 +9671,20 @@ void TypeChecker::check_return(ReturnStmt& statement) {
     }
   }
   const bool returns_borrowed = !current_return_borrow_parameter_.empty();
+  // Returning a by-value captured owned value hands the closure environment's
+  // copy to the caller. Mark the access as a transfer so lowering clears the
+  // environment field (and its liveness word) before the environment is
+  // destroyed; otherwise both the caller and the environment would destroy the
+  // same value.
+  if (!promoted && !returns_borrowed && value_type.is_valid() &&
+      value_type == current_return_type_ &&
+      statement.value()->kind() == Expr::Kind::Name) {
+    if (const Symbol* source = find_root_symbol(*statement.value(), symbols_);
+        source && source->capture_owned_storage && !source->moved &&
+        !source->borrowed) {
+      const_cast<Expr&>(*statement.value()).set_transfers_ownership();
+    }
+  }
   if (contains_borrowed_field(value_type) && !returns_borrowed &&
       !(value_type.is_struct() &&
         is_async_state_struct(value_type.struct_name()))) {
@@ -14788,6 +14932,16 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
         }
       }
     }
+    if (resolve_field_type(field.type).is_function()) {
+      const std::string capture_reason = closure_escape_reason(value);
+      if (!capture_reason.empty()) {
+        diagnostics_.error(
+            diag::kClosureCaptureEscape, value.location(),
+            "closure stored in field '" + field.name +
+                "' cannot capture " + capture_reason +
+                "; aggregate storage cannot outlive the defining scope");
+      }
+    }
     const std::vector<BorrowTarget> nested_borrows =
         aggregate_borrows_for(value);
     if (value.kind() == Expr::Kind::Name &&
@@ -19840,6 +19994,18 @@ Type TypeChecker::check_call(CallExpr& call) {
             : check_expression(const_cast<Expr&>(*call.arguments()[i]));
     expected_value_type_ = outer_expected;
     merge_callee_effects(sig, i, *call.arguments()[i]);
+    if (sig.parameter_types[i].is_function()) {
+      const std::string capture_reason =
+          closure_escape_reason(*call.arguments()[i]);
+      if (!capture_reason.empty()) {
+        diagnostics_.error(
+            diag::kClosureCaptureEscape, call.arguments()[i]->location(),
+            "closure argument cannot leave its defining scope because it "
+            "captures " + capture_reason +
+            "; only owned, shared, or plain value captures may cross a call "
+            "boundary");
+      }
+    }
     if (contains_borrowed_field(arg_type) &&
         !aggregate_borrows_for(*call.arguments()[i]).empty()) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[i]->location(),
@@ -20738,7 +20904,17 @@ class ClosureBodyRewriter {
           const auto found = captures_.find(name_expr.name());
           if (found != captures_.end()) {
             const SourceLocation loc = name_expr.location();
-            expr = make_capture_access(found->second, loc);
+            // Checking decided how this use behaves: an owning argument or
+            // return marks the name as a transfer, a shared value keeps its
+            // shared ownership. The capture access must carry the same
+            // annotations or lowering would load the environment field as a
+            // plain copy and leave the environment owning it.
+            const ValueOwnership ownership = expr->ownership();
+            const bool transfers = expr->transfers_ownership();
+            auto replacement = make_capture_access(found->second, loc);
+            replacement->set_ownership(ownership);
+            if (transfers) replacement->set_transfers_ownership();
+            expr = std::move(replacement);
           }
         }
         return;
@@ -20899,7 +21075,7 @@ const Symbol* TypeChecker::lookup_symbol_or_capture(const string& name) {
     // A `register` binding cannot leave its frame: a closure that outlives the
     // frame would read a register that no longer exists.
     if (outer->register_binding) {
-      diagnostics_.error(diag::kTypeMismatch, outer->location,
+      diagnostics_.error(diag::kClosureCaptureMode, outer->location,
                          "cannot capture '" + name +
                              "', which was declared with 'register'");
     }
@@ -20911,7 +21087,7 @@ const Symbol* TypeChecker::lookup_symbol_or_capture(const string& name) {
     // mirror an error symbol so the body does not lower the bad capture.
     if (outer->tracked_working) {
       diagnostics_.error(
-          diag::kTypeMismatch, outer->location,
+          diag::kClosureCaptureMode, outer->location,
           "cannot capture tracked working value '" + name +
               "'; detach it to a plain value or pass a readonly reference "
               "to the closure instead");
@@ -20925,6 +21101,16 @@ const Symbol* TypeChecker::lookup_symbol_or_capture(const string& name) {
     cap.field_name = by_cell ? ("__cell_" + name) : name;
     cap.type = outer->type;
     cap.by_cell = by_cell;
+    if (outer->borrowed || outer->type.is_readonly_reference()) {
+      cap.non_escaping_reference = true;
+      cap.non_escaping_reason = "borrowed reference '" + name + "'";
+    } else if (outer->manual_allocation) {
+      cap.non_escaping_reference = true;
+      cap.non_escaping_reason = "manual allocation '" + name + "'";
+    } else if (outer->arena_bound) {
+      cap.non_escaping_reference = true;
+      cap.non_escaping_reason = "arena-bound storage '" + name + "'";
+    }
     if (!by_cell && !outer->borrowed && !outer->arena_bound &&
         !outer->manual_allocation) {
       auto type_has_destructor = [&](auto&& self, const Type& t,
@@ -21007,6 +21193,9 @@ const Symbol* TypeChecker::lookup_symbol_or_capture(const string& name) {
       mirror.uninitialized_fields = outer->uninitialized_fields;
       mirror.initialized_fields = outer->initialized_fields;
       mirror.partially_initialized_fields = outer->partially_initialized_fields;
+      mirror.closure_escape_reason = outer->closure_escape_reason;
+      mirror.capture_owned_storage =
+          !cap.by_cell && (cap.transfers_ownership || cap.retains_shared);
     };
 
     // Record the capture on every intermediate active closure from idx up to
@@ -21206,7 +21395,12 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
                              ? resolve_aggregate_type(closure.return_type())
                              : Type::error();
 
-  // Save enclosing function/closure frame onto the stack.
+  // Save all function-level state, then push the enclosing frame. The closure
+  // body is its own function: no attempt group, loop, label, borrow set or
+  // expected type from the enclosing function may leak into it, and nothing
+  // the body checks may leak back out. Restoring the snapshot also drops the
+  // capture mirrors that lookup_symbol_or_capture placed in outer frames.
+  FunctionStateSnapshot saved_state = capture_function_state();
   EnclosingFrame saved;
   saved.symbols = move(symbols_);
   saved.body = current_function_body_;
@@ -21242,6 +21436,9 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
   inferring_closure_return_ = !had_return_annotation;
   loop_depth_ = 0;
   switch_depth_ = 0;
+  loop_break_states_.clear();
+  loop_continue_states_.clear();
+  loop_deferred_scope_depths_.clear();
   function_labels_.clear();
   collect_function_labels(closure.body());
   deferred_calls_.clear();
@@ -21249,6 +21446,15 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
   current_parameter_effects_.clear();
   current_parameter_indices_.clear();
   nonnull_proven_.clear();
+  attempt_result_types_.clear();
+  attempt_group_stack_.clear();
+  attempt_group_labels_.clear();
+  labels_inside_groups_.clear();
+  attempt_group_depth_ = 0;
+  missing_attempt_prefix_count_ = 0;
+  expected_value_type_ = Type{};
+  expected_result_type_ = Type{};
+  active_call_borrows_.clear();
 
   for (Parameter& param : closure.parameters_mut()) {
     Symbol sym{param.name, param.type, BindingKind::Var, param.location};
@@ -21271,10 +21477,13 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
                            "' but control can reach the end of its body without returning a value");
   }
 
-  // Extract discovered captures and restore enclosing frame.
+  // Extract discovered captures, then restore the enclosing function exactly as
+  // it was before the closure was checked. The symbol table, enclosing-frame
+  // stack and active-closure stack must be restored by hand: captures recorded
+  // for an outer closure while this nested body was checked live in those
+  // stacks, so restoring a stale whole-checker snapshot would discard them.
   vector<ClosureExpr::Capture> captures = move(active_closures_.back().captures);
   active_closures_.pop_back();
-
   EnclosingFrame restored = move(enclosing_frames_.back());
   enclosing_frames_.pop_back();
   symbols_ = move(restored.symbols);
@@ -21294,6 +21503,21 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
   current_parameter_effects_ = move(restored.parameter_effects);
   current_parameter_indices_ = move(restored.parameter_indices);
   nonnull_proven_ = move(restored.nonnull_proven);
+  // State that EnclosingFrame does not carry is still function-scoped: a
+  // closure body is its own function and must neither observe nor leak it.
+  loop_break_states_ = std::move(saved_state.loop_break_states);
+  loop_continue_states_ = std::move(saved_state.loop_continue_states);
+  loop_deferred_scope_depths_ =
+      std::move(saved_state.loop_deferred_scope_depths);
+  attempt_result_types_ = std::move(saved_state.attempt_result_types);
+  attempt_group_stack_ = std::move(saved_state.attempt_groups);
+  attempt_group_labels_ = std::move(saved_state.attempt_group_labels);
+  labels_inside_groups_ = std::move(saved_state.labels_inside_groups);
+  attempt_group_depth_ = saved_state.attempt_group_depth;
+  missing_attempt_prefix_count_ = saved_state.missing_attempt_prefix_count;
+  expected_value_type_ = saved_state.expected_value_type;
+  expected_result_type_ = saved_state.expected_result_type;
+  active_call_borrows_ = std::move(saved_state.active_call_borrows);
 
   // Moving an owned or `Drop`-bearing binding into a closure by value consumes
   // the outer binding so subsequent uses in the enclosing frame are rejected.
@@ -21385,10 +21609,19 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
     // Capturing closure: synthesize `ClosureEnv_N` and rewrite body references.
     const string env_name = "ClosureEnv_" + prefix + to_string(closure_id);
     vector<pair<string, Type>> env_fields;
-    env_fields.reserve(captures.size());
+    env_fields.reserve(captures.size() * 2);
     for (const auto& cap : captures) {
       env_fields.emplace_back(cap.field_name,
                               cap.by_cell ? Type::pointer_type(cap.type) : cap.type);
+    }
+    // Owned and shared captures need a liveness word: a nested closure can
+    // transfer such a field out of this environment, and the destructor must
+    // skip the cleared slot instead of running its cleanup on a moved value.
+    for (size_t i = 0; i < captures.size(); ++i) {
+      const auto& cap = captures[i];
+      if (cap.by_cell) continue;
+      if (!cap.transfers_ownership && !cap.retains_shared) continue;
+      env_fields.emplace_back("__nrq_alive_" + to_string(i), Type::bool_type());
     }
     const Type env_struct = Type::struct_type(env_name, move(env_fields));
     register_generated_struct(env_struct);

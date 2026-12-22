@@ -164,7 +164,16 @@ struct Symbol {
   // Non-empty when this function-typed binding is statically known to hold a
   // capture-free closure or top-level function, enabling C-FFI degradation.
   std::string capture_free_c_symbol;
+  // Non-empty when this binding holds a closure value whose environment
+  // captures a non-escaping reference. Returning, storing or passing the
+  // binding carries the same restriction as the closure expression itself.
+  std::string closure_escape_reason;
   bool is_captured = false;
+  // True when this binding is a by-value capture whose value is owned by the
+  // closure environment (an owned/`Drop` value or a retained shared handle).
+  // Returning such a binding hands the environment's copy to the caller, so
+  // the environment must clear its field instead of destroying it later.
+  bool capture_owned_storage = false;
 
   bool is_mutable() const { return binding == BindingKind::Var; }
 };

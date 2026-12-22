@@ -85,6 +85,12 @@ inline constexpr const char* kGenericInstantiationUnbounded = "NRQ3041";
 // An unqualified name resolves to public exports in two or more imported
 // modules. The programmer must write a qualified reference to choose one.
 inline constexpr const char* kAmbiguousImport = "NRQ3042";
+// A closure capture that cannot be captured by any closure: a `register`
+// binding, a tracked working value, or another non-capturable binding.
+inline constexpr const char* kClosureCaptureMode = "NRQ3043";
+// A closure whose capture depends on storage that dies with the defining
+// scope cannot be returned, stored in an aggregate, or passed across a call.
+inline constexpr const char* kClosureCaptureEscape = "NRQ3044";
 inline constexpr const char* kMissingSourceFile = "NRQ5001";
 inline constexpr const char* kInvalidCommandLine = "NRQ5002";
 inline constexpr const char* kToolchainUnavailable = "NRQ5003";

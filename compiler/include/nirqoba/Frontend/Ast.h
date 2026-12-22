@@ -2005,6 +2005,14 @@ class ClosureExpr : public Expr {
     bool retains_shared = false;
     // Release callee for owned/shared captures when tearing down `ClosureEnv`.
     std::string cleanup_callee;
+    // True when the capture refers to storage whose lifetime is bounded by the
+    // defining activation (a borrow, an arena/pool allocation or a manual
+    // allocation). Such a capture is valid only while the defining frame is
+    // live, so the closure cannot escape that frame.
+    bool non_escaping_reference = false;
+    // Human-readable description of the non-escaping capture kind for
+    // diagnostics (for example "borrowed reference 'p'").
+    std::string non_escaping_reason;
   };
 
   ClosureExpr(SourceLocation location, std::vector<Parameter> parameters,

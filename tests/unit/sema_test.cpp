@@ -172,6 +172,86 @@ TEST(SemaTest, ClosureRejectsCapturingCallbackToFFI) {
   ASSERT_EQ(diag.diagnostics()[0].code, diag::kTypeMismatch);
 }
 
+TEST(SemaTest, ClosureMatchEscapeLooksThroughWrapper) {
+  DiagnosticEngine diag;
+  auto prog = parse_string(
+      "fn() -> int function make_reader() {\n"
+      "  let arena = memory.arena(1024);\n"
+      "  let buffer = memory.allocate<int>(4, arena);\n"
+      "  return match 1 {\n"
+      "    1 => fn () -> int { return *buffer; },\n"
+      "    _ => fn () -> int { return 0; }\n"
+      "  };\n"
+      "}\n"
+      "int function main() { let r = make_reader(); return r(); }",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_FALSE(checker.check(*prog));
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_EQ(diag.diagnostics()[0].code, diag::kClosureCaptureEscape);
+  ASSERT_TRUE(sema_diagnostic_contains(diag, "arena-bound storage 'buffer'"));
+}
+
+TEST(SemaTest, ClosureCallArgumentEscapeLooksThroughNamedBinding) {
+  DiagnosticEngine diag;
+  auto prog = parse_string(
+      "int function apply(fn() -> int f) { return f(); }\n"
+      "int function main() {\n"
+      "  let arena = memory.arena(1024);\n"
+      "  let buffer = memory.allocate<int>(4, arena);\n"
+      "  let f = fn () -> int { return *buffer; };\n"
+      "  return apply(f);\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_FALSE(checker.check(*prog));
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_EQ(diag.diagnostics()[0].code, diag::kClosureCaptureEscape);
+  ASSERT_TRUE(sema_diagnostic_contains(diag, "arena-bound storage 'buffer'"));
+}
+
+TEST(SemaTest, ClosureStructFieldEscapeRejectsArenaCapture) {
+  DiagnosticEngine diag;
+  auto prog = parse_string(
+      "struct Handler { fn() -> int cb; }\n"
+      "int function main() {\n"
+      "  let arena = memory.arena(1024);\n"
+      "  let buffer = memory.allocate<int>(4, arena);\n"
+      "  var h = Handler { cb: fn () -> int { return *buffer; } };\n"
+      "  return h.cb();\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_FALSE(checker.check(*prog));
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_EQ(diag.diagnostics()[0].code, diag::kClosureCaptureEscape);
+  ASSERT_TRUE(sema_diagnostic_contains(diag, "field 'cb'"));
+}
+
+TEST(SemaTest, ClosureOwnedCaptureCanBeReturnedByValue) {
+  DiagnosticEngine diag;
+  auto prog = parse_string(
+      "struct Guard { int id; }\n"
+      "impl Drop for Guard { void function drop() { print(self.id); } }\n"
+      "fn() -> Guard function make_returner() {\n"
+      "  var Guard g = Guard { id: 8 };\n"
+      "  return fn () -> Guard { return g; };\n"
+      "}\n"
+      "int function main() {\n"
+      "  let r = make_returner();\n"
+      "  let Guard got = r();\n"
+      "  return got.id;\n"
+      "}",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  ASSERT_FALSE(diag.has_errors());
+}
+
 TEST(SemaTest, GenericStructAndAdtMonomorphizeLazily) {
   DiagnosticEngine diag;
   auto prog = parse_string(
