@@ -1,0 +1,12 @@
+// A closure stored in an aggregate field may outlive the frame that owns an
+// arena-bound capture, so storing one must be rejected at the field.
+struct Handler {
+    fn() -> int cb;
+}
+
+int function main() {
+    let arena = memory.arena(1024);
+    let buffer = memory.allocate<int>(4, arena);
+    var h = Handler { cb: fn () -> int { return *buffer; } };
+    return h.cb();
+}

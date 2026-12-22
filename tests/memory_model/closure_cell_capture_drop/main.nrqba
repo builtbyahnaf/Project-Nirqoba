@@ -1,0 +1,32 @@
+// A mutable `Drop`-bearing capture lives in a shared capture cell. The cell's
+// finalizer must destroy the payload exactly once on normal and early returns.
+struct Guard {
+    int id;
+}
+
+impl Drop for Guard {
+    void function drop() {
+        print("drop");
+        print(self.id);
+    }
+}
+
+int function run(bool early) {
+    var Guard g = Guard { id: 3 };
+    var f = fn () -> int {
+        g.id = g.id + 1;
+        return g.id;
+    };
+    if (early) {
+        print(f());
+        return 1;
+    }
+    print(f());
+    return 0;
+}
+
+int function main() {
+    run(true);
+    run(false);
+    return 0;
+}

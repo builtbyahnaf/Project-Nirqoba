@@ -1,0 +1,11 @@
+// Passing a closure with an arena-bound capture across a call boundary is the
+// same escape as returning it: the callee may keep it after the arena dies.
+int function apply(fn() -> int f) {
+    return f();
+}
+
+int function main() {
+    let arena = memory.arena(1024);
+    let buffer = memory.allocate<int>(4, arena);
+    return apply(fn () -> int { return *buffer; });
+}

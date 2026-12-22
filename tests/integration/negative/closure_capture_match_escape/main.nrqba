@@ -1,0 +1,16 @@
+// A closure produced through a match arm is still the closure being returned.
+// The escape analysis must look through the wrapper to find the arena-bound
+// capture and reject the return.
+fn() -> int function make_reader() {
+    let arena = memory.arena(1024);
+    let buffer = memory.allocate<int>(4, arena);
+    return match 1 {
+        1 => fn () -> int { return *buffer; },
+        _ => fn () -> int { return 0; }
+    };
+}
+
+int function main() {
+    let reader = make_reader();
+    return reader();
+}

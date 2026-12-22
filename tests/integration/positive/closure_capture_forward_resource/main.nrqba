@@ -1,0 +1,25 @@
+// An owned resource captured by value is owned by the closure environment.
+// Forwarding it to an owning parameter inside the closure transfers the
+// environment's copy, so the callee frees it once and the environment
+// destructor does not free it a second time.
+int function take(string_owned text) {
+    return text.length;
+}
+
+fn() -> int function make_reader() {
+    var string_owned text = file.read_text_owned(
+        "tests/integration/positive/closure_capture_forward_resource/data.txt");
+    return fn () -> int {
+        return take(text);
+    };
+}
+
+int function main() {
+    let reader = make_reader();
+    print(file.text_live_count());
+    print(reader());
+    print(file.text_live_count());
+    gc.collect();
+    print(file.text_live_count());
+    return 0;
+}

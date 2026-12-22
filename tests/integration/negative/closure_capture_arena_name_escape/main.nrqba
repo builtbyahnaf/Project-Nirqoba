@@ -1,0 +1,13 @@
+// Returning a named closure binding that captures arena-bound storage keeps
+// the binding's escape reason and must be rejected.
+fn() -> int function make_reader() {
+    let arena = memory.arena(1024);
+    let buffer = memory.allocate<int>(4, arena);
+    let reader = fn () -> int { return *buffer; };
+    return reader;
+}
+
+int function main() {
+    let reader = make_reader();
+    return reader();
+}

@@ -1,0 +1,42 @@
+// Returning a captured owned value moves it out of the closure environment.
+// The environment destructor must skip the moved field, so user Drop runs
+// exactly once at the new owner's exit, including through a nested closure
+// that transfers the capture out of an outer environment.
+struct Guard {
+    int id;
+}
+
+impl Drop for Guard {
+    void function drop() {
+        print("drop");
+        print(self.id);
+    }
+}
+
+fn() -> Guard function make_returner() {
+    var Guard g = Guard { id: 8 };
+    return fn () -> Guard {
+        return g;
+    };
+}
+
+fn() -> fn() -> int function make_nested() {
+    var Guard g = Guard { id: 7 };
+    return fn () -> fn() -> int {
+        return fn () -> int { return g.id; };
+    };
+}
+
+int function main() {
+    let r = make_returner();
+    gc.collect();
+    let Guard got = r();
+    print(99);
+    gc.collect();
+    let outer = make_nested();
+    gc.collect();
+    let inner = outer();
+    gc.collect();
+    print(inner());
+    return 0;
+}

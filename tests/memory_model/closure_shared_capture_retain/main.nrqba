@@ -1,0 +1,34 @@
+// A shared handle captured by value retains the allocation for the closure
+// environment. The captured object stays alive across collections and its
+// teardown runs exactly once when the environment is destroyed after the
+// closure is reassigned.
+struct Tracker {
+    int id;
+}
+
+impl Drop for Tracker {
+    void function drop() {
+        print("drop");
+        print(self.id);
+    }
+}
+
+fn() -> int function make_reader() {
+    var ptr Tracker data = memory.shared_allocate<Tracker>(sizeof(Tracker));
+    data.id = 9;
+    return fn () -> int {
+        return data.id;
+    };
+}
+
+int function main() {
+    var f = make_reader();
+    gc.collect();
+    print(f());
+    gc.collect();
+    print(f());
+    f = fn () -> int { return 1; };
+    gc.collect();
+    print(f());
+    return 0;
+}

@@ -1,0 +1,30 @@
+// A nested closure transfers an owned capture out of the outer environment.
+// The outer environment's destructor must skip the moved field, and the inner
+// environment destroys the guard exactly once.
+struct Guard {
+    int id;
+}
+
+impl Drop for Guard {
+    void function drop() {
+        print("drop");
+        print(self.id);
+    }
+}
+
+fn() -> int function make_nested() {
+    var Guard g = Guard { id: 5 };
+    let outer = fn () -> int {
+        let inner = fn () -> int { return g.id; };
+        return inner();
+    };
+    return outer;
+}
+
+int function main() {
+    let f = make_nested();
+    gc.collect();
+    print(f());
+    gc.collect();
+    return 0;
+}
