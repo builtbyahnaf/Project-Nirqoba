@@ -16,6 +16,9 @@ namespace nirq {
 using namespace std;
 
 bool readonly_trackable_type(const Type& type);
+static void collect_symbolic_array_lengths(const Type& type,
+                                           vector<string>& symbols,
+                                           int depth = 0);
 
 // A value a call may fail with: the built-in `Result<T, E>` box, or a declared
 // payload-bearing enum whose variants include `Err`. Anything else cannot carry a
@@ -3663,9 +3666,20 @@ Type TypeChecker::check_readonly_working_call(CallExpr& call, Symbol* receiver) 
 void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaration) {
   // A `Result<T, E>` constructor learns T and E from the destination, and generic
   // structs / ADTs inherit expected type parameters from the binding annotation.
-  const Type declared_annotation = declaration.has_annotation()
-                                       ? resolve_aggregate_type(declaration.annotation())
-                                       : Type{};
+  Type declared_annotation = declaration.has_annotation()
+                                 ? resolve_aggregate_type(declaration.annotation())
+                                 : Type{};
+  if (declared_annotation.is_valid()) {
+    vector<string> unresolved_lengths;
+    collect_symbolic_array_lengths(declared_annotation, unresolved_lengths);
+    for (const string& symbol : unresolved_lengths) {
+      diagnostics_.error(
+          diag::kTypeMismatch, declaration.location(),
+          "array length '" + symbol +
+              "' in a local binding's type does not resolve to a compile-time value");
+    }
+    if (!unresolved_lengths.empty()) declared_annotation = Type::error();
+  }
   const Type outer_expected_result = expected_result_type_;
   const Type outer_expected_value = expected_value_type_;
   if (declared_annotation.is_valid()) expected_value_type_ = declared_annotation;
@@ -10778,6 +10792,54 @@ Type TypeChecker::instantiate_generic_enum(const GenericEnumInfo& info,
   return Type::adt_type(canonical, move(variants), canonical_base, type_args);
 }
 
+// Collects the symbolic array lengths named in a type tree (`T[N]`). A symbolic
+// length only has a meaning inside a generic declaration whose value parameters
+// bind the name; anywhere else it is an unresolved length and an error.
+static void collect_symbolic_array_lengths(const Type& type,
+                                           vector<string>& symbols,
+                                           int depth) {
+  if (!type.is_valid() || depth > 64) return;
+  const auto note = [&](const string& symbol) {
+    if (find(symbols.begin(), symbols.end(), symbol) == symbols.end())
+      symbols.push_back(symbol);
+  };
+  if (type.is_symbolic_array()) note(type.array_length_symbol());
+  if (type.has_type_arguments()) {
+    for (const Type& argument : type.type_arguments())
+      collect_symbolic_array_lengths(argument, symbols, depth + 1);
+  }
+  if (type.is_array() || type.is_dynamic_array() || type.is_owned_array() ||
+      type.is_array_view() || type.is_soa() || type.is_task() ||
+      type.is_channel() || type.is_stream() || type.is_owned_pointer() ||
+      type.is_shared_pointer() || type.is_managed_pointer() ||
+      type.is_pointer()) {
+    collect_symbolic_array_lengths(type.element_type(), symbols, depth + 1);
+    return;
+  }
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      collect_symbolic_array_lengths(element, symbols, depth + 1);
+    return;
+  }
+  if (type.is_function() && !type.is_any_function()) {
+    for (const Type& parameter : type.function_parameters())
+      collect_symbolic_array_lengths(parameter, symbols, depth + 1);
+    collect_symbolic_array_lengths(type.function_return_type(), symbols,
+                                   depth + 1);
+    return;
+  }
+  if (type.is_struct()) {
+    for (const auto& field : type.struct_fields())
+      collect_symbolic_array_lengths(field.second, symbols, depth + 1);
+  }
+}
+
+static bool type_has_symbolic_array(const Type& type) {
+  vector<string> symbols;
+  collect_symbolic_array_lengths(type, symbols);
+  return !symbols.empty();
+}
+
 Type TypeChecker::resolve_aggregate_type(const Type& type) {
   unordered_set<string> active;
   return resolve_aggregate_type(type, active, false);
@@ -10796,9 +10858,11 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
       return interface_object_type(iface->name);
   }
   if (type.is_array()) {
-    return Type::array_type(
-        resolve_aggregate_type(type.element_type(), active, behind_pointer),
-        type.array_length());
+    const Type element =
+        resolve_aggregate_type(type.element_type(), active, behind_pointer);
+    if (type.is_symbolic_array())
+      return Type::symbolic_array_type(element, type.array_length_symbol());
+    return Type::array_type(element, type.array_length());
   }
   if (type.is_dynamic_array()) {
     return Type::dynamic_array_type(
@@ -11065,6 +11129,19 @@ void TypeChecker::resolve_declaration_types(FunctionDecl& function) {
   for (Parameter& parameter : function.parameters()) {
     parameter.type = resolve_aggregate_type(parameter.type);
   }
+  // A symbolic array length that survives resolution has no compile-time value
+  // behind it: the declaration was not generic, or a monomorphized clone named
+  // a value that could not be substituted.
+  vector<string> unresolved;
+  collect_symbolic_array_lengths(function.return_type(), unresolved);
+  for (const Parameter& parameter : function.parameters())
+    collect_symbolic_array_lengths(parameter.type, unresolved);
+  for (const string& symbol : unresolved) {
+    diagnostics_.error(
+        diag::kTypeMismatch, function.location(),
+        "array length '" + symbol + "' in the signature of '" +
+            function.name() + "' does not resolve to a compile-time value");
+  }
 }
 
 std::string TypeChecker::resolve_module_alias(const std::string& name) const {
@@ -11242,6 +11319,8 @@ void TypeChecker::register_generic_function(const FunctionDecl& function,
                     ? function.name()
                     : module_name + "." + function.name();
   info.type_parameters = function.type_parameters();
+  info.value_parameters = function.value_parameters();
+  info.generic_parameter_order = function.generic_parameter_order();
   info.bounds = function.bounds();
   info.declaration = &function;
   info.module_name = module_name;
@@ -11259,6 +11338,62 @@ void TypeChecker::register_generic_function(const FunctionDecl& function,
                              "' declares the type parameter '" + parameter +
                              "' more than once");
     }
+  }
+  unordered_set<string> value_parameter_names;
+  for (const GenericValueParameter& parameter : info.value_parameters) {
+    value_parameter_names.insert(parameter.name);
+    if (!declared.insert(parameter.name).second) {
+      diagnostics_.error(diag::kDuplicateName, parameter.location,
+                         "generic function '" + function.name() +
+                             "' declares the generic parameter '" +
+                             parameter.name + "' more than once");
+    }
+  }
+  const vector<bool>& declared_order = info.generic_parameter_order;
+  if (!declared_order.empty()) {
+    const size_t value_count = static_cast<size_t>(
+        count(declared_order.begin(), declared_order.end(), true));
+    const size_t type_count = declared_order.size() - value_count;
+    if (declared_order.size() !=
+            info.type_parameters.size() + info.value_parameters.size() ||
+        value_count != info.value_parameters.size() ||
+        type_count != info.type_parameters.size()) {
+      diagnostics_.error(diag::kTypeMismatch, function.location(),
+                         "generic function '" + function.name() +
+                             "' has an inconsistent generic parameter list");
+    }
+  }
+  // A runtime parameter cannot reuse a generic parameter's name: the body would
+  // have no way to say which one a name meant.
+  for (const Parameter& parameter : function.parameters()) {
+    if (declared.count(parameter.name) != 0) {
+      diagnostics_.error(diag::kDuplicateName, parameter.location,
+                         "parameter '" + parameter.name +
+                             "' of generic function '" + function.name() +
+                             "' shadows a generic parameter");
+    }
+  }
+  // Every symbolic array length in the signature has to be bound by one of the
+  // declaration's compile-time value parameters.
+  vector<string> signature_lengths;
+  collect_symbolic_array_lengths(function.return_type(), signature_lengths);
+  for (const Parameter& parameter : function.parameters())
+    collect_symbolic_array_lengths(parameter.type, signature_lengths);
+  vector<string> reported_lengths;
+  for (const string& symbol : signature_lengths) {
+    if (value_parameter_names.count(symbol) != 0) continue;
+    if (find(reported_lengths.begin(), reported_lengths.end(), symbol) !=
+        reported_lengths.end())
+      continue;
+    reported_lengths.push_back(symbol);
+    const string detail =
+        declared.count(symbol) != 0
+            ? "array length '" + symbol + "' names a type parameter, not a compile-time value parameter"
+            : "array length '" + symbol +
+                  "' does not name one of its compile-time value parameters";
+    diagnostics_.error(diag::kUndefinedName, function.location(),
+                       detail + " in the signature of '" + function.name() +
+                           "'");
   }
   validate_declared_bounds(function.name(), info.type_parameters, info.bounds,
                            function.location());
@@ -11682,6 +11817,39 @@ static std::string mangle_generic_symbol(const std::string& base,
   return symbol;
 }
 
+// The link symbol of an instance whose generic parameters mix types and
+// compile-time values. Each parameter is encoded in declaration order: a type
+// keeps the pure-type spelling, and a value gets a distinct `__v<value>_` tag so
+// it can never collide with an escaped type name.
+static std::string mangle_generic_symbol(
+    const std::string& base, const std::vector<Type>& type_arguments,
+    const std::vector<long long>& value_arguments,
+    const std::vector<bool>& declared_order) {
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string symbol = base;
+  std::size_t type_index = 0;
+  std::size_t value_index = 0;
+  for (const bool is_value : declared_order) {
+    if (is_value) {
+      symbol += "__v" + std::to_string(value_arguments[value_index++]) + "_";
+      continue;
+    }
+    std::string escaped;
+    for (const char character : type_arguments[type_index++].mangle()) {
+      const unsigned char byte = static_cast<unsigned char>(character);
+      if (std::isalnum(byte) != 0) {
+        escaped.push_back(static_cast<char>(byte));
+      } else {
+        escaped.push_back('_');
+        escaped.push_back(kHex[byte >> 4]);
+        escaped.push_back(kHex[byte & 0x0F]);
+      }
+    }
+    symbol += "__" + std::to_string(escaped.size()) + "_" + escaped;
+  }
+  return symbol;
+}
+
 FunctionSignature TypeChecker::make_signature(const FunctionDecl& function,
                                               const std::string& symbol,
                                               const std::string& module_name) const {
@@ -11753,6 +11921,195 @@ std::string TypeChecker::instantiate_generic_call(
   // mangling, cloning or signature resolution, so a polymorphic recursion that
   // grows its own argument cannot allocate its way past this point.
   SynchronousInstantiationGuard instantiation_guard(instantiation_depth_);
+
+  const bool declared_has_values =
+      !info.value_parameters.empty() ||
+      find(info.generic_parameter_order.begin(),
+           info.generic_parameter_order.end(), true) !=
+          info.generic_parameter_order.end();
+  const bool call_has_values =
+      !call.value_arguments().empty() ||
+      find(call.generic_argument_order().begin(),
+           call.generic_argument_order().end(), true) !=
+          call.generic_argument_order().end();
+  if (declared_has_values || call_has_values) {
+    const auto finish_error = [&]() {
+      check_written_arguments();
+      return std::string{};
+    };
+    vector<bool> declared_order = info.generic_parameter_order;
+    if (declared_order.empty())
+      declared_order.assign(info.type_parameters.size(), false);
+    vector<string> declared_names;
+    declared_names.reserve(declared_order.size());
+    std::size_t type_name_index = 0;
+    std::size_t value_name_index = 0;
+    for (const bool is_value : declared_order) {
+      if (is_value) {
+        declared_names.push_back(
+            value_name_index < info.value_parameters.size()
+                ? info.value_parameters[value_name_index].name
+                : "?");
+        ++value_name_index;
+      } else {
+        declared_names.push_back(type_name_index < info.type_parameters.size()
+                                     ? info.type_parameters[type_name_index]
+                                     : "?");
+        ++type_name_index;
+      }
+    }
+    vector<bool> provided_order = call.generic_argument_order();
+    if (provided_order.empty()) {
+      provided_order.assign(call.type_arguments().size(), false);
+      provided_order.insert(provided_order.end(),
+                            call.value_arguments().size(), true);
+    }
+    std::size_t provided_types = 0;
+    std::size_t provided_values = 0;
+    for (const bool is_value : provided_order)
+      (is_value ? provided_values : provided_types)++;
+    const bool consistent =
+        provided_order.size() ==
+            call.type_arguments().size() + call.value_arguments().size() &&
+        provided_types == call.type_arguments().size() &&
+        provided_values == call.value_arguments().size();
+    if (!consistent) {
+      diagnostics_.error(
+          diag::kTypeMismatch, call.location(),
+          "generic function '" + info.name +
+              "' has a malformed generic argument list: the type and value "
+              "arguments do not match its entries");
+      return finish_error();
+    }
+    if (provided_order.size() != declared_order.size()) {
+      const size_t type_count = info.type_parameters.size();
+      const size_t value_count = info.value_parameters.size();
+      diagnostics_.error(
+          diag::kPrintArity, call.location(),
+          "generic function '" + info.name + "' expects " +
+              to_string(declared_order.size()) + " generic argument" +
+              (declared_order.size() == 1 ? "" : "s") + " (" +
+              to_string(type_count) + " type" + (type_count == 1 ? "" : "s") +
+              ", " + to_string(value_count) + " compile-time value" +
+              (value_count == 1 ? "" : "s") + "), found " +
+              to_string(provided_order.size()));
+      return finish_error();
+    }
+    for (std::size_t i = 0; i < declared_order.size(); ++i) {
+      if (provided_order[i] == declared_order[i]) continue;
+      const bool expects_value = declared_order[i];
+      diagnostics_.error(
+          diag::kTypeMismatch, call.location(),
+          "generic argument " + to_string(i + 1) + " of '" + info.name +
+              "' for parameter '" + declared_names[i] + "' must be a " +
+              (expects_value ? "compile-time value" : "type") +
+              ", but a " +
+              (provided_order[i] ? "compile-time value" : "type") +
+              " was given");
+      return finish_error();
+    }
+
+    vector<Type> type_arguments;
+    type_arguments.reserve(call.type_arguments().size());
+    for (const Type& written : call.type_arguments()) {
+      const Type resolved = resolve_aggregate_type(written);
+      if (!resolved.is_valid()) return finish_error();
+      if (resolved.is_void() || resolved.is_function() ||
+          resolved.is_c_function_pointer()) {
+        diagnostics_.error(
+            diag::kTypeMismatch, call.location(),
+            "'" + resolved.to_string() +
+                "' cannot be a type argument: an instance has to be able to "
+                "store and return a value of it");
+        return finish_error();
+      }
+      type_arguments.push_back(resolved);
+    }
+
+    vector<long long> value_arguments;
+    value_arguments.reserve(call.value_arguments().size());
+    for (std::size_t i = 0; i < call.value_arguments().size(); ++i) {
+      const Expr& value_expr = *call.value_arguments()[i];
+      const string parameter_name =
+          i < info.value_parameters.size() ? info.value_parameters[i].name : "?";
+      FoldedConstant folded;
+      string eval_error;
+      if (!eval_comptime_expression(value_expr, Type::int_type(), folded,
+                                    eval_error) ||
+          folded.kind != FoldedConstant::Kind::Int) {
+        diagnostics_.error(
+            diag::kTypeMismatch, value_expr.location(),
+            "compile-time value argument for '" + parameter_name + "' of '" +
+                info.name + "' must be an integer constant" +
+                (eval_error.empty() ? "" : ": " + eval_error));
+        return finish_error();
+      }
+      if (folded.int_value < 0) {
+        diagnostics_.error(
+            diag::kTypeMismatch, value_expr.location(),
+            "compile-time value argument for '" + parameter_name + "' of '" +
+                info.name + "' must be non-negative, found " +
+                to_string(folded.int_value));
+        return finish_error();
+      }
+      value_arguments.push_back(folded.int_value);
+    }
+
+    if (!admit_instantiation(info.symbol, type_arguments, call.location(),
+                             /*charge=*/false))
+      return finish_error();
+    call.set_type_arguments(type_arguments);
+    if (!verify_generic_bounds(info, type_arguments, call.location()))
+      return finish_error();
+
+    string key = info.symbol + "<";
+    std::size_t key_type_index = 0;
+    std::size_t key_value_index = 0;
+    bool first = true;
+    for (const bool is_value : declared_order) {
+      if (!first) key += ", ";
+      first = false;
+      if (is_value) {
+        key += "const " +
+               (key_value_index < info.value_parameters.size()
+                    ? info.value_parameters[key_value_index].name
+                    : string("N")) +
+               " = " + to_string(value_arguments[key_value_index]);
+        ++key_value_index;
+      } else {
+        key += type_arguments[key_type_index++].to_string();
+      }
+    }
+    key += ">";
+    const auto existing = generic_instances_.find(key);
+    if (existing != generic_instances_.end()) return existing->second;
+
+    const string symbol = mangle_generic_symbol(
+        info.symbol, type_arguments, value_arguments, declared_order);
+    if (!reserve_generic_instance(info.symbol, call.location()))
+      return finish_error();
+    TypeSubstitution substitution;
+    for (std::size_t i = 0; i < info.type_parameters.size(); ++i)
+      substitution.emplace(info.type_parameters[i], type_arguments[i]);
+    ValueSubstitution value_substitution;
+    for (std::size_t i = 0; i < info.value_parameters.size(); ++i)
+      value_substitution.emplace(info.value_parameters[i].name,
+                                 value_arguments[i]);
+    auto instance = instantiate_generic_function(
+        *info.declaration, symbol, substitution, value_substitution);
+    instance->set_monomorphization(info.name, type_arguments);
+    instance->set_link_symbol(symbol);
+    const string saved_module = current_module_;
+    current_module_ = info.module_name;
+    resolve_declaration_types(*instance);
+    functions_[symbol] = make_signature(*instance, symbol, info.module_name);
+    generic_instances_.emplace(key, symbol);
+    pending_generic_functions_.push_back(
+        PendingGenericFunction{current_program_, std::move(instance)});
+    check_function(*pending_generic_functions_.back().declaration);
+    current_module_ = saved_module;
+    return symbol;
+  }
 
   std::vector<Type> type_arguments;
   type_arguments.reserve(parameters.size());
@@ -14122,7 +14479,13 @@ Type TypeChecker::check_call(CallExpr& call) {
                          find_generic_enum(prefix) != nullptr;
     }
     const FunctionSignature* callee_sig = find_function(callee);
-    const bool user_comptime = callee_sig != nullptr && callee_sig->is_comptime;
+    bool user_comptime = callee_sig != nullptr && callee_sig->is_comptime;
+    if (!user_comptime) {
+      if (const GenericFunctionInfo* generic = find_generic_function(callee);
+          generic != nullptr && generic->declaration != nullptr &&
+          generic->declaration->is_comptime())
+        user_comptime = true;
+    }
     if (!pure_builtin && !enum_constructor && !user_comptime) {
       diagnostics_.error(
           diag::kTypeMismatch, call.location(),

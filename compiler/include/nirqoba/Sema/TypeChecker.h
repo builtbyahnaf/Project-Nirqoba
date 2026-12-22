@@ -353,6 +353,12 @@ class TypeChecker {
     std::string name;
     std::string symbol;  // module-qualified link name of the template
     std::vector<std::string> type_parameters;
+    // Compile-time value parameters (`const N: int`). A value parameter is part
+    // of the template's identity: every distinct value set is its own instance.
+    std::vector<GenericValueParameter> value_parameters;
+    // One entry per declared parameter: true for a value parameter, false for a
+    // type parameter. Empty means every parameter is a type (legacy spelling).
+    std::vector<bool> generic_parameter_order;
     std::vector<TypeBound> bounds;
     const FunctionDecl* declaration = nullptr;
     std::string module_name;
