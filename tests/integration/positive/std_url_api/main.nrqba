@@ -346,16 +346,6 @@ int function main() {
         case Result.Err(url.UrlError e): { print("fail: from_parts"); ok = false; }
     }
 
-    // Repeated parse/resolve rounds exercise deterministic owned cleanup.
-    var int round = 0;
-    while (round < 64) {
-        if (!one_round()) { ok = false; }
-        round = round + 1;
-    }
-    if (!ok) { return 1; }
-    print("url_api_ok");
-    return 0;
-}
     let result.Result<url.Url, url.UrlError> injected_scheme =
         url.from_parts("https://evil.example/a?x", "good.example", 443, "/p", "");
     switch (injected_scheme) {
@@ -380,3 +370,14 @@ int function main() {
         case Result.Ok(url.Url p): { print("fail: injected query accepted"); ok = false; }
         case Result.Err(url.UrlError e): { }
     }
+
+    // Repeated parse/resolve rounds exercise deterministic owned cleanup.
+    var int round = 0;
+    while (round < 64) {
+        if (!one_round()) { ok = false; }
+        round = round + 1;
+    }
+    if (!ok) { return 1; }
+    print("url_api_ok");
+    return 0;
+}
