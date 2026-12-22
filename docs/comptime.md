@@ -118,7 +118,9 @@ const int E = first<int, 3>([4, 5, 6]); // symbolic array length substituted
   type/value kind mismatches, unsatisfied bounds, unresolved inference and
   calling a runtime generic template at compile time.
 - Statement-level limitations still apply inside generic comptime bodies (no
-  `match`, `switch`, `goto`, `defer`, `async` or `attempt`). Methods cannot
+  `goto`, `defer`, `async` or `attempt`). `match` expressions, `match`
+  statements, `switch` statements, destructuring declarations and `is` tests
+  are supported (see `docs/patterns.md`). Methods cannot
   declare compile-time value parameters yet.
 
 ### Constants and Lazy Evaluation
@@ -328,9 +330,11 @@ claimed.
 
 ## Limitations
 
-- `comptime` functions cannot use `match`, `switch`, `goto`, `defer`, `async`,
-  `attempt`, method/indirect calls, or resource-managing constructs; use
-  supported `if`/loops and direct `comptime` calls.
+- `comptime` functions cannot use `goto`, `defer`, `async`, `attempt`,
+  method/indirect calls, or resource-managing constructs. `match` expressions
+  and statements, `switch` statements, destructuring declarations and `is`
+  tests work over compile-time-supported value types; owned text, pointers,
+  views and resource-owning aggregates cannot cross the compile-time boundary.
 - Generic `comptime` functions support type parameters and non-negative `int`
   compile-time value parameters on free functions. Compile-time value
   parameters are not supported on methods, structs, classes, enums or type
