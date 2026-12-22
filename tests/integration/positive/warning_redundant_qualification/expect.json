@@ -1,0 +1,26 @@
+{
+  "mode": "build_and_run",
+  "args": ["--warning-confirm=never"],
+  "expect_exit": 0,
+  "expect_stdout": "3\n4\n4\n7\n9\n8\ntrue\ntrue\ntrue\n7\n6\n",
+  "expect_stderr_contains": [
+    "warning[NRQ4001]: module qualification 'modlib.add' is unnecessary; 'add' is already available unqualified",
+    "warning[NRQ4001]: module qualification 'modlib.identity<int>' is unnecessary; 'identity<int>' is already available unqualified",
+    "warning[NRQ4001]: module qualification 'modlib.BASE' is unnecessary; 'BASE' is already available unqualified",
+    "warning[NRQ4001]: module qualification 'modlib.Point' is unnecessary; 'Point' is already available unqualified",
+    "warning[NRQ4001]: module qualification 'modlib.Box<int>' is unnecessary; 'Box<int>' is already available unqualified",
+    "warning[NRQ4001]: module qualification 'modlib.Boxed<int>' is unnecessary; 'Boxed<int>' is already available unqualified",
+    "warning[NRQ4001]: module qualification 'modlib.Mode.Slow' is unnecessary; 'Mode.Slow' is already available unqualified",
+    "warning[NRQ4001]: module qualification 'modlib.Maybe<int>.Some' is unnecessary; 'Maybe<int>.Some' is already available unqualified",
+    "warning[NRQ4001]: module qualification 'modlib.Maybe<int>.None' is unnecessary; 'Maybe<int>.None' is already available unqualified",
+    "warning[NRQ4001]: module qualification 'modlib.Counter.create' is unnecessary; 'Counter.create' is already available unqualified",
+    "warning[NRQ4001]: module qualification 'modlib.Holder<int>.make' is unnecessary; 'Holder<int>.make' is already available unqualified",
+    "= help: remove the module prefix; qualification is only needed to disambiguate an unqualified name or reach a symbol that is not exported",
+    "= suggestion: add",
+    "= suggestion: identity<int>",
+    "= suggestion: Mode.Slow",
+    "= suggestion: Maybe<int>.Some",
+    "= suggestion: Holder<int>.make"
+  ],
+  "expect_stderr_not_contains": ["error["]
+}

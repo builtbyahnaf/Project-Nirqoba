@@ -1,0 +1,33 @@
+import modlib;
+
+int function main() {
+    print(modlib.add(1, 2));
+    print(modlib.identity<int>(modlib.BASE));
+
+    let modlib.Alias alias_value = modlib.BASE;
+    print(alias_value);
+
+    let modlib.Point p = modlib.Point { x: 3, y: 4 };
+    print(p.x + p.y);
+
+    let modlib.Box<int> boxed = modlib.Box<int> { value: 9 };
+    print(boxed.value);
+
+    let modlib.Boxed<int> aliased_box = modlib.Boxed<int> { value: 8 };
+    print(aliased_box.value);
+
+    let modlib.Mode mode = modlib.Mode.Slow;
+    print(mode == modlib.Mode.Slow);
+
+    let modlib.Maybe<int> some = modlib.Maybe<int>.Some(5);
+    let modlib.Maybe<int> none = modlib.Maybe<int>.None;
+    print(some.is_some());
+    print(none.is_none());
+
+    var modlib.Counter counter = modlib.Counter.create(3);
+    print(counter.increment(4));
+
+    var modlib.Holder<int> holder = modlib.Holder<int>.make(6);
+    print(holder.get());
+    return 0;
+}

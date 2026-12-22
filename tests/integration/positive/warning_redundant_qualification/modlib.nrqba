@@ -1,0 +1,59 @@
+module modlib;
+
+public const int BASE = 4;
+
+public type Alias = int;
+
+public struct Point {
+    public int x;
+    public int y;
+}
+
+public struct Box<T> {
+    public T value;
+}
+
+public type Boxed<T> = Box<T>;
+
+public enum Mode {
+    Fast = 1,
+    Slow = 2
+}
+
+public enum Maybe<T> {
+    Some(T),
+    None
+}
+
+public class Counter {
+    private int value;
+
+    public static function create(int start) -> Counter {
+        return Counter { value: start };
+    }
+
+    public int function increment(int by) {
+        self.value = self.value + by;
+        return self.value;
+    }
+}
+
+public class Holder<T> {
+    public T value;
+
+    public static function make(T value) -> Holder<T> {
+        return Holder<T> { value: value };
+    }
+
+    public function get() -> T {
+        return self.value;
+    }
+}
+
+public int function add(int a, int b) {
+    return a + b;
+}
+
+public T function identity<T>(T value) {
+    return value;
+}
