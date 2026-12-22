@@ -109,7 +109,7 @@ jobs:
             $integrationNames.Add($Matches[1])
             $message = $integration[$i]
             $j = $i + 1
-            while ($j -lt $integration.Count -and $j -le $i + 20 -and $integration[$j] -notmatch '^Testing ') {
+            while ($j -lt $integration.Count -and $j -le $i + 60 -and $integration[$j] -notmatch '^Testing ') {
               $message += "`n" + $integration[$j]
               $j++
             }
@@ -277,7 +277,7 @@ jobs:
                 integration_names.append(m.group(1))
                 detail = [line]
                 j = i + 1
-                while j < len(integration) and j <= i + 20 and not integration[j].startswith("Testing "):
+                while j < len(integration) and j <= i + 60 and not integration[j].startswith("Testing "):
                     detail.append(integration[j])
                     j += 1
                 integration_details.append("\n".join(detail))

@@ -759,10 +759,16 @@ int64_t work_steal_step(void* raw) {
 struct PriorityFrame {
   int64_t* previous_after_set;
   int64_t* previous_after_restore;
+  std::atomic<bool>* observed_initial;
 };
 
 int64_t priority_step(void* raw) {
   auto* frame = static_cast<PriorityFrame*>(raw);
+  // Wait until the test has read the task's initial priority; otherwise a
+  // worker can run this step and raise the priority before the check.
+  while (!frame->observed_initial->load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
   *frame->previous_after_set =
       nrq_task_set_current_priority(NRQ_TASK_PRIORITY_HIGH);
   *frame->previous_after_restore =
@@ -864,12 +870,16 @@ TEST(SchedulerTest, SpawnPrioritySetsInitialTaskPriority) {
 
   int64_t previous_after_set = -1;
   int64_t previous_after_restore = -1;
-  PriorityFrame frame{&previous_after_set, &previous_after_restore};
+  std::atomic<bool> observed_initial{false};
+  PriorityFrame frame{&previous_after_set, &previous_after_restore,
+                      &observed_initial};
   void* handle =
       nrq_task_spawn_priority(&frame, sizeof(frame), &priority_step,
                               NRQ_TASK_POOL_CPU, NRQ_TASK_PRIORITY_LOW);
   ASSERT_NE(handle, nullptr);
-  ASSERT_EQ(nrq_task_priority(handle), int32_t{NRQ_TASK_PRIORITY_LOW});
+  const int32_t initial_priority = nrq_task_priority(handle);
+  observed_initial.store(true, std::memory_order_release);
+  ASSERT_EQ(initial_priority, int32_t{NRQ_TASK_PRIORITY_LOW});
   // Step raises to HIGH (answering LOW) and restores NORMAL (answering HIGH).
   ASSERT_EQ(nrq_task_await_sync(handle), int64_t{NRQ_TASK_PRIORITY_LOW});
   ASSERT_EQ(nrq_task_status(handle), int64_t{NRQ_TASK_STATUS_COMPLETED});

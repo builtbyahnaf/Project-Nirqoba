@@ -662,6 +662,10 @@ class AsyncBindingRewriter {
         rewrite_expression(conditional.else_ref());
         return;
       }
+      case Expr::Kind::Readonly:
+        rewrite_expression(
+            static_cast<ReadonlyExpr&>(*expression).operand_ref());
+        return;
       case Expr::Kind::Cast:
         rewrite_expression(static_cast<CastExpr&>(*expression).operand_ref());
         return;

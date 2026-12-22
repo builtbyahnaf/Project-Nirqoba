@@ -3,6 +3,7 @@ import fs;
 import list;
 import process;
 import result;
+import string;
 
 list.List<uint8> function bytes_of(string text) {
     var list.List<uint8> out = list.list_new<uint8>(text.length > 0 ? text.length : 1);
@@ -61,15 +62,20 @@ bool function make_symlink(string full_link, string full_target) {
 bool function make_junction(string link_path, string target_path) {
     let string_owned full_link = absolute_path(link_path);
     let string_owned full_target = absolute_path(target_path);
+    // Process arguments reach cmd.exe verbatim, so normalize separators for
+    // mklink instead of relying on the Win32 path layer.
+    let string_owned link_arg = string.replace(full_link, "/", "\\");
+    let string_owned target_arg = string.replace(full_target, "/", "\\");
     var bool created = false;
     let result.Result<process.Command, int> made = process.Command.new("cmd.exe");
     switch (made) {
         case Result.Ok(process.Command command): {
+            command.arg("/d");
             command.arg("/c");
             command.arg("mklink");
             command.arg("/J");
-            command.arg(full_link);
-            command.arg(full_target);
+            command.arg(link_arg);
+            command.arg(target_arg);
             command.set_stdio(process.stream_stdin(), process.stdio_null());
             command.set_stdio(process.stream_stdout(), process.stdio_null());
             command.set_stdio(process.stream_stderr(), process.stdio_null());

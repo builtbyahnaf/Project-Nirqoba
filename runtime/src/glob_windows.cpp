@@ -22,10 +22,10 @@
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
+#include <map>
 #include <new>
 #include <set>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -61,7 +61,9 @@ struct GlobRequest {
     bool include_hidden = false;
     std::vector<CompiledPattern> patterns;
     std::vector<CompiledPattern> excludes;
-    std::unordered_map<std::string, std::vector<DirEntry>> cache;
+    // Ordered so references returned by list_directory stay valid while
+    // recursion inserts child directories into the cache.
+    std::map<std::string, std::vector<DirEntry>> cache;
     std::vector<std::string> results;
     bool ran = false;
 };
