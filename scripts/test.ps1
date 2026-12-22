@@ -50,14 +50,21 @@ $unitLog = Join-Path $logDir 'ctest.log'
 $integrationLog = Join-Path $logDir 'integration.log'
 
 Write-Host "==> ctest ($preset)"
-$batPath = Join-Path $env:TEMP 'nirqoba-ctest.bat'
+function ConvertTo-BatchText([string]$Value) { return $Value.Replace('%', '%%') }
+$runId = [guid]::NewGuid().ToString('N')
+$batPath = Join-Path $env:TEMP ("nirqoba-ctest-$runId.bat")
+$vcvarsLog = Join-Path $env:TEMP ("nirqoba-vcvars-$runId.log")
+$batRepoRoot = ConvertTo-BatchText $RepoRoot
+$batVcvars = ConvertTo-BatchText ([string]$tc.vcvars64)
+$batVcvarsLog = ConvertTo-BatchText $vcvarsLog
 $batContent = @"
 @echo off
-call "$($tc.vcvars64)" > "%TEMP%\nirqoba-vcvars.log" 2>&1 || exit /b 1
-cd /d "$RepoRoot" || exit /b 1
+chcp 65001 >nul
+call "$batVcvars" > "$batVcvarsLog" 2>&1 || exit /b 1
+cd /d "$batRepoRoot" || exit /b 1
 ctest --preset $preset --output-on-failure || exit /b 1
 "@
-Set-Content -Path $batPath -Value $batContent -Encoding ascii
+[System.IO.File]::WriteAllText($batPath, $batContent, [System.Text.UTF8Encoding]::new($false))
 
 # ctest writes its failure summary ("Errors while running CTest") to stderr.
 # With $ErrorActionPreference = 'Stop', merging native stderr into the pipeline
@@ -72,6 +79,8 @@ try {
     $unitCode = $LASTEXITCODE
 } finally {
     $ErrorActionPreference = $previousErrorAction
+    Remove-Item -LiteralPath $batPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $vcvarsLog -Force -ErrorAction SilentlyContinue
 }
 if ($unitCode -ne 0) { Write-Host "unit tests failed (exit $unitCode)" -ForegroundColor Red }
 
