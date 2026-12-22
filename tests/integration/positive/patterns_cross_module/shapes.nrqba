@@ -1,0 +1,21 @@
+module shapes;
+
+public const int LIMIT = 10;
+
+public struct Point {
+    public int x;
+    public int y;
+}
+
+public enum Maybe<T> {
+    Just(T),
+    Nothing
+}
+
+public int function score(int x) {
+    return match x {
+        0..=3 => 1,
+        4..=6 => 2,
+        _ => 3
+    };
+}

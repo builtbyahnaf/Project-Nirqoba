@@ -1,0 +1,27 @@
+// Public structs and generic enums from another module can be destructured by
+// qualified pattern names; public functions from that module keep working.
+import shapes;
+
+int function main() {
+    let shapes.Point p = shapes.Point { x: 2, y: 5 };
+    print(match p {
+        shapes.Point { x, y } => x * 10 + y
+    });
+
+    let shapes.Maybe<int> m = shapes.Maybe<int>.Just(7);
+    print(match m {
+        shapes.Maybe<int>.Just(v) if v < shapes.LIMIT => v + 1,
+        shapes.Maybe<int>.Just(v) => v,
+        shapes.Maybe<int>.Nothing => 0
+    });
+
+    let shapes.Maybe<int> n = shapes.Maybe<int>.Nothing;
+    print(match n {
+        shapes.Maybe<int>.Just(v) => v,
+        shapes.Maybe<int>.Nothing => 0
+    });
+
+    print(p.x + p.y);
+    print(shapes.score(5));
+    return 0;
+}
