@@ -1849,6 +1849,7 @@ void TirBuilder::register_pattern_binding_cleanups(
     const PatternBinding* binding = entry.first;
     const tir::Value slot = entry.second;
     if (binding == nullptr || !slot.is_valid()) continue;
+    if (binding->borrowed) continue;
     if (binding->name.empty() || binding->name == "_") continue;
     Type type = binding->type.is_valid()
                     ? binding->type
@@ -4135,14 +4136,14 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
               materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                            consuming, binding_slots,
                                            arm_or_slots[index], function);
-              if (!reference_subject && consuming)
+              if (!reference_subject)
                 register_pattern_binding_cleanups(bindings, subject_type,
                                                   function);
             } else {
               materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                            consuming, binding_slots,
                                            arm_or_slots[index], function);
-              if (!reference_subject && consuming)
+              if (!reference_subject)
                 register_pattern_binding_cleanups(bindings, subject_type,
                                                   function);
             }
@@ -5533,13 +5534,13 @@ tir::Value TirBuilder::lower_match(const MatchExpr& match,
           materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                        consuming, binding_slots,
                                        arm_or_slots[index], function);
-          if (!reference_subject && consuming)
+          if (!reference_subject)
             register_pattern_binding_cleanups(bindings, subject_type, function);
         } else {
           materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                        consuming, binding_slots,
                                        arm_or_slots[index], function);
-          if (!reference_subject && consuming)
+          if (!reference_subject)
             register_pattern_binding_cleanups(bindings, subject_type, function);
         }
       } else if (consuming) {
@@ -5736,13 +5737,13 @@ void TirBuilder::lower_match_statement(const MatchStmt& match,
           materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                        consuming, binding_slots,
                                        arm_or_slots[index], function);
-          if (!reference_subject && consuming)
+          if (!reference_subject)
             register_pattern_binding_cleanups(bindings, subject_type, function);
         } else {
           materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                        consuming, binding_slots,
                                        arm_or_slots[index], function);
-          if (!reference_subject && consuming)
+          if (!reference_subject)
             register_pattern_binding_cleanups(bindings, subject_type, function);
         }
       } else if (consuming) {

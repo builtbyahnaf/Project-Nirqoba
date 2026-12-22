@@ -758,6 +758,14 @@ static bool view_ownership_representable(const Type& type) {
          type.is_array();
 }
 
+// A raw pointer already carries no ownership contract. Copying one out of a
+// container is still a view, but marking it Borrowed would impose a borrow
+// provenance rule the type itself does not need.
+static bool stored_element_view_is_raw(const Type& type) {
+  return type.is_pointer() && !type.is_owned_pointer() &&
+         !type.is_shared_pointer() && !type.is_readonly_reference();
+}
+
 static bool is_plain_memory_cleanup(const std::string& callee) {
   return callee == "memory.deallocate" || callee == "memory.manual_release" ||
          callee == "file.free_text";
@@ -6657,6 +6665,26 @@ void TypeChecker::check_if(IfStmt& statement) {
   const bool then_falls_through = block_falls_through(statement.then_branch());
   const bool else_falls_through = statement.has_else()
       ? statement_can_fall_through(*statement.else_branch()) : true;
+  if (statement.condition().kind() == Expr::Kind::BoolLiteral) {
+    // Both branches are checked above, but a literal condition has only one
+    // reachable continuation. Do not let the unreachable edge erase moves or
+    // initializations the taken branch performed.
+    const bool taken =
+        static_cast<const BoolLiteralExpr&>(statement.condition()).value();
+    const bool taken_falls_through =
+        taken ? then_falls_through : else_falls_through;
+    if (!taken_falls_through) {
+      symbols_ = std::move(incoming);
+      nonnull_proven_ = std::move(incoming_proven);
+    } else if (taken) {
+      symbols_ = std::move(then_state);
+      nonnull_proven_ = std::move(then_proven);
+    } else {
+      symbols_ = std::move(else_state);
+      nonnull_proven_ = std::move(else_proven);
+    }
+    return;
+  }
   if (then_falls_through && else_falls_through) {
     symbols_ = std::move(incoming);
     symbols_.merge_conditional_ownership(then_state, else_state);
@@ -7776,6 +7804,7 @@ void TypeChecker::add_pattern_binding(Pattern& pattern, const Type& type,
   if (!binding.name.empty()) context.names.insert(binding.name);
   Symbol symbol{binding.name, binding_type, context.binding_kind,
                 binding.location};
+  binding.borrowed = context.borrow_bindings;
   if (context.borrow_bindings) {
     // Matching through a readonly reference copies values out only as
     // non-owning views: the binding neither releases the referent nor can it
@@ -9565,9 +9594,15 @@ bool TypeChecker::promote_returned_local(ReturnStmt& statement) {
   if (source == nullptr) return false;
   // Only a plain local value is promoted. Everything already pointer-shaped or
   // already managed has its own return rule, and running this one would claim a
-  // storage decision another rule already made.
-  if (source->borrowed || source->owns_allocation || source->shared_allocation ||
-      source->manual_allocation)
+  // storage decision another rule already made. An aggregate whose ownership
+  // comes from owned fields is still a value the return allocation can hold.
+  const bool aggregate_with_owned_fields =
+      (source->type.is_struct() || source->type.is_tuple() ||
+       source->type.is_array()) &&
+      !source->type.is_pointer();
+  if (source->borrowed ||
+      (source->owns_allocation && !aggregate_with_owned_fields) ||
+      source->shared_allocation || source->manual_allocation)
     return false;
   const Type payload = current_return_type_.element_type();
   if (!payload.is_valid() || payload.is_pointer()) return false;
@@ -9869,11 +9904,16 @@ void TypeChecker::check_return(ReturnStmt& statement) {
     }
     const std::string expected_cleanup =
         cleanup_for_return_domain(current_return_resource_domain_);
-    if (!cleanup_callee.empty() && !is_plain_memory_cleanup(cleanup_callee) &&
+    // The field teardown of a promoted aggregate is part of the aggregate's
+    // value, not a specialized resource handle owned by the return slot.
+    const bool promoted_aggregate =
+        promoted && cleanup_callee == "aggregate.owned_drop";
+    if (!promoted_aggregate && !cleanup_callee.empty() &&
+        !is_plain_memory_cleanup(cleanup_callee) &&
         cleanup_callee != expected_cleanup) {
       diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                          "returned resource does not match the function's owned resource domain");
-    } else if (!cleanup_callee.empty() &&
+    } else if (!promoted_aggregate && !cleanup_callee.empty() &&
                !is_plain_memory_cleanup(cleanup_callee) &&
                current_return_resource_domain_.empty()) {
       diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
@@ -10625,7 +10665,9 @@ Type TypeChecker::check_expression(Expr& expr) {
         }
         else if (symbol->stored_element_view &&
                  view_ownership_representable(symbol->type))
-          name.set_ownership(ValueOwnership::Borrowed);
+          name.set_ownership(stored_element_view_is_raw(symbol->type)
+                                 ? ValueOwnership::Raw
+                                 : ValueOwnership::Borrowed);
         else if (symbol->shared_allocation)
           name.set_ownership(ValueOwnership::Shared);
         else if (symbol->arena_bound)
@@ -10684,7 +10726,9 @@ Type TypeChecker::check_expression(Expr& expr) {
       const FunctionSignature* called_signature = find_function(called_symbol);
       if (called_signature && called_signature->returns_stored_element_copy) {
         if (view_ownership_representable(type))
-          expr.set_ownership(ValueOwnership::Borrowed);
+          expr.set_ownership(stored_element_view_is_raw(type)
+                                 ? ValueOwnership::Raw
+                                 : ValueOwnership::Borrowed);
         break;
       }
       // A call that produces an owned string produces a buffer, exactly like one

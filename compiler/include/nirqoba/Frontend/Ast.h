@@ -125,6 +125,10 @@ struct PatternBinding {
   // `Point { x }` binds the field instead of resolving `x` as a constant or
   // variant name, so the shorthand keeps its binding-only meaning.
   bool shorthand = false;
+  // Matching through a reference or stored-element view introduces a
+  // non-owning binding, including when the subject's type only has a user
+  // destructor and is not otherwise resource-owning.
+  bool borrowed = false;
   std::string name;
   SourceLocation location;
   std::string cleanup_callee;
