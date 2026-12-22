@@ -432,3 +432,36 @@ work was left untouched.
   jump-table pattern strategy is added in this phase.
 - **Platform validation:** only Windows x64 was validated for this phase; no
   Linux or macOS advanced-pattern validation is claimed.
+
+## Explicit error propagation (Micro-Phase 14) limitations
+
+**Status:** implemented and validated on Windows x64 in `1.055-beta`; see
+`docs/propagation.md`. Unit suite `853/853` passed and the full Windows
+integration and memory-model suite passed `1,373/1,375` (`0` failed, `2`
+pre-existing PGO skips). Linux and macOS were not validated for this phase, and
+Linux/concurrency work was left untouched.
+
+- **Reserved keyword:** `propagate` is now a reserved keyword. Source that used
+  `propagate` as a variable, parameter, field or function name must rename it.
+  No repository source, standard-library file or fixture used that identifier.
+- **Operand shape and consumption:** `propagate` accepts a `Result` or `Option`
+  from a call or a binding. A field or element must first be assigned to a
+  binding. A propagated binding is consumed and a later use is rejected.
+- **Error conversion:** conversion runs only for a unique non-generic
+  `impl Into<Target> for Source` whose `function into()` returns `Target` and
+  takes no explicit parameters. Generic conversion impl templates and implicit
+  conversions are not selected. A missing or ambiguous conversion is a focused
+  diagnostic.
+- **Channel separation:** a Result propagates only from a Result-returning
+  function and an Option only from an Option-returning function. Cross-channel
+  propagation is rejected.
+- **Run-time only:** `propagate` is rejected inside `comptime` functions and
+  constant initializers; no compile-time early-return evaluator exists.
+- **Postfix `?` unchanged:** `?` remains Result-only, call/binding-only and
+  exact-error-type-only. It performs no `Into<T>` conversion and no Option
+  propagation.
+- **Attempt boundary:** `propagate` inside an `attempt` group or `fetch_error`
+  block returns from the enclosing function, not from the attempt handler. Use
+  `attempt`, `fallback` and `resolve` for local recovery.
+- **Validation scope:** only Windows x64 was validated. Linux, concurrency and
+  macOS behavior was not changed or validated for this phase.
