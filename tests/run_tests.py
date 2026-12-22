@@ -18,6 +18,46 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Every top-level key a fixture may declare. Unknown keys are rejected so a
+# typo such as `expect_stdout_contain` fails the case instead of being ignored.
+ALLOWED_EXPECT_KEYS = {
+    "mode", "platforms", "expect_exit", "expect_program_exit", "expect_stdout",
+    "expect_stdout_contains", "expect_stdout_not_contains", "expect_stderr_contains",
+    "expect_stderr_not_contains", "expect_error_code", "expect_stdout_index_order",
+    "expect_ir_contains", "expect_ir_not_contains", "expect_ir_counts",
+    "expect_optimized_ir_contains", "expect_optimized_ir_not_contains",
+    "expect_optimized_ir_counts", "expect_asm_contains", "expect_asm_not_contains",
+    "expect_files", "expect_no_files", "args", "stdin", "cwd", "flags",
+    "servers", "timeout", "env", "expect_stdout_contains_by_platform",
+    "expect_stdout_not_contains_by_platform", "expect_ir_contains_by_platform",
+    "expect_ir_not_contains_by_platform", "expect_optimized_ir_contains_by_platform",
+    "expect_optimized_ir_not_contains_by_platform", "expect_asm_contains_by_platform",
+    "expect_asm_not_contains_by_platform", "build_args", "run_args", "command",
+    "module_paths", "profile_file", "check_coff_header", "requires_vulkan",
+    "pre_run", "source_file", "project",
+}
+
+
+def remove_tree(path, attempts=10, delay=0.3):
+    """Best-effort recursive removal that tolerates Windows handle races.
+
+    A child process that a fixture spawned may keep a directory busy for a
+    moment after the test finishes. Retry a few times and never raise from
+    cleanup: the case result is already known and a leftover temp directory is
+    preferable to losing the summary.
+    """
+    path = Path(path)
+    for attempt in range(attempts):
+        shutil.rmtree(path, ignore_errors=True)
+        if not path.exists():
+            return True
+        if attempt + 1 < attempts:
+            time.sleep(delay)
+    return not path.exists()
+
+
 # Per-case wall-clock limit. Set by `case_timeout` around each case so every
 # command, server wait, and PGO stage in that case shares one deadline instead
 # of each subprocess being allowed to hang forever.
@@ -79,6 +119,11 @@ def run_command(cmd, cwd=None, stdin_text=None, env_overrides=None):
     # handed to the compiler process, which the program it runs inherits.
     # Optional `env` overrides let environment fixtures inject deterministic
     # variables without mutating the runner's own environment.
+    if cwd is None:
+        # Commands without an explicit working directory run from the
+        # repository root rather than inheriting wherever the caller happened
+        # to start the runner.
+        cwd = str(REPO_ROOT)
     env = None
     if env_overrides:
         env = os.environ.copy()
@@ -102,6 +147,10 @@ def run_command(cmd, cwd=None, stdin_text=None, env_overrides=None):
         # Put each command in its own process group so a timeout kills the
         # compiler's child program too instead of leaving it running.
         popen_kwargs["start_new_session"] = True
+    # Capture bytes and decode explicitly. Letting subprocess decode in its
+    # reader thread loses an invalid-UTF-8 error (the thread dies and
+    # communicate returns no text), so strict decoding happens here where the
+    # failure is deterministic and can name the command.
     proc = subprocess.Popen(
         [str(part) for part in cmd],
         cwd=cwd,
@@ -109,20 +158,26 @@ def run_command(cmd, cwd=None, stdin_text=None, env_overrides=None):
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
         **popen_kwargs,
     )
+    stdin_bytes = stdin_text.encode("utf-8") if stdin_text is not None else None
     try:
-        out, err = proc.communicate(input=stdin_text, timeout=timeout)
+        out_raw, err_raw = proc.communicate(input=stdin_bytes, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         _kill_process_tree(proc)
+        def partial(value):
+            if isinstance(value, bytes):
+                return value.decode("utf-8", errors="replace")
+            return value or ""
         try:
-            out, err = proc.communicate(timeout=5)
+            final_out, final_err = proc.communicate(timeout=5)
+            out = partial(final_out)
+            err = partial(final_err)
         except (subprocess.TimeoutExpired, ValueError, OSError):
-            out = exc.stdout if isinstance(exc.stdout, str) else ""
-            err = exc.stderr if isinstance(exc.stderr, str) else ""
+            out = partial(exc.stdout)
+            err = partial(exc.stderr)
+        out = out.replace("\r\n", "\n")
+        err = err.replace("\r\n", "\n")
         detail = ""
         if out.strip():
             detail += f"\nPartial stdout:\n{out[-1000:]}"
@@ -132,7 +187,11 @@ def run_command(cmd, cwd=None, stdin_text=None, env_overrides=None):
             f"command timed out after {_CASE_TIMEOUT:g}s (per-case limit): "
             f"{' '.join(str(part) for part in cmd)}{detail}"
         ) from None
-    return proc.returncode, out, err
+    out = (out_raw or b"").decode("utf-8", errors="strict")
+    err = (err_raw or b"").decode("utf-8", errors="strict")
+    # Normalize line endings once for every comparison and diagnostic so the
+    # Windows and POSIX output streams are judged identically.
+    return proc.returncode, out.replace("\r\n", "\n"), err.replace("\r\n", "\n")
 
 
 def vulkan_driver_available():
@@ -354,6 +413,9 @@ def platform_entries(spec, key):
 
 def check_outputs(spec, out, err, stage):
     """Applies the stdout/stderr assertions shared by the normal and PGO modes."""
+    out, err = out.replace("\r\n", "\n"), err.replace("\r\n", "\n")
+    if spec.get("expect_error_code") and spec["expect_error_code"] not in err:
+        return False, f"{stage}: stderr does not contain error code {spec['expect_error_code']!r}.\nGot:\n{err}"
     if spec.get("expect_stdout") is not None:
         normalized_out = out.replace("\r\n", "\n")
         normalized_exp = spec["expect_stdout"].replace("\r\n", "\n")
@@ -587,7 +649,7 @@ def _start_servers(case_dir, temp_dir, spec):
     its ready file before compiling or running the fixture. Servers are always
     terminated in the run_case wrapper's finally block.
     """
-    repo_root = Path(__file__).parent.parent.resolve()
+    repo_root = REPO_ROOT
     servers = []
     for index, entry in enumerate(spec.get("servers", [])):
         command = entry.get("command", []) if isinstance(entry, dict) else entry
@@ -654,10 +716,18 @@ def _start_servers(case_dir, temp_dir, spec):
 def run_case(case_dir, compiler_exe, temp_dir):
     expect_path = case_dir / "expect.json"
     if not expect_path.exists():
-        return True, "No expect.json, skipping"
+        return False, f"fixture is missing expect.json: {expect_path}"
 
-    with open(expect_path, "r", encoding="utf-8") as f:
-        spec = json.load(f)
+    try:
+        with open(expect_path, "r", encoding="utf-8") as f:
+            spec = json.load(f)
+        if not isinstance(spec, dict):
+            return False, f"{expect_path}: top-level JSON value must be an object"
+        unknown = sorted(set(spec) - ALLOWED_EXPECT_KEYS)
+        if unknown:
+            return False, f"unknown expect.json key(s): {', '.join(unknown)}"
+    except Exception as error:
+        return False, f"cannot read {expect_path}: {error}"
     allowed_platforms = spec.get("platforms")
     if allowed_platforms is not None and sys.platform not in allowed_platforms:
         return None, f"skipped: fixture targets {allowed_platforms}, host is {sys.platform}"
@@ -668,8 +738,8 @@ def run_case(case_dir, compiler_exe, temp_dir):
             spec = expand_version_tokens(spec, compiler_runtime_version(compiler_exe))
         servers = _start_servers(case_dir, temp_dir, spec)
         return run_case_with_spec(case_dir, compiler_exe, temp_dir, spec)
-    except RuntimeError as error:
-        return False, str(error)
+    except Exception as error:
+        return False, f"{type(error).__name__}: {error}"
     finally:
         _stop_servers(servers)
 
@@ -799,6 +869,13 @@ def run_case_with_spec(case_dir, compiler_exe, temp_dir, spec):
 
     if code != expected_exit:
         return False, f"Exit code mismatch: expected {expected_exit}, got {code}.\nStderr: {err}\nStdout: {out}"
+
+    expected_error_code = spec.get("expect_error_code")
+    if expected_error_code is not None:
+        if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(str(expected_error_code))}(?![A-Za-z0-9_])", err):
+            return False, (
+                f"Stderr does not contain error code {expected_error_code!r}.\nGot:\n{err}"
+            )
 
     if expected_stdout is not None:
         normalized_out = out.replace("\r\n", "\n")
@@ -959,6 +1036,38 @@ def run_case_with_spec(case_dir, compiler_exe, temp_dir, spec):
     return True, "PASSED"
 
 
+def discover_cases(case_roots):
+    """Discovers fixture directories under each (root, relative-prefix) pair.
+
+    A fixture is any directory that owns an `expect.json` or a `main.nrqba`.
+    Directories nested inside another fixture (for example a project's `src`
+    module directory or a multi-module fixture's helper folder) belong to the
+    outer fixture and are not separate cases. A directory with `main.nrqba`
+    but no `expect.json` is still discovered so it fails instead of silently
+    dropping out of the gate.
+    """
+    discovered = []
+    for root, prefix in case_roots:
+        expect_dirs = {path.parent for path in root.glob("**/expect.json")}
+        main_dirs = {path.parent for path in root.glob("**/main.nrqba")}
+        kept = []
+        kept_str = set()
+        # A directory with its own expect.json is always a fixture, even when
+        # it sits inside another fixture's directory. A directory with only
+        # main.nrqba is a fixture only when it is not nested inside another
+        # fixture (a project's src/ or a multi-module test helper).
+        for case in sorted(expect_dirs | main_dirs, key=lambda p: (len(p.parts), str(p))):
+            if case not in expect_dirs and any(
+                str(parent) in kept_str for parent in case.parents
+            ):
+                continue
+            kept.append(case)
+            kept_str.add(str(case))
+        for case in sorted(kept):
+            discovered.append((case, prefix + case.relative_to(root).as_posix()))
+    return discovered
+
+
 def main():
     # Diagnostics can include non-ASCII program output (for example Unicode
     # paths). On Windows the default console/pipe encoding is a legacy code
@@ -1028,13 +1137,7 @@ def main():
     if memory_model_dir.exists() and not args.skip_memory_model:
         case_roots.append((memory_model_dir, "memory_model/"))
 
-    all_cases = []
-    for root, prefix in case_roots:
-        all_cases.extend(
-            (case, prefix + case.relative_to(root).as_posix())
-            for case in sorted(root.glob("**/*"))
-            if case.is_dir() and (case / "expect.json").exists()
-        )
+    all_cases = discover_cases(case_roots)
 
     if filter_pattern is not None:
         cases = [
@@ -1044,6 +1147,9 @@ def main():
         ]
         print(f"Selected {len(cases)} of {len(all_cases)} cases matching "
               f"'{args.filter}'.")
+        if not cases:
+            print("Error: --filter matched zero test cases.")
+            sys.exit(1)
     else:
         cases = all_cases
         print(f"Discovered {len(cases)} integration and memory-model cases.")
@@ -1051,16 +1157,26 @@ def main():
     failed = 0
     skipped = []
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        temp_path = Path(temp_dir)
+    # mkdtemp rather than TemporaryDirectory: on Windows a fixture that
+    # spawned a short-lived child can leave an executable mapped for a moment
+    # after the last test, and TemporaryDirectory's cleanup would then raise
+    # out of the `with` and lose the summary. remove_tree retries and tolerates
+    # a stubborn leftover.
+    temp_path = Path(tempfile.mkdtemp(prefix="nirqoba-tests-"))
+    try:
         for case, rel_name in cases:
             # Each case owns its artifact directory. Artifact-presence checks
             # must not see files a previous case deliberately kept.
             case_temp = temp_path / rel_name
             case_temp.mkdir(parents=True, exist_ok=True)
             print(f"Testing {rel_name}... ", end="", flush=True)
-            with case_timeout(args.timeout):
-                ok, msg = run_case(case, compiler_exe, case_temp)
+            try:
+                with case_timeout(args.timeout):
+                    ok, msg = run_case(case, compiler_exe, case_temp)
+            except Exception as error:
+                ok, msg = False, f"{type(error).__name__}: {error}"
+            finally:
+                remove_tree(case_temp)
             if ok is None:
                 print("SKIP")
                 skipped.append((rel_name, msg))
@@ -1071,13 +1187,18 @@ def main():
                 print("FAIL")
                 print(f"  {msg}")
                 failed += 1
+    finally:
+        remove_tree(temp_path)
+        remove_tree(scratch_root / "scratch")
 
     print("=" * 60)
     for rel_name, reason in skipped:
         print(f"Skipped {rel_name}: {reason}")
     print(f"Total: {len(cases)} | Passed: {passed} | "
           f"Failed: {failed} | Skipped: {len(skipped)}")
-    if failed > 0:
+    if failed > 0 or passed == 0:
+        if passed == 0 and failed == 0:
+            print("Error: no test cases passed (all selected cases were skipped).")
         sys.exit(1)
     sys.exit(0)
 
