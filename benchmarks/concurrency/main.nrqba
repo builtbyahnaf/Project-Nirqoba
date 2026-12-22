@@ -1,0 +1,187 @@
+import env;
+import list;
+import net;
+import result;
+import string;
+import time;
+
+// Local-only concurrency benchmark for Linux. It measures:
+//   1. loopback TCP echo round-trip latency and streaming throughput
+//   2. async task launch/await concurrency throughput with a deterministic
+//      arithmetic workload per task
+// Arguments after `--` are: tcp_port small_chunk small_rounds bulk_chunk
+// bulk_rounds task_count task_iterations. Metrics are printed as name/value
+// pairs on separate lines for the runner.
+
+void function emit(string name, int64 value) {
+    print(name);
+    print(value);
+}
+
+int function arg_or(int index, int fallback) {
+    var list.List<string_owned> argv = env.args();
+    if (index >= argv.len) {
+        return fallback;
+    }
+    let string text = string.at(&argv, index);
+    let result.Result<int64, int> parsed = string.parse_int(text);
+    switch (parsed) {
+        case Result.Ok(int64 value): { return value as int; }
+        case Result.Err(int code): { return fallback; }
+    }
+    return fallback;
+}
+
+list.List<uint8> function make_payload(int size) {
+    var list.List<uint8> out = list.list_new<uint8>(size);
+    var int i = 0;
+    while (i < size) {
+        list.list_push<uint8>(&out, ((i * 31 + 17) % 251) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+bool function read_exact(borrow mut ptr net.TcpStream stream, int want) {
+    var int got = 0;
+    while (got < want) {
+        let result.Result<list.List<uint8>, net.NetError> piece =
+            (*stream).read(want - got);
+        switch (piece) {
+            case Result.Ok(list.List<uint8> data): {
+                if (data.len == 0) { return false; }
+                got = got + data.len;
+            }
+            case Result.Err(net.NetError e): { return false; }
+        }
+    }
+    return true;
+}
+
+bool function write_and_read(
+    borrow mut ptr net.TcpStream stream,
+    borrow ptr list.List<uint8> payload
+) {
+    let result.Result<int, net.NetError> wrote = (*stream).write(payload);
+    switch (wrote) {
+        case Result.Ok(int count): {
+            if (count != (*payload).len) { return false; }
+        }
+        case Result.Err(net.NetError e): { return false; }
+    }
+    return read_exact(stream, (*payload).len);
+}
+
+int64 function tcp_echo_us(int port, int chunk_size, int rounds) {
+    let result.Result<net.TcpStream, net.NetError> connected =
+        net.TcpStream.connect("127.0.0.1", port, 5000);
+    switch (connected) {
+        case Result.Ok(net.TcpStream stream): {
+            var net.TcpStream s = stream;
+            s.set_read_timeout(10000);
+            s.set_write_timeout(10000);
+            let list.List<uint8> payload = make_payload(chunk_size);
+            let int64 start = time.monotonic_us();
+            var bool ok = true;
+            var int i = 0;
+            while (i < rounds && ok) {
+                if (!write_and_read(&s, &payload)) { ok = false; }
+                i = i + 1;
+            }
+            let int64 elapsed = time.monotonic_us() - start;
+            s.close();
+            if (!ok) { return 0 - 1; }
+            return elapsed;
+        }
+        case Result.Err(net.NetError e): { return 0 - 1; }
+    }
+    return 0 - 1;
+}
+
+async int function task_work(int id, int iterations) {
+    var int acc = id;
+    var int i = 0;
+    while (i < iterations) {
+        acc = acc + ((i * 31 + id) % 97);
+        if (acc > 1000000000) {
+            acc = acc - 1000000000;
+        }
+        i = i + 1;
+    }
+    return acc;
+}
+
+int64 function task_workload_us(
+    int task_count,
+    int iterations,
+    borrow mut ptr int checksum_out
+) {
+    task.configure(4, 2);
+    var int sum = 0;
+    let int64 start = time.monotonic_us();
+    task_scope {
+        var handles = memory.dynamic_array<Task<int>>();
+        var int i = 1;
+        while (i <= task_count) {
+            memory.array_append(handles, launch task_work(i, iterations));
+            i = i + 1;
+        }
+        var int index = 0;
+        while (index < handles.length) {
+            Task<int> h = handles[index];
+            sum = sum + (await h);
+            task.release(h);
+            index = index + 1;
+        }
+    }
+    let int64 elapsed = time.monotonic_us() - start;
+    (*checksum_out) = sum;
+    return elapsed;
+}
+
+int function main() {
+    let int port = arg_or(0, 19300);
+    let int small_chunk = arg_or(1, 64);
+    let int small_rounds = arg_or(2, 500);
+    let int bulk_chunk = arg_or(3, 65536);
+    let int bulk_rounds = arg_or(4, 64);
+    let int task_count = arg_or(5, 1000);
+    let int task_iterations = arg_or(6, 1000);
+    if (port <= 0 || small_rounds <= 0 || bulk_rounds <= 0 ||
+        task_count <= 0 || task_iterations <= 0 ||
+        small_chunk <= 0 || bulk_chunk <= 0) {
+        emit("benchmark_done", 0);
+        return 2;
+    }
+
+    // Unrecorded warm-up connection exercises connect/echo before timing.
+    let int64 warm_us = tcp_echo_us(port, 64, 4);
+    var int64 warm_ok = 0;
+    if (warm_us >= 0) { warm_ok = 1; }
+    emit("warm_ok", warm_ok);
+
+    let int64 tcp_small_us = tcp_echo_us(port, small_chunk, small_rounds);
+    let int64 tcp_bulk_us = tcp_echo_us(port, bulk_chunk, bulk_rounds);
+
+    var int checksum = 0;
+    let int64 tasks_us = task_workload_us(task_count, task_iterations, &checksum);
+    let int active_after = task.active_count();
+    let int completed_after = task.completed_count();
+
+    emit("tcp_small_total_us", tcp_small_us);
+    emit("tcp_bulk_total_us", tcp_bulk_us);
+    emit("tcp_bulk_bytes", (bulk_chunk * bulk_rounds) as int64);
+    emit("tasks_total_us", tasks_us);
+    emit("tasks_count", task_count);
+    emit("tasks_iterations", task_iterations);
+    emit("tasks_checksum", checksum);
+    emit("tasks_active_after", active_after);
+    emit("tasks_completed", completed_after);
+    emit("benchmark_done", 1);
+
+    if (tcp_small_us < 0 || tcp_bulk_us < 0 || tasks_us <= 0 ||
+        active_after != 0 || completed_after < task_count) {
+        return 1;
+    }
+    return 0;
+}

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import socket
 import socketserver
 import ssl
@@ -57,12 +58,14 @@ class ThreadingServer(QuietMixin, socketserver.ThreadingMixIn,
                       socketserver.TCPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 128
 
 
 class QuietSslServer(QuietMixin, socketserver.ThreadingMixIn,
                      socketserver.TCPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 128
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -374,12 +377,21 @@ class Handler(socketserver.StreamRequestHandler):
 
 
 def serve_http(port: int, cert_dir: str | None, mode: str | None):
-    if cert_dir is None:
-        server = ThreadingServer(("127.0.0.1", port), Handler)
-    else:
-        server = QuietSslServer(("127.0.0.1", port), Handler)
-        server.socket = ssl_context(cert_dir, mode or "normal").wrap_socket(
-            server.socket, server_side=True)
+    try:
+        if cert_dir is None:
+            server = ThreadingServer(("127.0.0.1", port), Handler)
+        else:
+            server = QuietSslServer(("127.0.0.1", port), Handler)
+            try:
+                server.socket = ssl_context(cert_dir, mode or "normal").wrap_socket(
+                    server.socket, server_side=True)
+            except Exception:
+                server.server_close()
+                raise
+    except OSError as error:
+        raise RuntimeError(
+            f"cannot bind 127.0.0.1:{port}: {error}"
+        ) from error
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server
@@ -397,6 +409,19 @@ def main() -> int:
     parser.add_argument("--old-port", type=int, default=19447)
     parser.add_argument("--tls12-port", type=int, default=19448)
     args = parser.parse_args()
+    stop_event = threading.Event()
+
+    def request_stop(_signum, _frame):
+        stop_event.set()
+
+    for signal_name in ("SIGTERM", "SIGINT"):
+        signal_value = getattr(signal, signal_name, None)
+        if signal_value is not None:
+            try:
+                signal.signal(signal_value, request_stop)
+            except (ValueError, OSError):
+                pass
+
     servers = []
     try:
         servers.append(serve_http(args.http_port, None, None))
@@ -407,17 +432,27 @@ def main() -> int:
                                   "untrusted"))
         servers.append(serve_http(args.old_port, args.cert_dir, "old"))
         servers.append(serve_http(args.tls12_port, args.cert_dir, "tls12"))
+        ready_parent = os.path.dirname(os.path.abspath(args.ready_file))
+        if ready_parent:
+            os.makedirs(ready_parent, exist_ok=True)
         with open(args.ready_file, "w", encoding="ascii") as handle:
             handle.write("ready\n")
-        while True:
-            time.sleep(3600)
-    except Exception:
+        while not stop_event.wait(1.0):
+            pass
+    finally:
         for server in servers:
+            try:
+                server.shutdown()
+            except Exception:
+                pass
             try:
                 server.server_close()
             except Exception:
                 pass
-        raise
+        try:
+            os.unlink(args.ready_file)
+        except OSError:
+            pass
     return 0
 
 

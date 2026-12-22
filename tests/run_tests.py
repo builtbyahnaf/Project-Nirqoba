@@ -9,11 +9,66 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
+
+
+# Per-case wall-clock limit. Set by `case_timeout` around each case so every
+# command, server wait, and PGO stage in that case shares one deadline instead
+# of each subprocess being allowed to hang forever.
+_CASE_TIMEOUT = None
+_CASE_DEADLINE = None
+
+
+class CaseTimeoutError(RuntimeError):
+    """Raised when a case exceeds its configured per-case time limit."""
+
+
+@contextmanager
+def case_timeout(seconds):
+    global _CASE_TIMEOUT, _CASE_DEADLINE
+    previous = (_CASE_TIMEOUT, _CASE_DEADLINE)
+    _CASE_TIMEOUT = seconds if seconds and seconds > 0 else None
+    _CASE_DEADLINE = (
+        time.monotonic() + _CASE_TIMEOUT if _CASE_TIMEOUT is not None else None
+    )
+    try:
+        yield
+    finally:
+        _CASE_TIMEOUT, _CASE_DEADLINE = previous
+
+
+def _kill_process_tree(proc):
+    """Kills a timed-out child and, on POSIX, anything it spawned."""
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        except Exception:
+            pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
 
 
 def run_command(cmd, cwd=None, stdin_text=None, env_overrides=None):
@@ -29,18 +84,52 @@ def run_command(cmd, cwd=None, stdin_text=None, env_overrides=None):
                 env.pop(key, None)
             else:
                 env[key] = str(value)
-    proc = subprocess.run(
-        cmd,
+
+    timeout = None
+    if _CASE_DEADLINE is not None:
+        timeout = _CASE_DEADLINE - time.monotonic()
+        if timeout <= 0:
+            raise CaseTimeoutError(
+                f"case exceeded its {_CASE_TIMEOUT:g}s per-case timeout before "
+                f"running: {' '.join(str(part) for part in cmd)}"
+            )
+
+    popen_kwargs = {}
+    if sys.platform != "win32":
+        # Put each command in its own process group so a timeout kills the
+        # compiler's child program too instead of leaving it running.
+        popen_kwargs["start_new_session"] = True
+    proc = subprocess.Popen(
+        [str(part) for part in cmd],
         cwd=cwd,
-        input=stdin_text,
+        stdin=subprocess.PIPE if stdin_text is not None else None,
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
+        **popen_kwargs,
     )
-    return proc.returncode, proc.stdout, proc.stderr
+    try:
+        out, err = proc.communicate(input=stdin_text, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        _kill_process_tree(proc)
+        try:
+            out, err = proc.communicate(timeout=5)
+        except (subprocess.TimeoutExpired, ValueError, OSError):
+            out = exc.stdout if isinstance(exc.stdout, str) else ""
+            err = exc.stderr if isinstance(exc.stderr, str) else ""
+        detail = ""
+        if out.strip():
+            detail += f"\nPartial stdout:\n{out[-1000:]}"
+        if err.strip():
+            detail += f"\nPartial stderr:\n{err[-1000:]}"
+        raise CaseTimeoutError(
+            f"command timed out after {_CASE_TIMEOUT:g}s (per-case limit): "
+            f"{' '.join(str(part) for part in cmd)}{detail}"
+        ) from None
+    return proc.returncode, out, err
 
 
 def vulkan_driver_available():
@@ -237,12 +326,26 @@ def check_coff_header(obj_path):
         return False, f"Expected 0x64 0x86, got {header.hex()}"
 
 
+def as_needle_list(value):
+    """Normalizes a string or list expectation into a list of substrings.
+
+    Some specs spell a single expectation as a string and others as a list.
+    Iterating a bare string would silently test each character instead of the
+    whole diagnostic, so both spellings are accepted explicitly.
+    """
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return list(value)
+
+
 def platform_entries(spec, key):
     """Returns a list expectation plus any entry targeted at this platform."""
-    entries = list(spec.get(key, []) or [])
+    entries = as_needle_list(spec.get(key))
     by_platform = spec.get(key + "_by_platform")
     if isinstance(by_platform, dict):
-        entries.extend(by_platform.get(sys.platform, []) or [])
+        entries.extend(as_needle_list(by_platform.get(sys.platform)))
     return entries
 
 
@@ -265,13 +368,13 @@ def check_outputs(spec, out, err, stage):
             return False, f"{stage}: stdout unexpectedly contains '{needle}'.\nGot:\n{out}"
 
     if spec.get("expect_stderr_contains") is not None:
-        needle = spec["expect_stderr_contains"]
-        if needle not in err:
-            return False, f"{stage}: stderr does not contain '{needle}'.\nGot:\n{err}"
+        for needle in as_needle_list(spec["expect_stderr_contains"]):
+            if needle not in err:
+                return False, f"{stage}: stderr does not contain '{needle}'.\nGot:\n{err}"
 
     # A report is only meaningful if it says a thing *and* does not say another:
     # the negative side of a classifier needs the absence to be asserted too.
-    for needle in spec.get("expect_stderr_not_contains", []):
+    for needle in as_needle_list(spec.get("expect_stderr_not_contains", [])):
         if needle in err:
             return False, f"{stage}: stderr unexpectedly contains '{needle}'.\nGot:\n{err}"
 
@@ -435,15 +538,37 @@ def run_pgo_sample(case_dir, source_file, compiler_exe, temp_dir, spec):
 def _stop_servers(servers):
     for process, _marker in servers:
         if process.poll() is None:
-            process.terminate()
+            if sys.platform == "win32":
+                process.terminate()
+            else:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except (ProcessLookupError, PermissionError, OSError):
+                    try:
+                        process.terminate()
+                    except OSError:
+                        pass
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                process.kill()
+                _kill_process_tree(process)
                 try:
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     pass
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        if process.poll() is None:
+            # The process ignored termination; last-resort tree kill.
+            _kill_process_tree(process)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
     for _process, marker in servers:
         try:
             marker.unlink()
@@ -466,6 +591,10 @@ def _start_servers(case_dir, temp_dir, spec):
         if not command:
             continue
         marker = temp_dir / f"server_ready_{index}.txt"
+        try:
+            marker.unlink()
+        except OSError:
+            pass
         resolved = []
         for token in command:
             if token == "{python}":
@@ -475,6 +604,9 @@ def _start_servers(case_dir, temp_dir, spec):
                 expanded = expanded.replace("{case}", str(case_dir.resolve()))
                 expanded = expanded.replace("{ready_file}", str(marker))
                 resolved.append(expanded)
+        popen_kwargs = {}
+        if sys.platform != "win32":
+            popen_kwargs["start_new_session"] = True
         process = subprocess.Popen(
             resolved,
             cwd=str(case_dir),
@@ -483,9 +615,12 @@ def _start_servers(case_dir, temp_dir, spec):
             text=True,
             encoding="utf-8",
             errors="replace",
+            **popen_kwargs,
         )
         servers.append((process, marker))
         deadline = time.monotonic() + 20.0
+        if _CASE_DEADLINE is not None:
+            deadline = min(deadline, _CASE_DEADLINE)
         ready = False
         while time.monotonic() < deadline:
             if marker.exists():
@@ -501,10 +636,15 @@ def _start_servers(case_dir, temp_dir, spec):
                 )
             time.sleep(0.05)
         if not ready:
+            if _CASE_DEADLINE is not None and time.monotonic() >= _CASE_DEADLINE:
+                reason = (
+                    f"case exceeded its {_CASE_TIMEOUT:g}s per-case timeout "
+                    "while waiting for local server"
+                )
+            else:
+                reason = "did not become ready"
             _stop_servers(servers)
-            raise RuntimeError(
-                f"local server '{' '.join(resolved)}' did not become ready"
-            )
+            raise RuntimeError(f"local server '{' '.join(resolved)}' {reason}")
     return servers
 
 
@@ -519,10 +659,10 @@ def run_case(case_dir, compiler_exe, temp_dir):
     if allowed_platforms is not None and sys.platform not in allowed_platforms:
         return None, f"skipped: fixture targets {allowed_platforms}, host is {sys.platform}"
 
-    if "{version}" in json.dumps(spec):
-        spec = expand_version_tokens(spec, compiler_runtime_version(compiler_exe))
     servers = []
     try:
+        if "{version}" in json.dumps(spec):
+            spec = expand_version_tokens(spec, compiler_runtime_version(compiler_exe))
         servers = _start_servers(case_dir, temp_dir, spec)
         return run_case_with_spec(case_dir, compiler_exe, temp_dir, spec)
     except RuntimeError as error:
@@ -548,6 +688,7 @@ def run_case_with_spec(case_dir, compiler_exe, temp_dir, spec):
     expected_exit = spec.get("expect_exit", 0)
     expected_stdout = spec.get("expect_stdout", None)
     expected_stderr_contains = spec.get("expect_stderr_contains", None)
+    expected_stderr_not_contains = as_needle_list(spec.get("expect_stderr_not_contains"))
     expected_stdout_contains = platform_entries(spec, "expect_stdout_contains")
     expected_stdout_not_contains = platform_entries(spec, "expect_stdout_not_contains")
     source_file = case_dir / "main.nrqba"
@@ -648,9 +789,12 @@ def run_case_with_spec(case_dir, compiler_exe, temp_dir, spec):
             return False, f"Stdout unexpectedly contains '{needle}'.\nGot:\n{out}"
 
     if expected_stderr_contains is not None:
-        for needle in expected_stderr_contains:
+        for needle in as_needle_list(expected_stderr_contains):
             if needle not in err:
                 return False, f"Stderr does not contain '{needle}'.\nGot:\n{err}"
+    for needle in expected_stderr_not_contains:
+        if needle in err:
+            return False, f"Stderr unexpectedly contains '{needle}'.\nGot:\n{err}"
 
     # Special check for MLIR proof
     expect_mlir = case_dir / "expect.mlir"
@@ -794,7 +938,23 @@ def main():
     parser.add_argument("--configuration", default="RelWithDebInfo", help="Build configuration")
     parser.add_argument("--skip-memory-model", action="store_true",
                         help="Run only tests/integration, not tests/memory_model")
+    parser.add_argument("--filter", metavar="REGEX", default=None,
+                        help="Only run cases whose relative path matches this "
+                             "regular expression (Python re.search). Applied "
+                             "deterministically after discovery.")
+    parser.add_argument("--timeout", type=float, default=120.0, metavar="SECONDS",
+                        help="Per-case timeout in seconds; a case that exceeds it "
+                             "fails (default: 120). Use 0 to disable.")
     args = parser.parse_args()
+
+    if args.timeout < 0:
+        parser.error("--timeout must be zero or positive")
+    filter_pattern = None
+    if args.filter is not None:
+        try:
+            filter_pattern = re.compile(args.filter)
+        except re.error as error:
+            parser.error(f"invalid --filter regular expression: {error}")
 
     compiler_exe = Path(args.compiler).resolve()
     if not compiler_exe.exists():
@@ -814,7 +974,8 @@ def main():
     # relying on leftovers from an earlier local run.
     scratch_root = repo_root / "build" / "tmp-969"
     scratch_root.mkdir(parents=True, exist_ok=True)
-    for leftover in (scratch_root / "scratch", scratch_root / "handle.txt"):
+    for leftover in (scratch_root / "scratch", scratch_root / "handle.txt",
+                     scratch_root / "absent.txt"):
         if leftover.is_dir():
             shutil.rmtree(leftover, ignore_errors=True)
         elif leftover.exists():
@@ -831,15 +992,25 @@ def main():
     if memory_model_dir.exists() and not args.skip_memory_model:
         case_roots.append((memory_model_dir, "memory_model/"))
 
-    cases = []
+    all_cases = []
     for root, prefix in case_roots:
-        cases.extend(
-            (case, prefix + str(case.relative_to(root)))
+        all_cases.extend(
+            (case, prefix + case.relative_to(root).as_posix())
             for case in sorted(root.glob("**/*"))
             if case.is_dir() and (case / "expect.json").exists()
         )
 
-    print(f"Discovered {len(cases)} integration and memory-model cases.")
+    if filter_pattern is not None:
+        cases = [
+            (case, rel_name)
+            for case, rel_name in all_cases
+            if filter_pattern.search(rel_name)
+        ]
+        print(f"Selected {len(cases)} of {len(all_cases)} cases matching "
+              f"'{args.filter}'.")
+    else:
+        cases = all_cases
+        print(f"Discovered {len(cases)} integration and memory-model cases.")
     passed = 0
     failed = 0
     skipped = []
@@ -852,7 +1023,8 @@ def main():
             case_temp = temp_path / rel_name
             case_temp.mkdir(parents=True, exist_ok=True)
             print(f"Testing {rel_name}... ", end="", flush=True)
-            ok, msg = run_case(case, compiler_exe, case_temp)
+            with case_timeout(args.timeout):
+                ok, msg = run_case(case, compiler_exe, case_temp)
             if ok is None:
                 print("SKIP")
                 skipped.append((rel_name, msg))

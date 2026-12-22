@@ -23,6 +23,17 @@ ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[1]
 
 
+def default_compiler() -> Path:
+    """Return the conventional compiler path for the host platform."""
+    if sys.platform == "win32":
+        return REPO / "build" / "msvc-dev" / "bin" / "nirqoba.exe"
+    for build in ("linux-dev", "linux-release", "linux-merge"):
+        candidate = REPO / "build" / build / "bin" / "nirqoba"
+        if candidate.exists():
+            return candidate
+    return REPO / "build" / "linux-dev" / "bin" / "nirqoba"
+
+
 def parse_metrics(lines: list[str]) -> dict[str, int]:
     metrics: dict[str, int] = {}
     index = 0
@@ -80,12 +91,18 @@ def us_to_ms(value: int) -> float | None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        description="Run the local-only loopback networking benchmark."
+    )
     parser.add_argument(
         "--compiler",
-        default=str(REPO / "build" / "msvc-dev" / "bin" / "nirqoba.exe"),
+        default=str(default_compiler()),
+        help="Compiler path (default: build/msvc-dev/bin/nirqoba.exe on "
+             "Windows, build/linux-dev/bin/nirqoba on Linux)",
     )
     parser.add_argument("--out", default=str(ROOT / "results.json"))
+    parser.add_argument("--timeout", type=float, default=300.0,
+                        help="Build/run timeout in seconds (default: 300)")
     args = parser.parse_args()
 
     compiler = Path(args.compiler)
@@ -152,15 +169,20 @@ def main() -> int:
                 "--out-dir",
                 str(out_dir),
             ]
-            completed = subprocess.run(
-                command,
-                cwd=str(REPO),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=300,
-            )
+            try:
+                completed = subprocess.run(
+                    command,
+                    cwd=str(REPO),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=args.timeout,
+                )
+            except subprocess.TimeoutExpired:
+                print(f"benchmark timed out after {args.timeout:g}s",
+                      file=sys.stderr)
+                return 1
         finally:
             stop_process(raw_server)
             stop_process(web_server)
@@ -234,7 +256,7 @@ def main() -> int:
         if compiler.is_relative_to(REPO)
         else str(compiler),
         "compiler_version": compiler_version,
-        "configuration": "RelWithDebInfo (build/msvc-dev, default compiler optimization for run)",
+        "configuration": f"default compiler optimization for run ({compiler.parent.parent.name})",
         "platform": sys.platform,
         "system": platform.system(),
         "release": platform.release(),
