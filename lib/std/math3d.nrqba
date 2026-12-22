@@ -65,7 +65,7 @@ public float function vec3_length_sq(Vec3 v) {
 }
 
 public float function vec3_length(Vec3 v) {
-    return math.sqrtf(vec3_length_sq(v));
+    return sqrtf(vec3_length_sq(v));
 }
 
 public Vec3 function vec3_normalize(Vec3 v) {
@@ -109,7 +109,7 @@ public Vec4 function vec4_scale(Vec4 v, float s) {
 }
 
 public float function vec4_length(Vec4 v) {
-    return math.sqrtf(vec4_dot(v, v));
+    return sqrtf(vec4_dot(v, v));
 }
 
 public Vec4 function vec4_normalize(Vec4 v) {
@@ -216,8 +216,8 @@ public Mat4 function mat4_scale(Vec3 s) {
     return m;
 }
 public Mat4 function mat4_rotate_x(float radians) {
-    let float c = math.cosf(radians);
-    let float s = math.sinf(radians);
+    let float c = cosf(radians);
+    let float s = sinf(radians);
     var Mat4 m = mat4_identity();
     m.data[5] = c;
     m.data[6] = s;
@@ -227,8 +227,8 @@ public Mat4 function mat4_rotate_x(float radians) {
 }
 
 public Mat4 function mat4_rotate_y(float radians) {
-    let float c = math.cosf(radians);
-    let float s = math.sinf(radians);
+    let float c = cosf(radians);
+    let float s = sinf(radians);
     var Mat4 m = mat4_identity();
     m.data[0] = c;
     m.data[2] = (0.0 as float) - s;
@@ -238,8 +238,8 @@ public Mat4 function mat4_rotate_y(float radians) {
 }
 
 public Mat4 function mat4_rotate_z(float radians) {
-    let float c = math.cosf(radians);
-    let float s = math.sinf(radians);
+    let float c = cosf(radians);
+    let float s = sinf(radians);
     var Mat4 m = mat4_identity();
     m.data[0] = c;
     m.data[1] = s;
@@ -249,8 +249,8 @@ public Mat4 function mat4_rotate_z(float radians) {
 }
 public Mat4 function mat4_rotate_axis(Vec3 axis, float radians) {
     let Vec3 a = vec3_normalize(axis);
-    let float c = math.cosf(radians);
-    let float s = math.sinf(radians);
+    let float c = cosf(radians);
+    let float s = sinf(radians);
     let float t = (1.0 as float) - c;
     var Mat4 m = mat4_identity();
     m.data[0] = t * a.x * a.x + c;
@@ -268,7 +268,7 @@ public Mat4 function mat4_rotate_axis(Vec3 axis, float radians) {
 // Y axis is inverted (Y-down NDC) and depth maps [near_z, far_z] -> [0.0, 1.0].
 public Mat4 function perspective_vk(float fov_rad, float aspect, float near_z, float far_z) {
     let float half_fov = fov_rad * (0.5 as float);
-    let float f = (1.0 as float) / math.tanf(half_fov);
+    let float f = (1.0 as float) / tanf(half_fov);
     let float inv_range = (1.0 as float) / (near_z - far_z);
     var Mat4 m = mat4_zero();
     m.data[0] = f / aspect;
