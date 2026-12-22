@@ -296,18 +296,18 @@ public class PixelBuffer {
         if (hwnd == nullptr) {
             return 0 as int32;
         }
-        let types.HDC hdc = user32.GetDC(hwnd);
+        let types.HDC hdc = GetDC(hwnd);
         if (hdc == nullptr) {
             return 0 as int32;
         }
-        var types.BITMAPINFO bmi = types.BITMAPINFO {
-            bmiHeader: types.BITMAPINFOHEADER {
+        var types.BITMAPINFO bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
                 biSize: sizeof(types.BITMAPINFOHEADER) as types.DWORD,
                 biWidth: self.w as types.LONG,
                 biHeight: ((0 as int32) - self.h) as types.LONG,
                 biPlanes: 1 as types.WORD,
                 biBitCount: 32 as types.WORD,
-                biCompression: types.BI_RGB,
+                biCompression: BI_RGB,
                 biSizeImage: 0 as types.DWORD,
                 biXPelsPerMeter: 0 as types.LONG,
                 biYPelsPerMeter: 0 as types.LONG,
@@ -316,7 +316,7 @@ public class PixelBuffer {
             },
             bmiColors: 0 as types.DWORD
         };
-        let int32 lines = gdi32.SetDIBitsToDevice(
+        let int32 lines = SetDIBitsToDevice(
             hdc,
             0 as int32,
             0 as int32,
@@ -328,9 +328,9 @@ public class PixelBuffer {
             self.h as types.UINT,
             &self.pixels[0],
             &bmi,
-            types.DIB_RGB_COLORS
+            DIB_RGB_COLORS
         );
-        user32.ReleaseDC(hwnd, hdc);
+        ReleaseDC(hwnd, hdc);
         return lines;
     }
 
@@ -347,19 +347,19 @@ public class PixelBuffer {
         if (hwnd == nullptr || dest_w <= (0 as int32) || dest_h <= (0 as int32)) {
             return 0 as int32;
         }
-        let types.HDC hdc = user32.GetDC(hwnd);
+        let types.HDC hdc = GetDC(hwnd);
         if (hdc == nullptr) {
             return 0 as int32;
         }
-        gdi32.SetStretchBltMode(hdc, types.COLORONCOLOR);
-        var types.BITMAPINFO bmi = types.BITMAPINFO {
-            bmiHeader: types.BITMAPINFOHEADER {
+        SetStretchBltMode(hdc, COLORONCOLOR);
+        var types.BITMAPINFO bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
                 biSize: sizeof(types.BITMAPINFOHEADER) as types.DWORD,
                 biWidth: self.w as types.LONG,
                 biHeight: ((0 as int32) - self.h) as types.LONG,
                 biPlanes: 1 as types.WORD,
                 biBitCount: 32 as types.WORD,
-                biCompression: types.BI_RGB,
+                biCompression: BI_RGB,
                 biSizeImage: 0 as types.DWORD,
                 biXPelsPerMeter: 0 as types.LONG,
                 biYPelsPerMeter: 0 as types.LONG,
@@ -368,7 +368,7 @@ public class PixelBuffer {
             },
             bmiColors: 0 as types.DWORD
         };
-        let int32 lines = gdi32.StretchDIBits(
+        let int32 lines = StretchDIBits(
             hdc,
             dest_x,
             dest_y,
@@ -380,10 +380,10 @@ public class PixelBuffer {
             self.h,
             &self.pixels[0],
             &bmi,
-            types.DIB_RGB_COLORS,
-            types.SRCCOPY
+            DIB_RGB_COLORS,
+            SRCCOPY
         );
-        user32.ReleaseDC(hwnd, hdc);
+        ReleaseDC(hwnd, hdc);
         return lines;
     }
 
@@ -394,7 +394,7 @@ public class PixelBuffer {
         if (hwnd == nullptr) {
             return 0 as int32;
         }
-        var types.RECT rect = types.RECT {
+        var types.RECT rect = RECT {
             left: 0 as types.LONG,
             top: 0 as types.LONG,
             right: 0 as types.LONG,
@@ -402,7 +402,7 @@ public class PixelBuffer {
         };
         var int32 dst_w = self.w;
         var int32 dst_h = self.h;
-        if (user32.GetClientRect(hwnd, &rect) != (0 as types.BOOL)) {
+        if (GetClientRect(hwnd, &rect) != (0 as types.BOOL)) {
             dst_w = (rect.right - rect.left) as int32;
             dst_h = (rect.bottom - rect.top) as int32;
             if (dst_w <= (0 as int32) || dst_h <= (0 as int32)) {
