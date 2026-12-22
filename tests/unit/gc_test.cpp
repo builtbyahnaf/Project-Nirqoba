@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "nirqoba/runtime/gc_inline.h"
 #include "nirqoba/runtime/gc.h"
 #include "nirqoba/runtime/allocator.h"
 #include "nirqoba/runtime/cache_line.h"
@@ -719,7 +720,7 @@ TEST(GcTest, BumpRegionsAlignMixedObjectSizesAndReclaimEmptyPages) {
     const size_t size = (index % 7 == 0) ? 4097 : 1 + (index * 13) % 257;
     void* object = nrq_gc_allocate(size, nullptr);
     ASSERT_NE(object, nullptr);
-    ASSERT_EQ(reinterpret_cast<uintptr_t>(object) % alignof(std::max_align_t),
+    ASSERT_EQ(reinterpret_cast<uintptr_t>(object) % NRQ_GC_INLINE_SPAN_ALIGNMENT,
               uintptr_t{0});
   }
   ASSERT_EQ(nrq_gc_get_live_objects(), baseline + kObjectCount);

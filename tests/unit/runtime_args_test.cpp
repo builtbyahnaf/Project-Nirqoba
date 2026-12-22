@@ -9,9 +9,11 @@
 using namespace nirq;
 using namespace std;
 
+#if defined(_WIN32)
 // Windows-only test hook implemented in runtime/src/args_windows.cpp:
 // parses an explicit UTF-16 command line with the same rules as startup.
 extern "C" NrqStringArray* nrq_args_build_wide(const wchar_t* command_line);
+#endif
 
 TEST(RuntimeArgsTest, EmptyArgumentsUseTheProcessDescriptor) {
   NrqStringArray* array = nrq_args_build(0, nullptr);
@@ -46,6 +48,7 @@ TEST(RuntimeArgsTest, RebuildingRefreshesTheSameDescriptor) {
   ASSERT_EQ(string(nrq_args_get(second_array, 1)), string("three"));
 }
 
+#if defined(_WIN32)
 TEST(RuntimeArgsTest, UnicodeCommandLinePreservesQuotingAndText) {
   const wchar_t* line =
       L"\"C:\\Program Files\\app.exe\" \"two words\" \"quote\\\"inside\" "
@@ -73,6 +76,7 @@ TEST(RuntimeArgsTest, CommandLineWithoutArgumentsReportsEmptyArray) {
   NrqStringArray* empty = nrq_args_build_wide(L"");
   ASSERT_EQ(nrq_args_length(empty), int64_t{0});
 }
+#endif  // defined(_WIN32)
 
 TEST(RuntimeArgsTest, StringLengthHandlesNullAndText) {
   ASSERT_EQ(nrq_strlen(nullptr), int64_t{0});

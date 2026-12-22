@@ -1,37 +1,27 @@
 #include "test_harness.h"
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-
 #include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <thread>
 #include <vector>
 
 #include "nirqoba/runtime/allocator.h"
 
 TEST(MappingTest, ConcurrentSizeQueriesRemainSafeDuringUnmap) {
-  wchar_t directory[MAX_PATH]{};
-  ASSERT_TRUE(GetTempPathW(MAX_PATH, directory) != 0);
-  wchar_t path[MAX_PATH]{};
-  ASSERT_TRUE(GetTempFileNameW(directory, L"nrq", 0, path) != 0);
-  HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                            CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
-  ASSERT_NE(file, INVALID_HANDLE_VALUE);
+  namespace fs = std::filesystem;
+  const fs::path path =
+      fs::temp_directory_path() / "nrq_mapping_unit_file.bin";
   constexpr char contents[] = "map";
-  DWORD written = 0;
-  const BOOL write_succeeded = WriteFile(file, contents, sizeof(contents),
-                                         &written, nullptr);
-  CloseHandle(file);
-  ASSERT_TRUE(write_succeeded != 0);
-  ASSERT_EQ(written, static_cast<DWORD>(sizeof(contents)));
+  {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.good());
+    out.write(contents, sizeof(contents));
+  }
 
-  const int path_bytes = WideCharToMultiByte(CP_UTF8, 0, path, -1, nullptr, 0,
-                                              nullptr, nullptr);
-  ASSERT_TRUE(path_bytes > 1);
-  std::vector<char> utf8_path(static_cast<size_t>(path_bytes));
-  ASSERT_TRUE(WideCharToMultiByte(CP_UTF8, 0, path, -1, utf8_path.data(),
-                                  path_bytes, nullptr, nullptr) != 0);
-  void* mapping = nrq_memory_map_file(utf8_path.data(), 0);
+  const std::string utf8_path = path.string();
+  void* mapping = nrq_memory_map_file(utf8_path.c_str(), 0);
   ASSERT_NE(mapping, nullptr);
   ASSERT_EQ(nrq_memory_mapping_size(mapping),
             static_cast<uint64_t>(sizeof(contents)));
@@ -60,5 +50,7 @@ TEST(MappingTest, ConcurrentSizeQueriesRemainSafeDuringUnmap) {
   ASSERT_EQ(invalid_sizes.load(), 0);
   ASSERT_EQ(nrq_memory_mapping_size(mapping), uint64_t{0});
   ASSERT_EQ(nrq_memory_unmap_file(mapping), int32_t{0});
-  ASSERT_TRUE(DeleteFileW(path) != 0);
+  std::error_code ec;
+  fs::remove(path, ec);
+  ASSERT_FALSE(ec);
 }

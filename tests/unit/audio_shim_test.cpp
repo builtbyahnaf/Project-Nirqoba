@@ -45,8 +45,8 @@ bool write_sine_wav(const std::filesystem::path& path, double freq_hz,
     const int16_t pcm = static_cast<int16_t>(s * 16000.0);
     put16(44 + i * 2, static_cast<uint16_t>(pcm));
   }
-  FILE* fp = nullptr;
-  if (fopen_s(&fp, path.string().c_str(), "wb") != 0 || fp == nullptr) {
+  FILE* fp = std::fopen(path.string().c_str(), "wb");
+  if (fp == nullptr) {
     return false;
   }
   const size_t n = std::fwrite(wav.data(), 1, wav.size(), fp);

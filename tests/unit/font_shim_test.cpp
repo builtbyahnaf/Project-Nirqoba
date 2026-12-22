@@ -11,9 +11,17 @@ namespace {
 
 std::string find_system_ttf() {
   const char* candidates[] = {
+#if defined(_WIN32)
       "C:\\Windows\\Fonts\\consola.ttf",
       "C:\\Windows\\Fonts\\arial.ttf",
       "C:\\Windows\\Fonts\\lucon.ttf",
+#else
+      "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+      "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+      "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+      "/usr/share/fonts/truetype/inter-zorin-os/Inter-Regular.ttf",
+      "/usr/share/fonts/truetype/springald-zorin-os/Springald-Regular.ttf",
+#endif
   };
   for (const char* path : candidates) {
     std::error_code ec;

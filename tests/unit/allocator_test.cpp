@@ -10,8 +10,9 @@
 #include <mutex>
 #include <thread>
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,25 @@
 using namespace std;
 
 namespace {
+
+void* test_aligned_malloc(size_t bytes, size_t alignment) {
+  alignment = std::max(alignment, sizeof(void*));
+#if defined(_WIN32)
+  return _aligned_malloc(bytes, alignment);
+#else
+  void* pointer = nullptr;
+  if (posix_memalign(&pointer, alignment, bytes) != 0) return nullptr;
+  return pointer;
+#endif
+}
+
+void test_aligned_free(void* pointer) {
+#if defined(_WIN32)
+  _aligned_free(pointer);
+#else
+  std::free(pointer);
+#endif
+}
 
 struct CustomAllocatorState {
   size_t last_bytes = 0;
@@ -61,15 +81,15 @@ void* blocking_allocate(void* context, size_t bytes, size_t alignment) {
     state->condition.notify_all();
     state->condition.wait(lock, [&] { return state->release; });
   }
-  return _aligned_malloc(bytes, std::max(alignment, sizeof(void*)));
+  return test_aligned_malloc(bytes, std::max(alignment, sizeof(void*)));
 }
 
 void blocking_deallocate(void*, void* pointer, size_t, size_t) {
-  _aligned_free(pointer);
+  test_aligned_free(pointer);
 }
 
 void* blocking_deallocate_allocate(void*, size_t bytes, size_t alignment) {
-  return _aligned_malloc(bytes, std::max(alignment, sizeof(void*)));
+  return test_aligned_malloc(bytes, std::max(alignment, sizeof(void*)));
 }
 
 void blocking_deallocate_wait(void* context, void* pointer, size_t bytes, size_t) {
@@ -85,7 +105,7 @@ void blocking_deallocate_wait(void* context, void* pointer, size_t bytes, size_t
     state->condition.notify_all();
     state->condition.wait(lock, [&] { return state->release; });
   }
-  _aligned_free(pointer);
+  test_aligned_free(pointer);
 }
 
 void* blocking_reallocate_allocate(void* context, size_t bytes,
@@ -99,11 +119,11 @@ void* blocking_reallocate_allocate(void* context, size_t bytes,
       state->condition.wait(lock, [&] { return state->release; });
     }
   }
-  return _aligned_malloc(bytes, std::max(alignment, sizeof(void*)));
+  return test_aligned_malloc(bytes, std::max(alignment, sizeof(void*)));
 }
 
 void blocking_reallocate_deallocate(void*, void* pointer, size_t, size_t) {
-  _aligned_free(pointer);
+  test_aligned_free(pointer);
 }
 
 void* custom_allocate(void* context, size_t bytes, size_t alignment) {
@@ -112,7 +132,7 @@ void* custom_allocate(void* context, size_t bytes, size_t alignment) {
   state->last_bytes = bytes;
   state->last_alignment = alignment;
   ++state->allocations;
-  return _aligned_malloc(bytes, std::max(alignment, sizeof(void*)));
+  return test_aligned_malloc(bytes, std::max(alignment, sizeof(void*)));
 }
 
 void custom_deallocate(void* context, void* pointer, size_t bytes,
@@ -121,7 +141,7 @@ void custom_deallocate(void* context, void* pointer, size_t bytes,
   state->last_bytes = bytes;
   state->last_alignment = alignment;
   ++state->deallocations;
-  _aligned_free(pointer);
+  test_aligned_free(pointer);
 }
 
 void custom_destroy(void* context) {
@@ -143,14 +163,14 @@ void* recycled_address_allocate(void* context, size_t bytes,
                                 size_t alignment) {
   auto* state = static_cast<RecycledAddressState*>(context);
   if (bytes == 64 || bytes == 256) return state->shared;
-  return _aligned_malloc(bytes, std::max(alignment, sizeof(void*)));
+  return test_aligned_malloc(bytes, std::max(alignment, sizeof(void*)));
 }
 
 void recycled_address_deallocate(void* context, void* pointer, size_t,
                                  size_t) {
   auto* state = static_cast<RecycledAddressState*>(context);
   if (pointer != state->shared) {
-    _aligned_free(pointer);
+    test_aligned_free(pointer);
     {
       std::lock_guard<std::mutex> lock(state->mutex);
       state->grow_deallocated = true;
@@ -395,7 +415,7 @@ TEST(AllocatorTest, ReallocationDoesNotHoldTheGlobalAllocatorRegistryLock) {
 
 TEST(AllocatorTest, ReallocationWaitsForARecycledAddressThatIsStillRetiring) {
   RecycledAddressState state;
-  void* shared = _aligned_malloc(4096, 64);
+  void* shared = test_aligned_malloc(4096, 64);
   ASSERT_NE(shared, nullptr);
   state.shared = shared;
   const NrqCustomAllocatorVTable callbacks{
@@ -439,7 +459,7 @@ TEST(AllocatorTest, ReallocationWaitsForARecycledAddressThatIsStillRetiring) {
   nrq_memory_deallocate_checked(shared);
   ASSERT_EQ(nrq_allocator_destroy(retiring_allocator), int32_t{1});
   ASSERT_EQ(nrq_allocator_destroy(growing_allocator), int32_t{1});
-  _aligned_free(shared);
+  test_aligned_free(shared);
 }
 
 TEST(AllocatorTest, AllocatorStatisticsDoNotHoldTheGlobalRegistryLock) {
@@ -996,24 +1016,16 @@ TEST(AllocatorTest, DefaultRegistrySupportsCrossThreadBulkOwnership) {
 }
 
 TEST(AllocatorTest, FileMappingsReportSizeAndUnmapDeterministically) {
-  wchar_t directory[MAX_PATH]{};
-  ASSERT_TRUE(GetTempPathW(MAX_PATH, directory) != 0);
-  wchar_t path[MAX_PATH]{};
-  ASSERT_TRUE(GetTempFileNameW(directory, L"nrq", 0, path) != 0);
-  HANDLE file = CreateFileW(path, GENERIC_WRITE | GENERIC_READ, 0, nullptr,
-      CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
-  ASSERT_NE(file, INVALID_HANDLE_VALUE);
+  namespace fs = std::filesystem;
+  const fs::path path =
+      fs::temp_directory_path() / "nrq_allocator_mapping_unit.bin";
   const unsigned char original[] = {1, 2, 3, 4};
-  DWORD written = 0;
-  ASSERT_TRUE(WriteFile(file, original, sizeof(original), &written, nullptr));
-  ASSERT_EQ(written, static_cast<DWORD>(sizeof(original)));
-  CloseHandle(file);
-
-  const int path_bytes = WideCharToMultiByte(CP_UTF8, 0, path, -1,
-                                              nullptr, 0, nullptr, nullptr);
-  std::string utf8(static_cast<size_t>(path_bytes), '\0');
-  ASSERT_TRUE(WideCharToMultiByte(CP_UTF8, 0, path, -1, utf8.data(),
-                                  path_bytes, nullptr, nullptr) != 0);
+  {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.good());
+    out.write(reinterpret_cast<const char*>(original), sizeof(original));
+  }
+  const std::string utf8 = path.string();
   void* mapping = nrq_memory_map_file(utf8.c_str(), 1);
   ASSERT_NE(mapping, nullptr);
   ASSERT_EQ(nrq_memory_mapping_size(mapping), uint64_t{4});
@@ -1028,15 +1040,16 @@ TEST(AllocatorTest, FileMappingsReportSizeAndUnmapDeterministically) {
   ASSERT_EQ(nrq_memory_mapping_size(mapping), uint64_t{0});
   ASSERT_EQ(nrq_memory_unmap_file(mapping), int32_t{0});
 
-  file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
-      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-  ASSERT_NE(file, INVALID_HANDLE_VALUE);
   unsigned char updated[sizeof(original)]{};
-  DWORD read = 0;
-  ASSERT_TRUE(ReadFile(file, updated, sizeof(updated), &read, nullptr));
+  {
+    std::ifstream in(path, std::ios::binary);
+    ASSERT_TRUE(in.good());
+    in.read(reinterpret_cast<char*>(updated), sizeof(updated));
+    ASSERT_EQ(in.gcount(), static_cast<std::streamsize>(sizeof(updated)));
+  }
   ASSERT_EQ(updated[0], static_cast<unsigned char>(9));
-  CloseHandle(file);
-  DeleteFileW(path);
+  std::error_code ec;
+  fs::remove(path, ec);
 }
 
 TEST(AllocatorTest, ReallocatePreservesContentsAndAllocatorIdentity) {

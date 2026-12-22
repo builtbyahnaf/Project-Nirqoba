@@ -13,6 +13,7 @@
 #include <cstring>
 #include <vector>
 
+#include "nirqoba/runtime/gc_inline.h"
 #include "nirqoba/runtime/gc.h"
 
 namespace {
@@ -60,8 +61,10 @@ TEST(GcRepresentationTest, FactsDescribeTheThreeHeaders) {
   ASSERT_TRUE(facts().max_header_bytes <= 16);
   // A headerless object starts its payload at the span start; a compact one starts
   // it after its 8-byte header; an extended one keeps the span alignment.
-  ASSERT_EQ(facts().headerless_payload_alignment, alignof(std::max_align_t));
-  ASSERT_EQ(facts().extended_payload_alignment, alignof(std::max_align_t));
+  ASSERT_EQ(facts().headerless_payload_alignment,
+            size_t{NRQ_GC_INLINE_SPAN_ALIGNMENT});
+  ASSERT_EQ(facts().extended_payload_alignment,
+            size_t{NRQ_GC_INLINE_SPAN_ALIGNMENT});
   ASSERT_EQ(facts().compact_payload_alignment, size_t{8});
   // The headerless state byte is per object, not per 8-byte slot, so a 64-byte
   // record does not pay an H8-sized table for the privilege of a zero header.
@@ -77,7 +80,7 @@ TEST(GcRepresentationTest, HeaderlessObjectCarriesNoHeader) {
   ASSERT_EQ(nrq_gc_object_representation(object),
             static_cast<int32_t>(NRQ_GC_REPR_HEADERLESS));
   ASSERT_EQ(nrq_gc_object_header_size(object), size_t{0});
-  ASSERT_EQ(address_of(object) % alignof(std::max_align_t), uintptr_t{0});
+  ASSERT_EQ(address_of(object) % NRQ_GC_INLINE_SPAN_ALIGNMENT, uintptr_t{0});
   // The payload is the object: writing it must not disturb page metadata.
   auto* leaf = static_cast<Leaf*>(object);
   leaf->value = 0x5A5A5A5Aull;
@@ -109,7 +112,7 @@ TEST(GcRepresentationTest, ExtendedObjectSpendsSixteenHeaderBytes) {
   ASSERT_EQ(nrq_gc_object_representation(object),
             static_cast<int32_t>(NRQ_GC_REPR_EXTENDED));
   ASSERT_EQ(nrq_gc_object_header_size(object), size_t{16});
-  ASSERT_EQ(address_of(object) % alignof(std::max_align_t), uintptr_t{0});
+  ASSERT_EQ(address_of(object) % NRQ_GC_INLINE_SPAN_ALIGNMENT, uintptr_t{0});
 }
 
 TEST(GcRepresentationTest, AutoPolicyChoosesByShapeAndSize) {
