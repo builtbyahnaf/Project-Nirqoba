@@ -3181,7 +3181,7 @@ For native Vulkan linking (`vulkan-1`), Nirqoba automatically appends `/LIBPATH:
 | `NRQ1006` | Lexer | Unknown escape sequence in string or char literal. | Use valid escapes: `\n`, `\r`, `\t`, `\\`, `\"`, `\'`, `\0`. |
 | `NRQ1007` | Lexer | Unterminated string literal or `/* ... */` block comment. | Close the matching `"` or `*/` delimiter. |
 | `NRQ1008` | Lexer | Unexpected character in source. | Remove invalid symbol or stray Unicode punctuation. |
-| `NRQ1009` | Lexer | Integer literal exceeds 64-bit signed range. | Reduce literal or split arithmetic. |
+| `NRQ1009` | Lexer / Sema | Integer literal exceeds its suffix type’s range, or an unsuffixed literal exceeds signed 64-bit range without an explicit `uint64` cast or `INT64_MIN` negation. | Use a suffix that fits, reduce the value, or add an explicit permitted cast. |
 | `NRQ1010` | Lexer | Invalid floating-point literal. | Ensure digits appear before/after `.` and after `e`/`E`. |
 | `NRQ1011` | Lexer | Unterminated character literal. | Close single-quoted literal `'x'`. |
 | `NRQ1013` | Lexer | Embedded NUL byte in a string literal. | Use a `char` literal for `'\0'` or avoid embedding NUL in text. |
@@ -3229,6 +3229,8 @@ For native Vulkan linking (`vulkan-1`), Nirqoba automatically appends `/LIBPATH:
 | `NRQ3040` | Sema | Unsupported closure lowering shape. | Check closure signature and capture rules. |
 | `NRQ3041` | Sema | Generic instantiation did not reach a bounded fixed point. | Avoid unbounded polymorphic recursion that grows its own type argument. |
 | `NRQ3042` | Sema | Ambiguous unqualified import: multiple imported modules expose the same public name at the same priority. | Use a selective import (`import module.item;`), an alias, or qualified access (`module.name`); the diagnostic lists the competing modules. |
+| `NRQ3045` | Sema | Checked AST nesting exceeds the semantic analysis recursion bound. | Split deeply nested statements or expressions into smaller functions or blocks. |
+| `NRQ3046` | TIR | Checked AST nesting exceeds the TIR lowering recursion bound. | Split deeply nested statements or expressions into smaller functions or blocks. |
 | `NRQ4001` (warning, High) | Sema | Redundant module qualification: `module.symbol` / `alias.symbol` names a public symbol already available unqualified through an imported module. | Remove the module prefix; use the replacement suggestion. Qualification stays warning-free when it disambiguates, reaches a non-exported symbol or is shadowed. See `docs/warnings.md`. |
 | `NRQ4002` (warning, Medium) | Sema | Redundant module alias: `import foo as foo;` repeats the module's existing name. | Remove the `as <alias>` clause. |
 | `NRQ4003` (warning, Low) | Sema | Duplicate selective import (`import module.item;` written more than once). | Delete the repeated selective import. |
