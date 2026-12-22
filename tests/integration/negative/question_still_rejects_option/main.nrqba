@@ -1,0 +1,12 @@
+enum Option<T> { Some(T), None }
+
+// Postfix `?` remains Result-only; Option propagation is the explicit
+// `propagate` construct.
+int function unwrap_it(int value) {
+    let int found = Option<int>.Some(value)?;
+    return found;
+}
+
+int function main() {
+    return 0;
+}
