@@ -674,6 +674,38 @@ def run_case(case_dir, compiler_exe, temp_dir):
         _stop_servers(servers)
 
 
+def inject_default_warning_confirmation(extra_args, spec, mode):
+    """Keeps automated compiler runs from blocking on a High-warning prompt.
+
+    Fixtures that exercise stdin behavior or confirmation itself declare an
+    explicit `stdin` value (even "") or pass their own `--warning-confirm`
+    flag. For all other compiler invocations the default is inserted before
+    the `--` program-argument separator so raw fixtures with program arguments
+    stay valid too.
+    """
+    if spec.get("stdin") is not None:
+        return
+    if any(
+        token == "--warning-confirm" or token.startswith("--warning-confirm=")
+        for token in extra_args
+    ):
+        return
+    if mode == "raw" and (
+        not extra_args or extra_args[0] not in ("build", "run", "check", "test")
+    ):
+        return
+    if mode == "raw":
+        # The first raw token is the compiler command; keep the injected flag
+        # before any source/program arguments, which may not be separated by
+        # `--` in `run` fixtures.
+        extra_args.insert(1, "--warning-confirm=never")
+        return
+    # Compiler options precede positional program arguments in build/run
+    # fixtures; inserting at the front avoids a fixture's dash-leading program
+    # argument ending option parsing before the confirmation policy is read.
+    extra_args.insert(0, "--warning-confirm=never")
+
+
 def run_case_with_spec(case_dir, compiler_exe, temp_dir, spec):
     mode = spec.get("mode", "build_and_run")
     extra_args = spec.get("args", [])
@@ -688,6 +720,7 @@ def run_case_with_spec(case_dir, compiler_exe, temp_dir, spec):
     # of the compiler.
     for module_dir in reversed(spec.get("module_paths", [])):
         extra_args[0:0] = ["--module-path", str((case_dir / module_dir).resolve())]
+    inject_default_warning_confirmation(extra_args, spec, mode)
     expected_exit = spec.get("expect_exit", 0)
     expected_stdout = spec.get("expect_stdout", None)
     expected_stderr_contains = spec.get("expect_stderr_contains", None)
