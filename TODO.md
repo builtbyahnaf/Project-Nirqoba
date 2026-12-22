@@ -320,9 +320,15 @@ not modified, no Linux validation is claimed, and macOS remains unsupported.
   support `match`, `switch`, `goto`, `defer`, `async`, `attempt`,
   method/indirect calls, or resource-managing constructs. Use the supported
   `if`/loop/direct-call subset.
-- **No generic comptime functions:** generic `comptime` templates are rejected
-  during compile-time evaluation with a focused diagnostic. Concrete
-  non-generic `comptime` functions can still take and return aggregate values.
+- **Generic comptime scope:** generic `comptime` free functions now support type
+  parameters and non-negative `int` compile-time value parameters (including
+  `T[N]`/`int[N]` symbolic array lengths), but value parameters are not
+  supported on methods, structs, classes, enums or type aliases, generic
+  comptime methods are not supported yet, and calls to a template with value
+  parameters must spell every generic argument. Generic value recursion in
+  ordinary runtime functions is monomorphized eagerly, so base-case branches
+  can still instantiate negative value arguments; direct comptime evaluation
+  interprets branches and avoids this.
 - **String ownership edge:** Sema string concatenation yields `string_owned`,
   so a `comptime` function cannot assign or return a concatenated string as
   static `string`; module-level static string constants can still fold string

@@ -16,6 +16,7 @@ is no unrestricted execution of external programs at compile time.
 | Construct | Form | Purpose |
 |---|---|---|
 | Compile-time function | `comptime T function name(params...) { ... }` | Executes during compilation and cannot be called at run time. |
+| Generic compile-time function | `comptime T function name<T, const N: int>(T[N] values) { ... }` | Type and compile-time integer parameters; evaluated per concrete argument set. |
 | Module-level assertion | `static_assert(cond);` or `static_assert(cond, "message");` | Checked after declarations are registered; emits no runtime code. |
 | Statement-level assertion | `static_assert(cond, "message");` | Builtin call checked where it appears; condition must be compile-time constant. |
 | Module constant | `const T NAME = expression;` | Folds scalars, static strings and aggregates at compile time. |
@@ -63,6 +64,60 @@ binary operators; short-circuit logical operators; conditional expressions;
 supported scalar casts; enum/ADT constructors; and direct calls to `comptime`
 functions. Structural equality (`==`, `!=`) works over compile-time scalars,
 strings and aggregates.
+
+### Generic Compile-Time Functions
+
+A `comptime` function may declare type parameters and compile-time value
+parameters interleaved in any order. The evaluator interprets the template
+directly for the concrete type and integer arguments of each call, caching one
+concrete clone per distinct argument set. Type arguments may be written
+explicitly or inferred from argument types and the expected result; calls to a
+template that declares value parameters must name every generic argument.
+
+```nrqba
+comptime T function identity<T>(T value) {
+    return value;
+}
+
+comptime int function add_n<const N: int>(int x) {
+    return x + N;
+}
+
+comptime int function countdown<const N: int>() {
+    if (N == 0) {
+        return 0;
+    }
+    return countdown<N - 1>() + 1;
+}
+
+comptime T function first<T, const N: int>(T[N] values) {
+    return values[0];
+}
+
+const int A = identity<int>(9);        // explicit type argument
+const int B = identity(7);             // inferred from argument type
+const int C = add_n<4>(9);             // compile-time value parameter
+const int D = countdown<5>();          // recursive evaluation through N
+const int E = first<int, 3>([4, 5, 6]); // symbolic array length substituted
+```
+
+- Value parameters currently support only `int` and must be non-negative
+  compile-time constants; they can be used as fixed-array lengths (`T[N]`,
+  `int[N]`) in the template's signature. Each concrete instance substitutes the
+  length into its parameter and return types before the body is evaluated.
+- `where` bounds on the template's type parameters are verified for the concrete
+  type arguments before the body runs, using the declaration's own module for
+  trait and impl lookup.
+- Module-qualified calls such as `alpha.identity<int>(9)` resolve against the
+  imported module's comptime template; the catalog of generic functions is
+  checked before the call is considered a variant constructor.
+- Unsupported generic comptime forms are refused with focused diagnostics:
+  negative or non-constant value arguments, wrong generic argument counts,
+  type/value kind mismatches, unsatisfied bounds, unresolved inference and
+  calling a runtime generic template at compile time.
+- Statement-level limitations still apply inside generic comptime bodies (no
+  `match`, `switch`, `goto`, `defer`, `async` or `attempt`). Methods cannot
+  declare compile-time value parameters yet.
 
 ### Constants and Lazy Evaluation
 
@@ -211,8 +266,12 @@ caller's local constant (used while assigning an aggregate element) remain
 valid when the right-hand side enters a nested `comptime` call. Module-level
 assertions are recorded in `Program::static_asserts()`, and
 `FunctionDecl::is_comptime_` is preserved when generic declarations are cloned.
-TIR lowering materializes folded constants only at use sites in
-`compiler/lib/TIR/Builder.cpp`.
+Generic comptime templates are evaluated by `eval_generic_comptime_call`, which
+validates explicit arguments or deduces type arguments, checks bounds, clones
+the template through `instantiate_generic_function` with the concrete type and
+value substitution, and caches concrete clones per template and argument set
+during one evaluation (bounded at 1,024 instances). TIR lowering materializes
+folded constants only at use sites in `compiler/lib/TIR/Builder.cpp`.
 
 ## Fixtures, Tests and Benchmark
 
@@ -227,20 +286,26 @@ Positive integration fixtures:
 - `comptime_type_introspection`
 - `comptime_determinism`
 - `comptime_cross_module`
+- `comptime_generic_function`
+- `comptime_generic_multi_module`
 
-Negative fixtures (24) cover runtime/comptime call boundary violations,
-runtime functions called from compile-time code, generic comptime templates,
+Negative fixtures cover runtime/comptime call boundary violations, runtime
+functions (including runtime generic templates) called from compile-time code,
+invalid generic comptime arguments (negative values, arity, kind, omitted value
+parameters, inference conflicts and unresolved inference, unsatisfied bounds),
 unsupported expressions, direct and mutual constant cycles, non-constant
 initializers, division by zero, out-of-range indexing, invalid casts, missing
 returns, recursion/loop limits, oversized element types, unknown/undeclared
 types in `sizeof`/`type_name`, unmeasurable `sizeof` types, and failing or
 malformed module/statement `static_assert`s.
 
-Unit coverage adds 16 evaluator/Sema tests in `tests/unit/comptime_test.cpp`
+Unit coverage adds 18 evaluator/Sema tests in `tests/unit/comptime_test.cpp`
 and 4 TIR lowering tests in `tests/unit/comptime_tir_test.cpp`, including
 nested-call caller-frame stability, deterministic repeated evaluation, limit
 handling, introspection resolution, folded aggregate materialization, disabled
-lowering of `comptime` functions, and folded string constants.
+lowering of `comptime` functions, folded string constants, and generic comptime
+evaluation with explicit, inferred, value-parameter, recursive and symbolic
+array calls.
 
 The benchmark in `benchmarks/comptime/` measures a workload whose `comptime`
 functions generate, insertion-sort, reverse and summarize two 64-entry tables
@@ -258,9 +323,11 @@ claimed.
 - `comptime` functions cannot use `match`, `switch`, `goto`, `defer`, `async`,
   `attempt`, method/indirect calls, or resource-managing constructs; use
   supported `if`/loops and direct `comptime` calls.
-- Generic `comptime` functions are not supported; generic runtime/comptime
-  templates are rejected during compile-time evaluation with a focused
-  diagnostic.
+- Generic `comptime` functions support type parameters and non-negative `int`
+  compile-time value parameters on free functions. Compile-time value
+  parameters are not supported on methods, structs, classes, enums or type
+  aliases; value-generic calls must spell every generic argument; and generic
+  comptime methods are not supported yet.
 - String concatenation in Sema yields `string_owned`, so a `comptime` function
   cannot assign or return a concatenated string as static `string`; module
   constants can still fold static string expressions.

@@ -180,6 +180,7 @@ This cheat sheet gives humans and AI coding agents an instant 60-second overview
 | Public function | `public int function area(int w, int h) { return w * h; }` | Visibility modifier precedes return type |
 | Generic function | `T function id<T>(T value) { return value; }` | Type parameters follow function name |
 | Generic bounds | `T function max_of<T>(T a, T b) where T: Comparable { ... }` | `where` clause follows parameter list |
+| Generic value parameter | `T function first<T, const N: int>(T[N] values) { ... }` | `const N: int` is a compile-time integer usable as a fixed-array length; calls supply `<T, N>` |
 | Explicit cast | `x as double`, `n as int4`, `c as int` | **No implicit numeric widening or narrowing** |
 | Print built-in | `print(value);` | Accepts scalars, `bool`, `char`, `string`, `string_owned` |
 | Fixed array | `var int[4] arr = [1, 2, 3, 4];` | Type `[N]` precedes variable name |
@@ -591,7 +592,7 @@ static_assert(TABLE[3] == 16, "fourth square");
 - `static_assert(cond)` or `static_assert(cond, "message")` is checked during compilation and emits no runtime work. Module-level assertions run after declaration registration and may use forward references; statement-level assertions are builtin calls and cannot read runtime locals.
 - Introspection builtins: `sizeof(T)`, `alignof(T)`, `type_name(T)`, `is_integer_type(T)`, `is_unsigned_type(T)`, `is_float_type(T)`, `is_bool_type(T)`, `is_pointer_type(T)`, `is_array_type(T)`, `is_struct_type(T)`, `is_enum_type(T)`. Unknown types and types without fixed layout (such as `void` or `array_view<T>` for `sizeof`/`alignof`) are rejected with focused diagnostics.
 - Evaluation is deterministic and bounded: 100,000 expressions, 200,000 steps, call depth 64 and 1,024 aggregate elements per evaluation. There is no host I/O, time, randomness, process, filesystem or network access at compile time.
-- No `match`, `switch`, `goto`, `defer`, `async`, `attempt`, method/indirect calls or generic `comptime` functions are supported in compile-time evaluation yet. Runtime `.length` on a folded string constant and `.length` on fixed-array fields are not folded at runtime use sites; assign a module-level `const int` when a folded length is needed.
+- No `match`, `switch`, `goto`, `defer`, `async`, `attempt`, method/indirect calls or generic `comptime` methods are supported in compile-time evaluation yet. Generic `comptime` functions may declare type parameters and non-negative `int` value parameters interleaved as `<T, const N: int>`; explicit type arguments are written `identity<int>(9)`, asserted calls may infer type arguments (`identity(7)`), and calls to a template with value parameters must spell every generic argument (`add_n<4>(9)`). Internally `T[N]`/`int[N]` are substituted with the concrete length. Runtime `.length` on a folded string constant and `.length` on fixed-array fields are not folded at runtime use sites; assign a module-level `const int` when a folded length is needed.
 - See `docs/comptime.md` for the full language guide, ownership rules, diagnostics, fixtures, benchmark baseline and limitations.
 
 ---
@@ -14937,7 +14938,11 @@ TopLevelDecl    ::= FuncDecl
                   | StaticAssertDecl
 
 Visibility      ::= 'public' | 'private' | 'protected'
-GenericParams   ::= '<' Identifier (',' Identifier)* '>'
+GenericParams   ::= '<' GenericParam (',' GenericParam)* '>'
+GenericParam    ::= Identifier | 'const' Identifier ':' 'int'
+GenericArgs     ::= '<' GenericArg (',' GenericArg)* '>'
+GenericArg      ::= Type | ConstExpr
+CallArgOrder    ::= Type | ValueExpr   (parsed heuristically in call position)
 WhereClause     ::= 'where' GenericBound (',' GenericBound)*
 GenericBound    ::= Identifier ':' Type
 
@@ -14967,7 +14972,7 @@ InterfaceDecl   ::= Visibility? 'interface' Identifier GenericParams? '{' Method
 MethodSig       ::= Type 'function' Identifier GenericParams? '(' ParamList? ')' ';'
 
 ImplDecl        ::= 'impl' GenericParams? Type 'for' Type WhereClause? '{' MethodDecl* '}'
-TypeAliasDecl   ::= Visibility? 'type' Identifier '=' Type ';'
+TypeAliasDecl   ::= Visibility? 'type' Identifier GenericParams? '=' Type ';'
 
 Type            ::= PrimitiveType
                   | 'ptr' Type
@@ -14976,7 +14981,7 @@ Type            ::= PrimitiveType
                   | 'fn' '(' (Type (',' Type)*)? ')' '->' Type
                   | '(' Type (',' Type)+ ')'
                   | QualifiedIdent GenericArgs?
-                  | Type '[' ConstExpr ']'
+                  | Type '[' ConstExpr ']'        (ConstExpr may be a value-parameter symbol inside a generic signature)
 
 Block           ::= '{' Stmt* '}'
 Stmt            ::= VarDecl
