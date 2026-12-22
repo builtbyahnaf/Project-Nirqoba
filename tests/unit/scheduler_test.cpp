@@ -731,11 +731,23 @@ TEST(SchedulerTest, PriorityLanesPreventLowPriorityStarvationOfHigherLanes) {
   void* blocker_handle = nrq_task_spawn(&blocker, sizeof(blocker),
                                         &blocker_step, NRQ_TASK_POOL_CPU);
   ASSERT_NE(blocker_handle, nullptr);
-  for (int waited = 0; waited < 2000 && !started.load(std::memory_order_acquire);
-       ++waited) {
-    std::this_thread::yield();
+  // Yield-only waits can expire before a preempted worker starts under load.
+  // Use a wall-clock deadline, and if it expires still release and drain the
+  // blocker so this test cannot leave a spinning task for the next one.
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (!started.load(std::memory_order_acquire) &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
   }
-  ASSERT_TRUE(started.load(std::memory_order_acquire));
+  const bool blocker_started = started.load(std::memory_order_acquire);
+  if (!blocker_started) {
+    release.store(true, std::memory_order_release);
+    (void)nrq_task_await_sync(blocker_handle);
+    nrq_task_release(blocker_handle);
+    nrq_scheduler_shutdown();
+  }
+  ASSERT_TRUE(blocker_started);
 
   OrderLog log;
   for (int i = 0; i < 16; ++i) log.ids[i].store(-1, std::memory_order_relaxed);
