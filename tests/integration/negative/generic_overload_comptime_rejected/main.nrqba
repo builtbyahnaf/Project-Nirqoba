@@ -1,0 +1,11 @@
+comptime int function calc<T>(T v) {
+    return 1;
+}
+
+comptime int function calc<T>(T v, int extra) {
+    return 2;
+}
+
+int function main() {
+    return calc<int>(1);
+}

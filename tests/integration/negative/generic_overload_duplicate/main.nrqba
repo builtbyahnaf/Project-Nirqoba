@@ -1,0 +1,11 @@
+int function same<T>(T value) {
+    return 1;
+}
+
+int function same<U>(U value) {
+    return 2;
+}
+
+int function main() {
+    return same<int>(1);
+}

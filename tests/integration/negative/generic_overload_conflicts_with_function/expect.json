@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "function 'mix' conflicts with an existing generic function of the same name"
+}
