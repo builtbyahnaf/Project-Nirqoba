@@ -444,7 +444,7 @@ BinaryLit      ::= '0' ('b' | 'B') [01] ([01_])*
 ```
 
 - Default inferred type for an unsuffixed integer literal is `int`.
-- Underscores may be used as visual digit separators (e.g., `1_000_000`, `0xFF_FF`, `0b1010_0101`).
+- Underscores may be used as visual digit separators only between digits of the same numeric component (e.g., `1_000_000`, `0xFF_FF`, `0b1010_0101`). Leading, trailing, or repeated separators are invalid.
 - Integer literals exceeding signed 64-bit range emit `NRQ1009`.
 - To target a specific integer width (`int8`, `int32`, `uint64`, `int4`, `t1`, etc.), use an explicit `as` cast:
 
@@ -528,7 +528,7 @@ String literals are enclosed in double quotes (`"..."`) and have type `string` (
 | `\\` | Literal backslash | `0x5C` |
 | `\"` | Literal double quote | `0x22` |
 | `\'` | Literal single quote | `0x27` |
-| `\0` | NUL byte | `0x00` |
+| `\0` | NUL byte | `0x00` (valid in char literals; string literals cannot contain embedded NUL bytes) |
 | `\e` | ASCII ESC (ANSI/VT control sequences) | `0x1B` |
 | `\xNN` | Exact 2-digit hexadecimal byte (e.g. `\x1b`, `\xFF`) | `0x00`..`0xFF` |
 

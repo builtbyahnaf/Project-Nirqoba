@@ -311,6 +311,22 @@ void Lexer::scan_number(Token& token, size_t start_offset) {
   string_view num_part = full_text.substr(0, suffix_start - start_offset);
   string suffix(full_text.substr(suffix_start - start_offset));
 
+  // Numeric separators are only valid between digits of the active component.
+  // Validate before removing them so malformed spelling cannot become valid.
+  bool bad_separator = false;
+  for (size_t i = 0; i < num_part.size(); ++i) {
+    if (num_part[i] != '_') continue;
+    const bool left = i > 0 && (is_hex ? is_hex_digit(num_part[i - 1]) :
+                              is_binary ? is_binary_digit(num_part[i - 1]) : is_digit(num_part[i - 1]));
+    const bool right = i + 1 < num_part.size() && (is_hex ? is_hex_digit(num_part[i + 1]) :
+                               is_binary ? is_binary_digit(num_part[i + 1]) : is_digit(num_part[i + 1]));
+    if (!left || !right) bad_separator = true;
+  }
+  if (bad_separator) {
+    diagnostics_.error("NRQ1010", source_.location(start_offset, full_text.size()),
+                       "numeric separators must appear between digits");
+  }
+
   if (suffix == "f32" || suffix == "f64" || suffix == "float" ||
       suffix == "double" || suffix == "float16" || suffix == "float4" ||
       suffix == "float8" || suffix == "float12" || suffix == "float24" ||
@@ -513,6 +529,10 @@ void Lexer::scan_string(Token& token, size_t start_offset) {
       break;
     }
     if (c != '\\') {
+      if (c == '\0') {
+        diagnostics_.error("NRQ1011", source_.location(offset_, 1),
+                           "string literals cannot contain an embedded NUL byte");
+      }
       value.push_back(c);
       ++offset_;
       continue;
@@ -530,7 +550,11 @@ void Lexer::scan_string(Token& token, size_t start_offset) {
       case 'e': value.push_back('\x1b'); break;
       case '\\': value.push_back('\\'); break;
       case '"': value.push_back('"'); break;
-      case '0': value.push_back('\0'); break;
+      case '0':
+        diagnostics_.error("NRQ1011", source_.location(escape_offset, 2),
+                           "string literals cannot contain an embedded NUL byte");
+        value.push_back('\0');
+        break;
       case 'x': {
         if (offset_ + 1 < source_text_.size() &&
             is_hex_digit(peek()) && is_hex_digit(peek(1))) {
@@ -538,6 +562,10 @@ void Lexer::scan_string(Token& token, size_t start_offset) {
           const unsigned lo = hex_value(peek(1));
           offset_ += 2;
           value.push_back(static_cast<char>((hi << 4) | lo));
+          if (hi == 0 && lo == 0) {
+            diagnostics_.error("NRQ1011", source_.location(escape_offset, 4),
+                               "string literals cannot contain an embedded NUL byte");
+          }
         } else {
           diagnostics_.error(diag::kUnknownEscape, source_.location(escape_offset, 2),
                              "invalid hex escape sequence '\\x'; expected two hex digits (\\xNN)");

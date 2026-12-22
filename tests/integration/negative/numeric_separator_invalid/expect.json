@@ -1,0 +1,1 @@
+{`n  "mode": "build",`n  "expect_exit": 1,`n  "expect_stderr_contains": ["numeric separators must appear between digits"]`n}
