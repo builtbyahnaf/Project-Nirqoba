@@ -378,6 +378,11 @@ class Type {
   // The payload `Ok` carries, and the payload `Err` carries.
   Type result_value_type() const;
   Type result_error_type() const;
+  // The canonical `Option<T>`: the source-declared enum with `Some` and `None`
+  // variants. Used by explicit propagation to return absence without an error.
+  bool is_option() const;
+  // The payload `Some` carries.
+  Type option_value_type() const;
   bool is_char() const { return kind_ == TypeKind::Char; }
   bool is_f32() const { return kind_ == TypeKind::F32; }
   bool is_f64() const { return kind_ == TypeKind::F64; }

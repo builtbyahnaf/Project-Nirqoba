@@ -418,6 +418,21 @@ Type Type::result_error_type() const {
   return Type::error();
 }
 
+bool Type::is_option() const {
+  if (!is_adt()) return false;
+  if (names(adt_name(), "Option")) return true;
+  return !generic_base_name().empty() && names(generic_base_name(), "Option");
+}
+
+Type Type::option_value_type() const {
+  if (!is_option()) return Type::error();
+  for (const AdtVariant& variant : adt_variants()) {
+    if (variant.name == "Some" && !variant.payload_types.empty())
+      return variant.payload_types.front();
+  }
+  return Type::error();
+}
+
 Type Type::struct_type(string name, vector<pair<string, Type>> fields,
                          string generic_base, vector<Type> type_args,
                          bool repr_c) {
