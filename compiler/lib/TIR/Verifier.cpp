@@ -114,7 +114,10 @@ bool ownership_compatible_with_type(const Type& type, ValueOwnership ownership) 
       return type.is_pointer();
     case ValueOwnership::Borrowed:
     case ValueOwnership::MutableBorrowed:
-      return type.is_pointer() || type.is_array_view() || type.is_string();
+      // A non-owning view may also be an aggregate copied out of storage someone
+      // else owns (for example a stored list element): it is never released.
+      return type.is_pointer() || type.is_array_view() || type.is_string() ||
+             is_aggregate_type(type);
     // TIR represents owned, shared, raw and managed pointers with the same
     // pointer shape; the ownership field is what distinguishes them.
     case ValueOwnership::Shared:

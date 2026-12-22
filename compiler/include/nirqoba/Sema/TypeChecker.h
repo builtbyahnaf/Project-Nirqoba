@@ -50,6 +50,9 @@ struct FunctionSignature {
   std::vector<std::string> parameter_names;
   bool returns_shared = false;
   bool returns_borrowed = false;
+  // A by-value call to the list element readers copies an element the list
+  // still owns, so the result is a view rather than a fresh owner.
+  bool returns_stored_element_copy = false;
   std::string return_resource_domain;
   std::string return_borrow_parameter;
   // Resolved once when the signature is built; callers reuse this compact
@@ -674,6 +677,9 @@ class TypeChecker {
   bool has_live_mutable_access(uint64_t allocation_id,
                                const BorrowPathSet& paths) const;
   void consume_field_move(Expr& expression, const Type& value_type);
+  // True when the expression denotes a shallow copy of a container-owned
+  // element (`list_get`/`list_get_checked`, or a binding/field derived from one).
+  bool is_stored_element_view(const Expr& expression) const;
   // Method and static-method calls pass owned arguments with the same transfer
   // contract as free function calls: owned text, owned arrays and owning pointer
   // parameters move their value to the callee and stand the caller's cleanup

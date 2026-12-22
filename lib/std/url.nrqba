@@ -632,7 +632,7 @@ public result.Result<Url, UrlError> function resolve(
         drop.in_place<string_owned>(&merged_path);
         merged_path = normalize_path(ref_path);
     } else {
-        let string_owned base_path = (*base).path;
+        let string_owned base_path = "" + (*base).path;
         var int last_slash = 0 - 1;
         var int k = 0;
         while (k < base_path.length) {

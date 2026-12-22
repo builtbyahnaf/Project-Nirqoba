@@ -72,6 +72,10 @@ struct Symbol {
   bool register_binding = false;
   // True when the binding uniquely owns an explicit runtime allocation/resource.
   bool owns_allocation = false;
+  // True when the binding holds a shallow copy of an element the container
+  // still owns (the result of `list_get`/`list_get_checked`). It is a non-owning
+  // view: it never installs cleanup and pattern bindings read from it are views.
+  bool stored_element_view = false;
   bool shared_allocation = false;
   // True when the allocation came from memory.manual_allocate<T>. Manual
   // storage is released only through memory.manual_release and cannot be

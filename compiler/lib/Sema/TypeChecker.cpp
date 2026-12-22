@@ -506,6 +506,7 @@ static bool contains_array_view(const Type& type) {
 }
 
 static bool is_owned_element_type(const Type& type);
+static bool contains_owned_resource(const Type& type);
 
 static string cleanup_for_type(const Type& type) {
   if (type.is_owned_string()) return "file.free_text";
@@ -529,7 +530,7 @@ static string cleanup_for_type(const Type& type) {
   // initialized by a call the field walk that frees its owning elements.
   if (type.is_tuple() && is_owned_element_type(type))
     return "aggregate.owned_drop";
-  return contains_owned_array(type) ? "aggregate.owned_drop" : string{};
+  return contains_owned_resource(type) ? "aggregate.owned_drop" : string{};
 }
 
 // `nullptr` takes its pointer type from the declaration that consumes it, so it is
@@ -739,6 +740,22 @@ static bool is_owned_element_type(const Type& type,
 static bool is_owned_element_type(const Type& type) {
   unordered_set<string> active;
   return is_owned_element_type(type, active);
+}
+
+// True when a value carries storage that some scope has to release: the owned
+// container family as well as owned text, dynamic arrays, and aggregates that
+// own either directly or through fields.
+static bool contains_owned_resource(const Type& type) {
+  return contains_owned_array(type) || is_owned_element_type(type);
+}
+
+// TIR records a non-owning view on pointer-like and aggregate values; a scalar
+// has no ownership category, so a scalar read from a list stays trivial.
+static bool view_ownership_representable(const Type& type) {
+  return type.is_pointer() || type.is_array_view() || type.is_string() ||
+         type.is_owned_array() || type.is_dynamic_array() || type.is_soa() ||
+         type.is_struct() || type.is_tuple() || type.is_adt() ||
+         type.is_array();
 }
 
 static bool is_plain_memory_cleanup(const std::string& callee) {
@@ -4176,9 +4193,22 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
   if ((binding_type.is_pointer() && !binding_type.is_unowned_ffi_pointer() &&
        !binding_type.is_readonly_reference()) ||
       binding_type.is_owned_array() ||
-      contains_owned_array(binding_type) || binding_type.is_owned_string() ||
+      contains_owned_resource(binding_type) || binding_type.is_owned_string() ||
       binding_type.is_dynamic_array() ||
       (binding_type.is_tuple() && is_owned_element_type(binding_type))) {
+    // `list_get` and `list_get_checked` hand back a copy of an element the list
+    // still owns. The list's destructor releases that element, so a binding
+    // that also installed its own cleanup would free the same field twice.
+    bool copy_of_stored_element = false;
+    if (declaration.initializer().kind() == Expr::Kind::Call) {
+      const auto& call = static_cast<const CallExpr&>(declaration.initializer());
+      const std::string& callee =
+          call.has_resolved_symbol() ? call.resolved_symbol() : call.callee();
+      if (const FunctionSignature* signature = find_function(callee)) {
+        copy_of_stored_element = signature->returns_stored_element_copy;
+      }
+    }
+    symbol.stored_element_view = copy_of_stored_element;
     symbol.owns_allocation = expression_creates_owned_pointer(declaration.initializer());
     if (declaration.initializer().kind() == Expr::Kind::Unary &&
         static_cast<const UnaryExpr&>(declaration.initializer()).op() ==
@@ -4216,21 +4246,22 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
         }
       }
     }
-    if (contains_owned_array(binding_type) &&
+    if (!copy_of_stored_element && contains_owned_resource(binding_type) &&
         declaration.initializer().ownership() == ValueOwnership::Owned) {
       symbol.owns_allocation = true;
       symbol.cleanup_callee = cleanup_for_type(binding_type);
     }
     // A dynamic array value is created empty or moved in; either way the binding
     // is the container's owner, so it installs the array destructor.
-    if (binding_type.is_dynamic_array() &&
+    if (!copy_of_stored_element && binding_type.is_dynamic_array() &&
         declaration.initializer().ownership() == ValueOwnership::Owned) {
       symbol.owns_allocation = true;
       symbol.cleanup_callee = cleanup_for_type(binding_type);
     }
     // A tuple owns its implementing elements, so the binding is the owner even
     // when the value arrived from a call rather than a literal.
-    if (binding_type.is_tuple() && is_owned_element_type(binding_type) &&
+    if (!copy_of_stored_element && binding_type.is_tuple() &&
+        is_owned_element_type(binding_type) &&
         declaration.initializer().ownership() == ValueOwnership::Owned) {
       symbol.owns_allocation = true;
       symbol.cleanup_callee = cleanup_for_type(binding_type);
@@ -4238,7 +4269,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
     // An owned string binding releases the buffer it was given, whether that
     // buffer came from a call or from concatenating two strings: the expression
     // marked itself owned, so this scope's exit is the release point.
-    if (binding_type.is_owned_string() &&
+    if (!copy_of_stored_element && binding_type.is_owned_string() &&
         declaration.initializer().ownership() == ValueOwnership::Owned) {
       symbol.owns_allocation = true;
       symbol.cleanup_callee = cleanup_for_type(binding_type);
@@ -4265,9 +4296,10 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
           // fields exactly as it would for a struct built in this language.
           symbol.owns_allocation = true;
           symbol.cleanup_callee = "aggregate.owned_drop";
-        } else if (!signature->is_external && !signature->returns_borrowed &&
+        } else if (!copy_of_stored_element && !signature->is_external &&
+            !signature->returns_borrowed &&
             (signature->return_type.is_pointer() || signature->return_type.is_owned_array() ||
-             contains_owned_array(signature->return_type))) {
+             contains_owned_resource(signature->return_type))) {
           symbol.cleanup_callee = !signature->return_resource_domain.empty()
               ? cleanup_for_return_domain(signature->return_resource_domain)
               : cleanup_for_owner_producer(call.callee(), signature->returns_shared);
@@ -4275,7 +4307,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
             symbol.cleanup_callee = cleanup_for_type(signature->return_type);
         }
       }
-      if (symbol.cleanup_callee.empty())
+      if (!copy_of_stored_element && symbol.cleanup_callee.empty())
         symbol.cleanup_callee = cleanup_for_owner_producer(call.callee());
     }
     if (!symbol.owns_allocation && declaration.initializer().kind() == Expr::Kind::Call) {
@@ -4284,10 +4316,10 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
       // Pointers returned by `extern "C"` functions (such as Win32 HANDLEs or
       // C API pointers) are unowned raw pointers by default so CDMM never emits
       // `memory.deallocate` on foreign storage at scope exit.
-      symbol.owns_allocation = signature && !signature->is_external &&
-          !signature->returns_borrowed &&
+      symbol.owns_allocation = signature && !copy_of_stored_element &&
+          !signature->is_external && !signature->returns_borrowed &&
           (signature->return_type.is_pointer() || signature->return_type.is_owned_array() ||
-           contains_owned_array(signature->return_type));
+           contains_owned_resource(signature->return_type));
       if (symbol.owns_allocation && symbol.cleanup_callee.empty() &&
           !signature->returns_shared) {
         symbol.cleanup_callee = cleanup_for_type(signature->return_type);
@@ -4349,9 +4381,10 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
       // them the source stayed an owner that was never marked moved, so both
       // bindings released the same buffer.
       if (source && (source->type.is_pointer() || source->type.is_owned_array() ||
-                     contains_owned_array(source->type) ||
+                     contains_owned_resource(source->type) ||
                      source->type.is_owned_string() ||
                      source->type.is_dynamic_array())) {
+        if (source->stored_element_view) symbol.stored_element_view = true;
         symbol.allocation_id = source->allocation_id;
         // Copying a pointer copies the mutability of the storage it addresses.
         symbol.pointee_immutable = source->pointee_immutable;
@@ -4494,7 +4527,8 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
       diagnostics_.error(diag::kImmutableAssignment, declaration.location(),
                          "'uninit' requires a mutable 'var' binding");
     if (binding_type.is_struct() &&
-        (contains_owned_array(binding_type) || contains_shared_pointer(binding_type))) {
+        (contains_owned_resource(binding_type) ||
+         contains_shared_pointer(binding_type))) {
       symbol.cleanup_callee = "aggregate.owned_drop";
       symbol.owns_allocation = true;
     }
@@ -4545,7 +4579,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
          allocation_call.callee() == "memory.manual_allocate") &&
         payload_type.is_struct()) {
       auto mark_owning = [&](const string& field_name, const Type& field_type) {
-        if (contains_owned_array(field_type) ||
+        if (contains_owned_resource(field_type) ||
             contains_shared_pointer(field_type))
           symbols_.mark_field_uninitialized(declaration.name(),
                                             "." + field_name);
@@ -5270,13 +5304,73 @@ BorrowPathSet TypeChecker::find_borrow_paths(const Expr& expression) const {
   return find_borrow_paths(*call.arguments()[static_cast<size_t>(source_index)]);
 }
 
+// True when an expression names storage something else already owns: a binding,
+// an element, a dereferenced pointer, or a field of one of those. Anything else
+// (a call result, an aggregate literal, an if/match value) is a produced value.
+static bool expression_denotes_existing_storage(const Expr& expression) {
+  if (expression.kind() == Expr::Kind::Name ||
+      expression.kind() == Expr::Kind::Index)
+    return true;
+  if (expression.kind() == Expr::Kind::Unary)
+    return static_cast<const UnaryExpr&>(expression).op() ==
+           UnaryOp::Dereference;
+  if (expression.kind() == Expr::Kind::MemberAccess) {
+    const auto& member = static_cast<const MemberAccessExpr&>(expression);
+    if (member.is_enum_variant() || member.is_adt_unit_variant() ||
+        member.folded_constant().is_valid())
+      return false;
+    if (member.base().type().is_pointer()) return true;
+    return expression_denotes_existing_storage(member.base());
+  }
+  // A call marked Borrowed returns a view of storage someone else owns, such
+  // as a stored list element.
+  if (expression.kind() == Expr::Kind::Call)
+    return expression.ownership() == ValueOwnership::Borrowed;
+  return false;
+}
+
+bool TypeChecker::is_stored_element_view(const Expr& expression) const {
+  if (expression.kind() == Expr::Kind::Call) {
+    const auto& call = static_cast<const CallExpr&>(expression);
+    const std::string& callee =
+        call.has_resolved_symbol() ? call.resolved_symbol() : call.callee();
+    const FunctionSignature* signature = find_function(callee);
+    return signature && signature->returns_stored_element_copy;
+  }
+  if (expression.kind() == Expr::Kind::Name) {
+    const Symbol* symbol =
+        symbols_.lookup(static_cast<const NameExpr&>(expression).name());
+    return symbol && symbol->stored_element_view;
+  }
+  if (expression.kind() == Expr::Kind::MemberAccess) {
+    const auto& member = static_cast<const MemberAccessExpr&>(expression);
+    if (member.base().type().is_pointer()) return false;
+    return is_stored_element_view(member.base());
+  }
+  return false;
+}
+
 void TypeChecker::consume_field_move(Expr& expression, const Type& value_type) {
-  if (!contains_owned_array(value_type) ||
+  if (!contains_owned_resource(value_type) ||
       expression.kind() != Expr::Kind::MemberAccess) return;
-  if (static_cast<const MemberAccessExpr&>(expression).is_adt_unit_variant()) return;
+  const auto& member = static_cast<const MemberAccessExpr&>(expression);
+  if (member.is_adt_unit_variant()) return;
   string root;
   string path;
-  if (!field_path(expression, root, path)) return;
+  if (!field_path(expression, root, path)) {
+    // A field of an rvalue aggregate (a call result, an aggregate literal or a
+    // match value) has no live binding owner to mark: the aggregate temporary's
+    // remainder is released after the field is extracted, and the field itself
+    // transfers to the consumer as a moved owner.
+    const Type base_type = member.base().type();
+    if (base_type.is_valid() && !base_type.is_pointer() &&
+        (base_type.is_struct() || base_type.is_tuple() || base_type.is_adt()) &&
+        !expression_denotes_existing_storage(member.base())) {
+      expression.set_ownership(ValueOwnership::Owned);
+      expression.set_transfers_ownership();
+    }
+    return;
+  }
   const Symbol* owner = symbols_.lookup(root);
   if (!owner || !owner->owns_allocation || owner->moved) {
     diagnostics_.error(diag::kTypeMismatch, expression.location(),
@@ -5335,7 +5429,7 @@ void TypeChecker::transfer_method_arguments(
                                  ? find_root_symbol(argument, symbols_)
                                  : nullptr;
       if (source && source->type != parameter_type) source = nullptr;
-      if (source && source->borrowed) {
+      if (source && (source->borrowed || source->stored_element_view)) {
         diagnostics_.error(diag::kTypeMismatch, argument.location(),
                            "borrowed text cannot be transferred as an owned buffer");
       } else if (source &&
@@ -5364,7 +5458,7 @@ void TypeChecker::transfer_method_arguments(
                                  ? find_root_symbol(argument, symbols_)
                                  : nullptr;
       if (source && source->type != parameter_type) source = nullptr;
-      if (source && source->borrowed) {
+      if (source && (source->borrowed || source->stored_element_view)) {
         diagnostics_.error(diag::kTypeMismatch, argument.location(),
                            "borrowed values cannot be transferred as owned resources");
       } else if (source &&
@@ -5404,7 +5498,7 @@ void TypeChecker::transfer_method_arguments(
         source &&
         std::find(ownership_transfers.begin(), ownership_transfers.end(),
                   source->allocation_id) != ownership_transfers.end();
-    if (source && source->borrowed) {
+    if (source && (source->borrowed || source->stored_element_view)) {
       diagnostics_.error(
           diag::kTypeMismatch, argument.location(),
           "a borrowed pointer cannot be transferred to an owning parameter");
@@ -8676,9 +8770,12 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
        subject_type.is_tuple() || subject_type.is_array());
 
   // `switch` consumes a resource-owning subject when it needs to take the
-  // payload apart: the subject is a temporary, or an arm binds part of it.
+  // payload apart: the subject is a temporary, or an arm binds part of it. A
+  // non-owning view of a stored element is only read, never consumed.
+  const bool view_subject = is_stored_element_view(statement.subject());
   bool consumes_subject = false;
-  if (!reference_subject && type_needs_deterministic_drop(subject_type)) {
+  if (!reference_subject && !view_subject &&
+      type_needs_deterministic_drop(subject_type)) {
     bool binds_owning = false;
     for (const SwitchCase& arm : statement.cases()) {
       if (arm.pattern && pattern_contains_binding(*arm.pattern)) {
@@ -8731,7 +8828,7 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
     PatternCheckContext pattern_ctx;
     pattern_ctx.construct = "switch";
     pattern_ctx.consuming = consumes_subject;
-    pattern_ctx.borrow_bindings = reference_subject;
+    pattern_ctx.borrow_bindings = reference_subject || view_subject;
     pattern_ctx.binding_kind = BindingKind::Let;
     pattern_ctx.bindings = &arm_pattern_symbols;
 
@@ -8927,9 +9024,11 @@ Type TypeChecker::check_match(MatchExpr& match) {
   // aggregate whose payload an arm binds is moved into the match so the arm
   // that binds it owns it, and an owning aggregate that no binding reads through
   // is destroyed by whichever arm selects it. A plain name with no bindings is
-  // only read.
+  // only read. A view of a stored element is never consumed.
+  const bool view_subject = is_stored_element_view(match.subject());
   bool consumes_subject = false;
-  if (!reference_subject && type_needs_deterministic_drop(subject_type)) {
+  if (!reference_subject && !view_subject &&
+      type_needs_deterministic_drop(subject_type)) {
     bool binds_owning = false;
     for (const MatchArm& arm : match.arms()) {
       if (arm.pattern && pattern_contains_binding(*arm.pattern)) {
@@ -8987,7 +9086,7 @@ Type TypeChecker::check_match(MatchExpr& match) {
     PatternCheckContext pattern_ctx;
     pattern_ctx.construct = "match";
     pattern_ctx.consuming = consumes_subject;
-    pattern_ctx.borrow_bindings = reference_subject;
+    pattern_ctx.borrow_bindings = reference_subject || view_subject;
     pattern_ctx.binding_kind = BindingKind::Let;
     pattern_ctx.bindings = &arm_pattern_symbols;
 
@@ -9207,9 +9306,11 @@ void TypeChecker::check_match_statement(MatchStmt& match) {
   // The same ownership rule as the expression form: an owning aggregate whose
   // payload an arm binds is moved into the statement, and an unbound payload in
   // the selected arm is released there. A plain name read only through patterns
-  // stays owned by its binding.
+  // stays owned by its binding. A view of a stored element is never consumed.
+  const bool view_subject = is_stored_element_view(match.subject());
   bool consumes_subject = false;
-  if (!reference_subject && type_needs_deterministic_drop(subject_type)) {
+  if (!reference_subject && !view_subject &&
+      type_needs_deterministic_drop(subject_type)) {
     bool binds_owning = false;
     for (const MatchStmtArm& arm : match.arms()) {
       if (arm.pattern && pattern_contains_binding(*arm.pattern)) {
@@ -9264,7 +9365,7 @@ void TypeChecker::check_match_statement(MatchStmt& match) {
     PatternCheckContext pattern_ctx;
     pattern_ctx.construct = "match";
     pattern_ctx.consuming = consumes_subject;
-    pattern_ctx.borrow_bindings = reference_subject;
+    pattern_ctx.borrow_bindings = reference_subject || view_subject;
     pattern_ctx.binding_kind = BindingKind::Let;
     pattern_ctx.bindings = &arm_pattern_symbols;
 
@@ -9824,6 +9925,9 @@ void TypeChecker::check_return(ReturnStmt& statement) {
     } else if (source && source->borrowed) {
       diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                          "a borrowed pointer cannot escape through a return value");
+    } else if (source && source->stored_element_view) {
+      diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
+                         "a stored element view cannot escape through an owned return value");
     } else if (source && source->owns_allocation && !source->moved &&
                reject_move_after_defer(*source, statement.value()->location(),
                                        "return")) {
@@ -10349,7 +10453,8 @@ Type TypeChecker::check_expression(Expr& expr) {
       PatternCheckContext context;
       context.construct = "is";
       context.consuming = false;
-      context.borrow_bindings = reference_subject;
+      context.borrow_bindings =
+          reference_subject || is_stored_element_view(test.subject());
       context.binding_kind = BindingKind::Let;
       context.bindings = &collected;
       check_pattern(pattern, subject_type, context);
@@ -10519,6 +10624,9 @@ Type TypeChecker::check_expression(Expr& expr) {
           else
             name.set_ownership(ValueOwnership::Trivial);
         }
+        else if (symbol->stored_element_view &&
+                 view_ownership_representable(symbol->type))
+          name.set_ownership(ValueOwnership::Borrowed);
         else if (symbol->shared_allocation)
           name.set_ownership(ValueOwnership::Shared);
         else if (symbol->arena_bound)
@@ -10566,8 +10674,20 @@ Type TypeChecker::check_expression(Expr& expr) {
     case Expr::Kind::Propagate:
       type = check_propagate(static_cast<PropagateExpr&>(expr));
       break;
-    case Expr::Kind::Call:
+    case Expr::Kind::Call: {
       type = check_call(static_cast<CallExpr&>(expr));
+      // A stored-element reader hands back a shallow copy of an element the
+      // container still owns. The result is a view, never an owner, whatever the
+      // element type is.
+      const auto& call_expr = static_cast<const CallExpr&>(expr);
+      const std::string& called_symbol = call_expr.has_resolved_symbol()
+          ? call_expr.resolved_symbol() : call_expr.callee();
+      const FunctionSignature* called_signature = find_function(called_symbol);
+      if (called_signature && called_signature->returns_stored_element_copy) {
+        if (view_ownership_representable(type))
+          expr.set_ownership(ValueOwnership::Borrowed);
+        break;
+      }
       // A call that produces an owned string produces a buffer, exactly like one
       // that produces a pointer: the value is owned whatever the callee was.
       if (type.is_owned_string()) expr.set_ownership(ValueOwnership::Owned);
@@ -10624,6 +10744,7 @@ Type TypeChecker::check_expression(Expr& expr) {
                          : ValueOwnership::Borrowed);
       }
       break;
+    }
     case Expr::Kind::Unary: {
       auto& unary = static_cast<UnaryExpr&>(expr);
       const bool previous_borrow_operand = checking_borrow_operand_;
@@ -11106,7 +11227,11 @@ Type TypeChecker::check_expression(Expr& expr) {
       type = check_struct_init(static_cast<StructInitExpr&>(expr));
       break;
   }
-  if ((contains_owned_array(type) || is_owned_element_type(type)) &&
+  // A non-owning view (a stored element copy or a borrow) keeps its category:
+  // producing a value of an owning type is not the same as owning that value.
+  if (expr.ownership() != ValueOwnership::Borrowed &&
+      expr.ownership() != ValueOwnership::MutableBorrowed &&
+      (contains_owned_array(type) || is_owned_element_type(type)) &&
       (expr.kind() == Expr::Kind::StructInit || expr.kind() == Expr::Kind::TupleLiteral ||
        expr.kind() == Expr::Kind::Call || expr.kind() == Expr::Kind::Name ||
        expr.kind() == Expr::Kind::Attempt || expr.kind() == Expr::Kind::Match ||
@@ -13559,6 +13684,11 @@ FunctionSignature TypeChecker::make_signature(const FunctionDecl& function,
                               symbol};
   signature.returns_shared = function.returns_shared();
   signature.returns_borrowed = !function.return_borrow_parameter().empty();
+  const std::string& declared_name = function.is_monomorphized_instance()
+      ? function.generic_base_name() : function.name();
+  signature.returns_stored_element_copy =
+      module_name == "list" &&
+      (declared_name == "list_get" || declared_name == "list_get_checked");
   signature.return_resource_domain = function.return_resource_domain();
   signature.return_borrow_parameter = function.return_borrow_parameter();
   signature.returns_mutable_borrow = function.returns_mutable_borrow();
@@ -15197,10 +15327,14 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
         symbols_.field_is_moved(root, path))
       diagnostics_.error(diag::kUseAfterFree, expr.location(),
                          "use of an aggregate field after it was moved");
-    if (contains_owned_array(field_type))
+    if (is_stored_element_view(expr.base())) {
+      if (contains_owned_resource(field_type))
+        expr.set_ownership(ValueOwnership::Borrowed);
+    } else if (contains_owned_resource(field_type)) {
       expr.set_ownership(ValueOwnership::Owned);
-    else if (contains_shared_pointer(field_type))
+    } else if (contains_shared_pointer(field_type)) {
       expr.set_ownership(ValueOwnership::Shared);
+    }
     return field_type;
   }
 
@@ -15268,7 +15402,10 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
           expr.set_ownership(field.mutable_borrow
                                  ? ValueOwnership::MutableBorrowed
                                  : ValueOwnership::Borrowed);
-        else if (contains_owned_array(field_type))
+        else if (is_stored_element_view(expr.base()) &&
+                 contains_owned_resource(field_type))
+          expr.set_ownership(ValueOwnership::Borrowed);
+        else if (contains_owned_resource(field_type))
           expr.set_ownership(ValueOwnership::Owned);
         else if (contains_shared_pointer(field_type))
           expr.set_ownership(ValueOwnership::Shared);
@@ -20710,7 +20847,7 @@ Type TypeChecker::check_call(CallExpr& call) {
       const Symbol* source = call.arguments()[i]->kind() == Expr::Kind::Name
                                  ? find_root_symbol(*call.arguments()[i], symbols_) : nullptr;
       if (source && source->type != sig.parameter_types[i]) source = nullptr;
-      if (source && source->borrowed) {
+      if (source && (source->borrowed || source->stored_element_view)) {
         diagnostics_.error(diag::kTypeMismatch, call.arguments()[i]->location(),
                            "borrowed values cannot be transferred as owned resources");
       } else if (source &&
@@ -20738,6 +20875,11 @@ Type TypeChecker::check_call(CallExpr& call) {
           const_cast<Expr&>(*call.arguments()[i]).set_transfers_ownership();
           ownership_transfers.push_back(source->allocation_id);
         }
+      } else if (!source) {
+        // An rvalue owned value (a call result, literal or rvalue field) has no
+        // binding whose cleanup could stand down, so the transfer flag is what
+        // tells lowering the callee now owns it rather than the caller.
+        const_cast<Expr&>(*call.arguments()[i]).set_transfers_ownership();
       }
       continue;
     }
@@ -20752,7 +20894,7 @@ Type TypeChecker::check_call(CallExpr& call) {
                                  ? find_root_symbol(argument, symbols_)
                                  : nullptr;
       if (source && source->type != sig.parameter_types[i]) source = nullptr;
-      if (source && source->borrowed) {
+      if (source && (source->borrowed || source->stored_element_view)) {
         diagnostics_.error(diag::kTypeMismatch, argument.location(),
                            "borrowed text cannot be transferred as an owned buffer");
       } else if (source &&
@@ -20966,7 +21108,7 @@ Type TypeChecker::check_call(CallExpr& call) {
       }
       active_call_borrows_.push_back(ActiveBorrow{
           source->allocation_id, borrowed_paths, mutable_borrow});
-    } else if (source && source->borrowed) {
+    } else if (source && (source->borrowed || source->stored_element_view)) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[i]->location(),
                          "a borrowed pointer cannot be transferred to an owning parameter");
     } else if (source &&

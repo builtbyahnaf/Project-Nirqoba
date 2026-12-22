@@ -232,13 +232,54 @@ tir::CastKind determine_cast_kind(Type src, Type dst) {
   return tir::CastKind::Trunc;
 }
 
+// True when an expression names storage something else already owns: a binding,
+// an element, a dereferenced pointer, or a field of one of those. Anything else
+// (a call result, an aggregate literal, a match value) is a produced value whose
+// cleanup belongs to whoever consumes it.
+bool denotes_existing_storage(const Expr& expression) {
+  switch (expression.kind()) {
+    case Expr::Kind::Name:
+    case Expr::Kind::Index:
+      return true;
+    case Expr::Kind::Unary:
+      return static_cast<const UnaryExpr&>(expression).op() ==
+             UnaryOp::Dereference;
+    case Expr::Kind::MemberAccess: {
+      const auto& member = static_cast<const MemberAccessExpr&>(expression);
+      if (member.is_enum_variant() || member.is_adt_unit_variant() ||
+          member.folded_constant().is_valid())
+        return false;
+      if (member.base().type().is_pointer()) return true;
+      return denotes_existing_storage(member.base());
+    }
+    // A call marked Borrowed returns a view of storage someone else owns, such
+    // as a stored list element.
+    case Expr::Kind::Call:
+      return expression.ownership() == ValueOwnership::Borrowed;
+    default:
+      return false;
+  }
+}
+
 // True when an expression builds a string buffer of its own rather than naming
-// one: a nested concatenation or a text constructor. Such a value has no binding
-// to release it, so whichever expression consumes it releases it.
+// one: a nested concatenation, a text constructor, or a field pulled out of an
+// rvalue aggregate (whose remainder has been released). Such a value has no
+// binding to release it, so whichever expression consumes it releases it.
 bool builds_owned_text_temporary(const Expr& expression) {
-  return expression.type().is_owned_string() &&
-         (expression.kind() == Expr::Kind::Binary ||
-          expression.kind() == Expr::Kind::Call);
+  if (!expression.type().is_owned_string()) return false;
+  if (expression.ownership() == ValueOwnership::Borrowed ||
+      expression.ownership() == ValueOwnership::MutableBorrowed)
+    return false;
+  if (expression.kind() == Expr::Kind::Binary ||
+      expression.kind() == Expr::Kind::Call)
+    return true;
+  if (expression.kind() == Expr::Kind::MemberAccess) {
+    const auto& member = static_cast<const MemberAccessExpr&>(expression);
+    return expression.ownership() == ValueOwnership::Owned &&
+           !member.base().type().is_pointer() &&
+           !denotes_existing_storage(member.base());
+  }
+  return false;
 }
 
 // Builds the `{present, value}` box a `@Nullable` scalar lives in. Both halves are
@@ -1933,15 +1974,18 @@ void TirBuilder::discard_temporary(const Expr& expression,
                                    const SourceLocation& location,
                                    tir::Function& function) {
   if (!value.is_valid() || value.type.is_void()) return;
-  // A name, a field or an element denotes storage the enclosing binding still
-  // owns; only a produced value has no other owner to release it.
-  switch (expression.kind()) {
-    case Expr::Kind::Name:
-    case Expr::Kind::MemberAccess:
-    case Expr::Kind::Index:
+  // A name, a field of existing storage, or an element denotes storage the
+  // enclosing binding still owns; only a produced value has no other owner to
+  // release it. A field pulled out of an rvalue aggregate is a produced value:
+  // its base has already been released, so the extracted field is released here.
+  if (expression.kind() == Expr::Kind::Name ||
+      expression.kind() == Expr::Kind::Index)
+    return;
+  if (expression.kind() == Expr::Kind::MemberAccess) {
+    const auto& member = static_cast<const MemberAccessExpr&>(expression);
+    if (member.base().type().is_pointer() ||
+        denotes_existing_storage(member.base()))
       return;
-    default:
-      break;
   }
   // Sema records what the expression produces; the TIR value record is only a
   // fallback because an aggregate literal is packed with a plain value record.
@@ -4091,14 +4135,14 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
               materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                            consuming, binding_slots,
                                            arm_or_slots[index], function);
-              if (!reference_subject)
+              if (!reference_subject && consuming)
                 register_pattern_binding_cleanups(bindings, subject_type,
                                                   function);
             } else {
               materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                            consuming, binding_slots,
                                            arm_or_slots[index], function);
-              if (!reference_subject)
+              if (!reference_subject && consuming)
                 register_pattern_binding_cleanups(bindings, subject_type,
                                                   function);
             }
@@ -5489,13 +5533,13 @@ tir::Value TirBuilder::lower_match(const MatchExpr& match,
           materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                        consuming, binding_slots,
                                        arm_or_slots[index], function);
-          if (!reference_subject)
+          if (!reference_subject && consuming)
             register_pattern_binding_cleanups(bindings, subject_type, function);
         } else {
           materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                        consuming, binding_slots,
                                        arm_or_slots[index], function);
-          if (!reference_subject)
+          if (!reference_subject && consuming)
             register_pattern_binding_cleanups(bindings, subject_type, function);
         }
       } else if (consuming) {
@@ -5692,13 +5736,13 @@ void TirBuilder::lower_match_statement(const MatchStmt& match,
           materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                        consuming, binding_slots,
                                        arm_or_slots[index], function);
-          if (!reference_subject)
+          if (!reference_subject && consuming)
             register_pattern_binding_cleanups(bindings, subject_type, function);
         } else {
           materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                        consuming, binding_slots,
                                        arm_or_slots[index], function);
-          if (!reference_subject)
+          if (!reference_subject && consuming)
             register_pattern_binding_cleanups(bindings, subject_type, function);
         }
       } else if (consuming) {
@@ -7647,8 +7691,9 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         length.operand = arg_vals.front();
         length.result = result;
         function.add_operation(std::move(length));
-        if (builds_owned_text_temporary(*call.arguments().front()))
-          emit_owned_text_release(function, call.location(), arg_vals.front());
+        if (!denotes_existing_storage(*call.arguments().front()))
+          release_owned_value(arg_vals.front().type, arg_vals.front(),
+                              call.location(), function);
         return result;
       }
 
@@ -8185,9 +8230,106 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       }
       const int field_idx = mem.is_tuple_access() ? mem.tuple_index() : -1;
 
+      // A field read out of an rvalue aggregate (a call result, literal or match
+      // value) has no binding to outlive the access. Spill the produced
+      // aggregate, take the field as an owned value, null the field when it owns
+      // storage, then release what remains: the extracted value is the only
+      // owner left and the temporary's other fields are not orphaned.
+      if (base_val.is_valid() && !base_val.type.is_pointer() &&
+          !is_builtin_length_query && !denotes_existing_storage(mem.base()) &&
+          (base_val.type.is_struct() || base_val.type.is_tuple()) &&
+          (contains_owned_resource_tir(base_val.type) ||
+           has_nested_destructor(base_val.type) ||
+           !destructor_symbol_for(base_val.type).empty())) {
+        int field_index = mem.is_tuple_access() ? mem.tuple_index() : -1;
+        if (!mem.is_tuple_access() && base_val.type.is_struct()) {
+          const auto& fields = base_val.type.struct_fields();
+          for (std::size_t index = 0; index < fields.size(); ++index) {
+            if (fields[index].first == mem.member()) {
+              field_index = static_cast<int>(index);
+              break;
+            }
+          }
+        }
+        if (field_index >= 0) {
+          tir::Value slot = function.allocate_value(base_val.type);
+          {
+            tir::Op alloca_op;
+            alloca_op.kind = tir::OpKind::Alloca;
+            alloca_op.location = mem.location();
+            alloca_op.result = slot;
+            alloca_op.slot_name = "$rvalue_aggregate";
+            function.add_operation(std::move(alloca_op));
+          }
+          {
+            tir::Op store;
+            store.kind = tir::OpKind::Store;
+            store.location = mem.location();
+            store.lhs = slot;
+            store.operand = base_val;
+            store.result = slot;
+            function.add_operation(std::move(store));
+          }
+          tir::Value field_ptr = function.allocate_value(result_type);
+          {
+            tir::Op gep;
+            gep.kind = tir::OpKind::GetElementPtr;
+            gep.location = mem.location();
+            gep.lhs = slot;
+            gep.field_index = field_index;
+            gep.string_value = mem.member();
+            gep.result = field_ptr;
+            function.add_operation(std::move(gep));
+          }
+          const ValueOwnership field_ownership =
+              expr.ownership() != ValueOwnership::Trivial ||
+                      !contains_owned_resource_tir(result_type)
+                  ? expr.ownership()
+                  : ValueOwnership::Owned;
+          tir::Value result =
+              function.allocate_value(result_type, field_ownership);
+          {
+            tir::Op load;
+            load.kind = tir::OpKind::Load;
+            load.location = mem.location();
+            load.lhs = field_ptr;
+            load.result = result;
+            function.add_operation(std::move(load));
+          }
+          if (contains_owned_resource_tir(result_type)) {
+            tir::Value empty = function.allocate_value(result_type);
+            tir::Op clear_value;
+            clear_value.kind = tir::OpKind::ConstantNull;
+            clear_value.location = mem.location();
+            clear_value.result = empty;
+            function.add_operation(std::move(clear_value));
+            tir::Op clear_field;
+            clear_field.kind = tir::OpKind::Store;
+            clear_field.location = mem.location();
+            clear_field.lhs = field_ptr;
+            clear_field.operand = empty;
+            clear_field.result = field_ptr;
+            function.add_operation(std::move(clear_field));
+          }
+          tir::Value remainder = load_value(function, mem.location(), slot);
+          release_owned_value(base_val.type, remainder, mem.location(), function);
+          if (expr.transfers_ownership() &&
+              (result.ownership == ValueOwnership::Owned ||
+               result.ownership == ValueOwnership::Shared)) {
+            tir::Value moved;
+            TransferContextGuard guard(transfer_context_,
+                                      tir::TransferKind::Field);
+            emit_move(result, function, mem.location(), moved);
+            result = moved;
+          }
+          return result;
+        }
+      }
+
       // A dynamic array's length and capacity are its second and third words, so
       // the property read is a field extraction of the value the program
-      // already holds, never a runtime query.
+      // already holds, never a runtime query. An rvalue array produced for the
+      // query has no binding, so it is released once the count is read.
       if (base_val.type.is_dynamic_array() &&
           (mem.member() == "length" || mem.member() == "capacity")) {
         tir::Value result = function.allocate_value(result_type);
@@ -8199,11 +8341,13 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         extract.string_value = mem.member();
         extract.result = result;
         function.add_operation(std::move(extract));
+        if (!denotes_existing_storage(mem.base()))
+          release_owned_value(base_val.type, base_val, mem.location(), function);
         return result;
       }
 
       // `value.length` on a string or an owned array is a length query, not a
-      // field of an aggregate.
+      // field of an aggregate. A temporary base is released after the read.
       if (mem.member() == "length" &&
           (base_val.type.is_string() || base_val.type.is_owned_array() ||
            base_val.type.is_array_view())) {
@@ -8214,6 +8358,8 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         length.operand = base_val;
         length.result = result;
         function.add_operation(std::move(length));
+        if (!denotes_existing_storage(mem.base()))
+          release_owned_value(base_val.type, base_val, mem.location(), function);
         return result;
       }
 
