@@ -1,0 +1,21 @@
+import set;
+
+// Colliding elements exercise tombstone probing in `set_add`: adding B after
+// removing A must find the live B behind A's tombstone and report it was
+// already present instead of inserting a duplicate.
+int function main() {
+    var set.Set<string> seen = set.set_new<string>(8);
+
+    print(set.set_add<string>(&seen, "A", 5));
+    print(set.set_add<string>(&seen, "B", 5));
+    print(set.set_remove<string>(&seen, "A", 5));
+    print(set.set_add<string>(&seen, "B", 5));
+    print(set.set_len<string>(&seen));
+    print(set.set_contains<string>(&seen, "B", 5));
+    print(set.set_remove<string>(&seen, "B", 5));
+    print(set.set_contains<string>(&seen, "B", 5));
+    print(set.set_len<string>(&seen));
+
+    print("ok");
+    return 0;
+}

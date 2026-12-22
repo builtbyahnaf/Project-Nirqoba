@@ -1,0 +1,37 @@
+import hashmap;
+
+// Colliding keys sharing hash 0/3 exercise tombstone probing in `map_put`:
+// a put must not insert into a tombstone before checking the rest of the
+// probe chain for an equal live key.
+int function main() {
+    var hashmap.HashMap<string, int> map =
+        hashmap.map_new<string, int>(8);
+
+    // Case 1: insert colliding A, B; remove A; updating B must not duplicate it.
+    print(hashmap.map_put<string, int>(&map, "A", 3, 10));
+    print(hashmap.map_put<string, int>(&map, "B", 3, 20));
+    print(hashmap.map_remove<string, int>(&map, "A", 3));
+    print(hashmap.map_put<string, int>(&map, "B", 3, 99));
+    print(hashmap.map_len<string, int>(&map));
+    print(hashmap.map_get_or<string, int>(&map, "B", 3, -1));
+    print(hashmap.map_remove<string, int>(&map, "B", 3));
+    print(hashmap.map_contains<string, int>(&map, "B", 3));
+    print(hashmap.map_len<string, int>(&map));
+
+    // Case 2: update a key later in the chain while the table sits at the
+    // load-factor boundary (count * 2 == capacity) behind an earlier tombstone.
+    // Chain hash 0 fills slots 0..2; removing A leaves slot 0 a tombstone.
+    hashmap.map_put<string, int>(&map, "A", 0, 1);
+    hashmap.map_put<string, int>(&map, "B", 0, 2);
+    hashmap.map_put<string, int>(&map, "C", 0, 3);
+    hashmap.map_remove<string, int>(&map, "A", 0);
+    hashmap.map_put<string, int>(&map, "D", 3, 4);
+    hashmap.map_put<string, int>(&map, "E", 4, 5);
+    print(hashmap.map_put<string, int>(&map, "C", 0, 33));
+    print(hashmap.map_len<string, int>(&map));
+    print(hashmap.map_get_or<string, int>(&map, "C", 0, -1));
+    print(hashmap.map_contains<string, int>(&map, "A", 0));
+
+    print("ok");
+    return 0;
+}
