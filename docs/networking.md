@@ -33,15 +33,22 @@ ownership, and cleanup.
 | Platform | DNS/TCP/UDP/listeners | TLS | Validation in this phase |
 |---|---|---|---|
 | Windows x64 (MSVC) | Implemented with Winsock2 | Implemented with Schannel (TLS 1.2/1.3; SSLv2/3 and TLS 1.0/1.1 disabled) | Built and tested on this host: unit, integration, security, memory-model, benchmark |
-| Linux x86_64 | Implemented in `runtime/src/net_linux.cpp` using POSIX sockets/poll/getaddrinfo | Implemented with OpenSSL in `runtime/src/tls_openssl.cpp` (TLS 1.2 minimum; compression disabled; OpenSSL 3.0.13 used for validation) | Built and tested in an Ubuntu 24.04 x86_64 VM (kernel 6.8, GCC 13, LLVM/MLIR 23.1.4): unit `NetTest` (14/14), all networking integration fixtures, networking memory-model fixture |
+| Linux x86_64 | Implemented in `runtime/src/net_linux.cpp` using POSIX sockets/poll/getaddrinfo | Implemented with OpenSSL in `runtime/src/tls_openssl.cpp` (TLS 1.2 minimum; compression disabled; OpenSSL 3.0.13 used for validation) | Built and tested in an Ubuntu 24.04 x86_64 VM (kernel 6.8, GCC 13, LLVM/MLIR 23.1.4): unit `NetTest`, Linux TLS runtime unit tests, all networking integration fixtures, networking memory-model fixture |
 | macOS | No backend yet | Unsupported | **Not implemented or validated** |
 
 Linux networking and TLS were compiled and exercised in a QEMU-hosted Ubuntu
-24.04 VM; macOS remains unimplemented. The rest of the Linux unit suite still
-has unrelated pre-existing failures in non-networking tests (diagnostics path
-rendering, GC alignment expectations, a channel narrow-element test, portable
-target selection, and font fixture discovery); `TODO.md` records them. They do
-not involve the networking, TLS, URL, or HTTP code paths.
+24.04 VM; the repository does not include a reproducible QEMU VM harness, so
+that environment was external. The non-networking Linux unit failures recorded
+in earlier revisions were resolved by the Linux compatibility work in
+`1.061-beta` (portable unit test registration, shared 8-byte GC span alignment
+and platform-specific test expectations); `TODO.md` no longer tracks them.
+macOS remains unimplemented.
+
+Phase 17 hardening fixes cover Linux close wakeups, `POLLNVAL` and zero-length
+handle checks, wildcard-family validation and `UdpSocket` validation in the net
+layer, plus OpenSSL initialization, error draining, partial-write progress,
+clean-close EOF handling, zero-length handle checks and URL resolve character
+validation in the TLS/URL layers.
 
 ## 2. Network types and addressing (`import net;`)
 
@@ -660,9 +667,13 @@ public class DownloadResult {
   plaintext. Linux tests cover PEM and DER custom CAs, DNS and IP-literal
   hosts, malformed CA rejection, and system-trust rejection of a private-CA
   certificate.
-- Linux close from another thread wakes a blocked infinite-timeout TLS read
-  with `Closed`, and repeated connect/echo/reject cycles leave the process
-  descriptor count unchanged.
+- Linux close from another thread wakes a blocked infinite-timeout TCP, TLS,
+  listener or UDP operation with `Closed`; zero-length operations still check
+  handle state, wildcard addresses must match the socket family, and repeated
+  connect/echo/reject cycles leave the process descriptor count unchanged. The
+  OpenSSL backend drains its error queue, continues partial writes, and treats
+  a clean peer close as EOF while still mapping abrupt close without
+  `close_notify` to `ConnectionReset`.
 - Request headers reject CR/LF/NUL/control injection; URL parsing rejects
   control characters, spaces, backslashes, userinfo, and malformed percent
   escapes. HTTP request targets are checked for printable ASCII and an
@@ -695,9 +706,13 @@ security):**
   timeout is controlled by the OS resolver. Read/write/connect timeouts are
   deadline-based per operation and return `Timeout`.
 - Linux networking and TLS are validated on Ubuntu 24.04 with OpenSSL 3.0.13
-  in a QEMU VM; other distributions/OpenSSL versions are not yet covered by
-  tests. macOS has no backend and is unsupported. The uncompiled POSIX
-  remnants for macOS must not be treated as supported.
+  in an external QEMU VM; no reproducible QEMU harness is committed to the
+  repository, and other distributions/OpenSSL versions are not yet covered by
+  tests. Network fixtures and the benchmark use fixed loopback ports
+  (`19180`, `19200`, `19201`, `19443` to `19448`), so networking suites and
+  benchmarks must not run concurrently on the same host. macOS has no backend
+  and is unsupported. The uncompiled POSIX remnants for macOS must not be
+  treated as supported.
 - UDP provides best-effort datagrams only; no reliability, ordering, retry,
   or flow control is promised. Datagram truncation behavior differs by
   platform (Windows returns an I/O error for oversized datagrams).
@@ -743,22 +758,36 @@ are:
   round trips with DNS and IP hosts plus timeout/close semantics, verification
   failures (wrong host, expired, untrusted, system trust rejecting the test
   CA), close waking a blocked infinite read, descriptor cleanup, and malformed
-  CA rejection. On Linux all 14 `NetTest` tests pass; on Windows all 9 pass.
-  Existing Windows-only socket and filesystem/process tests are registered
-  conditionally in `tests/CMakeLists.txt`.
+  CA rejection. On Linux the `NetTest` suite and the Linux-only TLS runtime
+  tests in `tests/unit/tls_runtime_test.cpp` cover these cases; on Windows the
+  socket and TLS tests pass. Existing Windows-only socket and
+  filesystem/process tests are registered conditionally in
+  `tests/CMakeLists.txt`.
 - Integration fixtures: `std_url_api`, `std_net_api`, `std_tls_api`,
   `std_http_api`, `std_http_security`, `std_http_streaming`, `std_http_https`.
   They use only controlled local servers and fixture certificates. All seven
-  pass on Windows and on Linux (Ubuntu 24.04, OpenSSL 3.0.13).
+  pass on Windows and on Linux (Ubuntu 24.04, OpenSSL 3.0.13). The fixtures
+  bind fixed loopback ports, so run them sequentially rather than in parallel.
 - Memory-model fixture: `tests/memory_model/std_networking_cleanup` verifies
   repeated TCP/TLS/HTTP requests, streaming download/upload, and chunked
   reads leave zero live owned text allocations. It passes on Windows and
   Linux.
+- Test tooling: `tests/run_tests.py --compiler PATH --filter REGEX
+  --timeout SECONDS` runs only integration/memory-model cases whose relative
+  path matches the regex and enforces a per-case wall-clock limit (default
+  120 seconds; `0` disables); timed-out cases kill their process tree and
+  fail. `tests/stress/run_linux_stress.py --binary PATH --filter SUBSTRING
+  --repeat N --timeout SECONDS --fail-fast` repeats the unit test binary to
+  expose flaky Linux behaviour.
 - Benchmark: `benchmarks/networking/` contains `main.nrqba`, `server.py`,
   `run_benchmark.py`, `README.md`, and `results.json` for loopback TCP/UDP,
   TLS handshake, HTTP/HTTPS requests, streaming download/upload, and
-  working-set observations. See the benchmark README for methodology,
-  environment, and limitations.
+  working-set observations. `run_benchmark.py` auto-detects the Linux compiler
+  under `build/linux-dev/bin/nirqoba` when not on Windows and accepts
+  `--compiler` and `--out`; it uses the same fixed ports as the integration
+  servers and must not run alongside them. Recorded baseline results remain
+  the Windows observations in `results.json`. See the benchmark README for
+  methodology, environment, and limitations.
 
 ## 14. Document and ownership rules for new code
 

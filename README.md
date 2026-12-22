@@ -77,7 +77,7 @@ Nirqoba is developed around five fundamental principles:
 | **Win32 & 2D Game Engine (`lib/win32/`)** | Native Windows x64 application & game engine foundation: `NativeWindow` & `window_proc` (`user32`), keyboard & mouse input (`WM_MOUSEMOVE`/`WM_LBUTTONDOWN`/`WM_LBUTTONUP`, `GetAsyncKeyState`), high-resolution QPC/QPF `Timer` (`kernel32`), CDMM-safe `PixelBuffer` with clipped ARGB `blit_alpha`, GDI `present`/`present_scaled`/`present_rect` (`SetDIBitsToDevice` / `StretchDIBits`), raw `data`/`data_mut` accessors (`gdi32`), async WAV playback (`audio` / `winmm`), and `VK_KHR_win32_surface` bridging (`win32/vulkan.nrqba`). |
 | **Vulkan 3D Foundation (`lib/vulkan/`)** | Hardware-accelerated Vulkan 1.x bindings (`x86_64-pc-windows-msvc`): 46 exact x64 `@repr(C)` core structs, dynamic entry/instance/device dispatch tables (`VulkanGlobal`, `VulkanInstance`, `VulkanDevice` via `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`), `Swapchain` + image views (with `recreate` and minimized-window `0x0` handling, and rollback of partially created handles), SPIR-V `.spv` loader (`fs.read_bytes`), color render pass, `GraphicsPipeline` (64-byte `Mat4` push constants), framebuffers, and bundled `vulkan-1.lib` import library with automatic `VULKAN_SDK`/`lib/vulkan` discovery. |
 | **Compiler Pipeline** | Multi-stage native compiler: Lexer (with `\e` & `\xNN` escapes) -> Parser -> AST -> Sema (TypeChecker + Generic Instantiation + Ownership/Borrow Checker) -> TIR -> MLIR (`nrq` dialect) -> LLVM IR (`LLVMEmitter`) -> Native Object -> Native Executable on Windows x64 and Linux x64. |
-| **Linux Support** | Portable POSIX runtime backends for I/O, files, filesystem, glob, environment, allocator, mapping, processes and networking/TLS; compiler include/library mapping, SysV x86_64 aggregate lowering, 8-byte GC span alignment, and scheduler shutdown/cancellation fixes; Linux unit and integration/memory-model suites validated. The Linux installer lives in its own repository. |
+| **Linux Support** | Portable POSIX runtime backends for I/O, files, filesystem, glob, environment, allocator, mapping, processes and networking/TLS; compiler include/library mapping, SysV x86_64 aggregate lowering, 8-byte GC span alignment, and scheduler shutdown/cancellation fixes; Linux unit and integration/memory-model suites validated. Phase 17 adds Linux networking/TLS close-wake, partial-write and validation hardening, concurrency runtime edge-case fixes, filtered/timeout and stress test runners, and a concurrency benchmark runner; final Linux concurrency validation is tracked in `TODO.md`. The Linux installer lives in its own repository. |
 | **Debug & Tooling** | Opt-in `--debug` flag emitting verified LLVM `DIBuilder` metadata (`DICompileUnit`, `DISubprogram`, `!dbg` `DILocation`) with the CodeView module flag so Windows debuggers can obtain a `.pdb`, relocatable paths and Rust-style debug diagnostics (`= help:` fix hints), `nirqoba --version` reporting release, copyright and license, with zero overhead on release builds. |
 | **Audit & Soundness** | The whole-codebase audit (`reports/nirqoba_audit_report.md`) was worked through across the parser, Sema, TIR (borrow flow, lifetime analysis, verifier), MLIR lowering, GC and allocators, scheduler and channels, stdlib, and installer. Lowering now traps on division and shift counts LLVM treats as undefined, and the runtime attributes and tail-call/effect passes only claim what they can prove. |
 | **Windows Installer** | Hardened installer and uninstaller: the uninstaller validates its target directory before elevating, never follows junctions or symlinks, and no longer shells out to `cmd.exe`; the installer bounds-checks its payload, blocks zip-slip paths, handles long paths, and never overwrites `PATH` after a failed registry read. |
@@ -240,7 +240,7 @@ Project-Nirqoba/
 │   ├── audio/               # Opt-in polyphonic game audio (AudioEngine, Sound)
 │   ├── win32/               # Native Win32 windowing, GDI PixelBuffer, QPC Timer, audio, win32_vulkan bridge
 │   └── vulkan/              # Vulkan 1.x types, dynamic loader, swapchain, SPIR-V pipeline, vulkan-1.lib
-├── tests/                   # Test suites (851 C++ unit tests + 1,356 integration & memory-model cases)
+├── tests/                   # Test suites (C++ unit tests + integration & memory-model cases)
 │   ├── unit/                # GoogleTest unit test suite
 │   ├── integration/         # End-to-end positive, negative, MLIR, CLI, PGO, and project tests
 │   ├── memory_model/        # Ownership, borrow, arena, pool, shared, manual, and GC contract tests
@@ -292,7 +292,7 @@ Project-Nirqoba/
 # Build compiler and runtime in RelWithDebInfo
 .\scripts\build.ps1 -Configuration RelWithDebInfo
 
-# Run all 851 C++ unit tests and 1,356 integration & memory-model tests (2 PGO skips expected on this toolchain)
+# Run the C++ unit tests and integration & memory-model tests (2 PGO skips expected on this toolchain)
 .\scripts\test.ps1 -Configuration RelWithDebInfo
 ```
 
@@ -361,7 +361,7 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/system-programming.md](docs/system-programming.md)**: Process, environment, filesystem, path and glob APIs added in V2 Micro-Phase 1 and extended with `io`/`process.run` in Micro-Phase 6.
 - **[docs/io.md](docs/io.md)**: Explicit stdout/stderr APIs, one-shot process execution (`Output`, `SpawnError`, `run`), process-module distribution root cause, Altair integration contract, and platform limitations added in V2 Micro-Phase 6.
 - **[docs/networking.md](docs/networking.md)**: Native IPv4/IPv6 addressing, DNS, TCP, UDP, TLS client verification (Schannel), URL parsing, HTTP/1.1, streaming transfers, memory ownership, security limits, platform status and Altair contract added in V2 Micro-Phase 7/8.
-- **[docs/concurrency.md](docs/concurrency.md)**: Native threads, synchronization primitives, atomics, futures and cancellation tokens, work-stealing pools, priorities and task groups added in V2 Micro-Phase 9 (Windows validated; Linux build-only for concurrency).
+- **[docs/concurrency.md](docs/concurrency.md)**: Native threads, synchronization primitives, atomics, futures and cancellation tokens, work-stealing pools, priorities and task groups added in V2 Micro-Phase 9, with Linux runtime fixes and filtered/timeout, stress and benchmark tooling (Windows validated; final Linux validation tracked in `TODO.md`).
 - **[docs/serialization.md](docs/serialization.md)**: TOML 1.0.0 and RFC 8259 JSON parsing, document models, serializers, limits and cross-platform contracts added in V2 Micro-Phase 2.
 - **[docs/hashing.md](docs/hashing.md)**: SHA-256 and SHA-512 hashing, incremental and streaming APIs, digest utilities, ownership, security limits, hardware-acceleration investigation and benchmark baseline added in V2 Micro-Phase 3.
 - **[docs/readonly.md](docs/readonly.md)**: Source-aware `readonly T&` borrows and tracked working values (`T working = readonly source`) with lazy copy-on-write, conflict handling, detach, diagnostics, ownership, benchmarks and limitations added in V2 Micro-Phase 10.
@@ -380,7 +380,7 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/memory-model/overview.md](docs/memory-model/overview.md)**: CDMM and hybrid memory model specification.
 - **[docs/KNOWN_DEFECTS.md](docs/KNOWN_DEFECTS.md)**: Defect tracker (including resolved `KD-001` and `KD-002`).
 - **[docs/VERSION_LOG_v1.md](docs/VERSION_LOG_v1.md)** and **[docs/VERSION_LOG_v2.md](docs/VERSION_LOG_v2.md)**: Chronological release logs through `1.0-stable` and the Nirqoba V2 releases.
-- **[TODO.md](TODO.md)**: Recorded Linux/macOS backend and validation gaps (including build-only Linux concurrency), installer-rebuild validation gap, process output text limitations, and networking, concurrency, readonly, pattern-matching, compile-time programming and closure capture/escape limitations.
+- **[TODO.md](TODO.md)**: Recorded macOS backend and validation gaps, pending Linux concurrency validation, installer-rebuild validation gap, process output text limitations, and networking, concurrency, readonly, pattern-matching, compile-time programming and closure capture/escape limitations.
 
 ---
 

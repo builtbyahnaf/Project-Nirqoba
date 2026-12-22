@@ -1,11 +1,15 @@
 # Concurrency Runtime and Language Builtins
 
 **Status:** implemented and validated on Windows x64 in `1.025-beta`. The
-Linux x86_64 build compiles and links, but the focused Linux concurrency test
-run did not complete under the Ubuntu 24.04 QEMU TCG VM, so Linux concurrency
-support is not claimed. macOS has no native backend and is not claimed. This
-document describes the runtime APIs, the language-level builtins, the
-guarantees the implementations actually provide, and the remaining limits.
+Linux x86_64 build compiles and links; the earlier focused Linux concurrency
+run did not complete under the Ubuntu 24.04 QEMU TCG VM, and Phase 17 adds
+runtime edge-case fixes plus dedicated Linux filtered/timeout and stress test
+tooling. Final Linux concurrency validation results are recorded separately in
+`docs/VERSION_LOG_v2.md` once measured; this document does not claim a Linux
+pass before that record exists. macOS has no native backend and is not
+claimed. This document describes the runtime APIs, the language-level
+builtins, the guarantees the implementations actually provide, and the
+remaining limits.
 
 ## Overview
 
@@ -244,13 +248,16 @@ reclaims skipped handles.
 
 ## Platform Status and Limitations
 
-- **Windows x64 validated; Linux x86_64 build only:** the portable C++20
-  implementations compile and link on both platforms, and the focused unit and
-  integration suites pass on Windows x64. On Linux x86_64 (Ubuntu 24.04 VM
-  under QEMU TCG emulation) the build succeeds, but the focused concurrency
-  tests did not finish; Linux concurrency behavior and timing remain
-  unvalidated and must be re-run on bare metal or a faster VM before claiming
-  support. Do not rely on Linux concurrency in production.
+- **Windows x64 validated; Linux x86_64 validation pending:** the portable
+  C++20 implementations compile and link on both platforms, and the focused
+  unit and integration suites pass on Windows x64. On Linux x86_64 the build
+  succeeds, and Phase 17 fixes negative timed waits, a cancelled channel sender
+  commit race, atomic ordering validation, cancel/future/thread teardown edges
+  and scheduler cancellation frame-drop races. The earlier focused Linux run
+  did not complete under QEMU TCG emulation and no reproducible QEMU harness is
+  stored in the repository. Until the final Linux validation record is added
+  to `docs/VERSION_LOG_v2.md`, do not treat Linux concurrency as validated in
+  production; run the focused suites and stress runner below to check it.
 - **macOS:** no native backend or validation; not supported and not claimed.
   The portable C++20 implementations should be a starting point, but Darwin
   integration is untested.
@@ -280,8 +287,11 @@ reclaims skipped handles.
   atomic pointer type, no 16-byte operation, and `consume` is strengthened to
   `acquire`. Lock-freedom is reported per width by the platform, never assumed
   for wider or unaligned storage.
-- **Performance:** no dedicated concurrency benchmark suite has been added yet;
-  existing networking benchmark numbers are unrelated to this runtime.
+- **Performance baseline pending:** `benchmarks/concurrency/` adds a
+  local-only loopback TCP and task benchmark runner (`run_benchmark.py`), but
+  no baseline results are checked in yet and no concurrency performance claim
+  is made. Existing networking benchmark numbers remain unrelated to this
+  runtime.
 
 ## Tests
 
@@ -299,3 +309,25 @@ reclaims skipped handles.
   `task_group_api`.
 - Memory model: `tests/memory_model/concurrency_cleanup` leaves live thread,
   future, cancellation, sync and group handles for runtime shutdown.
+
+### Linux validation tooling
+
+- Filtered integration and memory-model run:
+  `python3 tests/run_tests.py --compiler PATH --filter REGEX --timeout SECONDS`
+  selects integration and memory-model cases by relative-path regex and
+  enforces a per-case wall-clock timeout (default 120 seconds; `0` disables).
+  Timed-out cases kill their child process group and fail rather than hang.
+- Repeated unit stress run:
+  `python3 tests/stress/run_linux_stress.py --binary PATH --filter SUBSTRING
+  --repeat N --timeout SECONDS --fail-fast` runs the unit binary in fresh
+  processes with per-run timeouts, reports timeouts as failures, and rejects a
+  filter that executes zero tests.
+- Focused concurrency selection: pass the relevant `ThreadTest`, `AtomicTest`,
+  `FutureTest`, `CancelTest`, `SyncTest`, `SchedulerTest`, `ChannelTest` or
+  `TaskTest` name as the `--filter` substring; run unit selection and
+  integration selection separately.
+- Benchmark: `python3 benchmarks/concurrency/run_benchmark.py --compiler PATH
+  --out PATH --timeout SECONDS` builds and runs `benchmarks/concurrency/main.nrqba`
+  over a local ephemeral-port TCP echo server and task workload, validates the
+  program metrics, and writes JSON results. No baseline results are committed
+  yet.
