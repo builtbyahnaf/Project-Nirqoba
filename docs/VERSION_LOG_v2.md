@@ -12,6 +12,126 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.082-beta
+
+### Summary of Changes (since `1.078-beta`)
+
+Release label `1.078-beta` -> `1.082-beta`. Project Nirqoba V2 Micro-Phase 20:
+establish the canonical `tomlsupport` TOML standard module, add explicit-path
+file loading with classified IO/parse errors, and harden compiler module
+dependency resolution. The existing TOML 1.0 parser, node-pool document model,
+typed access helpers and `fs` file abstraction are reused; no second parser,
+document type or import syntax was added. The numeric CMake project version
+(`0.431.0`) is not changed by the release-label bump. Only the TOML standard
+module, compiler module resolver, examples, fixtures, benchmark and
+documentation changed; the Altair repository, runtime and compiler frontend
+were not modified. Only Windows x64 was built and validated for this phase.
+
+#### Canonical `tomlsupport` Module
+
+- **Rename:** `lib/std/toml.nrqba` (`module toml;`) became
+  `lib/std/tomlsupport.nrqba` (`module tomlsupport;`). Nirqoba has no module
+  re-export mechanism, so `import toml;` is no longer provided; every in-repo
+  consumer (`benchmarks/`, `tests/`) was migrated to `import tomlsupport;`
+  while keeping the same API names and semantics (parsing, access, typed
+  lookups, diagnostics, builders, mutation and serialization).
+- **Single implementation:** all TOML functionality remains in the one
+  canonical module; no duplicate wrapper or compatibility shim was added. The
+  compatibility decision and migration are documented in
+  `docs/serialization.md`.
+
+#### File-Based TOML Loading
+
+- **Types and classification:** added `TOML_FILE_IO = 1`,
+  `TOML_FILE_PARSE = 2`, and
+  `struct TomlFileError { kind, path, line, column, io_code, message }`.
+  Filesystem failures (`TOML_FILE_IO`, `io_code` from `fs`, line/column `1`)
+  are separate from malformed TOML (`TOML_FILE_PARSE`, parser line/column,
+  `io_code = 0`).
+- **API:** added `load_file(path)`,
+  `load_file_with_depth(path, max_depth)`, `file_error_kind_name(kind)` and
+  `format_file_error(&error)`. `format_file_error` renders
+  `path:line:column: message`; `error.path` is an owned copy of the caller's
+  explicit path (`load_file` does not probe search paths, cache, or consult a
+  hidden current directory). Legacy `parse` / `parse_with_depth` /
+  `parse_file` remain available; `parse_file` keeps its `TomlError` contract.
+- **Edge cases and ownership:** missing/inaccessible/directory paths report
+  `TOML_FILE_IO`; malformed input reports `TOML_FILE_PARSE` with source
+  position; an empty file is a valid empty document; large files are read
+  whole into memory before parsing (no streaming loader). The document owns
+  its nodes on success and `TomlFileError` owns its strings on failure. The
+  parse-error path no longer retains a leaked message slot
+  (`ParseState.err_msg` is borrowed; `TomlError.message` is allocated once),
+  confirmed by the zero-live-slot cleanup fixture.
+- **Altair-shaped loader:** added the Nirqoba-only
+  `tests/integration/positive/std_toml_file_altair/` fixture and
+  `examples/altair_toml_loader/` example. They load `altair.toml` from disk,
+  validate required package fields and allowed keys, traverse every
+  `[[target]]` and dependency entry, and report source-positioned manifest
+  errors or classified file-loading errors. Manifest schema validation stays
+  outside the generic TOML module; no Altair project model or repository change
+  is included.
+
+#### Compiler Module Dependency Resolution
+
+- **Canonical identity:** `ModuleResolver` deduplicates source files by a
+  canonical path key (`weakly_canonical` with an absolute lexical fallback,
+  ASCII-lowercased on Windows), so different relative spellings or a repeated
+  root file compile once.
+- **Deterministic order and deduplicated edges:** first-discovery
+  `load_order_` and deduplicated dependency edges drive deterministic
+  resolution and remaining topological traversal; each module is parsed,
+  checked and compiled once with symbols registered once.
+- **Diagnostics:** missing transitive modules report the importer and full
+  import chain; cycles keep the `cyclic module dependency detected: ...`
+  prefix with the module chain; mapping conflicts (`[dependencies]` key vs
+  declared module name) are checked even when the target file was already
+  loaded. Existing import diagnostics and per-module import visibility are
+  preserved (an importer does not inherit another module's imports).
+
+#### Tests, Benchmarks and Validation
+
+- **New/updated fixtures:** added positive `std_toml_file_loading`,
+  `std_toml_file_altair`, `module_root_duplicate`; negative
+  `module_transitive_import_not_visible`; memory-model
+  `std_toml_file_cleanup`; projects `module_graph_dependencies`,
+  `module_graph_missing_chain`, `module_graph_cycle_chain` and
+  `module_mapping_conflict_loaded`. Existing TOML fixtures and benchmarks were
+  migrated to `tomlsupport`.
+- **Windows x64 validation:** build succeeded with `440` runtime parity
+  checks; unit suite `880/880`; full integration and memory-model suite
+  `1,403` total (`1,401` passed, `0` failed, `2` skipped: pre-existing PGO
+  profile-runtime fixtures). Focused Phase 20 selection passed `9/9`;
+  `examples/altair_toml_loader` compiled and ran for the default and explicit
+  manifest paths, and a missing path reported `kind io` with exit code `1`.
+- **Benchmarks:** added `benchmarks/phase20_tooling/`. Recorded `1.082-beta`
+  snapshot on `win32` (`RelWithDebInfo`): 8,962-byte manifest with 100
+  dependencies and 32 targets loaded from disk 100 times in `2,821 ms`
+  (checksum `14500`); 500 missing-file rounds `18 ms` (checksum `82000`); 500
+  malformed-file rounds `41 ms` (checksum `1054000`); generated 34-file,
+  97-edge module graph `check` after one warm-up: 5 measured runs, median
+  `52.82 ms` (`51.27`–`55.45 ms`, total `265.04 ms`), compiled run exit `0`.
+  Timings are a single-machine baseline, not a portable performance contract.
+- **Documentation:** updated `docs/serialization.md`, `docs/imports.md`,
+  `examples/altair_toml_loader/README.md`,
+  `benchmarks/phase20_tooling/README.md`, `TODO.md`, `README.md` and this log.
+
+#### Limitations
+
+- The canonical rename removes `import toml;` because Nirqoba has no module
+  re-export mechanism; external consumers must import `tomlsupport`.
+- File loading is explicit-path and whole-file; there is no streaming file
+  loader, search-path probing, caching or implicit current-directory lookup.
+  Schema decisions (required keys, allowed keys, semantic ranges, cross-file
+  checks) stay in the loader consumer.
+- Typed-access compiler lifetime quirks recorded for `1.078-beta` remain
+  unchanged (direct `TomlSection`/`TomlDiagnostic` returns can retain one owned
+  text slot; `Result`/`TomlLookup` paths are clean).
+- Only Windows x64 was built and validated for this phase; cross-platform
+  compiler behavior and Linux/macOS file-loading parity were not re-run.
+
+---
+
 ## Version 1.078-beta
 
 ### Summary of Changes (since `1.075-beta`)

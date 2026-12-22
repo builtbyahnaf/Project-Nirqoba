@@ -1,0 +1,33 @@
+{
+  "name": "phase20_tooling",
+  "generated_at_utc": "2026-12-22T14:09:26.193766+00:00",
+  "compiler": "build/msvc-dev/bin/nirqoba.exe",
+  "platform": "win32",
+  "metrics": {
+    "toml_manifest_bytes": 8962,
+    "toml_dependency_count": 100,
+    "toml_target_count": 32,
+    "toml_valid_rounds": 100,
+    "toml_valid_ok": 1,
+    "toml_valid_checksum": 14500,
+    "toml_valid_ms": 2821,
+    "toml_missing_rounds": 500,
+    "toml_missing_ok": 1,
+    "toml_missing_checksum": 82000,
+    "toml_missing_ms": 18,
+    "toml_malformed_rounds": 500,
+    "toml_malformed_ok": 1,
+    "toml_malformed_checksum": 1054000,
+    "toml_malformed_ms": 41,
+    "module_files": 34,
+    "module_import_edges": 97,
+    "module_check_rounds": 5,
+    "module_check_ok": 1,
+    "module_run_ok": 1,
+    "module_run_stdout_length": 7,
+    "module_check_total_ms": 265.04,
+    "module_check_median_ms": 52.82,
+    "module_check_min_ms": 51.27,
+    "module_check_max_ms": 55.45
+  }
+}

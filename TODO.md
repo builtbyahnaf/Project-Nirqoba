@@ -176,16 +176,17 @@ workstream, and macOS remains unimplemented.
 for a separate Altair task is documented in `docs/io.md` section 4; Altair was
 not modified, no build graph or shell engine was added, and Phase 4 archive,
 compression, and import-resolution work was preserved. Micro-Phase 19
-(`1.078-beta`) added typed TOML configuration access and diagnostics plus a
-Nirqoba-only `altair.toml` capability fixture in `lib/std/toml.nrqba`; the
-Altair-side loader, project model, dependency resolution, build graph and
-compiler invocation remain in Altair.
+(`1.078-beta`) added typed TOML configuration access and diagnostics, and
+Micro-Phase 20 (`1.082-beta`) added canonical `lib/std/tomlsupport.nrqba` file
+loading plus a standalone loader example and fixtures; the Altair-side loader,
+project model, dependency resolution, build graph and compiler invocation
+remain in Altair.
 
-## TOML typed access (Micro-Phase 19) limitations
+## TOML typed access and file loading (Micro-Phases 19-20) limitations
 
-**Status:** typed access and diagnostics are implemented in `lib/std/toml.nrqba`
-and validated on Windows x64. The generic TOML 1.0 parser and document model
-were audited and reused, not rewritten.
+**Status:** typed access, diagnostics and file loading are implemented in
+`lib/std/tomlsupport.nrqba` and validated on Windows x64. The generic TOML 1.0
+parser and document model were audited and reused, not rewritten.
 
 - Schema decisions stay in the consumer. The module does not provide a
   declarative schema, required-field list, default values, `serde`-style
@@ -207,6 +208,41 @@ were audited and reused, not rewritten.
 - TOML 1.1 extensions, streaming parsing, comment/whitespace preservation on
   serialize, and timezone conversion remain out of scope as documented in
   `docs/serialization.md`.
+- **Canonical module rename:** in Micro-Phase 20 `lib/std/toml.nrqba` was
+  renamed to `lib/std/tomlsupport.nrqba` (`module tomlsupport;`). Nirqoba has no
+  module re-export mechanism, so `import toml;` no longer exists; all in-repo
+  consumers were migrated. External code must import `tomlsupport`.
+- **File loading is explicit and whole-file:** `load_file` /
+  `load_file_with_depth` take the exact path supplied, perform no search-path
+  probing, caching or implicit current-directory lookup, and read the complete
+  file into memory before parsing. There is no streaming file loader. Missing,
+  unreadable and directory paths are `TOML_FILE_IO`; malformed TOML is
+  `TOML_FILE_PARSE`.
+- **Manifest schema stays outside `tomlsupport`:** required keys, allowed-key
+  sets, target/dependency traversal and semantic checks belong to the loader
+  consumer. `examples/altair_toml_loader/` is a standalone Nirqoba-only example,
+  not an Altair project model or build tool.
+- **Platform validation:** Micro-Phase 20 was built and validated on Windows
+  x64 only. The file-loading API uses the existing platform-neutral `fs`
+  module, but Linux/macOS parity was not re-run for this phase.
+
+## Module dependency resolution (Micro-Phase 20)
+
+**Status:** resolution hardening in
+`compiler/lib/Driver/ModuleResolver.cpp` is implemented and validated on
+Windows x64 with no new import syntax.
+
+- **Canonical identity and deterministic ordering:** module files deduplicate
+  by canonical path (case-folded on Windows); load order, dependency edges and
+  remaining DFS traversal are deterministic. Symbols are registered once per
+  module.
+- **Diagnostic chains:** missing transitive modules and cycles report the
+  import chain. Mapping conflicts are checked even when the target file was
+  already loaded. Adding new syntax for explicit module aliases or versioned
+  imports remains out of scope.
+- **Validation scope:** the module-graph fixtures and `benchmarks/phase20_tooling/`
+  were validated on Windows x64; cross-platform compiler behavior was not
+  separately measured in this phase.
 
 ## Networking, TLS, URL and HTTP (Micro-Phase 7 gaps and deferred work)
 

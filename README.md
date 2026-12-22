@@ -12,9 +12,9 @@
 </p>
 
 <p align="center">
-  <strong>Current Release:</strong> <code>1.078-beta</code> &nbsp;|&nbsp;
+  <strong>Current Release:</strong> <code>1.082-beta</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
-  <strong>Verification:</strong> 880/880 Unit Tests &middot; 1,392/1,394 Integration &amp; Memory-Model Tests (2 PGO skips)
+  <strong>Verification:</strong> 880/880 Unit Tests &middot; 1,401/1,403 Integration &amp; Memory-Model Tests (2 PGO skips)
 </p>
 
 <p align="center">
@@ -66,13 +66,13 @@ Nirqoba is developed around five fundamental principles:
 
 ---
 
-## Current Architectural Reality (`1.078-beta`)
+## Current Architectural Reality (`1.082-beta`)
 
-| Area | Current Status (`1.078-beta`) |
+| Area | Current Status (`1.082-beta`) |
 |---|---|
 | **Language Surface** | Feature-complete stable release: advanced generic programming (multiple type/value parameters, constraints and compound bounds, inference, generic aliases, generic methods, conditional/generic-interface `impl` templates, deterministic overload/impl selection, generic compile-time templates), compile-time functions, lazy folded constants, `static_assert` and type introspection, interfaces, `impl` blocks, OOP encapsulation (`public`/`private`), cross-module structs/classes/type aliases, path import aliasing (`import "path/to/module" as alias;`) with same-stem disambiguation, algebraic data types (`enum` with payloads + exhaustive `switch`/`match`), closures, `attempt` error handling, explicit `propagate` with `Option` and `Into<T>` error conversion, `Result<T, E>`, `Option<T>`, `Drop` destructors, modules & multi-file projects (`Nirqoba.toml` with `[build] link_libs`). |
 | **Numerics & HPC** | Full signed/unsigned integers (`int4`..`int64`, `uint4`..`uint64`), floating-point widths (`float4`, `float8`, `float12`, `float16`, `float24`, `float`, `double`), native 1.58-bit ternary and 4/8/16-bit quantization, and pure-SSA `register` bindings. |
-| **Standard Library (`lib/std/`)** | `List<T>` (growable, with owning-element `Drop`), fixed-capacity open-addressed `HashMap<K, V>` and `Set<T>` (owning-element `Drop`) with `text_map` string-key helpers, `string_owned` (`string.nrqba`), `file` I/O (`file.nrqba`), binary asset I/O (`fs.nrqba` / `nrq_fs_read_bytes`), 2D game math & `Vec2` (`math.nrqba`), 3D Vulkan linear algebra & camera math (`Vec3`, `Vec4`, `Mat4`, `perspective_vk`, `look_at_vk` in `math3d.nrqba`), `env` (`args`, `var`, `exit`), `path` (join/normalize/stem/extension), directory & text filesystem ops (`fs`), string utilities (split/join/trim/replace/parse), wall-clock UTC & monotonic `time` (`DateTime`, ISO-8601), seedable Xoshiro256** `random.Rng` with FNV-1a/SplitMix64 hashing, TOML 1.0.0 `toml` parser, typed configuration access/diagnostics & deterministic serializer, RFC 8259 `json` parser & compact/pretty serializer with exact 64-bit integers, FIPS 180-4 `hash` (SHA-256 and SHA-512, incremental contexts, streaming file hashing and digest utilities), ANSI/TrueColor `terminal.Terminal`, `Option<T>`, `Result<T, E>`. |
+| **Standard Library (`lib/std/`)** | `List<T>` (growable, with owning-element `Drop`), fixed-capacity open-addressed `HashMap<K, V>` and `Set<T>` (owning-element `Drop`) with `text_map` string-key helpers, `string_owned` (`string.nrqba`), `file` I/O (`file.nrqba`), binary asset I/O (`fs.nrqba` / `nrq_fs_read_bytes`), 2D game math & `Vec2` (`math.nrqba`), 3D Vulkan linear algebra & camera math (`Vec3`, `Vec4`, `Mat4`, `perspective_vk`, `look_at_vk` in `math3d.nrqba`), `env` (`args`, `var`, `exit`), `path` (join/normalize/stem/extension), directory & text filesystem ops (`fs`), string utilities (split/join/trim/replace/parse), wall-clock UTC & monotonic `time` (`DateTime`, ISO-8601), seedable Xoshiro256** `random.Rng` with FNV-1a/SplitMix64 hashing, TOML 1.0.0 `tomlsupport` parser (canonical module, `import tomlsupport;`), typed configuration access/diagnostics, explicit-path file loading with IO/parse error separation & deterministic serializer, RFC 8259 `json` parser & compact/pretty serializer with exact 64-bit integers, FIPS 180-4 `hash` (SHA-256 and SHA-512, incremental contexts, streaming file hashing and digest utilities), ANSI/TrueColor `terminal.Terminal`, `Option<T>`, `Result<T, E>`. |
 | **Opt-In Media & Persistence Libraries** | Linked only when imported via `[build] link_libs`, never into the base runtime: `lib/sqlite` (SQLite with FTS5/JSON1, `Database`/`Statement`), `lib/std/image` (PNG/JPEG/BMP decoding via `stb_image`), `lib/audio` (polyphonic `miniaudio` mixing, headless mode for CI), and `lib/std/font` (TrueType metrics, glyph rasterization, atlas baking via `stb_truetype`). |
 | **Win32 & 2D Game Engine (`lib/win32/`)** | Native Windows x64 application & game engine foundation: `NativeWindow` & `window_proc` (`user32`), keyboard & mouse input (`WM_MOUSEMOVE`/`WM_LBUTTONDOWN`/`WM_LBUTTONUP`, `GetAsyncKeyState`), high-resolution QPC/QPF `Timer` (`kernel32`), CDMM-safe `PixelBuffer` with clipped ARGB `blit_alpha`, GDI `present`/`present_scaled`/`present_rect` (`SetDIBitsToDevice` / `StretchDIBits`), raw `data`/`data_mut` accessors (`gdi32`), async WAV playback (`audio` / `winmm`), and `VK_KHR_win32_surface` bridging (`win32/vulkan.nrqba`). |
 | **Vulkan 3D Foundation (`lib/vulkan/`)** | Hardware-accelerated Vulkan 1.x bindings (`x86_64-pc-windows-msvc`): 46 exact x64 `@repr(C)` core structs, dynamic entry/instance/device dispatch tables (`VulkanGlobal`, `VulkanInstance`, `VulkanDevice` via `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`), `Swapchain` + image views (with `recreate` and minimized-window `0x0` handling, and rollback of partially created handles), SPIR-V `.spv` loader (`fs.read_bytes`), color render pass, `GraphicsPipeline` (64-byte `Mat4` push constants), framebuffers, and bundled `vulkan-1.lib` import library with automatic `VULKAN_SDK`/`lib/vulkan` discovery. |
@@ -198,7 +198,7 @@ Nirqoba follows a predictable, CPU-first model:
 
 ## Development Status & Roadmap
 
-Current active release: **`1.078-beta`** (V2 Micro-Phase 19 matures typed TOML configuration access and diagnostics on the existing TOML 1.0 parser and node-pool document model: required/optional typed lookups with missing-vs-invalid separation, no-coercion type checks, nested table and array-of-table traversal, strict allowed-key checks, consumer value diagnostics with key path and 1-based line/column, an `altair.toml` typed-consumption fixture, memory cleanup coverage and a repeated-access benchmark; see `docs/VERSION_LOG_v2.md` and `docs/serialization.md`, plus the earlier `docs/io.md`, `docs/system-programming.md`, `docs/networking.md`, `docs/concurrency.md`, `docs/closure.md`, `docs/propagation.md`, `docs/patterns.md`, `docs/generics.md`, `docs/comptime.md` and `docs/readonly.md`). The `1.0-stable` release was the first stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`.
+Current active release: **`1.082-beta`** (V2 Micro-Phase 20 establishes the canonical `lib/std/tomlsupport.nrqba` module, adds explicit-path file loading with separate `TOML_FILE_IO` / `TOML_FILE_PARSE` classification and source positions, adds a Nirqoba-only `altair.toml` disk loader example and fixtures, and hardens compiler module dependency resolution with canonical file identity, deterministic ordering, deduplicated transitive imports and import-chain diagnostics; see `docs/VERSION_LOG_v2.md`, `docs/serialization.md` and `docs/imports.md`, plus the earlier `docs/io.md`, `docs/system-programming.md`, `docs/networking.md`, `docs/concurrency.md`, `docs/closure.md`, `docs/propagation.md`, `docs/patterns.md`, `docs/generics.md`, `docs/comptime.md` and `docs/readonly.md`). The `1.0-stable` release was the first stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`.
 
 | Milestone | Scope | Status |
 |---|---|---|
@@ -222,6 +222,7 @@ Current active release: **`1.078-beta`** (V2 Micro-Phase 19 matures typed TOML c
 | **1.071-beta** | V2 Micro-Phase 17 Linux networking/TLS/HTTP and concurrency completion: POSIX close-wake and poll cancellation, OpenSSL init/error/partial-write/clean-close hardening, scheduler/cancellation/channel/atomic/sync lifecycle fixes, task timeout scope preservation, async sync cancellation rollback, filtered/timeout and stress tooling, concurrency benchmark runner; Linux unit `877/877`, integration and memory-model `1,375/1,386` (`11` skips), repeated stress and benchmarks validated; Windows x64 revalidation outstanding | **Released** |
 | **1.075-beta** | V2 Micro-Phase 18 portable process I/O and child-process control: `stdio_stream()` mode-3 spooled incremental binary-safe reads with bounded memory, `set_output_file`/`redirect_*` mode-4 direct file redirection, separate stdin/status locking, broken-pipe normalization, process orchestration fixture, memory/lifecycle tests and memory benchmarks; merged with Phase 17 and Windows x64 validated | **Released** |
 | **1.078-beta** | V2 Micro-Phase 19 TOML typed configuration access and diagnostics on the existing parser/node-pool model: `TomlSection`/`TomlLookup<T>`/`TomlDiagnostic`, optional and required typed lookups for every TOML kind with strict no-coercion checks and exact `int64`/date-time values, nested table and `[[target]]` traversal, strict allowed-key validation, consumer value errors and `path:line:column` formatting, `altair.toml` typed-consumption fixture, negative diagnostics and memory cleanup fixtures, repeated lookup/nested/diagnostic benchmark; Windows x64 build parity `440`, unit `880/880`, integration and memory-model `1,392/1,394` (`0` failed, `2` PGO skips) | **Released** |
+| **1.082-beta** | V2 Micro-Phase 20 canonical `tomlsupport` TOML module and explicit-path file loading: `load_file`/`load_file_with_depth`, `TomlFileError` with separate IO/parse kinds and preserved path/line/column, `format_file_error`/`file_error_kind_name`, legacy `parse_file` preserved, zero-leak parse/load error paths, Nirqoba-only `altair.toml` disk loader fixture and example, Phase 20 tooling benchmark; compiler module resolver hardening with canonical path dedupe, deterministic load/topological order, deduplicated transitive/diamond imports, root-file dedupe, per-module visibility fixtures, mapping-conflict checks on loaded files and chain diagnostics for cyclic/missing modules; Windows x64 build parity `440`, unit `880/880`, integration and memory-model `1,401/1,403` (`0` failed, `2` PGO skips) | **Released** |
 | **Post-v1.0** | Native CodeView/PDB emission, tensors & autodiff graphs, GPU compute runtime, Linux/macOS targets | Planned |
 
 ---
@@ -230,7 +231,7 @@ Current active release: **`1.078-beta`** (V2 Micro-Phase 19 matures typed TOML c
 
 ```text
 Project-Nirqoba/
-├── CMakeLists.txt           # Root build configuration (version 1.078-beta)
+├── CMakeLists.txt           # Root build configuration (version 1.082-beta)
 ├── compiler/                # Frontend, AST, Sema, TIR, MLIR lowering, LLVM codegen, CLI Driver
 │   ├── include/nirqoba/     # Public compiler headers
 │   └── lib/                 # Frontend, Sema, TIR, Lowering, Backend (LLVMEmitter, ObjectEmitter), Driver, CLI
@@ -238,7 +239,7 @@ Project-Nirqoba/
 │   ├── include/nirqoba/runtime/ # Public headers (gc.h, allocator.h, io.h, process.h, net.h, thread.h, sync.h, atomic.h, future.h, cancel.h, readonly.h, scheduler.h, version.h, ...)
 │   └── src/                 # Platform I/O and POSIX/Linux backends, allocators, generational GC, TLABs, coroutine/thread/sync/atomic/future/cancel runtime, work-stealing scheduler, readonly handle runtime
 ├── lib/                     # Nirqoba libraries (.nrqba modules)
-│   ├── std/                 # env, file, fs, glob, hash, io, json, toml, text_codec, archive, compression, math, math3d, option, path, process, random, result, string, terminal, time, net, tls, url, http, collections/, image/, font/
+│   ├── std/                 # env, file, fs, glob, hash, io, json, tomlsupport, text_codec, archive, compression, math, math3d, option, path, process, random, result, string, terminal, time, net, tls, url, http, collections/, image/, font/
 │   ├── sqlite/              # Opt-in SQLite persistence (Database, Statement)
 │   ├── audio/               # Opt-in polyphonic game audio (AudioEngine, Sound)
 │   ├── win32/               # Native Win32 windowing, GDI PixelBuffer, QPC Timer, audio, win32_vulkan bridge
@@ -257,11 +258,11 @@ Project-Nirqoba/
 │   ├── win32-api-reference.md # Complete lib/win32 FFI, types & PixelBuffer API reference
 │   ├── vulkan-reference.md  # Complete lib/vulkan & math3d hardware 3D API reference
 │   ├── readiness.md         # Prerelease readiness status & historical Phase 6 audit
-│   ├── serialization.md     # TOML 1.0.0 typed access/diagnostics and JSON APIs (Phases 2, 19)
+│   ├── serialization.md     # TOML 1.0.0 typed access/diagnostics/file loading and JSON APIs (Phases 2, 19, 20)
 │   ├── hashing.md           # SHA-256/SHA-512 APIs, limits and benchmark baseline (V2 Micro-Phase 3)
 │   ├── archive.md           # ZIP/TAR API, defensive extraction and limits (V2 Micro-Phase 4)
 │   ├── compression.md       # CRC-32, DEFLATE and GZIP APIs and limits (V2 Micro-Phase 4)
-│   ├── imports.md           # Unqualified/selective/aliased import resolution (V2 Micro-Phase 4)
+│   ├── imports.md           # Unqualified/selective/aliased imports and module dependency resolution (V2 Micro-Phases 4, 20)
 │   ├── concurrency.md       # Native threads, sync, atomics, futures/cancellation and scheduler (V2 Micro-Phase 9)
 │   ├── readonly.md          # Source-aware readonly borrows and tracked working values (V2 Micro-Phase 10)
 │   ├── patterns.md          # Recursive pattern matching, destructuring, ownership rules and lowering (V2 Micro-Phase 11)
@@ -365,7 +366,7 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/io.md](docs/io.md)**: Explicit stdout/stderr APIs, one-shot and streaming process execution (`Output`, `SpawnError`, `StreamChunk`, `stdio_stream`, `set_output_file`), process-module distribution root cause, Altair integration contract and orchestration fixture, backend status, and platform limitations from Micro-Phase 6/18.
 - **[docs/networking.md](docs/networking.md)**: Native IPv4/IPv6 addressing, DNS, TCP, UDP, TLS client verification (Schannel), URL parsing, HTTP/1.1, streaming transfers, memory ownership, security limits, platform status and Altair contract added in V2 Micro-Phase 7/8.
 - **[docs/concurrency.md](docs/concurrency.md)**: Native threads, synchronization primitives, atomics, futures and cancellation tokens, work-stealing pools, priorities and task groups added in V2 Micro-Phase 9, with Linux runtime fixes, filtered/timeout and stress tooling, and the concurrency benchmark runner (Windows and Linux validated; remaining limits in `TODO.md`).
-- **[docs/serialization.md](docs/serialization.md)**: TOML 1.0.0 and RFC 8259 JSON parsing, document models, serializers, limits and cross-platform contracts added in V2 Micro-Phase 2, extended in V2 Micro-Phase 19 with schema-agnostic typed TOML configuration access, `TomlLookup<T>`/`TomlDiagnostic` semantics, strict allowed-key and value diagnostics, the `altair.toml` typed-consumption fixture and the typed-access benchmark.
+- **[docs/serialization.md](docs/serialization.md)**: TOML 1.0.0 and RFC 8259 JSON parsing, document models, serializers, limits and cross-platform contracts added in V2 Micro-Phase 2, extended in V2 Micro-Phase 19 with schema-agnostic typed TOML configuration access, `TomlLookup<T>`/`TomlDiagnostic` semantics, strict allowed-key and value diagnostics, the `altair.toml` typed-consumption fixture and the typed-access benchmark, and in V2 Micro-Phase 20 with the canonical `tomlsupport` module, explicit-path `load_file`/`load_file_with_depth` IO/parse error classification, the `altair.toml` disk loader example/fixtures and the tooling benchmark.
 - **[docs/hashing.md](docs/hashing.md)**: SHA-256 and SHA-512 hashing, incremental and streaming APIs, digest utilities, ownership, security limits, hardware-acceleration investigation and benchmark baseline added in V2 Micro-Phase 3.
 - **[docs/readonly.md](docs/readonly.md)**: Source-aware `readonly T&` borrows and tracked working values (`T working = readonly source`) with lazy copy-on-write, conflict handling, detach, diagnostics, ownership, benchmarks and limitations added in V2 Micro-Phase 10.
 - **[docs/patterns.md](docs/patterns.md)**: Recursive pattern matching and destructuring across `switch`, `match`, `is`, and declarations, with exhaustiveness/unreachable diagnostics, ownership-aware payload handling, TIR lowering, fixtures and benchmark baseline added in V2 Micro-Phase 11.
@@ -373,7 +374,7 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/closure.md](docs/closure.md)**: Closure capture modes, environment ownership and liveness words, nested capture provenance, escape diagnostics (`NRQ3043`/`NRQ3044`), cleanup guarantees, lowering architecture, fixtures, closure benchmark and limitations added in V2 Micro-Phase 16.
 - **[docs/archive.md](docs/archive.md)**: ZIP/TAR archive reader and writer APIs, metadata, defensive extraction, overwrite policy, limits and error codes added in V2 Micro-Phase 4.
 - **[docs/compression.md](docs/compression.md)**: CRC-32, raw DEFLATE and GZIP compression APIs, streaming file helpers, error codes and limits added in V2 Micro-Phase 4.
-- **[docs/imports.md](docs/imports.md)**: Unqualified, selective and aliased import resolution, priority order and `NRQ3042` ambiguity diagnostics added in V2 Micro-Phase 4.
+- **[docs/imports.md](docs/imports.md)**: Unqualified, selective and aliased import resolution, priority order and `NRQ3042` ambiguity diagnostics added in V2 Micro-Phase 4, extended in V2 Micro-Phase 20 with canonical module identity, deterministic dependency ordering, transitive/diamond and root deduplication, per-module visibility and import-chain diagnostics for missing and cyclic modules.
 - **[docs/win32-game-engine.md](docs/win32-game-engine.md)**: Native Win32 application & 2D game engine walkthrough.
 - **[docs/win32-api-reference.md](docs/win32-api-reference.md)**: Complete Win32 FFI bindings, `@repr(C)` structs, `NativeWindow`, `Timer`, and `PixelBuffer` API reference.
 - **[docs/vulkan-reference.md](docs/vulkan-reference.md)**: Hardware-accelerated Vulkan 1.x 3D foundation, dynamic loader, swapchain, SPIR-V pipeline, and `math3d` API reference.
@@ -383,7 +384,7 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/memory-model/overview.md](docs/memory-model/overview.md)**: CDMM and hybrid memory model specification.
 - **[docs/KNOWN_DEFECTS.md](docs/KNOWN_DEFECTS.md)**: Defect tracker (including resolved `KD-001` and `KD-002`).
 - **[docs/VERSION_LOG_v1.md](docs/VERSION_LOG_v1.md)** and **[docs/VERSION_LOG_v2.md](docs/VERSION_LOG_v2.md)**: Chronological release logs through `1.0-stable` and the Nirqoba V2 releases.
-- **[TODO.md](TODO.md)**: Recorded macOS backend and validation gaps, installer-rebuild validation gap, process output text and Phase 18 process I/O limitations (including unvalidated Linux process/io mirror sources), async sync rollback and waiter-list limits, and networking, concurrency, readonly, pattern-matching, compile-time programming and closure capture/escape limitations.
+- **[TODO.md](TODO.md)**: Recorded macOS backend and validation gaps, installer-rebuild validation gap, process output text and Phase 18 process I/O limitations (including unvalidated Linux process/io mirror sources), async sync rollback and waiter-list limits, Phase 20 TOML file-loading/canonical-module/module-resolution validation limits, and networking, concurrency, readonly, pattern-matching, compile-time programming and closure capture/escape limitations.
 
 ---
 

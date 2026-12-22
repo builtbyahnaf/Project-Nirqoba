@@ -1,0 +1,175 @@
+import result;
+import string;
+import time;
+import tomlsupport;
+
+// TOML file-loading benchmark for V2 Micro-Phase 20. The runner passes a
+// generated manifest path and a malformed TOML path, then a missing path is
+// derived from the manifest path. Each phase repeats a complete file load or
+// failure path and validates a checksum so a broken result cannot pass.
+
+void function emit(string name, int64 value) {
+    print(name);
+    print(value);
+}
+
+int64 function valid_once(string path) {
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlFileError> loaded =
+        tomlsupport.load_file(path);
+    switch (loaded) {
+        case Result.Ok(tomlsupport.TomlDocument d): {
+            var tomlsupport.TomlDocument doc = d;
+            let tomlsupport.TomlSection root = tomlsupport.root_section(&doc);
+            let result.Result<tomlsupport.TomlSection, tomlsupport.TomlDiagnostic> package_r =
+                tomlsupport.require_table(&doc, &root, "package");
+            switch (package_r) {
+                case Result.Ok(tomlsupport.TomlSection package): {
+                    let result.Result<string, tomlsupport.TomlDiagnostic> name_r =
+                        tomlsupport.require_string(&doc, &package, "name");
+                    switch (name_r) {
+                        case Result.Ok(string name): {
+                            var int64 sum = name.length as int64;
+                            let tomlsupport.TomlLookup<tomlsupport.TomlSection> deps_l =
+                                tomlsupport.optional_table(&doc, &root, "dependencies");
+                            switch (deps_l) {
+                                case tomlsupport.TomlLookup.Found(tomlsupport.TomlSection deps): {
+                                    sum = sum + (doc.len(deps.node) as int64);
+                                }
+                                case tomlsupport.TomlLookup.Missing: { return 0 - 1 as int64; }
+                                case tomlsupport.TomlLookup.Invalid(tomlsupport.TomlDiagnostic diag): {
+                                    return 0 - 1 as int64;
+                                }
+                            }
+                            let result.Result<tomlsupport.TomlSection, tomlsupport.TomlDiagnostic> targets_r =
+                                tomlsupport.require_array_of_tables(&doc, &root, "target");
+                            switch (targets_r) {
+                                case Result.Ok(tomlsupport.TomlSection targets): {
+                                    sum = sum + (doc.len(targets.node) as int64);
+                                }
+                                case Result.Err(tomlsupport.TomlDiagnostic diag): {
+                                    return 0 - 1 as int64;
+                                }
+                            }
+                            return sum;
+                        }
+                        case Result.Err(tomlsupport.TomlDiagnostic diag): {
+                            return 0 - 1 as int64;
+                        }
+                    }
+                }
+                case Result.Err(tomlsupport.TomlDiagnostic diag): {
+                    return 0 - 1 as int64;
+                }
+            }
+        }
+        case Result.Err(tomlsupport.TomlFileError error): { return 0 - 1 as int64; }
+    }
+    return 0 - 1 as int64;
+}
+
+int64 function missing_once(string path) {
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlFileError> loaded =
+        tomlsupport.load_file(path);
+    switch (loaded) {
+        case Result.Ok(tomlsupport.TomlDocument d): { return 0 - 1 as int64; }
+        case Result.Err(tomlsupport.TomlFileError error): {
+            if (error.kind != (tomlsupport.TOML_FILE_IO as int32)) { return 0 - 1 as int64; }
+            if (error.io_code == (0 as int32)) { return 0 - 1 as int64; }
+            if (error.line != (1 as int32) || error.column != (1 as int32)) {
+                return 0 - 1 as int64;
+            }
+            let string_owned text = tomlsupport.format_file_error(&error);
+            if (!string.contains(text, "unable to read TOML file")) { return 0 - 1 as int64; }
+            return text.length as int64;
+        }
+    }
+    return 0 - 1 as int64;
+}
+
+int64 function malformed_once(string path) {
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlFileError> loaded =
+        tomlsupport.load_file(path);
+    switch (loaded) {
+        case Result.Ok(tomlsupport.TomlDocument d): { return 0 - 1 as int64; }
+        case Result.Err(tomlsupport.TomlFileError error): {
+            if (error.kind != (tomlsupport.TOML_FILE_PARSE as int32)) { return 0 - 1 as int64; }
+            if (error.io_code != (0 as int32)) { return 0 - 1 as int64; }
+            let string_owned text = tomlsupport.format_file_error(&error);
+            return (text.length as int64) + (error.line as int64) * 1000 as int64;
+        }
+    }
+    return 0 - 1 as int64;
+}
+
+int function measure_valid(string path, int rounds) {
+    var int64 sum = 0 as int64;
+    var int ok = 1;
+    var int r = 0;
+    while (r < rounds) {
+        let int64 got = valid_once(path);
+        if (got < (0 as int64)) { ok = 0; } else { sum = sum + got; }
+        r = r + 1;
+    }
+    emit("valid_ok", ok as int64);
+    emit("valid_checksum", sum);
+    return 0;
+}
+
+int function measure_missing(string path, int rounds) {
+    var int64 sum = 0 as int64;
+    var int ok = 1;
+    var int r = 0;
+    while (r < rounds) {
+        let int64 got = missing_once(path);
+        if (got < (0 as int64)) { ok = 0; } else { sum = sum + got; }
+        r = r + 1;
+    }
+    emit("missing_ok", ok as int64);
+    emit("missing_checksum", sum);
+    return 0;
+}
+
+int function measure_malformed(string path, int rounds) {
+    var int64 sum = 0 as int64;
+    var int ok = 1;
+    var int r = 0;
+    while (r < rounds) {
+        let int64 got = malformed_once(path);
+        if (got < (0 as int64)) { ok = 0; } else { sum = sum + got; }
+        r = r + 1;
+    }
+    emit("malformed_ok", ok as int64);
+    emit("malformed_checksum", sum);
+    return 0;
+}
+
+int function main(string[] args) {
+    if (args.length < 2) {
+        emit("valid_ok", 0);
+        emit("missing_ok", 0);
+        emit("malformed_ok", 0);
+        print("benchmark_done");
+        return 1;
+    }
+    let string valid_path = args[0];
+    let string malformed_path = args[1];
+    let string_owned missing_path = valid_path + ".missing";
+
+    emit("valid_rounds", 100);
+    var int64 t0 = time.monotonic_ms();
+    let int unused1 = measure_valid(valid_path, 100);
+    emit("valid_ms", time.monotonic_ms() - t0);
+
+    emit("missing_rounds", 500);
+    t0 = time.monotonic_ms();
+    let int unused2 = measure_missing(missing_path, 500);
+    emit("missing_ms", time.monotonic_ms() - t0);
+
+    emit("malformed_rounds", 500);
+    t0 = time.monotonic_ms();
+    let int unused3 = measure_malformed(malformed_path, 500);
+    emit("malformed_ms", time.monotonic_ms() - t0);
+
+    print("benchmark_done");
+    return 0;
+}
