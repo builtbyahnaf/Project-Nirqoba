@@ -780,6 +780,15 @@ def run_case_with_spec(case_dir, compiler_exe, temp_dir, spec):
 
 
 def main():
+    # Diagnostics can include non-ASCII program output (for example Unicode
+    # paths). On Windows the default console/pipe encoding is a legacy code
+    # page, so force UTF-8 with replacement to keep a failing case from
+    # crashing the whole runner while formatting its message.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
     parser = argparse.ArgumentParser(description="Nirqoba Integration Test Runner")
     parser.add_argument("--compiler", required=True, help="Path to nirqoba.exe")
     parser.add_argument("--configuration", default="RelWithDebInfo", help="Build configuration")
