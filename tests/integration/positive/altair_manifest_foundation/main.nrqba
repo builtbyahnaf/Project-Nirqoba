@@ -1,0 +1,314 @@
+// Nirqoba-only Altair manifest foundation: loads `altair.toml` manifests from
+// disk, validates package/target/dependency values with source-position
+// diagnostics, and resolves declared paths lexically against the manifest
+// directory. This is a configuration fixture, not an Altair build graph.
+import list;
+import path;
+import result;
+import string;
+import tomlsupport;
+
+bool function check_dependency(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection deps,
+    string dep_name,
+    string manifest_dir
+) {
+    var bool ok = true;
+    let Result<TomlSection, TomlDiagnostic> dep_r =
+        require_table(doc, deps, dep_name);
+    switch (dep_r) {
+        case Result.Ok(TomlSection dep): {
+            var List<string_owned> allowed = list_new<string_owned>(4);
+            list_push<string_owned>(&allowed, "" + "version");
+            list_push<string_owned>(&allowed, "" + "path");
+            list_push<string_owned>(&allowed, "" + "optional");
+            let Result<bool, TomlDiagnostic> strict =
+                validate_allowed_keys(doc, &dep, &allowed);
+            switch (strict) {
+                case Result.Ok(bool clean): { if (!clean) { ok = false; } }
+                case Result.Err(TomlDiagnostic diag): {
+                    print(format_diagnostic(&diag));
+                    ok = false;
+                }
+            }
+            var bool has_source = false;
+            let TomlLookup<string> version_l = optional_string(doc, &dep, "version");
+            switch (version_l) {
+                case TomlLookup.Found(string version): {
+                    has_source = true;
+                    print("dependency " + dep_name + " version " + version);
+                }
+                case TomlLookup.Missing: { }
+                case TomlLookup.Invalid(TomlDiagnostic diag): {
+                    print(format_diagnostic(&diag));
+                    ok = false;
+                }
+            }
+            let TomlLookup<string> path_l = optional_string(doc, &dep, "path");
+            switch (path_l) {
+                case TomlLookup.Found(string dep_path): {
+                    has_source = true;
+                    print("dependency " + dep_name + " path " + dep_path);
+                    print("dependency " + dep_name + " resolved "
+                        + normalize(path.join(manifest_dir, dep_path)));
+                }
+                case TomlLookup.Missing: { }
+                case TomlLookup.Invalid(TomlDiagnostic diag): {
+                    print(format_diagnostic(&diag));
+                    ok = false;
+                }
+            }
+            if (!has_source) {
+                let TomlDiagnostic diag = value_error(
+                    doc, &dep,
+                    "dependency '" + dep_name + "' needs either a version or a path"
+                );
+                print(format_diagnostic(&diag));
+                ok = false;
+            }
+        }
+        case Result.Err(TomlDiagnostic diag): {
+            print(format_diagnostic(&diag));
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+bool function check_target(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection targets,
+    int index,
+    string manifest_dir
+) {
+    var bool ok = true;
+    print("target[" + string.from_int(index) + "]");
+    let Result<TomlSection, TomlDiagnostic> item_r =
+        element_table(doc, targets, index);
+    switch (item_r) {
+        case Result.Ok(TomlSection item): {
+            var List<string_owned> allowed = list_new<string_owned>(4);
+            list_push<string_owned>(&allowed, "" + "name");
+            list_push<string_owned>(&allowed, "" + "kind");
+            list_push<string_owned>(&allowed, "" + "entry");
+            let Result<bool, TomlDiagnostic> strict =
+                validate_allowed_keys(doc, &item, &allowed);
+            switch (strict) {
+                case Result.Ok(bool clean): { if (!clean) { ok = false; } }
+                case Result.Err(TomlDiagnostic diag): {
+                    print(format_diagnostic(&diag));
+                    ok = false;
+                }
+            }
+            let Result<string, TomlDiagnostic> name_r =
+                require_string(doc, &item, "name");
+            switch (name_r) {
+                case Result.Ok(string name): { print("  name " + name); }
+                case Result.Err(TomlDiagnostic diag): {
+                    print(format_diagnostic(&diag));
+                    ok = false;
+                }
+            }
+            let Result<string, TomlDiagnostic> kind_r =
+                require_string(doc, &item, "kind");
+            switch (kind_r) {
+                case Result.Ok(string kind): {
+                    print("  kind " + kind);
+                    if (kind != "bin" && kind != "lib") {
+                        let TomlDiagnostic diag = value_error(
+                            doc, &item, "target kind must be bin or lib"
+                        );
+                        print(format_diagnostic(&diag));
+                        ok = false;
+                    }
+                }
+                case Result.Err(TomlDiagnostic diag): {
+                    print(format_diagnostic(&diag));
+                    ok = false;
+                }
+            }
+            let Result<string, TomlDiagnostic> entry_r =
+                require_string(doc, &item, "entry");
+            switch (entry_r) {
+                case Result.Ok(string entry): {
+                    print("  entry " + entry);
+                    if (entry.length == 0) {
+                        let TomlDiagnostic diag = value_error(
+                            doc, &item, "target entry must not be empty"
+                        );
+                        print(format_diagnostic(&diag));
+                        ok = false;
+                    } else {
+                        print("  entry_path "
+                            + normalize(path.join(manifest_dir, entry)));
+                    }
+                }
+                case Result.Err(TomlDiagnostic diag): {
+                    print(format_diagnostic(&diag));
+                    ok = false;
+                }
+            }
+        }
+        case Result.Err(TomlDiagnostic diag): {
+            print(format_diagnostic(&diag));
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+bool function check_manifest(
+    borrow mut ptr TomlDocument doc,
+    string manifest_dir
+) {
+    var bool ok = true;
+    let TomlSection root = root_section(doc);
+    var List<string_owned> root_allowed = list_new<string_owned>(4);
+    list_push<string_owned>(&root_allowed, "" + "package");
+    list_push<string_owned>(&root_allowed, "" + "target");
+    list_push<string_owned>(&root_allowed, "" + "dependencies");
+    let Result<bool, TomlDiagnostic> root_strict =
+        validate_allowed_keys(doc, &root, &root_allowed);
+    switch (root_strict) {
+        case Result.Ok(bool clean): { if (!clean) { ok = false; } }
+        case Result.Err(TomlDiagnostic diag): {
+            print(format_diagnostic(&diag));
+            ok = false;
+        }
+    }
+
+    let Result<TomlSection, TomlDiagnostic> package_r =
+        require_table(doc, &root, "package");
+    switch (package_r) {
+        case Result.Ok(TomlSection package): {
+            var List<string_owned> package_allowed = list_new<string_owned>(4);
+            list_push<string_owned>(&package_allowed, "" + "name");
+            list_push<string_owned>(&package_allowed, "" + "version");
+            list_push<string_owned>(&package_allowed, "" + "edition");
+            let Result<bool, TomlDiagnostic> strict =
+                validate_allowed_keys(doc, &package, &package_allowed);
+            switch (strict) {
+                case Result.Ok(bool clean): { if (!clean) { ok = false; } }
+                case Result.Err(TomlDiagnostic diag): {
+                    print(format_diagnostic(&diag));
+                    ok = false;
+                }
+            }
+            let Result<string, TomlDiagnostic> name_r =
+                require_string(doc, &package, "name");
+            switch (name_r) {
+                case Result.Ok(string name): { print("package " + name); }
+                case Result.Err(TomlDiagnostic diag): {
+                    print(format_diagnostic(&diag));
+                    ok = false;
+                }
+            }
+            let Result<string, TomlDiagnostic> version_r =
+                require_string(doc, &package, "version");
+            switch (version_r) {
+                case Result.Ok(string version): {
+                    print("version " + version);
+                    if (!string.contains(version, ".")) {
+                        let TomlDiagnostic diag = value_error(
+                            doc, &package, "package version must contain a dot"
+                        );
+                        print(format_diagnostic(&diag));
+                        ok = false;
+                    }
+                }
+                case Result.Err(TomlDiagnostic diag): {
+                    print(format_diagnostic(&diag));
+                    ok = false;
+                }
+            }
+        }
+        case Result.Err(TomlDiagnostic diag): {
+            print(format_diagnostic(&diag));
+            ok = false;
+        }
+    }
+
+    let Result<TomlSection, TomlDiagnostic> targets_r =
+        require_array_of_tables(doc, &root, "target");
+    switch (targets_r) {
+        case Result.Ok(TomlSection targets): {
+            let int target_count = doc.len(targets.node) as int;
+            if (target_count == 0) {
+                let TomlDiagnostic diag = value_error(
+                    doc, &targets, "at least one target is required"
+                );
+                print(format_diagnostic(&diag));
+                ok = false;
+            }
+            var int i = 0;
+            while (i < target_count) {
+                if (!check_target(doc, &targets, i, manifest_dir)) { ok = false; }
+                i = i + 1;
+            }
+        }
+        case Result.Err(TomlDiagnostic diag): {
+            print(format_diagnostic(&diag));
+            ok = false;
+        }
+    }
+
+    let TomlLookup<TomlSection> deps_l =
+        optional_table(doc, &root, "dependencies");
+    switch (deps_l) {
+        case TomlLookup.Found(TomlSection deps): {
+            let int dep_count = doc.len(deps.node) as int;
+            var int i = 0;
+            while (i < dep_count) {
+                let string dep_name = doc.key_at(deps.node, i as int32);
+                if (!check_dependency(doc, &deps, dep_name, manifest_dir)) {
+                    ok = false;
+                }
+                i = i + 1;
+            }
+        }
+        case TomlLookup.Missing: { print("no dependencies"); }
+        case TomlLookup.Invalid(TomlDiagnostic diag): {
+            print(format_diagnostic(&diag));
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+bool function load_and_check(string manifest_path) {
+    let string_owned manifest_dir = dirname(manifest_path);
+    let Result<TomlDocument, TomlFileError> loaded = load_file(manifest_path);
+    switch (loaded) {
+        case Result.Ok(TomlDocument d): {
+            var TomlDocument doc = d;
+            let bool ok = check_manifest(&doc, manifest_dir);
+            print("manifest valid " + (ok ? "true" : "false"));
+            return ok;
+        }
+        case Result.Err(TomlFileError error): {
+            print(format_file_error(&error));
+            return false;
+        }
+    }
+    return false;
+}
+
+int function main() {
+    let string prefix = "tests/integration/positive/altair_manifest_foundation/";
+    let bool valid = load_and_check(prefix + "altair.toml");
+    let bool invalid = load_and_check(prefix + "altair_invalid.toml");
+    let Result<TomlDocument, TomlFileError> missing =
+        load_file(prefix + "missing_manifest.toml");
+    switch (missing) {
+        case Result.Ok(TomlDocument d): {
+            print("unexpected missing load success");
+            return 1;
+        }
+        case Result.Err(TomlFileError error): {
+            print("missing kind " + file_error_kind_name(error.kind));
+            print("missing io_error " + (error.io_code != (0 as int32) ? "true" : "false"));
+        }
+    }
+    return valid && !invalid ? 0 : 1;
+}

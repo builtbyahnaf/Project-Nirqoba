@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "package altair-workspace\nversion 0.7.0\ntarget[0]\n  name nightjar\n  kind bin\n  entry src/main.nrqba\n  entry_path tests/integration/positive/altair_manifest_foundation/src/main.nrqba\ntarget[1]\n  name nirqoba-core\n  kind lib\n  entry src/lib.nrqba\n  entry_path tests/integration/positive/altair_manifest_foundation/src/lib.nrqba\ntarget[2]\n  name tooling\n  kind bin\n  entry tools/cli/main.nrqba\n  entry_path tests/integration/positive/altair_manifest_foundation/tools/cli/main.nrqba\ndependency tomlsupport version 1.0.0\ndependency tomlsupport path ../std\ndependency tomlsupport resolved tests/integration/positive/std\ndependency http version 1.2.3\ndependency pathkit path ../vendor/pathkit\ndependency pathkit resolved tests/integration/positive/vendor/pathkit\nmanifest valid true\nunexpected:1:14: unexpected key (expected one of the allowed keys, found string)\npackage altair-broken\nversion dev\npackage:3:1: package version must contain a dot\ntarget[0]\n  name broken\n  kind script\ntarget[0]:8:1: target kind must be bin or lib\n  entry \ntarget[0]:8:1: target entry must not be empty\ndependencies.http:14:8: dependency 'http' needs either a version or a path\nmanifest valid false\nmissing kind io\nmissing io_error true\n",
+  "expect_stderr_not_contains": ["warning[", "error["]
+}
