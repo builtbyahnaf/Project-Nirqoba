@@ -1,0 +1,30 @@
+// Two impls provide `into` for one type with different return types. The
+// destination's type selects the method before the type's plain method table.
+interface Into<T> {
+    T function into();
+}
+
+struct Meters {
+    int amount;
+}
+
+impl Into<int> for Meters {
+    int function into() {
+        return self.amount;
+    }
+}
+
+impl Into<double> for Meters {
+    double function into() {
+        return (self.amount as double) / 1000.0;
+    }
+}
+
+int function main() {
+    let Meters m = Meters { amount: 2500 };
+    let int whole = m.into();
+    let double scaled = m.into();
+    print(whole);
+    print(scaled);
+    return 0;
+}
