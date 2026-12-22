@@ -1,0 +1,8 @@
+import mathlib as mathlib;
+import mathlib.add;
+import mathlib.add;
+
+int function main() {
+    print(mathlib.add(1, 2));
+    return 0;
+}
