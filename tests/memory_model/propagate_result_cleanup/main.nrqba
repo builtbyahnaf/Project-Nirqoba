@@ -1,0 +1,51 @@
+import result;
+
+// Memory-model check: a propagated Result failure runs every outstanding defer,
+// automatic cleanup and user destructor before leaving the frame, and the live
+// allocator counts return to zero on both the success and failure paths.
+
+struct Marker {
+    int id;
+}
+
+impl Drop for Marker {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+result.Result<int, string> function leaf(int value) {
+    if (value < 0) {
+        return result.err("bad");
+    }
+    return result.ok(value + 1);
+}
+
+result.Result<int, string> function frame(int value) {
+    let Marker outer = Marker { id: 4 };
+    defer print(5);
+    var text = file.read_text_owned("tests/integration/positive/file_owned_annotation/data.txt");
+    defer file.free_text(text);
+    var values = memory.owned_array<int>(2);
+    values[0] = 2;
+    {
+        let Marker inner = Marker { id: 6 };
+        let int result_value = propagate leaf(value);
+        print(result_value);
+        return result.ok(result_value + values[0]);
+    }
+}
+
+int function main() {
+    var good = frame(2);
+    print(good.unwrap());
+    print(file.text_live_count());
+    print(memory.array_live_count());
+    var bad = frame(-1);
+    if (bad.is_err()) {
+        print(7);
+    }
+    print(file.text_live_count());
+    print(memory.array_live_count());
+    return 0;
+}
