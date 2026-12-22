@@ -1,0 +1,35 @@
+// Compile-time value parameters carry fixed array lengths into a generic
+// function's signature; each concrete value set produces its own instance.
+struct Pair<T> {
+    T first;
+    T second;
+}
+
+T function first<T, const N: int>(T[N] values) {
+    return values[0];
+}
+
+T function last<T, const N: int>(T[N] values) {
+    return values[N - 1];
+}
+
+// Type and value parameters may be interleaved in any order; call sites follow
+// the declared order.
+T function middle<const N: int, T>(T[N] values) {
+    return values[N / 2];
+}
+
+int function main() {
+    var int[3] numbers = [4, 5, 6];
+    print(first<int, 3>(numbers));
+    print(last<int, 3>(numbers));
+    print(middle<3, int>(numbers));
+    var string[2] words = ["hi", "there"];
+    print(first<string, 2>(words));
+    var Pair<int>[2] pairs = [
+        Pair<int> { first: 1, second: 2 },
+        Pair<int> { first: 3, second: 4 }
+    ];
+    print(last<Pair<int>, 2>(pairs).second);
+    return 0;
+}

@@ -1,0 +1,15 @@
+import alpha;
+
+// A module-qualified generic comptime call shares its spelling with a variant
+// constructor (`module.Type.Variant`), so the evaluator must recognise the
+// imported function before probing for an ADT.
+const int A = alpha.identity<int>(9);
+const int B = alpha.add_n<3>(4);
+const int C = alpha.identity(5);
+
+int function main() {
+    print(A);
+    print(B);
+    print(C);
+    return 0;
+}

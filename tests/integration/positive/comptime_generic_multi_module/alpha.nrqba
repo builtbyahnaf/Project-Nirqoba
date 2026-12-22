@@ -1,0 +1,12 @@
+module alpha;
+
+// A generic comptime template belongs to this module. Importers name it through
+// the module qualifier and the evaluator resolves it against the declaration's
+// own module for bounds, parameter types and body.
+public comptime T function identity<T>(T value) {
+    return value;
+}
+
+public comptime int function add_n<const N: int>(int x) {
+    return x + N;
+}

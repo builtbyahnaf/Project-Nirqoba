@@ -1,0 +1,11 @@
+module alpha;
+
+// The value-parameterised template lives here; importers instantiate it with
+// their own array lengths.
+public T function first<T, const N: int>(T[N] values) {
+    return values[0];
+}
+
+public T function last<T, const N: int>(T[N] values) {
+    return values[N - 1];
+}

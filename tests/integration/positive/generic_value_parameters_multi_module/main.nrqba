@@ -1,0 +1,10 @@
+import alpha;
+
+int function main() {
+    var int[3] numbers = [10, 20, 30];
+    print(alpha.first<int, 3>(numbers));
+    print(alpha.last<int, 3>(numbers));
+    var string[2] words = ["left", "right"];
+    print(alpha.first<string, 2>(words));
+    return 0;
+}

@@ -1,0 +1,38 @@
+// A generic comptime function is interpreted directly while constants are
+// evaluated: type arguments may be explicit or inferred, compile-time value
+// parameters are substituted into symbolic array lengths, and recursive calls
+// terminate through the value parameter's branch.
+comptime T function identity<T>(T value) {
+    return value;
+}
+
+comptime int function add_n<const N: int>(int x) {
+    return x + N;
+}
+
+comptime int function countdown<const N: int>() {
+    if (N == 0) {
+        return 0;
+    }
+    return countdown<N - 1>() + 1;
+}
+
+comptime T function first<T, const N: int>(T[N] values) {
+    return values[0];
+}
+
+const int A = identity<int>(9);
+const int B = identity(7);
+const int C = add_n<4>(9);
+const int D = countdown<5>();
+const int E = first<int, 3>([4, 5, 6]);
+static_assert(E == 4, "generic comptime instance matches");
+
+int function main() {
+    print(A);
+    print(B);
+    print(C);
+    print(D);
+    print(E);
+    return 0;
+}
