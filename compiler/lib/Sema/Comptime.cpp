@@ -1329,6 +1329,9 @@ class TypeChecker::ComptimeEvaluator {
         return fail("'match' at compile time found no arm that matches the "
                     "subject");
       }
+      case Expr::Kind::Propagate:
+        return fail("'propagate' is a run-time early return and cannot be "
+                    "evaluated at compile time");
       case Expr::Kind::Is: {
         bool matched = false;
         std::unordered_map<std::string, Value> bindings;
