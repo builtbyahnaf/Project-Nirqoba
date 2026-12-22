@@ -356,3 +356,27 @@ int function main() {
     print("url_api_ok");
     return 0;
 }
+    let result.Result<url.Url, url.UrlError> injected_scheme =
+        url.from_parts("https://evil.example/a?x", "good.example", 443, "/p", "");
+    switch (injected_scheme) {
+        case Result.Ok(url.Url p): { print("fail: injected scheme accepted"); ok = false; }
+        case Result.Err(url.UrlError e): { }
+    }
+    let result.Result<url.Url, url.UrlError> injected_v6 =
+        url.from_parts("https", "::1]:80/evil", 443, "/p", "");
+    switch (injected_v6) {
+        case Result.Ok(url.Url p): { print("fail: injected ipv6 accepted"); ok = false; }
+        case Result.Err(url.UrlError e): { }
+    }
+    let result.Result<url.Url, url.UrlError> injected_path =
+        url.from_parts("https", "good.example", 443, "/p?q#f", "");
+    switch (injected_path) {
+        case Result.Ok(url.Url p): { print("fail: injected path accepted"); ok = false; }
+        case Result.Err(url.UrlError e): { }
+    }
+    let result.Result<url.Url, url.UrlError> injected_query =
+        url.from_parts("https", "good.example", 443, "/p", "q#f");
+    switch (injected_query) {
+        case Result.Ok(url.Url p): { print("fail: injected query accepted"); ok = false; }
+        case Result.Err(url.UrlError e): { }
+    }

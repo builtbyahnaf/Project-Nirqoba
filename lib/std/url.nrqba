@@ -690,20 +690,50 @@ public result.Result<Url, UrlError> function from_parts(
     string path,
     string query
 ) {
+    if (scheme.length == 0) {
+        return result.err(UrlError.InvalidCharacter);
+    }
+    var int si = 0;
+    while (si < scheme.length) {
+        let int code = (scheme[si] as int) & 255;
+        let bool alpha = (code >= 65 && code <= 90) ||
+            (code >= 97 && code <= 122);
+        let bool digit = code >= 48 && code <= 57;
+        if ((!alpha && (si == 0 || (!digit && scheme[si] != '+' &&
+                scheme[si] != '-' && scheme[si] != '.'))) || code >= 127) {
+            return result.err(UrlError.InvalidCharacter);
+        }
+        si = si + 1;
+    }
     if (path.length > 0 && path[0] != '/') {
         return result.err(UrlError.InvalidCharacter);
     }
     let bool ipv6_host = string.find(host, ":") >= 0;
-    if (!ipv6_host) {
-        var int hi = 0;
-        while (hi < host.length) {
-            let int code = (host[hi] as int) & 255;
-            if (host[hi] == '/' || host[hi] == '?' || host[hi] == '#' ||
-                host[hi] == '@' || host[hi] == '\\' || code <= 32 || code >= 127) {
-                return result.err(UrlError.InvalidCharacter);
-            }
-            hi = hi + 1;
+    var int hi = 0;
+    while (hi < host.length) {
+        let int code = (host[hi] as int) & 255;
+        if (host[hi] == '/' || host[hi] == '?' || host[hi] == '#' ||
+            host[hi] == '@' || host[hi] == '\\' || host[hi] == '[' ||
+            host[hi] == ']' || code <= 32 || code >= 127 || code == 127) {
+            return result.err(UrlError.InvalidCharacter);
         }
+        hi = hi + 1;
+    }
+    var int pi = 0;
+    while (pi < path.length) {
+        let int code = (path[pi] as int) & 255;
+        if (path[pi] == '?' || path[pi] == '#' || code <= 32 || code >= 127) {
+            return result.err(UrlError.InvalidCharacter);
+        }
+        pi = pi + 1;
+    }
+    var int qi = 0;
+    while (qi < query.length) {
+        let int code = (query[qi] as int) & 255;
+        if (query[qi] == '#' || code <= 32 || code >= 127) {
+            return result.err(UrlError.InvalidCharacter);
+        }
+        qi = qi + 1;
     }
     var sb = string_builder.new();
     string_builder.append(sb, scheme);
