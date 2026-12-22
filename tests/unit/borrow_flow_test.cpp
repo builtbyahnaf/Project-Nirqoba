@@ -387,3 +387,65 @@ TEST(BorrowFlowTest, APackedBorrowStaysLiveThroughTheAggregate) {
   ASSERT_FALSE(verify_borrow_flow(function, module, diagnostics));
   ASSERT_TRUE(diagnostics.has_errors());
 }
+
+// A function without any borrow operations has no borrow aliases, so the
+// liveness fixed point is skipped. It must still verify a body with many
+// values instead of dropping the structural walk.
+TEST(BorrowFlowTest, BorrowFreeFunctionWithManyValuesVerifies) {
+  tir::Function function("many_values", Type::i64_type());
+  tir::Value last;
+  for (int i = 0; i < 300; ++i)
+    last = constant_int(function, Type::i64_type());
+  return_value(function, last);
+
+  tir::Module module;
+  DiagnosticEngine diagnostics;
+  ASSERT_TRUE(verify_borrow_flow(function, module, diagnostics));
+  ASSERT_FALSE(diagnostics.has_errors());
+}
+
+// Liveness sets cover every value id in the function. With more than one
+// bitset word, an alias loaded on one branch must still be seen as live at the
+// write in the merged block so the conflict is reported.
+TEST(BorrowFlowTest, LivenessTracksBorrowPastTheFirstBitsetWord) {
+  tir::Function function("wide_liveness", Type::i64_type());
+  for (int i = 0; i < 90; ++i)
+    constant_int(function, Type::i64_type());
+  const tir::Value owner = alloca_slot(function, "x", Type::i64_type());
+  const tir::Value slot = alloca_slot(function, "view", pointer_type());
+  const int borrow_path = function.allocate_label();
+  const int clear_path = function.allocate_label();
+  const int merged = function.allocate_label();
+  branch_cond(function, constant_int(function, Type::bool_type()), borrow_path,
+              clear_path);
+
+  tir::Op enter_borrow_path;
+  enter_borrow_path.kind = tir::OpKind::Label;
+  enter_borrow_path.label_id = borrow_path;
+  function.add_operation(enter_borrow_path);
+  const tir::Value active =
+      address_of(function, owner, ValueOwnership::Borrowed);
+  borrow(function, active, owner, /*mutable_access=*/true);
+  store(function, slot, active);
+  branch(function, merged);
+
+  tir::Op enter_clear_path;
+  enter_clear_path.kind = tir::OpKind::Label;
+  enter_clear_path.label_id = clear_path;
+  function.add_operation(enter_clear_path);
+  branch(function, merged);
+
+  tir::Op enter_merged;
+  enter_merged.kind = tir::OpKind::Label;
+  enter_merged.label_id = merged;
+  function.add_operation(enter_merged);
+  const tir::Value loaded = load(function, slot);
+  store(function, owner, constant_int(function, Type::i64_type()));
+  store(function, alloca_slot(function, "keep", pointer_type()), loaded);
+  return_value(function, constant_int(function, Type::i64_type()));
+
+  tir::Module module;
+  DiagnosticEngine diagnostics;
+  ASSERT_FALSE(verify_borrow_flow(function, module, diagnostics));
+  ASSERT_TRUE(diagnostics.has_errors());
+}
