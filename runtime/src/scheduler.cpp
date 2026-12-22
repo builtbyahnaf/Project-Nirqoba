@@ -89,6 +89,11 @@ struct Task {
   int64_t error_code = 0;
 
   TaskScope* parent_scope = nullptr;
+  // Innermost structured scope the task is currently executing inside. A
+  // coroutine can suspend inside `with_timeout`/`task_scope` and resume on a
+  // different worker, so `execute_task_step` restores the thread-local scope
+  // from here rather than from `parent_scope`. Guarded by `mutex`.
+  TaskScope* active_scope = nullptr;
   // The index a multi-wait resumed this task for, so `task.select` can report
   // which handle won instead of guessing from completion order.
   std::atomic<int64_t> wait_index{-1};
@@ -711,7 +716,11 @@ void execute_task_step(Task* task) {
   int64_t prev_status = tls_step_status;
 
   tls_current_task = task;
-  tls_current_scope = task->parent_scope;
+  {
+    std::lock_guard<std::mutex> lock(task->mutex);
+    tls_current_scope =
+        task->active_scope ? task->active_scope : task->parent_scope;
+  }
   tls_step_status = NRQ_TASK_STEP_COMPLETED;
 
   const int64_t step_rc = task->step_fn(task->frame);
@@ -1043,7 +1052,9 @@ void* spawn_timeout_timer(int64_t milliseconds, TimeoutState* state) {
 
   Scheduler& sched = scheduler();
   sched.active_tasks.fetch_add(1, std::memory_order_relaxed);
-  attach_task_to_current_scope(task);
+  // The timer is an internal deadline owned by the region's TimeoutState, not a
+  // child of the region: attaching it to the scope would make the region's own
+  // exit wait for the deadline it is trying to disarm.
 
   retain_task(task);
   const Clock::time_point deadline = deadline_after(milliseconds);
@@ -1484,24 +1495,38 @@ int32_t nrq_timeout_exit(void* raw_state) {
   TimeoutState* state = static_cast<TimeoutState*>(raw_state);
   if (!state) return 0;
 
-  if (state->timer != nullptr) {
-    // Disarming before the scope closes means a deadline that has not passed can
-    // no longer reach it; a task already cancelled drops out of the wheel.
-    nrq_task_cancel(static_cast<void*>(state->timer));
-    nrq_task_release(static_cast<void*>(state->timer));
-    state->timer = nullptr;
-  }
-
   TaskScope* scope = nullptr;
-  int32_t expired = 0;
   {
     std::lock_guard<std::mutex> lock(state->mutex);
     scope = state->scope;
-    state->scope = nullptr;
-    expired = state->expired ? 1 : 0;
+  }
+  if (scope == nullptr) {
+    release_timeout_state(state);
+    return 0;
   }
 
+  // Keep the scope alive and the deadline armed while the region closes. The
+  // scope exit waits for structured children; a deadline expiring during that
+  // wait must still cancel them instead of letting them run past the timeout.
+  retain_scope(scope);
   nrq_scope_exit(static_cast<void*>(scope));
+
+  Task* timer = nullptr;
+  int32_t expired = 0;
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    timer = static_cast<Task*>(state->timer);
+    state->timer = nullptr;
+    expired = state->expired ? 1 : 0;
+    // Clearing the scope under the timer timeout's lock closes the race where
+    // the deadline fires after the region has already closed.
+    state->scope = nullptr;
+  }
+  if (timer != nullptr) {
+    nrq_task_cancel(static_cast<void*>(timer));
+    nrq_task_release(static_cast<void*>(timer));
+  }
+  release_scope(scope);
   release_timeout_state(state);
   return expired;
 }
@@ -2033,6 +2058,10 @@ void* nrq_scope_enter(void) {
     retain_scope(scope);
     if (scope->parent->cancelled) scope->cancelled = true;
   }
+  if (scope->owning_task) {
+    std::lock_guard<std::mutex> lock(scope->owning_task->mutex);
+    scope->owning_task->active_scope = scope;
+  }
   tls_current_scope = scope;
   return static_cast<void*>(scope);
 }
@@ -2042,6 +2071,12 @@ void nrq_scope_exit(void* raw_scope) {
   if (!scope) return;
 
   // Restore enclosing scope immediately so nested cleanups observe the parent.
+  if (scope->owning_task) {
+    std::lock_guard<std::mutex> lock(scope->owning_task->mutex);
+    if (scope->owning_task->active_scope == scope) {
+      scope->owning_task->active_scope = scope->parent;
+    }
+  }
   tls_current_scope = scope->parent;
 
   // Strict structured concurrency: wait until every launched child completes.
