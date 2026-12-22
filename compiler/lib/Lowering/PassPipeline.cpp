@@ -1234,9 +1234,14 @@ void build_lowering_pipeline(mlir::PassManager& pm, bool optimize,
                              bool emit_debug_info) {
   // MLIR-level cleanup catches duplicated constants, unreachable blocks, and
   // dead alias-forming operations before they reach LLVM. At -O0 the direct
-  // lowering is preserved for inspection and debugging.
+  // lowering is preserved for inspection and debugging, except that
+  // predecessor-less blocks must still be dropped before conversion: the
+  // conversion only rewrites reachable blocks and otherwise leaves dead
+  // func-dialect operations behind for the verifier to reject.
   if (optimize) {
     add_cleanup_passes(pm);
+  } else {
+    pm.addPass(mlir::createTrivialDeadCodeEliminationPass());
   }
 
   // Step 1: Lower nrq dialect ops to LLVM dialect calls.

@@ -1,0 +1,26 @@
+struct Guard {
+    int id;
+}
+
+impl Drop for Guard {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+int function f(int mode) {
+    let g = Guard { id: 7 };
+    match mode {
+        0 => {
+            return 1;
+        }
+        _ => {
+            return 2;
+        }
+    }
+}
+
+int function main() {
+    print(f(0));
+    return 0;
+}

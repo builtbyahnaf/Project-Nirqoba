@@ -1,0 +1,10 @@
+int function f(int mode) {
+    if (mode == 0) { return 1; } else { return 2; }
+    print(3);
+    return 0;
+}
+
+int function main() {
+    print(f(0));
+    return 0;
+}
