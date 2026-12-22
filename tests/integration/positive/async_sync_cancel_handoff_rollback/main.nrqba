@@ -1,0 +1,55 @@
+import time;
+
+// Cancellation racing a handed-off lock/permit must return the resource instead
+// of stranding it. One CPU worker is occupied by a blocking gate while the main
+// thread cancels the waiting tasks and releases the resources, so the resumed
+// cancel guards run only after the hand-offs have already completed.
+async int function worker_mutex(Mutex m, int tag) {
+    await mutex.lock(m);
+    mutex.unlock(m);
+    return tag;
+}
+
+async int function worker_semaphore(Semaphore s, int tag) {
+    await semaphore.acquire(s);
+    semaphore.release(s);
+    return tag;
+}
+
+async int function blocker(int milliseconds) {
+    time.sleep_ms(milliseconds as int32);
+    return 0;
+}
+
+int function main() {
+    task.configure(1, 2);
+    var m = Mutex.create();
+    var s = Semaphore.create(1);
+    defer mutex.release(m);
+    defer semaphore.destroy(s);
+    await mutex.lock(m);
+    await semaphore.acquire(s);
+
+    int mutex_locked = 1;
+    int semaphore_count = 0;
+    task_scope {
+        Task<int> wm = launch worker_mutex(m, 1);
+        Task<int> ws = launch worker_semaphore(s, 2);
+        time.sleep_ms(40 as int32);
+        Task<int> gate = launch blocker(200);
+        time.sleep_ms(60 as int32);
+        task.cancel(wm);
+        task.cancel(ws);
+        time.sleep_ms(10 as int32);
+        mutex.unlock(m);
+        semaphore.release(s);
+        await gate;
+        await wm;
+        await ws;
+        mutex_locked = mutex.is_locked(m) ? 1 : 0;
+        semaphore_count = semaphore.count(s);
+    }
+    print(mutex_locked);
+    print(semaphore_count);
+    return 0;
+}

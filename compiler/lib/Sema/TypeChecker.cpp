@@ -16389,6 +16389,12 @@ Type TypeChecker::check_call(CallExpr& call) {
       check_expression(const_cast<Expr&>(*call.arguments()[0]));
       return Type::void_type();
     }
+    if (name == "task.__rollback_handoff") {
+      if (!require_arity(3)) return Type::void_type();
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::void_type();
+    }
   }
 
   // Typed channels (`Channel<T>`), asynchronous streams (`Stream<T>`), and the

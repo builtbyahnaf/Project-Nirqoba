@@ -179,3 +179,65 @@ TEST(AsyncSyncTest, CancelledSemaphoreWaiterDoesNotEatThePermit) {
   nrq_asem_destroy(semaphore);
   shutdown();
 }
+
+TEST(AsyncSyncTest, RollbackReturnsHandedOffMutex) {
+  nrq_amutex* mutex = nrq_amutex_create();
+  void* holder = nrq_amutex_lock(mutex);
+  void* handed = nrq_amutex_lock(mutex);
+  EXPECT_FALSE(token_done(handed));
+
+  nrq_amutex_unlock(mutex);
+  EXPECT_TRUE(token_done(handed));
+  EXPECT_EQ(nrq_amutex_is_locked(mutex), 1);
+
+  // Simulates the coroutine cancel guard running after the lock changed hands
+  // but before the resumed body could unlock it.
+  nrq_task_rollback_handoff(handed, mutex, 0);
+  EXPECT_EQ(nrq_amutex_is_locked(mutex), 0);
+  EXPECT_EQ(nrq_amutex_try_lock(mutex), 1);
+  nrq_amutex_unlock(mutex);
+
+  nrq_task_release(holder);
+  nrq_task_release(handed);
+  nrq_amutex_release(mutex);
+  shutdown();
+}
+
+TEST(AsyncSyncTest, RollbackReturnsHandedOffPermit) {
+  nrq_asem* semaphore = nrq_asem_create(1);
+  void* holder = nrq_asem_acquire(semaphore);
+  void* handed = nrq_asem_acquire(semaphore);
+  EXPECT_FALSE(token_done(handed));
+
+  nrq_asem_release(semaphore);
+  EXPECT_TRUE(token_done(handed));
+  EXPECT_EQ(nrq_asem_count(semaphore), int64_t{0});
+
+  nrq_task_rollback_handoff(handed, semaphore, 1);
+  EXPECT_EQ(nrq_asem_count(semaphore), int64_t{1});
+
+  nrq_task_release(holder);
+  nrq_task_release(handed);
+  nrq_asem_destroy(semaphore);
+  shutdown();
+}
+
+TEST(AsyncSyncTest, RollbackIgnoresPendingWaiter) {
+  nrq_amutex* mutex = nrq_amutex_create();
+  void* holder = nrq_amutex_lock(mutex);
+  void* pending = nrq_amutex_lock(mutex);
+  EXPECT_FALSE(token_done(pending));
+
+  // A pending token never acquired the lock, so rollback must not release it.
+  nrq_task_rollback_handoff(pending, mutex, 0);
+  EXPECT_EQ(nrq_amutex_is_locked(mutex), 1);
+
+  nrq_task_cancel(pending);
+  nrq_amutex_unlock(mutex);
+  EXPECT_EQ(nrq_amutex_is_locked(mutex), 0);
+
+  nrq_task_release(holder);
+  nrq_task_release(pending);
+  nrq_amutex_release(mutex);
+  shutdown();
+}

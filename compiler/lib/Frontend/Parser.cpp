@@ -1216,10 +1216,56 @@ void desugar_async_function(FunctionDecl& function, Program& program,
     }
   };
 
+  // A direct `await mutex.lock(m)` or `await semaphore.acquire(s)` hands
+  // ownership to the coroutine before it resumes. If cancellation wins the race
+  // with that hand-off, the cancel guard must return the lock/permit before the
+  // awaited token is released.
+  struct SyncHandoffRollback {
+    int32_t kind = -1;
+    ExprPtr resource;
+  };
+  std::function<ExprPtr(const Expr&)> clone_arm_expression =
+      [&](const Expr& expression) -> ExprPtr {
+    switch (expression.kind()) {
+      case Expr::Kind::Name: {
+        const auto& name = static_cast<const NameExpr&>(expression);
+        return std::make_unique<NameExpr>(name.location(), name.name());
+      }
+      case Expr::Kind::MemberAccess: {
+        const auto& member = static_cast<const MemberAccessExpr&>(expression);
+        ExprPtr base = clone_arm_expression(member.base());
+        if (!base) return nullptr;
+        return std::make_unique<MemberAccessExpr>(
+            member.location(), std::move(base), member.member());
+      }
+      default:
+        return nullptr;
+    }
+  };
+
   auto emit_cancel_guard = [&](std::vector<StmtPtr>& out,
                                const SourceLocation& where,
-                               const std::string& temp_handle_field) {
+                               const std::string& temp_handle_field,
+                               const SyncHandoffRollback* rollback,
+                               const std::string& rollback_handle_field) {
     auto cancel_block = std::make_unique<BlockStmt>(where);
+    // Return a handed-off lock/permit while the awaited token handle is still
+    // alive; releasing the token first can free it before its status is read.
+    if (rollback != nullptr && rollback->kind >= 0 && rollback->resource &&
+        !rollback_handle_field.empty()) {
+      ExprPtr resource = clone_arm_expression(*rollback->resource);
+      if (resource) {
+        std::vector<ExprPtr> rollback_args;
+        rollback_args.push_back(async_field(where, rollback_handle_field));
+        rollback_args.push_back(std::move(resource));
+        rollback_args.push_back(std::make_unique<IntegerLiteralExpr>(
+            where, rollback->kind));
+        cancel_block->statements().push_back(std::make_unique<ExprStmt>(
+            where, std::make_unique<CallExpr>(
+                       where, "task.__rollback_handoff",
+                       std::move(rollback_args))));
+      }
+    }
     if (!temp_handle_field.empty()) {
       std::vector<ExprPtr> rel_args;
       rel_args.push_back(async_field(where, temp_handle_field));
@@ -1271,6 +1317,27 @@ void desugar_async_function(FunctionDecl& function, Program& program,
         awaited_operand->kind() != Expr::Kind::Index;
     const std::string temp_field = owns_temporary ? handle_field : std::string{};
 
+    SyncHandoffRollback rollback;
+    if (awaited_operand && awaited_operand->kind() == Expr::Kind::Call) {
+      const auto& call = static_cast<const CallExpr&>(*awaited_operand);
+      if (call.receiver() == nullptr && call.callee_expr() == nullptr &&
+          !call.arguments().empty()) {
+        int32_t kind = -1;
+        if (call.callee() == "mutex.lock") {
+          kind = 0;
+        } else if (call.callee() == "semaphore.acquire") {
+          kind = 1;
+        }
+        if (kind >= 0) {
+          ExprPtr resource = clone_arm_expression(*call.arguments()[0]);
+          if (resource) {
+            rollback.kind = kind;
+            rollback.resource = std::move(resource);
+          }
+        }
+      }
+    }
+
     // 1. Evaluate the operand and obtain its raw handle (or 0 for plain awaits).
     std::vector<ExprPtr> prep_args;
     prep_args.push_back(std::move(awaited_operand));
@@ -1305,7 +1372,7 @@ void desugar_async_function(FunctionDecl& function, Program& program,
     // 3. Resumption label, cooperative cancellation check, and result extraction.
     out.push_back(std::make_unique<LabelStmt>(
         where, async_resume_label(suspension), nullptr));
-    emit_cancel_guard(out, where, temp_field);
+    emit_cancel_guard(out, where, temp_field, &rollback, handle_field);
 
     std::vector<ExprPtr> ext_args;
     ext_args.push_back(async_field(where, handle_field));
@@ -1320,6 +1387,10 @@ void desugar_async_function(FunctionDecl& function, Program& program,
           where, std::make_unique<CallExpr>(where, "task.__await_finish",
                                             std::move(ext_args))));
     }
+    // Keep the awaited handle alive across the second guard: a cancellation
+    // arriving between extraction and the body still needs to roll back a
+    // handed-off lock/permit and release the temporary.
+    emit_cancel_guard(out, where, temp_field, &rollback, handle_field);
     if (owns_temporary) {
       std::vector<ExprPtr> rel_args;
       rel_args.push_back(async_field(where, handle_field));
@@ -1327,7 +1398,6 @@ void desugar_async_function(FunctionDecl& function, Program& program,
           where, std::make_unique<CallExpr>(where, "task.__release_raw",
                                             std::move(rel_args))));
     }
-    emit_cancel_guard(out, where, {});
   };
 
   // `task.join` and `task.select` are expanded here, where suspension points
@@ -1424,11 +1494,11 @@ void desugar_async_function(FunctionDecl& function, Program& program,
         std::move(suspend_block), nullptr));
     out.push_back(std::make_unique<LabelStmt>(
         where, async_resume_label(suspension), nullptr));
-    emit_cancel_guard(out, where, {});
+    emit_cancel_guard(out, where, {}, nullptr, {});
 
     if (value_target == nullptr) {
       // `await task.join(...)` as a statement waits without taking the values.
-      emit_cancel_guard(out, where, {});
+      emit_cancel_guard(out, where, {}, nullptr, {});
       return;
     }
 
@@ -1467,7 +1537,7 @@ void desugar_async_function(FunctionDecl& function, Program& program,
           where, std::move(value_target),
           std::make_unique<TupleLiteralExpr>(where, std::move(elements))));
     }
-    emit_cancel_guard(out, where, {});
+    emit_cancel_guard(out, where, {}, nullptr, {});
   };
 
   std::function<void(std::vector<StmtPtr>&, std::vector<StmtPtr>&, bool, bool)>
