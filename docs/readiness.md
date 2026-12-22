@@ -1,11 +1,24 @@
 # Language Readiness Audit and Benchmark
 
-> **Release Status (`1.0-stable`, 2026-12-12):** Nirqoba has advanced
-> past the historical Phase 6 readiness audit recorded below and is now the
-> audited stable release cut on 2026-12-12.
+> **Release Status (`1.089-psi`, 2026-12-23):** Nirqoba is in the audit and
+> hardening milestone toward `1.1-stable`, following the audited `1.0-stable`
+> release cut on 2026-12-12.
 >
-> - **Verification Gates:** **704 / 704** C++ unit tests passing; **1,102 / 1,102**
->   end-to-end integration and memory-model tests passing (0 failed, 0 skipped).
+> - **Verification Gates (Windows x64):** **896 / 896** C++ unit tests passing;
+>   **1,429 / 1,431** end-to-end integration and memory-model tests passing
+>   (0 failed, 2 PGO skips); runtime parity **440** checks present in both build
+>   configurations. The PGO skips are `pgo/profile_consumption_branch` and
+>   `pgo/profile_consumption_loop` because the pinned LLVM toolchain has no
+>   `clang_rt.profile-x86_64.lib`.
+> - **Current Release (`1.089-psi`):** Audit and hardening only, with no new
+>   language features: compiler lifetime fixes, 64-bit target validation,
+>   standard-library security/validation fixes, QA tooling/script hardening,
+>   condvar reliability, reproducible benchmarks, and a Linux validation handoff
+>   (`TODO_FOR_LINUX.md`). Linux was not built, tested or benchmarked for this
+>   release; LNX-01 is deferred. See [`VERSION_LOG_v2.md`](VERSION_LOG_v2.md).
+> - **Historical `1.0-stable` Gates (2026-12-12):** **704 / 704** C++ unit
+>   tests passing; **1,102 / 1,102** end-to-end integration and memory-model
+>   tests passing (0 failed, 0 skipped).
 > - **All Historical Gap Probes Resolved:**
 >   - **Error handling:** `Result<T, E>`, `Option<T>`, and `attempt` blocks are implemented (`lib/std/result.nrqba`, `lib/std/option.nrqba`).
 >   - **Text & strings:** Owned mutable strings (`string_owned`), slicing, concatenation, search, and conversion live in `lib/std/string.nrqba`.
@@ -19,8 +32,8 @@
 > (`0.266-beta` / `0.571-beta`) readiness corpus and microbenchmarks as a
 > historical record of early bring-up.
 
-**Release date:** 2026-12-12
-**Current Compiler:** Nirqoba `1.0-stable` (Phase 19), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
+**Release date:** 2026-12-23
+**Current Compiler:** Nirqoba `1.089-psi` (audit and hardening milestone), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
 **Historical Audit Compiler:** Nirqoba `0.266-beta` -> `0.571-beta` (MMM Phase 5)
 **Build:** RelWithDebInfo (`build/msvc-dev`)
 **Host:** Windows x64, Intel Family 6 Model 154, 8+ logical cores

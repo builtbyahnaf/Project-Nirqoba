@@ -5,7 +5,9 @@
 The `1.089-psi` audit and fixes were performed on Windows x64. No Linux
 configure, build, unit test, integration test, stress test, or benchmark was
 executed for this release. Linux source was inspected, but inspection is not
-evidence of Linux parity.
+evidence of Linux parity. For reference, the Windows x64 results were build
+parity `440`, unit `896/896`, and integration/memory-model `1,429/1,431`
+(`0` failed, `2` PGO skips).
 
 ## Required Linux validation
 

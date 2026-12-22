@@ -5,6 +5,38 @@ current checkout. It was created in V2 Micro-Phase 6 (`1.014-beta`) to record
 the exact portability and validation gaps instead of claiming platform support
 that has not been implemented or tested.
 
+## Audit and hardening follow-ups (`1.089-psi`)
+
+**Status:** `1.089-psi` fixed the confirmed compiler lifetime, backend target
+validation, standard-library security/validation, QA tooling, condvar and
+performance defects recorded in `docs/VERSION_LOG_v2.md`. The following items
+remain open or deferred:
+
+- **LNX-01 (Linux process launch race):** `runtime/src/process_linux.cpp`
+  validates a bare executable with `stat()`/`access(X_OK)` and later executes the
+  resolved path with `execve()`, leaving a check/exec race when a `PATH`
+  directory is writable by another actor. It is confirmed but **not fixed** in
+  `1.089-psi`; see [`TODO_FOR_LINUX.md`](TODO_FOR_LINUX.md).
+- **No Linux validation for `1.089-psi`:** source inspection is not parity.
+  Linux configure, build, unit, integration, memory-model, stress and benchmark
+  runs remain required as listed in `TODO_FOR_LINUX.md`. macOS is unsupported
+  and unvalidated.
+- **Low-severity stdlib hardening notes:** `archive` preflight can decompress an
+  entry twice for validation and extraction; the `tls.nrqba` header comment
+  disagrees with negative `connect_timeout_ms` handling; HTTP
+  `max_body_bytes == 0` disables the body cap; `list_new`/`list_grow` overflow
+  guards need review; and `text_codec` silently drops NUL bytes or `cp <= 0`
+  values (defense-in-depth beyond the fixed HTTP NUL rejection).
+- **PGO fixtures skipped:** `pgo/profile_consumption_branch` and
+  `pgo/profile_consumption_loop` skip on Windows because the pinned LLVM
+  toolchain lacks `clang_rt.profile-x86_64.lib`; they were not counted as
+  passes.
+- **API change:** `Image.from_rgba` now returns
+  `Result<Image, string_owned>` for invalid dimensions or a short RGBA buffer;
+  callers must handle the result.
+- **Evaluated and reverted:** the array allocator mutex fast path (C5) showed no
+  measurable gain and was reverted; no allocator mutex change is included.
+
 ## Linux and macOS runtime backends (Micro-Phase 6 portability gap)
 
 **Status:** Linux POSIX backends exist for the runtime (`*_linux.cpp`,
@@ -160,12 +192,10 @@ workstream, and macOS remains unimplemented.
 - **Windows pipe inheritance:** a grandchild that inherits a captured pipe
   handle keeps reader threads alive after the direct child exits until that
   handle closes; children that break away should not inherit capture pipes.
-- **Owned-string temporary lifetime quirk:** while adding fixtures, an owned
-  string returned by a chained method call and used inline (for example
-  `child.stdout_text().length`) was observed not to be dropped, leaving one
-  `file.text_live_count()` slot live; binding the snapshot to a local releases
-  it correctly. This is an existing compiler lifetime issue unrelated to the
-  process additions and was not fixed in this phase.
+- **Owned-string temporary lifetime quirk (resolved in `1.089-psi`):** the
+  inline chained-return leak was fixed by releasing owned temporaries
+  (`0301479f`, `5f3100a0`). Memory-model fixtures now cover temporary drops;
+  this note is retained only to correct the earlier limitation record.
 - **Platform validation:** Windows x64 was the only backend validated in
   Micro-Phase 18. Do not report Linux or macOS process I/O as validated until
   the POSIX backend is built and its suites pass.
@@ -202,12 +232,12 @@ parser and document model were audited and reused, not rewritten.
 - `TomlDiagnostic` positions are value-start or table-header positions recorded
   by the parser. Builder-created nodes report line `0`, column `0`, and a
   missing key reports the parent section's position.
-- In the current compiler build, binding the direct `TomlSection` returns from
-  `root_section`/`section` or the direct `TomlDiagnostic` return from
-  `value_error` can leave one owned text slot live per binding; `Result` and
-  `TomlLookup` returns do not. Cleanup-sensitive code constructs the struct
-  literal or receives it through `Result`. The compiler was not changed in
-  this phase.
+- **Owned-text return cleanup (resolved in `1.089-psi`):** direct `TomlSection`
+  returns from `root_section`/`section` and direct `TomlDiagnostic` returns from
+  `value_error` previously could leave one owned text slot live per binding.
+  The compiler lifetime fixes (`0301479f`, `5f3100a0`) release owned aggregate
+  temporaries; the TOML fixtures and example loader pass in the `1.089-psi`
+  Windows x64 validation. This note is retained as a historical record only.
 - TOML 1.1 extensions, streaming parsing, comment/whitespace preservation on
   serialize, and timezone conversion remain out of scope as documented in
   `docs/serialization.md`.

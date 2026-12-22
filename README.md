@@ -12,9 +12,9 @@
 </p>
 
 <p align="center">
-  <strong>Current Release:</strong> <code>1.086-beta</code> &nbsp;|&nbsp;
+  <strong>Current Release:</strong> <code>1.089-psi</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
-  <strong>Verification:</strong> 887/887 Unit Tests &middot; 1,422/1,424 Integration &amp; Memory-Model Tests (2 PGO skips)
+  <strong>Verification:</strong> 896/896 Unit Tests &middot; 1,429/1,431 Integration &amp; Memory-Model Tests (2 PGO skips)
 </p>
 
 <p align="center">
@@ -66,9 +66,9 @@ Nirqoba is developed around five fundamental principles:
 
 ---
 
-## Current Architectural Reality (`1.086-beta`)
+## Current Architectural Reality (`1.089-psi`)
 
-| Area | Current Status (`1.086-beta`) |
+| Area | Current Status (`1.089-psi`) |
 |---|---|
 | **Language Surface** | Feature-complete stable release: advanced generic programming (multiple type/value parameters, constraints and compound bounds, inference, generic aliases, generic methods, conditional/generic-interface `impl` templates, deterministic overload/impl selection, generic compile-time templates), compile-time functions, lazy folded constants, `static_assert` and type introspection, interfaces, `impl` blocks, OOP encapsulation (`public`/`private`), cross-module structs/classes/type aliases, path import aliasing (`import "path/to/module" as alias;`) with same-stem disambiguation, algebraic data types (`enum` with payloads + exhaustive `switch`/`match`), closures, `attempt` error handling, explicit `propagate` with `Option` and `Into<T>` error conversion, `Result<T, E>`, `Option<T>`, `Drop` destructors, modules & multi-file projects (`Nirqoba.toml` with `[build] link_libs`). |
 | **Numerics & HPC** | Full signed/unsigned integers (`int4`..`int64`, `uint4`..`uint64`), floating-point widths (`float4`, `float8`, `float12`, `float16`, `float24`, `float`, `double`), native 1.58-bit ternary and 4/8/16-bit quantization, and pure-SSA `register` bindings. |
@@ -198,7 +198,7 @@ Nirqoba follows a predictable, CPU-first model:
 
 ## Development Status & Roadmap
 
-Current active release: **`1.086-beta`** (V2 Micro-Phase 21 makes unqualified imported-symbol usage canonical, deprecates unnecessary `module.symbol` qualification with High-severity `NRQ4001` and replacement suggestions, adds the configurable Low/Medium/High warning system `NRQ4001`–`NRQ4003` with filtering flags and interactive High-warning confirmation (exit code `5` on abort), migrates the standard library and examples to canonical unqualified usage, and extends the Altair-oriented configuration foundation with manifest-relative lexical path resolution and a Nirqoba-only `altair_manifest_foundation` fixture; see `docs/VERSION_LOG_v2.md`, `docs/warnings.md` and `docs/imports.md`, plus the earlier `docs/serialization.md`, `docs/io.md`, `docs/system-programming.md`, `docs/networking.md`, `docs/concurrency.md`, `docs/closure.md`, `docs/propagation.md`, `docs/patterns.md`, `docs/generics.md`, `docs/comptime.md` and `docs/readonly.md`). The `1.0-stable` release was the first stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`.
+Current active release: **`1.089-psi`** (audit and hardening milestone toward `1.1-stable`: independent read-only audits and fixes for compiler lifetimes, standard-library security and validation, QA tooling and scripts, backend 64-bit target validation, condvar reliability, and measured compiler/runtime performance; no language features were added. Windows x64 build parity `440`, unit `896/896`, integration and memory-model `1,429/1,431` with `2` PGO skips; see `docs/VERSION_LOG_v2.md`, `benchmarks/phase22_audit/` and `TODO_FOR_LINUX.md`. The previous `1.086-beta` release was V2 Micro-Phase 21 (canonical unqualified imports, the `NRQ4001`-`NRQ4003` warning system and the Altair-oriented configuration foundation; see `docs/warnings.md` and `docs/imports.md`, plus the earlier `docs/serialization.md`, `docs/io.md`, `docs/system-programming.md`, `docs/networking.md`, `docs/concurrency.md`, `docs/closure.md`, `docs/propagation.md`, `docs/patterns.md`, `docs/generics.md`, `docs/comptime.md` and `docs/readonly.md`). The `1.0-stable` release was the first stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`.
 
 | Milestone | Scope | Status |
 |---|---|---|
@@ -224,6 +224,7 @@ Current active release: **`1.086-beta`** (V2 Micro-Phase 21 makes unqualified im
 | **1.078-beta** | V2 Micro-Phase 19 TOML typed configuration access and diagnostics on the existing parser/node-pool model: `TomlSection`/`TomlLookup<T>`/`TomlDiagnostic`, optional and required typed lookups for every TOML kind with strict no-coercion checks and exact `int64`/date-time values, nested table and `[[target]]` traversal, strict allowed-key validation, consumer value errors and `path:line:column` formatting, `altair.toml` typed-consumption fixture, negative diagnostics and memory cleanup fixtures, repeated lookup/nested/diagnostic benchmark; Windows x64 build parity `440`, unit `880/880`, integration and memory-model `1,392/1,394` (`0` failed, `2` PGO skips) | **Released** |
 | **1.082-beta** | V2 Micro-Phase 20 canonical `tomlsupport` TOML module and explicit-path file loading: `load_file`/`load_file_with_depth`, `TomlFileError` with separate IO/parse kinds and preserved path/line/column, `format_file_error`/`file_error_kind_name`, legacy `parse_file` preserved, zero-leak parse/load error paths, Nirqoba-only `altair.toml` disk loader fixture and example, Phase 20 tooling benchmark; compiler module resolver hardening with canonical path dedupe, deterministic load/topological order, deduplicated transitive/diamond imports, root-file dedupe, per-module visibility fixtures, mapping-conflict checks on loaded files and chain diagnostics for cyclic/missing modules; Windows x64 build parity `440`, unit `880/880`, integration and memory-model `1,401/1,403` (`0` failed, `2` PGO skips) | **Released** |
 | **1.086-beta** | V2 Micro-Phase 21 canonical unqualified imports and warning system: unqualified resolution extended to multiple imports, nested/transitive modules, generics and cross-module references with preserved visibility, shadowing and ambiguity; High-severity `NRQ4001` redundant module qualification warning with source-position diagnostic, replacement suggestion and legitimate-qualification exemptions; configurable Low/Medium/High warning catalog (`NRQ4001`–`NRQ4003`), filtering (`--warnings`, `--warning-level`, `--no-warnings`) and interactive High-warning confirmation (`--warning-confirm=auto\|always\|never`, exact prompt, `Y` continues, `N`/EOF aborts with exit code `5`); standard library and examples migrated to canonical unqualified usage (619 redundant qualifications removed); Altair-oriented configuration foundation with manifest-relative lexical path resolution, value-validation diagnostics and Nirqoba-only `altair_manifest_foundation` fixture; new `docs/warnings.md`; Windows x64 build parity `440`, unit `887/887`, integration and memory-model `1,422/1,424` (`0` failed, `2` PGO skips) | **Released** |
+| **1.089-psi** | Audit and hardening milestone toward `1.1-stable`: compiler lifetime fixes, backend 64-bit target rejection, standard-library security/validation fixes, QA runner/script hardening, condvar reliability, reproducible benchmarks; no new language features; Windows x64 build parity `440`, unit `896/896`, integration and memory-model `1,429/1,431` (`0` failed, `2` PGO skips); Linux validation deferred (LNX-01) | **Released** |
 | **Post-v1.0** | Native CodeView/PDB emission, tensors & autodiff graphs, GPU compute runtime, Linux/macOS targets | Planned |
 
 ---
@@ -232,7 +233,7 @@ Current active release: **`1.086-beta`** (V2 Micro-Phase 21 makes unqualified im
 
 ```text
 Project-Nirqoba/
-├── CMakeLists.txt           # Root build configuration (version 1.086-beta)
+├── CMakeLists.txt           # Root build configuration (version 1.089-psi)
 ├── compiler/                # Frontend, AST, Sema, TIR, MLIR lowering, LLVM codegen, CLI Driver
 │   ├── include/nirqoba/     # Public compiler headers
 │   └── lib/                 # Frontend, Sema, TIR, Lowering, Backend (LLVMEmitter, ObjectEmitter), Driver, CLI

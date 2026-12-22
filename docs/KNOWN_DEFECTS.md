@@ -6,6 +6,11 @@ it, what was tried and rejected, what remains unknown, and what the current
 mitigation is. An entry leaves this file only when a fix is verified by the gate
 the entry itself states.
 
+> Note for `1.089-psi`: `KD-001` and `KD-002` remain resolved and
+> gate-verified in `0.957-beta`. The new `1.089-psi` deferred platform defect
+> is `LNX-01` (Linux executable lookup/exec race), documented in
+> `TODO_FOR_LINUX.md`; it is not listed as fixed.
+
 ---
 
 ## KD-001: Headerless mark-loss race (cycle - 1 newborns)
@@ -159,7 +164,9 @@ What the measurement said:
 
 A change that meets the flakiness gate by making the collector stop making progress
 in an existing test is not a mitigation, so the rule was reverted and the tree
-returned to `5f3d249` behaviour. KD-001 stays open.
+returned to `5f3d249` behaviour. This candidate remained open during the Phase 14w
+investigation and was later resolved and gate-verified in `0.957-beta`; see the
+Resolution section above.
 
 ### Temporary workaround, verbatim
 

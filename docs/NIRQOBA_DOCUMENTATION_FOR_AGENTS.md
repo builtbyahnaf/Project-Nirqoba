@@ -6763,7 +6763,9 @@ What the measurement said:
 
 A change that meets the flakiness gate by making the collector stop making progress
 in an existing test is not a mitigation, so the rule was reverted and the tree
-returned to `5f3d249` behaviour. KD-001 stays open.
+returned to `5f3d249` behaviour. This candidate remained open during the Phase 14w
+investigation and was later resolved and gate-verified in `0.957-beta`; see the
+KD-001 resolution in `docs/KNOWN_DEFECTS.md`.
 
 #### Temporary workaround, verbatim
 
@@ -21600,11 +21602,12 @@ public class Image {
     // Decodes an in-memory PNG, JPEG, or BMP byte buffer into normalized RGBA8.
     public static function load_bytes(borrow ptr list.List<uint8> bytes) -> result.Result<Image, string_owned> {
     // Constructs an `Image` directly from an owned RGBA8 byte list.
+    // Returns Result<Image, string_owned> for invalid dimensions or a short buffer.
     public static function from_rgba(
         int32 width,
         int32 height,
         list.List<uint8> rgba
-    ) -> Image {
+    ) -> result.Result<Image, string_owned> {
     public int32 function width() {
     public int32 function height() {
     public int32 function channels() {
