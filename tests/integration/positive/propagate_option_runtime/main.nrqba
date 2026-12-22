@@ -1,0 +1,62 @@
+import option;
+
+// `propagate` also carries Option absence: Some continues with its payload,
+// None returns Option.None from the enclosing function after nested scopes.
+
+option.Option<int> function lookup(int key) {
+    if (key == 1) {
+        return option.Option<int>.Some(10);
+    }
+    if (key == 2) {
+        return option.Option<int>.Some(20);
+    }
+    return option.Option<int>.None;
+}
+
+option.Option<int> function doubled(int key) {
+    let int found = propagate lookup(key);
+    return option.Option<int>.Some(found * 2);
+}
+
+option.Option<int> function from_binding(int key) {
+    var found = lookup(key);
+    let int value = propagate found;
+    return option.Option<int>.Some(value + 5);
+}
+
+option.Option<int> function nested(int key) {
+    if (key > 0) {
+        let int value = propagate lookup(key);
+        return option.Option<int>.Some(value + 100);
+    }
+    var index = 0;
+    while (index < 1) {
+        let int value = propagate lookup(key);
+        return option.Option<int>.Some(value + 200);
+    }
+    return option.Option<int>.Some(0);
+}
+
+int function main() {
+    var first = doubled(1);
+    if (first.is_some()) {
+        print(first.unwrap());
+    }
+    var missing = doubled(9);
+    print(missing.is_none());
+
+    var bound = from_binding(2);
+    if (bound.is_some()) {
+        print(bound.unwrap());
+    }
+    var bound_missing = from_binding(8);
+    print(bound_missing.is_none());
+
+    var deep = nested(1);
+    if (deep.is_some()) {
+        print(deep.unwrap());
+    }
+    var none = nested(0);
+    print(none.is_none());
+    return 0;
+}
