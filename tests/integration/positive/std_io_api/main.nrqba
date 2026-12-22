@@ -1,17 +1,17 @@
 import io;
 
 int function main() {
-    let bool empty_stdout = io.write_stdout("");
-    let bool part_one = io.write_stdout("alpha");
-    let bool newline = io.write_stdout("\n");
-    let bool multiline = io.write_stdout("first line\nsecond line\n");
-    let bool unicode = io.write_stdout("日本語 café 🚀");
-    let bool no_trailing = io.write_stdout("no-newline-tail");
+    let bool empty_stdout = write_stdout("");
+    let bool part_one = write_stdout("alpha");
+    let bool newline = write_stdout("\n");
+    let bool multiline = write_stdout("first line\nsecond line\n");
+    let bool unicode = write_stdout("日本語 café 🚀");
+    let bool no_trailing = write_stdout("no-newline-tail");
 
-    let bool empty_stderr = io.write_stderr("");
-    let bool err_one = io.write_stderr("err-A");
-    let bool err_newline = io.write_stderr("\n");
-    let bool err_unicode = io.write_stderr("err-日本語\n");
+    let bool empty_stderr = write_stderr("");
+    let bool err_one = write_stderr("err-A");
+    let bool err_newline = write_stderr("\n");
+    let bool err_unicode = write_stderr("err-日本語\n");
 
     let bool all_ok = empty_stdout && part_one && newline && multiline &&
         unicode && no_trailing && empty_stderr && err_one && err_newline &&
