@@ -78,7 +78,8 @@ struct Task {
   void* frame = nullptr;
   nrq_task_step_fn step_fn = nullptr;
   // The owning state's teardown, when the frame has any: it runs once when the
-  // task is destroyed, either after completion or while still suspended.
+  // task finishes (before completion is published to waiters/scopes) or when an
+  // unfinished task is destroyed.
   nrq_task_frame_drop_fn frame_drop = nullptr;
 
   int64_t result_bits = 0;
@@ -151,6 +152,10 @@ struct WaitGroup {
   // dropped once registration is over.
   std::atomic<int64_t> remaining{1};
   bool fired = false;
+  // Argument index of the handle that fired a wait-any. Recorded under
+  // `mutex` even when no waiter has parked yet, so a handle completing while
+  // the registration loop is still running can still report its winner.
+  int64_t winner_index = -1;
   // Written only while the group is being built, before any registration can
   // publish it; a null argument keeps its position in `handle_indices` so the
   // index `task.select` reports is the argument index.
@@ -301,23 +306,29 @@ void release_task(Task* task) {
     // on it, so their registrations are dropped here rather than leaked.
     std::vector<WaitGroup*> groups;
     std::vector<TaskGroup*> task_groups;
+    void* frame = nullptr;
+    nrq_task_frame_drop_fn frame_drop = nullptr;
     {
       std::lock_guard<std::mutex> lock(task->mutex);
       groups.swap(task->group_waiters);
       task_groups.swap(task->group_watchers);
+      frame = task->frame;
+      frame_drop = task->frame_drop;
+      task->frame = nullptr;
+      task->frame_drop = nullptr;
+    }
+    if (frame) {
+      // The machine's hoisted owning bindings are released before the bytes go:
+      // the drop walk addresses them through the frame, so it has to run first.
+      // A null-initialized owning field is null-safe in the runtime release,
+      // so a cancellation before the body filled it frees nothing.
+      if (frame_drop) frame_drop(frame);
+      std::free(frame);
     }
     for (WaitGroup* group : groups) release_wait_group(group);
     // The task is being destroyed, so any group still watching it only has its
     // bookkeeping dropped; no task reference is released here.
     for (TaskGroup* group : task_groups) notify_task_group(group, task, false);
-    if (task->frame) {
-      // The machine's hoisted owning bindings are released before the bytes go:
-      // the drop walk addresses them through the frame, so it has to run first.
-      // A null-initialized owning field is null-safe in the runtime release,
-      // so a cancellation before the body filled it frees nothing.
-      if (task->frame_drop) task->frame_drop(task->frame);
-      std::free(task->frame);
-    }
     if (task->result_box) std::free(task->result_box);
     delete task;
   }
@@ -508,17 +519,18 @@ void notify_wait_group(WaitGroup* group, Task* source) {
         resume = group->waiter;
         group->waiter = nullptr;
         detach = true;
-        if (resume != nullptr) {
-          for (std::size_t i = 0; i < group->handles.size(); ++i) {
-            if (group->handles[i] == source) {
-              // Report the argument position, not the position in the
-              // null-handle-free list: `task.select` names its winner by the
-              // handle the source program wrote there.
-              resume->wait_index.store(group->handle_indices[i],
-                                       std::memory_order_relaxed);
-              break;
-            }
+        for (std::size_t i = 0; i < group->handles.size(); ++i) {
+          if (group->handles[i] == source) {
+            // Report the argument position, not the position in the
+            // null-handle-free list: `task.select` names its winner by the
+            // handle the source program wrote there.
+            group->winner_index = group->handle_indices[i];
+            break;
           }
+        }
+        if (resume != nullptr) {
+          resume->wait_index.store(group->winner_index,
+                                   std::memory_order_relaxed);
         }
       } else if (group->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
         group->fired = true;
@@ -567,6 +579,8 @@ bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
   std::vector<TaskGroup*> task_groups_to_notify;
   TaskScope* scope = nullptr;
   WaitGroup* parked = nullptr;
+  void* frame = nullptr;
+  nrq_task_frame_drop_fn frame_drop = nullptr;
   {
     std::lock_guard<std::mutex> lock(task->mutex);
     if (task->is_terminal()) return false;
@@ -593,6 +607,19 @@ bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
     parked = task->parked_group;
     task->parked_group = nullptr;
     scope = task->parent_scope;
+    // Take the frame here so its owning-state teardown completes before any
+    // waiter, scope, or task group is told the task is done. The worker's
+    // queue reference can outlive the terminal publication, so deferring the
+    // drop to release_task would let a scope exit observe live owned state
+    // after the task already finished.
+    frame = task->frame;
+    frame_drop = task->frame_drop;
+    task->frame = nullptr;
+    task->frame_drop = nullptr;
+  }
+  if (frame != nullptr) {
+    if (frame_drop) frame_drop(frame);
+    std::free(frame);
   }
   task->done_cv.notify_all();
 
@@ -870,10 +897,12 @@ void timer_reactor_loop() {
             if (timeout->scope != nullptr) {
               timeout->expired = true;
               // The region's caller may exit and drop this scope as soon as it
-              // observes the expiry, so the reactor holds it while it walks.
+              // observes the expiry, so the reactor holds both the scope and
+              // its owning task while it walks and wakes them.
               region_scope = timeout->scope;
               retain_scope(region_scope);
               region_owner = region_scope->owning_task;
+              retain_task(region_owner);
             }
           }
           if (region_scope != nullptr) {
@@ -883,8 +912,10 @@ void timer_reactor_loop() {
           // Waking the coroutine parked in the region makes it observe the
           // cancellation at its current suspension point instead of waiting out
           // whatever it was blocked on.
-          if (region_owner != nullptr)
+          if (region_owner != nullptr) {
             nrq_task_cancel(static_cast<void*>(region_owner));
+            release_task(region_owner);
+          }
         }
         finish_task(task, TaskState::Completed, payload, 0);
       }
@@ -1074,7 +1105,7 @@ void shutdown_scheduler(bool wait) noexcept {
     sched.timer_thread.detach();
   }
 
-  auto stop_pool = [wait](WorkerPool& pool) {
+  auto stop_pool = [](WorkerPool& pool, bool wait) {
     {
       std::lock_guard<std::mutex> lock(pool.wait_mutex);
       pool.draining = wait;
@@ -1086,19 +1117,22 @@ void shutdown_scheduler(bool wait) noexcept {
       else if (worker.joinable()) worker.detach();
     }
     pool.workers.clear();
-    if (wait) {
+    if (!wait) {
       std::lock_guard<std::mutex> lock(pool.wait_mutex);
       pool.draining = false;
     }
   };
-  stop_pool(sched.cpu_pool);
-  stop_pool(sched.io_pool);
+  stop_pool(sched.cpu_pool, wait);
+  stop_pool(sched.io_pool, wait);
 
   // Drain any unexecuted queued tasks so no frames leak. On the terminating
   // path detached workers may still hold references into the deques, so the
   // process exit leaves them to the OS instead of tearing memory down under a
   // running thread.
   if (wait) {
+    // Keep `draining` set until the cleanup loop is done: cancelling a leftover
+    // can resume a waiter, and a wake enqueued after the workers exited has to
+    // land in a queue that this loop will cancel rather than be dropped.
     auto cancel_leftovers = [](WorkerPool& pool) {
       std::vector<Task*> leftovers;
       {
@@ -1119,15 +1153,25 @@ void shutdown_scheduler(bool wait) noexcept {
         };
         for (auto& deque : pool.deques) drain(*deque);
         drain(pool.inject);
-        pool.deques.clear();
       }
       for (Task* leftover : leftovers) {
         finish_task(leftover, TaskState::Cancelled, 0, 0);
         release_task(leftover);
       }
+      return leftovers.size();
     };
-    cancel_leftovers(sched.cpu_pool);
-    cancel_leftovers(sched.io_pool);
+    for (;;) {
+      const std::size_t processed =
+          cancel_leftovers(sched.cpu_pool) + cancel_leftovers(sched.io_pool);
+      if (processed == 0) break;
+    }
+    auto finish_pool = [](WorkerPool& pool) {
+      std::lock_guard<std::mutex> lock(pool.wait_mutex);
+      pool.draining = false;
+      pool.deques.clear();
+    };
+    finish_pool(sched.cpu_pool);
+    finish_pool(sched.io_pool);
   }
 
   sched.active_cpu_workers = 0;
@@ -1584,6 +1628,30 @@ int32_t suspend_many(void** raw_handles, int64_t count, int32_t any_mode) {
     return 0;
   }
 
+  if (any_mode != 0) {
+    // A handle can complete while the registration loop is still running. The
+    // notifier sees no parked waiter and cannot detach registrations added
+    // after it fired, so check `fired` once registration is over, drop every
+    // remaining registration, and report the recorded winner without parking.
+    bool fired = false;
+    int64_t winner = -1;
+    {
+      std::lock_guard<std::mutex> lock(group->mutex);
+      fired = group->fired;
+      winner = group->winner_index;
+    }
+    if (fired) {
+      for (Task* handle : group->handles) {
+        if (detach_wait_group(group, handle)) release_wait_group(group);
+      }
+      release_wait_group(group);
+      if (current != nullptr) {
+        current->wait_index.store(winner, std::memory_order_relaxed);
+      }
+      return 0;
+    }
+  }
+
   if (registered == 0) {
     release_wait_group(group);
     if (current != nullptr) {
@@ -1624,6 +1692,7 @@ int32_t suspend_many(void** raw_handles, int64_t count, int32_t any_mode) {
   // outlives registrations whose handles had all resolved before the park.
   retain_wait_group(group);
   bool parked = false;
+  int64_t fired_winner = -1;
   {
     std::lock_guard<std::mutex> lock(group->mutex);
     // A handle may have finished between registration and here; the group is
@@ -1631,11 +1700,16 @@ int32_t suspend_many(void** raw_handles, int64_t count, int32_t any_mode) {
     if (!group->fired) {
       group->waiter = current;
       parked = true;
+    } else {
+      fired_winner = group->winner_index;
     }
   }
   if (!parked) {
     release_task(current);
     release_wait_group(group);
+    if (any_mode != 0) {
+      current->wait_index.store(fired_winner, std::memory_order_relaxed);
+    }
     return 0;
   }
   {

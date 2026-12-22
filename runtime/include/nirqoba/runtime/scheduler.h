@@ -37,10 +37,12 @@ extern "C" {
 #define NRQ_TASK_PRIORITY_HIGH   2
 
 typedef int64_t (*nrq_task_step_fn)(void* frame);
-// Runs the frame's CDMM field teardown walk when the task is destroyed,
-// before the frame's memory goes. A frame generated for an `async` function
-// carries owning state (`string_owned`, tuples, `List`), and only this hook
-// knows how to release it: the runtime sees raw bytes.
+// Runs the frame's CDMM field teardown walk when the task reaches a terminal
+// state (before waiters, scopes or task groups observe completion), or when an
+// unfinished task is destroyed, before the frame's memory goes. A frame
+// generated for an `async` function carries owning state (`string_owned`,
+// tuples, `List`), and only this hook knows how to release it: the runtime sees
+// raw bytes.
 typedef void (*nrq_task_frame_drop_fn)(void* frame);
 
 // Configuration and telemetry (do not lazily initialize the scheduler).
