@@ -176,11 +176,14 @@ workstream, and macOS remains unimplemented.
 for a separate Altair task is documented in `docs/io.md` section 4; Altair was
 not modified, no build graph or shell engine was added, and Phase 4 archive,
 compression, and import-resolution work was preserved. Micro-Phase 19
-(`1.078-beta`) added typed TOML configuration access and diagnostics, and
+(`1.078-beta`) added typed TOML configuration access and diagnostics,
 Micro-Phase 20 (`1.082-beta`) added canonical `lib/std/tomlsupport.nrqba` file
-loading plus a standalone loader example and fixtures; the Altair-side loader,
-project model, dependency resolution, build graph and compiler invocation
-remain in Altair.
+loading plus a standalone loader example and fixtures, and Micro-Phase 21
+(`1.086-beta`) added the Nirqoba-only `altair_manifest_foundation` fixture and
+manifest-relative lexical path resolution in `examples/altair_toml_loader/`.
+The Altair-side loader, project model, dependency resolution, build graph and
+compiler invocation remain in Altair; the Phase 21 foundation does not check
+that resolved paths exist or construct a build graph.
 
 ## TOML typed access and file loading (Micro-Phases 19-20) limitations
 
@@ -243,6 +246,47 @@ Windows x64 with no new import syntax.
 - **Validation scope:** the module-graph fixtures and `benchmarks/phase20_tooling/`
   were validated on Windows x64; cross-platform compiler behavior was not
   separately measured in this phase.
+
+## Warnings and canonical unqualified imports (Micro-Phase 21) limitations
+
+**Status:** the warning catalog, filtering flags and High-warning confirmation
+are implemented and validated on Windows x64 for `build`, `run`, `check` and
+`test`.
+
+- **Catalog scope:** only `NRQ4001` (redundant module qualification, High),
+  `NRQ4002` (redundant self-alias, Medium) and `NRQ4003` (duplicate selective
+  import, Low) are catalogued. There are no warnings yet for unused imports or
+  variables, naming/style rules or other lint-style checks. Unknown codes are
+  rejected as CLI usage errors.
+- **NRQ4001 coverage:** the warning requires the symbol to be reachable
+  unqualified through a whole-module import; selective-only imports, shadowed
+  or ambiguous names, private symbols and builtin interception are never
+  flagged. Type annotations are not rewritten or warned about. The diagnostic
+  is deduplicated per source site and is emitted during semantic analysis; it
+  is not a general "qualified access is always wrong" rule.
+- **Suppression is CLI-wide:** there is no source-level `allow`/`expect`
+  attribute, inline suppression comment or per-file configuration. Suppression
+  narrows the warning filter for the whole invocation; disabling warnings does
+  not change generated code or runtime behavior.
+- **Confirmation:** the High-warning prompt reads one line from stdin after
+  semantic analysis and makes one decision for the whole compilation. Only
+  `Y`/`y` continues; `N`, blank, other input or EOF aborts with exit code `5`.
+  `--warning-confirm=auto` prompts only when stdin is an interactive terminal;
+  unattended pipelines should pass `--warning-confirm=never`. There is no
+  per-warning acknowledgment cache.
+- **Code-range overlap:** warning codes `NRQ4001`–`NRQ4003` share the `NRQ4xxx`
+  range with the TIR/MLIR internal error codes (`NRQ4001`–`NRQ4008`). They are
+  distinguished by severity (`warning[...]` vs `error[...]`) and by the warning
+  catalog; internal errors are not filterable.
+- **Migration scope:** the 619 redundant qualifications removed from
+  `lib/std`, `lib/win32`, `lib/vulkan` and `examples` are canonical for this
+  checkout. External code may still emit `NRQ4001`; the diagnostic suggestion is
+  the safe replacement. `path.join` stays qualified in the Altair loader
+  examples because `string.join` is also imported and bare `join` would be
+  ambiguous.
+- **Platform validation:** Micro-Phase 21 was built and validated on Windows
+  x64 only. The confirmation policy uses the platform console/TTY check; Linux
+  and macOS were not re-run for this phase.
 
 ## Networking, TLS, URL and HTTP (Micro-Phase 7 gaps and deferred work)
 
