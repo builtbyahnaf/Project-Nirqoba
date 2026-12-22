@@ -1,0 +1,8 @@
+int function main() {
+    var int n = 4;
+    match n {
+        0 => { print(0); }
+        1..=9 => { print(9); }
+    }
+    return 0;
+}
