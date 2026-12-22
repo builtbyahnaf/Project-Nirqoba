@@ -122,6 +122,7 @@ class Parser {
   // `match subject { pattern [if condition] => value, ... }`: dispatch as an
   // expression, so an arm's value is the value of the whole construct.
   ExprPtr parse_match();
+  StmtPtr parse_match_statement();
   bool parse_match_arm(MatchArm& arm);
   // `case <literal>:` or `default:`; the arm's statements live in braces.
   bool parse_switch_arm(SwitchCase& arm, bool& seen_default);

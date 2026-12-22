@@ -829,6 +829,7 @@ class Stmt {
     Break,
     Continue,
     Switch,
+    Match,
     DoWhile,
     Goto,
     Label,
@@ -2091,6 +2092,45 @@ class MatchExpr : public Expr {
   ExprPtr subject_;
   std::vector<MatchArm> arms_;
   bool consumes_adt_subject_ = false;
+};
+
+// One `pattern [if condition] => { ... }` arm of a `match` statement. Unlike an
+// expression arm, the body is a block with its own scope and cleanups, and the
+// match statement produces no value.
+struct MatchStmtArm {
+  PatternPtr pattern;
+  SourceLocation pattern_location;
+  ExprPtr guard;
+  std::unique_ptr<BlockStmt> body;
+};
+
+// `match subject { pattern [if condition] => { ... } ... }`: statement-form
+// dispatch. Each arm is a block, exactly one arm runs, and the patterns must be
+// exhaustive so control cannot skip the statement without entering an arm.
+class MatchStmt : public Stmt {
+ public:
+  MatchStmt(SourceLocation location, ExprPtr subject,
+            std::vector<MatchStmtArm> arms)
+      : Stmt(Kind::Match, std::move(location)), subject_(std::move(subject)),
+        arms_(std::move(arms)) {}
+
+  const Expr& subject() const { return *subject_; }
+  Expr& subject() { return *subject_; }
+  ExprPtr& subject_ref() { return subject_; }
+  const std::vector<MatchStmtArm>& arms() const { return arms_; }
+  std::vector<MatchStmtArm>& arms() { return arms_; }
+  bool consumes_adt_subject() const { return consumes_adt_subject_; }
+  void set_consumes_adt_subject(bool consumes = true) {
+    consumes_adt_subject_ = consumes;
+  }
+  bool exhaustive() const { return exhaustive_; }
+  void set_exhaustive(bool exhaustive = true) { exhaustive_ = exhaustive; }
+
+ private:
+  ExprPtr subject_;
+  std::vector<MatchStmtArm> arms_;
+  bool consumes_adt_subject_ = false;
+  bool exhaustive_ = false;
 };
 
 // `subject is Type.Variant([T] name, ...)`: the ADT test. The expression itself is

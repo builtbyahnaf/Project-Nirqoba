@@ -563,6 +563,26 @@ class AsyncBindingRewriter {
         }
         return;
       }
+      case Stmt::Kind::Match: {
+        auto& selector = static_cast<MatchStmt&>(*statement);
+        rewrite_expression(selector.subject_ref());
+        for (MatchStmtArm& arm : selector.arms()) {
+          std::unordered_map<std::string, std::string> arm_scope;
+          if (arm.pattern) {
+            rewrite_pattern_expressions(
+                *arm.pattern,
+                [&](ExprPtr& expression) { rewrite_expression(expression); });
+            std::vector<std::string> names;
+            collect_pattern_binding_names(*arm.pattern, names);
+            for (const std::string& name : names) arm_scope[name] = std::string();
+          }
+          scopes_.push_back(&arm_scope);
+          if (arm.guard) rewrite_expression(arm.guard);
+          if (arm.body) rewrite_block(*arm.body);
+          scopes_.pop_back();
+        }
+        return;
+      }
       case Stmt::Kind::Label:
         rewrite_statement(static_cast<LabelStmt&>(*statement).body_ref());
         return;
@@ -987,6 +1007,19 @@ void collect_async_locals(
                 *arm.pattern, [&](ExprPtr& e) { walk_expression(e.get()); });
           }
           if (arm.label) walk_expression(arm.label.get());
+          walk_expression(arm.guard.get());
+          if (arm.body) walk_block(*arm.body);
+        }
+        return;
+      }
+      case Stmt::Kind::Match: {
+        auto& selector = static_cast<MatchStmt&>(statement);
+        walk_expression(selector.subject_ref().get());
+        for (MatchStmtArm& arm : selector.arms()) {
+          if (arm.pattern) {
+            rewrite_pattern_expressions(
+                *arm.pattern, [&](ExprPtr& e) { walk_expression(e.get()); });
+          }
           walk_expression(arm.guard.get());
           if (arm.body) walk_block(*arm.body);
         }
@@ -3802,6 +3835,9 @@ StmtPtr Parser::parse_statement() {
   if (check(TokenKind::KwSwitch)) {
     return parse_switch();
   }
+  if (check(TokenKind::KwMatch)) {
+    return parse_match_statement();
+  }
   if (check(TokenKind::KwCase) || check(TokenKind::KwDefault)) {
     error_at(token, diag::kUnexpectedToken,
              "'" + string(token_kind_name(token.kind)) +
@@ -4710,6 +4746,101 @@ ExprPtr Parser::parse_match() {
   }
   expect(TokenKind::RBrace, "to close the 'match' arms");
   return make_unique<MatchExpr>(match_tok.location, move(subject), move(arms));
+}
+
+// `match subject { pattern [if guard] => { ... } ... }` in statement position.
+// An expression match used as a statement (`match value { 0 => f() };`) still
+// works: when every arm is an expression this builds the same ExprStmt the
+// ordinary expression path produced. Block arms are statement arms and cannot
+// be mixed with expression arms.
+StmtPtr Parser::parse_match_statement() {
+  const Token match_tok = advance();  // 'match'
+  const bool previous_struct_init = allow_struct_init_;
+  allow_struct_init_ = false;
+  ExprPtr subject = parse_expression();
+  allow_struct_init_ = previous_struct_init;
+  if (!check(TokenKind::LBrace)) {
+    error_at(peek(), diag::kExpectedToken,
+             "expected '{' to open the 'match' arms");
+    synchronize();
+    return nullptr;
+  }
+  advance();  // '{'
+
+  bool saw_block = false;
+  bool saw_expr = false;
+  vector<MatchStmtArm> statement_arms;
+  vector<MatchArm> expression_arms;
+  while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
+    const std::size_t pattern_start = position_;
+    PatternPtr pattern = parse_pattern();
+    if (!check(TokenKind::KwIf) && !check(TokenKind::FatArrow)) {
+      position_ = pattern_start;
+      ExprPtr label = parse_expression();
+      auto literal = make_unique<Pattern>(PatternKind::Literal, label->location());
+      literal->literal_expr = move(label);
+      pattern = move(literal);
+    }
+    const SourceLocation pattern_location = pattern->location;
+    ExprPtr guard;
+    if (match(TokenKind::KwIf)) guard = parse_expression();
+    if (!match(TokenKind::FatArrow)) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected '=>' after the 'match' pattern");
+      synchronize();
+      break;
+    }
+    if (check(TokenKind::LBrace)) {
+      if (saw_expr && !saw_block) {
+        error_at(peek(), diag::kExpectedToken,
+                 "'match' statement arms must all use '{ ... }' block bodies");
+      }
+      saw_block = true;
+      MatchStmtArm arm;
+      arm.pattern = move(pattern);
+      arm.pattern_location = pattern_location;
+      arm.guard = move(guard);
+      arm.body = parse_block();
+      statement_arms.push_back(move(arm));
+      match(TokenKind::Comma);  // optional between block arms
+      continue;
+    }
+    if (saw_block) {
+      error_at(peek(), diag::kExpectedToken,
+               "'match' statement arms must all use '{ ... }' block bodies");
+      ExprPtr body = parse_expression();
+      auto block = make_unique<BlockStmt>(body ? body->location() : pattern_location);
+      if (body) block->statements().push_back(
+          make_unique<ExprStmt>(body->location(), move(body)));
+      MatchStmtArm arm;
+      arm.pattern = move(pattern);
+      arm.pattern_location = pattern_location;
+      arm.guard = move(guard);
+      arm.body = move(block);
+      statement_arms.push_back(move(arm));
+      if (!match(TokenKind::Comma)) break;
+      continue;
+    }
+    saw_expr = true;
+    MatchArm arm;
+    arm.pattern_location = pattern_location;
+    arm.pattern = move(pattern);
+    arm.guard = move(guard);
+    arm.body = parse_expression();
+    if (!arm.body) break;
+    expression_arms.push_back(move(arm));
+    if (!match(TokenKind::Comma)) break;
+  }
+  expect(TokenKind::RBrace, "to close the 'match' arms");
+  if (saw_block) {
+    return make_unique<MatchStmt>(match_tok.location, move(subject),
+                                  move(statement_arms));
+  }
+  expect(TokenKind::Semicolon, "after the 'match' expression statement");
+  return make_unique<ExprStmt>(
+      match_tok.location,
+      make_unique<MatchExpr>(match_tok.location, move(subject),
+                             move(expression_arms)));
 }
 
 bool Parser::parse_match_arm(MatchArm& arm) {

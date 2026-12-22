@@ -453,6 +453,21 @@ class Printer {
         --depth_;
         return;
       }
+      case Stmt::Kind::Match: {
+        const auto& match_stmt = static_cast<const MatchStmt&>(statement);
+        indent();
+        out_ << "match " << expression(match_stmt.subject()) << "\n";
+        ++depth_;
+        for (const MatchStmtArm& arm : match_stmt.arms()) {
+          indent();
+          if (arm.pattern) out_ << "case " << pattern_spelling(*arm.pattern);
+          if (arm.guard) out_ << " if " << expression(*arm.guard);
+          out_ << "\n";
+          if (arm.body) print_block(*arm.body);
+        }
+        --depth_;
+        return;
+      }
       case Stmt::Kind::DoWhile: {
         const auto& loop = static_cast<const DoWhileStmt&>(statement);
         indent();
