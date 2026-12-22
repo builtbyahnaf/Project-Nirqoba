@@ -545,6 +545,9 @@ class TypeChecker {
   struct PatternCheckContext {
     std::string construct;
     bool consuming = false;
+    // A pattern over a `readonly T&` borrows its bindings instead of owning
+    // them: every binding is non-consuming and installs no cleanup.
+    bool borrow_bindings = false;
     bool irrefutable_only = false;
     BindingKind binding_kind = BindingKind::Let;
     std::vector<Symbol>* bindings = nullptr;
@@ -589,6 +592,7 @@ class TypeChecker {
   void check_stream_for(StreamForStmt& statement);
   void check_timeout(TimeoutStmt& statement);
   void check_switch(SwitchStmt& statement);
+  void check_match_statement(MatchStmt& match);
   // `match subject { pattern [if guard] => value, ... }`. Every arm produces the
   // same type, the payload a pattern binds lives only in that arm's guard and
   // body, and an enum or ADT subject must cover every variant it can hold.

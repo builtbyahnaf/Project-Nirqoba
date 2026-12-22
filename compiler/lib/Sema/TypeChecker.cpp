@@ -16,6 +16,7 @@ namespace nirq {
 using namespace std;
 
 bool readonly_trackable_type(const Type& type);
+bool readonly_reference_type_supported(const Type& type);
 static void collect_symbolic_array_lengths(const Type& type,
                                            vector<string>& symbols,
                                            int depth = 0);
@@ -842,6 +843,13 @@ static bool contains_switch_break(const Stmt& stmt) {
       const auto& label = static_cast<const LabelStmt&>(stmt);
       return label.body() != nullptr && contains_switch_break(*label.body());
     }
+    case Stmt::Kind::Match: {
+      for (const MatchStmtArm& arm :
+           static_cast<const MatchStmt&>(stmt).arms()) {
+        if (arm.body && contains_switch_break(*arm.body)) return true;
+      }
+      return false;
+    }
     // Nested loops and switches own their own `break`.
     default:
       return false;
@@ -880,6 +888,14 @@ static bool statement_can_fall_through(const Stmt& stmt) {
       // An exhaustive switch always enters an arm; every arm above has already
       // been shown to leave the function rather than fall out of the switch.
       return !sw.exhaustive();
+    }
+    case Stmt::Kind::Match: {
+      const auto& match = static_cast<const MatchStmt&>(stmt);
+      for (const MatchStmtArm& arm : match.arms()) {
+        if (!arm.body) return true;
+        if (block_falls_through(*arm.body)) return true;
+      }
+      return !match.exhaustive();
     }
     case Stmt::Kind::Expression: {
       const auto& expr = static_cast<const ExprStmt&>(stmt).expr();
@@ -3352,7 +3368,7 @@ void TypeChecker::check_function(FunctionDecl& function) {
       symbol.owns_allocation = false;
       symbol.borrow_owner = parameter.name;
       symbol.cleanup_callee.clear();
-      if (!readonly_trackable_type(parameter.type.element_type())) {
+      if (!readonly_reference_type_supported(parameter.type.element_type())) {
         diagnostics_.error(
             diag::kTypeMismatch, parameter.location,
             "readonly reference parameter '" + parameter.name + "' has type '" +
@@ -3517,6 +3533,9 @@ void TypeChecker::check_statement(Stmt& statement) {
     case Stmt::Kind::Switch:
       check_switch(static_cast<SwitchStmt&>(statement));
       return;
+    case Stmt::Kind::Match:
+      check_match_statement(static_cast<MatchStmt&>(statement));
+      return;
     case Stmt::Kind::Break:
       check_break(static_cast<BreakStmt&>(statement));
       return;
@@ -3654,6 +3673,41 @@ bool readonly_trackable_type_impl(const Type& type, int depth) {
 
 bool readonly_trackable_type(const Type& type) {
   return readonly_trackable_type_impl(type, 0);
+}
+
+// A readonly reference is a read-only zero-copy borrow, so it can also name an
+// enum/ADT or an aggregate that contains one. Tracked working copies stay more
+// restricted because copying an owning descriptor would alias its payload.
+bool readonly_reference_type_supported_impl(const Type& type, int depth) {
+  if (!type.is_valid() || depth > 32) return false;
+  if (readonly_trackable_type_impl(type, depth)) return true;
+  if (type.is_adt()) {
+    for (const AdtVariant& variant : type.adt_variants()) {
+      for (const Type& payload : variant.payload_types)
+        if (!readonly_reference_type_supported_impl(payload, depth + 1))
+          return false;
+    }
+    return true;
+  }
+  if (type.is_array())
+    return readonly_reference_type_supported_impl(type.element_type(), depth + 1);
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (!readonly_reference_type_supported_impl(element, depth + 1))
+        return false;
+    return true;
+  }
+  if (type.is_struct()) {
+    for (const auto& field : type.struct_fields())
+      if (!readonly_reference_type_supported_impl(field.second, depth + 1))
+        return false;
+    return true;
+  }
+  return false;
+}
+
+bool readonly_reference_type_supported(const Type& type) {
+  return readonly_reference_type_supported_impl(type, 0);
 }
 
 Type TypeChecker::check_readonly_expression(ReadonlyExpr& expression) {
@@ -3946,7 +4000,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
                            source_problem());
       } else if (const std::string problem = source_problem(); !problem.empty()) {
         diagnostics_.error(diag::kTypeMismatch, declaration.location(), problem);
-      } else if (!readonly_trackable_type(declared_annotation.element_type()) ||
+      } else if (!readonly_reference_type_supported(declared_annotation.element_type()) ||
                  source->type != declared_annotation.element_type()) {
         diagnostics_.error(
             diag::kTypeMismatch, declaration.location(),
@@ -4490,7 +4544,11 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
 }
 
 void TypeChecker::check_destructuring(DestructuringStmt& statement) {
-  const Type value_type = check_expression(const_cast<Expr&>(statement.value()));
+  Type value_type = check_expression(const_cast<Expr&>(statement.value()));
+  const bool reference_subject =
+      value_type.is_valid() && value_type.is_readonly_reference();
+  if (reference_subject)
+    value_type = resolve_aggregate_type(value_type.element_type());
   PatternPtr& pattern_ptr = statement.pattern_ref();
   if (!pattern_ptr) {
     // A hand-built statement with only legacy names behaves like a tuple
@@ -4512,6 +4570,7 @@ void TypeChecker::check_destructuring(DestructuringStmt& statement) {
   PatternCheckContext context;
   context.construct = "destructuring";
   context.consuming = false;
+  context.borrow_bindings = reference_subject;
   context.irrefutable_only = true;
   context.binding_kind = statement.binding();
   context.bindings = &collected;
@@ -4539,14 +4598,15 @@ void TypeChecker::check_destructuring(DestructuringStmt& statement) {
     return;
   }
 
-  if (contains_owned_array(value_type) || is_owned_element_type(value_type)) {
+  if (!reference_subject &&
+      (contains_owned_array(value_type) || is_owned_element_type(value_type))) {
     diagnostics_.error(diag::kTypeMismatch, statement.value().location(),
                        "resource-bearing aggregates cannot be destructured; move the whole value");
     declare_error_bindings();
     declare_collected(false);
     return;
   }
-  if (contains_array_view(value_type)) {
+  if (!reference_subject && contains_array_view(value_type)) {
     diagnostics_.error(diag::kTypeMismatch, statement.value().location(),
                        "borrowed array views cannot escape their tracked binding through destructuring");
     declare_error_bindings();
@@ -6424,9 +6484,20 @@ void TypeChecker::check_if(IfStmt& statement) {
   if (statement.condition().kind() == Expr::Kind::Is) {
     const auto& test = static_cast<const IsExpr&>(statement.condition());
     if (!test.bindings().empty()) symbols_.push_scope();
+    const bool borrowed_subject =
+        test.subject().type().is_valid() &&
+        test.subject().type().is_readonly_reference();
     for (const SwitchPatternBinding& binding : test.bindings()) {
       if (binding.name == "_" || !binding.type.is_valid()) continue;
       Symbol symbol{binding.name, binding.type, BindingKind::Let, binding.location};
+      if (borrowed_subject) {
+        symbol.borrowed = true;
+        symbol.explicit_borrow = true;
+        symbol.pointee_immutable = true;
+        symbol.owns_allocation = false;
+        symbol.borrow_owner = binding.name;
+        symbol.cleanup_callee.clear();
+      }
       symbols_.declare(std::move(symbol));
     }
   }
@@ -6651,6 +6722,13 @@ void TypeChecker::collect_function_labels(const Stmt& statement) {
     case Stmt::Kind::Switch: {
       const auto& selector = static_cast<const SwitchStmt&>(statement);
       for (const SwitchCase& arm : selector.cases()) {
+        if (arm.body) collect_function_labels(*arm.body);
+      }
+      return;
+    }
+    case Stmt::Kind::Match: {
+      const auto& selector = static_cast<const MatchStmt&>(statement);
+      for (const MatchStmtArm& arm : selector.arms()) {
         if (arm.body) collect_function_labels(*arm.body);
       }
       return;
@@ -7090,6 +7168,123 @@ std::vector<Type> coverage_head_child_types(
 
 using CoverageMatrix = std::vector<std::vector<const Pattern*>>;
 
+bool coverage_useful_impl(
+    const CoverageMatrix& matrix,
+    const std::vector<const Pattern*>& query,
+    const std::vector<Type>& columns,
+    const std::function<const EnumInfo*(const std::string&)>& lookup_enum,
+    const std::function<const AdtInfo*(const std::string&)>& lookup_adt,
+    int& budget);
+
+// Integer and char columns are ordered open sets, so literals and ranges are
+// intervals rather than unrelated keys. Treating them as intervals is what lets
+// `0..=10` cover a later `5` arm, and lets adjacent ranges prove a later range
+// arm unreachable.
+bool coverage_ordered_scalar_column(const Type& type) {
+  return (type.is_integer() && !type.is_enum()) || type.is_char();
+}
+
+struct CoverageInterval {
+  long long low = 0;
+  long long high = 0;
+};
+
+bool coverage_pattern_interval(const Pattern* pattern, const Type& column_type,
+                               CoverageInterval& out) {
+  const Pattern* view = coverage_unwrap(pattern);
+  if (view == nullptr) return false;
+  if (view->kind == PatternKind::Literal) {
+    if (view->literal_kind == PatternLiteralKind::Integer ||
+        view->literal_kind == PatternLiteralKind::Char) {
+      out.low = view->int_value;
+      out.high = view->int_value;
+      return true;
+    }
+    return false;
+  }
+  if (view->kind == PatternKind::Range) {
+    if (!coverage_ordered_scalar_column(column_type)) return false;
+    out.low = view->range_low;
+    if (view->range_inclusive) {
+      out.high = view->range_high;
+    } else {
+      if (view->range_high == std::numeric_limits<long long>::min()) return false;
+      out.high = view->range_high - 1;
+    }
+    return out.low <= out.high;
+  }
+  return false;
+}
+
+// One ordered-scalar step of the usefulness algorithm. The query range is cut
+// at every previous literal/range boundary; inside each cell the set of rows
+// whose head matches is fixed, so usefulness reduces to their tail matrix.
+bool coverage_interval_useful(
+    const CoverageMatrix& matrix, const Pattern* query,
+    const std::vector<const Pattern*>& rest_query,
+    const std::vector<Type>& rest_columns, const Type& column_type,
+    const std::function<const EnumInfo*(const std::string&)>& lookup_enum,
+    const std::function<const AdtInfo*(const std::string&)>& lookup_adt,
+    int& budget) {
+  CoverageInterval query_interval;
+  if (!coverage_pattern_interval(query, column_type, query_interval))
+    return false;
+  std::vector<long long> breakpoints{query_interval.low};
+  for (const auto& row : matrix) {
+    if (row.empty()) continue;
+    std::vector<const Pattern*> alternatives;
+    coverage_alternatives(row[0], alternatives);
+    for (const Pattern* alternative : alternatives) {
+      if (alternative == nullptr || coverage_is_wildcard(alternative))
+        continue;
+      CoverageInterval interval;
+      if (!coverage_pattern_interval(alternative, column_type, interval)) continue;
+      if (interval.high < query_interval.low ||
+          interval.low > query_interval.high)
+        continue;
+      const long long low = std::max(interval.low, query_interval.low);
+      const long long high = std::min(interval.high, query_interval.high);
+      if (low <= high) breakpoints.push_back(low);
+      if (high < query_interval.high &&
+          high != std::numeric_limits<long long>::max())
+        breakpoints.push_back(high + 1);
+    }
+  }
+  std::sort(breakpoints.begin(), breakpoints.end());
+  breakpoints.erase(std::unique(breakpoints.begin(), breakpoints.end()),
+                    breakpoints.end());
+  for (std::size_t i = 0; i < breakpoints.size(); ++i) {
+    const long long sample = breakpoints[i];
+    if (sample < query_interval.low || sample > query_interval.high) continue;
+    CoverageMatrix covering_tails;
+    for (const auto& row : matrix) {
+      if (row.empty()) continue;
+      std::vector<const Pattern*> alternatives;
+      coverage_alternatives(row[0], alternatives);
+      bool covers = false;
+      for (const Pattern* alternative : alternatives) {
+        if (alternative == nullptr) continue;
+        if (coverage_is_wildcard(alternative)) {
+          covers = true;
+          break;
+        }
+        CoverageInterval interval;
+        if (coverage_pattern_interval(alternative, column_type, interval) &&
+            interval.low <= sample && sample <= interval.high) {
+          covers = true;
+          break;
+        }
+      }
+      if (!covers) continue;
+      covering_tails.emplace_back(row.begin() + 1, row.end());
+    }
+    if (coverage_useful_impl(covering_tails, rest_query, rest_columns,
+                             lookup_enum, lookup_adt, budget))
+      return true;
+  }
+  return false;
+}
+
 CoverageMatrix coverage_specialize(const CoverageMatrix& matrix,
                                    const Type& column_type,
                                    const std::string& target_key,
@@ -7147,6 +7342,16 @@ bool coverage_useful_impl(
   const Type& column_type = columns[0];
   std::vector<const Pattern*> rest_query(query.begin() + 1, query.end());
   std::vector<Type> rest_columns(columns.begin() + 1, columns.end());
+
+  if (coverage_ordered_scalar_column(column_type) &&
+      !coverage_is_wildcard(head)) {
+    CoverageInterval probe;
+    if (coverage_pattern_interval(head, column_type, probe)) {
+      return coverage_interval_useful(matrix, head, rest_query, rest_columns,
+                                      column_type, lookup_enum, lookup_adt,
+                                      budget);
+    }
+  }
 
   if (coverage_is_wildcard(head)) {
     std::vector<std::pair<std::string, std::vector<Type>>> ctors;
@@ -7431,7 +7636,19 @@ void TypeChecker::add_pattern_binding(Pattern& pattern, const Type& type,
   if (!binding.name.empty()) context.names.insert(binding.name);
   Symbol symbol{binding.name, binding_type, context.binding_kind,
                 binding.location};
-  if (take_ownership && context.consuming &&
+  if (context.borrow_bindings) {
+    // Matching through a readonly reference copies values out only as
+    // non-owning views: the binding neither releases the referent nor can it
+    // be moved away from the original owner.
+    symbol.borrowed = true;
+    symbol.explicit_borrow = true;
+    symbol.mutable_borrow = false;
+    symbol.pointee_immutable = true;
+    symbol.owns_allocation = false;
+    symbol.borrow_owner = binding.name;
+    symbol.cleanup_callee.clear();
+    binding.cleanup_callee.clear();
+  } else if (take_ownership && context.consuming &&
       type_needs_deterministic_drop(binding_type)) {
     symbol.owns_allocation = true;
     symbol.allocation_id = next_allocation_id_++;
@@ -7668,6 +7885,7 @@ void TypeChecker::check_pattern(Pattern& pattern, const Type& expected_in,
         PatternCheckContext alternative;
         alternative.construct = context.construct;
         alternative.consuming = context.consuming;
+        alternative.borrow_bindings = context.borrow_bindings;
         alternative.irrefutable_only = context.irrefutable_only;
         alternative.binding_kind = context.binding_kind;
         alternative.bindings = &symbols;
@@ -8237,6 +8455,21 @@ void TypeChecker::check_pattern_struct(Pattern& pattern, const Type& expected,
       continue;
     }
     field.field_index = index;
+    if (const StructInfo* info = find_struct(expected.struct_name())) {
+      for (const Parameter& declared : info->fields) {
+        if (declared.name != field.name) continue;
+        if (!member_visible_to(info->module_name, declared.visibility,
+                               checked_module_)) {
+          diagnostics_.error(diag::kPrivateAccessViolation, field.location,
+                             "cannot access private field '" + field.name +
+                                 "' of struct '" + expected.to_string() +
+                                 "' from outside module '" + info->module_name +
+                                 "'");
+          context.had_error = true;
+        }
+        break;
+      }
+    }
     if (field.pattern) {
       field.pattern->resolved_field_index = index;
       check_pattern(*field.pattern, fields[static_cast<size_t>(index)].second,
@@ -8363,6 +8596,10 @@ void TypeChecker::check_pattern_range(Pattern& pattern, const Type& expected,
 
 void TypeChecker::check_switch(SwitchStmt& statement) {
   Type subject_type = check_expression(statement.subject());
+  const bool reference_subject =
+      subject_type.is_valid() && subject_type.is_readonly_reference();
+  if (reference_subject)
+    subject_type = resolve_aggregate_type(subject_type.element_type());
   if (subject_type.is_valid() &&
       (subject_type.is_struct() || subject_type.is_tuple() ||
        subject_type.is_array()))
@@ -8394,7 +8631,7 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
   // `switch` consumes a resource-owning subject when it needs to take the
   // payload apart: the subject is a temporary, or an arm binds part of it.
   bool consumes_subject = false;
-  if (type_needs_deterministic_drop(subject_type)) {
+  if (!reference_subject && type_needs_deterministic_drop(subject_type)) {
     bool binds_owning = false;
     for (const SwitchCase& arm : statement.cases()) {
       if (arm.pattern && pattern_contains_binding(*arm.pattern)) {
@@ -8447,6 +8684,7 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
     PatternCheckContext pattern_ctx;
     pattern_ctx.construct = "switch";
     pattern_ctx.consuming = consumes_subject;
+    pattern_ctx.borrow_bindings = reference_subject;
     pattern_ctx.binding_kind = BindingKind::Let;
     pattern_ctx.bindings = &arm_pattern_symbols;
 
@@ -8606,6 +8844,10 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
 
 Type TypeChecker::check_match(MatchExpr& match) {
   Type subject_type = check_expression(match.subject());
+  const bool reference_subject =
+      subject_type.is_valid() && subject_type.is_readonly_reference();
+  if (reference_subject)
+    subject_type = resolve_aggregate_type(subject_type.element_type());
   if (subject_type.is_valid() &&
       (subject_type.is_struct() || subject_type.is_tuple() ||
        subject_type.is_array()))
@@ -8640,7 +8882,7 @@ Type TypeChecker::check_match(MatchExpr& match) {
   // is destroyed by whichever arm selects it. A plain name with no bindings is
   // only read.
   bool consumes_subject = false;
-  if (type_needs_deterministic_drop(subject_type)) {
+  if (!reference_subject && type_needs_deterministic_drop(subject_type)) {
     bool binds_owning = false;
     for (const MatchArm& arm : match.arms()) {
       if (arm.pattern && pattern_contains_binding(*arm.pattern)) {
@@ -8698,6 +8940,7 @@ Type TypeChecker::check_match(MatchExpr& match) {
     PatternCheckContext pattern_ctx;
     pattern_ctx.construct = "match";
     pattern_ctx.consuming = consumes_subject;
+    pattern_ctx.borrow_bindings = reference_subject;
     pattern_ctx.binding_kind = BindingKind::Let;
     pattern_ctx.bindings = &arm_pattern_symbols;
 
@@ -8880,6 +9123,245 @@ Type TypeChecker::check_match(MatchExpr& match) {
   }
   match.set_ownership(result_ownership);
   return result_type;
+}
+
+void TypeChecker::check_match_statement(MatchStmt& match) {
+  Type subject_type = check_expression(match.subject());
+  const bool reference_subject =
+      subject_type.is_valid() && subject_type.is_readonly_reference();
+  if (reference_subject)
+    subject_type = resolve_aggregate_type(subject_type.element_type());
+  if (subject_type.is_valid() &&
+      (subject_type.is_struct() || subject_type.is_tuple() ||
+       subject_type.is_array()))
+    subject_type = resolve_aggregate_type(subject_type);
+  const bool adt_subject = subject_type.is_adt();
+  const bool string_subject =
+      subject_type.is_string() && !subject_type.is_owned_string();
+  const bool subject_selectable =
+      subject_type.is_valid() &&
+      (subject_type.is_integer() || subject_type.is_char() ||
+       subject_type.is_bool() || string_subject || adt_subject ||
+       subject_type.is_float() || subject_type.is_struct() ||
+       subject_type.is_tuple() || subject_type.is_array());
+  if (subject_type.is_valid() && !subject_selectable) {
+    diagnostics_.error(
+        diag::kTypeMismatch, match.subject().location(),
+        "'match' selects on an integer, char, bool, string, float, enum, "
+        "struct, tuple or fixed array value, not '" +
+            subject_type.to_string() + "'");
+  }
+  if (match.arms().empty()) {
+    diagnostics_.error(diag::kTypeMismatch, match.location(),
+                       "'match' needs at least one arm");
+    return;
+  }
+
+  // The same ownership rule as the expression form: an owning aggregate whose
+  // payload an arm binds is moved into the statement, and an unbound payload in
+  // the selected arm is released there. A plain name read only through patterns
+  // stays owned by its binding.
+  bool consumes_subject = false;
+  if (!reference_subject && type_needs_deterministic_drop(subject_type)) {
+    bool binds_owning = false;
+    for (const MatchStmtArm& arm : match.arms()) {
+      if (arm.pattern && pattern_contains_binding(*arm.pattern)) {
+        binds_owning = true;
+        break;
+      }
+    }
+    if (match.subject().kind() != Expr::Kind::Name || binds_owning) {
+      consumes_subject = true;
+      match.set_consumes_adt_subject(true);
+      if (match.subject().kind() == Expr::Kind::Name) {
+        Expr& subject_expr = match.subject();
+        const Symbol* subj_sym = find_root_symbol(subject_expr, symbols_);
+        if (subj_sym && subj_sym->borrowed) {
+          diagnostics_.error(diag::kTypeMismatch, subject_expr.location(),
+                             "cannot move borrowed value into match pattern");
+        } else if (subj_sym && subj_sym->moved) {
+          diagnostics_.error(diag::kUseAfterFree, subject_expr.location(),
+                             "use of '" + subj_sym->name +
+                                 "' after it was moved");
+        } else if (subj_sym && subj_sym->owns_allocation) {
+          if (reject_move_after_defer(*subj_sym, subject_expr.location(),
+                                      "match")) {
+          } else if (symbols_.has_live_borrow(subj_sym->allocation_id)) {
+            diagnostics_.error(diag::kTypeMismatch, subject_expr.location(),
+                               "cannot move an owner while a borrow is live");
+          } else {
+            subject_expr.set_transfers_ownership();
+            symbols_.mark_allocation_moved(subj_sym->allocation_id);
+          }
+        }
+      }
+    }
+  }
+
+  const SymbolTable incoming = symbols_;
+  std::vector<SymbolTable> completed;
+  std::vector<const Pattern*> unguarded_patterns;
+  std::vector<std::string> seen_keys;
+  bool has_unguarded_wildcard = false;
+  bool pattern_had_error = false;
+
+  for (MatchStmtArm& arm : match.arms()) {
+    const bool after_wildcard = has_unguarded_wildcard;
+    if (after_wildcard) {
+      diagnostics_.error(diag::kTypeMismatch, arm.pattern_location,
+                         "this 'match' already has a '_' arm; every arm after "
+                         "it is unreachable");
+    }
+
+    std::vector<Symbol> arm_pattern_symbols;
+    PatternCheckContext pattern_ctx;
+    pattern_ctx.construct = "match";
+    pattern_ctx.consuming = consumes_subject;
+    pattern_ctx.borrow_bindings = reference_subject;
+    pattern_ctx.binding_kind = BindingKind::Let;
+    pattern_ctx.bindings = &arm_pattern_symbols;
+
+    bool pattern_ok = false;
+    if (!arm.pattern) {
+      diagnostics_.error(diag::kTypeMismatch, arm.pattern_location,
+                         "a 'match' arm needs a pattern or '_'");
+      pattern_ctx.had_error = true;
+    } else {
+      check_pattern(*arm.pattern, subject_type, pattern_ctx);
+      pattern_ok = !pattern_ctx.had_error;
+    }
+    if (pattern_ctx.had_error) pattern_had_error = true;
+
+    const bool guarded = arm.guard != nullptr;
+    if (arm.pattern && pattern_is_plain_wildcard(*arm.pattern) && !guarded)
+      has_unguarded_wildcard = true;
+
+    if (arm.pattern && pattern_ok && !guarded && !after_wildcard &&
+        subject_selectable) {
+      const bool useful =
+          pattern_is_useful(*arm.pattern, unguarded_patterns, subject_type);
+      if (!useful) {
+        bool duplicate_key = false;
+        std::vector<std::string> keys;
+        pattern_top_level_keys(*arm.pattern, keys);
+        for (const std::string& key : keys) {
+          if (std::find(seen_keys.begin(), seen_keys.end(), key) !=
+              seen_keys.end()) {
+            duplicate_key = true;
+            break;
+          }
+        }
+        diagnostics_.error(
+            diag::kTypeMismatch, arm.pattern_location,
+            duplicate_key
+                ? "this 'match' already covers that pattern; each pattern may "
+                  "appear once"
+                : "this 'match' arm is unreachable: earlier arms already cover "
+                  "its pattern");
+      } else {
+        unguarded_patterns.push_back(arm.pattern.get());
+      }
+      std::vector<std::string> keys;
+      pattern_top_level_keys(*arm.pattern, keys);
+      for (std::string& key : keys) seen_keys.push_back(std::move(key));
+    }
+
+    symbols_ = incoming;
+    symbols_.push_scope();
+    for (const Symbol& bsym : arm_pattern_symbols) {
+      if (!symbols_.declare(bsym)) {
+        diagnostics_.error(diag::kDuplicateName, arm.pattern_location,
+                           "duplicate binding name in 'match' pattern");
+      }
+    }
+    if (arm.guard) {
+      const Type guard_type = check_expression(*arm.guard);
+      if (guard_type.is_valid() && !guard_type.is_bool()) {
+        diagnostics_.error(diag::kTypeMismatch, arm.guard->location(),
+                           "a 'match' arm guard must be 'bool', not '" +
+                               guard_type.to_string() + "'");
+      }
+    }
+    if (arm.body) check_block(*arm.body);
+    symbols_.pop_scope();
+    completed.push_back(symbols_);
+  }
+
+  const bool exhaustive =
+      !pattern_had_error && subject_selectable &&
+      patterns_are_exhaustive(unguarded_patterns, subject_type);
+  if (exhaustive) match.set_exhaustive(true);
+  if (!pattern_had_error && subject_selectable && !exhaustive) {
+    if (subject_type.is_bool()) {
+      diagnostics_.error(
+          diag::kNonExhaustiveSwitch, match.location(),
+          "'match' on a 'bool' must cover both 'true' and 'false', or have a "
+          "'_' arm");
+    } else if (subject_type.is_enum()) {
+      std::string missing;
+      if (const EnumInfo* info = find_enum(subject_type.enum_name())) {
+        for (const auto& variant : info->variants) {
+          Pattern probe(PatternKind::Literal, match.location());
+          probe.literal_kind = PatternLiteralKind::EnumVariant;
+          probe.enum_type_name = info->name;
+          probe.enum_variant_name = variant.first;
+          probe.resolved_enum_value = variant.second;
+          probe.label_key = "e" + info->name + "." + variant.first;
+          probe.resolved_type = subject_type;
+          if (!pattern_is_useful(probe, unguarded_patterns, subject_type))
+            continue;
+          if (!missing.empty()) missing += ", ";
+          missing += variant.first;
+        }
+        if (!missing.empty()) {
+          diagnostics_.error(
+              diag::kNonExhaustiveSwitch, match.location(),
+              "'match' on enum '" + info->name + "' does not cover " + missing +
+                  "; name every enumerator or add a '_' arm");
+        }
+      }
+    } else if (subject_type.is_adt()) {
+      std::string missing;
+      if (const AdtInfo* info = find_adt(subject_type.adt_name())) {
+        for (const AdtVariant& variant : info->variants) {
+          Pattern probe(PatternKind::Variant, match.location());
+          probe.pattern_variant_name = variant.name;
+          probe.resolved_adt_tag = variant.tag;
+          probe.label_key = "e" + info->name + "." + variant.name;
+          probe.resolved_type = subject_type;
+          if (!pattern_is_useful(probe, unguarded_patterns, subject_type))
+            continue;
+          if (!missing.empty()) missing += ", ";
+          missing += variant.name;
+        }
+        if (!missing.empty()) {
+          diagnostics_.error(
+              diag::kNonExhaustiveSwitch, match.location(),
+              "'match' on enum '" + info->name + "' does not cover " + missing +
+                  "; name every variant or add a '_' arm");
+        }
+      }
+    } else if (subject_type.is_struct() || subject_type.is_tuple() ||
+               subject_type.is_array()) {
+      diagnostics_.error(
+          diag::kNonExhaustiveSwitch, match.location(),
+          "'match' on '" + subject_type.to_string() +
+              "' does not cover every possible value; add a '_' arm or cover "
+              "every field and element");
+    } else {
+      diagnostics_.error(
+          diag::kNonExhaustiveSwitch, match.location(),
+          "'match' on '" + subject_type.to_string() +
+              "' needs a '_' arm: the set of values is open, so the arms cannot "
+              "be proven to cover it");
+    }
+  }
+
+  symbols_ = incoming;
+  for (const SymbolTable& state : completed) {
+    const SymbolTable merged = symbols_;
+    symbols_.merge_conditional_ownership(merged, state);
+  }
 }
 
 void TypeChecker::check_break(BreakStmt& statement) {
@@ -9222,6 +9704,11 @@ static void collect_group_labels(const Stmt& statement,
         if (arm.body) collect_group_labels(*arm.body, labels);
       return;
     }
+    case Stmt::Kind::Match: {
+      for (const MatchStmtArm& arm : static_cast<const MatchStmt&>(statement).arms())
+        if (arm.body) collect_group_labels(*arm.body, labels);
+      return;
+    }
     default:
       return;
   }
@@ -9486,11 +9973,13 @@ Type TypeChecker::check_expression(Expr& expr) {
     }
     case Expr::Kind::Is: {
       auto& test = static_cast<IsExpr&>(expr);
-      const Type subject_type = check_expression(const_cast<Expr&>(test.subject()));
+      Type subject_type = check_expression(const_cast<Expr&>(test.subject()));
       if (!subject_type.is_valid()) {
         type = Type::error();
         break;
       }
+      const bool reference_subject = subject_type.is_readonly_reference();
+      if (reference_subject) subject_type = subject_type.element_type();
       if (!subject_type.is_adt()) {
         diagnostics_.error(diag::kTypeMismatch, test.location(),
                            "'is' tests an enum variant, but the left side has type '" +
@@ -9536,6 +10025,7 @@ Type TypeChecker::check_expression(Expr& expr) {
       PatternCheckContext context;
       context.construct = "is";
       context.consuming = false;
+      context.borrow_bindings = reference_subject;
       context.binding_kind = BindingKind::Let;
       context.bindings = &collected;
       check_pattern(pattern, subject_type, context);
@@ -9692,9 +10182,19 @@ Type TypeChecker::check_expression(Expr& expr) {
           name.set_arena_id(symbol->arena_id);
           name.set_arena_kind(symbol->arena_kind);
         }
-        if (symbol->borrowed)
-          name.set_ownership(symbol->mutable_borrow
-              ? ValueOwnership::MutableBorrowed : ValueOwnership::Borrowed);
+        if (symbol->borrowed) {
+          // Borrowed ownership is only representable for pointer-shaped values.
+          // A scalar or aggregate copied out of a readonly reference pattern is
+          // read-only and non-owning, so it keeps trivial ownership.
+          if (symbol->mutable_borrow)
+            name.set_ownership(ValueOwnership::MutableBorrowed);
+          else if (symbol->type.is_pointer() ||
+                   symbol->type.is_array_view() ||
+                   symbol->type.is_string())
+            name.set_ownership(ValueOwnership::Borrowed);
+          else
+            name.set_ownership(ValueOwnership::Trivial);
+        }
         else if (symbol->shared_allocation)
           name.set_ownership(ValueOwnership::Shared);
         else if (symbol->arena_bound)
@@ -19695,6 +20195,15 @@ bool stmt_mutates_variable(const std::string& name, const Stmt& stmt) {
       }
       return false;
     }
+    case Stmt::Kind::Match: {
+      const auto& s = static_cast<const MatchStmt&>(stmt);
+      if (expr_mutates_variable(name, s.subject())) return true;
+      for (const MatchStmtArm& arm : s.arms()) {
+        if (arm.guard && expr_mutates_variable(name, *arm.guard)) return true;
+        if (arm.body && block_mutates_variable(name, *arm.body)) return true;
+      }
+      return false;
+    }
     case Stmt::Kind::Return: {
       const auto& s = static_cast<const ReturnStmt&>(stmt);
       return s.has_value() && expr_mutates_variable(name, *s.value());
@@ -19990,6 +20499,22 @@ class ClosureBodyRewriter {
             for (const SwitchPatternBinding& b : arm.pattern_bindings)
               if (!b.name.empty() && b.name != "_") scopes_.back().insert(b.name);
           }
+          if (arm.body) rewrite_block(*arm.body);
+          scopes_.pop_back();
+        }
+        return;
+      }
+      case Stmt::Kind::Match: {
+        auto& s = static_cast<MatchStmt&>(*stmt);
+        rewrite_expression(s.subject_ref());
+        for (MatchStmtArm& arm : s.arms()) {
+          scopes_.emplace_back();
+          if (arm.pattern != nullptr) {
+            std::vector<std::string> names;
+            append_pattern_binding_names(*arm.pattern, names);
+            for (const std::string& name : names) scopes_.back().insert(name);
+          }
+          if (arm.guard) rewrite_expression(arm.guard);
           if (arm.body) rewrite_block(*arm.body);
           scopes_.pop_back();
         }
