@@ -97,6 +97,7 @@ string_view token_kind_name(TokenKind kind) {
     case TokenKind::KwProtected: return "protected";
     case TokenKind::KwAsync: return "async";
     case TokenKind::KwAwait: return "await";
+    case TokenKind::KwPropagate: return "propagate";
     case TokenKind::KwFn: return "fn";
     case TokenKind::KwDefer: return "defer";
     case TokenKind::LParen: return "(";
@@ -201,6 +202,7 @@ TokenKind keyword_kind(string_view text) {
       {"extern", TokenKind::KwExtern},
       {"private", TokenKind::KwPrivate},   {"protected", TokenKind::KwProtected},
       {"async", TokenKind::KwAsync},       {"await", TokenKind::KwAwait},
+      {"propagate", TokenKind::KwPropagate},
       {"fn", TokenKind::KwFn},
       {"defer", TokenKind::KwDefer},
       {"enum", TokenKind::KwEnum},         {"class", TokenKind::KwClass},

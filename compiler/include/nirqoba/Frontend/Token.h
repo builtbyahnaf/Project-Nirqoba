@@ -130,6 +130,8 @@ enum class TokenKind {
   KwProtected,
   KwAsync,
   KwAwait,
+  // `propagate`: explicit early return of a Result error or Option absence.
+  KwPropagate,
   KwFn,
   KwDefer,
   // Phase 10 structural primitives. `switch` and `case` are parsed since
