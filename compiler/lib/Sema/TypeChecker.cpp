@@ -6617,8 +6617,8 @@ void TypeChecker::check_if(IfStmt& statement) {
   // path that reaches the selected branch.
   const NullFacts then_facts = null_facts_for(statement.condition(), true);
   const NullFacts else_facts = null_facts_for(statement.condition(), false);
-  const std::unordered_set<std::string> incoming_proven = nonnull_proven_;
-  const SymbolTable incoming = symbols_;
+  std::unordered_set<std::string> incoming_proven = nonnull_proven_;
+  SymbolTable incoming = symbols_;
   // `if (value is Option.Some(Config conf))` proves the payload exists on the true
   // edge only. The binding lives in a scope of its own, so it can shadow an outer
   // name, and the restore below removes it before the else branch is checked.
@@ -6644,33 +6644,32 @@ void TypeChecker::check_if(IfStmt& statement) {
   }
   apply_null_facts(then_facts);
   check_block(const_cast<BlockStmt&>(statement.then_branch()));
-  const std::unordered_set<std::string> then_proven = nonnull_proven_;
-  const SymbolTable then_state = symbols_;
+  std::unordered_set<std::string> then_proven = nonnull_proven_;
+  SymbolTable then_state = symbols_.take_state();
   symbols_ = incoming;
   nonnull_proven_ = incoming_proven;
   apply_null_facts(else_facts);
   if (statement.has_else()) {
     check_statement(const_cast<Stmt&>(*statement.else_branch()));
   }
-  const std::unordered_set<std::string> else_proven = nonnull_proven_;
-  const SymbolTable else_state = symbols_;
+  std::unordered_set<std::string> else_proven = std::move(nonnull_proven_);
+  SymbolTable else_state = symbols_.take_state();
   const bool then_falls_through = block_falls_through(statement.then_branch());
   const bool else_falls_through = statement.has_else()
       ? statement_can_fall_through(*statement.else_branch()) : true;
   if (then_falls_through && else_falls_through) {
-    symbols_ = incoming;
+    symbols_ = std::move(incoming);
     symbols_.merge_conditional_ownership(then_state, else_state);
+    nonnull_proven_ = std::move(incoming_proven);
   } else if (then_falls_through) {
-    symbols_ = then_state;
+    symbols_ = std::move(then_state);
+    nonnull_proven_ = std::move(then_proven);
   } else if (else_falls_through) {
-    symbols_ = else_state;
+    symbols_ = std::move(else_state);
+    nonnull_proven_ = std::move(else_proven);
   } else {
-    symbols_ = incoming;
-  }
-  nonnull_proven_ = incoming_proven;
-  if (!(then_falls_through && else_falls_through)) {
-    if (then_falls_through) nonnull_proven_ = then_proven;
-    else if (else_falls_through) nonnull_proven_ = else_proven;
+    symbols_ = std::move(incoming);
+    nonnull_proven_ = std::move(incoming_proven);
   }
 }
 

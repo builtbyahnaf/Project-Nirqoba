@@ -6,6 +6,7 @@
 // `let x = 1; let x = 2;` in the same block is not.
 #pragma once
 
+#include <algorithm>
 #include <string>
 #include <cstdint>
 #include <utility>
@@ -184,6 +185,36 @@ struct Symbol {
 
 class SymbolTable {
  public:
+  SymbolTable() = default;
+  // Copies keep the source's scope-vector capacity. A branch state is restored
+  // into `symbols_` before its body pushes a scope; without the spare capacity
+  // every nested block would reallocate the vector and copy the live scopes.
+  SymbolTable(const SymbolTable& other) : scopes_(other.scopes_) {
+    if (scopes_.capacity() < other.scopes_.capacity())
+      scopes_.reserve(other.scopes_.capacity());
+  }
+  SymbolTable& operator=(const SymbolTable& other) {
+    if (this != &other) {
+      scopes_ = other.scopes_;
+      if (scopes_.capacity() < other.scopes_.capacity())
+        scopes_.reserve(other.scopes_.capacity());
+    }
+    return *this;
+  }
+  SymbolTable(SymbolTable&&) noexcept = default;
+  SymbolTable& operator=(SymbolTable&&) noexcept = default;
+
+  // Takes over the scope stack, leaving this table empty but with enough
+  // reserved scope capacity for the branch body that is checked next.
+  SymbolTable take_state() {
+    SymbolTable taken;
+    const std::size_t capacity =
+        std::max(scopes_.capacity(), scopes_.size() + 4);
+    taken.scopes_.swap(scopes_);
+    scopes_.reserve(capacity);
+    return taken;
+  }
+
   void push_scope() { scopes_.emplace_back(); }
   void pop_scope() {
     if (!scopes_.empty()) scopes_.pop_back();
