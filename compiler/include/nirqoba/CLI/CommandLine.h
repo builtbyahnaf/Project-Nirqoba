@@ -63,6 +63,10 @@ struct CommandLineOptions {
   // strategy chosen for it and the fact that chose it. The report is diagnostic,
   // so it goes to stderr and changes nothing about what is emitted.
   bool inspect_cdmm = false;
+  // Warning selection and High-severity confirmation policy. Defaults show
+  // every catalog warning; `Auto` prompts only when stdin is a terminal.
+  WarningFilter warning_filter;
+  WarningConfirmation warning_confirmation = WarningConfirmation::Auto;
   // `--debug` enables LLVM debug metadata translation (DICompileUnit,
   // DISubprogram, and !dbg locations) along with relocatable TIR/MLIR locations
   // and Rust-style diagnostics. Omitting it leaves the production path pristine.

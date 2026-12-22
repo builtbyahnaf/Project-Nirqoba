@@ -1,6 +1,7 @@
 #include "nirqoba/CLI/Driver.h"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -42,10 +43,44 @@ static void print_general_help() {
             << "  help [command]       Show help for a command\n\n"
             << "Global options:\n"
             << "  -h, --help           Show help message\n"
-            << "  --version            Show version information\n";
+            << "  --version            Show version information\n"
+            << "  --warnings=<spec>    Select warnings (see 'nirqoba help warnings')\n"
+            << "  --warning-level=<l>  Minimum warning level: low, medium, high\n"
+            << "  --no-warnings        Disable all warnings\n"
+            << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n";
+}
+
+static void print_warning_help() {
+  cout << "Warning options:\n"
+            << "  --warnings=<spec>       Comma-separated selection spec. A baseline\n"
+            << "                          keyword (all, none, low, medium, high) sets\n"
+            << "                          the threshold; +CODE or CODE enables one\n"
+            << "                          warning; -CODE disables one. A spec with only\n"
+            << "                          warning codes selects exactly those codes.\n"
+            << "                          Examples: --warnings=high\n"
+            << "                                    --warnings=high,+NRQ4003,-NRQ4001\n"
+            << "                                    --warnings=NRQ4001,NRQ4002\n"
+            << "  --warning-level=<l>     Set the minimum level: low, medium, high\n"
+            << "  --no-warnings           Disable every warning\n"
+            << "  --warning-confirm=<m>   High-severity warning prompt policy:\n"
+            << "                          auto   - prompt only on an interactive terminal\n"
+            << "                          always - prompt even with redirected stdin\n"
+            << "                          never  - never prompt; continue automatically\n\n"
+            << "Warning levels:\n"
+            << "  Low     stylistic cleanup (NRQ4003 duplicate selective import)\n"
+            << "  Medium  likely redundant syntax (NRQ4002 self-alias import)\n"
+            << "  High    deprecated qualification (NRQ4001 redundant module prefix)\n\n"
+            << "High-severity warnings prompt for confirmation when stdin is a\n"
+            << "terminal. Answer Y to continue anyway or N to abort with exit code 5.\n"
+            << "Non-interactive builds should pass --warning-confirm=never or use\n"
+            << "the default auto policy with redirected or closed stdin.\n";
 }
 
 static void print_command_help(string_view cmd) {
+  if (cmd == "warnings") {
+    print_warning_help();
+    return;
+  }
   if (cmd == "build") {
     cout << "Usage: nirqoba build <file.nrqba>... [options]\n\n"
               << "Options:\n"
@@ -84,6 +119,10 @@ static void print_command_help(string_view cmd) {
               << "  --link-lib <name>    Link an additional system or static library\n"
               << "                       (e.g. user32, gdi32; adds .lib if omitted)\n"
               << "  --link-arg <arg>     Pass a raw flag directly to the system linker\n"
+              << "  --warnings=<spec>    Warning selection (see 'nirqoba help warnings')\n"
+              << "  --warning-level=<l>  Minimum warning level: low, medium, high\n"
+              << "  --no-warnings        Disable all warnings\n"
+              << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n"
               << "  --verbose            Enable verbose output\n";
   } else if (cmd == "run") {
     cout << "Usage: nirqoba run <file.nrqba>... [options] [-- <args>...]\n\n"
@@ -117,6 +156,10 @@ static void print_command_help(string_view cmd) {
               << "                       runtime and emit GC instrumentation\n"
               << "  --link-lib <name>    Link an additional system or static library\n"
               << "  --link-arg <arg>     Pass a raw flag directly to the system linker\n"
+              << "  --warnings=<spec>    Warning selection (see 'nirqoba help warnings')\n"
+              << "  --warning-level=<l>  Minimum warning level: low, medium, high\n"
+              << "  --no-warnings        Disable all warnings\n"
+              << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n"
               << "  --verbose            Enable verbose output\n";
   } else if (cmd == "check") {
     cout << "Usage: nirqoba check <file.nrqba>... [options]\n\n"
@@ -124,12 +167,21 @@ static void print_command_help(string_view cmd) {
               << "  --module-path <dir>  Extra directory searched for imported modules\n"
               << "  --emit=<kind>        Emit checked stage (ast or tir)\n"
               << "  --debug              Enable relocatable Rust-style diagnostics and TIR locations\n"
-              << "  --debug-enabled      Enable relocatable Rust-style diagnostics and TIR locations\n";
+              << "  --debug-enabled      Enable relocatable Rust-style diagnostics and TIR locations\n"
+              << "  --warnings=<spec>    Warning selection (see 'nirqoba help warnings')\n"
+              << "  --warning-level=<l>  Minimum warning level: low, medium, high\n"
+              << "  --no-warnings        Disable all warnings\n"
+              << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n";
   } else if (cmd == "test") {
     cout << "Usage: nirqoba test [options] [-- <args>...]\n\n"
               << "Builds and runs every program under the current project's\n"
               << "tests/ tree. A project is a directory with a Nirqoba.toml.\n"
-              << "Arguments after '--' are forwarded to each test executable.\n";
+              << "Arguments after '--' are forwarded to each test executable.\n\n"
+              << "Options:\n"
+              << "  --warnings=<spec>    Warning selection (see 'nirqoba help warnings')\n"
+              << "  --warning-level=<l>  Minimum warning level: low, medium, high\n"
+              << "  --no-warnings        Disable all warnings\n"
+              << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n";
   } else if (cmd == "new") {
     cout << "Usage: nirqoba new <dir>\n\n"
               << "Creates <dir> with Nirqoba.toml, src/main.nrqba,\n"
@@ -149,6 +201,133 @@ static bool parse_emit_kind(string_view str, EmitKind& kind) {
   if (str == "llvm-raw") { kind = EmitKind::LlvmRaw; return true; }
   if (str == "obj")  { kind = EmitKind::Obj; return true; }
   return false;
+}
+
+static string lower_ascii(string_view text) {
+  string result;
+  result.reserve(text.size());
+  for (const char ch : text) {
+    result.push_back(static_cast<char>(
+        std::tolower(static_cast<unsigned char>(ch))));
+  }
+  return result;
+}
+
+static string trim_ascii(string_view text) {
+  size_t begin = 0;
+  size_t end = text.size();
+  while (begin < end &&
+         std::isspace(static_cast<unsigned char>(text[begin])) != 0) {
+    ++begin;
+  }
+  while (end > begin &&
+         std::isspace(static_cast<unsigned char>(text[end - 1])) != 0) {
+    --end;
+  }
+  return string(text.substr(begin, end - begin));
+}
+
+static string catalog_warning_code(string_view raw, string& error_message) {
+  const string trimmed = trim_ascii(raw);
+  const WarningDescriptor* descriptor = find_warning_descriptor(trimmed);
+  if (descriptor == nullptr) {
+    error_message = "unknown warning code '" + trimmed +
+                    "'; run 'nirqoba help warnings' for the catalog";
+    return {};
+  }
+  return string(descriptor->code);
+}
+
+static void set_warning_baseline(WarningFilter& filter, WarningLevel level,
+                                 bool enabled) {
+  filter.enabled = enabled;
+  filter.minimum_level = level;
+  filter.selection_only = false;
+  filter.selected_codes.clear();
+  filter.disabled_codes.clear();
+}
+
+// Applies one --warnings specification. Baseline keywords reset the policy;
+// only-positive specifications select exactly the named codes; a trailing or
+// leading sign adds/removes codes relative to the current policy.
+static bool apply_warning_spec(const string& raw_spec, WarningFilter& filter,
+                               string& error_message) {
+  if (trim_ascii(raw_spec).empty()) {
+    error_message = "empty warning specification";
+    return false;
+  }
+  bool has_baseline = false;
+  bool baseline_enabled = true;
+  WarningLevel baseline_level = WarningLevel::Low;
+  vector<string> positive;
+  vector<string> negative;
+
+  size_t start = 0;
+  while (start <= raw_spec.size()) {
+    const size_t comma = raw_spec.find(',', start);
+    const string_view piece =
+        comma == string::npos
+            ? string_view(raw_spec).substr(start)
+            : string_view(raw_spec).substr(start, comma - start);
+    const string token = trim_ascii(piece);
+    if (token.empty()) {
+      error_message = "empty token in warning specification '" + raw_spec + "'";
+      return false;
+    }
+    const string lowered = lower_ascii(token);
+    if (lowered == "all") {
+      has_baseline = true;
+      baseline_enabled = true;
+      baseline_level = WarningLevel::Low;
+    } else if (lowered == "none") {
+      has_baseline = true;
+      baseline_enabled = false;
+      baseline_level = WarningLevel::Low;
+    } else if (lowered == "low" || lowered == "medium" ||
+               lowered == "med" || lowered == "high") {
+      WarningLevel level = WarningLevel::Low;
+      parse_warning_level(lowered, level);
+      has_baseline = true;
+      baseline_enabled = true;
+      baseline_level = level;
+    } else if (token[0] == '+' || token[0] == '-') {
+      if (token.size() == 1) {
+        error_message = "missing warning code after '" + token + "'";
+        return false;
+      }
+      const string code =
+          catalog_warning_code(string_view(token).substr(1), error_message);
+      if (code.empty()) return false;
+      if (token[0] == '+')
+        positive.push_back(code);
+      else
+        negative.push_back(code);
+    } else {
+      const string code = catalog_warning_code(token, error_message);
+      if (code.empty()) return false;
+      positive.push_back(code);
+    }
+    if (comma == string::npos) break;
+    start = comma + 1;
+  }
+
+  const bool has_positive = !positive.empty();
+  const bool has_negative = !negative.empty();
+  if (has_baseline) {
+    set_warning_baseline(filter, baseline_level, baseline_enabled);
+    for (const string& code : positive) filter.selected_codes.insert(code);
+    for (const string& code : negative) filter.disabled_codes.insert(code);
+  } else if (has_positive && !has_negative) {
+    filter = WarningFilter{};
+    filter.selection_only = true;
+    for (const string& code : positive) filter.selected_codes.insert(code);
+  } else {
+    // Only-negative (or mixed) specs keep the current baseline. A positive
+    // code promotes above the threshold; a negative code always wins.
+    for (const string& code : positive) filter.selected_codes.insert(code);
+    for (const string& code : negative) filter.disabled_codes.insert(code);
+  }
+  return true;
 }
 
 // --- `nirqoba new` project template -----------------------------------------
@@ -329,6 +508,8 @@ static PipelineOptions base_pipeline_options(const CommandLineOptions& options) 
   pipe_opts.remark_filter = options.remark_filter;
   pipe_opts.fast_math = options.fast_math;
   pipe_opts.inspect_cdmm = options.inspect_cdmm;
+  pipe_opts.warning_filter = options.warning_filter;
+  pipe_opts.warning_confirmation = options.warning_confirmation;
   pipe_opts.emit_debug_info = options.emit_debug_info;
   pipe_opts.link_libs = options.link_libs;
   pipe_opts.link_args = options.link_args;
@@ -758,6 +939,65 @@ bool parse_command_line(int argc, const char* const* argv,
     }
     if (arg.rfind("--target-features=", 0) == 0) {
       options.target_features = arg.substr(18);
+      continue;
+    }
+    if (arg == "--warnings" || arg.rfind("--warnings=", 0) == 0) {
+      string spec;
+      if (arg == "--warnings") {
+        if (idx >= argc) {
+          error_message = "missing specification after '--warnings'";
+          return false;
+        }
+        spec = argv[idx++];
+      } else {
+        spec = arg.substr(11);
+      }
+      if (!apply_warning_spec(spec, options.warning_filter, error_message))
+        return false;
+      continue;
+    }
+    if (arg == "--warning-level" || arg.rfind("--warning-level=", 0) == 0) {
+      string level_text;
+      if (arg == "--warning-level") {
+        if (idx >= argc) {
+          error_message = "missing level after '--warning-level'";
+          return false;
+        }
+        level_text = argv[idx++];
+      } else {
+        level_text = arg.substr(16);
+      }
+      WarningLevel level = WarningLevel::Low;
+      if (!parse_warning_level(level_text, level)) {
+        error_message = "invalid warning level '" + level_text +
+                        "'; expected low, medium, or high";
+        return false;
+      }
+      set_warning_baseline(options.warning_filter, level, true);
+      continue;
+    }
+    if (arg == "--no-warnings") {
+      set_warning_baseline(options.warning_filter, WarningLevel::Low, false);
+      continue;
+    }
+    if (arg == "--warning-confirm" ||
+        arg.rfind("--warning-confirm=", 0) == 0) {
+      string mode_text;
+      if (arg == "--warning-confirm") {
+        if (idx >= argc) {
+          error_message = "missing mode after '--warning-confirm'";
+          return false;
+        }
+        mode_text = argv[idx++];
+      } else {
+        mode_text = arg.substr(18);
+      }
+      if (!parse_warning_confirmation(mode_text,
+                                      options.warning_confirmation)) {
+        error_message = "invalid warning confirmation mode '" + mode_text +
+                        "'; expected auto, always, or never";
+        return false;
+      }
       continue;
     }
     if (arg == "--remarks") {

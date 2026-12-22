@@ -428,3 +428,163 @@ TEST(CliTest, ParsesLinkLibAndLinkArgFlags) {
     ASSERT_FALSE(parse_command_line(4, argv, opts, err));
   }
 }
+
+TEST(CliTest, ParsesWarningSelectionFlags) {
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(3, argv, opts, err));
+    ASSERT_TRUE(opts.warning_filter.enabled);
+    ASSERT_EQ(opts.warning_filter.minimum_level, WarningLevel::Low);
+    ASSERT_FALSE(opts.warning_filter.selection_only);
+    ASSERT_EQ(opts.warning_confirmation, WarningConfirmation::Auto);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--warnings=high"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(opts.warning_filter.enabled);
+    ASSERT_EQ(opts.warning_filter.minimum_level, WarningLevel::High);
+    ASSERT_FALSE(opts.warning_filter.selection_only);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--warnings=NRQ4001,NRQ4002"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(opts.warning_filter.selection_only);
+    ASSERT_TRUE(opts.warning_filter.allows(diag::kRedundantModuleQualification));
+    ASSERT_TRUE(opts.warning_filter.allows(diag::kRedundantModuleAlias));
+    ASSERT_FALSE(opts.warning_filter.allows(diag::kDuplicateSelectiveImport));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--warnings=high,+NRQ4003,-NRQ4001"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(4, argv, opts, err));
+    ASSERT_EQ(opts.warning_filter.minimum_level, WarningLevel::High);
+    ASSERT_FALSE(opts.warning_filter.selection_only);
+    ASSERT_TRUE(opts.warning_filter.allows(diag::kDuplicateSelectiveImport));
+    ASSERT_FALSE(opts.warning_filter.allows(diag::kRedundantModuleQualification));
+    ASSERT_FALSE(opts.warning_filter.allows(diag::kRedundantModuleAlias));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--warnings=-NRQ4001"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(4, argv, opts, err));
+    ASSERT_FALSE(opts.warning_filter.selection_only);
+    ASSERT_FALSE(opts.warning_filter.allows(diag::kRedundantModuleQualification));
+    ASSERT_TRUE(opts.warning_filter.allows(diag::kRedundantModuleAlias));
+    ASSERT_TRUE(opts.warning_filter.allows(diag::kDuplicateSelectiveImport));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--warnings=none,+NRQ4002"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(4, argv, opts, err));
+    ASSERT_FALSE(opts.warning_filter.enabled);
+    ASSERT_FALSE(opts.warning_filter.selection_only);
+    ASSERT_TRUE(opts.warning_filter.allows(diag::kRedundantModuleAlias));
+    ASSERT_FALSE(opts.warning_filter.allows(diag::kRedundantModuleQualification));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--warnings",
+                          "low"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(5, argv, opts, err));
+    ASSERT_EQ(opts.warning_filter.minimum_level, WarningLevel::Low);
+  }
+}
+
+TEST(CliTest, ParsesWarningLevelAndConfirmationFlags) {
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--warning-level=medium"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(4, argv, opts, err));
+    ASSERT_EQ(opts.warning_filter.minimum_level, WarningLevel::Medium);
+    ASSERT_TRUE(opts.warning_filter.enabled);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--warning-level", "high"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(5, argv, opts, err));
+    ASSERT_EQ(opts.warning_filter.minimum_level, WarningLevel::High);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--no-warnings"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(4, argv, opts, err));
+    ASSERT_FALSE(opts.warning_filter.enabled);
+    ASSERT_FALSE(opts.warning_filter.allows(diag::kRedundantModuleQualification));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--warning-confirm=always"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(4, argv, opts, err));
+    ASSERT_EQ(opts.warning_confirmation, WarningConfirmation::Always);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--warning-confirm", "never"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(5, argv, opts, err));
+    ASSERT_EQ(opts.warning_confirmation, WarningConfirmation::Never);
+  }
+}
+
+TEST(CliTest, RejectsInvalidWarningOptions) {
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--warnings=NRQ9999"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(err.find("unknown warning code") != string::npos);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--warning-level=extreme"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(err.find("invalid warning level") != string::npos);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--warning-confirm=maybe"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(err.find("invalid warning confirmation") != string::npos);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--warnings=high,"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--warnings"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+  }
+}
