@@ -1,0 +1,24 @@
+// Memory-model check: a generic struct holding `string_owned` owns its text for
+// every concrete instantiation. Returning the aggregate from a generic factory
+// transfers ownership without dropping in the callee, scope exit frees both
+// owned strings, and `file.text_live_count()` returns to baseline.
+struct Tagged<T> {
+    T value;
+    string_owned label;
+}
+
+Tagged<T> function make_tagged<T>(T value, string_owned label) {
+    return Tagged<T> { value: value, label: label };
+}
+
+int function main() {
+    {
+        let Tagged<int> a = make_tagged<int>(1, "one" + "-a");
+        let Tagged<string> b = make_tagged<string>("value", "two" + "-b");
+        print(a.label);
+        print(b.label);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    return 0;
+}
