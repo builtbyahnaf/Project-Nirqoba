@@ -12,6 +12,53 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.051-beta
+
+### Summary of Changes (since `1.047-beta`)
+
+Release label `1.047-beta` -> `1.051-beta`. Project Nirqoba V2 Micro-Phase 14:
+advanced pattern matching integrated with generics, enums, ADTs,
+destructuring and compile-time evaluation. The numeric CMake project version
+(`0.431.0`) is not changed by the release-label bump.
+
+#### Pattern Language and Semantics
+
+- **Match statements** - added `match subject { pattern [if guard] => { ... } ... }`. Statement arms are block bodies with their own scope and cleanup path, produce no value, never fall through, and require exhaustiveness. Mixing block arms and expression arms is a parse error. A `match` expression used as a statement remains supported through the expression-statement form, and void-typed `match` expressions lower without a result slot.
+- **Range and exhaustiveness analysis** - ordered scalar coverage now uses interval usefulness for integer and char patterns. Earlier literals and ranges split the query range at their interval boundaries, so a later literal or interval covered by prior arms is reported as unreachable (`0..=10` followed by `5` or `5..=7`, and `'a'..='z'` followed by `'m'`). Non-overlapping inclusive, exclusive and open-ended ranges plus adjacent ranges remain accepted; open-domain matches still require a wildcard, binding or covering range set.
+- **Reference-aware patterns** - readonly references (`readonly T&`) can be matched directly in `match`, `match` statements, `switch`, `is` and destructuring. Sema unwraps the reference to its pointee type, marks pattern bindings borrowed and non-owning, and clears their cleanups; TIR loads the referent through a zero-offset GEP plus Load. The source stays usable, later mutations are visible through the reference, and matched bindings never drop the referent. Readonly references support trackable plain values plus ADTs whose payloads are trackable plain values.
+- **Generic and cross-module integration** - generic struct patterns (`Box<int> { value }`, `Duo<int, int> { first, second }`), generic enum patterns (`Option<T>.Some(x)`) and generic functions using `match` reuse monomorphization and pattern cloning. Qualified patterns (`shapes.Point`, `shapes.Maybe<int>.Just(v)`) resolve public declarations across modules; naming a private struct field in another module's pattern is rejected with `cannot access private field ... from outside module`.
+- **Compile-time pattern matching** - comptime functions and constant initializers evaluate `match` expressions, `match` statements, `switch` statements, destructuring declarations and `is` tests over folded values. Literal, wildcard, binding, guard, inclusive/exclusive range, OR, nested struct/tuple/array/enum/ADT and generic comptime patterns use the same boundary, cycle and recursion limits as other compile-time evaluation.
+- **Diagnostics** - focused diagnostics cover non-exhaustive match statements, mixed arm forms, non-bool statement guards, interval-covered unreachable arms, duplicate struct-pattern fields and cross-module private fields.
+
+#### Compiler Architecture
+
+- **Frontend** - `MatchStmt` and `MatchStmtArm` AST nodes (`compiler/include/nirqoba/Frontend/Ast.h`), parser support and rewrite helpers (`Parser.cpp`/`Parser.h`), and AST printing (`AstPrinter.cpp`). Generic instantiation clones match statements and their block bodies.
+- **Sema** - `check_match_statement` checks scoped block arms, guards, exhaustiveness and fallthrough; interval coverage helpers (`coverage_ordered_scalar_column`, `coverage_pattern_interval`, `coverage_interval_useful`) extend usefulness; `PatternCheckContext::borrow_bindings` drives borrowed reference bindings; struct pattern checking enforces cross-module field visibility.
+- **TIR** - `lower_match_statement` emits scoped test/body branches with label and cleanup handling; `load_pattern_subject` loads readonly reference subjects; pattern binding cleanup registration is skipped for reference subjects while preserving user-`Drop` cleanup for named payloads; void `match` expressions skip result allocation.
+- **Compile-time evaluator** - `compiler/lib/Sema/Comptime.cpp` adds a pattern matcher over `FoldedConstant` (`match_pattern`, `bind_pattern_value`, `literal_matches`, `read_range_endpoint`, `resolve_enum_pattern_value`, `eval_is_test`) and statement/expression evaluation for match, switch, destructuring and `is`, including early-folding fallbacks for unresolved pattern metadata.
+
+#### Ownership, Lifetime and CDMM Compatibility
+
+Reference pattern subjects borrow without consuming, release or dropping the source; consuming match/switch paths keep existing HMMM/CDMM payload ownership and user-`Drop` cleanup behavior. Match statement block arms run cleanups on normal exit and on `break`/`continue`/`return`. Linux and concurrency work was not modified; no macOS implementation was added.
+
+#### Tests, Benchmark and Documentation
+
+- **Unit tests** - updated the compile-time boundary test to cover supported match evaluation and added focused Sema/TIR tests for match statements, interval range unreachable diagnostics, readonly reference patterns and reference-subject TIR lowering. Unit suite: `851/851` passed.
+- **Integration and memory-model fixtures** - added 6 positive fixtures (`patterns_match_statement`, `patterns_comptime_eval`, `patterns_generic_types`, `patterns_reference_aware`, `patterns_exhaustive_ranges`, `patterns_cross_module`), 8 negative diagnostic fixtures (non-exhaustive/mixed-arm/non-bool-guard match statements, interval and char range unreachable arms, cross-module private struct field, duplicate struct-pattern field), and 2 memory-model fixtures (`match_statement_lifecycle`, `pattern_reference_lifecycle`). Full Windows integration and memory-model suite: `1,356` total, `1,354` passed, `0` failed, `2` skipped (pre-existing PGO toolchain fixtures).
+- **Benchmark** - extended `benchmarks/patterns/` with a statement-form `match` workload and refreshed `results.json` and `README.md`. Recorded `1.051-beta` medians over 7 runs: dense switch `0.3836` cycles/iteration, range/OR/guard match `1.9798`, nested variant `0.3872`, struct destructuring `0.2290`, aggregate match `0.2326`, match statement `1.9738`; checksum `226030734375`. No universal speedup is claimed.
+- **Documentation** - updated `docs/patterns.md` with match statements, reference patterns, interval coverage, compile-time matching, cross-module visibility, architecture and fixture/benchmark lists; updated `docs/comptime.md` and `docs/SYNTAX_GUIDELINES.md` for supported compile-time statements and match-statement syntax; updated `TODO.md`, `README.md` and this log.
+
+#### Limitations
+
+- Match statement arms are block-only; `match` on open integer/char domains still requires a final wildcard or covering range set; ranges remain integer/char constants only.
+- `is` remains ADT-subject-only with a variant/literal/binding top-level pattern; standalone struct, tuple, array and OR patterns are available in `switch`, `match` and destructuring.
+- Readonly reference patterns require trackable plain value types; references to resource-owning values such as `string_owned`, dynamic arrays and owning aggregates are rejected. Bindings from references are non-owning and register no cleanup.
+- Destructuring remains irrefutable and non-consuming, and `@` cannot bind a whole resource-owning aggregate alongside its fields.
+- Compile-time matching is limited to compile-time-supported scalar, static-string and aggregate value types; owned resources and other runtime-only values cannot cross the boundary.
+- Pattern lowering remains structural with no dedicated jump-table strategy; only Windows x64 was validated for this phase, and no Linux, concurrency or macOS validation is claimed.
+
+---
+
 ## Version 1.047-beta
 
 ### Summary of Changes (since `1.039-beta`)
