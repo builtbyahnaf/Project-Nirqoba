@@ -11106,10 +11106,20 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
       return expanded;
     }
     if (const GenericStructInfo* gs = find_generic_struct(base)) {
+      if (!member_visible_to(gs->module_name, gs->visibility, current_module_)) {
+        diagnostics_.error(diag::kPrivateAccessViolation, SourceLocation{},
+                           "cannot access private generic struct '" + base + "'");
+        return Type::error();
+      }
       return instantiate_generic_struct(*gs, resolved_args, gs->location,
                                         active, behind_pointer);
     }
     if (const GenericEnumInfo* ge = find_generic_enum(base)) {
+      if (!member_visible_to(ge->module_name, ge->visibility, current_module_)) {
+        diagnostics_.error(diag::kPrivateAccessViolation, SourceLocation{},
+                           "cannot access private generic enum '" + base + "'");
+        return Type::error();
+      }
       return instantiate_generic_enum(*ge, resolved_args, ge->location,
                                       active, behind_pointer);
     }
