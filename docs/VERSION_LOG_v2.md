@@ -12,6 +12,107 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.064-beta
+
+### Summary of Changes (since `1.061-beta`)
+
+Release label `1.061-beta` -> `1.064-beta`. Project Nirqoba V2 Micro-Phase 16:
+closure ownership, capture modes and environment lifetimes across frontend,
+Sema, TIR lowering, runtime cleanup and compile-time diagnostics. The numeric
+CMake project version (`0.431.0`) is not changed by the release-label bump.
+Linux/concurrency work and macOS were intentionally left untouched.
+
+#### Closure Capture and Ownership Semantics
+
+- **Capture modes:** immutable plain values are stored by value; owned and
+  `Drop`-bearing captures transfer into the closure environment and clear the
+  enclosing slot; shared handles retain for the environment and release once;
+  mutable captures use a shared `closure.alloc_cell` cell. Nested closures
+  preserve the outer environment's capture provenance.
+- **Exactly-once destruction:** returning, forwarding, or nesting a captured
+  owned value moves it out of the environment and clears its
+  `__nrq_alive_<i>` liveness word, so the environment destructor skips dead
+  slots. Mutable cells carry a synthesized payload drop function. Environment
+  and cell teardowns run through normal scope exit, early return, `defer`, user
+  `Drop`, `propagate`, `attempt`, and the existing GC finalizer/arena cleanup
+  paths without double destruction or premature release.
+- **Escape enforcement:** closures capturing borrowed/`readonly T&` references,
+  `manual` allocations or arena-bound storage cannot be returned, stored in
+  fields/elements/cells, or passed across a call boundary. Analysis looks
+  through named bindings, conditionals, casts, `readonly`/`propagate`, `match`
+  arms and `attempt` resolve/fallback blocks. Local binding and invocation stay
+  allowed.
+- **Diagnostics:** added `NRQ3043` for non-capturable bindings (`register`,
+  tracked working values) and `NRQ3044` for non-escaping captures crossing
+  return/storage/assignment/call boundaries. Existing `NRQ3033` use-after-move
+  and immutable-mutation diagnostics remain in force.
+
+#### Compiler Architecture
+
+- **Frontend/Sema:** `Ast.h` capture metadata; `SymbolTable.h` mirrors escape
+  reasons and owned-capture storage state; `TypeChecker.cpp` isolates
+  function-scoped state during nested closure checking while preserving outer
+  capture records, preserves ownership/shared annotations in the closure body
+  rewriter, adds environment liveness words for owned/shared by-value captures,
+  and enforces escape checks at returns, assignments, struct initialization and
+  calls.
+- **TIR/Lowering:** `Builder.cpp` allocates mutable cells with payload drop
+  callees, initializes and clears environment liveness words, transfers nested
+  captures out of outer environments, and clears liveness on member-access
+  moves. `TirToMlir.cpp` registers environment/cell destructors as GC finalizers
+  or arena/pool callbacks using the existing allocation strategies, without
+  adding per-field teardown duplicates.
+- **Compatibility:** no public ABI or runtime signature changes, no new runtime
+  reference counting, and no per-invocation ownership checks. Capture
+  environments use existing CDMM/GC allocation paths.
+
+#### Tests, Benchmark and Compatibility
+
+- **Unit tests:** added four closure escape/return tests in
+  `tests/unit/sema_test.cpp`. Unit suite ran `857` tests with `856` passing; the
+  remaining `ProcessRuntimeTest.RunsExecutableCapturesOutputAndWorkingDirectory`
+  failure is an existing environment-specific cwd/`pwd` test unrelated to this
+  phase.
+- **Integration fixtures:** added positive
+  `closure_capture_return_transfer` and `closure_capture_forward_resource`;
+  negative `closure_capture_match_escape`, `closure_capture_call_escape`,
+  `closure_capture_struct_storage_escape` and
+  `closure_capture_arena_name_escape`.
+- **Memory-model fixtures:** added `closure_nested_capture_drop`,
+  `closure_cell_capture_drop` and `closure_shared_capture_retain`.
+- **Windows x64 validation:** full integration and memory-model suite
+  `1,384` total, `1,382` passed, `0` failed, `2` skipped (pre-existing PGO
+  profile-runtime fixtures); build succeeded with the runtime parity check
+  (`435` invariant checks present in both configurations). Linux and macOS were
+  not validated for this phase.
+- **Benchmark:** added `benchmarks/closure/` with three immutable value
+  captures and one mutable cell capture invoked four times per iteration over
+  200,000 iterations (800,000 invocations), against a direct hand-written
+  baseline with a matching deterministic checksum `31,962`. Recorded
+  `1.064-beta` medians over 7 runs on `Windows-11-10.0.26300-SP0` at `-O2`:
+  compile `180.578 ms` vs `155.037 ms` (`+25.541 ms`, `1.1647x`), executable
+  size `207,872` vs `122,368` bytes (`1.6987x`), runtime `4,600,602` vs
+  `2,754,901` cycles (`5.7508` vs `3.4436` cycles per invocation). No universal
+  closure cost or speedup is claimed.
+- **Documentation:** added `docs/closure.md`; updated `README.md`, `TODO.md`
+  and this log.
+
+#### Limitations
+
+- Escape checking is conservative; closures with borrowed/manual/arena-bound
+  captures are rejected at every escaping boundary even when a later call could
+  be proven bounded.
+- `register` and tracked working values remain non-capturable, and immutable
+  `let` captures remain non-mutable.
+- Mutable capture cells are not a cross-thread synchronization mechanism;
+  concurrency behavior was outside this phase.
+- GC-managed environment/cell destruction follows existing finalizer timing;
+  deterministic scope-exit destruction applies to existing CDMM paths.
+- Only Windows x64 was validated; Linux and macOS closure-lifetime validation
+  is not claimed.
+
+---
+
 ## Version 1.061-beta
 
 ### Summary of Changes (since `1.051-beta`)

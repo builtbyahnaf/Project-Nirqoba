@@ -465,3 +465,35 @@ Linux/concurrency work was left untouched.
   `attempt`, `fallback` and `resolve` for local recovery.
 - **Validation scope:** only Windows x64 was validated. Linux, concurrency and
   macOS behavior was not changed or validated for this phase.
+
+## Closures, captures and environment lifetimes (Micro-Phase 16) limitations
+
+**Status:** implemented and validated on Windows x64 in `1.064-beta`; see
+`docs/closure.md`. The full Windows fixture suite passed `1,382/1,384` (`0`
+failed, `2` pre-existing PGO skips). Unit suite ran `857` tests with `856`
+passing; the remaining `ProcessRuntimeTest.RunsExecutableCapturesOutputAndWorkingDirectory`
+failure is an existing environment-specific cwd/`pwd` test unrelated to
+closures. Linux/concurrency work and macOS were left untouched.
+
+- **Conservative escape rejection:** a closure with any borrowed reference,
+  `manual` allocation or arena-bound capture is non-escaping and is rejected
+  when returned, stored in a field/element/cell, or passed across a call
+  boundary. Local binding and local invocation remain allowed, but later
+  bounded invocation is not proven.
+- **Non-capturable bindings:** `register` bindings and tracked `readonly`
+  working values cannot be captured. Mutating a captured `let` remains
+  rejected; mutable capture is selected for `var` bindings or existing boxed
+  captures.
+- **Mutable capture cells:** mutable captures share one closure cell. Thread
+  safety and cross-thread sharing of closure cells were not part of this phase;
+  Linux and concurrency code paths were not modified or validated.
+- **GC teardown timing:** environments and cells allocated by the collector
+  release owned/shared captures through the existing GC finalizer timing, not
+  at an immediate lexical point. Deterministic CDMM stack/arena/pool cleanup
+  paths release them once at scope exit.
+- **No per-closure runtime checks:** escape safety is enforced during Sema;
+  moving an owned or shared capture out of a closure environment requires the
+  extra `__nrq_alive_<i>` liveness word, but no runtime reference count or
+  per-invocation ownership check is added.
+- **Platform validation:** only Windows x64 was validated for this phase; no
+  Linux or macOS closure-lifetime validation is claimed.

@@ -12,9 +12,9 @@
 </p>
 
 <p align="center">
-  <strong>Current Release:</strong> <code>1.061-beta</code> &nbsp;|&nbsp;
+  <strong>Current Release:</strong> <code>1.064-beta</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
-  <strong>Verification:</strong> 853/853 Unit Tests &middot; 1,373/1,375 Integration &amp; Memory-Model Tests (2 PGO skips)
+  <strong>Verification:</strong> 856/857 Unit Tests &middot; 1,382/1,384 Integration &amp; Memory-Model Tests (2 PGO skips)
 </p>
 
 <p align="center">
@@ -36,6 +36,7 @@ Rather than forcing developers to compromise between productive high-level synta
 > **Writing Nirqoba code (Humans & AI Agents):**
 > - Complete Language & Syntax Reference: [docs/SYNTAX_GUIDELINES.md](docs/SYNTAX_GUIDELINES.md)
 > - Generic Programming Guide: [docs/generics.md](docs/generics.md)
+> - Closures, Captures and Environment Lifetimes: [docs/closure.md](docs/closure.md)
 > - Drop-in AI Coding Agent Rules: [docs/CODING_AGENTS.md](docs/CODING_AGENTS.md)
 > - 1.0-Stable Implementation & Operations for AI Agents: [docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md](docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md)
 > - Native Win32 & 2D Game Engine Guide: [docs/win32-game-engine.md](docs/win32-game-engine.md)
@@ -65,9 +66,9 @@ Nirqoba is developed around five fundamental principles:
 
 ---
 
-## Current Architectural Reality (`1.061-beta`)
+## Current Architectural Reality (`1.064-beta`)
 
-| Area | Current Status (`1.061-beta`) |
+| Area | Current Status (`1.064-beta`) |
 |---|---|
 | **Language Surface** | Feature-complete stable release: advanced generic programming (multiple type/value parameters, constraints and compound bounds, inference, generic aliases, generic methods, conditional/generic-interface `impl` templates, deterministic overload/impl selection, generic compile-time templates), compile-time functions, lazy folded constants, `static_assert` and type introspection, interfaces, `impl` blocks, OOP encapsulation (`public`/`private`), cross-module structs/classes/type aliases, path import aliasing (`import "path/to/module" as alias;`) with same-stem disambiguation, algebraic data types (`enum` with payloads + exhaustive `switch`/`match`), closures, `attempt` error handling, explicit `propagate` with `Option` and `Into<T>` error conversion, `Result<T, E>`, `Option<T>`, `Drop` destructors, modules & multi-file projects (`Nirqoba.toml` with `[build] link_libs`). |
 | **Numerics & HPC** | Full signed/unsigned integers (`int4`..`int64`, `uint4`..`uint64`), floating-point widths (`float4`, `float8`, `float12`, `float16`, `float24`, `float`, `double`), native 1.58-bit ternary and 4/8/16-bit quantization, and pure-SSA `register` bindings. |
@@ -197,7 +198,7 @@ Nirqoba follows a predictable, CPU-first model:
 
 ## Development Status & Roadmap
 
-Current active release: **`1.061-beta`** (Linux compatibility merge plus explicit error propagation closeout; see `docs/VERSION_LOG_v2.md` and `docs/propagation.md`, plus `docs/patterns.md`, `docs/generics.md`, `docs/comptime.md` and `docs/readonly.md`). The `1.0-stable` release was the first stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`.
+Current active release: **`1.064-beta`** (V2 Micro-Phase 16 closure capture, ownership and environment lifetime semantics; see `docs/VERSION_LOG_v2.md` and `docs/closure.md`, plus `docs/propagation.md`, `docs/patterns.md`, `docs/generics.md`, `docs/comptime.md` and `docs/readonly.md`). The `1.0-stable` release was the first stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`.
 
 | Milestone | Scope | Status |
 |---|---|---|
@@ -217,6 +218,7 @@ Current active release: **`1.061-beta`** (Linux compatibility merge plus explici
 | **1.0-stable** | Audit closure pass (borrow flow, verifier), 704 unit + 1,102 integration tests, Windows installer | **Released** |
 | **V2 Micro-Phases 1-14 (1.003-1.055-beta)** | System/io, serialization, hashing, archive/compression/imports, GC hardening, networking/TLS/HTTP, Linux networking validation, native concurrency runtime/builtins, source-aware readonly, recursive pattern matching and destructuring, compile-time functions/evaluation and introspection, mature generic programming, advanced pattern matching (match statements, interval range coverage, reference-aware and compile-time patterns, cross-module visibility), explicit error propagation (`propagate` keyword, Result and Option early return, `Into<T>` error conversion, full cleanup/CDMM paths); Windows full-suite validated, Linux networking/TLS validated, Linux Phase 9 concurrency build-only | Completed |
 | **1.061-beta** | Linux compatibility merge: portable POSIX runtime backends, SysV x86_64 aggregate lowering, driver library mapping/link ordering, 8-byte GC span alignment, await cancellation and scheduler shutdown fixes, portable Linux unit tests and CI dependencies; Linux unit and integration/memory-model suites validated | **Released** |
+| **1.064-beta** | V2 Micro-Phase 16 closure capture and environment lifetimes: by-value owned/`Drop` capture transfer, shared capture retention, mutable capture cells with payload teardown, nested capture provenance, environment liveness words, compile-time escape rejection (`NRQ3043`/`NRQ3044`), exactly-once cleanup, memory-model fixtures and closure benchmark; Windows x64 full fixture suite validated | **Released** |
 | **Post-v1.0** | Native CodeView/PDB emission, tensors & autodiff graphs, GPU compute runtime, Linux/macOS targets | Planned |
 
 ---
@@ -225,7 +227,7 @@ Current active release: **`1.061-beta`** (Linux compatibility merge plus explici
 
 ```text
 Project-Nirqoba/
-├── CMakeLists.txt           # Root build configuration (version 1.061-beta)
+├── CMakeLists.txt           # Root build configuration (version 1.064-beta)
 ├── compiler/                # Frontend, AST, Sema, TIR, MLIR lowering, LLVM codegen, CLI Driver
 │   ├── include/nirqoba/     # Public compiler headers
 │   └── lib/                 # Frontend, Sema, TIR, Lowering, Backend (LLVMEmitter, ObjectEmitter), Driver, CLI
@@ -365,6 +367,7 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/readonly.md](docs/readonly.md)**: Source-aware `readonly T&` borrows and tracked working values (`T working = readonly source`) with lazy copy-on-write, conflict handling, detach, diagnostics, ownership, benchmarks and limitations added in V2 Micro-Phase 10.
 - **[docs/patterns.md](docs/patterns.md)**: Recursive pattern matching and destructuring across `switch`, `match`, `is`, and declarations, with exhaustiveness/unreachable diagnostics, ownership-aware payload handling, TIR lowering, fixtures and benchmark baseline added in V2 Micro-Phase 11.
 - **[docs/comptime.md](docs/comptime.md)**: Compile-time functions, lazy constants, aggregate folding, `static_assert`, type introspection builtins, compile-time/runtime separation, ownership behavior, limits, diagnostics, lowering, fixtures and benchmark baseline added in V2 Micro-Phase 12.
+- **[docs/closure.md](docs/closure.md)**: Closure capture modes, environment ownership and liveness words, nested capture provenance, escape diagnostics (`NRQ3043`/`NRQ3044`), cleanup guarantees, lowering architecture, fixtures, closure benchmark and limitations added in V2 Micro-Phase 16.
 - **[docs/archive.md](docs/archive.md)**: ZIP/TAR archive reader and writer APIs, metadata, defensive extraction, overwrite policy, limits and error codes added in V2 Micro-Phase 4.
 - **[docs/compression.md](docs/compression.md)**: CRC-32, raw DEFLATE and GZIP compression APIs, streaming file helpers, error codes and limits added in V2 Micro-Phase 4.
 - **[docs/imports.md](docs/imports.md)**: Unqualified, selective and aliased import resolution, priority order and `NRQ3042` ambiguity diagnostics added in V2 Micro-Phase 4.
@@ -377,7 +380,7 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/memory-model/overview.md](docs/memory-model/overview.md)**: CDMM and hybrid memory model specification.
 - **[docs/KNOWN_DEFECTS.md](docs/KNOWN_DEFECTS.md)**: Defect tracker (including resolved `KD-001` and `KD-002`).
 - **[docs/VERSION_LOG_v1.md](docs/VERSION_LOG_v1.md)** and **[docs/VERSION_LOG_v2.md](docs/VERSION_LOG_v2.md)**: Chronological release logs through `1.0-stable` and the Nirqoba V2 releases.
-- **[TODO.md](TODO.md)**: Recorded Linux/macOS backend and validation gaps (including build-only Linux concurrency), installer-rebuild validation gap, process output text limitations, and networking, concurrency, readonly, pattern-matching and compile-time programming limitations.
+- **[TODO.md](TODO.md)**: Recorded Linux/macOS backend and validation gaps (including build-only Linux concurrency), installer-rebuild validation gap, process output text limitations, and networking, concurrency, readonly, pattern-matching, compile-time programming and closure capture/escape limitations.
 
 ---
 
