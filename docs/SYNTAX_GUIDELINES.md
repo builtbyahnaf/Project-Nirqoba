@@ -85,9 +85,9 @@
   - [12.1 Lazy Monomorphization & `where` Bounds](#s12-1)
   - [12.2 Interfaces & Dynamic Dispatch Vtables](#s12-2)
   - [12.3 Deterministic Destructors (`impl Drop for T` & `drop.in_place<T>`)](#s12-3)
-- **[Part 13: Error Handling: `Result`, `Option`, `?`, and `attempt`](#part-13)**
+- **[Part 13: Error Handling: `Result`, `Option`, `propagate`, `?`, and `attempt`](#part-13)**
   - [13.1 `Option<T>` and `Result<T, E>`](#s13-1)
-  - [13.2 Postfix Error Propagation (`?`)](#s13-2)
+  - [13.2 Error Propagation (`propagate` and `?`)](#s13-2)
   - [13.3 Single-Expression `attempt ... fetch_error`](#s13-3)
   - [13.4 Grouped `attempt { ... resolve ... } fetch_error`](#s13-4)
 - **[Part 14: Memory Model & Compiler-Driven Memory Management (CDMM)](#part-14)**
@@ -199,7 +199,8 @@ This cheat sheet gives humans and AI coding agents an instant 60-second overview
 | Generic impl & Drop | `impl<T> Drop for List<T> { void function drop() { ... } }` | Deterministic destructor; `self` is implicit |
 | Operator traits | `impl Add for Meters { Meters function add(Meters rhs) { ... } }` | `Add`, `Sub`, `Eq` |
 | Closure | `let f = fn (x: int) -> int { return x + 1; };` or `\|x: int\| -> int { return x + 1; }` | Function type: `fn(int) -> int` |
-| Result propagation | `let v = fallible()?;` | Propagates `Result.Err(e)` to caller |
+| Explicit error propagation | `let v = propagate fallible();` | Propagates a Result error (with optional `Into<T>` conversion) or Option absence |
+| Postfix result propagation | `let v = fallible()?;` | Result-only, exact-error-type shorthand kept compatible |
 | Ternary conditional | `cond ? a : b` | Right-associative; short-circuits untaken branch |
 | Attempt error block | `let v = attempt call() fetch_error { error_type E1 OR E2: fallback 0; };` | Structured exhaustive error recovery |
 | Grouped attempt | `let v = attempt { let a = attempt f(); resolve a + 1; } fetch_error { ... };` | Multi-step error handling with `resolve` |
@@ -820,7 +821,7 @@ x = x + 1;
 | Precedence | Category | Operators | Associativity | Notes |
 |---|---|---|---|---|
 | 1 (Highest) | Primary & Postfix | `()`, `[]`, `.`, `::`, `?` (propagation), `++`, `--` | Left-to-right | `expr?` propagates `Result.Err` |
-| 2 | Unary Prefix | `-`, `+`, `!`, `~`, `&`, `*`, `++`, `--`, `await` | Right-to-left | `&x` address-of, `*p` dereference |
+| 2 | Unary Prefix | `-`, `+`, `!`, `~`, `&`, `*`, `++`, `--`, `await`, `propagate` | Right-to-left | `&x` address-of, `*p` dereference; `propagate load() + 1` adds after propagation |
 | 3 | Explicit Cast | `as` | Left-to-right | `x as double` |
 | 4 | Exponentiation | `**` | Right-to-left | Power operator |
 | 5 | Multiplicative | `*`, `/`, `%` | Left-to-right | Integer `/` truncates toward zero |
@@ -1673,11 +1674,11 @@ let double part = m.into();    // selects Into<double>
 ---
 
 <a id="part-13"></a>
-## Part 13: Error Handling: `Result`, `Option`, `?`, and `attempt`
+## Part 13: Error Handling: `Result`, `Option`, `propagate`, `?`, and `attempt`
 
 > **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 12](#part-12) | [Next: Part 14: Memory Model & CDMM](#part-14)
 
-Nirqoba has **no hidden exceptions** (`try`/`catch` does not exist). All recoverable errors are explicit values using `Result<T, E>`, `Option<T>`, postfix `?`, and `attempt ... fetch_error`.
+Nirqoba has **no hidden exceptions** (`try`/`catch` does not exist). All recoverable errors are explicit values using `Result<T, E>`, `Option<T>`, `propagate`, postfix `?`, and `attempt ... fetch_error`.
 
 <a id="s13-1"></a>
 ### 13.1 `Option<T>` and `Result<T, E>`
@@ -1706,9 +1707,47 @@ Built-in `Result` helper methods:
 - `result.result_unwrap_or<T, E>(r, fallback)` -> `T`
 
 <a id="s13-2"></a>
-### 13.2 Postfix Error Propagation (`?`)
+### 13.2 Error Propagation (`propagate` and `?`)
 
-Appending `?` to a `Result<T, E>` expression unwraps `Ok(v)` or immediately returns `Err(e)` from the enclosing function (running all `defer` and `Drop` cleanups on the way out):
+`propagate value` is the explicit prefix form. It is a unary operator, so `propagate load() + 1` adds one to the successful payload. The operand must be a call or a binding; a binding is consumed.
+
+- For `Result<T, E>`: `Ok(v)` yields `v`; `Err(e)` runs every live `defer`, automatic cleanup, `Drop` and CDMM region exit in LIFO order, then returns `Err` from the enclosing function. The function must return a `Result`. If its error type differs from `E`, the compiler selects the unique `impl Into<TargetError> for E` whose `into()` returns the target error type; no impl or an ambiguous set is a diagnostic.
+- For `Option<T>`: `Some(v)` yields `v`; `None` runs the same full cleanup and returns `Option.None` from an `Option`-returning function.
+- `propagate` always targets the enclosing function, even inside a block, loop, `attempt` group or `match` arm. It is a run-time construct and is rejected in `comptime` functions.
+
+```nirqoba
+import result;
+import option;
+
+interface Into<T> {
+    T function into();
+}
+
+struct LowError { int code; }
+struct HighError { int code; }
+
+impl Into<HighError> for LowError {
+    HighError function into() { return HighError { code: self.code + 100 }; }
+}
+
+result.Result<int, LowError> function low(int value) {
+    if (value < 0) { return result.err(LowError { code: -value }); }
+    return result.ok(value * 2);
+}
+
+result.Result<int, HighError> function high(int value) {
+    let int scaled = propagate low(value);
+    return result.ok(scaled + 1);
+}
+
+option.Option<int> function required(option.Option<int> value) {
+    return option.Option<int>.Some(propagate value);
+}
+```
+
+Postfix `?` remains fully supported with its existing rules: it accepts only a `Result` from a call or binding, requires the enclosing function to return a `Result` with the exact same error type, and performs no conversion or `Option` propagation. `value?` and `propagate value` share the same `Result` enum and cleanup path. Migrate `call()?` to `propagate call()` when an explicit spelling is preferred; add an `Into<TargetError>` impl when converting error types. The full design and migration rules are in `docs/propagation.md`.
+
+The postfix example below is unchanged:
 
 ```nirqoba
 import result;

@@ -31,7 +31,7 @@ Follow these 21 hard rules on **every** `.nrqba` file you generate. Violating an
     - `import hashmap;` -> `hashmap.HashMap<K, V>`, `hashmap.map_new<K, V>(cap)`, `hashmap.map_put<K, V>(&m, k, hash, v)`, `hashmap.map_get<K, V>(&m, k, hash)`, `hashmap.map_contains<K, V>(&m, k, hash)`, `hashmap.map_remove<K, V>(&m, k, hash)`, `hashmap.hash_int(k)`, `hashmap.hash_text(s)`, `hashmap.hash_owned_text(&s)`.
     - `import set;` -> `set.Set<T>`, `set.set_new<T>(cap)`, `set.set_add<T>(&s, v, hash)`, `set.set_contains<T>(&s, v, hash)`, `set.set_remove<T>(&s, v, hash)`.
 16. **Pass owning structs/classes (`List<T>`, `PixelBuffer`) by `borrow ptr` when reusing across frames.** Write `buffer.blit_alpha(&sprite, x, y);` and `list.list_len<uint8>(&buf)`. Rebinding an immutable `switch` payload to a local `var` before taking `&` satisfies borrow mutability checks.
-17. **No `try`/`catch` exceptions.** Use `Result<T, E>` (`import result; result.ok(v)` / `result.err(e)`), `Option<T>` (`import option; option.Option<T>.Some(v)` / `option.Option<T>.None`), postfix `?`, or `attempt ... fetch_error { error_type E1 OR E2: fallback v; };`.
+17. **No `try`/`catch` exceptions.** Use `Result<T, E>` (`import result; result.ok(v)` / `result.err(e)`), `Option<T>` (`import option; option.Option<T>.Some(v)` / `option.Option<T>.None`), explicit `propagate expr` (Result or Option, with optional `impl Into<Target> for Source { Target function into(); }` conversion), postfix `?` (exact-type Result only), or `attempt ... fetch_error { error_type E1 OR E2: fallback v; };`.
 18. **Use `interface` + `impl`, not `trait`.** `trait` is reserved post-1.0 (`NRQ3036`). Write `interface Foo { ... }` and `impl Foo for Bar { ... }`. Standard operator traits (`Add`, `Sub`, `Eq`) and `Drop` are implemented via `impl Add for T`, `impl Drop for T`.
 19. **Entry point `main` takes zero parameters.** Write `int function main() { return 0; }` or `void function main() { }`. Read CLI arguments and environment variables via `import env;`: `env.args()`, `env.var("KEY")`, `env.exit(code)`.
 20. **FFI calling conventions & string escapes:** Annotate Win32 FFI declarations with `extern "C" __stdcall` (or `extern "stdcall"` / `extern "system"`) and C variadics with `extern "C" __cdecl` (never combine `__stdcall` with `...`). String and char literals support `\e` (`0x1B`) and `\xNN` two-digit hex escapes for ANSI/VT sequences.
@@ -92,7 +92,7 @@ int function area(Shape s) {
 }
 ```
 
-### 2.4 Error Handling (`Result`, `?`, and `attempt ... fetch_error`)
+### 2.4 Error Handling (`Result`, `propagate`, `?`, and `attempt ... fetch_error`)
 ```nirqoba
 import result;
 
@@ -109,6 +109,12 @@ int function load_or_default(int n) {
         error_type Empty OR OutOfRange: fallback 1;
     };
     return v;
+}
+
+// Explicit propagation: the failure leaves this function with full cleanup.
+result.Result<int, ParseErr> function doubled_or_error(int n) {
+    let int v = propagate check_value(n);
+    return result.ok(v * 2);
 }
 ```
 
