@@ -402,7 +402,7 @@ public class VulkanInstance {
         var uint32 count = 0 as uint32;
         let PFN_vkEnumeratePhysicalDevices fn_enum = self.pfn_enumerate_physical_devices;
         let vulkan_types.VkResult res1 = fn_enum(self.handle, &count, nullptr);
-        if (res1 != vulkan_types.VK_SUCCESS || count == (0 as uint32)) {
+        if (res1 != VK_SUCCESS || count == (0 as uint32)) {
             return nullptr;
         }
         var ptr vulkan_types.VkPhysicalDevice devs =
@@ -411,7 +411,7 @@ public class VulkanInstance {
             );
         let vulkan_types.VkResult res2 = fn_enum(self.handle, &count, devs);
         @Nullable var vulkan_types.VkPhysicalDevice chosen = nullptr;
-        if (res2 == vulkan_types.VK_SUCCESS && count > (0 as uint32)) {
+        if (res2 == VK_SUCCESS && count > (0 as uint32)) {
             chosen = devs[0];
         }
         memory.deallocate(devs);
@@ -438,10 +438,10 @@ public class VulkanInstance {
         var uint32 i = 0 as uint32;
         while (i < count) {
             let vulkan_types.VkQueueFamilyProperties p = props[i as int];
-            let bool has_gfx = (p.queueFlags & vulkan_types.VK_QUEUE_GRAPHICS_BIT) != (0 as uint32);
+            let bool has_gfx = (p.queueFlags & VK_QUEUE_GRAPHICS_BIT) != (0 as uint32);
             var vulkan_types.VkBool32 present_ok = 0 as uint32;
             let vulkan_types.VkResult sres = fn_sup(phys, i, surface, &present_ok);
-            if (has_gfx && sres == vulkan_types.VK_SUCCESS && present_ok != (0 as uint32)) {
+            if (has_gfx && sres == VK_SUCCESS && present_ok != (0 as uint32)) {
                 found_index = i as int32;
                 break;
             }
@@ -652,10 +652,10 @@ public class VulkanDevice {
         uint32 queue_family_index,
         borrow mut ptr vulkan_types.VkCommandPool out_pool
     ) -> vulkan_types.VkResult {
-        var vulkan_types.VkCommandPoolCreateInfo info = vulkan_types.VkCommandPoolCreateInfo {
-            sType: vulkan_types.VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        var vulkan_types.VkCommandPoolCreateInfo info = VkCommandPoolCreateInfo {
+            sType: VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
             pNext: nullptr,
-            flags: vulkan_types.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+            flags: VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
             queueFamilyIndex: queue_family_index
         };
         let PFN_vkCreateCommandPool fn_cp = self.pfn_create_command_pool;
@@ -673,11 +673,11 @@ public class VulkanDevice {
         vulkan_types.VkCommandPool pool,
         borrow mut ptr vulkan_types.VkCommandBuffer out_cmd
     ) -> vulkan_types.VkResult {
-        var vulkan_types.VkCommandBufferAllocateInfo info = vulkan_types.VkCommandBufferAllocateInfo {
-            sType: vulkan_types.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        var vulkan_types.VkCommandBufferAllocateInfo info = VkCommandBufferAllocateInfo {
+            sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
             pNext: nullptr,
             commandPool: pool,
-            level: vulkan_types.VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            level: VK_COMMAND_BUFFER_LEVEL_PRIMARY,
             commandBufferCount: 1 as uint32
         };
         let PFN_vkAllocateCommandBuffers fn_alloc = self.pfn_allocate_command_buffers;
@@ -685,8 +685,8 @@ public class VulkanDevice {
     }
 
     public function create_semaphore(borrow mut ptr vulkan_types.VkSemaphore out_sem) -> vulkan_types.VkResult {
-        var vulkan_types.VkSemaphoreCreateInfo info = vulkan_types.VkSemaphoreCreateInfo {
-            sType: vulkan_types.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+        var vulkan_types.VkSemaphoreCreateInfo info = VkSemaphoreCreateInfo {
+            sType: VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
             pNext: nullptr,
             flags: 0 as uint32
         };
@@ -702,9 +702,9 @@ public class VulkanDevice {
     }
 
     public function create_fence(bool signaled, borrow mut ptr vulkan_types.VkFence out_fence) -> vulkan_types.VkResult {
-        let uint32 flags = signaled ? vulkan_types.VK_FENCE_CREATE_SIGNALED_BIT : (0 as uint32);
-        var vulkan_types.VkFenceCreateInfo info = vulkan_types.VkFenceCreateInfo {
-            sType: vulkan_types.VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+        let uint32 flags = signaled ? VK_FENCE_CREATE_SIGNALED_BIT : (0 as uint32);
+        var vulkan_types.VkFenceCreateInfo info = VkFenceCreateInfo {
+            sType: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
             pNext: nullptr,
             flags: flags
         };
@@ -722,7 +722,7 @@ public class VulkanDevice {
     public function wait_for_fence(vulkan_types.VkFence fence) -> vulkan_types.VkResult {
         var vulkan_types.VkFence f = fence;
         let PFN_vkWaitForFences fn_wf = self.pfn_wait_for_fences;
-        return fn_wf(self.handle, 1 as uint32, &f, vulkan_types.VK_TRUE, vulkan_types.VK_WAIT_INFINITE);
+        return fn_wf(self.handle, 1 as uint32, &f, VK_TRUE, VK_WAIT_INFINITE);
     }
 
     public function reset_fence(vulkan_types.VkFence fence) -> vulkan_types.VkResult {
