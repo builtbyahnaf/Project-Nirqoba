@@ -1,6 +1,6 @@
 {
   "compiler": "D:\\Actual Project Files\\Project Nirqoba\\build\\msvc-dev\\bin\\nirqoba.exe",
-  "version": "1.035-beta",
+  "version": "1.051-beta",
   "optimization": "-O2",
   "platform": "Windows-11-10.0.26300-SP0",
   "timer": "time.cycles() around the language workload only",
@@ -13,88 +13,104 @@
   },
   "metrics": {
     "switch_dense_cycles": {
-      "median_cycles": 271975,
-      "min_cycles": 261621,
-      "max_cycles": 281618,
+      "median_cycles": 191778,
+      "min_cycles": 186755,
+      "max_cycles": 199624,
       "samples": [
-        281618,
-        278427,
-        278321,
-        271975,
-        261621,
-        261737,
-        263716
+        191778,
+        199624,
+        186755,
+        187395,
+        195311,
+        193451,
+        190982
       ]
     },
     "match_range_or_cycles": {
-      "median_cycles": 1502391,
-      "min_cycles": 1428121,
-      "max_cycles": 1517689,
+      "median_cycles": 989901,
+      "min_cycles": 988804,
+      "max_cycles": 996292,
       "samples": [
-        1496269,
-        1502391,
-        1504894,
-        1510448,
-        1517689,
-        1428121,
-        1487202
+        988804,
+        989009,
+        989901,
+        991166,
+        995924,
+        988871,
+        996292
       ]
     },
     "match_nested_adt_cycles": {
-      "median_cycles": 111345,
-      "min_cycles": 110817,
-      "max_cycles": 112332,
+      "median_cycles": 77447,
+      "min_cycles": 75580,
+      "max_cycles": 80459,
       "samples": [
-        111232,
-        111056,
-        111465,
-        111345,
-        111715,
-        110817,
-        112332
+        78526,
+        75580,
+        80459,
+        77447,
+        77979,
+        76403,
+        75938
       ]
     },
     "destructure_struct_cycles": {
-      "median_cycles": 170824,
-      "min_cycles": 166873,
-      "max_cycles": 171135,
+      "median_cycles": 114482,
+      "min_cycles": 114371,
+      "max_cycles": 116031,
       "samples": [
-        171036,
-        171135,
-        170824,
-        170796,
-        170647,
-        166873,
-        171110
+        114489,
+        114456,
+        114371,
+        114482,
+        114473,
+        116031,
+        114520
       ]
     },
     "aggregate_match_cycles": {
-      "median_cycles": 170678,
-      "min_cycles": 168527,
-      "max_cycles": 172837,
+      "median_cycles": 116285,
+      "min_cycles": 116240,
+      "max_cycles": 128909,
       "samples": [
-        172553,
-        170930,
-        170178,
-        170678,
-        172837,
-        168527,
-        170584
+        116285,
+        128909,
+        116312,
+        116240,
+        116267,
+        116331,
+        116250
+      ]
+    },
+    "match_statement_cycles": {
+      "median_cycles": 986923,
+      "min_cycles": 986760,
+      "max_cycles": 1727387,
+      "samples": [
+        995115,
+        986861,
+        1727387,
+        986798,
+        986923,
+        996582,
+        986760
       ]
     }
   },
   "cycles_per_iteration": {
-    "switch_dense": 0.544,
-    "match_range_or": 3.0048,
-    "match_nested_adt": 0.5567,
-    "destructure_struct": 0.3416,
-    "aggregate_match": 0.3414
+    "switch_dense": 0.3836,
+    "match_range_or": 1.9798,
+    "match_nested_adt": 0.3872,
+    "destructure_struct": 0.229,
+    "aggregate_match": 0.2326,
+    "match_statement": 1.9738
   },
   "ratios": {
-    "range_vs_dense": 5.524,
-    "nested_vs_dense": 1.0235,
-    "destructure_vs_dense": 0.6281,
-    "aggregate_vs_dense": 0.6276
+    "range_vs_dense": 5.1617,
+    "nested_vs_dense": 1.0096,
+    "destructure_vs_dense": 0.597,
+    "aggregate_vs_dense": 0.6064,
+    "statement_vs_dense": 5.1462
   },
-  "checksum": 226021625000
+  "checksum": 226030734375
 }
