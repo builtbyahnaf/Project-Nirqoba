@@ -1,0 +1,33 @@
+module alpha;
+
+public struct Box<T> {
+    public T value;
+}
+
+public enum Maybe<T> {
+    Some(T),
+    None
+}
+
+public struct Pair<A, B> {
+    public A first;
+    public B second;
+}
+
+public type Boxed<T> = Box<T>;
+
+public Box<T> function wrap<T>(T value) {
+    return Box<T> { value: value };
+}
+
+public T function value_or<T>(Maybe<T> value, T fallback) {
+    switch (value) {
+        case Maybe.Some(v): { return v; }
+        case Maybe.None: { return fallback; }
+    }
+    return fallback;
+}
+
+public T function first_or<T>(readonly T[3]& values, T fallback) {
+    return values[0];
+}

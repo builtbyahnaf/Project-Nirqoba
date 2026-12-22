@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "5\n9\ndeep\nempty\n10\n4\n44\n"
+}

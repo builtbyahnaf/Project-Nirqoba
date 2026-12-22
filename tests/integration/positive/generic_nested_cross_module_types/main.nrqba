@@ -1,0 +1,46 @@
+import alpha;
+
+// Nested generic structs, a generic enum, a generic alias and a generic
+// function's reference parameter all come from an imported module. Pattern
+// matching on the imported generic enum works both inside the owning module and
+// at the caller's qualified `alpha.Maybe<T>.Variant` site.
+int function main() {
+    let alpha.Box<alpha.Box<int>> nested =
+        alpha.wrap<alpha.Box<int>>(alpha.wrap<int>(5));
+    print(nested.value.value);
+
+    let alpha.Boxed<int> aliased = alpha.wrap<int>(9);
+    print(aliased.value);
+
+    let alpha.Maybe<alpha.Box<string>> some =
+        alpha.Maybe<alpha.Box<string>>.Some(alpha.wrap<string>("deep"));
+    let alpha.Box<string> inner =
+        alpha.value_or<alpha.Box<string>>(some, alpha.wrap<string>("none"));
+    print(inner.value);
+
+    let alpha.Maybe<alpha.Box<string>> none =
+        alpha.Maybe<alpha.Box<string>>.None;
+    switch (none) {
+        case alpha.Maybe<alpha.Box<string>>.None: { print("empty"); }
+        case alpha.Maybe<alpha.Box<string>>.Some(v): { print(v.value); }
+    }
+
+    var alpha.Box<int>[3] boxes = [
+        alpha.wrap<int>(10),
+        alpha.wrap<int>(20),
+        alpha.wrap<int>(30)
+    ];
+    readonly alpha.Box<int>[3]& rb = boxes;
+    let alpha.Box<int> picked =
+        alpha.first_or<alpha.Box<int>>(rb, alpha.wrap<int>(0));
+    print(picked.value);
+
+    let alpha.Pair<int, alpha.Box<int>> pair =
+        alpha.Pair<int, alpha.Box<int>> {
+            first: 4,
+            second: alpha.wrap<int>(44)
+        };
+    print(pair.first);
+    print(pair.second.value);
+    return 0;
+}
