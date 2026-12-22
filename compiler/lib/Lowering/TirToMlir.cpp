@@ -7009,6 +7009,102 @@ class FunctionTranslator {
               if (is_fixed_param) abi_fixed_param_count = abi_parameter_types.size();
               continue;
             }
+#else
+            // System V AMD64 classifies aggregate arguments per eightbyte from
+            // their fields: any integer/pointer field in an eightbyte makes
+            // the whole eightbyte INTEGER, otherwise floats use SSE. A mixed
+            // `{int32, float}` is therefore one INTEGER eightbyte (one i64
+            // register), while LLVM's default aggregate lowering would split
+            // it across a general and an SSE register. Aggregates wider than
+            // 16 bytes are passed by pointer to a caller copy.
+            if (described && op.external_parameter_types[index].is_struct() &&
+                op.external_parameter_types[index].is_repr_c() &&
+                mlir::isa<mlir::LLVM::LLVMStructType>(args[index].getType())) {
+              const Type& struct_type = op.external_parameter_types[index];
+              const uint64_t bytes = type_size(struct_type);
+              const mlir::Type ptr = llvm_ptr_type(ctx_);
+              const mlir::Type i64 = builder_.getI64Type();
+              const mlir::Type f64 = builder_.getF64Type();
+              const mlir::Type slot_type = args[index].getType();
+              mlir::Value slot = alloca_at_entry(slot_type, loc);
+              if (!slot) {
+                diag_.error("NRQ4005", op.location,
+                            "internal: no entry block for a by-value struct argument");
+                return false;
+              }
+              builder_.create<mlir::LLVM::StoreOp>(loc, args[index], slot);
+              if (bytes > 16) {
+                abi_args.push_back(slot);
+                abi_parameter_types.push_back(ptr);
+                if (is_fixed_param) abi_fixed_param_count = abi_parameter_types.size();
+                continue;
+              }
+              // 0 = unused, 1 = SSE, 2 = INTEGER.
+              int eightbyte_class[2] = {0, 0};
+              bool memory_class = false;
+              std::function<void(const Type&, uint64_t)> classify =
+                  [&](const Type& field_type, uint64_t base) {
+                    if (memory_class) return;
+                    if (field_type.is_struct() || field_type.is_tuple()) {
+                      const AggregateLayout nested =
+                          describe_aggregate(field_type);
+                      for (const FieldLayout& field : nested.fields) {
+                        classify(field.type, base + field.offset);
+                      }
+                      return;
+                    }
+                    const uint64_t size = type_size(field_type);
+                    const uint64_t end = base + (size == 0 ? 1 : size);
+                    if (end > 16) {
+                      memory_class = true;
+                      return;
+                    }
+                    const bool sse = field_type.is_float() &&
+                                     (field_type.is_f32() || field_type.is_f64());
+                    const int cls = sse ? 1 : 2;
+                    const uint64_t first = base / 8;
+                    const uint64_t last = (end - 1) / 8;
+                    for (uint64_t word = first; word <= last && word < 2; ++word) {
+                      if (cls == 2 || eightbyte_class[word] == 2)
+                        eightbyte_class[word] = 2;
+                      else
+                        eightbyte_class[word] = 1;
+                    }
+                  };
+              classify(struct_type, 0);
+              if (memory_class) {
+                abi_args.push_back(slot);
+                abi_parameter_types.push_back(ptr);
+                if (is_fixed_param) abi_fixed_param_count = abi_parameter_types.size();
+                continue;
+              }
+              for (uint64_t word = 0; word < 2; ++word) {
+                if (eightbyte_class[word] == 0) continue;
+                mlir::Value address = slot;
+                if (word != 0) {
+                  mlir::Value offset = builder_.create<mlir::LLVM::ConstantOp>(
+                      loc, i64, builder_.getI64IntegerAttr(
+                                     static_cast<int64_t>(word * 8))).getResult();
+                  address = builder_.create<mlir::LLVM::GEPOp>(
+                      loc, ptr, builder_.getI8Type(), slot,
+                      mlir::ValueRange{offset}).getResult();
+                }
+                auto load = builder_.create<mlir::LLVM::LoadOp>(loc, i64, address);
+                load.setAlignment(1);
+                mlir::Value word_value = load.getResult();
+                if (eightbyte_class[word] == 1) {
+                  word_value = builder_.create<mlir::LLVM::BitcastOp>(
+                      loc, f64, word_value).getResult();
+                  abi_args.push_back(word_value);
+                  abi_parameter_types.push_back(f64);
+                } else {
+                  abi_args.push_back(word_value);
+                  abi_parameter_types.push_back(i64);
+                }
+              }
+              if (is_fixed_param) abi_fixed_param_count = abi_parameter_types.size();
+              continue;
+            }
 #endif
             mlir::Type target = described
                 ? tir_type_to_mlir(op.external_parameter_types[index], ctx_, builder_)
