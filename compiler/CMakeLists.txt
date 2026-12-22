@@ -201,3 +201,33 @@ target_link_libraries(nirqoba
 set_target_properties(nirqoba PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+
+# ---------------------------------------------------------------------------
+# Profile merge tool
+# ---------------------------------------------------------------------------
+# The pinned LLVM SDK ships the ProfileData libraries but not llvm-profdata's
+# executable. Build a small merge front end next to the compiler so PGO
+# round-trip tests and users can convert raw profiles with the same LLVM
+# revision that produced them.
+if(NOT WIN32)
+  add_executable(nirqoba_llvm_profdata tools/llvm-profdata/main.cpp)
+  set_property(TARGET nirqoba_llvm_profdata PROPERTY CXX_STANDARD 20)
+  set_property(TARGET nirqoba_llvm_profdata PROPERTY CXX_STANDARD_REQUIRED ON)
+  set_property(TARGET nirqoba_llvm_profdata PROPERTY POSITION_INDEPENDENT_CODE ON)
+  nirqoba_set_target_warnings(nirqoba_llvm_profdata)
+  target_link_libraries(nirqoba_llvm_profdata
+    PRIVATE
+      LLVMProfileData
+      LLVMSupport
+  )
+  if(DEFINED LLVM_SYSTEM_LIBS)
+    target_link_libraries(nirqoba_llvm_profdata PRIVATE ${LLVM_SYSTEM_LIBS})
+  else()
+    target_link_libraries(nirqoba_llvm_profdata PRIVATE
+      Threads::Threads ${CMAKE_DL_LIBS} m z)
+  endif()
+  set_target_properties(nirqoba_llvm_profdata PROPERTIES
+    OUTPUT_NAME "llvm-profdata"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+  )
+endif()

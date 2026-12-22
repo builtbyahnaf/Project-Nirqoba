@@ -206,8 +206,21 @@ string locate_profile_runtime_lib() {
 #endif
   const string archive_name = string("libclang_rt.profile-") + arch + ".a";
 
-  vector<fs::path> clang_roots;
+  // Prefer the runtime built alongside this compiler: it is compiled from the
+  // same compiler-rt revision as the LLVM SDK, so its raw profile format
+  // matches the instrumentation. A system clang runtime can be a different
+  // version and reject the counters, leaving default.profraw empty.
   const fs::path exe_dir = get_executable_dir();
+  for (const fs::path& bundled : {
+           exe_dir / ".." / "lib" / archive_name,
+           exe_dir / ".." / "runtime" / archive_name,
+           exe_dir / archive_name,
+       }) {
+    std::error_code ec;
+    if (fs::exists(bundled, ec)) return bundled.string();
+  }
+
+  vector<fs::path> clang_roots;
   clang_roots.push_back(exe_dir / ".." / ".." / "toolchain");
   clang_roots.push_back(exe_dir / ".." / "lib");
   clang_roots.push_back(fs::path("toolchain"));
