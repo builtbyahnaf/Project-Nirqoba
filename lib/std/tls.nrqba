@@ -259,7 +259,7 @@ public class TlsStream {
         if (max_bytes <= 0 || max_bytes > 2147483647) {
             return result.err(TlsError.InvalidConfiguration);
         }
-        var list.List<uint8> buffer = list.list_new<uint8>(max_bytes);
+        var list.List<uint8> buffer = list_new<uint8>(max_bytes);
         let result.Result<int, TlsError> read_result = tls_read_into(
             self.handle,
             &buffer,
