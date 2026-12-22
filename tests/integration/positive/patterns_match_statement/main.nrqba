@@ -1,0 +1,57 @@
+// A 'match' statement runs exactly one block arm in its own scope, needs no
+// value, and can leave an enclosing loop from inside an arm.
+struct Point {
+    int x;
+    int y;
+}
+
+enum Option<T> {
+    Some(T),
+    None
+}
+
+int function classify(Point p) {
+    var int score = 0;
+    match p {
+        Point { x: 0, y } => {
+            let int bonus = y * 2;
+            score = bonus + 1;
+        }
+        Point { x, y } if x == y => {
+            match Option<int>.Some(x) {
+                Option.Some(v) => { score = v * 10; }
+                Option.None => { score = 0; }
+            }
+        }
+        Point { x, y, .. } => {
+            var int k = x;
+            while (k > 0) { k = k - 1; }
+            score = x + y;
+        }
+    }
+    return score;
+}
+
+int function loop_break() {
+    var int i = 0;
+    var int hits = 0;
+    while (i < 10) {
+        i = i + 1;
+        match i {
+            1 | 2 => { hits = hits + 1; }
+            4 => { continue; }
+            6 => { break; }
+            _ => { }
+        }
+        hits = hits + 10;
+    }
+    return hits + i;
+}
+
+int function main() {
+    print(classify(Point { x: 0, y: 5 }));
+    print(classify(Point { x: 3, y: 3 }));
+    print(classify(Point { x: 2, y: 7 }));
+    print(loop_break());
+    return 0;
+}
