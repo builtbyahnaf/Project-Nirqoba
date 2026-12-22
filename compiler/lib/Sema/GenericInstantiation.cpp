@@ -619,6 +619,29 @@ StmtPtr clone_statement(const Stmt& source, const Substitution& substitution) {
           location, clone_expression(statement.subject(), substitution),
           clone_cases(statement.cases(), substitution));
     }
+    case Stmt::Kind::Match: {
+      const auto& statement = static_cast<const MatchStmt&>(source);
+      std::vector<MatchStmtArm> arms;
+      arms.reserve(statement.arms().size());
+      for (const MatchStmtArm& arm : statement.arms()) {
+        MatchStmtArm copy;
+        copy.pattern = arm.pattern
+                           ? clone_pattern(*arm.pattern, substitution)
+                           : nullptr;
+        copy.pattern_location = arm.pattern_location;
+        copy.guard = arm.guard
+                         ? clone_expression(*arm.guard, substitution)
+                         : nullptr;
+        copy.body = arm.body ? clone_block(*arm.body, substitution) : nullptr;
+        arms.push_back(std::move(copy));
+      }
+      auto copy = std::make_unique<MatchStmt>(
+          location, clone_expression(statement.subject(), substitution),
+          std::move(arms));
+      copy->set_consumes_adt_subject(statement.consumes_adt_subject());
+      copy->set_exhaustive(statement.exhaustive());
+      return copy;
+    }
     case Stmt::Kind::DoWhile: {
       const auto& loop = static_cast<const DoWhileStmt&>(source);
       return std::make_unique<DoWhileStmt>(
