@@ -989,9 +989,14 @@ Integration fixtures:
   traversal of targets and dependencies; schema violations and malformed TOML
   produce source-positioned diagnostics, and missing files produce classified
   I/O errors.
-- `tests/memory_model/std_toml_file_cleanup/` – repeated successful loads and
+- `tests/memory_model/std_toml_file_cleanup/` — repeated successful loads and
   every file-loading error path with `file.text_live_count()` returning to
   zero.
+- `tests/integration/positive/altair_manifest_foundation/` — Nirqoba-only
+  Altair configuration foundation: valid manifest with three targets and three
+  dependencies, lexical manifest-relative path resolution, value-validation
+  diagnostics for malformed manifests and missing-file I/O classification, with
+  no warnings or errors.
 - Module resolution fixtures: `tests/integration/projects/module_graph_dependencies/`
   (direct, transitive, diamond and repeated imports),
   `module_graph_missing_chain/` (missing transitive module with import chain),
@@ -1026,14 +1031,29 @@ Altair itself is not modified by this phase. Micro-Phase 19 enabled
 manifest-consumption through typed lookups, and Micro-Phase 20 adds canonical
 `tomlsupport` file loading (`load_file` / `load_file_with_depth`) that
 separates I/O from parse failures and preserves the explicit path and source
-position. A separate Altair loader can now read an `altair.toml` from disk,
-traverse it with required/optional typed lookups, iterate `[[target]]` and
-dependency entries, reject unexpected keys and print
-`path:line:column: message` diagnostics. The Nirqoba-only fixtures
-`std_toml_altair_typed` and `std_toml_file_altair` exercise package metadata,
-version, toolchain, source include/exclude directories, targets,
-dependencies/dev-dependencies and profiles. `examples/altair_toml_loader/` is
-a standalone Nirqoba-only example of a loader; it is not an Altair project
-model. Remaining outside this phase are Altair's own project model, dependency
-resolution, build graph, compiler invocation and the mapping from those typed
-values into Altair's diagnostics.
+position. Micro-Phase 21 audits the existing `tomlsupport`, filesystem, path,
+process and module APIs and adds the smallest useful Altair configuration
+foundation on top of them: a Nirqoba-only manifest loader with deterministic
+manifest-relative path resolution, value-validation diagnostics and multiple
+target/dependency traversal, using unqualified imported symbols.
+
+The new `tests/integration/positive/altair_manifest_foundation/` fixture loads
+a valid manifest with three targets and three dependencies (version-only,
+path-only with lexical resolution and `../std` normalization), prints resolved
+`entry_path` and dependency paths, and then reports value-validation diagnostics
+for an invalid manifest (unknown root key, version without a dot, invalid target
+kind, empty entry, dependency lacking both version and path) plus a missing-file
+I/O classification. `examples/altair_toml_loader/` computes
+`manifest_dir = dirname(manifest_path)` and resolves declared entry and
+dependency paths lexically against that directory without touching the
+filesystem. `path.join` remains qualified there because `string.join` is also
+imported.
+
+The Nirqoba-only fixtures `std_toml_altair_typed` and `std_toml_file_altair`
+continue to exercise package metadata, version, toolchain, source
+include/exclude directories, targets, dependencies/dev-dependencies and
+profiles. `examples/altair_toml_loader/` remains a standalone Nirqoba-only
+example of a loader; it is not an Altair project model. Remaining outside this
+phase are Altair's own project model, dependency resolution, build graph,
+compiler invocation and the mapping from those typed values into Altair's
+diagnostics.
