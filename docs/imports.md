@@ -3,9 +3,12 @@
 **Author:** Muhammad Tahmid Ahnaf (@builtbyahnaf)
 
 V2 Micro-Phase 4 adds unqualified name resolution for public exports of
-imported modules. Import resolution is a compiler feature: resolved references
-bind directly to the target declaration during semantic analysis. Generated code
-does not search modules at runtime and does not use string-based symbol lookup.
+imported modules, and V2 Micro-Phase 21 makes unqualified usage canonical:
+redundant `module.symbol` qualification is deprecated with a High-severity
+warning (`NRQ4001`). Import resolution is a compiler feature: resolved
+references bind directly to the target declaration during semantic analysis.
+Generated code does not search modules at runtime and does not use string-based
+symbol lookup.
 
 ## Basic Behavior
 
@@ -33,18 +36,22 @@ int function main() {
     let int total = add(BASE, 7);
     let Point p = Point { x: 1, y: 2 };
     print(total + p.x + p.y);
-    print(mathlib.add(1, 2)); // qualified access still works
     return 0;
 }
 ```
 
 `import module;` exposes the module's public types, functions, constants,
-classes, enums and other public declarations to compile-time name resolution in
-the importing module. Private declarations still require their own module and
-are not exposed.
+classes, enums, generic functions/types and other public declarations to
+compile-time name resolution in the importing module. Private declarations
+still require their own module and are not exposed. Multiple whole-module
+imports, nested/transitive dependencies and generic instantiations all resolve
+through the same declaration-binding path.
 
-Qualified access (`module.name`, `alias.name`) remains fully supported and is
-the explicit way to resolve an ambiguity.
+Qualified access (`module.name`, `alias.name`) remains supported and is the
+explicit way to resolve an ambiguity or reach a symbol that is not exported.
+When the public symbol is already available unqualified, writing the module
+prefix triggers the `NRQ4001` deprecation warning described below; the
+qualified form still compiles and runs unchanged.
 
 ## Name-Resolution Priority
 
@@ -124,9 +131,11 @@ The programmer resolves the ambiguity with qualified or aliased access.
 
 Unqualified resolution covers public:
 
-- functions and methods;
-- types, structs, classes and enums;
+- functions and methods, including generic functions;
+- types, structs, classes, enums, generic structs/types and type aliases;
 - constants;
+- enum variants and associated/static members through the unqualified type
+  name (`Mode.Slow`, `Counter.create`, `Maybe<int>.Some`);
 - namespaces/modules imported through qualified paths.
 
 Cross-module struct field types are resolved in their declaring module context,
@@ -135,6 +144,82 @@ are bound during semantic analysis to the canonical module declaration. No
 runtime module lookup or dynamic symbol search is added, so an imported function
 or type has no extra runtime module-lookup overhead compared with a directly
 referenced declaration.
+
+## Canonical Unqualified Usage (Micro-Phase 21)
+
+Unqualified names are the canonical spelling for public imports:
+
+```nrqoba
+import mathlib;
+
+int function main() {
+    let int total = add(BASE, 7);
+    print(add(total, 1));       // canonical unqualified public export
+    print(mathlib.add(1, 2));   // deprecated: NRQ4001, use add(1, 2)
+    return total;
+}
+```
+
+Redundant qualification is reported as `NRQ4001` (High) with the source
+location of the qualified root, a replacement suggestion and help text:
+
+```text
+main.nrqba:7:11: warning[NRQ4001]: module qualification 'mathlib.add' is unnecessary; 'add' is already available unqualified
+    print(mathlib.add(1, 2));
+          ^~~~~~~~~~~~
+  = help: remove the module prefix; qualification is only needed to disambiguate an unqualified name or reach a symbol that is not exported
+  = suggestion: add
+```
+
+Exact `NRQ4001` rules:
+
+- It requires a written qualified root bound to a module import (including an
+  `as` alias) in the current module.
+- The unqualified name must resolve to the same public declaration through the
+  normal unqualified priority order: current-module declaration, selective
+  import, then a unique whole-module export. Selective-only imports are not
+  flagged because the symbol is not available through a whole-module import.
+- It is not emitted when unqualified lookup would be ambiguous (`NRQ3042`),
+  shadowed by a local or current-module declaration, private, intercepted by a
+  builtin, or bound to a different module's declaration.
+- It covers calls (ordinary and generic), constants, struct literals, enum
+  variants, static calls and alias/struct constructors. Type annotations are not
+  flagged.
+- The warning is non-fatal and does not change program semantics. The
+  qualification remains valid and the program compiles and runs identically if
+  the warning is ignored or confirmed.
+
+## Multiple Imports and Canonical Migration
+
+```nrqoba
+import left;
+import right;
+import right.value;
+
+int function main() {
+    print(value());      // right.value: selective import wins
+    print(left.value()); // qualification required to disambiguate (no NRQ4001)
+    return 0;
+}
+```
+
+When two imported modules export the same public name, unqualified use reports
+`NRQ3042` and the programmer chooses with qualified or aliased access. That
+qualified access is legitimate and does not emit `NRQ4001`. Nested imports are
+resolved transitively for module discovery, but an import declaration remains
+scoped to the importing module: each module must import the module whose public
+export it references. Generic nested cross-module references are resolved in
+their declaring module context.
+
+The repository's standard library and examples were migrated to canonical
+unqualified usage in Micro-Phase 21 (619 redundant qualifications across
+`lib/std`, `lib/win32`, `lib/vulkan` and `examples`), and a compiler check of
+those roots reports zero `NRQ4001` warnings. `path.join` remains qualified in
+the Altair loader examples because `string.join` is also imported and the bare
+`join` would be genuinely ambiguous.
+
+See [warnings.md](warnings.md) for warning levels, filtering flags and the
+interactive High-warning confirmation policy.
 
 ## Scope and Visibility
 
@@ -177,6 +262,14 @@ Positive fixtures:
   multiple whole-module imports.
 - `import_unqualified_ambiguous_qualified_ok`: ambiguity avoided by qualified
   access.
+- `import_unqualified_multiple`: multiple whole-module imports resolve in
+  deterministic order.
+- `import_unqualified_nested`: nested/transitive module dependencies resolve
+  unqualified public exports through the declaring module.
+- `import_unqualified_generic_nested`: generic functions/types with nested
+  cross-module references resolve unqualified.
+- `warning_qualification_legitimate`: shadowing, selective priority and
+  ambiguity disambiguation keep legitimate qualification warning-free.
 
 Negative fixtures:
 
