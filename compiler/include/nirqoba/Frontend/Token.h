@@ -216,6 +216,9 @@ struct Token {
   std::string text;
   std::string string_value;
   long long integer_value = 0;
+  // True when an unsigned 64-bit literal exceeds INT64_MAX; kept so Sema can
+  // require an unsigned cast or negated INT64_MIN use instead of wrapping.
+  bool exceeds_signed_range = false;
   double float_value = 0.0;
   uint32_t char_value = 0;
   std::string suffix;

@@ -316,9 +316,9 @@ ExprPtr clone_expression(const Expr& source, const Substitution& substitution) {
   switch (source.kind()) {
     case Expr::Kind::IntegerLiteral: {
       const auto& literal = static_cast<const IntegerLiteralExpr&>(source);
-      return std::make_unique<IntegerLiteralExpr>(location, literal.value(),
-                                                  literal.suffix(),
-                                                  literal.is_null_pointer());
+      return std::make_unique<IntegerLiteralExpr>(
+          location, literal.value(), literal.suffix(), literal.is_null_pointer(),
+          literal.exceeds_signed_range());
     }
     case Expr::Kind::FloatLiteral: {
       const auto& literal = static_cast<const FloatLiteralExpr&>(source);

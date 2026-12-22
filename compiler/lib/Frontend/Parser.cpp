@@ -3985,7 +3985,8 @@ PatternPtr Parser::parse_pattern_literal() {
   switch (token.kind) {
     case TokenKind::IntegerLiteral:
       expression = make_unique<IntegerLiteralExpr>(
-          token.location, token.integer_value, token.suffix);
+          token.location, token.integer_value, token.suffix, /*null_pointer=*/false,
+          token.exceeds_signed_range);
       pattern->literal_kind = PatternLiteralKind::Integer;
       pattern->int_value = token.integer_value;
       break;
@@ -5742,8 +5743,9 @@ ExprPtr Parser::parse_primary() {
   switch (token.kind) {
     case TokenKind::IntegerLiteral:
       advance();
-      return make_unique<IntegerLiteralExpr>(token.location, token.integer_value,
-                                             token.suffix);
+      return make_unique<IntegerLiteralExpr>(
+          token.location, token.integer_value, token.suffix, /*null_pointer=*/false,
+          token.exceeds_signed_range);
     case TokenKind::FloatLiteral:
       advance();
       return make_unique<FloatLiteralExpr>(token.location, token.float_value, token.suffix);

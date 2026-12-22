@@ -3184,6 +3184,8 @@ For native Vulkan linking (`vulkan-1`), Nirqoba automatically appends `/LIBPATH:
 | `NRQ1009` | Lexer | Integer literal exceeds 64-bit signed range. | Reduce literal or split arithmetic. |
 | `NRQ1010` | Lexer | Invalid floating-point literal. | Ensure digits appear before/after `.` and after `e`/`E`. |
 | `NRQ1011` | Lexer | Unterminated character literal. | Close single-quoted literal `'x'`. |
+| `NRQ1013` | Lexer | Embedded NUL byte in a string literal. | Use a `char` literal for `'\0'` or avoid embedding NUL in text. |
+| `NRQ1014` | Lexer | Malformed numeric digit separator. | Keep `_` only between digits of the same numeric component. |
 | `NRQ2001` | Parser | Unexpected token in declaration/statement/expression. | Check Nirqoba syntax: return type before `function`, type before variable name, `register` before `let`/`var`. |
 | `NRQ2002` | Parser | Expected specific token (e.g., `;`, `}`, `)`). | Add missing delimiter or condition parentheses. |
 | `NRQ2003` | Parser | Unknown type name. | Import the defining module or use canonical type spelling (`int32`, `float`, `double`). |

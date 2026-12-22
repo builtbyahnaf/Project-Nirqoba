@@ -1019,6 +1019,11 @@ class TypeChecker {
   // Set while checking the operand of `&`, so creating a borrow does not also
   // report an ordinary overlapping read.
   bool checking_borrow_operand_ = false;
+  // Literal range context: an unsuffixed literal above INT64_MAX is accepted
+  // only as the direct operand of a uint64 cast or negated to INT64_MIN, and a
+  // signed suffix literal may reach max+1 only when directly negated.
+  bool casting_to_uint64_ = false;
+  bool negating_literal_ = false;
   // Borrows already claimed by earlier arguments of the call currently being
   // checked. This makes argument ordering obey the same exclusivity rule as
   // live lexical borrows.

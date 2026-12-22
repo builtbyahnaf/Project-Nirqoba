@@ -10410,15 +10410,56 @@ Type TypeChecker::check_expression(Expr& expr) {
   switch (expr.kind()) {
     case Expr::Kind::IntegerLiteral: {
       const auto& lit = static_cast<const IntegerLiteralExpr&>(expr);
-      if (lit.suffix() == "i8") type = Type::i8_type();
-      else if (lit.suffix() == "i16") type = Type::i16_type();
-      else if (lit.suffix() == "i32") type = Type::i32_type();
-      else if (lit.suffix() == "i64") type = Type::i64_type();
-      else if (lit.suffix() == "u8") type = Type::u8_type();
-      else if (lit.suffix() == "u16") type = Type::u16_type();
-      else if (lit.suffix() == "u32") type = Type::u32_type();
-      else if (lit.suffix() == "u64") type = Type::u64_type();
-      else type = Type::int_type();
+      const string& suffix = lit.suffix();
+      bool signed_literal = false;
+      bool has_suffix = true;
+      unsigned long long max_positive = 0;
+      if (suffix == "i8" || suffix == "int8") {
+        type = Type::i8_type(); signed_literal = true; max_positive = 127;
+      } else if (suffix == "i16" || suffix == "int16") {
+        type = Type::i16_type(); signed_literal = true; max_positive = 32767;
+      } else if (suffix == "i32" || suffix == "int32") {
+        type = Type::i32_type(); signed_literal = true; max_positive = 2147483647ULL;
+      } else if (suffix == "i64" || suffix == "int64") {
+        type = Type::i64_type(); signed_literal = true;
+        max_positive = 9223372036854775807ULL;
+      } else if (suffix == "u8" || suffix == "uint8") {
+        type = Type::u8_type(); max_positive = 255;
+      } else if (suffix == "u16" || suffix == "uint16") {
+        type = Type::u16_type(); max_positive = 65535;
+      } else if (suffix == "u32" || suffix == "uint32") {
+        type = Type::u32_type(); max_positive = 4294967295ULL;
+      } else if (suffix == "u64" || suffix == "uint64" || suffix == "uint") {
+        type = Type::u64_type(); max_positive = 18446744073709551615ULL;
+      } else {
+        type = Type::int_type();
+        has_suffix = false;
+      }
+      const unsigned long long raw = static_cast<unsigned long long>(lit.value());
+      bool in_range = true;
+      if (has_suffix) {
+        // A negated signed literal may name one past its positive maximum so
+        // that the minimum value (`-128i8`, `-9223372036854775808`) is valid.
+        const unsigned long long limit =
+            signed_literal && negating_literal_ && max_positive != ~0ULL
+                ? max_positive + 1
+                : max_positive;
+        in_range = raw <= limit;
+      } else if (lit.exceeds_signed_range()) {
+        // Above INT64_MAX only an explicit 64-bit unsigned cast or negation to
+        // INT64_MIN gives the bit pattern a defined meaning.
+        in_range = casting_to_uint64_ ||
+                   (negating_literal_ && raw == 9223372036854775808ULL);
+      }
+      if (!in_range) {
+        string literal_text = std::to_string(raw);
+        if (has_suffix) literal_text += suffix;
+        diagnostics_.error(
+            "NRQ1009", lit.location(),
+            "integer literal '" + literal_text +
+                "' is out of range for type '" + type.to_string() + "'");
+        type = Type::error();
+      }
       break;
     }
     case Expr::Kind::FloatLiteral: {
@@ -10548,9 +10589,13 @@ Type TypeChecker::check_expression(Expr& expr) {
     }
     case Expr::Kind::Cast: {
       auto& cast = static_cast<CastExpr&>(expr);
-      const Type op_type = check_expression(const_cast<Expr&>(cast.operand()));
       const Type target = resolve_aggregate_type(cast.target_type());
       cast.set_target_type(target);
+      const bool previous_uint64_cast = casting_to_uint64_;
+      casting_to_uint64_ =
+          target.is_unsigned_integer() && target.bit_width() == 64;
+      const Type op_type = check_expression(const_cast<Expr&>(cast.operand()));
+      casting_to_uint64_ = previous_uint64_cast;
       if (op_type.is_valid() && target.is_valid()) {
         bool valid_cast = false;
         if (op_type.is_numeric() && target.is_numeric()) valid_cast = true;
@@ -10813,7 +10858,12 @@ Type TypeChecker::check_expression(Expr& expr) {
       auto& unary = static_cast<UnaryExpr&>(expr);
       const bool previous_borrow_operand = checking_borrow_operand_;
       if (unary.op() == UnaryOp::AddressOf) checking_borrow_operand_ = true;
+      const bool previous_negating_literal = negating_literal_;
+      if (unary.op() == UnaryOp::Negate &&
+          unary.operand().kind() == Expr::Kind::IntegerLiteral)
+        negating_literal_ = true;
       const Type operand_type = check_expression(const_cast<Expr&>(unary.operand()));
+      negating_literal_ = previous_negating_literal;
       checking_borrow_operand_ = previous_borrow_operand;
       if (!operand_type.is_valid()) break;
 

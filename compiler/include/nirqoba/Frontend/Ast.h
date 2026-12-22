@@ -233,19 +233,23 @@ using PatternPtr = std::unique_ptr<Pattern>;
 class IntegerLiteralExpr : public Expr {
  public:
   IntegerLiteralExpr(SourceLocation location, long long value, std::string suffix = "",
-                     bool null_pointer = false)
+                     bool null_pointer = false, bool exceeds_signed_range = false)
       : Expr(Kind::IntegerLiteral, std::move(location)), value_(value),
-        suffix_(std::move(suffix)), null_pointer_(null_pointer) {}
+        suffix_(std::move(suffix)), null_pointer_(null_pointer),
+        exceeds_signed_range_(exceeds_signed_range) {}
   long long value() const { return value_; }
   const std::string& suffix() const { return suffix_; }
   // `nullptr` has no intrinsic type: the declaration or assignment that consumes
   // it supplies the pointer type, so the literal only carries the marker.
   bool is_null_pointer() const { return null_pointer_; }
+  // The source value was above INT64_MAX (but within UINT64_MAX).
+  bool exceeds_signed_range() const { return exceeds_signed_range_; }
 
  private:
   long long value_;
   std::string suffix_;
   bool null_pointer_ = false;
+  bool exceeds_signed_range_ = false;
 };
 
 class FloatLiteralExpr : public Expr {

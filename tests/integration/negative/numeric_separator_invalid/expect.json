@@ -1,1 +1,5 @@
-{`n  "mode": "build",`n  "expect_exit": 1,`n  "expect_stderr_contains": ["numeric separators must appear between digits"]`n}
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": ["NRQ1014", "numeric separators must appear between digits"]
+}

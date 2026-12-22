@@ -323,7 +323,8 @@ void Lexer::scan_number(Token& token, size_t start_offset) {
     if (!left || !right) bad_separator = true;
   }
   if (bad_separator) {
-    diagnostics_.error("NRQ1010", source_.location(start_offset, full_text.size()),
+    diagnostics_.error(diag::kInvalidNumericSeparator,
+                       source_.location(start_offset, full_text.size()),
                        "numeric separators must appear between digits");
   }
 
@@ -396,6 +397,8 @@ void Lexer::scan_number(Token& token, size_t start_offset) {
     return;
   }
   token.integer_value = static_cast<long long>(raw_val);
+  token.exceeds_signed_range =
+      raw_val > static_cast<unsigned long long>(numeric_limits<long long>::max());
 }
 
 void Lexer::scan_char(Token& token, size_t start_offset) {
@@ -530,7 +533,7 @@ void Lexer::scan_string(Token& token, size_t start_offset) {
     }
     if (c != '\\') {
       if (c == '\0') {
-        diagnostics_.error("NRQ1011", source_.location(offset_, 1),
+        diagnostics_.error(diag::kEmbeddedNul, source_.location(offset_, 1),
                            "string literals cannot contain an embedded NUL byte");
       }
       value.push_back(c);
@@ -551,7 +554,7 @@ void Lexer::scan_string(Token& token, size_t start_offset) {
       case '\\': value.push_back('\\'); break;
       case '"': value.push_back('"'); break;
       case '0':
-        diagnostics_.error("NRQ1011", source_.location(escape_offset, 2),
+        diagnostics_.error(diag::kEmbeddedNul, source_.location(escape_offset, 2),
                            "string literals cannot contain an embedded NUL byte");
         value.push_back('\0');
         break;
@@ -563,7 +566,7 @@ void Lexer::scan_string(Token& token, size_t start_offset) {
           offset_ += 2;
           value.push_back(static_cast<char>((hi << 4) | lo));
           if (hi == 0 && lo == 0) {
-            diagnostics_.error("NRQ1011", source_.location(escape_offset, 4),
+            diagnostics_.error(diag::kEmbeddedNul, source_.location(escape_offset, 4),
                                "string literals cannot contain an embedded NUL byte");
           }
         } else {
