@@ -1,0 +1,9 @@
+int function main() {
+    var char c = 'm';
+    print(match c {
+        'a'..='z' => 1,
+        'm' => 2,
+        _ => 3
+    });
+    return 0;
+}
