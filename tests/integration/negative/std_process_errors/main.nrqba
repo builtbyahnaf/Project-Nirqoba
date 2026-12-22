@@ -1,0 +1,269 @@
+// Negative process-contract fixture: invalid builder arguments, invalid stdio
+// modes, missing executable/working directory classification, output-file
+// launch failure, stdin misuse, and stream-reader validation.
+import env;
+import fs;
+import io;
+import list;
+import path;
+import process;
+import result;
+import string;
+
+int function child_mode(string mode) {
+    if (mode == "noop") {
+        return 0;
+    }
+    if (mode == "marker") {
+        if (!io.write_stdout("child-ran")) { return 3; }
+        return 0;
+    }
+    return 7;
+}
+
+int function main() {
+    {
+        let list.List<string_owned> arguments = env.args();
+        if (list.list_len<string_owned>(&arguments) > 0) {
+            return child_mode(string.at(&arguments, 0));
+        }
+    }
+
+    var bool ok = true;
+
+    // Invalid executable name.
+    let result.Result<process.Command, int> empty_made = process.Command.new("");
+    var bool empty_ok = false;
+    switch (empty_made) {
+        case Result.Ok(process.Command command): { empty_ok = false; }
+        case Result.Err(int code): { empty_ok = code == 87; }
+    }
+    print(empty_ok);
+    if (!empty_ok) { ok = false; }
+
+    var string_owned exe = "" + "";
+    let result.Result<string_owned, int> current = process.current_executable();
+    switch (current) {
+        case Result.Ok(string_owned value): { exe = "" + value; }
+        case Result.Err(int code): { ok = false; }
+    }
+
+    var bool builder_ok = true;
+    let result.Result<process.Command, int> made = process.Command.new(exe);
+    switch (made) {
+        case Result.Ok(process.Command command): {
+            if (!command.set_output_file(process.stream_stdin(), "x").is_err()) {
+                builder_ok = false;
+            }
+            if (!command.set_output_file(process.stream_stdout(), "").is_err()) {
+                builder_ok = false;
+            }
+            if (!command.set_stdio(process.stream_stdin(), process.stdio_stream()).is_err()) {
+                builder_ok = false;
+            }
+            if (!command.set_stdio(process.stream_stdout(), 4).is_err()) {
+                builder_ok = false;
+            }
+            if (!command.set_stdio(99, process.stdio_null()).is_err()) {
+                builder_ok = false;
+            }
+        }
+        case Result.Err(int code): { builder_ok = false; }
+    }
+    print(builder_ok);
+    if (!builder_ok) { ok = false; }
+
+    // Missing executable is classified as ProgramNotFound by run().
+    var bool missing_ok = false;
+    let result.Result<process.Command, int> missing_made =
+        process.Command.new("nrq_no_such_executable_phase18.exe");
+    switch (missing_made) {
+        case Result.Ok(process.Command command): {
+            let result.Result<process.Output, process.SpawnError> ran = command.run();
+            switch (ran) {
+                case Result.Ok(process.Output output): { missing_ok = false; }
+                case Result.Err(process.SpawnError error): {
+                    switch (error) {
+                        case SpawnError.ProgramNotFound: { missing_ok = true; }
+                        case SpawnError.PermissionDenied: { missing_ok = false; }
+                        case SpawnError.InvalidWorkingDirectory: { missing_ok = false; }
+                        case SpawnError.IoError(int code): { missing_ok = false; }
+                    }
+                }
+            }
+        }
+        case Result.Err(int code): { missing_ok = false; }
+    }
+    print(missing_ok);
+    if (!missing_ok) { ok = false; }
+
+    var bool invalid_cwd_ok = false;
+    let result.Result<process.Command, int> cwd_made = process.Command.new(exe);
+    switch (cwd_made) {
+        case Result.Ok(process.Command command): {
+            if (command.arg("noop").is_err()) { invalid_cwd_ok = false; }
+            let string_owned missing_dir = path.join("nrq_phase18_missing_directory_", "child");
+            if (command.working_directory(missing_dir).is_err()) {
+                invalid_cwd_ok = false;
+            }
+            let result.Result<process.Output, process.SpawnError> ran = command.run();
+            switch (ran) {
+                case Result.Ok(process.Output output): { invalid_cwd_ok = false; }
+                case Result.Err(process.SpawnError error): {
+                    switch (error) {
+                        case SpawnError.InvalidWorkingDirectory: { invalid_cwd_ok = true; }
+                        case SpawnError.ProgramNotFound: { invalid_cwd_ok = false; }
+                        case SpawnError.PermissionDenied: { invalid_cwd_ok = false; }
+                        case SpawnError.IoError(int code): { invalid_cwd_ok = false; }
+                    }
+                }
+            }
+        }
+        case Result.Err(int code): { invalid_cwd_ok = false; }
+    }
+    print(invalid_cwd_ok);
+    if (!invalid_cwd_ok) { ok = false; }
+
+    var bool temp_ok = true;
+    let result.Result<string_owned, int> temp = fs.create_temp_dir("nrq_proc_errors-");
+    switch (temp) {
+        case Result.Ok(string_owned root): {
+            // A relative parent path that does not exist makes output-file
+            // setup fail at spawn and must launch nothing.
+            let string_owned bad_out = path.join(root, "no-such-dir");
+            let string_owned bad_file = path.join(bad_out, "out.txt");
+            var bool file_fail_ok = false;
+            let result.Result<process.Command, int> file_made = process.Command.new(exe);
+            switch (file_made) {
+                case Result.Ok(process.Command command): {
+                    if (command.arg("marker").is_err()) { file_fail_ok = false; }
+                    command.set_stdio(process.stream_stdin(), process.stdio_null());
+                    command.set_stdio(process.stream_stderr(), process.stdio_null());
+                    if (command.redirect_stdout(bad_file).is_err()) {
+                        file_fail_ok = false;
+                    }
+                    let result.Result<process.Process, int> spawned = command.spawn();
+                    switch (spawned) {
+                        case Result.Ok(process.Process child): { file_fail_ok = false; }
+                        case Result.Err(int code): { file_fail_ok = code > 0; }
+                    }
+                }
+                case Result.Err(int code): { file_fail_ok = false; }
+            }
+            print(file_fail_ok);
+            if (!file_fail_ok) { ok = false; }
+
+            // stdin writes on a non-piped stdin fail with ERROR_INVALID_HANDLE.
+            var bool stdin_ok = false;
+            let result.Result<process.Command, int> null_made = process.Command.new(exe);
+            switch (null_made) {
+                case Result.Ok(process.Command command): {
+                    if (command.arg("noop").is_err()) { stdin_ok = false; }
+                    command.set_stdio(process.stream_stdin(), process.stdio_null());
+                    command.set_stdio(process.stream_stdout(), process.stdio_null());
+                    command.set_stdio(process.stream_stderr(), process.stdio_null());
+                    let result.Result<process.Process, int> spawned = command.spawn();
+                    switch (spawned) {
+                        case Result.Ok(process.Process child): {
+                            let bool write_failed = child.write_stdin_text("x").is_err();
+                            let result.Result<int, int> wrote = child.write_stdin_text("x");
+                            var bool code_is_6 = false;
+                            switch (wrote) {
+                                case Result.Ok(int count): { code_is_6 = false; }
+                                case Result.Err(int code): { code_is_6 = code == 6; }
+                            }
+                            let bool close_ok = child.close_stdin().is_ok();
+                            let bool waited = child.wait().is_ok();
+                            stdin_ok = write_failed && code_is_6 && close_ok && waited;
+                        }
+                        case Result.Err(int code): { stdin_ok = false; }
+                    }
+                }
+                case Result.Err(int code): { stdin_ok = false; }
+            }
+            print(stdin_ok);
+            if (!stdin_ok) { ok = false; }
+
+            // Reading a pipe stream that was not opened with stdio_stream()
+            // fails with ERROR_INVALID_HANDLE; mode-3 invalid arguments fail 87.
+            var bool read_mode_ok = false;
+            let result.Result<process.Command, int> pipe_made = process.Command.new(exe);
+            switch (pipe_made) {
+                case Result.Ok(process.Command command): {
+                    if (command.arg("noop").is_err()) { read_mode_ok = false; }
+                    command.set_stdio(process.stream_stdin(), process.stdio_null());
+                    command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+                    command.set_stdio(process.stream_stderr(), process.stdio_null());
+                    let result.Result<process.Process, int> spawned = command.spawn();
+                    switch (spawned) {
+                        case Result.Ok(process.Process child): {
+                            let result.Result<process.StreamChunk, int> wrong_mode =
+                                child.read_stdout_bytes(16, true);
+                            var bool wrong_mode_code = false;
+                            switch (wrong_mode) {
+                                case Result.Ok(process.StreamChunk chunk): {
+                                    wrong_mode_code = false;
+                                }
+                                case Result.Err(int code): { wrong_mode_code = code == 6; }
+                            }
+                            let bool waited = child.wait().is_ok();
+                            read_mode_ok = wrong_mode_code && waited;
+                        }
+                        case Result.Err(int code): { read_mode_ok = false; }
+                    }
+                }
+                case Result.Err(int code): { read_mode_ok = false; }
+            }
+            print(read_mode_ok);
+            if (!read_mode_ok) { ok = false; }
+
+            var bool stream_args_ok = false;
+            let result.Result<process.Command, int> stream_made = process.Command.new(exe);
+            switch (stream_made) {
+                case Result.Ok(process.Command command): {
+                    if (command.arg("noop").is_err()) { stream_args_ok = false; }
+                    command.set_stdio(process.stream_stdin(), process.stdio_null());
+                    command.set_stdio(process.stream_stdout(), process.stdio_stream());
+                    command.set_stdio(process.stream_stderr(), process.stdio_stream());
+                    let result.Result<process.Process, int> spawned = command.spawn();
+                    switch (spawned) {
+                        case Result.Ok(process.Process child): {
+                            let result.Result<process.StreamChunk, int> bad_stream =
+                                child.read_stream_bytes(99, 16, true);
+                            let result.Result<process.StreamChunk, int> bad_size =
+                                child.read_stdout_bytes(0, true);
+                            var bool both_87 = false;
+                            var bool first_87 = false;
+                            var bool second_87 = false;
+                            switch (bad_stream) {
+                                case Result.Ok(process.StreamChunk chunk): { first_87 = false; }
+                                case Result.Err(int code): { first_87 = code == 87; }
+                            }
+                            switch (bad_size) {
+                                case Result.Ok(process.StreamChunk chunk): { second_87 = false; }
+                                case Result.Err(int code): { second_87 = code == 87; }
+                            }
+                            both_87 = first_87 && second_87;
+                            let bool waited = child.wait().is_ok();
+                            stream_args_ok = both_87 && waited;
+                        }
+                        case Result.Err(int code): { stream_args_ok = false; }
+                    }
+                }
+                case Result.Err(int code): { stream_args_ok = false; }
+            }
+            print(stream_args_ok);
+            if (!stream_args_ok) { ok = false; }
+
+            if (fs.remove_dir_all(root).is_err()) { temp_ok = false; }
+            if (fs.exists(root)) { temp_ok = false; }
+        }
+        case Result.Err(int code): { temp_ok = false; }
+    }
+    print(temp_ok);
+    if (!temp_ok) { ok = false; }
+
+    print(ok);
+    print("std_process_errors_ok");
+    return 0;
+}
