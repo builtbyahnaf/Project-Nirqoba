@@ -5700,6 +5700,168 @@ void TirBuilder::lower_match_statement(const MatchStmt& match,
   function.add_operation(std::move(exit));
 }
 
+tir::Value TirBuilder::lower_propagate(const PropagateExpr& propagate,
+                                        tir::Function& function) {
+  if (current_function_ == nullptr) return tir::Value{};
+  const Type boxed = propagate.operand().type();
+  const Type enclosing = current_function_->return_type();
+  const bool from_result = boxed.is_result();
+  const bool from_option = boxed.is_option();
+  if ((from_result && !enclosing.is_result()) ||
+      (from_option && !enclosing.is_option()))
+    return tir::Value{};
+
+  const tir::Value result =
+      lower_expression(propagate.operand(), function);
+  if (!result.is_valid()) return tir::Value{};
+  // The binding is consumed by the propagation: on both paths its bits leave
+  // for the caller, so its own scope teardown stands down.
+  if (propagate.operand().kind() == Expr::Kind::Name)
+    suppress_automatic_cleanup(lookup_slot(
+        static_cast<const NameExpr&>(propagate.operand()).name()));
+
+  const int ok_tag = from_result ? result_variant_tag(boxed, "Ok", 0)
+                                 : result_variant_tag(boxed, "Some", 0);
+  const int failure_tag = from_result ? result_variant_tag(boxed, "Err", 1)
+                                      : result_variant_tag(boxed, "None", 1);
+
+  const tir::Value observed = function.allocate_value(Type::i32_type());
+  tir::Op tag_op;
+  tag_op.kind = tir::OpKind::AdtTag;
+  tag_op.location = propagate.location();
+  tag_op.operand = result;
+  tag_op.result = observed;
+  function.add_operation(std::move(tag_op));
+
+  tir::Value expected_ok = function.allocate_value(Type::i32_type());
+  tir::Op ok_constant;
+  ok_constant.kind = tir::OpKind::ConstantInt;
+  ok_constant.location = propagate.location();
+  ok_constant.integer_value = ok_tag;
+  ok_constant.result = expected_ok;
+  function.add_operation(std::move(ok_constant));
+
+  tir::Value matches = function.allocate_value(Type::bool_type());
+  tir::Op compare;
+  compare.kind = tir::OpKind::Binary;
+  compare.location = propagate.location();
+  compare.binary_op = tir::BinaryOp::Equal;
+  compare.lhs = observed;
+  compare.rhs = expected_ok;
+  compare.result = matches;
+  function.add_operation(std::move(compare));
+
+  const int ok_label = function.allocate_label();
+  const int failure_label = function.allocate_label();
+  tir::Op branch;
+  branch.kind = tir::OpKind::BranchCond;
+  branch.location = propagate.location();
+  branch.operand = matches;
+  branch.true_label = ok_label;
+  branch.false_label = failure_label;
+  function.add_operation(std::move(branch));
+
+  tir::Op failure;
+  failure.kind = tir::OpKind::Label;
+  failure.label_id = failure_label;
+  function.add_operation(std::move(failure));
+
+  // Propagating is a return: every defer, automatic cleanup, user Drop,
+  // field release and CDMM region exit in the frame runs before control leaves.
+  emit_deferred_from(0, function);
+
+  tir::Value out = function.allocate_value(enclosing);
+  if (from_result) {
+    tir::Value extracted =
+        function.allocate_value(boxed.result_error_type());
+    tir::Op project_error;
+    project_error.kind = tir::OpKind::AdtProject;
+    project_error.location = propagate.location();
+    project_error.operand = result;
+    project_error.integer_value = failure_tag;
+    project_error.field_index = 0;
+    project_error.result = extracted;
+    function.add_operation(std::move(project_error));
+
+    if (propagate.has_conversion_symbol()) {
+      // An `Into<T>` method takes the implicit receiver by address, so spill
+      // the projected error to a slot and pass that slot's address.
+      tir::Value spill = function.allocate_value(extracted.type);
+      tir::Op alloca_op;
+      alloca_op.kind = tir::OpKind::Alloca;
+      alloca_op.location = propagate.location();
+      alloca_op.result = spill;
+      alloca_op.slot_name = "$propagate_error";
+      function.add_operation(std::move(alloca_op));
+      tir::Op store;
+      store.kind = tir::OpKind::Store;
+      store.location = propagate.location();
+      store.lhs = spill;
+      store.operand = extracted;
+      store.result = spill;
+      function.add_operation(std::move(store));
+      tir::Value address =
+          function.allocate_value(Type::pointer_type(extracted.type));
+      tir::Op address_op;
+      address_op.kind = tir::OpKind::AddressOf;
+      address_op.location = propagate.location();
+      address_op.operand = spill;
+      address_op.result = address;
+      function.add_operation(std::move(address_op));
+      tir::Value converted =
+          function.allocate_value(enclosing.result_error_type());
+      tir::Op conversion;
+      conversion.kind = tir::OpKind::Call;
+      conversion.location = propagate.location();
+      conversion.callee = propagate.conversion_symbol();
+      conversion.arguments = {address};
+      conversion.result = converted;
+      function.add_operation(std::move(conversion));
+      extracted = converted;
+    }
+
+    tir::Op construct;
+    construct.kind = tir::OpKind::AdtConstruct;
+    construct.location = propagate.location();
+    construct.integer_value = result_variant_tag(enclosing, "Err", 1);
+    construct.aggregate_elements = {extracted};
+    construct.result = out;
+    function.add_operation(std::move(construct));
+  } else {
+    // Option absence carries no payload: the return value is `None`.
+    tir::Op construct;
+    construct.kind = tir::OpKind::AdtConstruct;
+    construct.location = propagate.location();
+    construct.integer_value = result_variant_tag(enclosing, "None", 1);
+    construct.result = out;
+    function.add_operation(std::move(construct));
+  }
+
+  tir::Op leave;
+  leave.kind = tir::OpKind::Return;
+  leave.location = propagate.location();
+  leave.operand = out;
+  function.add_operation(std::move(leave));
+
+  tir::Op resume;
+  resume.kind = tir::OpKind::Label;
+  resume.label_id = ok_label;
+  function.add_operation(std::move(resume));
+
+  const Type value_type = from_result ? boxed.result_value_type()
+                                      : boxed.option_value_type();
+  tir::Value payload = function.allocate_value(value_type);
+  tir::Op project_payload;
+  project_payload.kind = tir::OpKind::AdtProject;
+  project_payload.location = propagate.location();
+  project_payload.operand = result;
+  project_payload.integer_value = ok_tag;
+  project_payload.field_index = 0;
+  project_payload.result = payload;
+  function.add_operation(std::move(project_payload));
+  return payload;
+}
+
 tir::Value TirBuilder::lower_attempt(const AttemptExpr& attempt,
                                      tir::Function& function) {
   if (attempt.form() == AttemptForm::Grouped)
@@ -6327,6 +6489,9 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
     }
     case Expr::Kind::Match:
       return lower_match(static_cast<const MatchExpr&>(expr), function);
+    case Expr::Kind::Propagate:
+      return lower_propagate(static_cast<const PropagateExpr&>(expr),
+                             function);
     case Expr::Kind::Attempt:
       return lower_attempt(static_cast<const AttemptExpr&>(expr), function);
     case Expr::Kind::Is: {

@@ -161,6 +161,8 @@ class TirBuilder {
   // its reference so patterns test the referred value without consuming it.
   tir::Value load_pattern_subject(const Expr& subject, Type& subject_type,
                                   tir::Function& function);
+  tir::Value lower_propagate(const PropagateExpr& propagate,
+                             tir::Function& function);
   tir::Value lower_attempt(const AttemptExpr& attempt, tir::Function& function);
   tir::Value lower_attempt_bubble(const AttemptExpr& attempt,
                                   tir::Function& function);
