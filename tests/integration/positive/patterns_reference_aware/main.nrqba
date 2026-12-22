@@ -1,0 +1,53 @@
+// A readonly reference pattern reads the referent without taking ownership.
+// Scalar, array and enum bindings are borrowed; later mutation of the source is
+// visible through the reference, and the source stays usable after each match.
+struct Point {
+    int x;
+    int y;
+}
+
+enum Option<T> {
+    Some(T),
+    None
+}
+
+int function read_opt(readonly Option<int>& o) {
+    return match o {
+        Option.Some(v) => v + 100,
+        Option.None => 0
+    };
+}
+
+int function main() {
+    var Point p = Point { x: 3, y: 4 };
+    readonly Point& view = p;
+    print(match view { Point { x, y } => x + y });
+    print(match view { Point { x: 3, y } => y, Point { .. } => 0 });
+    switch (view) {
+        case Point { x: 3, y }: { print(y); }
+        case Point { .. }: { print(0); }
+    }
+    let Point { x, y } = view;
+    print(x * 10 + y);
+
+    var int[3] a = [7, 8, 9];
+    readonly int[3]& ra = a;
+    print(match ra { [7, b, c] => b * 10 + c, _ => 0 });
+    let [first, rest2, last] = ra;
+    print(first + rest2 + last);
+
+    var Option<int> o = Option.Some(5);
+    readonly Option<int>& ro = o;
+    print(match ro { Option.Some(v) => v + 10, Option.None => 0 });
+    if (ro is Option.Some(int w)) { print(w + 20); }
+    switch (ro) {
+        case Option.Some(v): { print(v + 30); }
+        case Option.None: { print(0); }
+    }
+    print(read_opt(&o));
+
+    p.x = 10;
+    print(match view { Point { x, y } => x + y });
+    print(match o { Option.Some(v) => v, Option.None => 0 });
+    return 0;
+}
