@@ -261,12 +261,21 @@ bool function is_reserved_device_component(borrow ptr list.List<uint8> component
         return false;
     }
     var sb = string_builder.new();
-    var int i = 0;
-    while (i < n) {
-        let int code = list_get<uint8>(component, i) as int;
-        if (code == 46) {
+    var int stem_end = n;
+    var int dot = 0;
+    while (dot < n) {
+        if (list_get<uint8>(component, dot) == (46 as uint8)) {
+            stem_end = dot;
             break;
         }
+        dot = dot + 1;
+    }
+    while (stem_end > 0 && list_get<uint8>(component, stem_end - 1) == (32 as uint8)) {
+        stem_end = stem_end - 1;
+    }
+    var int i = 0;
+    while (i < stem_end) {
+        let int code = list_get<uint8>(component, i) as int;
         append_byte(sb, ascii_lower_code(code));
         i = i + 1;
     }
@@ -587,13 +596,16 @@ result.Result<ParsedArchive, int> function parse_zip_bytes(
         if (disk_start != (0 as uint32)) {
             return result.err(ERR_UNSUPPORTED);
         }
-        if (name_len == (0 as uint32) || has_zero_byte(data, cursor + 46, name_len as int64)) {
-            return result.err(ERR_MALFORMED);
-        }
-        let int64 next = cursor + 46 + (name_len as int64) + (extra_len as int64) + (comment_len as int64);
-        if (next > cd_end) {
+        let int64 variable_start = cursor + 46;
+        let int64 remaining = cd_end - variable_start;
+        let int64 variable_len = (name_len as int64) + (extra_len as int64) + (comment_len as int64);
+        if (remaining < 0 || variable_len > remaining) {
             return result.err(ERR_TRUNCATED);
         }
+        if (name_len == (0 as uint32) || has_zero_byte(data, variable_start, name_len as int64)) {
+            return result.err(ERR_MALFORMED);
+        }
+        let int64 next = variable_start + variable_len;
         let string_owned name = bytes_to_string(data, cursor + 46, name_len as int64);
         if (!valid_utf8(name)) {
             return result.err(ERR_MALFORMED);
@@ -795,6 +807,28 @@ string_owned function join_prefix_name(string prefix, string base_name) {
     return string_builder.build(sb);
 }
 
+// Validates the UTF-8 of a NUL-terminated (or full-width) tar text field
+// without changing the caller's ownership path. Returns 0 when the field is
+// valid, ERR_MALFORMED otherwise.
+int function validate_tar_text_field(
+    borrow ptr list.List<uint8> data,
+    int64 start,
+    int64 width
+) {
+    var int64 length = 0;
+    while (length < width && (*data).items[start + length] != (0 as uint8)) {
+        length = length + 1;
+    }
+    if (length == 0) {
+        return 0;
+    }
+    let string_owned text = bytes_to_string(data, start, length);
+    if (!valid_utf8(text)) {
+        return ERR_MALFORMED;
+    }
+    return 0;
+}
+
 string_owned function tar_prefix_field(
     borrow ptr list.List<uint8> data,
     int64 position
@@ -876,6 +910,22 @@ result.Result<ParsedArchive, int> function parse_tar_bytes(
         switch (mtime_field) {
             case Result.Ok(int64 value): { mtime = value; }
             case Result.Err(int code): { return result.err(code); }
+        }
+        let int name_check = validate_tar_text_field(data, position, 100);
+        if (name_check != 0) {
+            return result.err(name_check);
+        }
+        let bool ustar_magic =
+            (*data).items[position + 257] == (117 as uint8) &&
+            (*data).items[position + 258] == (115 as uint8) &&
+            (*data).items[position + 259] == (116 as uint8) &&
+            (*data).items[position + 260] == (97 as uint8) &&
+            (*data).items[position + 261] == (114 as uint8);
+        if (ustar_magic) {
+            let int prefix_check = validate_tar_text_field(data, position + 345, 155);
+            if (prefix_check != 0) {
+                return result.err(prefix_check);
+            }
         }
         let result.Result<string_owned, int> name_field =
             read_tar_text_field(data, position, 100);
