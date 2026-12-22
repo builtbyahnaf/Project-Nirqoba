@@ -140,6 +140,12 @@ inline constexpr const char* kClosureCaptureMode = "NRQ3043";
 // A closure whose capture depends on storage that dies with the defining
 // scope cannot be returned, stored in an aggregate, or passed across a call.
 inline constexpr const char* kClosureCaptureEscape = "NRQ3044";
+// The checked AST is nested past the semantic recursion bound. The parser
+// normally stops first; this guards ASTs produced by desugaring or generic
+// instantiation from exhausting the checker's stack.
+inline constexpr const char* kSemanticNestingLimit = "NRQ3045";
+// The verified AST is nested past the TIR builder's recursion bound.
+inline constexpr const char* kLoweringNestingLimit = "NRQ3046";
 // High: `module.symbol` qualifies a public symbol that is already reachable
 // without qualification in this module through a whole-module import.
 inline constexpr const char* kRedundantModuleQualification = "NRQ4001";

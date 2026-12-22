@@ -76,6 +76,42 @@ class TirBuilder {
 
   void lower_function(const FunctionDecl& function, const std::string& symbol,
                       tir::Module& module);
+  // Recursion bounds for nested statements and expressions. The parser keeps
+  // source under its own lower limit, so this is a backstop against generated
+  // trees exhausting the builder's stack. Expression lowering has much larger
+  // stack frames than block/statement dispatch.
+  static constexpr int kMaxLowerStatementDepth = 256;
+  static constexpr int kMaxLowerExpressionDepth = 64;
+  int lower_statement_depth_ = 0;
+  int lower_expression_depth_ = 0;
+  bool lower_statement_depth_reported_ = false;
+  bool lower_expression_depth_reported_ = false;
+  void report_lower_statement_depth_limit(SourceLocation location);
+  void report_lower_expression_depth_limit(SourceLocation location);
+  class LowerStatementDepthGuard {
+   public:
+    explicit LowerStatementDepthGuard(TirBuilder& builder) : builder_(builder) {
+      ++builder_.lower_statement_depth_;
+    }
+    ~LowerStatementDepthGuard() { --builder_.lower_statement_depth_; }
+    LowerStatementDepthGuard(const LowerStatementDepthGuard&) = delete;
+    LowerStatementDepthGuard& operator=(const LowerStatementDepthGuard&) = delete;
+
+   private:
+    TirBuilder& builder_;
+  };
+  class LowerExpressionDepthGuard {
+   public:
+    explicit LowerExpressionDepthGuard(TirBuilder& builder) : builder_(builder) {
+      ++builder_.lower_expression_depth_;
+    }
+    ~LowerExpressionDepthGuard() { --builder_.lower_expression_depth_; }
+    LowerExpressionDepthGuard(const LowerExpressionDepthGuard&) = delete;
+    LowerExpressionDepthGuard& operator=(const LowerExpressionDepthGuard&) = delete;
+
+   private:
+    TirBuilder& builder_;
+  };
   void lower_block(const BlockStmt& block, tir::Function& function);
   void lower_statement(const Stmt& statement, tir::Function& function);
   // Emits the pending cleanups of every scope deeper than `scope_depth`. A return

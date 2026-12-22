@@ -781,7 +781,30 @@ static bool contains_shared_pointer(const Type& type) {
   return contains_shared_pointer_impl(type, active);
 }
 
+void TirBuilder::report_lower_statement_depth_limit(SourceLocation location) {
+  if (lower_statement_depth_reported_) return;
+  lower_statement_depth_reported_ = true;
+  diagnostics_.error(
+      diag::kLoweringNestingLimit, location,
+      "source nesting is deeper than TIR lowering supports (" +
+          std::to_string(kMaxLowerStatementDepth) + " statement levels)");
+}
+
+void TirBuilder::report_lower_expression_depth_limit(SourceLocation location) {
+  if (lower_expression_depth_reported_) return;
+  lower_expression_depth_reported_ = true;
+  diagnostics_.error(
+      diag::kLoweringNestingLimit, location,
+      "expression nesting is deeper than TIR lowering supports (" +
+          std::to_string(kMaxLowerExpressionDepth) + " levels)");
+}
+
 void TirBuilder::lower_block(const BlockStmt& block, tir::Function& function) {
+  if (lower_statement_depth_ >= kMaxLowerStatementDepth) {
+    report_lower_statement_depth_limit(block.location());
+    return;
+  }
+  LowerStatementDepthGuard depth_guard(*this);
   tir::Function::LocationScope block_loc(function, block.location());
   push_scope();
   borrow_scopes_.emplace_back();
@@ -2624,6 +2647,11 @@ void TirBuilder::track_assignment_cleanup(const tir::Value& slot,
 }
 
 void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function) {
+  if (lower_statement_depth_ >= kMaxLowerStatementDepth) {
+    report_lower_statement_depth_limit(statement.location());
+    return;
+  }
+  LowerStatementDepthGuard depth_guard(*this);
   tir::Function::LocationScope stmt_loc(function, statement.location());
   switch (statement.kind()) {
     case Stmt::Kind::Block:
@@ -6303,6 +6331,11 @@ tir::Value TirBuilder::lower_folded_constant(const FoldedConstant& fc,
 }
 
 tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& function) {
+  if (lower_expression_depth_ >= kMaxLowerExpressionDepth) {
+    report_lower_expression_depth_limit(expr.location());
+    return tir::Value{};
+  }
+  LowerExpressionDepthGuard depth_guard(*this);
   tir::Function::LocationScope expr_loc(function, expr.location());
   switch (expr.kind()) {
     case Expr::Kind::IntegerLiteral: {

@@ -3465,7 +3465,30 @@ void TypeChecker::check_function(FunctionDecl& function) {
   // `guard` restores the caller's state here, including on an early return.
 }
 
+void TypeChecker::report_statement_depth_limit(SourceLocation location) {
+  if (check_statement_depth_reported_) return;
+  check_statement_depth_reported_ = true;
+  diagnostics_.error(
+      diag::kSemanticNestingLimit, location,
+      "source nesting is deeper than semantic analysis supports (" +
+          std::to_string(kMaxCheckStatementDepth) + " statement levels)");
+}
+
+void TypeChecker::report_expression_depth_limit(SourceLocation location) {
+  if (check_expression_depth_reported_) return;
+  check_expression_depth_reported_ = true;
+  diagnostics_.error(
+      diag::kSemanticNestingLimit, location,
+      "expression nesting is deeper than semantic analysis supports (" +
+          std::to_string(kMaxCheckExpressionDepth) + " levels)");
+}
+
 void TypeChecker::check_block(BlockStmt& block) {
+  if (check_statement_depth_ >= kMaxCheckStatementDepth) {
+    report_statement_depth_limit(block.location());
+    return;
+  }
+  CheckStatementDepthGuard depth_guard(*this);
   check_jump_initializations(block);
   symbols_.push_scope();
   deferred_calls_.emplace_back();
@@ -3496,6 +3519,11 @@ void TypeChecker::check_block(BlockStmt& block) {
 }
 
 void TypeChecker::check_statement(Stmt& statement) {
+  if (check_statement_depth_ >= kMaxCheckStatementDepth) {
+    report_statement_depth_limit(statement.location());
+    return;
+  }
+  CheckStatementDepthGuard depth_guard(*this);
   switch (statement.kind()) {
     case Stmt::Kind::Resolve: {
       auto& resolve = static_cast<ResolveStmt&>(statement);
@@ -10404,6 +10432,11 @@ Type TypeChecker::check_propagate(PropagateExpr& expr) {
 }
 
 Type TypeChecker::check_expression(Expr& expr) {
+  if (check_expression_depth_ >= kMaxCheckExpressionDepth) {
+    report_expression_depth_limit(expr.location());
+    return Type::error();
+  }
+  CheckExpressionDepthGuard depth_guard(*this);
   record_parameter_use(expr, checking_lvalue_ ? BorrowEffectWrite
                                               : BorrowEffectRead);
   Type type = Type::error();

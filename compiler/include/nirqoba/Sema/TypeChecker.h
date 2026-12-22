@@ -1019,6 +1019,42 @@ class TypeChecker {
   // Set while checking the operand of `&`, so creating a borrow does not also
   // report an ordinary overlapping read.
   bool checking_borrow_operand_ = false;
+  // Recursion bounds for statements and expressions. Deep source is rejected
+  // by the parser first; generated or desugared trees are stopped here instead
+  // of exhausting the checker's stack. Expression checking uses a much larger
+  // per-frame stack than block/statement dispatch, so its bound is tighter.
+  static constexpr int kMaxCheckStatementDepth = 256;
+  static constexpr int kMaxCheckExpressionDepth = 64;
+  int check_statement_depth_ = 0;
+  int check_expression_depth_ = 0;
+  bool check_statement_depth_reported_ = false;
+  bool check_expression_depth_reported_ = false;
+  void report_statement_depth_limit(SourceLocation location);
+  void report_expression_depth_limit(SourceLocation location);
+  class CheckStatementDepthGuard {
+   public:
+    explicit CheckStatementDepthGuard(TypeChecker& checker) : checker_(checker) {
+      ++checker_.check_statement_depth_;
+    }
+    ~CheckStatementDepthGuard() { --checker_.check_statement_depth_; }
+    CheckStatementDepthGuard(const CheckStatementDepthGuard&) = delete;
+    CheckStatementDepthGuard& operator=(const CheckStatementDepthGuard&) = delete;
+
+   private:
+    TypeChecker& checker_;
+  };
+  class CheckExpressionDepthGuard {
+   public:
+    explicit CheckExpressionDepthGuard(TypeChecker& checker) : checker_(checker) {
+      ++checker_.check_expression_depth_;
+    }
+    ~CheckExpressionDepthGuard() { --checker_.check_expression_depth_; }
+    CheckExpressionDepthGuard(const CheckExpressionDepthGuard&) = delete;
+    CheckExpressionDepthGuard& operator=(const CheckExpressionDepthGuard&) = delete;
+
+   private:
+    TypeChecker& checker_;
+  };
   // Literal range context: an unsuffixed literal above INT64_MAX is accepted
   // only as the direct operand of a uint64 cast or negated to INT64_MIN, and a
   // signed suffix literal may reach max+1 only when directly negated.

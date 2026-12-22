@@ -119,6 +119,12 @@ target_compile_definitions(nirqoba_unit_tests
   PRIVATE NIRQOBA_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 
+if(MSVC)
+  # Parser deep-nesting tests exercise the same recursive-descent stack budget
+  # as the compiler executable.
+  target_link_options(nirqoba_unit_tests PRIVATE "/STACK:33554432")
+endif()
+
 target_link_libraries(nirqoba_unit_tests
   PRIVATE
     nirqoba_compiler_lib

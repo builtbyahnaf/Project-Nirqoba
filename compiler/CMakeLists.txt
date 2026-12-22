@@ -197,6 +197,14 @@ target_link_libraries(nirqoba
     nirqoba_runtime
 )
 
+# Recursive descent and the later AST walks keep hundreds of frames live while
+# checking deeply nested source. Reserve a larger Windows stack so the parser,
+# Sema and TIR bounds report diagnostics instead of overflowing the default
+# 1 MB stack. The other hosts use the platform default and the same bounds.
+if(MSVC)
+  target_link_options(nirqoba PRIVATE "/STACK:33554432")
+endif()
+
 # Place the binary in build/<preset>/bin/ so scripts can find it predictably.
 set_target_properties(nirqoba PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"

@@ -1,0 +1,8 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "NRQ3045",
+    "expression nesting is deeper than semantic analysis supports"
+  ]
+}
