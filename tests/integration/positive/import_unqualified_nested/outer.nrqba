@@ -1,0 +1,15 @@
+module outer;
+
+import dep;
+
+public struct Wrapper {
+    public Item item;
+}
+
+public int function compute(int value) {
+    return increase(value) + 10;
+}
+
+public Wrapper function make_wrapper(int value) {
+    return Wrapper { item: Item { value: value } };
+}

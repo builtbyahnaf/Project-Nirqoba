@@ -1,0 +1,8 @@
+import outer;
+
+int function main() {
+    print(compute(4));
+    let Wrapper wrapper = make_wrapper(7);
+    print(wrapper.item.value);
+    return 0;
+}

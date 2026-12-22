@@ -1,0 +1,9 @@
+module dep;
+
+public struct Item {
+    public int value;
+}
+
+public int function increase(int value) {
+    return value + 1;
+}
