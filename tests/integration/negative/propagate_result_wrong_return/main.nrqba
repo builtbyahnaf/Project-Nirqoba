@@ -1,0 +1,10 @@
+enum Result<T, E> { Ok(T), Err(E) }
+
+Result<int, string> function leaf() {
+    return Result<int, string>.Ok(3);
+}
+
+int function main() {
+    let int value = propagate leaf();
+    return value;
+}
