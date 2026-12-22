@@ -760,6 +760,11 @@ int run_pipeline(const PipelineOptions& options,
           "path (NRQ5003)");
       return fail_with(diagnostics, sources, options);
     }
+    // On Linux the object files reference the profile counters but not the
+    // runtime registration symbol, so the archive member that owns the
+    // constructor would not be pulled in from the profile archive. Force the
+    // reference the way clang's Linux driver does for -fprofile-instr-generate.
+    link_args.push_back("-Wl,-u,__llvm_profile_runtime");
     link_args.push_back(profile_runtime);
   }
 
