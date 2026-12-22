@@ -1063,9 +1063,8 @@ static_assert(page_header_bytes(PageKind::Extended) <= 16,
 // alignment the bump allocator uses. The header size is a parameter instead of a
 // constant: that is the whole of the representation change at this level.
 inline size_t object_span_bytes(size_t header_bytes, size_t payload_bytes) {
-  constexpr size_t alignment = alignof(std::max_align_t);
   const size_t raw = header_bytes + payload_bytes;
-  return (raw + alignment - 1) & ~(alignment - 1);
+  return (raw + kObjectStartAlignment - 1) & ~(kObjectStartAlignment - 1);
 }
 
 // The payload size an object reports: its element count times the element size
