@@ -126,10 +126,10 @@ string_owned function take_err(borrow ptr void raw_err) {
 }
 
 list.List<uint8> function copy_and_free_bytes(borrow ptr void raw, int byte_count) {
-    var list.List<uint8> out = list.list_new<uint8>(byte_count);
+    var list.List<uint8> out = list_new<uint8>(byte_count);
     var int i = 0;
     while (i < byte_count) {
-        list.list_push<uint8>(&out, nrq_font_byte_at(raw, i as int64));
+        list_push<uint8>(&out, nrq_font_byte_at(raw, i as int64));
         i = i + 1;
     }
     if (raw != nullptr) {
@@ -152,7 +152,7 @@ public BakedGlyph function atlas_glyph(borrow ptr FontAtlas atlas, int32 codepoi
 // compatible with `lib/win32/graphics.nrqba`'s `PixelBuffer` and `blit_alpha`.
 public list.List<uint32> function text_bitmap_to_argb(borrow ptr TextBitmap bmp) {
     let int count = ((*bmp).width as int) * ((*bmp).height as int);
-    var list.List<uint32> out = list.list_new<uint32>(count);
+    var list.List<uint32> out = list_new<uint32>(count);
     var int i = 0;
     while (i < count) {
         let int base = i * 4;
@@ -160,7 +160,7 @@ public list.List<uint32> function text_bitmap_to_argb(borrow ptr TextBitmap bmp)
         let uint32 g = (*bmp).rgba.items[base + 1] as uint32;
         let uint32 b = (*bmp).rgba.items[base + 2] as uint32;
         let uint32 a = (*bmp).rgba.items[base + 3] as uint32;
-        list.list_push<uint32>(
+        list_push<uint32>(
             &out,
             (a << (24 as uint32)) | (r << (16 as uint32)) | (g << (8 as uint32)) | b
         );
@@ -240,7 +240,7 @@ public class Font {
                 x_offset: xoff,
                 y_offset: yoff,
                 advance_x: adv,
-                alpha: list.list_new<uint8>(0)
+                alpha: list_new<uint8>(0)
             };
         }
         let int total = (w as int) * (h as int);
@@ -271,11 +271,11 @@ public class Font {
         }
         let int total = (atlas_w as int) * (atlas_h as int);
         let list.List<uint8> alpha = copy_and_free_bytes(raw_alpha, total);
-        var list.List<BakedGlyph> glyphs = list.list_new<BakedGlyph>(96);
+        var list.List<BakedGlyph> glyphs = list_new<BakedGlyph>(96);
         var int i = 0;
         while (i < 96) {
             let int b = i * 9;
-            list.list_push<BakedGlyph>(&glyphs, BakedGlyph {
+            list_push<BakedGlyph>(&glyphs, BakedGlyph {
                 codepoint: (32 + i) as int32,
                 u0: quads[b + 0],
                 v0: quads[b + 1],
@@ -319,7 +319,7 @@ public class Font {
             return TextBitmap {
                 width: 0 as int32,
                 height: 0 as int32,
-                rgba: list.list_new<uint8>(0)
+                rgba: list_new<uint8>(0)
             };
         }
         let int total = (w as int) * (h as int) * 4;
