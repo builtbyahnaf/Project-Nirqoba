@@ -1,0 +1,29 @@
+// Memory-model check: a fixed array whose elements are owned strings is an
+// owning value. Its binding releases every element at scope exit, a source
+// binding moved into the literal stands down, and a tuple control still
+// releases its owning element the same way.
+import file;
+
+int function main() {
+    {
+        var string_owned[2] arr = ["a" + "b", "c" + "d"];
+        print(file.text_live_count());
+        print(arr[0]);
+        print(arr[1]);
+    }
+    print(file.text_live_count());
+    {
+        var string_owned s = "x" + "-y";
+        var string_owned[2] moved = [s, "z" + "-w"];
+        print(file.text_live_count());
+        print(moved[0]);
+        print(moved[1]);
+    }
+    print(file.text_live_count());
+    {
+        var (string_owned, int) t = ("tup" + "-text", 1);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    return 0;
+}

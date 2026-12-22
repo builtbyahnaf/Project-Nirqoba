@@ -11382,7 +11382,8 @@ Type TypeChecker::check_expression(Expr& expr) {
       (expr.kind() == Expr::Kind::StructInit || expr.kind() == Expr::Kind::TupleLiteral ||
        expr.kind() == Expr::Kind::Call || expr.kind() == Expr::Kind::Name ||
        expr.kind() == Expr::Kind::Attempt || expr.kind() == Expr::Kind::Match ||
-       expr.kind() == Expr::Kind::Propagate))
+       expr.kind() == Expr::Kind::Propagate ||
+       expr.kind() == Expr::Kind::ArrayLiteral))
     expr.set_ownership(ValueOwnership::Owned);
   expr.set_type(type);
   return type;
@@ -15099,7 +15100,7 @@ Type TypeChecker::check_array_literal(ArrayLiteralExpr& expr) {
                        "destruction is not implemented yet");
     return Type::error();
   }
-  if (contains_owned_array(elem_type)) {
+  if (contains_owned_array(elem_type) || is_owned_element_type(elem_type)) {
     for (const ExprPtr& element : elements) {
       Expr& value = const_cast<Expr&>(*element);
       consume_field_move(value, elem_type);
