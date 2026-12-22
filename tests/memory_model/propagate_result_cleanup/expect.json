@@ -1,18 +1,5 @@
 {
   "mode": "build_and_run",
   "expect_exit": 0,
-  "expect_stdout": "3
-6
-5
-4
-5
-0
-0
-6
-5
-4
-7
-0
-0
-"
+  "expect_stdout": "3\n6\n5\n4\n5\n0\n0\n6\n5\n4\n7\n0\n0\n"
 }
