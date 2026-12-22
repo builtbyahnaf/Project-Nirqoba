@@ -577,6 +577,14 @@ int32_t nrq_fs_create_dir_all(const char* path) {
 
 int32_t nrq_fs_remove_file(const char* path) {
     if (path == nullptr || path[0] == '\0') return ERROR_INVALID_PARAMETER;
+    // Windows refuses to delete a file whose read-only attribute is set; POSIX
+    // unlink would succeed whenever the parent directory is writable. Check the
+    // portable read-only bit first so std.fs has one contract on every host.
+    struct stat info {};
+    if (::lstat(path, &info) == 0 &&
+        (info.st_mode & (S_IWUSR | S_IWGRP | S_IWOTH)) == 0) {
+        return ERROR_ACCESS_DENIED;
+    }
     if (::unlink(path) != 0) {
         if (errno == EISDIR) return ERROR_ACCESS_DENIED;
         return status_from_last_errno();
@@ -586,6 +594,14 @@ int32_t nrq_fs_remove_file(const char* path) {
 
 int32_t nrq_fs_remove_dir(const char* path) {
     if (path == nullptr || path[0] == '\0') return ERROR_INVALID_PARAMETER;
+    // A Windows directory junction is a reparse point that rmdir removes
+    // without touching its target. The POSIX equivalent is a symbolic link,
+    // which rmdir rejects, so unlink links directly.
+    struct stat info {};
+    if (::lstat(path, &info) == 0 && S_ISLNK(info.st_mode)) {
+        if (::unlink(path) != 0) return status_from_last_errno();
+        return 0;
+    }
     if (::rmdir(path) != 0) return status_from_last_errno();
     return 0;
 }
@@ -757,8 +773,14 @@ int32_t nrq_fs_stats(const char* path, int64_t* out_size,
     if (out_created_ms != nullptr) *out_created_ms = 0;
     if (out_attributes != nullptr) *out_attributes = 0;
     if (path == nullptr || path[0] == '\0') return ERROR_INVALID_PARAMETER;
+    // lstat follows a symlink when the path ends in `/`, which would hide the
+    // reparse attribute the archive extractor checks on intermediate prefixes
+    // sliced as `link/`. Describe the link itself by trimming trailing
+    // separators (except the root) before calling lstat.
+    std::string lookup(path);
+    while (lookup.size() > 1 && lookup.back() == '/') lookup.pop_back();
     struct stat info {};
-    if (::lstat(path, &info) != 0) return status_from_last_errno();
+    if (::lstat(lookup.c_str(), &info) != 0) return status_from_last_errno();
     if (out_size != nullptr) {
         *out_size = S_ISDIR(info.st_mode) ? 0 : static_cast<int64_t>(info.st_size);
     }
@@ -769,7 +791,7 @@ int32_t nrq_fs_stats(const char* path, int64_t* out_size,
         *out_created_ms = timespec_to_unix_ms(info.st_ctim);
     }
     if (out_attributes != nullptr) {
-        *out_attributes = portable_attributes(info, path);
+        *out_attributes = portable_attributes(info, lookup.c_str());
     }
     return 0;
 }
