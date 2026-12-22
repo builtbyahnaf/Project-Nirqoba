@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <condition_variable>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -101,6 +102,11 @@ struct Command {
     bool inherit_env = true;
     std::vector<EnvOp> env_ops;
     int32_t stdio[3] = {0, 0, 0};
+    std::string output_file[3];
+};
+
+struct SpoolFile {
+    int fd = -1;
 };
 
 struct Process {
@@ -113,9 +119,24 @@ struct Process {
     bool stdout_thread_started = false;
     bool stderr_thread_started = false;
     std::mutex state_mutex;
+    std::mutex stdin_mutex;
     std::mutex output_mutex;
     std::string stdout_buffer;
     std::string stderr_buffer;
+    bool stdout_streaming = false;
+    bool stderr_streaming = false;
+    std::mutex stream_mutex;
+    std::condition_variable stream_cv;
+    SpoolFile stdout_spool;
+    SpoolFile stderr_spool;
+    uint64_t stdout_produced = 0;
+    uint64_t stdout_consumed = 0;
+    uint64_t stderr_produced = 0;
+    uint64_t stderr_consumed = 0;
+    bool stdout_eof = false;
+    bool stderr_eof = false;
+    int32_t stdout_stream_error = 0;
+    int32_t stderr_stream_error = 0;
     bool exited = false;
     int64_t exit_code = 0;
     bool abnormal = false;
@@ -126,6 +147,71 @@ void close_fd(int& fd) {
     if (fd >= 0) {
         ::close(fd);
         fd = -1;
+    }
+}
+
+bool create_spool_file(SpoolFile& out, int32_t& error) {
+    error = 0;
+    const char* temp_dir = std::getenv("TMPDIR");
+    std::string directory =
+        (temp_dir != nullptr && temp_dir[0] != '\0') ? temp_dir : "/tmp";
+    if (directory.back() == '/') directory.pop_back();
+    std::string pattern = directory + "/nrq_process_XXXXXX";
+    std::vector<char> path(pattern.begin(), pattern.end());
+    path.push_back('\0');
+    const int fd = ::mkstemp(path.data());
+    if (fd < 0) {
+        error = nirq::posix::win32_from_last_errno();
+        return false;
+    }
+    ::unlink(path.data());
+    const int flags = ::fcntl(fd, F_GETFD);
+    if (flags < 0 || ::fcntl(fd, F_SETFD, flags | FD_CLOEXEC) < 0) {
+        error = nirq::posix::win32_from_last_errno();
+        ::close(fd);
+        return false;
+    }
+    out.fd = fd;
+    return true;
+}
+
+bool append_spool_locked(SpoolFile& spool, uint64_t& produced,
+                         const char* data, size_t length, int32_t& error) {
+    if (spool.fd < 0) {
+        error = ERROR_INVALID_HANDLE;
+        return false;
+    }
+    size_t offset = 0;
+    while (offset < length) {
+        const uint64_t position = produced;
+        const ssize_t written = ::pwrite(
+            spool.fd, data + offset, length - offset,
+            static_cast<off_t>(position));
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            error = nirq::posix::win32_from_last_errno();
+            return false;
+        }
+        if (written == 0) {
+            error = ERROR_WRITE_FAULT;
+            return false;
+        }
+        produced += static_cast<uint64_t>(written);
+        offset += static_cast<size_t>(written);
+    }
+    return true;
+}
+
+void reset_spool_locked(SpoolFile& spool, uint64_t& produced,
+                        uint64_t& consumed) {
+    produced = 0;
+    consumed = 0;
+    if (spool.fd < 0) return;
+    // Best effort: stale bytes beyond produced are never read, and future
+    // writes overwrite from offset 0, so reclamation failure cannot grow the
+    // spool without bound.
+    if (::ftruncate(spool.fd, 0) != 0) {
+        // Ignore: a failed truncate leaves the old size but not correctness.
     }
 }
 
@@ -210,6 +296,7 @@ int32_t resolve_program(const std::string& program,
 struct StreamSetup {
     int child_fd = -1;   // descriptor the child inherits as stdio
     int parent_fd = -1;  // descriptor kept by the parent (pipe end), -1 if none
+    SpoolFile spool;     // bounded-memory spill file for mode 3 streams
     bool child_owned = false;
 };
 
@@ -218,9 +305,10 @@ int open_dev_null(bool input) {
 }
 
 int32_t setup_stream(int32_t mode, bool is_stdin, int which,
-                     StreamSetup& out) {
+                     const std::string* output_path, StreamSetup& out) {
     out = StreamSetup();
-    if (mode == 1) {
+    if (mode == 3 && is_stdin) return ERROR_INVALID_PARAMETER;
+    if (mode == 1 || mode == 3) {
         int fds[2] = {-1, -1};
         if (::pipe2(fds, O_CLOEXEC) != 0) {
             return nirq::posix::win32_from_last_errno();
@@ -232,6 +320,28 @@ int32_t setup_stream(int32_t mode, bool is_stdin, int which,
             out.child_fd = fds[1];
             out.parent_fd = fds[0];
         }
+        out.child_owned = true;
+        if (mode == 3) {
+            int32_t created = 0;
+            if (!create_spool_file(out.spool, created)) {
+                close_fd(out.child_fd);
+                close_fd(out.parent_fd);
+                out = StreamSetup();
+                return status_from(created);
+            }
+        }
+        return 0;
+    }
+    if (mode == 4) {
+        if (is_stdin || output_path == nullptr || output_path->empty()) {
+            return ERROR_INVALID_PARAMETER;
+        }
+        const int fd = ::open(output_path->c_str(),
+                              O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+        if (fd < 0) {
+            return nirq::posix::win32_from_last_errno();
+        }
+        out.child_fd = fd;
         out.child_owned = true;
         return 0;
     }
@@ -253,14 +363,39 @@ int32_t setup_stream(int32_t mode, bool is_stdin, int which,
 void cleanup_stream(StreamSetup& stream) {
     if (stream.child_owned) close_fd(stream.child_fd);
     close_fd(stream.parent_fd);
+    close_fd(stream.spool.fd);
 }
 
 void reader_loop(int fd, Process* process, bool is_stderr) {
     if (fd < 0) return;
+    const bool streaming = is_stderr ? process->stderr_streaming
+                                     : process->stdout_streaming;
     char buffer[8192];
+    int32_t read_error = 0;
     for (;;) {
         const ssize_t got = ::read(fd, buffer, sizeof(buffer));
         if (got > 0) {
+            if (streaming) {
+                std::lock_guard<std::mutex> lock(process->stream_mutex);
+                int32_t& stream_error = is_stderr
+                                            ? process->stderr_stream_error
+                                            : process->stdout_stream_error;
+                if (stream_error == 0) {
+                    if (is_stderr) {
+                        append_spool_locked(process->stderr_spool,
+                                            process->stderr_produced, buffer,
+                                            static_cast<size_t>(got),
+                                            stream_error);
+                    } else {
+                        append_spool_locked(process->stdout_spool,
+                                            process->stdout_produced, buffer,
+                                            static_cast<size_t>(got),
+                                            stream_error);
+                    }
+                }
+                process->stream_cv.notify_all();
+                continue;
+            }
             std::lock_guard<std::mutex> lock(process->output_mutex);
             if (is_stderr) {
                 process->stderr_buffer.append(buffer, static_cast<size_t>(got));
@@ -270,7 +405,22 @@ void reader_loop(int fd, Process* process, bool is_stderr) {
             continue;
         }
         if (got < 0 && errno == EINTR) continue;
+        if (got < 0 && streaming) {
+            read_error = nirq::posix::win32_from_last_errno();
+        }
         break;
+    }
+    if (streaming) {
+        std::lock_guard<std::mutex> lock(process->stream_mutex);
+        int32_t& stream_error = is_stderr ? process->stderr_stream_error
+                                          : process->stdout_stream_error;
+        if (stream_error == 0 && read_error != 0) stream_error = read_error;
+        if (is_stderr) {
+            process->stderr_eof = true;
+        } else {
+            process->stdout_eof = true;
+        }
+        process->stream_cv.notify_all();
     }
 }
 
@@ -315,7 +465,10 @@ int32_t update_status_locked(Process* process, bool block, bool* running) {
         process->abnormal = false;
     }
     process->pid = -1;
-    close_fd(process->stdin_fd);
+    {
+        std::lock_guard<std::mutex> stdin_lock(process->stdin_mutex);
+        close_fd(process->stdin_fd);
+    }
     if (process->stdout_thread_started) {
         process->stdout_thread.join();
         process->stdout_thread_started = false;
@@ -522,10 +675,30 @@ int32_t nrq_process_command_remove_env(void* handle, const char* name) {
 int32_t nrq_process_command_set_stdio(void* handle, int32_t stream,
                                       int32_t mode) {
     if (handle == nullptr) return ERROR_INVALID_PARAMETER;
-    if (stream < 0 || stream > 2 || mode < 0 || mode > 2) {
+    if (stream < 0 || stream > 2 || mode < 0 || mode > 3) {
         return ERROR_INVALID_PARAMETER;
     }
-    static_cast<Command*>(handle)->stdio[stream] = mode;
+    if (mode == 3 && stream == 0) return ERROR_INVALID_PARAMETER;
+    auto* command = static_cast<Command*>(handle);
+    command->stdio[stream] = mode;
+    command->output_file[stream].clear();
+    return 0;
+}
+
+int32_t nrq_process_command_set_output_file(void* handle, int32_t stream,
+                                            const char* path) {
+    if (handle == nullptr || path == nullptr || path[0] == '\0') {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if (stream != 1 && stream != 2) return ERROR_INVALID_PARAMETER;
+    if (!valid_utf8(path)) return ERROR_INVALID_PARAMETER;
+    auto* command = static_cast<Command*>(handle);
+    try {
+        command->output_file[stream] = path;
+        command->stdio[stream] = 4;
+    } catch (...) {
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
     return 0;
 }
 
@@ -567,12 +740,14 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
 
     StreamSetup stdin_setup, stdout_setup, stderr_setup;
     int32_t stream_error =
-        setup_stream(command->stdio[0], true, 0, stdin_setup);
+        setup_stream(command->stdio[0], true, 0, nullptr, stdin_setup);
     if (stream_error == 0) {
-        stream_error = setup_stream(command->stdio[1], false, 1, stdout_setup);
+        stream_error = setup_stream(command->stdio[1], false, 1,
+                                    &command->output_file[1], stdout_setup);
     }
     if (stream_error == 0) {
-        stream_error = setup_stream(command->stdio[2], false, 2, stderr_setup);
+        stream_error = setup_stream(command->stdio[2], false, 2,
+                                    &command->output_file[2], stderr_setup);
     }
     if (stream_error != 0) {
         cleanup_stream(stdin_setup);
@@ -690,18 +865,18 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
         exec_error = child_errno < 0
                          ? static_cast<int32_t>(-child_errno)
                          : nirq::posix::win32_from_errno(child_errno);
-        close_fd(stdin_setup.parent_fd);
-        close_fd(stdout_setup.parent_fd);
-        close_fd(stderr_setup.parent_fd);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
         return status_from(exec_error);
     }
     // A partial write is not produced by a single atomic write of an int.
     if (got != 0) {
         while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
         }
-        close_fd(stdin_setup.parent_fd);
-        close_fd(stdout_setup.parent_fd);
-        close_fd(stderr_setup.parent_fd);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
         return ERROR_GEN_FAILURE;
     }
 
@@ -710,15 +885,24 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
         ::kill(pid, SIGKILL);
         while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
         }
-        close_fd(stdin_setup.parent_fd);
-        close_fd(stdout_setup.parent_fd);
-        close_fd(stderr_setup.parent_fd);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
         return ERROR_NOT_ENOUGH_MEMORY;
     }
     process->pid = pid;
     process->stdin_fd = stdin_setup.parent_fd;
     process->stdout_fd = stdout_setup.parent_fd;
     process->stderr_fd = stderr_setup.parent_fd;
+    stdin_setup.parent_fd = -1;
+    stdout_setup.parent_fd = -1;
+    stderr_setup.parent_fd = -1;
+    process->stdout_streaming = command->stdio[1] == 3;
+    process->stderr_streaming = command->stdio[2] == 3;
+    process->stdout_spool.fd = stdout_setup.spool.fd;
+    process->stderr_spool.fd = stderr_setup.spool.fd;
+    stdout_setup.spool.fd = -1;
+    stderr_setup.spool.fd = -1;
 
     try {
         if (process->stdout_fd >= 0) {
@@ -799,7 +983,10 @@ int32_t nrq_process_write_stdin(void* handle, const void* data, int64_t len) {
         return ERROR_INVALID_PARAMETER;
     }
     auto* process = static_cast<Process*>(handle);
-    std::lock_guard<std::mutex> lock(process->state_mutex);
+    // stdin_mutex is separate from state_mutex so a blocked writer never
+    // prevents terminate/status/wait from reaping the child and closing the
+    // pipe, which unblocks the writer.
+    std::lock_guard<std::mutex> lock(process->stdin_mutex);
     if (process->stdin_fd < 0) return ERROR_INVALID_HANDLE;
     int32_t error = 0;
     if (!write_all_no_sigpipe(process->stdin_fd, data,
@@ -812,7 +999,7 @@ int32_t nrq_process_write_stdin(void* handle, const void* data, int64_t len) {
 int32_t nrq_process_close_stdin(void* handle) {
     if (handle == nullptr) return ERROR_INVALID_PARAMETER;
     auto* process = static_cast<Process*>(handle);
-    std::lock_guard<std::mutex> lock(process->state_mutex);
+    std::lock_guard<std::mutex> lock(process->stdin_mutex);
     if (process->stdin_fd < 0) return 0;
     if (::close(process->stdin_fd) != 0) {
         const int32_t error = status_from(nirq::posix::win32_from_last_errno());
@@ -820,6 +1007,106 @@ int32_t nrq_process_close_stdin(void* handle) {
         return error;
     }
     process->stdin_fd = -1;
+    return 0;
+}
+
+int32_t nrq_process_read_stream(void* handle, int32_t stream,
+                                int64_t max_bytes, int32_t nonblocking,
+                                void** out_data, int64_t* out_len,
+                                int32_t* out_eof) {
+    if (out_data != nullptr) *out_data = nullptr;
+    if (out_len != nullptr) *out_len = 0;
+    if (out_eof != nullptr) *out_eof = 0;
+    if (handle == nullptr || out_data == nullptr || out_len == nullptr ||
+        out_eof == nullptr || (stream != 1 && stream != 2) ||
+        max_bytes <= 0) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    auto* process = static_cast<Process*>(handle);
+    const bool is_stderr = stream == 2;
+    if (!(is_stderr ? process->stderr_streaming
+                    : process->stdout_streaming)) {
+        return ERROR_INVALID_HANDLE;
+    }
+    std::unique_lock<std::mutex> lock(process->stream_mutex);
+
+    if (!nonblocking) {
+        process->stream_cv.wait(lock, [&]() {
+            const uint64_t now_produced =
+                is_stderr ? process->stderr_produced
+                          : process->stdout_produced;
+            const uint64_t now_consumed =
+                is_stderr ? process->stderr_consumed
+                          : process->stdout_consumed;
+            const bool now_eof =
+                is_stderr ? process->stderr_eof : process->stdout_eof;
+            const int32_t now_error = is_stderr
+                                          ? process->stderr_stream_error
+                                          : process->stdout_stream_error;
+            return now_produced > now_consumed || now_eof ||
+                   now_error != 0;
+        });
+    }
+
+    const uint64_t current_produced =
+        is_stderr ? process->stderr_produced : process->stdout_produced;
+    uint64_t& current_consumed =
+        is_stderr ? process->stderr_consumed : process->stdout_consumed;
+    const bool current_eof =
+        is_stderr ? process->stderr_eof : process->stdout_eof;
+    const int32_t current_error = is_stderr ? process->stderr_stream_error
+                                            : process->stdout_stream_error;
+    const uint64_t available = current_produced - current_consumed;
+    if (available == 0) {
+        if (current_error != 0) return current_error;
+        if (current_eof) {
+            *out_eof = 1;
+            return 0;
+        }
+        return 0;
+    }
+
+    const uint64_t requested =
+        static_cast<uint64_t>(max_bytes) < available
+            ? static_cast<uint64_t>(max_bytes)
+            : available;
+    const size_t take = static_cast<size_t>(requested);
+    const SpoolFile& current_spool =
+        is_stderr ? process->stderr_spool : process->stdout_spool;
+    if (current_spool.fd < 0) return ERROR_INVALID_HANDLE;
+    void* buffer = std::malloc(take);
+    if (buffer == nullptr) return ERROR_NOT_ENOUGH_MEMORY;
+    size_t got_total = 0;
+    while (got_total < take) {
+        const uint64_t position = current_consumed + got_total;
+        const ssize_t got = ::pread(
+            current_spool.fd, static_cast<char*>(buffer) + got_total,
+            take - got_total, static_cast<off_t>(position));
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            const int32_t error = nirq::posix::win32_from_last_errno();
+            std::free(buffer);
+            return error;
+        }
+        if (got == 0) {
+            std::free(buffer);
+            return ERROR_READ_FAULT;
+        }
+        got_total += static_cast<size_t>(got);
+    }
+    current_consumed += static_cast<uint64_t>(take);
+    *out_data = buffer;
+    *out_len = static_cast<int64_t>(take);
+    if (current_eof && current_consumed == current_produced) {
+        *out_eof = 1;
+    } else if (current_consumed == current_produced && !current_eof &&
+               current_error == 0) {
+        reset_spool_locked(is_stderr ? process->stderr_spool
+                                     : process->stdout_spool,
+                           is_stderr ? process->stderr_produced
+                                     : process->stdout_produced,
+                           current_consumed);
+    }
     return 0;
 }
 
@@ -878,6 +1165,8 @@ void nrq_process_free(void* handle) {
     if (handle == nullptr) return;
     auto* process = static_cast<Process*>(handle);
     nrq_process_close(process);
+    close_fd(process->stdout_spool.fd);
+    close_fd(process->stderr_spool.fd);
     delete process;
 }
 

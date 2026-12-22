@@ -13,8 +13,14 @@ extern "C" {
 // line so whitespace, Unicode and shell metacharacters reach the child
 // unchanged. Paths and environment names/values cross the boundary as UTF-8.
 //
-// Stdio modes: 0 = inherit parent stream, 1 = pipe captured by the runtime,
-// 2 = NUL device. Stream selectors: 0 = stdin, 1 = stdout, 2 = stderr.
+// Stdio modes: 0 = inherit parent stream, 1 = pipe captured in memory by the
+// runtime, 2 = NUL device, 3 = spooled pipe read incrementally with
+// nrq_process_read_stream (bounded memory; unread bytes spill to a temporary
+// file), 4 = output file set with nrq_process_command_set_output_file.
+// Stream selectors: 0 = stdin, 1 = stdout, 2 = stderr. Mode 3 is only valid
+// for stdout/stderr. Mode 4 is only created by set_output_file (the file is
+// created or truncated when the command is spawned). Calling set_stdio for a
+// stream clears any file redirection configured for that stream.
 
 // Creates a command builder with `program` (UTF-8). Returns 0 on success,
 // ERROR_INVALID_PARAMETER (87) for a null/empty program, or
@@ -34,6 +40,15 @@ int32_t nrq_process_command_set_env(void* command, const char* name,
 int32_t nrq_process_command_remove_env(void* command, const char* name);
 int32_t nrq_process_command_set_stdio(void* command, int32_t stream,
                                       int32_t mode);
+// Redirects a child output stream (`stream` 1 or 2) to `path` (UTF-8). The
+// file is created or truncated when nrq_process_spawn opens it, before the
+// child is created; a relative path resolves against the parent's current
+// directory, not the configured child working directory. Empty paths and
+// streams other than stdout/stderr return ERROR_INVALID_PARAMETER. Write or
+// open failures are returned by nrq_process_spawn using the backend's native
+// error codes mapped to the documented launch-error codes.
+int32_t nrq_process_command_set_output_file(void* command, int32_t stream,
+                                            const char* path);
 void nrq_process_command_free(void* command);
 
 // Launches the configured command. Returns 0 and a new Process handle, or a
@@ -64,6 +79,23 @@ int32_t nrq_process_write_stdin(void* process, const void* data, int64_t len);
 // Closes the child's stdin pipe so a child reading to EOF can finish.
 // Succeeds as a no-op when no stdin pipe is open.
 int32_t nrq_process_close_stdin(void* process);
+
+// Reads up to `max_bytes` (> 0) from a stream configured with mode 3 into a
+// newly allocated buffer (`out_data`, `out_len`; release with
+// nrq_process_free_bytes). `stream` is 1 for stdout or 2 for stderr.
+// `nonblocking` 0 waits until at least one byte is available or end of file;
+// non-zero returns immediately with zero bytes when nothing is pending.
+// `out_eof` is set to 1 once the reader reached end of file and every buffered
+// byte has been returned. At end of file with no bytes, `out_data` is null and
+// `out_len` is 0. Binary-safe: bytes are returned verbatim including NUL.
+// Returns ERROR_INVALID_HANDLE when the stream was not opened in mode 3 and
+// ERROR_INVALID_PARAMETER for a bad stream, size, or output pointer. Spooled
+// storage is reclaimed as consumed bytes are drained and is released by
+// nrq_process_close/free.
+int32_t nrq_process_read_stream(void* process, int32_t stream,
+                                int64_t max_bytes, int32_t nonblocking,
+                                void** out_data, int64_t* out_len,
+                                int32_t* out_eof);
 
 // Copies captured stdout/stderr bytes into a newly allocated buffer
 // (`out_data`, `out_len`; free with nrq_process_free_bytes) or a newly

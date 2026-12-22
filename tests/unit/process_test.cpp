@@ -7,9 +7,14 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "nirqoba/runtime/env.h"
@@ -136,6 +141,37 @@ ProcessStatus query_status(void* process) {
   return status;
 }
 
+int32_t read_chunk(void* process, int32_t stream, int64_t max_bytes,
+                   int32_t nonblocking, string* out, bool* eof) {
+  void* raw = nullptr;
+  int64_t len = 0;
+  int32_t eof_flag = 0;
+  const int32_t status = nrq_process_read_stream(
+      process, stream, max_bytes, nonblocking, &raw, &len, &eof_flag);
+  if (status != 0) return status;
+  if (len > 0 && raw != nullptr) {
+    out->append(static_cast<const char*>(raw), static_cast<size_t>(len));
+  }
+  if (eof != nullptr) *eof = eof_flag != 0;
+  nrq_process_free_bytes(raw);
+  return 0;
+}
+
+string read_file_text(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return string();
+  return string((std::istreambuf_iterator<char>(in)),
+                std::istreambuf_iterator<char>());
+}
+
+struct ScopedCwd {
+  std::filesystem::path previous = std::filesystem::current_path();
+  ~ScopedCwd() {
+    std::error_code ec;
+    std::filesystem::current_path(previous, ec);
+  }
+};
+
 }  // namespace
 
 TEST(ProcessRuntimeTest, CommandValidationAndCreationFailures) {
@@ -174,6 +210,19 @@ TEST(ProcessRuntimeTest, CommandValidationAndCreationFailures) {
             static_cast<int32_t>(ERROR_INVALID_PARAMETER));
   ASSERT_EQ(nrq_process_command_set_stdio(command, 0, 3),
             static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_set_stdio(command, 1, 4),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_set_stdio(command, 1, 3), int32_t{0});
+  ASSERT_EQ(nrq_process_command_set_output_file(nullptr, 1, "out.txt"),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_set_output_file(command, 0, "out.txt"),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_set_output_file(command, 1, nullptr),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_set_output_file(command, 1, ""),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_command_set_output_file(command, 2, "err.txt"),
+            int32_t{0});
   nrq_process_command_free(command);
   nrq_process_command_free(nullptr);
 
@@ -540,6 +589,321 @@ TEST(ProcessRuntimeTest, ReportsExitCodesAbnormalExitAndTermination) {
   nrq_process_free(closed);
 }
 
+TEST(ProcessRuntimeTest, StreamsDualLargeOutputIncrementally) {
+  const int lines = 30;
+  const size_t line_chars = 3000;
+  const string out_line(line_chars, 'O');
+  const string err_line(line_chars, 'E');
+  string script;
+#if defined(_WIN32)
+  script = "for /L %i in (1,1," + std::to_string(lines) +
+           ") do @echo " + out_line +
+           " & for /L %i in (1,1," + std::to_string(lines) +
+           ") do @echo " + err_line + " 1>&2";
+#else
+  script = "i=0; while [ $i -lt " + std::to_string(lines) +
+           " ]; do echo '" + out_line +
+           "'; i=$((i+1)); done; i=0; while [ $i -lt " +
+           std::to_string(lines) + " ]; do echo '" + err_line +
+           "' 1>&2; i=$((i+1)); done";
+#endif
+  void* command = create_shell_command();
+  add_shell_script(command, script);
+  set_stdio(command, 0, 2);
+  set_stdio(command, 1, 3);
+  set_stdio(command, 2, 3);
+  void* process = spawn_or_fail(command);
+  nrq_process_command_free(command);
+
+  string out_all;
+  string err_all;
+  bool out_done = false;
+  bool err_done = false;
+  int guard = 0;
+  while ((!out_done || !err_done) && guard < 100000) {
+    ++guard;
+    if (!out_done) {
+      ASSERT_EQ(read_chunk(process, 1, 4096, 0, &out_all, &out_done),
+                int32_t{0});
+    }
+    if (!err_done) {
+      ASSERT_EQ(read_chunk(process, 2, 4096, 0, &err_all, &err_done),
+                int32_t{0});
+    }
+  }
+  ASSERT_TRUE(out_done);
+  ASSERT_TRUE(err_done);
+
+  // EOF stays observable and subsequent reads return empty chunks.
+  string empty_chunk;
+  bool extra_eof = false;
+  ASSERT_EQ(read_chunk(process, 1, 4096, 1, &empty_chunk, &extra_eof),
+            int32_t{0});
+  ASSERT_TRUE(empty_chunk.empty());
+  ASSERT_TRUE(extra_eof);
+  extra_eof = false;
+  ASSERT_EQ(read_chunk(process, 2, 4096, 0, &empty_chunk, &extra_eof),
+            int32_t{0});
+  ASSERT_TRUE(empty_chunk.empty());
+  ASSERT_TRUE(extra_eof);
+
+  const size_t minimum_bytes =
+      static_cast<size_t>(lines) * line_chars;
+  ASSERT_TRUE(out_all.size() > 65536);
+  ASSERT_TRUE(err_all.size() > 65536);
+  ASSERT_TRUE(out_all.size() >= minimum_bytes);
+  ASSERT_TRUE(err_all.size() >= minimum_bytes);
+  ASSERT_TRUE(static_cast<size_t>(std::count(out_all.begin(), out_all.end(),
+                                            'O')) >= minimum_bytes);
+  ASSERT_TRUE(static_cast<size_t>(std::count(err_all.begin(), err_all.end(),
+                                            'E')) >= minimum_bytes);
+  ASSERT_TRUE(out_all.find('E') == string::npos);
+  ASSERT_TRUE(err_all.find('O') == string::npos);
+
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  ASSERT_EQ(query_status(process).code, int64_t{0});
+  nrq_process_free(process);
+}
+
+TEST(ProcessRuntimeTest, ReadStreamValidatesArgumentsAndStreamMode) {
+  void* command = create_shell_command();
+  add_shell_script(command, "exit 0");
+  set_stdio(command, 0, 2);
+  set_stdio(command, 1, 1);
+  set_stdio(command, 2, 2);
+  void* process = spawn_or_fail(command);
+  nrq_process_command_free(command);
+
+  void* raw = nullptr;
+  int64_t len = 0;
+  int32_t eof = 0;
+  ASSERT_EQ(nrq_process_read_stream(nullptr, 1, 16, 0, &raw, &len, &eof),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_read_stream(process, 0, 16, 0, &raw, &len, &eof),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_read_stream(process, 1, 0, 0, &raw, &len, &eof),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_read_stream(process, 1, -4, 0, &raw, &len, &eof),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(
+      nrq_process_read_stream(process, 1, 16, 0, nullptr, &len, &eof),
+      static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_read_stream(process, 1, 16, 0, &raw, nullptr, &eof),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_read_stream(process, 1, 16, 0, &raw, &len, nullptr),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_process_read_stream(process, 1, 16, 0, &raw, &len, &eof),
+            static_cast<int32_t>(ERROR_INVALID_HANDLE));
+  ASSERT_EQ(nrq_process_read_stream(process, 2, 16, 0, &raw, &len, &eof),
+            static_cast<int32_t>(ERROR_INVALID_HANDLE));
+
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  nrq_process_free(process);
+}
+
+TEST(ProcessRuntimeTest, RedirectsOutputFilesAndClearsRedirectOnSetStdio) {
+  namespace fs = std::filesystem;
+  const fs::path root =
+      fs::current_path() /
+      ("nrq_process_redirect_" + std::to_string(current_process_id()));
+  const fs::path child_dir = root / "child";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  ASSERT_TRUE(fs::create_directories(child_dir, ec));
+
+  const fs::path out_path = root / "out.txt";
+  const fs::path err_path = root / "err.txt";
+  const string out_utf8 = path_to_utf8(out_path);
+  const string err_utf8 = path_to_utf8(err_path);
+
+#if defined(_WIN32)
+  const string redirect_script =
+      "echo out-file & echo err-file 1>&2 & exit 7";
+#else
+  const string redirect_script =
+      "echo out-file; echo err-file 1>&2; exit 7";
+#endif
+  void* command = create_shell_command();
+  add_shell_script(command, redirect_script);
+  set_stdio(command, 0, 2);
+  ASSERT_EQ(nrq_process_command_set_output_file(command, 1, out_utf8.c_str()),
+            int32_t{0});
+  ASSERT_EQ(nrq_process_command_set_output_file(command, 2, err_utf8.c_str()),
+            int32_t{0});
+  void* process = spawn_or_fail(command);
+  nrq_process_command_free(command);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  ASSERT_EQ(query_status(process).code, int64_t{7});
+  const string out_text = read_file_text(out_path);
+  const string err_text = read_file_text(err_path);
+  ASSERT_TRUE(out_text.find("out-file") != string::npos);
+  ASSERT_TRUE(err_text.find("err-file") != string::npos);
+  ASSERT_TRUE(out_text.find("err-file") == string::npos);
+  ASSERT_TRUE(err_text.find("out-file") == string::npos);
+  ASSERT_TRUE(read_process_text(process, false).empty());
+  ASSERT_TRUE(read_process_text(process, true).empty());
+  nrq_process_free(process);
+
+  // Setting stdio after an output-file redirect clears the file redirect.
+  const fs::path cleared_path = root / "cleared.txt";
+  const string cleared_utf8 = path_to_utf8(cleared_path);
+  void* clear_cmd = create_shell_command();
+  add_shell_script(clear_cmd, "echo pipe-only");
+  set_stdio(clear_cmd, 0, 2);
+  ASSERT_EQ(
+      nrq_process_command_set_output_file(clear_cmd, 1, cleared_utf8.c_str()),
+      int32_t{0});
+  set_stdio(clear_cmd, 1, 1);
+  set_stdio(clear_cmd, 2, 2);
+  void* clear_process = spawn_or_fail(clear_cmd);
+  nrq_process_command_free(clear_cmd);
+  ASSERT_EQ(nrq_process_wait(clear_process), int32_t{0});
+  ASSERT_TRUE(read_process_text(clear_process, false).find("pipe-only") !=
+              string::npos);
+  ASSERT_TRUE(!fs::exists(cleared_path));
+  nrq_process_free(clear_process);
+
+  // Switching both output streams back to pipes clears both redirects.
+  const fs::path run_path = root / "run.txt";
+  const fs::path run_err_path = root / "run-err.txt";
+  const string run_utf8 = path_to_utf8(run_path);
+  const string run_err_utf8 = path_to_utf8(run_err_path);
+  void* run_cmd = create_shell_command();
+  add_shell_script(run_cmd, "echo run-only");
+  ASSERT_EQ(nrq_process_command_set_output_file(run_cmd, 1, run_utf8.c_str()),
+            int32_t{0});
+  ASSERT_EQ(
+      nrq_process_command_set_output_file(run_cmd, 2, run_err_utf8.c_str()),
+      int32_t{0});
+  set_stdio(run_cmd, 0, 2);
+  set_stdio(run_cmd, 1, 1);
+  set_stdio(run_cmd, 2, 1);
+  void* run_process = spawn_or_fail(run_cmd);
+  nrq_process_command_free(run_cmd);
+  ASSERT_EQ(nrq_process_wait(run_process), int32_t{0});
+  ASSERT_TRUE(read_process_text(run_process, false).find("run-only") !=
+              string::npos);
+  ASSERT_TRUE(!fs::exists(run_path));
+  ASSERT_TRUE(!fs::exists(run_err_path));
+  nrq_process_free(run_process);
+
+  // A relative output path resolves against the parent's current directory,
+  // not the configured child working directory.
+  {
+    ScopedCwd cwd_guard;
+    std::error_code chdir_ec;
+    fs::current_path(root, chdir_ec);
+    ASSERT_TRUE(!chdir_ec);
+    const fs::path relative_path = root / "relative-out.txt";
+    const fs::path child_relative = child_dir / "relative-out.txt";
+    const string child_utf8 = path_to_utf8(child_dir);
+    void* rel_cmd = create_shell_command();
+    add_shell_script(rel_cmd, "echo relative-marker");
+    ASSERT_EQ(
+        nrq_process_command_set_working_directory(rel_cmd, child_utf8.c_str()),
+        int32_t{0});
+    ASSERT_EQ(nrq_process_command_set_output_file(rel_cmd, 1,
+                                                  "relative-out.txt"),
+              int32_t{0});
+    set_stdio(rel_cmd, 0, 2);
+    void* rel_process = spawn_or_fail(rel_cmd);
+    nrq_process_command_free(rel_cmd);
+    ASSERT_EQ(nrq_process_wait(rel_process), int32_t{0});
+    nrq_process_free(rel_process);
+    ASSERT_TRUE(read_file_text(relative_path).find("relative-marker") !=
+                string::npos);
+    ASSERT_TRUE(!fs::exists(child_relative));
+  }
+
+  // An output file that cannot be created fails spawn and returns no process.
+  const fs::path missing_path = root / "missing-dir" / "out.txt";
+  const string missing_utf8 = path_to_utf8(missing_path);
+  void* bad_cmd = create_shell_command();
+  add_shell_script(bad_cmd, "echo nope");
+  ASSERT_EQ(
+      nrq_process_command_set_output_file(bad_cmd, 1, missing_utf8.c_str()),
+      int32_t{0});
+  void* bad_process = reinterpret_cast<void*>(static_cast<uintptr_t>(1));
+  const int32_t bad_status = nrq_process_spawn(bad_cmd, &bad_process);
+  ASSERT_TRUE(bad_status != 0);
+  ASSERT_EQ(bad_process, nullptr);
+  nrq_process_command_free(bad_cmd);
+
+  fs::remove_all(root, ec);
+}
+
+TEST(ProcessRuntimeTest, NormalizesBrokenPipeOnClosedChildStdin) {
+#if defined(_WIN32)
+  void* command = create_command("powershell.exe");
+  add_arg(command, "-NoProfile");
+  add_arg(command, "-Command");
+  add_arg(command,
+          "[Console]::In.Close(); Start-Sleep -Milliseconds 1500");
+#else
+  void* command = create_command("sh");
+  add_arg(command, "-c");
+  add_arg(command, "exec 0<&-; sleep 1.5");
+#endif
+  set_stdio(command, 0, 1);
+  set_stdio(command, 1, 2);
+  set_stdio(command, 2, 2);
+  void* process = spawn_or_fail(command);
+  nrq_process_command_free(command);
+
+  bool saw_broken_pipe = false;
+  for (int attempt = 0; attempt < 160 && !saw_broken_pipe; ++attempt) {
+    const int32_t status = nrq_process_write_stdin(process, "x", int64_t{1});
+    if (status == static_cast<int32_t>(ERROR_BROKEN_PIPE)) {
+      saw_broken_pipe = true;
+    } else {
+      ASSERT_EQ(status, int32_t{0});
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+  }
+  ASSERT_TRUE(saw_broken_pipe);
+  ASSERT_EQ(nrq_process_close(process), int32_t{0});
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  ASSERT_EQ(nrq_process_write_stdin(process, "x", int64_t{1}),
+            static_cast<int32_t>(ERROR_INVALID_HANDLE));
+  nrq_process_free(process);
+}
+
+TEST(ProcessRuntimeTest, TerminatesChildWithBlockedStdinWriter) {
+#if defined(_WIN32)
+  void* command = create_command("ping.exe");
+  add_arg(command, "-n");
+  add_arg(command, "20");
+  add_arg(command, "127.0.0.1");
+#else
+  void* command = create_command("sleep");
+  add_arg(command, "20");
+#endif
+  set_stdio(command, 0, 1);
+  set_stdio(command, 2, 2);
+  void* process = spawn_or_fail(command);
+  nrq_process_command_free(command);
+
+  const int32_t sentinel = -777777;
+  std::atomic<int32_t> writer_status{sentinel};
+  const string payload(4 * 1024 * 1024, 'x');
+  std::thread writer([&]() {
+    writer_status.store(nrq_process_write_stdin(
+        process, payload.data(), static_cast<int64_t>(payload.size())));
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  ASSERT_EQ(writer_status.load(), sentinel);
+
+  int32_t requested = 0;
+  ASSERT_EQ(nrq_process_terminate(process, &requested), int32_t{0});
+  ASSERT_EQ(requested, int32_t{1});
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  writer.join();
+  ASSERT_EQ(writer_status.load(),
+            static_cast<int32_t>(ERROR_BROKEN_PIPE));
+  ASSERT_EQ(query_status(process).code, int64_t{1});
+  nrq_process_free(process);
+}
+
 TEST(ProcessRuntimeTest, ReleasesResourcesAndQueriesHostHelpers) {
   void* warmup_cmd = create_shell_command();
   add_shell_script(warmup_cmd, "exit 0");
@@ -567,6 +931,32 @@ TEST(ProcessRuntimeTest, ReleasesResourcesAndQueriesHostHelpers) {
     ASSERT_EQ(nrq_process_wait(process), int32_t{0});
     const ProcessStatus status = query_status(process);
     ASSERT_EQ(status.code, int64_t{3});
+    nrq_process_free(process);
+  }
+
+  for (int i = 0; i < 10; ++i) {
+    void* command = create_shell_command();
+    add_shell_script(command, "echo stream-handle");
+    set_stdio(command, 0, 2);
+    set_stdio(command, 1, 3);
+    set_stdio(command, 2, 3);
+    void* process = spawn_or_fail(command);
+    nrq_process_command_free(command);
+    string collected;
+    bool out_done = false;
+    bool err_done = false;
+    while (!out_done || !err_done) {
+      if (!out_done) {
+        ASSERT_EQ(read_chunk(process, 1, 1024, 0, &collected, &out_done),
+                  int32_t{0});
+      }
+      if (!err_done) {
+        ASSERT_EQ(read_chunk(process, 2, 1024, 0, &collected, &err_done),
+                  int32_t{0});
+      }
+    }
+    ASSERT_TRUE(collected.find("stream-handle") != string::npos);
+    ASSERT_EQ(nrq_process_wait(process), int32_t{0});
     nrq_process_free(process);
   }
 

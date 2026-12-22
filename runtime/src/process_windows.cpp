@@ -19,6 +19,8 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -72,6 +74,11 @@ struct Command {
     bool inherit_env = true;
     std::vector<EnvOp> env_ops;
     int32_t stdio[3] = {0, 0, 0};
+    std::wstring output_file[3];
+};
+
+struct SpoolFile {
+    HANDLE handle = INVALID_HANDLE_VALUE;
 };
 
 struct Process {
@@ -84,9 +91,24 @@ struct Process {
     bool stdout_thread_started = false;
     bool stderr_thread_started = false;
     std::mutex state_mutex;
+    std::mutex stdin_mutex;
     std::mutex output_mutex;
     std::string stdout_buffer;
     std::string stderr_buffer;
+    bool stdout_streaming = false;
+    bool stderr_streaming = false;
+    std::mutex stream_mutex;
+    std::condition_variable stream_cv;
+    SpoolFile stdout_spool;
+    SpoolFile stderr_spool;
+    uint64_t stdout_produced = 0;
+    uint64_t stdout_consumed = 0;
+    uint64_t stderr_produced = 0;
+    uint64_t stderr_consumed = 0;
+    bool stdout_eof = false;
+    bool stderr_eof = false;
+    int32_t stdout_stream_error = 0;
+    int32_t stderr_stream_error = 0;
     bool exited = false;
     int64_t exit_code = 0;
     bool abnormal = false;
@@ -191,6 +213,7 @@ int32_t build_environment_block(const Command& command,
 struct StreamHandle {
     HANDLE child = nullptr;
     HANDLE parent = nullptr;
+    HANDLE spool = nullptr;
     bool child_owned = false;
 };
 
@@ -204,6 +227,84 @@ void close_handle(HANDLE& handle) {
 void cleanup_stream(StreamHandle& stream) {
     if (stream.child_owned) close_handle(stream.child);
     if (stream.parent != nullptr) close_handle(stream.parent);
+    if (stream.spool != nullptr) close_handle(stream.spool);
+}
+
+bool create_spool_file(HANDLE& out, DWORD& error) {
+    out = nullptr;
+    error = ERROR_SUCCESS;
+    wchar_t temp_path[MAX_PATH + 1];
+    const DWORD path_length = GetTempPathW(MAX_PATH, temp_path);
+    if (path_length == 0 || path_length > MAX_PATH) {
+        error = GetLastError();
+        if (error == ERROR_SUCCESS) error = ERROR_BUFFER_OVERFLOW;
+        return false;
+    }
+    wchar_t temp_file[MAX_PATH + 1];
+    if (GetTempFileNameW(temp_path, L"nrq", 0, temp_file) == 0) {
+        error = GetLastError();
+        return false;
+    }
+    HANDLE handle = CreateFileW(
+        temp_file, GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE,
+        nullptr);
+    if (handle == INVALID_HANDLE_VALUE || handle == nullptr) {
+        error = GetLastError();
+        if (error == ERROR_SUCCESS) error = ERROR_GEN_FAILURE;
+        DeleteFileW(temp_file);
+        return false;
+    }
+    out = handle;
+    return true;
+}
+
+bool append_spool_locked(SpoolFile& spool, uint64_t& produced,
+                         const char* data, size_t length, int32_t& error) {
+    if (spool.handle == nullptr || spool.handle == INVALID_HANDLE_VALUE) {
+        error = ERROR_INVALID_HANDLE;
+        return false;
+    }
+    size_t offset = 0;
+    while (offset < length) {
+        OVERLAPPED overlapped{};
+        const uint64_t position = produced;
+        overlapped.Offset = static_cast<DWORD>(position & 0xFFFFFFFFu);
+        overlapped.OffsetHigh = static_cast<DWORD>(position >> 32);
+        DWORD written = 0;
+        const size_t remaining = length - offset;
+        const DWORD request = static_cast<DWORD>(
+            std::min<size_t>(remaining, 0x7fffffffu));
+        if (!WriteFile(spool.handle, data + offset, request, &written,
+                       &overlapped)) {
+            error = status_from(GetLastError());
+            return false;
+        }
+        if (written == 0) {
+            error = ERROR_WRITE_FAULT;
+            return false;
+        }
+        produced += static_cast<uint64_t>(written);
+        offset += static_cast<size_t>(written);
+    }
+    return true;
+}
+
+void reset_spool_locked(SpoolFile& spool, uint64_t& produced,
+                        uint64_t& consumed) {
+    produced = 0;
+    consumed = 0;
+    if (spool.handle == nullptr || spool.handle == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    // Best effort: stale bytes beyond produced are never read, and future
+    // writes overwrite from offset 0, so reclamation failure cannot grow the
+    // spool without bound.
+    LARGE_INTEGER zero{};
+    if (SetFilePointerEx(spool.handle, zero, nullptr, FILE_BEGIN)) {
+        SetEndOfFile(spool.handle);
+    }
 }
 
 HANDLE open_nul_device(bool input) {
@@ -236,10 +337,14 @@ bool make_inheritable_copy(HANDLE source, HANDLE& child, bool& owned) {
 }
 
 StreamHandle setup_stream(int32_t mode, bool is_stdin, int32_t which,
-                          DWORD& error) {
+                          const std::wstring* output_path, DWORD& error) {
     StreamHandle result;
     error = ERROR_SUCCESS;
-    if (mode == 1) {
+    if (mode == 3 && is_stdin) {
+        error = ERROR_INVALID_PARAMETER;
+        return result;
+    }
+    if (mode == 1 || mode == 3) {
         HANDLE read_end = nullptr;
         HANDLE write_end = nullptr;
         SECURITY_ATTRIBUTES sa{};
@@ -258,6 +363,33 @@ StreamHandle setup_stream(int32_t mode, bool is_stdin, int32_t which,
         }
         result.child_owned = true;
         SetHandleInformation(result.parent, HANDLE_FLAG_INHERIT, 0);
+        if (mode == 3) {
+            if (!create_spool_file(result.spool, error)) {
+                cleanup_stream(result);
+                result = StreamHandle();
+            }
+        }
+        return result;
+    }
+    if (mode == 4) {
+        if (is_stdin || output_path == nullptr || output_path->empty()) {
+            error = ERROR_INVALID_PARAMETER;
+            return result;
+        }
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+        HANDLE file = CreateFileW(
+            output_path->c_str(), GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa,
+            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE || file == nullptr) {
+            error = GetLastError();
+            if (error == ERROR_SUCCESS) error = ERROR_GEN_FAILURE;
+            return result;
+        }
+        result.child = file;
+        result.child_owned = true;
         return result;
     }
     if (mode == 2) {
@@ -293,18 +425,58 @@ StreamHandle setup_stream(int32_t mode, bool is_stdin, int32_t which,
 
 void reader_loop(HANDLE handle, Process* process, bool is_stderr) {
     if (handle == nullptr) return;
+    const bool streaming = is_stderr ? process->stderr_streaming
+                                     : process->stdout_streaming;
     char buffer[8192];
+    int32_t read_error = 0;
     for (;;) {
         DWORD got = 0;
         const BOOL ok = ReadFile(handle, buffer, sizeof(buffer), &got, nullptr);
-        if (!ok) break;
+        if (!ok) {
+            const DWORD error = GetLastError();
+            if (streaming && error != ERROR_BROKEN_PIPE &&
+                error != ERROR_HANDLE_EOF) {
+                read_error = status_from(error);
+            }
+            break;
+        }
         if (got == 0) break;
+        if (streaming) {
+            std::lock_guard<std::mutex> lock(process->stream_mutex);
+            int32_t& stream_error = is_stderr ? process->stderr_stream_error
+                                              : process->stdout_stream_error;
+            if (stream_error == 0) {
+                if (is_stderr) {
+                    append_spool_locked(process->stderr_spool,
+                                        process->stderr_produced, buffer, got,
+                                        stream_error);
+                } else {
+                    append_spool_locked(process->stdout_spool,
+                                        process->stdout_produced, buffer, got,
+                                        stream_error);
+                }
+            }
+            process->stream_cv.notify_all();
+            continue;
+        }
         std::lock_guard<std::mutex> lock(process->output_mutex);
         if (is_stderr) {
             process->stderr_buffer.append(buffer, got);
         } else {
             process->stdout_buffer.append(buffer, got);
         }
+    }
+    if (streaming) {
+        std::lock_guard<std::mutex> lock(process->stream_mutex);
+        int32_t& stream_error = is_stderr ? process->stderr_stream_error
+                                          : process->stdout_stream_error;
+        if (stream_error == 0 && read_error != 0) stream_error = read_error;
+        if (is_stderr) {
+            process->stderr_eof = true;
+        } else {
+            process->stdout_eof = true;
+        }
+        process->stream_cv.notify_all();
     }
 }
 
@@ -333,8 +505,11 @@ int32_t update_status_locked(Process* process, bool block, bool* running) {
         result = status_from(GetLastError());
     }
     close_handle(process->process_handle);
-    if (process->stdin_handle != nullptr) {
-        close_handle(process->stdin_handle);
+    {
+        std::lock_guard<std::mutex> stdin_lock(process->stdin_mutex);
+        if (process->stdin_handle != nullptr) {
+            close_handle(process->stdin_handle);
+        }
     }
     if (process->stdout_thread_started) {
         process->stdout_thread.join();
@@ -500,10 +675,31 @@ int32_t nrq_process_command_remove_env(void* handle, const char* name) {
 int32_t nrq_process_command_set_stdio(void* handle, int32_t stream,
                                       int32_t mode) {
     if (handle == nullptr) return ERROR_INVALID_PARAMETER;
-    if (stream < 0 || stream > 2 || mode < 0 || mode > 2) {
+    if (stream < 0 || stream > 2 || mode < 0 || mode > 3) {
         return ERROR_INVALID_PARAMETER;
     }
-    static_cast<Command*>(handle)->stdio[stream] = mode;
+    if (mode == 3 && stream == 0) return ERROR_INVALID_PARAMETER;
+    auto* command = static_cast<Command*>(handle);
+    command->stdio[stream] = mode;
+    command->output_file[stream].clear();
+    return 0;
+}
+
+int32_t nrq_process_command_set_output_file(void* handle, int32_t stream,
+                                            const char* path) {
+    if (handle == nullptr || path == nullptr || path[0] == '\0') {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if (stream != 1 && stream != 2) return ERROR_INVALID_PARAMETER;
+    auto* command = static_cast<Command*>(handle);
+    try {
+        std::wstring wide = utf8_path_to_wide(path);
+        if (wide.empty()) return ERROR_INVALID_PARAMETER;
+        command->output_file[stream] = std::move(wide);
+        command->stdio[stream] = 4;
+    } catch (...) {
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
     return 0;
 }
 
@@ -565,17 +761,20 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
 
     DWORD stream_error = ERROR_SUCCESS;
     StreamHandle stdin_setup, stdout_setup, stderr_setup;
-    stdin_setup = setup_stream(command->stdio[0], true, 0, stream_error);
+    stdin_setup = setup_stream(command->stdio[0], true, 0, nullptr,
+                               stream_error);
     if (stream_error != ERROR_SUCCESS) {
         return fail_before_spawn(stream_error, stdin_setup, stdout_setup,
                                  stderr_setup);
     }
-    stdout_setup = setup_stream(command->stdio[1], false, 1, stream_error);
+    stdout_setup = setup_stream(command->stdio[1], false, 1,
+                                &command->output_file[1], stream_error);
     if (stream_error != ERROR_SUCCESS) {
         return fail_before_spawn(stream_error, stdin_setup, stdout_setup,
                                  stderr_setup);
     }
-    stderr_setup = setup_stream(command->stdio[2], false, 2, stream_error);
+    stderr_setup = setup_stream(command->stdio[2], false, 2,
+                                &command->output_file[2], stream_error);
     if (stream_error != ERROR_SUCCESS) {
         return fail_before_spawn(stream_error, stdin_setup, stdout_setup,
                                  stderr_setup);
@@ -622,14 +821,23 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
     DeleteProcThreadAttributeList(attributes);
     attributes_initialized = false;
 
-    if (stdin_setup.child_owned) close_handle(stdin_setup.child);
-    if (stdout_setup.child_owned) close_handle(stdout_setup.child);
-    if (stderr_setup.child_owned) close_handle(stderr_setup.child);
+    if (stdin_setup.child_owned) {
+        close_handle(stdin_setup.child);
+        stdin_setup.child_owned = false;
+    }
+    if (stdout_setup.child_owned) {
+        close_handle(stdout_setup.child);
+        stdout_setup.child_owned = false;
+    }
+    if (stderr_setup.child_owned) {
+        close_handle(stderr_setup.child);
+        stderr_setup.child_owned = false;
+    }
 
     if (!created) {
-        if (stdin_setup.parent != nullptr) close_handle(stdin_setup.parent);
-        if (stdout_setup.parent != nullptr) close_handle(stdout_setup.parent);
-        if (stderr_setup.parent != nullptr) close_handle(stderr_setup.parent);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
         return status_from(create_error);
     }
 
@@ -639,9 +847,9 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
         WaitForSingleObject(info.hProcess, INFINITE);
         CloseHandle(info.hProcess);
         CloseHandle(info.hThread);
-        if (stdin_setup.parent != nullptr) close_handle(stdin_setup.parent);
-        if (stdout_setup.parent != nullptr) close_handle(stdout_setup.parent);
-        if (stderr_setup.parent != nullptr) close_handle(stderr_setup.parent);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
         return ERROR_NOT_ENOUGH_MEMORY;
     }
     CloseHandle(info.hThread);
@@ -649,6 +857,15 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
     process->stdin_handle = stdin_setup.parent;
     process->stdout_handle = stdout_setup.parent;
     process->stderr_handle = stderr_setup.parent;
+    stdin_setup.parent = nullptr;
+    stdout_setup.parent = nullptr;
+    stderr_setup.parent = nullptr;
+    process->stdout_streaming = command->stdio[1] == 3;
+    process->stderr_streaming = command->stdio[2] == 3;
+    process->stdout_spool.handle = stdout_setup.spool;
+    process->stderr_spool.handle = stderr_setup.spool;
+    stdout_setup.spool = nullptr;
+    stderr_setup.spool = nullptr;
 
     try {
         if (process->stdout_handle != nullptr) {
@@ -727,7 +944,10 @@ int32_t nrq_process_write_stdin(void* handle, const void* data, int64_t len) {
         return ERROR_INVALID_PARAMETER;
     }
     auto* process = static_cast<Process*>(handle);
-    std::lock_guard<std::mutex> lock(process->state_mutex);
+    // stdin_mutex is separate from state_mutex so a blocked writer never
+    // prevents terminate/status/wait from reaping the child and closing the
+    // pipe, which unblocks the writer.
+    std::lock_guard<std::mutex> lock(process->stdin_mutex);
     if (process->stdin_handle == nullptr) return ERROR_INVALID_HANDLE;
     const auto* bytes = static_cast<const uint8_t*>(data);
     int64_t total = 0;
@@ -738,7 +958,11 @@ int32_t nrq_process_write_stdin(void* handle, const void* data, int64_t len) {
         DWORD written = 0;
         if (!WriteFile(process->stdin_handle, bytes + total, request, &written,
                        nullptr)) {
-            return status_from(GetLastError());
+            DWORD error = GetLastError();
+            if (error == ERROR_NO_DATA || error == ERROR_PIPE_NOT_CONNECTED) {
+                error = ERROR_BROKEN_PIPE;
+            }
+            return status_from(error);
         }
         if (written == 0) return ERROR_WRITE_FAULT;
         total += static_cast<int64_t>(written);
@@ -749,12 +973,119 @@ int32_t nrq_process_write_stdin(void* handle, const void* data, int64_t len) {
 int32_t nrq_process_close_stdin(void* handle) {
     if (handle == nullptr) return ERROR_INVALID_PARAMETER;
     auto* process = static_cast<Process*>(handle);
-    std::lock_guard<std::mutex> lock(process->state_mutex);
+    std::lock_guard<std::mutex> lock(process->stdin_mutex);
     if (process->stdin_handle == nullptr) return 0;
     if (!CloseHandle(process->stdin_handle)) {
         return status_from(GetLastError());
     }
     process->stdin_handle = nullptr;
+    return 0;
+}
+
+int32_t nrq_process_read_stream(void* handle, int32_t stream,
+                                int64_t max_bytes, int32_t nonblocking,
+                                void** out_data, int64_t* out_len,
+                                int32_t* out_eof) {
+    if (out_data != nullptr) *out_data = nullptr;
+    if (out_len != nullptr) *out_len = 0;
+    if (out_eof != nullptr) *out_eof = 0;
+    if (handle == nullptr || out_data == nullptr || out_len == nullptr ||
+        out_eof == nullptr || (stream != 1 && stream != 2) ||
+        max_bytes <= 0) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    auto* process = static_cast<Process*>(handle);
+    const bool is_stderr = stream == 2;
+    if (!(is_stderr ? process->stderr_streaming
+                    : process->stdout_streaming)) {
+        return ERROR_INVALID_HANDLE;
+    }
+    std::unique_lock<std::mutex> lock(process->stream_mutex);
+
+    if (!nonblocking) {
+        process->stream_cv.wait(lock, [&]() {
+            const uint64_t now_produced =
+                is_stderr ? process->stderr_produced
+                          : process->stdout_produced;
+            const uint64_t now_consumed =
+                is_stderr ? process->stderr_consumed
+                          : process->stdout_consumed;
+            const bool now_eof =
+                is_stderr ? process->stderr_eof : process->stdout_eof;
+            const int32_t now_error = is_stderr
+                                          ? process->stderr_stream_error
+                                          : process->stdout_stream_error;
+            return now_produced > now_consumed || now_eof ||
+                   now_error != 0;
+        });
+    }
+
+    const uint64_t current_produced =
+        is_stderr ? process->stderr_produced : process->stdout_produced;
+    uint64_t& current_consumed =
+        is_stderr ? process->stderr_consumed : process->stdout_consumed;
+    const bool current_eof =
+        is_stderr ? process->stderr_eof : process->stdout_eof;
+    const int32_t current_error = is_stderr ? process->stderr_stream_error
+                                            : process->stdout_stream_error;
+    const uint64_t available = current_produced - current_consumed;
+    if (available == 0) {
+        if (current_error != 0) return current_error;
+        if (current_eof) {
+            *out_eof = 1;
+            return 0;
+        }
+        return 0;
+    }
+
+    const uint64_t requested =
+        static_cast<uint64_t>(max_bytes) < available
+            ? static_cast<uint64_t>(max_bytes)
+            : available;
+    const size_t take = static_cast<size_t>(requested);
+    const SpoolFile& current_spool =
+        is_stderr ? process->stderr_spool : process->stdout_spool;
+    if (current_spool.handle == nullptr ||
+        current_spool.handle == INVALID_HANDLE_VALUE) {
+        return ERROR_INVALID_HANDLE;
+    }
+    void* buffer = std::malloc(take);
+    if (buffer == nullptr) return ERROR_NOT_ENOUGH_MEMORY;
+    size_t got_total = 0;
+    while (got_total < take) {
+        OVERLAPPED overlapped{};
+        const uint64_t position = current_consumed + got_total;
+        overlapped.Offset = static_cast<DWORD>(position & 0xFFFFFFFFu);
+        overlapped.OffsetHigh = static_cast<DWORD>(position >> 32);
+        DWORD got = 0;
+        const DWORD request = static_cast<DWORD>(
+            std::min<size_t>(take - got_total, 0x7fffffffu));
+        if (!ReadFile(current_spool.handle,
+                      static_cast<char*>(buffer) + got_total, request, &got,
+                      &overlapped)) {
+            const int32_t error = status_from(GetLastError());
+            std::free(buffer);
+            return error;
+        }
+        if (got == 0) {
+            std::free(buffer);
+            return ERROR_READ_FAULT;
+        }
+        got_total += static_cast<size_t>(got);
+    }
+    current_consumed += static_cast<uint64_t>(take);
+    *out_data = buffer;
+    *out_len = static_cast<int64_t>(take);
+    if (current_eof && current_consumed == current_produced) {
+        *out_eof = 1;
+    } else if (current_consumed == current_produced && !current_eof &&
+               current_error == 0) {
+        reset_spool_locked(is_stderr ? process->stderr_spool
+                                     : process->stdout_spool,
+                           is_stderr ? process->stderr_produced
+                                     : process->stdout_produced,
+                           current_consumed);
+    }
     return 0;
 }
 
@@ -808,6 +1139,8 @@ void nrq_process_free(void* handle) {
     if (handle == nullptr) return;
     auto* process = static_cast<Process*>(handle);
     nrq_process_close(process);
+    close_handle(process->stdout_spool.handle);
+    close_handle(process->stderr_spool.handle);
     delete process;
 }
 

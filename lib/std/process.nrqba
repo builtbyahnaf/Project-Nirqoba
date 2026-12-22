@@ -13,12 +13,16 @@ import string;
 // Unicode and shell metacharacters in an argument are not interpreted.
 //
 // Stdio is configured per stream with `stream_stdin()`, `stream_stdout()` or
-// `stream_stderr()` and one of `stdio_inherit()` (default), `stdio_pipe()` or
-// `stdio_null()`. Piped stdout and stderr are drained by runtime reader threads
-// into independent buffers, so capturing both streams or writing large amounts
-// of output does not deadlock. Piped stdin must be fed with `write_stdin` /
-// `write_stdin_text` and ended with `close_stdin` so a child reading to EOF can
-// finish.
+// `stream_stderr()` and one of `stdio_inherit()` (default), `stdio_pipe()`,
+// `stdio_null()` or `stdio_stream()`. Piped stdout and stderr are drained by
+// runtime reader threads into independent buffers, so capturing both streams or
+// writing large amounts of output does not deadlock. `stdio_stream()` keeps
+// large output bounded in memory: unread bytes spill to a temporary file and
+// are returned incrementally by `Process.read_stream_bytes`, while
+// `Command.set_output_file` redirects a child output stream directly to a file
+// on disk without passing through the parent. Piped stdin must be fed with
+// `write_stdin` / `write_stdin_text` and ended with `close_stdin` so a child
+// reading to EOF can finish.
 //
 // Ownership: `Command` and `Process` own one runtime handle each. `Drop`
 // releases them; dropping a `Process` still running terminates and reaps it
@@ -56,6 +60,11 @@ extern "C" __cdecl int32 function nrq_process_command_set_stdio(
     int32 stream,
     int32 mode
 );
+extern "C" __cdecl int32 function nrq_process_command_set_output_file(
+    ptr void command,
+    int32 stream,
+    ptr byte path
+);
 extern "C" __cdecl void function nrq_process_command_free(ptr void command);
 extern "C" __cdecl int32 function nrq_process_spawn(ptr void command, ptr ptr void out_process);
 extern "C" __cdecl int32 function nrq_process_wait(ptr void process);
@@ -76,6 +85,15 @@ extern "C" __cdecl int32 function nrq_process_write_stdin(
     int64 len
 );
 extern "C" __cdecl int32 function nrq_process_close_stdin(ptr void process);
+extern "C" __cdecl int32 function nrq_process_read_stream(
+    ptr void process,
+    int32 stream,
+    int64 max_bytes,
+    int32 nonblocking,
+    ptr ptr void out_data,
+    ptr int64 out_len,
+    ptr int32 out_eof
+);
 extern "C" __cdecl int32 function nrq_process_stdout_bytes(
     ptr void process,
     ptr ptr void out_data,
@@ -123,6 +141,29 @@ public enum SpawnError {
     IoError(int)
 }
 
+// One incremental read from a stream configured with `stdio_stream()`. `bytes`
+// holds up to the requested number of bytes verbatim (binary-safe, including
+// NUL); `eof` is true once the reader reached end of file and every buffered
+// byte has been returned. At end of file with no bytes, `bytes` is empty and
+// `eof` is true.
+public class StreamChunk {
+    public list.List<uint8> bytes;
+    public bool eof;
+
+    // Number of bytes in this chunk.
+    public int function length() {
+        return list.list_len<uint8>(&self.bytes);
+    }
+
+    // Returns the byte at `index`, or `0` when out of bounds.
+    public uint8 function byte_at(int index) {
+        if (index < 0 || index >= list.list_len<uint8>(&self.bytes)) {
+            return 0 as uint8;
+        }
+        return list.list_get<uint8>(&self.bytes, index);
+    }
+}
+
 // One-shot captured result from `Command.run` / `process.run`. `stdout` and
 // `stderr` are owned byte strings copied from the child's separate pipes; no
 // UTF-8 validation or replacement is performed, so invalid UTF-8 bytes are
@@ -159,6 +200,14 @@ public int function stdio_pipe() {
 
 public int function stdio_null() {
     return 2;
+}
+
+// Spooled pipe mode for stdout/stderr: the runtime drains the pipe on a reader
+// thread but keeps unread bytes in a temporary file instead of growing memory
+// without bound. Read the bytes incrementally with `Process.read_stream_bytes`.
+// Not valid for stdin.
+public int function stdio_stream() {
+    return 3;
 }
 
 // Stream selector values for `Command.set_stdio`.
@@ -257,9 +306,12 @@ public class Command {
         return result.ok(true);
     }
 
-    // Sets one standard stream to `stdio_inherit()`, `stdio_pipe()` or
-    // `stdio_null()`. `stream` is `stream_stdin()`, `stream_stdout()` or
-    // `stream_stderr()`. Returns `Err(87)` for an out-of-range value.
+    // Sets one standard stream to `stdio_inherit()`, `stdio_pipe()`,
+    // `stdio_null()` or `stdio_stream()` (stdout/stderr only). `stream` is
+    // `stream_stdin()`, `stream_stdout()` or `stream_stderr()`. Returns
+    // `Err(87)` for an out-of-range value or `stdio_stream()` on stdin. Calling
+    // this for a stream clears any output-file redirection previously set for
+    // that stream.
     public result.Result<bool, int> function set_stdio(int stream, int mode) {
         let int32 status = nrq_process_command_set_stdio(
             self.handle,
@@ -270,6 +322,35 @@ public class Command {
             return result.err(status as int);
         }
         return result.ok(true);
+    }
+
+    // Redirects `stream` (`stream_stdout()` or `stream_stderr()`) directly to
+    // the file at `path`. The file is created or truncated when `spawn()`
+    // opens it, before the child starts; a relative path resolves against the
+    // parent's current directory, not the configured child working directory.
+    // No bytes pass through the parent process. Returns `Err(87)` for an empty
+    // path or a stream other than stdout/stderr. If the file cannot be opened,
+    // `spawn()` fails with that native error code.
+    public result.Result<bool, int> function set_output_file(int stream, string path) {
+        let int32 status = nrq_process_command_set_output_file(
+            self.handle,
+            stream as int32,
+            path
+        );
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Convenience wrapper for `set_output_file(stream_stdout(), path)`.
+    public result.Result<bool, int> function redirect_stdout(string path) {
+        return self.set_output_file(stream_stdout(), path);
+    }
+
+    // Convenience wrapper for `set_output_file(stream_stderr(), path)`.
+    public result.Result<bool, int> function redirect_stderr(string path) {
+        return self.set_output_file(stream_stderr(), path);
     }
 
     // Launches the configured executable. Returns `Err(code)` when Windows
@@ -409,8 +490,11 @@ public class Process {
 
     // Sends all bytes of `data` to the child's stdin pipe. Returns the number
     // written, or `Err(code)`; an unconfigured stdin answers `Err(6)`. A child
-    // that never reads can fill the pipe and block this call: close stdin or
-    // terminate the child when that can happen.
+    // that never reads can fill the pipe and block this call: from another
+    // thread, terminate/wait/status can still reap the child and close the pipe
+    // to unblock the writer; close stdin or terminate the child when that can
+    // happen. A write to a pipe whose child already closed its read end fails
+    // with `Err(109)` (broken pipe).
     public result.Result<int, int> function write_stdin(borrow ptr list.List<uint8> data) {
         let int count = (*data).len;
         var int32 status = 0 as int32;
@@ -470,6 +554,66 @@ public class Process {
         let string_owned out = "" + nrq_process_cstr_view(raw);
         nrq_process_free_bytes(raw);
         return out;
+    }
+
+    // Reads up to `max_bytes` (> 0) from a stream configured with
+    // `stdio_stream()` (`stream` is `stream_stdout()` or `stream_stderr()`).
+    // With `nonblocking == false` the call waits until at least one byte is
+    // available or the stream reaches end of file; with `true` it returns
+    // immediately with an empty chunk when nothing is pending. The returned
+    // `StreamChunk` is binary-safe. `StreamChunk.eof` is true once the reader
+    // reached end of file and all buffered bytes have been returned. Memory is
+    // bounded: unread bytes are spooled to a temporary file and reclaimed as
+    // they are consumed. Returns `Err(6)` when the stream was not opened with
+    // `stdio_stream()` and `Err(87)` for invalid arguments.
+    public result.Result<StreamChunk, int> function read_stream_bytes(
+        int stream,
+        int max_bytes,
+        bool nonblocking
+    ) {
+        @Nullable var ptr void raw = nullptr;
+        var int64 len = 0 as int64;
+        var int32 eof = 0 as int32;
+        let int32 status = nrq_process_read_stream(
+            self.handle,
+            stream as int32,
+            max_bytes as int64,
+            nonblocking ? (1 as int32) : (0 as int32),
+            &raw,
+            &len,
+            &eof
+        );
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        let int count = len as int;
+        var list.List<uint8> out = list.list_new<uint8>(count > 0 ? count : 1);
+        var int i = 0;
+        while (i < count) {
+            list.list_push<uint8>(&out, nrq_process_byte_at(raw, i as int64));
+            i = i + 1;
+        }
+        nrq_process_free_bytes(raw);
+        return result.ok(StreamChunk {
+            bytes: out,
+            eof: eof != (0 as int32)
+        });
+    }
+
+    // Convenience wrapper for `read_stream_bytes(stream_stdout(), ...)`.
+    public result.Result<StreamChunk, int> function read_stdout_bytes(
+        int max_bytes,
+        bool nonblocking
+    ) {
+        return self.read_stream_bytes(stream_stdout(), max_bytes, nonblocking);
+    }
+
+    // Convenience wrapper for `read_stream_bytes(stream_stderr(), ...)`.
+    public result.Result<StreamChunk, int> function read_stderr_bytes(
+        int max_bytes,
+        bool nonblocking
+    ) {
+        return self.read_stream_bytes(stream_stderr(), max_bytes, nonblocking);
     }
 
     // Captured stdout bytes as an owned copy. Returns `Ok` with an empty list
