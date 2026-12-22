@@ -162,7 +162,11 @@ jobs:
     - name: Install build dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y ninja-build zstd
+        # zlib1g-dev is required by the LLVM SDK exports; libvulkan1 and
+        # fonts-dejavu-core are needed by the Vulkan and font fixtures.
+        sudo apt-get install -y \
+          build-essential cmake ninja-build zstd zlib1g-dev \
+          libvulkan1 fonts-dejavu-core
 
     - name: Cache Linux LLVM/MLIR SDK
       id: cache-llvm-linux
@@ -217,3 +221,91 @@ jobs:
       with:
         name: test-logs-linux
         path: build/logs/
+
+    # Surface failing unit and integration assertions as annotations and in the
+    # step summary, matching the Windows job.
+    - name: Summarize Linux Test Failures
+      if: failure()
+      run: |
+        python3 - <<'PY'
+        import os
+        import re
+        from pathlib import Path
+
+        logs_dir = Path("build/logs")
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+
+        def annotate(title, message):
+            esc = str(message).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::error title={title}::{esc}")
+
+        def read_lines(path):
+            return path.read_text(encoding="utf-8", errors="replace").splitlines() if path.exists() else []
+
+        build = read_lines(logs_dir / "build-linux-dev.log")
+        unit = read_lines(logs_dir / "ctest-linux.log")
+        integration = read_lines(logs_dir / "integration-linux.log")
+
+        if build and not unit and not integration:
+            annotate("Linux build failed", "\n".join(build[-20:]))
+
+        unit_names = []
+        unit_details = []
+        for i, line in enumerate(unit):
+            m = re.match(r"^\[  FAILED  \] (.+)$", line)
+            if m and not re.match(r"^\d+ tests?\.$", m.group(1)):
+                unit_names.append(m.group(1))
+                detail = [line]
+                j = i + 1
+                while j < len(unit) and j <= i + 8 and not unit[j].startswith("["):
+                    detail.append(unit[j])
+                    j += 1
+                unit_details.append("\n".join(detail))
+        if unit_names:
+            annotate("Unit tests failed", "\n".join(unit_names))
+            for detail in unit_details[:3]:
+                annotate("Unit failure detail", detail)
+        elif unit:
+            annotate("Unit suite failed", "\n".join(unit[-8:]))
+
+        integration_names = []
+        integration_details = []
+        for i, line in enumerate(integration):
+            m = re.match(r"^Testing (.+)\.\.\. FAIL$", line)
+            if m:
+                integration_names.append(m.group(1))
+                detail = [line]
+                j = i + 1
+                while j < len(integration) and j <= i + 20 and not integration[j].startswith("Testing "):
+                    detail.append(integration[j])
+                    j += 1
+                integration_details.append("\n".join(detail))
+        if integration_names:
+            annotate("Integration tests failed", "\n".join(integration_names))
+            for detail in integration_details[:3]:
+                annotate("Integration failure detail", detail)
+        totals = [line for line in integration if line.startswith("Total: ")]
+        if totals:
+            annotate("Integration summary", totals[-1])
+
+        if summary:
+            with open(summary, "a", encoding="utf-8") as out:
+                out.write("## Test failure summary\n")
+                for name, lines in (
+                    ("build-linux-dev.log", build),
+                    ("ctest-linux.log", unit),
+                    ("integration-linux.log", integration),
+                ):
+                    if not lines:
+                        continue
+                    out.write(f"### {name}\n```text\n")
+                    failures = [
+                        line for line in lines
+                        if re.search(r"\[  FAILED  \]|\.\.\. FAIL|^Total: |Failure|error:", line)
+                    ]
+                    if failures:
+                        out.write("\n".join(failures[:40]) + "\n")
+                    else:
+                        out.write("(no failure lines matched)\n")
+                    out.write("```\n")
+        PY
