@@ -116,6 +116,96 @@ int function main() {
             print(false); print(false); print(false);
         }
     }
+    // A large optional header field must not inflate the eager output buffer.
+    var list.List<uint8> small_source = list.list_new<uint8>(5);
+    list.list_push<uint8>(&small_source, 104 as uint8);
+    list.list_push<uint8>(&small_source, 101 as uint8);
+    list.list_push<uint8>(&small_source, 108 as uint8);
+    list.list_push<uint8>(&small_source, 108 as uint8);
+    list.list_push<uint8>(&small_source, 111 as uint8);
+    let result.Result<list.List<uint8>, int> small_packed =
+        compression.gzip_compress(&small_source);
+    switch (small_packed) {
+        case Result.Ok(list.List<uint8> small_data): {
+            var list.List<uint8> padded =
+                list.list_new<uint8>(small_data.len + 100001);
+            var int hi = 0;
+            while (hi < 10) {
+                var int value = list.list_get<uint8>(&small_data, hi) as int;
+                if (hi == 3) {
+                    value = value | 16;
+                }
+                list.list_push<uint8>(&padded, value as uint8);
+                hi = hi + 1;
+            }
+            var int ci = 0;
+            while (ci < 100000) {
+                list.list_push<uint8>(&padded, 65 as uint8);
+                ci = ci + 1;
+            }
+            list.list_push<uint8>(&padded, 0 as uint8);
+            var int ri = 10;
+            while (ri < small_data.len) {
+                list.list_push<uint8>(&padded, list.list_get<uint8>(&small_data, ri));
+                ri = ri + 1;
+            }
+            let result.Result<list.List<uint8>, int> clamped =
+                compression.gzip_decompress_with_limit(&padded, 2147483647);
+            switch (clamped) {
+                case Result.Ok(list.List<uint8> got): {
+                    print(equal_bytes(&got, &small_source) &&
+                          list.list_capacity<uint8>(&got) <= 65536);
+                }
+                case Result.Err(int code): { print(false); }
+            }
+            let result.Result<list.List<uint8>, int> exact =
+                compression.gzip_decompress_with_limit(&padded, 5);
+            switch (exact) {
+                case Result.Ok(list.List<uint8> got): {
+                    print(equal_bytes(&got, &small_source) &&
+                          list.list_capacity<uint8>(&got) <= 5);
+                }
+                case Result.Err(int code): { print(false); }
+            }
+            let result.Result<list.List<uint8>, int> too_small =
+                compression.gzip_decompress_with_limit(&padded, 4);
+            switch (too_small) {
+                case Result.Ok(list.List<uint8> got): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_LIMIT);
+                }
+            }
+            let result.Result<list.List<uint8>, int> negative =
+                compression.gzip_decompress_with_limit(&padded, -1);
+            switch (negative) {
+                case Result.Ok(list.List<uint8> got): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_INVALID_ARGUMENT);
+                }
+            }
+        }
+        case Result.Err(int code): {
+            print(false); print(false); print(false); print(false);
+        }
+    }
+    var list.List<uint8> empty_source = list.list_new<uint8>(1);
+    let result.Result<list.List<uint8>, int> empty_packed =
+        compression.gzip_compress(&empty_source);
+    switch (empty_packed) {
+        case Result.Ok(list.List<uint8> empty_data): {
+            var list.List<uint8> empty_input = empty_data;
+            let result.Result<list.List<uint8>, int> zero_limit =
+                compression.gzip_decompress_with_limit(&empty_input, 0);
+            switch (zero_limit) {
+                case Result.Ok(list.List<uint8> got): {
+                    print(list.list_len<uint8>(&got) == 0 &&
+                          list.list_capacity<uint8>(&got) <= 1);
+                }
+                case Result.Err(int code): { print(false); }
+            }
+        }
+        case Result.Err(int code): { print(false); }
+    }
     print("gzip_ok");
     return 0;
 }

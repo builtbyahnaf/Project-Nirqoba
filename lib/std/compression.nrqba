@@ -854,6 +854,28 @@ public result.Result<list.List<uint8>, int> function inflate(
     return inflate_with_limit(input, DEFAULT_MAX_OUTPUT);
 }
 
+// Chooses the initial output buffer capacity. It never exceeds the output
+// limit (except for the single-element minimum imposed by `list_new`) and is
+// capped so a large input cannot trigger a huge eager allocation; small
+// inputs keep the historical estimate because the multiplication is only
+// performed when it cannot overflow.
+int function initial_output_capacity(int input_len, int64 max_output) {
+    var int capacity = 65536;
+    if (max_output < (65536 as int64)) {
+        capacity = max_output as int;
+    }
+    if (input_len >= 0 && input_len <= 32768) {
+        let int estimate = input_len * 2 + 16;
+        if (estimate < capacity) {
+            capacity = estimate;
+        }
+    }
+    if (capacity < 1) {
+        capacity = 1;
+    }
+    return capacity;
+}
+
 // Decompresses one raw DEFLATE stream with an explicit output byte limit.
 // Exceeding the limit returns `Err(ERR_LIMIT)` and drops the partial buffer.
 // Truncated input returns `Err(ERR_TRUNCATED)`; malformed blocks, trees and
@@ -865,7 +887,9 @@ public result.Result<list.List<uint8>, int> function inflate_with_limit(
     if (max_output_bytes < 0) {
         return result.err(ERR_INVALID_ARGUMENT);
     }
-    var list.List<uint8> out = list_new<uint8>((*input).len * 2 + 16);
+    var list.List<uint8> out = list_new<uint8>(
+        initial_output_capacity((*input).len, max_output_bytes)
+    );
     var int consumed = 0;
     let int error = inflate_core(input, 0, max_output_bytes, &out, &consumed);
     if (error != 0) {
@@ -1249,7 +1273,9 @@ public result.Result<list.List<uint8>, int> function gzip_decompress_with_limit(
     if (total == 0) {
         return result.err(ERR_TRUNCATED);
     }
-    var list.List<uint8> out = list_new<uint8>(total * 2 + 16);
+    var list.List<uint8> out = list_new<uint8>(
+        initial_output_capacity(total, max_output_bytes)
+    );
     var int offset = 0;
     while (offset < total) {
         var int payload_offset = 0;

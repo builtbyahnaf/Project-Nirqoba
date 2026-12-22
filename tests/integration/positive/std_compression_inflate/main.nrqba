@@ -96,6 +96,90 @@ int function main() {
         }
         case Result.Err(int code): { print(false); }
     }
+    // Initial output capacity is clamped by the output limit and input size;
+    // trailing bytes after a complete stream must not drive allocation.
+    let result.Result<list.List<uint8>, int> empty_loaded =
+        fs.read_bytes("empty_deflate.bin");
+    switch (empty_loaded) {
+        case Result.Ok(list.List<uint8> empty_data): {
+            var list.List<uint8> padded =
+                list.list_new<uint8>(empty_data.len + 100000);
+            var int pi = 0;
+            while (pi < empty_data.len) {
+                list.list_push<uint8>(&padded, list.list_get<uint8>(&empty_data, pi));
+                pi = pi + 1;
+            }
+            var int pad_i = 0;
+            while (pad_i < 100000) {
+                list.list_push<uint8>(&padded, 0 as uint8);
+                pad_i = pad_i + 1;
+            }
+            let result.Result<list.List<uint8>, int> clamped =
+                compression.inflate_with_limit(&padded, 2147483647);
+            switch (clamped) {
+                case Result.Ok(list.List<uint8> got): {
+                    print(list.list_len<uint8>(&got) == 0 &&
+                          list.list_capacity<uint8>(&got) <= 65536);
+                }
+                case Result.Err(int code): { print(false); }
+            }
+            let result.Result<list.List<uint8>, int> zero_limit =
+                compression.inflate_with_limit(&padded, 0);
+            switch (zero_limit) {
+                case Result.Ok(list.List<uint8> got): {
+                    print(list.list_len<uint8>(&got) == 0 &&
+                          list.list_capacity<uint8>(&got) <= 1);
+                }
+                case Result.Err(int code): { print(false); }
+            }
+            let result.Result<list.List<uint8>, int> negative =
+                compression.inflate_with_limit(&padded, -1);
+            switch (negative) {
+                case Result.Ok(list.List<uint8> got): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_INVALID_ARGUMENT);
+                }
+            }
+        }
+        case Result.Err(int code): { print(false); print(false); print(false); }
+    }
+    let result.Result<list.List<uint8>, int> fixed_loaded =
+        fs.read_bytes("fixed_deflate.bin");
+    switch (fixed_loaded) {
+        case Result.Ok(list.List<uint8> fixed_data): {
+            var list.List<uint8> fixed_payload = fixed_data;
+            let result.Result<list.List<uint8>, int> zero_limit_nonempty =
+                compression.inflate_with_limit(&fixed_payload, 0);
+            switch (zero_limit_nonempty) {
+                case Result.Ok(list.List<uint8> got): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_LIMIT);
+                }
+            }
+        }
+        case Result.Err(int code): { print(false); }
+    }
+    var list.List<uint8> tiny = list.list_new<uint8>(2);
+    list.list_push<uint8>(&tiny, 97 as uint8);
+    list.list_push<uint8>(&tiny, 98 as uint8);
+    let result.Result<list.List<uint8>, int> tiny_packed =
+        compression.deflate(&tiny);
+    switch (tiny_packed) {
+        case Result.Ok(list.List<uint8> tiny_data): {
+            var list.List<uint8> tiny_input = tiny_data;
+            let result.Result<list.List<uint8>, int> tiny_out =
+                compression.inflate_with_limit(&tiny_input, 65536);
+            switch (tiny_out) {
+                case Result.Ok(list.List<uint8> got): {
+                    print(list.list_len<uint8>(&got) == 2 &&
+                          list.list_capacity<uint8>(&got) <=
+                              list.list_len<uint8>(&tiny_input) * 2 + 16);
+                }
+                case Result.Err(int code): { print(false); }
+            }
+        }
+        case Result.Err(int code): { print(false); }
+    }
     print("inflate_ok");
     return 0;
 }
