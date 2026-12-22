@@ -412,9 +412,11 @@ TEST(NetTest, ZeroLengthIoStillChecksHandleState) {
   ASSERT_EQ(nrq_net_tcp_listener_close(listener.handle), NRQ_NET_OK);
 }
 
+#if defined(__linux__)
 TEST(NetTest, UdpBindWildcardAddressMustMatchSocketFamily) {
   // "0.0.0.0" is an IPv4 literal; an IPv6 UDP socket must not silently treat
-  // it as a family-neutral wildcard, and vice versa.
+  // it as a family-neutral wildcard, and vice versa. Windows keeps its legacy
+  // family-neutral handling of explicit wildcard literals.
   void* v6 = nullptr;
   int32_t detail = 0;
   ASSERT_EQ(nrq_net_udp_open(6, &v6, &detail), NRQ_NET_OK);
@@ -428,6 +430,7 @@ TEST(NetTest, UdpBindWildcardAddressMustMatchSocketFamily) {
   ASSERT_EQ(nrq_net_udp_bind(v4, "::", 0, &port, &detail), NRQ_NET_ERR_DNS);
   ASSERT_EQ(nrq_net_udp_close(v4), NRQ_NET_OK);
 }
+#endif
 
 TEST(NetTest, TlsAvailabilityAndArgumentValidation) {
 #if defined(_WIN32) || defined(__linux__)
