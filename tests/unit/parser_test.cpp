@@ -378,6 +378,72 @@ TEST(ParserTest, QuestionDisambiguatesPropagationFromNestedConditionals) {
   ASSERT_EQ(static_cast<const CallExpr&>(label.lhs()).callee(), "result.propagate");
 }
 
+TEST(ParserTest, PropagateParsesAsPrefixUnaryAndKeepsPostfixQuestion) {
+  DiagnosticEngine diag;
+  SourceFile src("propagate.nrqba",
+                 "int function main() {\n"
+                 "  let int added = propagate load() + 1;\n"
+                 "  var bound = propagate pending;\n"
+                 "  let int maybe = propagate find();\n"
+                 "  let int old = load()?;\n"
+                 "  return added;\n"
+                 "}\n");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+  Parser parser(std::move(tokens), diag);
+  auto program = parser.parse_program();
+
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(program != nullptr);
+  const BlockStmt& body = program->functions()[0]->body();
+
+  // `propagate load() + 1` binds like a prefix operator: the addition's left
+  // operand is the propagation, not the whole sum.
+  const auto& added =
+      static_cast<const VariableDeclarationStmt&>(*body.statements()[0]);
+  ASSERT_EQ(added.initializer().kind(), Expr::Kind::Binary);
+  const auto& sum = static_cast<const BinaryExpr&>(added.initializer());
+  ASSERT_EQ(sum.op(), BinaryOp::Add);
+  ASSERT_EQ(sum.lhs().kind(), Expr::Kind::Propagate);
+  const auto& propagated = static_cast<const PropagateExpr&>(sum.lhs());
+  ASSERT_EQ(propagated.operand().kind(), Expr::Kind::Call);
+  ASSERT_EQ(static_cast<const CallExpr&>(propagated.operand()).callee(), "load");
+  ASSERT_EQ(sum.rhs().kind(), Expr::Kind::IntegerLiteral);
+
+  const auto& bound =
+      static_cast<const VariableDeclarationStmt&>(*body.statements()[1]);
+  ASSERT_EQ(bound.initializer().kind(), Expr::Kind::Propagate);
+  ASSERT_EQ(static_cast<const PropagateExpr&>(bound.initializer()).operand().kind(),
+            Expr::Kind::Name);
+
+  const auto& maybe =
+      static_cast<const VariableDeclarationStmt&>(*body.statements()[2]);
+  ASSERT_EQ(maybe.initializer().kind(), Expr::Kind::Propagate);
+  ASSERT_EQ(static_cast<const PropagateExpr&>(maybe.initializer()).operand().kind(),
+            Expr::Kind::Call);
+
+  // Existing postfix `?` retains its internal result.propagate call shape.
+  const auto& old =
+      static_cast<const VariableDeclarationStmt&>(*body.statements()[3]);
+  ASSERT_EQ(old.initializer().kind(), Expr::Kind::Call);
+  ASSERT_EQ(static_cast<const CallExpr&>(old.initializer()).callee(),
+            "result.propagate");
+}
+
+TEST(ParserTest, PropagateIsAReservedKeyword) {
+  DiagnosticEngine diag;
+  SourceFile src("propagate_identifier.nrqba",
+                 "int function main() {\n"
+                 "  var propagate = 1;\n"
+                 "  return propagate;\n"
+                 "}\n");
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+  Parser parser(std::move(tokens), diag);
+  parser.parse_program();
+  ASSERT_TRUE(diag.has_errors());
+}
+
 TEST(ParserTest, ComparisonArgumentsAreNotReadAsGenericCallTypeArguments) {
   DiagnosticEngine diag;
   SourceFile src("generic_lookahead.nrqba",
