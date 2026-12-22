@@ -37,8 +37,28 @@ string_owned function take_err(borrow ptr void raw_err) {
     return msg;
 }
 
+// Returns the RGBA byte count for `w` x `h` pixels, or -1 when the dimensions
+// are invalid or `w * h * 4` would overflow the supported allocation size.
+int function rgba_byte_count(int32 w, int32 h) {
+    if (w <= (0 as int32) || h <= (0 as int32)) {
+        return -1;
+    }
+    let int width = w as int;
+    let int height = h as int;
+    if (width > ((2147483647 as int) / 4) / height) {
+        return -1;
+    }
+    return width * height * 4;
+}
+
 list.List<uint8> function copy_and_free_rgba(borrow ptr void raw_rgba, int32 w, int32 h) {
-    let int total = (w as int) * (h as int) * 4;
+    let int total = rgba_byte_count(w, h);
+    if (total <= 0) {
+        if (raw_rgba != nullptr) {
+            nrq_image_free(raw_rgba);
+        }
+        return list_new<uint8>(0);
+    }
     var list.List<uint8> pixels = list_new<uint8>(total);
     var int i = 0;
     while (i < total) {
@@ -64,7 +84,14 @@ public class Image {
         @Nullable var ptr void err = nullptr;
         let int32 rc = nrq_image_load_file(path, &w, &h, &ch, &raw, &err);
         if (rc != (0 as int32) || raw == nullptr) {
+            if (raw != nullptr) {
+                nrq_image_free(raw);
+            }
             return result.err(take_err(err));
+        }
+        if (rgba_byte_count(w, h) <= 0) {
+            nrq_image_free(raw);
+            return result.err("" + "invalid image dimensions");
         }
         let list.List<uint8> buf = copy_and_free_rgba(raw, w, h);
         return result.ok(Image {
@@ -81,6 +108,9 @@ public class Image {
         if (len <= 0) {
             return result.err("" + "empty image byte buffer");
         }
+        if (len > 2147483647) {
+            return result.err("" + "image byte buffer too large");
+        }
         var int32 w = 0 as int32;
         var int32 h = 0 as int32;
         var int32 ch = 0 as int32;
@@ -90,7 +120,14 @@ public class Image {
             &(*bytes).items[0], len as int32, &w, &h, &ch, &raw, &err
         );
         if (rc != (0 as int32) || raw == nullptr) {
+            if (raw != nullptr) {
+                nrq_image_free(raw);
+            }
             return result.err(take_err(err));
+        }
+        if (rgba_byte_count(w, h) <= 0) {
+            nrq_image_free(raw);
+            return result.err("" + "invalid image dimensions");
         }
         let list.List<uint8> buf = copy_and_free_rgba(raw, w, h);
         return result.ok(Image {
@@ -106,13 +143,20 @@ public class Image {
         int32 width,
         int32 height,
         list.List<uint8> rgba
-    ) -> Image {
-        return Image {
+    ) -> result.Result<Image, string_owned> {
+        let int total = rgba_byte_count(width, height);
+        if (total <= 0) {
+            return result.err("" + "invalid image dimensions");
+        }
+        if (list_len<uint8>(&rgba) < total) {
+            return result.err("" + "rgba buffer too small for dimensions");
+        }
+        return result.ok(Image {
             w: width,
             h: height,
             ch: 4 as int32,
             pixels: rgba
-        };
+        });
     }
 
     public int32 function width() {
@@ -139,12 +183,25 @@ public class Image {
         return list_get<uint8>(&self.pixels, index);
     }
 
+    // Returns the base RGBA byte offset for `(x, y)`, or -1 when out of bounds.
+    int function pixel_base(int32 x, int32 y) {
+        if (x < (0 as int32) || y < (0 as int32) || x >= self.w || y >= self.h) {
+            return -1;
+        }
+        let int pixel_index = (y as int) * (self.w as int) + (x as int);
+        let int len = list_len<uint8>(&self.pixels);
+        if (pixel_index < 0 || pixel_index >= (len / 4)) {
+            return -1;
+        }
+        return pixel_index * 4;
+    }
+
     // Returns packed `0xRRGGBBAA` pixel at `(x, y)` or `0` if out of bounds.
     public uint32 function get_pixel_rgba(int32 x, int32 y) {
-        if (x < (0 as int32) || y < (0 as int32) || x >= self.w || y >= self.h) {
+        let int base = self.pixel_base(x, y);
+        if (base < 0) {
             return 0 as uint32;
         }
-        let int base = ((y as int) * (self.w as int) + (x as int)) * 4;
         let uint32 r = list_get<uint8>(&self.pixels, base) as uint32;
         let uint32 g = list_get<uint8>(&self.pixels, base + 1) as uint32;
         let uint32 b = list_get<uint8>(&self.pixels, base + 2) as uint32;
@@ -154,10 +211,10 @@ public class Image {
 
     // Returns packed `0xAARRGGBB` pixel at `(x, y)` matching `win32` `PixelBuffer`.
     public uint32 function get_pixel_argb(int32 x, int32 y) {
-        if (x < (0 as int32) || y < (0 as int32) || x >= self.w || y >= self.h) {
+        let int base = self.pixel_base(x, y);
+        if (base < 0) {
             return 0 as uint32;
         }
-        let int base = ((y as int) * (self.w as int) + (x as int)) * 4;
         let uint32 r = list_get<uint8>(&self.pixels, base) as uint32;
         let uint32 g = list_get<uint8>(&self.pixels, base + 1) as uint32;
         let uint32 b = list_get<uint8>(&self.pixels, base + 2) as uint32;
@@ -167,8 +224,16 @@ public class Image {
 
     // Converts RGBA8 pixels into a contiguous `0xAARRGGBB` list compatible with
     // `lib/win32/graphics.nrqba`'s `PixelBuffer` and `blit_alpha`.
+    // Returns an empty list when the dimensions or backing buffer are invalid.
     public list.List<uint32> function to_argb_pixels() {
-        let int count = (self.w as int) * (self.h as int);
+        let int total = rgba_byte_count(self.w, self.h);
+        if (total <= 0) {
+            return list_new<uint32>(0);
+        }
+        let int count = total / 4;
+        if (list_len<uint8>(&self.pixels) < total) {
+            return list_new<uint32>(0);
+        }
         var list.List<uint32> out = list_new<uint32>(count);
         var int i = 0;
         while (i < count) {

@@ -4,6 +4,16 @@ import list;
 import result;
 import graphics;
 
+list.List<uint8> function make_bytes(int count) {
+    var list.List<uint8> out = list.list_new<uint8>(count);
+    var int i = 0;
+    while (i < count) {
+        list.list_push<uint8>(&out, i as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
 int function main() {
     // 1. Decode PNG from disk (2x2 RGBA: Red, Green, Blue, Semi-White).
     let result.Result<image.Image, string_owned> png_res = image.Image.load_file("assets/test.png");
@@ -85,6 +95,78 @@ int function main() {
             print("fs_err");
             return 5;
         }
+    }
+
+    // 5. Image.from_rgba validation and pixel packing (2x2 = 16 bytes:
+    //    pixel 0 r,g,b,a = 0,1,2,3; pixel 3 r,g,b,a = 12,13,14,15).
+    let result.Result<image.Image, string_owned> fg_res =
+        image.Image.from_rgba(2 as int32, 2 as int32, make_bytes(16));
+    switch (fg_res) {
+        case Result.Ok(image.Image img): {
+            var image.Image made = img;
+            print(made.width() == (2 as int32) && made.height() == (2 as int32));
+            print(made.channels() == (4 as int32));
+            print(made.get_pixel_rgba(0 as int32, 0 as int32) == (0x00010203 as uint32));
+            print(made.get_pixel_argb(0 as int32, 0 as int32) == (0x03000102 as uint32));
+            print(made.get_pixel_rgba(1 as int32, 1 as int32) == (0x0C0D0E0F as uint32));
+            var list.List<uint32> made_argb = made.to_argb_pixels();
+            print(list.list_len<uint32>(&made_argb) == 4);
+            print(list.list_get<uint32>(&made_argb, 0) == (0x03000102 as uint32));
+            print(list.list_get<uint32>(&made_argb, 3) == (0x0F0C0D0E as uint32));
+            print(made.get_pixel_rgba(2 as int32, 0 as int32) == (0 as uint32));
+        }
+        case Result.Err(string_owned err): {
+            print("from_rgba_err");
+            return 6;
+        }
+    }
+
+    // Exact 64-byte buffer for 4x4 is accepted.
+    let result.Result<image.Image, string_owned> exact_res =
+        image.Image.from_rgba(4 as int32, 4 as int32, make_bytes(64));
+    switch (exact_res) {
+        case Result.Ok(image.Image img): {
+            var image.Image exact = img;
+            var list.List<uint32> exact_argb = exact.to_argb_pixels();
+            print(exact.width() == (4 as int32) && exact.height() == (4 as int32));
+            print(list.list_len<uint32>(&exact_argb) == 16);
+        }
+        case Result.Err(string_owned err): {
+            print("exact_err");
+            return 7;
+        }
+    }
+
+    // Zero/negative/overflowing dimensions and short buffers are rejected.
+    let result.Result<image.Image, string_owned> zero_w =
+        image.Image.from_rgba(0 as int32, 2 as int32, make_bytes(0));
+    switch (zero_w) {
+        case Result.Ok(image.Image img): { print(false); }
+        case Result.Err(string_owned err): { print(true); }
+    }
+    let result.Result<image.Image, string_owned> neg_h =
+        image.Image.from_rgba(2 as int32, (0 as int32) - (1 as int32), make_bytes(8));
+    switch (neg_h) {
+        case Result.Ok(image.Image img): { print(false); }
+        case Result.Err(string_owned err): { print(true); }
+    }
+    let result.Result<image.Image, string_owned> huge =
+        image.Image.from_rgba(2147483647 as int32, 2 as int32, make_bytes(0));
+    switch (huge) {
+        case Result.Ok(image.Image img): { print(false); }
+        case Result.Err(string_owned err): { print(true); }
+    }
+    let result.Result<image.Image, string_owned> short_res =
+        image.Image.from_rgba(4 as int32, 4 as int32, make_bytes(63));
+    switch (short_res) {
+        case Result.Ok(image.Image img): { print(false); }
+        case Result.Err(string_owned err): { print(true); }
+    }
+    let result.Result<image.Image, string_owned> tiny_res =
+        image.Image.from_rgba(4 as int32, 4 as int32, make_bytes(3));
+    switch (tiny_res) {
+        case Result.Ok(image.Image img): { print(false); }
+        case Result.Err(string_owned err): { print(true); }
     }
 
     print("image_ok");
