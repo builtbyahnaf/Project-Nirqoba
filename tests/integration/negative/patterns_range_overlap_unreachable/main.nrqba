@@ -1,0 +1,9 @@
+int function main() {
+    var int n = 2;
+    print(match n {
+        0..=10 => 1,
+        5 => 2,
+        _ => 3
+    });
+    return 0;
+}
