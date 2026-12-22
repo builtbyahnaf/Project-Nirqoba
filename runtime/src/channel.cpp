@@ -76,6 +76,19 @@ bool deliver_to_receiver(const RecvWait& waiter, int64_t value) {
 // Delivers `value` to the first live receiver, dropping entries whose tokens
 // were cancelled. Answers false when no live receiver is queued, in which case
 // the caller still owns the message.
+// Drops cancelled receivers from the front of the queue so a rendezvous can
+// check for a live peer without committing the sender. The cancelled waiter's
+// queued token reference is consumed here; its value slot is never written.
+bool has_live_receiver_locked(nrq_channel& channel) {
+  while (!channel.receivers.empty()) {
+    const RecvWait waiter = channel.receivers.front();
+    if (nrq_task_status(waiter.token) == NRQ_TASK_STATUS_ACTIVE) return true;
+    channel.receivers.pop_front();
+    nrq_task_try_resolve(waiter.token, 0);
+  }
+  return false;
+}
+
 bool deliver_to_first_receiver_locked(nrq_channel& channel, int64_t value) {
   while (!channel.receivers.empty()) {
     const RecvWait waiter = channel.receivers.front();
@@ -135,18 +148,29 @@ void wake_waiters(nrq_channel& channel) {
     if (!channel.senders.empty()) {
       const SendWait sender = channel.senders.front();
       if (has_room_locked(channel)) {
+        // Resolve the sender before committing its value: a sender token that
+        // was cancelled in the meantime never sent, so its value must not enter
+        // the buffer.
         channel.senders.pop_front();
-        channel.buffer.push_back(sender.value);
-        nrq_task_try_resolve(sender.token, 1);
+        if (nrq_task_try_resolve(sender.token, 1) != 0) {
+          channel.buffer.push_back(sender.value);
+        }
         progress = true;
       } else if (channel.capacity == 0 && !channel.receivers.empty()) {
         // Rendezvous: the value goes straight from the sender to the first live
         // receiver, so neither side needs a buffer slot to hold it in between.
-        if (deliver_to_first_receiver_locked(channel, sender.value)) {
-          channel.senders.pop_front();
-          nrq_task_try_resolve(sender.token, 1);
-          progress = true;
+        // Do not commit a sender whose queued receivers are all cancelled: an
+        // unbuffered send must stay parked until a receiver actually exists.
+        if (!has_live_receiver_locked(channel)) break;
+        channel.senders.pop_front();
+        if (nrq_task_try_resolve(sender.token, 1) != 0) {
+          if (!deliver_to_first_receiver_locked(channel, sender.value)) {
+            // A receiver cancelled between the liveness check and the hand-off.
+            // Never push into the buffer of a capacity-0 channel; the value is
+            // dropped instead of violating the rendezvous capacity contract.
+          }
         }
+        progress = true;
       }
     }
 

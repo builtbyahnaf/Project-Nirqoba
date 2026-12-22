@@ -4,5 +4,5 @@
     "modules"
   ],
   "expect_exit": 1,
-  "expect_stderr_contains": "method 'close' of 'Vault' is private"
+  "expect_stderr_contains": "method 'account.close' of 'vault.Vault' is private"
 }

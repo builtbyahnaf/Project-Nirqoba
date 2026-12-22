@@ -1,5 +1,5 @@
 {
   "mode": "check",
   "expect_exit": 1,
-  "expect_stderr_contains": "specialized owned resources cannot be returned"
+  "expect_stderr_contains": "returned resource does not match the function's owned resource domain"
 }

@@ -121,3 +121,23 @@ TEST(CancelTest, TimedWaitExpiresAndCancelAfterWaitIsIdempotentCheck) {
   ASSERT_EQ(nrq_cancel_token_wait(token, 15), int32_t{1});
   nrq_cancel_token_destroy(token);
 }
+
+namespace {
+std::atomic<int> g_reentrant_destroys{0};
+
+void destroy_own_token(void* context) {
+  g_reentrant_destroys.fetch_add(1, std::memory_order_relaxed);
+  nrq_cancel_token_destroy(context);
+}
+}  // namespace
+
+TEST(CancelTest, CallbackMayDestroyTheTokenBeingCancelled) {
+  const int64_t baseline = nrq_cancel_token_live_count();
+  g_reentrant_destroys.store(0);
+  void* token = nrq_cancel_token_create();
+  ASSERT_NE(token, nullptr);
+  nrq_cancel_token_on_cancel(token, &destroy_own_token, token);
+  ASSERT_EQ(nrq_cancel_token_cancel(token), int32_t{1});
+  ASSERT_EQ(g_reentrant_destroys.load(), 1);
+  ASSERT_EQ(nrq_cancel_token_live_count(), baseline);
+}

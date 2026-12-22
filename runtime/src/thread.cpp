@@ -119,7 +119,9 @@ void* register_thread(const std::shared_ptr<ThreadResource>& resource) {
   return reinterpret_cast<void*>(static_cast<uintptr_t>(raw));
 }
 
-void* spawn_impl(nrq_thread_entry_fn entry, void* arg, const char* bad_entry) {
+void* spawn_impl(nrq_thread_entry_fn entry, void* arg, const char* bad_entry,
+                 bool* started) {
+  if (started) *started = false;
   if (entry == nullptr) nrq_runtime_fatal(bad_entry);
   std::shared_ptr<ThreadResource> resource;
   try {
@@ -128,6 +130,7 @@ void* spawn_impl(nrq_thread_entry_fn entry, void* arg, const char* bad_entry) {
     resource->thread = std::thread([resource, entry, arg] {
       run_thread_body(resource, entry, arg);
     });
+    if (started) *started = true;
   } catch (...) {
     return nullptr;
   }
@@ -135,7 +138,12 @@ void* spawn_impl(nrq_thread_entry_fn entry, void* arg, const char* bad_entry) {
   try {
     handle = register_thread(resource);
   } catch (...) {
-    if (resource->thread.joinable()) resource->thread.detach();
+    // Registration failed after the OS thread started. Join it before returning
+    // failure: the entry owns its argument (and, for the no-argument form, the
+    // launch record), so returning while it still runs would let the caller
+    // free memory the thread is about to use. Joining also makes the failure
+    // path deterministic for the launch record cleanup in spawn_noarg.
+    if (resource->thread.joinable()) resource->thread.join();
     return nullptr;
   }
   live_threads.fetch_add(1, std::memory_order_relaxed);
@@ -194,15 +202,19 @@ void release_thread_resources(bool wait) noexcept {
 extern "C" {
 
 void* nrq_thread_spawn(nrq_thread_entry_fn entry, void* arg) {
-  return spawn_impl(entry, arg, "thread.spawn received a null entry function");
+  return spawn_impl(entry, arg, "thread.spawn received a null entry function", nullptr);
 }
 
 void* nrq_thread_spawn_noarg(void (*entry)(void)) {
   if (entry == nullptr) nrq_runtime_fatal("thread.spawn received a null entry function");
   NoArgCall* call = new (std::nothrow) NoArgCall{entry};
   if (call == nullptr) return nullptr;
-  void* handle = spawn_impl(&noarg_entry, call, "thread.spawn received a null entry function");
-  if (handle == nullptr) delete call;
+  bool started = false;
+  void* handle = spawn_impl(&noarg_entry, call,
+                            "thread.spawn received a null entry function", &started);
+  // Once the OS thread has started it owns the launch record, even when
+  // registration fails and spawn_impl joins it before returning null.
+  if (handle == nullptr && !started) delete call;
   return handle;
 }
 

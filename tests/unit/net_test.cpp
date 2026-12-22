@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -378,6 +379,59 @@ TEST(NetTest, LegacySocketAbiSharesLifecycle) {
   ASSERT_EQ(nrq_net_tcp_listener_close(listener.handle), NRQ_NET_OK);
 }
 
+TEST(NetTest, ZeroLengthIoStillChecksHandleState) {
+  Listener listener = make_listener();
+  StreamPair pair = connect_pair(listener);
+
+  // Zero-length operations on a live handle succeed regardless of pointer.
+  int32_t count = 123;
+  int32_t detail = 0;
+  ASSERT_EQ(nrq_net_tcp_write(pair.client, nullptr, 0, 100, &count, &detail),
+            NRQ_NET_OK);
+  ASSERT_EQ(count, 0);
+  ASSERT_EQ(nrq_net_tcp_read(pair.client, nullptr, 0, 100, &count, &detail),
+            NRQ_NET_OK);
+
+  ASSERT_EQ(nrq_net_tcp_close(pair.server), NRQ_NET_OK);
+  count = 123;
+  ASSERT_EQ(nrq_net_tcp_write(pair.client, nullptr, 0, 100, &count, &detail),
+            NRQ_NET_OK);
+
+  // Closed and unknown handles must not be masked by the zero-length fast path.
+  ASSERT_EQ(nrq_net_tcp_write(pair.server, nullptr, 0, 100, &count, &detail),
+            NRQ_NET_ERR_CLOSED);
+  ASSERT_EQ(nrq_net_tcp_read(pair.server, nullptr, 0, 100, &count, &detail),
+            NRQ_NET_ERR_CLOSED);
+  void* bogus = reinterpret_cast<void*>(static_cast<uintptr_t>(0xdead1));
+  ASSERT_EQ(nrq_net_tcp_write(bogus, nullptr, 0, 100, &count, &detail),
+            NRQ_NET_ERR_CLOSED);
+  ASSERT_EQ(nrq_net_tcp_read(bogus, nullptr, 0, 100, &count, &detail),
+            NRQ_NET_ERR_CLOSED);
+
+  ASSERT_EQ(nrq_net_tcp_close(pair.client), NRQ_NET_OK);
+  ASSERT_EQ(nrq_net_tcp_listener_close(listener.handle), NRQ_NET_OK);
+}
+
+#if defined(__linux__)
+TEST(NetTest, UdpBindWildcardAddressMustMatchSocketFamily) {
+  // "0.0.0.0" is an IPv4 literal; an IPv6 UDP socket must not silently treat
+  // it as a family-neutral wildcard, and vice versa. Windows keeps its legacy
+  // family-neutral handling of explicit wildcard literals.
+  void* v6 = nullptr;
+  int32_t detail = 0;
+  ASSERT_EQ(nrq_net_udp_open(6, &v6, &detail), NRQ_NET_OK);
+  uint16_t port = 0;
+  ASSERT_EQ(nrq_net_udp_bind(v6, "0.0.0.0", 0, &port, &detail),
+            NRQ_NET_ERR_DNS);
+  ASSERT_EQ(nrq_net_udp_close(v6), NRQ_NET_OK);
+
+  void* v4 = nullptr;
+  ASSERT_EQ(nrq_net_udp_open(4, &v4, &detail), NRQ_NET_OK);
+  ASSERT_EQ(nrq_net_udp_bind(v4, "::", 0, &port, &detail), NRQ_NET_ERR_DNS);
+  ASSERT_EQ(nrq_net_udp_close(v4), NRQ_NET_OK);
+}
+#endif
+
 TEST(NetTest, TlsAvailabilityAndArgumentValidation) {
 #if defined(_WIN32) || defined(__linux__)
   ASSERT_EQ(nrq_tls_supported(), 1);
@@ -728,6 +782,173 @@ TEST(NetTest, LinuxTlsCloseWakesBlockedInfiniteRead) {
   }
   ASSERT_EQ(read_status.load(), NRQ_NET_ERR_CLOSED);
   server.stop();
+}
+
+TEST(NetTest, LinuxTcpCloseWakesBlockedInfiniteRead) {
+  Listener listener = make_listener();
+  StreamPair pair = connect_pair(listener);
+  struct ReadState {
+    std::atomic<bool> started{false};
+    std::atomic<bool> finished{false};
+    std::atomic<int32_t> status{NRQ_NET_ERR_IO};
+    std::atomic<bool> closed{false};
+    std::atomic<int32_t> close_status{NRQ_NET_ERR_IO};
+  };
+  auto state = std::make_shared<ReadState>();
+  void* server_handle = pair.server;
+  std::thread reader([state, server_handle] {
+    char byte = 0;
+    int32_t count = 0;
+    int32_t detail = 0;
+    state->started.store(true);
+    state->status.store(
+        nrq_net_tcp_read(server_handle, &byte, 1, -1, &count, &detail));
+    state->finished.store(true);
+  });
+  while (!state->started.load()) {
+    std::this_thread::yield();
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  std::thread closer([state, server_handle] {
+    state->close_status.store(nrq_net_tcp_close(server_handle));
+    state->closed.store(true);
+  });
+  for (int i = 0; i < 300 && (!state->finished.load() || !state->closed.load());
+       ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  const bool read_done = state->finished.load();
+  const bool close_done = state->closed.load();
+  if (read_done) reader.join(); else reader.detach();
+  if (close_done) closer.join(); else closer.detach();
+  EXPECT_TRUE(read_done);
+  EXPECT_TRUE(close_done);
+  ASSERT_EQ(state->status.load(), NRQ_NET_ERR_CLOSED);
+  ASSERT_EQ(state->close_status.load(), NRQ_NET_OK);
+  ASSERT_EQ(nrq_net_tcp_close(pair.client), NRQ_NET_OK);
+  ASSERT_EQ(nrq_net_tcp_listener_close(listener.handle), NRQ_NET_OK);
+}
+
+TEST(NetTest, LinuxListenerCloseWakesBlockedInfiniteAccept) {
+  Listener listener = make_listener();
+  struct AcceptState {
+    std::atomic<bool> started{false};
+    std::atomic<bool> finished{false};
+    std::atomic<int32_t> status{NRQ_NET_ERR_IO};
+    std::atomic<bool> closed{false};
+    std::atomic<int32_t> close_status{NRQ_NET_ERR_IO};
+  };
+  auto state = std::make_shared<AcceptState>();
+  void* listener_handle = listener.handle;
+  std::thread accepter([state, listener_handle] {
+    void* accepted = nullptr;
+    int32_t detail = 0;
+    state->started.store(true);
+    state->status.store(
+        nrq_net_tcp_accept(listener_handle, -1, &accepted, &detail));
+    state->finished.store(true);
+  });
+  while (!state->started.load()) {
+    std::this_thread::yield();
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  std::thread closer([state, listener_handle] {
+    state->close_status.store(nrq_net_tcp_listener_close(listener_handle));
+    state->closed.store(true);
+  });
+  for (int i = 0; i < 300 && (!state->finished.load() || !state->closed.load());
+       ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  const bool accept_done = state->finished.load();
+  const bool close_done = state->closed.load();
+  if (accept_done) accepter.join(); else accepter.detach();
+  if (close_done) closer.join(); else closer.detach();
+  EXPECT_TRUE(accept_done);
+  EXPECT_TRUE(close_done);
+  ASSERT_EQ(state->status.load(), NRQ_NET_ERR_CLOSED);
+  ASSERT_EQ(state->close_status.load(), NRQ_NET_OK);
+}
+
+TEST(NetTest, LinuxUdpCloseWakesBlockedInfiniteReceive) {
+  void* receiver = nullptr;
+  int32_t detail = 0;
+  ASSERT_EQ(nrq_net_udp_open(4, &receiver, &detail), NRQ_NET_OK);
+  struct ReceiveState {
+    std::atomic<bool> started{false};
+    std::atomic<bool> finished{false};
+    std::atomic<int32_t> status{NRQ_NET_ERR_IO};
+    std::atomic<bool> closed{false};
+    std::atomic<int32_t> close_status{NRQ_NET_ERR_IO};
+  };
+  auto state = std::make_shared<ReceiveState>();
+  void* receiver_handle = receiver;
+  std::thread receiver_thread([state, receiver_handle] {
+    uint8_t byte = 0;
+    int32_t length = 0;
+    int32_t read_detail = 0;
+    uint16_t source_port = 0;
+    void* source_address = nullptr;
+    state->started.store(true);
+    state->status.store(nrq_net_udp_receive_from(
+        receiver_handle, &byte, 1, -1, &length, &source_address,
+        &source_port, &read_detail));
+    if (source_address) nrq_net_free_text(source_address);
+    state->finished.store(true);
+  });
+  while (!state->started.load()) {
+    std::this_thread::yield();
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  std::thread closer([state, receiver_handle] {
+    state->close_status.store(nrq_net_udp_close(receiver_handle));
+    state->closed.store(true);
+  });
+  for (int i = 0; i < 300 && (!state->finished.load() || !state->closed.load());
+       ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  const bool receive_done = state->finished.load();
+  const bool close_done = state->closed.load();
+  if (receive_done) receiver_thread.join(); else receiver_thread.detach();
+  if (close_done) closer.join(); else closer.detach();
+  EXPECT_TRUE(receive_done);
+  EXPECT_TRUE(close_done);
+  ASSERT_EQ(state->status.load(), NRQ_NET_ERR_CLOSED);
+  ASSERT_EQ(state->close_status.load(), NRQ_NET_OK);
+}
+
+TEST(NetTest, LinuxListenRespectsExplicitIpv6Wildcard) {
+  void* listener = nullptr;
+  uint16_t port = 0;
+  int32_t detail = 0;
+  const int32_t status =
+      nrq_net_tcp_listen("::", 0, 8, &listener, &port, &detail);
+  if (status != NRQ_NET_OK) {
+    // The environment has no IPv6 support; nothing to verify.
+    return;
+  }
+  ASSERT_NE(listener, nullptr);
+  ASSERT_TRUE(port != 0);
+  std::atomic<int32_t> connect_status{NRQ_NET_ERR_IO};
+  void* client = nullptr;
+  std::thread connector([&] {
+    int32_t connect_detail = 0;
+    connect_status.store(nrq_net_tcp_connect("::1", port, 2000, &client,
+                                             &connect_detail));
+  });
+  void* accepted = nullptr;
+  int32_t accept_detail = 0;
+  const int32_t accept_status =
+      nrq_net_tcp_accept(listener, 2000, &accepted, &accept_detail);
+  connector.join();
+  ASSERT_EQ(connect_status.load(), NRQ_NET_OK);
+  ASSERT_EQ(accept_status, NRQ_NET_OK);
+  ASSERT_NE(client, nullptr);
+  ASSERT_NE(accepted, nullptr);
+  ASSERT_EQ(nrq_net_tcp_close(client), NRQ_NET_OK);
+  ASSERT_EQ(nrq_net_tcp_close(accepted), NRQ_NET_OK);
+  ASSERT_EQ(nrq_net_tcp_listener_close(listener), NRQ_NET_OK);
 }
 
 TEST(NetTest, LinuxTlsCleanupLeavesNoOpenDescriptors) {

@@ -162,17 +162,23 @@ bool mutex_lock_for_impl(MutexResource& resource, int64_t milliseconds) {
   if (resource.closing) nrq_runtime_fatal("mutex.lock_for received a destroyed mutex");
   if (resource.locked && resource.owner == std::this_thread::get_id())
     nrq_runtime_fatal("mutex.lock is not recursive");
-  if (milliseconds == 0) {
-    if (resource.locked) return false;
-    resource.locked = true;
-    resource.owner = std::this_thread::get_id();
-    return true;
+  // A negative timeout waits without a deadline, matching nrq_mutex_lock.
+  auto ready = [&] { return !resource.locked || resource.closing; };
+  if (milliseconds < 0) {
+    resource.changed.wait(lock, ready);
+  } else {
+    if (milliseconds == 0) {
+      if (resource.locked) return false;
+      resource.locked = true;
+      resource.owner = std::this_thread::get_id();
+      return true;
+    }
+    const bool acquired =
+        resource.changed.wait_until(lock, deadline_from(milliseconds), ready);
+    if (resource.closing) nrq_runtime_fatal("mutex.lock_for received a destroyed mutex");
+    if (!acquired || resource.locked) return false;
   }
-  const Clock::time_point deadline = deadline_from(milliseconds);
-  const bool acquired = resource.changed.wait_until(
-      lock, deadline, [&] { return !resource.locked || resource.closing; });
   if (resource.closing) nrq_runtime_fatal("mutex.lock_for received a destroyed mutex");
-  if (!acquired || resource.locked) return false;
   resource.locked = true;
   resource.owner = std::this_thread::get_id();
   return true;
@@ -252,13 +258,19 @@ bool rwlock_try_read_lock_impl(RWLockResource& resource) {
 bool rwlock_read_lock_for_impl(RWLockResource& resource, int64_t milliseconds) {
   std::unique_lock<std::mutex> lock(resource.state);
   if (resource.closing) nrq_runtime_fatal("rwlock.read_lock_for received a destroyed lock");
-  auto ready = [&] { return !resource.writing && resource.waiting_writers == 0; };
-  if (!ready()) {
+  auto available = [&] { return !resource.writing && resource.waiting_writers == 0; };
+  if (!available()) {
     if (milliseconds == 0) return false;
-    const bool woke = resource.changed.wait_until(
-        lock, deadline_from(milliseconds), [&] { return resource.closing || ready(); });
+    if (milliseconds < 0) {
+      resource.changed.wait(lock, [&] { return resource.closing || available(); });
+    } else {
+      const bool woke = resource.changed.wait_until(
+          lock, deadline_from(milliseconds),
+          [&] { return resource.closing || available(); });
+      if (resource.closing) nrq_runtime_fatal("rwlock.read_lock_for received a destroyed lock");
+      if (!woke || !available()) return false;
+    }
     if (resource.closing) nrq_runtime_fatal("rwlock.read_lock_for received a destroyed lock");
-    if (!woke || !ready()) return false;
   }
   ++resource.readers;
   ++*resource.reader_entry(std::this_thread::get_id(), true);
@@ -317,18 +329,23 @@ bool rwlock_write_lock_for_impl(RWLockResource& resource, int64_t milliseconds) 
   int64_t* own_reads = resource.reader_entry(std::this_thread::get_id(), false);
   if (own_reads != nullptr && *own_reads != 0)
     nrq_runtime_fatal("rwlock.write_lock_for cannot upgrade a held read lock");
-  auto ready = [&] { return !resource.writing && resource.readers == 0; };
-  if (!ready()) {
+  auto available = [&] { return !resource.writing && resource.readers == 0; };
+  if (!available()) {
     if (milliseconds == 0) return false;
     ++resource.waiting_writers;
-    const bool woke = resource.changed.wait_until(
-        lock, deadline_from(milliseconds), [&] { return resource.closing || ready(); });
+    auto ready = [&] { return resource.closing || available(); };
+    bool woke = true;
+    if (milliseconds < 0) {
+      resource.changed.wait(lock, ready);
+    } else {
+      woke = resource.changed.wait_until(lock, deadline_from(milliseconds), ready);
+    }
     --resource.waiting_writers;
     // A timed-out writer may have been the only reason new readers were held
     // back; let them in before returning.
     resource.changed.notify_all();
     if (resource.closing) nrq_runtime_fatal("rwlock.write_lock_for received a destroyed lock");
-    if (!woke || !ready()) return false;
+    if (!woke || !available()) return false;
   }
   resource.writing = true;
   resource.writer = std::this_thread::get_id();

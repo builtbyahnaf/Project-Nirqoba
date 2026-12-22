@@ -12,6 +12,7 @@ import datetime as dt
 import json
 import os
 import platform
+import signal
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[1]
+
+
+def default_compiler() -> Path:
+    """Return the conventional compiler path for the host platform."""
+    if sys.platform == "win32":
+        return REPO / "build" / "msvc-dev" / "bin" / "nirqoba.exe"
+    for build in ("linux-dev", "linux-release", "linux-merge"):
+        candidate = REPO / "build" / build / "bin" / "nirqoba"
+        if candidate.exists():
+            return candidate
+    return REPO / "build" / "linux-dev" / "bin" / "nirqoba"
 
 
 def parse_metrics(lines: list[str]) -> dict[str, int]:
@@ -56,15 +68,50 @@ def wait_ready(process: subprocess.Popen, marker: Path, label: str) -> None:
     raise RuntimeError(f"{label} server did not become ready")
 
 
-def stop_process(process: subprocess.Popen | None) -> None:
-    if process is None or process.poll() is not None:
+def kill_process_tree(process: subprocess.Popen) -> None:
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        except Exception:
+            pass
+        try:
+            process.kill()
+        except OSError:
+            pass
         return
-    process.terminate()
     try:
-        process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=5)
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            process.kill()
+        except OSError:
+            pass
+
+
+def stop_process(process: subprocess.Popen | None) -> None:
+    if process is None:
+        return
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+    if process.poll() is None:
+        kill_process_tree(process)
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+    else:
+        # The leader may have exited while a spawned descendant still holds
+        # inherited pipes open; sweep the process group without waiting on it.
+        kill_process_tree(process)
 
 
 def mib_per_second(byte_count: int, microseconds: int) -> float | None:
@@ -80,12 +127,18 @@ def us_to_ms(value: int) -> float | None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        description="Run the local-only loopback networking benchmark."
+    )
     parser.add_argument(
         "--compiler",
-        default=str(REPO / "build" / "msvc-dev" / "bin" / "nirqoba.exe"),
+        default=str(default_compiler()),
+        help="Compiler path (default: build/msvc-dev/bin/nirqoba.exe on "
+             "Windows, build/linux-dev/bin/nirqoba on Linux)",
     )
     parser.add_argument("--out", default=str(ROOT / "results.json"))
+    parser.add_argument("--timeout", type=float, default=300.0,
+                        help="Build/run timeout in seconds (default: 300)")
     args = parser.parse_args()
 
     compiler = Path(args.compiler)
@@ -111,6 +164,9 @@ def main() -> int:
         web_ready = temp / "web_ready.txt"
         cert_dir = REPO / "tests" / "integration" / "fixtures" / "networking" / "certs"
         try:
+            server_kwargs = {}
+            if sys.platform != "win32":
+                server_kwargs["start_new_session"] = True
             raw_server = subprocess.Popen(
                 [sys.executable, str(ROOT / "server.py"), "--ready-file", str(raw_ready)],
                 cwd=str(ROOT),
@@ -119,6 +175,7 @@ def main() -> int:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                **server_kwargs,
             )
             web_server = subprocess.Popen(
                 [
@@ -135,6 +192,7 @@ def main() -> int:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                **server_kwargs,
             )
             wait_ready(raw_server, raw_ready, "TCP/UDP echo")
             wait_ready(web_server, web_ready, "HTTP/HTTPS")
@@ -152,14 +210,32 @@ def main() -> int:
                 "--out-dir",
                 str(out_dir),
             ]
-            completed = subprocess.run(
+            bench_kwargs = {}
+            if sys.platform != "win32":
+                bench_kwargs["start_new_session"] = True
+            process = subprocess.Popen(
                 command,
                 cwd=str(REPO),
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=300,
+                **bench_kwargs,
+            )
+            try:
+                out, err = process.communicate(timeout=args.timeout)
+            except subprocess.TimeoutExpired:
+                kill_process_tree(process)
+                try:
+                    process.communicate(timeout=5)
+                except (subprocess.TimeoutExpired, ValueError, OSError):
+                    pass
+                print(f"benchmark timed out after {args.timeout:g}s",
+                      file=sys.stderr)
+                return 1
+            completed = subprocess.CompletedProcess(
+                command, process.returncode, out, err
             )
         finally:
             stop_process(raw_server)
@@ -234,7 +310,7 @@ def main() -> int:
         if compiler.is_relative_to(REPO)
         else str(compiler),
         "compiler_version": compiler_version,
-        "configuration": "RelWithDebInfo (build/msvc-dev, default compiler optimization for run)",
+        "configuration": f"default compiler optimization for run ({compiler.parent.parent.name})",
         "platform": sys.platform,
         "system": platform.system(),
         "release": platform.release(),

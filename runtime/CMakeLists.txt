@@ -296,3 +296,57 @@ target_include_directories(nirqoba_font
 set_target_properties(nirqoba_font PROPERTIES
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
 )
+
+# ---------------------------------------------------------------------------
+# PGO profile runtime (compiler-rt, Apache-2.0 WITH LLVM-exception)
+# ---------------------------------------------------------------------------
+# The pinned LLVM SDK ships compiler headers and libraries but not compiler-rt,
+# and a distribution's clang runtime can be built for a different raw profile
+# version than the instrumentation LLVM 23 emits (a mismatch makes the runtime
+# reject the counters and write an empty default.profraw). Build the matching
+# runtime from the vendored compiler-rt sources so --pgo-generate and
+# --pgo-use always agree on the raw profile format.
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)")
+    set(NIRQOBA_PGO_PROFILE_ARCH "aarch64")
+  else()
+    set(NIRQOBA_PGO_PROFILE_ARCH "x86_64")
+  endif()
+  set(NIRQOBA_PGO_PROFILE_ROOT
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/compiler-rt")
+  add_library(nirqoba_pgo_profile_runtime STATIC
+    "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfiling.c"
+    "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingInternal.c"
+    "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingBuffer.c"
+    "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingMerge.c"
+    "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingMergeFile.c"
+    "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingNameVar.c"
+    "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingVersionVar.c"
+    "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingWriter.c"
+    "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingPlatformLinux.c"
+    "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingFile.c"
+    "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingRuntime.cpp"
+    "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingUtil.c"
+    "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingValue.c"
+  )
+  set_property(TARGET nirqoba_pgo_profile_runtime
+    PROPERTY POSITION_INDEPENDENT_CODE ON)
+  target_compile_definitions(nirqoba_pgo_profile_runtime PRIVATE
+    COMPILER_RT_HAS_ATOMICS=1
+    COMPILER_RT_HAS_FCNTL_LCK=1
+    COMPILER_RT_HAS_FLOCK=1
+    COMPILER_RT_HAS_UNAME=1
+  )
+  target_include_directories(nirqoba_pgo_profile_runtime PRIVATE
+    "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile"
+    "${NIRQOBA_PGO_PROFILE_ROOT}/include"
+  )
+  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(nirqoba_pgo_profile_runtime PRIVATE -w)
+  endif()
+  set_target_properties(nirqoba_pgo_profile_runtime PROPERTIES
+    OUTPUT_NAME "clang_rt.profile-${NIRQOBA_PGO_PROFILE_ARCH}"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+  )
+endif()

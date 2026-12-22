@@ -162,4 +162,17 @@ void nrq_asem_destroy(nrq_asem* semaphore) {
   delete semaphore;
 }
 
+void nrq_task_rollback_handoff(void* token, void* resource, int64_t kind) {
+  if (token == nullptr || resource == nullptr) return;
+  // Only a completed acquisition transferred ownership; a pending token is
+  // still queued (and will be skipped when its waiter is cancelled) and an
+  // already-cancelled token never acquired anything.
+  if (nrq_task_status(token) != NRQ_TASK_STATUS_COMPLETED) return;
+  if (kind == 0) {
+    nrq_amutex_unlock(static_cast<nrq_amutex*>(resource));
+  } else if (kind == 1) {
+    nrq_asem_release(static_cast<nrq_asem*>(resource));
+  }
+}
+
 }  // extern "C"

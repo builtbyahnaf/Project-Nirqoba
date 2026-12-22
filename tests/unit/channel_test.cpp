@@ -280,3 +280,70 @@ TEST(ChannelTest, ReadyWaitersShareOneSlotWithoutOverwritingIt) {
   nrq_stream_release(stream);
   shutdown();
 }
+
+TEST(ChannelTest, CancelledSenderDoesNotFillBoundedBuffer) {
+  nrq_channel* channel = nrq_channel_create(1);
+  EXPECT_EQ(nrq_channel_try_send(channel, 1), 1);
+  void* parked = nrq_channel_send(channel, 2);
+  ASSERT_FALSE(token_done(parked));
+  nrq_task_cancel(parked);
+  EXPECT_EQ(nrq_task_status(parked), int64_t{NRQ_TASK_STATUS_CANCELLED});
+
+  int64_t value = 0;
+  EXPECT_EQ(nrq_channel_try_receive(channel, &value, sizeof(value)), 1);
+  EXPECT_EQ(value, 1);
+  // The cancelled sender never committed its value, so freeing the buffer slot
+  // must not move that value into the buffer.
+  EXPECT_EQ(nrq_channel_length(channel), 0);
+  EXPECT_EQ(nrq_channel_try_receive(channel, &value, sizeof(value)), -1);
+
+  nrq_task_release(parked);
+  nrq_channel_release(channel);
+  shutdown();
+}
+
+TEST(ChannelTest, CancelledRendezvousSenderDoesNotDeliverToReceiver) {
+  nrq_channel* channel = nrq_channel_create(0);
+  const int64_t sentinel = -42;
+  int64_t slot = sentinel;
+  void* sender = nrq_channel_send(channel, 77);
+  ASSERT_FALSE(token_done(sender));
+  nrq_task_cancel(sender);
+
+  void* receiver = nrq_channel_receive(channel, &slot, sizeof(slot));
+  EXPECT_FALSE(token_done(receiver));
+  EXPECT_EQ(slot, sentinel);
+  EXPECT_EQ(nrq_channel_length(channel), 0);
+
+  nrq_task_release(sender);
+  nrq_task_release(receiver);
+  nrq_channel_release(channel);
+  shutdown();
+}
+
+TEST(ChannelTest, CancelledRendezvousReceiverDoesNotCreateBufferSlot) {
+  nrq_channel* channel = nrq_channel_create(0);
+  const int64_t sentinel = -42;
+  int64_t slot = sentinel;
+  void* receiver = nrq_channel_receive(channel, &slot, sizeof(slot));
+  ASSERT_FALSE(token_done(receiver));
+  nrq_task_cancel(receiver);
+
+  // No live receiver remains, so the unbuffered send must stay parked rather
+  // than committing its value into a capacity-0 buffer.
+  void* sender = nrq_channel_send(channel, 55);
+  EXPECT_FALSE(token_done(sender));
+  EXPECT_EQ(slot, sentinel);
+  EXPECT_EQ(nrq_channel_length(channel), 0);
+
+  // The parked sender still rendezvouses with the next receive.
+  int64_t delivered = 0;
+  EXPECT_EQ(nrq_channel_try_receive(channel, &delivered, sizeof(delivered)), 1);
+  EXPECT_EQ(delivered, 55);
+  EXPECT_TRUE(token_done(sender));
+
+  nrq_task_release(sender);
+  nrq_task_release(receiver);
+  nrq_channel_release(channel);
+  shutdown();
+}

@@ -1,11 +1,14 @@
 # Concurrency Runtime and Language Builtins
 
-**Status:** implemented and validated on Windows x64 in `1.025-beta`. The
-Linux x86_64 build compiles and links, but the focused Linux concurrency test
-run did not complete under the Ubuntu 24.04 QEMU TCG VM, so Linux concurrency
-support is not claimed. macOS has no native backend and is not claimed. This
-document describes the runtime APIs, the language-level builtins, the
-guarantees the implementations actually provide, and the remaining limits.
+**Status:** implemented and validated on Windows x64 in `1.025-beta` and
+completed and validated on Linux x86_64 in `1.071-beta`. Phase 17 adds runtime
+edge-case fixes plus Linux filtered/timeout and stress test tooling; the
+Linux validation record is in `docs/VERSION_LOG_v2.md`. Windows x64 was not
+revalidated for the `1.071-beta` label on this Linux host, so Windows-specific
+pass claims remain at the prior Windows validation. macOS has no native
+backend and is not claimed. This document describes the runtime APIs, the
+language-level builtins, the guarantees the implementations actually provide,
+and the remaining limits.
 
 ## Overview
 
@@ -244,13 +247,21 @@ reclaims skipped handles.
 
 ## Platform Status and Limitations
 
-- **Windows x64 validated; Linux x86_64 build only:** the portable C++20
-  implementations compile and link on both platforms, and the focused unit and
-  integration suites pass on Windows x64. On Linux x86_64 (Ubuntu 24.04 VM
-  under QEMU TCG emulation) the build succeeds, but the focused concurrency
-  tests did not finish; Linux concurrency behavior and timing remain
-  unvalidated and must be re-run on bare metal or a faster VM before claiming
-  support. Do not rely on Linux concurrency in production.
+- **Windows x64 and Linux x86_64 validated:** the portable C++20
+  implementations compile and link on both platforms. Windows x64 focused unit
+  and integration suites passed at the prior Windows validation; Linux x86_64
+  passed the full `877/877` unit suite, the full integration and memory-model
+  suite (`1,375/1,386`, `11` platform/Vulkan skips), repeated stress runs and
+  benchmarks in `1.071-beta` on native Zorin OS 18.2 (Ubuntu 24.04 noble base,
+  GCC 13.3.0, 4 CPUs). Phase 17 fixes negative timed waits, a cancelled
+  channel sender commit race, rendezvous capacity-0 behavior, atomic ordering
+  validation, cancel/future/thread teardown edges, scheduler cancellation
+  frame-drop and wait-any races, task timeout scope handling, and async sync
+  cancellation handoff rollback. The prior Linux concurrency stall under an
+  external Ubuntu 24.04 QEMU TCG VM was not reproduced natively and no
+  reproducible QEMU harness is stored in the repository; the native stress and
+  filtered-timeout harness found and fixed real scheduler/cancellation defects,
+  but no claim is made about QEMU TCG behavior.
 - **macOS:** no native backend or validation; not supported and not claimed.
   The portable C++20 implementations should be a starting point, but Darwin
   integration is untested.
@@ -280,8 +291,24 @@ reclaims skipped handles.
   atomic pointer type, no 16-byte operation, and `consume` is strengthened to
   `acquire`. Lock-freedom is reported per width by the platform, never assumed
   for wider or unaligned storage.
-- **Performance:** no dedicated concurrency benchmark suite has been added yet;
-  existing networking benchmark numbers are unrelated to this runtime.
+- **Benchmark observations:** `benchmarks/concurrency/` provides a local-only
+  loopback TCP and task benchmark runner (`run_benchmark.py`). Phase 17
+  measured three runs on the 4-CPU native Linux host; medians with observed
+  ranges recorded in `docs/VERSION_LOG_v2.md`: `tcp_small_avg_us` `65.08`
+  (`51.188` to `74.662`), `tcp_bulk_mib_s` `291.822` (`245.068` to `325.945`),
+  `tasks_per_s` `263643.554` (`161995.788` to `288766.965`), and
+  `task_iterations_per_s` `263643553.915` (`161995788.11` to
+  `288766965.059`). Results vary widely between runs; these are local
+  single-machine observations and no universal performance claim is made.
+  Existing networking benchmark numbers remain unrelated to this runtime.
+- **Async sync rollback coverage:** cancellation observed after awaiting
+  `mutex.lock(resource)` or `semaphore.acquire(resource)` is rolled back only
+  for direct awaited calls with a simple cloneable `Name`/`MemberAccess`
+  resource. Aliased named task handles and complex non-name resource
+  expressions are not rolled back.
+- **Suspended-coroutine waiter list:** a cancelled suspended coroutine can
+  leave a stale entry on the awaited token's waiter list. The entry is
+  reference-safe and non-leaking; optional cleanup remains.
 
 ## Tests
 
@@ -299,3 +326,25 @@ reclaims skipped handles.
   `task_group_api`.
 - Memory model: `tests/memory_model/concurrency_cleanup` leaves live thread,
   future, cancellation, sync and group handles for runtime shutdown.
+
+### Linux validation tooling
+
+- Filtered integration and memory-model run:
+  `python3 tests/run_tests.py --compiler PATH --filter REGEX --timeout SECONDS`
+  selects integration and memory-model cases by relative-path regex and
+  enforces a per-case wall-clock timeout (default 120 seconds; `0` disables).
+  Timed-out cases kill their child process group and fail rather than hang.
+- Repeated unit stress run:
+  `python3 tests/stress/run_linux_stress.py --binary PATH --filter SUBSTRING
+  --repeat N --timeout SECONDS --fail-fast` runs the unit binary in fresh
+  processes with per-run timeouts, reports timeouts as failures, and rejects a
+  filter that executes zero tests.
+- Focused concurrency selection: pass the relevant `ThreadTest`, `AtomicTest`,
+  `FutureTest`, `CancelTest`, `SyncTest`, `SchedulerTest`, `ChannelTest` or
+  `TaskTest` name as the `--filter` substring; run unit selection and
+  integration selection separately.
+- Benchmark: `python3 benchmarks/concurrency/run_benchmark.py --compiler PATH
+  --out PATH --timeout SECONDS` builds and runs `benchmarks/concurrency/main.nrqba`
+  over a local ephemeral-port TCP echo server and task workload, validates the
+  program metrics, and writes JSON results. Phase 17 medians and ranges are
+  recorded in `docs/VERSION_LOG_v2.md`; raw result files are not committed.

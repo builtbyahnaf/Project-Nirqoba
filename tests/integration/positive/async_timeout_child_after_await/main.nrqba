@@ -1,0 +1,26 @@
+// A child launched after an await inside a timed region still belongs to the
+// region's scope: the deadline cancels it and the region does not return until
+// it has unwound.
+async int function slow(int milliseconds, int tag) {
+    await task.sleep(milliseconds);
+    print(tag);
+    return tag;
+}
+
+async int function bounded() {
+    with_timeout(40) {
+        await task.sleep(1);
+        Task<int> child = launch slow(500, 999);
+    }
+    print(700);
+    return 1;
+}
+
+int function main() {
+    task_scope {
+        Task<int> job = launch bounded();
+        print(await job);
+    }
+    print(555);
+    return 0;
+}

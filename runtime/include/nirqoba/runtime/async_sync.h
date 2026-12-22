@@ -36,6 +36,12 @@ void nrq_asem_release(nrq_asem* semaphore);
 int64_t nrq_asem_count(nrq_asem* semaphore);
 void nrq_asem_destroy(nrq_asem* semaphore);
 
+// Cancellation rollback for an awaited acquisition. When the awaited token had
+// already completed (the lock or permit was handed over) but the coroutine was
+// cancelled before it could run its unlock/release, this returns the resource:
+// `kind` 0 is a mutex, 1 is a semaphore. Pending/cancelled tokens are ignored.
+void nrq_task_rollback_handoff(void* token, void* resource, int64_t kind);
+
 #ifdef __cplusplus
 }
 #endif

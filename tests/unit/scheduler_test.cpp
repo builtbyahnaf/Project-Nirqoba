@@ -11,6 +11,8 @@
 
 namespace {
 
+bool wait_for_active_at_most(int64_t baseline);
+
 struct AddFrame {
   int64_t a;
   int64_t b;
@@ -452,31 +454,383 @@ int64_t count_drop_step(void* raw) {
   return NRQ_TASK_STEP_COMPLETED;
 }
 
-TEST(SchedulerTest, FrameDropWalkRunsWhenTheTaskIsDestroyed) {
+TEST(SchedulerTest, FrameDropWalkRunsBeforeCompletionIsObserved) {
   nrq_scheduler_shutdown();
   nrq_scheduler_configure(1, 0);
 
   g_frame_drops.store(0, std::memory_order_relaxed);
   int64_t state = 7;
   void* handle = nrq_task_spawn_owning(&state, sizeof(state), &count_drop_step,
-                                      &count_frame_drop, NRQ_TASK_POOL_CPU);
+                                       &count_frame_drop, NRQ_TASK_POOL_CPU);
   ASSERT_EQ(nrq_task_await_sync(handle), int64_t{7});
-  // Completion does not destroy the frame: the owner still holds the handle.
-  ASSERT_EQ(g_frame_drops.load(std::memory_order_acquire), 0);
+  // The owning-state teardown runs before the terminal state is published, so
+  // a waiter never observes completion while owned frame state is still live.
+  ASSERT_EQ(g_frame_drops.load(std::memory_order_acquire), 1);
 
-  // The step that completes the task publishes the terminal state before it
-  // drops the worker's own reference. Waking on that publication can therefore
-  // beat the worker to the reference count: this release then drops the owner's
-  // reference and the worker frees the frame a moment later. Wait for the walk
-  // instead of assuming the releasing thread is the one that runs it.
   nrq_task_release(handle);
-  int drops = 0;
-  for (int waited = 0; waited < 2000; ++waited) {
-    drops = g_frame_drops.load(std::memory_order_acquire);
-    if (drops != 0) break;
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  ASSERT_EQ(g_frame_drops.load(std::memory_order_acquire), 1);
+  nrq_scheduler_shutdown();
+}
+
+namespace {
+
+struct ScopedOwnedSleepFrame {
+  int64_t state;
+  int64_t delay_ms;
+  void* timer;
+  std::atomic<int64_t>* drops;
+};
+
+void scoped_owned_drop(void* raw) {
+  auto* frame = static_cast<ScopedOwnedSleepFrame*>(raw);
+  if (frame->drops != nullptr) {
+    frame->drops->fetch_add(1, std::memory_order_acq_rel);
   }
-  ASSERT_EQ(drops, 1);
+}
+
+int64_t scoped_owned_sleep_step(void* raw) {
+  auto* frame = static_cast<ScopedOwnedSleepFrame*>(raw);
+  if (frame->state == 0) {
+    frame->timer = nrq_task_sleep(frame->delay_ms);
+    if (nrq_task_suspend_on(frame->timer) != 0) {
+      frame->state = 1;
+      return nrq_task_poll_step_status();
+    }
+    frame->state = 1;
+  }
+  if (frame->state == 1) {
+    if (nrq_task_check_cancel() != 0) {
+      nrq_task_cancel(frame->timer);
+      nrq_task_release(frame->timer);
+      frame->timer = nullptr;
+      return nrq_task_poll_step_status();
+    }
+    nrq_task_cancel(frame->timer);
+    nrq_task_release(frame->timer);
+    frame->timer = nullptr;
+    nrq_task_set_current_result(1);
+    return NRQ_TASK_STEP_COMPLETED;
+  }
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+}  // namespace
+
+TEST(SchedulerTest, ScopeExitWaitsForOwnedFrameTeardownAfterCancel) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 1);
+
+  constexpr int kRounds = 60;
+  std::atomic<int64_t> drops{0};
+  for (int round = 0; round < kRounds; ++round) {
+    void* scope = nrq_scope_enter();
+    ScopedOwnedSleepFrame frame{0, 5000, nullptr, &drops};
+    void* handle = nrq_task_spawn_owning(
+        &frame, sizeof(frame), &scoped_owned_sleep_step, &scoped_owned_drop,
+        NRQ_TASK_POOL_CPU);
+    ASSERT_NE(handle, nullptr);
+    nrq_task_cancel(handle);
+    nrq_task_release(handle);
+    nrq_scope_cancel_current();
+    nrq_scope_exit(scope);
+    // Every cancelled child's frame drop must have run before the scope wait
+    // returned, not merely before the worker drops its queue reference.
+    ASSERT_EQ(drops.load(std::memory_order_acquire), int64_t{round + 1});
+  }
+  nrq_scheduler_shutdown();
+}
+
+namespace {
+
+struct RegistrationRaceFrame {
+  void* handles[4];
+  int64_t count;
+  std::atomic<bool>* go;
+  int64_t state;
+  std::atomic<int64_t>* reported_index;
+};
+
+int64_t registration_race_step(void* raw) {
+  auto* frame = static_cast<RegistrationRaceFrame*>(raw);
+  if (frame->state == 0) {
+    while (!frame->go->load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    const int32_t suspended = nrq_task_suspend_many_any(
+        frame->handles[0], frame->handles[1], frame->handles[2],
+        frame->handles[3], frame->count);
+    if (suspended != 0) {
+      frame->state = 1;
+      return nrq_task_poll_step_status();
+    }
+    frame->state = 2;
+  }
+  if (frame->state == 1) {
+    frame->state = 2;
+  }
+  frame->reported_index->store(nrq_task_wait_index(), std::memory_order_release);
+  nrq_task_set_current_result(1);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+}  // namespace
+
+TEST(SchedulerTest, WaitAnyHandleFinishingDuringRegistrationReportsWinner) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 1);
+
+  constexpr int kRounds = 120;
+  for (int round = 0; round < kRounds; ++round) {
+    void* handles[4] = {nrq_task_pending(), nrq_task_pending(),
+                        nrq_task_pending(), nrq_task_pending()};
+    std::atomic<bool> go{false};
+    std::atomic<int64_t> reported{-1};
+    RegistrationRaceFrame frame{{handles[0], handles[1], handles[2], handles[3]},
+                                4, &go, 0, &reported};
+    void* waiter = nrq_task_spawn(&frame, sizeof(frame),
+                                  &registration_race_step, NRQ_TASK_POOL_CPU);
+    go.store(true, std::memory_order_release);
+    // Race a completion against the waiter's registration loop. If it wins
+    // mid-loop the waiter must still detach every registration cleanly and
+    // report the completed handle's argument index.
+    nrq_task_try_resolve(handles[0], 1);
+    ASSERT_EQ(nrq_task_await_sync(waiter), int64_t{1});
+    ASSERT_EQ(nrq_task_status(waiter), int64_t{NRQ_TASK_STATUS_COMPLETED});
+    const int64_t index = reported.load(std::memory_order_acquire);
+    ASSERT_TRUE(index >= 0 && index < 4);
+    nrq_task_release(waiter);
+
+    // Resolve the remaining handles so no registration or resolver reference is
+    // left behind when this iteration tears down.
+    for (int i = 1; i < 4; ++i) nrq_task_try_resolve(handles[i], 1);
+    for (void* handle : handles) nrq_task_release(handle);
+  }
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, NestedTaskGroupsShareMembersAndCancelIndependently) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 2);
+  const int64_t baseline = nrq_scheduler_active_task_count();
+
+  void* outer = nrq_task_group_create();
+  void* inner = nrq_task_group_create();
+  ASSERT_NE(outer, nullptr);
+  ASSERT_NE(inner, nullptr);
+
+  std::vector<void*> handles;
+  for (int i = 0; i < 8; ++i) {
+    // The first four are long sleepers cancelled through the inner group; the
+    // rest finish quickly and keep the outer group pending on its own.
+    SleepAndCountFrame frame{0, i < 4 ? 5000 : 20, nullptr, nullptr, nullptr};
+    void* handle = nrq_task_spawn(&frame, sizeof(frame), &sleep_and_count_step,
+                                  NRQ_TASK_POOL_IO);
+    ASSERT_NE(handle, nullptr);
+    ASSERT_EQ(nrq_task_group_add(outer, handle), int32_t{1});
+    if (i < 4) ASSERT_EQ(nrq_task_group_add(inner, handle), int32_t{1});
+    handles.push_back(handle);
+  }
+  ASSERT_EQ(nrq_task_group_count(outer), int64_t{8});
+  ASSERT_EQ(nrq_task_group_count(inner), int64_t{4});
+
+  const auto start = std::chrono::steady_clock::now();
+  nrq_task_group_cancel(inner);
+  ASSERT_EQ(nrq_task_group_wait(inner), int32_t{0});
+  ASSERT_EQ(nrq_task_group_count(inner), int64_t{0});
+  // Cancelling the inner group must not prematurely complete the outer one:
+  // its remaining fast members still have to finish.
+  ASSERT_EQ(nrq_task_group_wait(outer), int32_t{0});
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - start)
+                           .count();
+  ASSERT_TRUE(elapsed < 2000);
+  ASSERT_EQ(nrq_task_group_count(outer), int64_t{0});
+
+  for (int i = 0; i < 8; ++i) {
+    ASSERT_EQ(nrq_task_status(handles[i]),
+              i < 4 ? int64_t{NRQ_TASK_STATUS_CANCELLED}
+                    : int64_t{NRQ_TASK_STATUS_COMPLETED});
+    nrq_task_release(handles[i]);
+  }
+  ASSERT_TRUE(wait_for_active_at_most(baseline));
+  nrq_task_group_destroy(inner);
+  nrq_task_group_destroy(outer);
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, RepeatedSchedulerShutdownAndRestart) {
+  const int64_t baseline = nrq_scheduler_active_task_count();
+  for (int round = 0; round < 10; ++round) {
+    nrq_scheduler_shutdown();
+    nrq_scheduler_configure(round % 2 == 0 ? 2 : 4, round % 3 == 0 ? 1 : 2);
+
+    std::vector<void*> handles;
+    void* scope = nrq_scope_enter();
+    for (int i = 0; i < 24; ++i) {
+      YieldStepsFrame frame{0, 3, 0};
+      handles.push_back(nrq_task_spawn(
+          &frame, sizeof(frame), &yield_steps_step,
+          (i % 2 == 0) ? NRQ_TASK_POOL_CPU : NRQ_TASK_POOL_IO));
+    }
+    nrq_scope_exit(scope);
+    for (void* handle : handles) {
+      // Each task sums 1+2+3 = 6.
+      ASSERT_EQ(nrq_task_await_sync(handle), int64_t{6});
+      nrq_task_release(handle);
+    }
+    nrq_scheduler_shutdown();
+    ASSERT_EQ(nrq_scheduler_is_initialized(), int64_t{0});
+    ASSERT_TRUE(wait_for_active_at_most(baseline));
+  }
+}
+
+namespace {
+
+struct BlockerFrame {
+  std::atomic<bool>* started;
+  std::atomic<bool>* release;
+};
+
+int64_t blocker_step(void* raw) {
+  auto* frame = static_cast<BlockerFrame*>(raw);
+  frame->started->store(true, std::memory_order_release);
+  while (!frame->release->load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  nrq_task_set_current_result(0);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+struct OrderLog {
+  std::atomic<int64_t> next{0};
+  std::atomic<int64_t> ids[16];
+};
+
+struct PriorityOrderFrame {
+  OrderLog* log;
+  int64_t id;
+};
+
+int64_t priority_order_step(void* raw) {
+  auto* frame = static_cast<PriorityOrderFrame*>(raw);
+  const int64_t slot = frame->log->next.fetch_add(1, std::memory_order_acq_rel);
+  frame->log->ids[slot].store(frame->id, std::memory_order_release);
+  nrq_task_set_current_result(frame->id);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+}  // namespace
+
+TEST(SchedulerTest, PriorityLanesPreventLowPriorityStarvationOfHigherLanes) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+
+  std::atomic<bool> started{false};
+  std::atomic<bool> release{false};
+  BlockerFrame blocker{&started, &release};
+  void* blocker_handle = nrq_task_spawn(&blocker, sizeof(blocker),
+                                        &blocker_step, NRQ_TASK_POOL_CPU);
+  ASSERT_NE(blocker_handle, nullptr);
+  for (int waited = 0; waited < 2000 && !started.load(std::memory_order_acquire);
+       ++waited) {
+    std::this_thread::yield();
+  }
+  ASSERT_TRUE(started.load(std::memory_order_acquire));
+
+  OrderLog log;
+  for (int i = 0; i < 16; ++i) log.ids[i].store(-1, std::memory_order_relaxed);
+  std::vector<void*> handles;
+  auto spawn_at = [&](int64_t id, int32_t priority) {
+    PriorityOrderFrame frame{&log, id};
+    void* handle = nrq_task_spawn_priority(&frame, sizeof(frame),
+                                           &priority_order_step,
+                                           NRQ_TASK_POOL_CPU, priority);
+    handles.push_back(handle);
+  };
+  // Queue low lanes first, then normal and high while the sole worker is
+  // occupied, so lane selection (not push order) determines execution order.
+  spawn_at(1, NRQ_TASK_PRIORITY_LOW);
+  spawn_at(2, NRQ_TASK_PRIORITY_LOW);
+  spawn_at(3, NRQ_TASK_PRIORITY_NORMAL);
+  spawn_at(4, NRQ_TASK_PRIORITY_NORMAL);
+  spawn_at(5, NRQ_TASK_PRIORITY_HIGH);
+
+  release.store(true, std::memory_order_release);
+  ASSERT_EQ(nrq_task_await_sync(blocker_handle), int64_t{0});
+  nrq_task_release(blocker_handle);
+  // Every task in every lane must run; waiting on each handle also waits for
+  // the lower lanes to drain after the higher lanes are empty.
+  for (std::size_t i = 0; i < handles.size(); ++i) {
+    ASSERT_EQ(nrq_task_await_sync(handles[i]), static_cast<int64_t>(i + 1));
+    nrq_task_release(handles[i]);
+  }
+  ASSERT_EQ(log.next.load(std::memory_order_acquire), int64_t{5});
+  // The highest lane is served first even though it was pushed last.
+  ASSERT_EQ(log.ids[0].load(std::memory_order_acquire), int64_t{5});
+  nrq_scheduler_shutdown();
+}
+
+namespace {
+
+struct TimeoutRaceFrame {
+  int64_t timeout_ms;
+  int64_t sleep_ms;
+  int64_t state;
+  void* timeout;
+  void* timer;
+};
+
+int64_t timeout_race_step(void* raw) {
+  auto* frame = static_cast<TimeoutRaceFrame*>(raw);
+  if (frame->state == 0) {
+    frame->timeout = nrq_timeout_enter(frame->timeout_ms);
+    frame->timer = nrq_task_sleep(frame->sleep_ms);
+    if (nrq_task_suspend_on(frame->timer) != 0) {
+      frame->state = 1;
+      return nrq_task_poll_step_status();
+    }
+    frame->state = 1;
+  }
+  if (frame->state == 1) {
+    frame->state = 2;
+    if (frame->timer != nullptr) {
+      nrq_task_cancel(frame->timer);
+      nrq_task_release(frame->timer);
+      frame->timer = nullptr;
+    }
+    nrq_timeout_exit(frame->timeout);
+    frame->timeout = nullptr;
+    const int64_t status = nrq_task_poll_step_status();
+    if (status != NRQ_TASK_STEP_COMPLETED) return status;
+    nrq_task_set_current_result(1);
+    return NRQ_TASK_STEP_COMPLETED;
+  }
+  nrq_task_set_current_result(1);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+}  // namespace
+
+TEST(SchedulerTest, TimeoutExpiryRacingRegionExitIsSafe) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 2);
+  const int64_t baseline = nrq_scheduler_active_task_count();
+
+  for (int round = 0; round < 80; ++round) {
+    // Vary the deadline between zero and one millisecond so expiry races both
+    // the region's own exit and the timer reactor's cancellation walk.
+    TimeoutRaceFrame frame{round % 2 == 0 ? 0 : 1, 25, 0, nullptr, nullptr};
+    void* handle = nrq_task_spawn(&frame, sizeof(frame), &timeout_race_step,
+                                  NRQ_TASK_POOL_CPU);
+    ASSERT_NE(handle, nullptr);
+    (void)nrq_task_await_sync(handle);
+    const int64_t status = nrq_task_status(handle);
+    ASSERT_TRUE(status == NRQ_TASK_STATUS_COMPLETED ||
+                status == NRQ_TASK_STATUS_FAILED ||
+                status == NRQ_TASK_STATUS_CANCELLED);
+    nrq_task_release(handle);
+  }
+  ASSERT_TRUE(wait_for_active_at_most(baseline));
   nrq_scheduler_shutdown();
 }
 

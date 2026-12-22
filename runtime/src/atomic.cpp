@@ -27,6 +27,24 @@ std::memory_order to_memory_order(int64_t order, const char* who) {
   return std::memory_order_seq_cst;
 }
 
+// Per-operation ordering validation. C++ atomic_ref operations have
+// preconditions on which orderings are meaningful: a load cannot be release or
+// acq_rel, and a store cannot be acquire, consume or acq_rel. Passing those to
+// the standard library is undefined behavior, so diagnose them here instead.
+std::memory_order load_order(int64_t order, const char* who) {
+  if (order == 3 || order == 4) nrq_runtime_fatal(who);
+  return to_memory_order(order, who);
+}
+
+std::memory_order store_order(int64_t order, const char* who) {
+  if (order == 1 || order == 2 || order == 4) nrq_runtime_fatal(who);
+  return to_memory_order(order, who);
+}
+
+std::memory_order modify_order(int64_t order, const char* who) {
+  return to_memory_order(order, who);
+}
+
 // The failure ordering of a compare-exchange must not ask for a store, and
 // must not be stronger than the success ordering. Check the numeric ranks
 // after normalizing consume to acquire.
@@ -49,7 +67,7 @@ uint64_t apply(void* address, uint64_t value, int64_t order, Operation operation
                const char* who) {
   std::atomic_ref<T> ref(*checked_address<T>(address, who));
   return static_cast<uint64_t>(operation(ref, static_cast<T>(value),
-                                         to_memory_order(order, who)));
+                                         modify_order(order, who)));
 }
 
 // Dispatches by width. `operation(ref, value, order)` returns the previous
@@ -70,29 +88,38 @@ uint64_t modify(void* address, int64_t size, uint64_t value, int64_t order,
 template <typename T>
 uint64_t load_typed(void* address, int64_t order, const char* who) {
   std::atomic_ref<T> ref(*checked_address<T>(address, who));
-  return static_cast<uint64_t>(ref.load(to_memory_order(order, who)));
+  return static_cast<uint64_t>(ref.load(load_order(order, who)));
 }
 
 template <typename T>
 void store_typed(void* address, uint64_t value, int64_t order, const char* who) {
   std::atomic_ref<T> ref(*checked_address<T>(address, who));
-  ref.store(static_cast<T>(value), to_memory_order(order, who));
+  ref.store(static_cast<T>(value), store_order(order, who));
 }
 
 template <typename T>
 uint64_t exchange_typed(void* address, uint64_t value, int64_t order, const char* who) {
   std::atomic_ref<T> ref(*checked_address<T>(address, who));
-  return static_cast<uint64_t>(ref.exchange(static_cast<T>(value), to_memory_order(order, who)));
+  return static_cast<uint64_t>(
+      ref.exchange(static_cast<T>(value), modify_order(order, who)));
 }
 
 template <typename T>
 uint64_t cas_typed(void* address, uint64_t expected, uint64_t desired,
                    int64_t success_order, int64_t failure_order, const char* who) {
   std::atomic_ref<T> ref(*checked_address<T>(address, who));
+  // The exchange must happen exactly when the returned raw bits equal the
+  // expected raw bits. Comparing in T would truncate an out-of-width expected
+  // value and store `desired` while returning a different value, so treat such
+  // an expected value as a mismatch and report the current value instead.
+  if (expected != static_cast<uint64_t>(static_cast<T>(expected))) {
+    return static_cast<uint64_t>(
+        ref.load(load_order(failure_order, who)));
+  }
   T observed = static_cast<T>(expected);
   ref.compare_exchange_strong(observed, static_cast<T>(desired),
-                              to_memory_order(success_order, who),
-                              to_memory_order(failure_order, who));
+                              modify_order(success_order, who),
+                              load_order(failure_order, who));
   return static_cast<uint64_t>(observed);
 }
 

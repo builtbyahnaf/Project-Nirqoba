@@ -8,37 +8,37 @@ that has not been implemented or tested.
 ## Linux and macOS runtime backends (Micro-Phase 6 portability gap)
 
 **Status:** Linux POSIX backends exist for the runtime (`*_linux.cpp`,
-including networking in Micro-Phase 8) and the compiler/runtime build and link
-on Linux x86_64 with the official LLVM/MLIR 23.1.4 SDK. The full integration
-and memory-model suites pass on Windows. On Linux, the networking/TLS unit
-tests, all networking integration fixtures, and the networking cleanup
-memory-model fixture pass (Ubuntu 24.04 VM, GCC 13, OpenSSL 3.0.13); see
-`docs/networking.md`. macOS remains unimplemented, and the Linux unit binary
-still has 6 pre-existing failures in non-networking tests:
+including networking in Micro-Phase 8 and the I/O, process, environment,
+filesystem, glob, allocator, mapping and shutdown backends recorded in
+`1.061-beta`) and the compiler/runtime build and link on Linux x86_64 with the
+official LLVM/MLIR 23.1.4 SDK. Micro-Phase 17 (`1.071-beta`) validated Linux
+natively on Zorin OS 18.2 (Ubuntu 24.04 noble base, kernel 7.0.0-44, GCC
+13.3.0, OpenSSL 3.0.13): full unit suite `877/877`, full integration and
+memory-model suite `1,386` total (`1,375` passed, `0` failed, `11` skipped:
+ten `win32`-target fixtures and one Vulkan ICD fixture), focused
+networking/TLS/HTTP `9/9`, repeated stress runs with zero failures/timeouts,
+and both benchmark runners. An earlier Micro-Phase 8 networking/TLS validation
+ran in an external Ubuntu 24.04 QEMU VM; no reproducible QEMU harness is
+stored in the repository. The six non-networking Linux unit failures recorded
+during Micro-Phases 6 and 8 were addressed by the Linux compatibility work in
+`1.061-beta` (portable unit test registration, shared 8-byte GC span alignment
+and platform-specific test expectations) and are no longer tracked. macOS
+remains unimplemented: no Darwin runtime backend or validation exists.
 
-- `DiagnosticsTest.DebugRendererProducesRelocatableRustStyleAndFixHints`
-  (path/source rendering differs on Linux)
-- `GcTest.BumpRegionsAlignMixedObjectSizesAndReclaimEmptyPages` and
-  `GcRepresentationTest.FactsDescribeTheThreeHeaders` (GC alignment expects
-  `alignof(std::max_align_t)`, which is 16 on Linux x86_64 vs 8 on Windows)
-- `ChannelTest.NarrowElementsKeepTheirLowBytes` (64-bit Linux low-byte layout
-  expectation)
-- `TargetTest.PortableRejectsTargetOverrides` (portable target validation)
-- `FontShimTest.LoadsMetricsRasterizesGlyphBakesAtlasAndRendersRgba` (font
-  fixture discovery on Linux)
+The checklist below is retained as the historical Windows-only baseline. Its
+Linux items are implemented by the POSIX backends and Phase 17 validation, while
+the equivalent macOS items remain open. Micro-Phase 9 concurrency and its Phase
+17 fixes are validated on Linux x86_64; see the concurrency limitations section
+below.
 
-The bullets below are retained as the original Windows-only record and as the
-macOS gap list; Linux equivalents for the items marked POSIX are in the
-`*_linux.cpp` backends and are not described as validated outside networking
-and the integration suite above. Micro-Phase 9 concurrency builds and links on
-Linux x86_64 but its tests did not complete there; see the concurrency
-limitations section below. For Micro-Phase 18, the POSIX mode-3 spooled-stream
+**Original missing implementation record (Windows-only baseline; Linux
+implemented, macOS open):**
+
+For Micro-Phase 18, the POSIX mode-3 spooled-stream
 and mode-4 output-file additions in `runtime/src/process_linux.cpp` were
 mirrored from the Windows backend but were not built or validated on Linux as
 part of the Windows-only phase; `runtime/src/io_linux.cpp` likewise exists but
 is outside the Phase 18 validation scope.
-
-**Original missing implementation record (Windows-only baseline):**
 
 - **Standard streams (`runtime/include/nirqoba/runtime/io.h`)**:
   - Implement `nrq_io_write_stdout` and `nrq_io_write_stderr` for POSIX using
@@ -93,9 +93,10 @@ is outside the Phase 18 validation scope.
 existing `env`/`fs`/`path`/`glob` system modules through their runtime calls.
 
 **Validation requirements:** Windows validation is recorded in
-`docs/io.md` and the Phase 6 report. Linux and macOS must not be reported as
-supported or passed until the backends above exist, compile, and pass the
-reproducible test procedures.
+`docs/io.md` and the Phase 6 report, and Linux validation for the portable
+system backends is recorded in `docs/VERSION_LOG_v2.md` (`1.061-beta`). macOS
+must not be reported as supported or passed until Darwin backends exist,
+compile, and pass the reproducible test procedures.
 
 ## Windows installer executable rebuild (packaging validation gap)
 
@@ -184,18 +185,28 @@ The items below are not complete and must not be reported as supported.
 
 ### Platform coverage
 
-- **Linux validated in a VM (Ubuntu 24.04, OpenSSL 3.0.13):**
+- **Linux validated natively in Phase 17 (Zorin OS 18.2 / Ubuntu 24.04 base,
+  kernel 7.0.0-44, GCC 13.3.0, OpenSSL 3.0.13):**
   `runtime/src/net_linux.cpp` implements POSIX DNS, TCP, listeners, UDP and the
   legacy socket ABI, with atomic descriptor state and close-from-another-thread
   wakeups. `runtime/src/tls_openssl.cpp` implements verified OpenSSL TLS: TLS
   1.2 minimum, chain + hostname/IP verification always enabled, system trust
   via OpenSSL default verify paths, custom-CA-only exclusive verify store
   accepting PEM or one DER CA, nonblocking sockets with monotonic deadlines,
-  `MSG_NOSIGNAL` BIO, and abrupt-EOF reset mapping. Unit `NetTest` (14/14),
-  all networking integration fixtures, and `std_networking_cleanup` pass on
-  Linux. Benchmark runs and other Linux distributions/OpenSSL versions have
-  not been validated yet. Pre-existing non-networking Linux unit test failures
-  are listed at the top of this file.
+  `MSG_NOSIGNAL` BIO, and abrupt-EOF reset mapping. Unit `NetTest`, Linux TLS
+  runtime unit tests, all networking integration fixtures, and
+  `std_networking_cleanup` pass on Linux. The full `1.071-beta` Linux suite
+  passed `1,375/1,386` with `11` platform/Vulkan skips, and the focused
+  networking/TLS/HTTP selection passed `9/9`. An earlier Micro-Phase 8
+  validation passed in an external Ubuntu 24.04 QEMU VM; other Linux
+  distributions and OpenSSL versions have not been validated yet. Phase 17
+  hardening fixes (Linux close-wake semantics, `POLLNVAL` and zero-length
+  handle checks, wildcard-family validation and `UdpSocket` validation;
+  OpenSSL initialization, error draining, partial-write and clean-close EOF
+  handling, zero-length handle checks, allocation/registry failure detail, and
+  URL resolve character validation) are recorded in `docs/VERSION_LOG_v2.md`.
+  The non-networking Linux unit failures previously listed here were resolved
+  by the Linux compatibility work in `1.061-beta`.
 - **macOS backend missing:** no Darwin implementation of the portable network
   ABI or TLS exists, and the Linux/POSIX code is not claimed for macOS.
   Implement a native backend (and TLS with verification on by default) before
@@ -244,22 +255,39 @@ The items below are not complete and must not be reported as supported.
 - **Benchmark validation:** loopback benchmark numbers are single-machine
   observations with Python test servers and show large run-to-run variance on
   this host (for example TCP large echo 685 vs 648 MiB/s across two
-  `1.018-beta` runs, and an earlier idle-host run reported 1,045 MiB/s). Use
-  repeated runs or medians and validate on other platforms before quoting
-  performance claims.
+  `1.018-beta` runs, and an earlier idle-host run reported 1,045 MiB/s). Phase
+  17 recorded three Linux runs on a 4-CPU native host; medians and ranges are
+  in `docs/VERSION_LOG_v2.md` and `docs/networking.md` (`tcp_large_mib_s` median
+  `254.388`, range `222.519` to `274.725`; `http_requests_per_s` median
+  `1095.902`, range `703.958` to `1404.139`). Use repeated runs or medians and
+  validate on other platforms before quoting performance claims.
 
 ## Concurrency (Micro-Phase 9) limitations
 
 **Status:** implemented in `1.025-beta` and validated on Windows x64 with
 focused unit, integration and memory-model suites plus the full Windows suite;
-see `docs/concurrency.md`. The compiler/runtime builds on Linux x86_64, but the
-focused Linux concurrency test run did not complete (stopped under QEMU TCG),
-so Linux validation is not claimed. macOS is unsupported.
+see `docs/concurrency.md`. Phase 17 fixes negative timed waits, a cancelled
+channel sender commit race, rendezvous capacity-0 behavior, atomic ordering
+validation, cancel/future/thread teardown edges, scheduler cancellation
+frame-drop and wait-any races, task timeout scope handling, and async sync
+cancellation handoff rollback, and adds Linux filtered/timeout and stress test
+tooling plus `benchmarks/concurrency/`. Linux x86_64 is validated in
+`1.071-beta` on native Zorin OS 18.2 (4 CPUs, GCC 13.3.0, OpenSSL 3.0.13):
+unit `877/877`, full integration and memory-model `1,375/1,386` (`11`
+platform/Vulkan skips), repeated stress with zero failures/timeouts, and
+benchmarks; full details are in `docs/VERSION_LOG_v2.md`. Windows x64 was not
+revalidated for `1.071-beta` on this Linux host. macOS is unsupported.
 
-- **Linux validation is build-only:** concurrency tests have not completed on
-  Linux x86_64 (Ubuntu 24.04 VM); rerun the focused concurrency suites on bare
-  metal or a non-TCG environment before claiming Linux support.
-  Timing-sensitive stress tests will also be slower under emulation.
+- **Linux validation and QEMU caveat:** Phase 17 validated Linux natively with
+  the full suite, focused async/cancellation runs, and repeated stress (`10`
+  fresh runs each for Scheduler, Cancel, AsyncSync, Channel, Future, Thread,
+  Atomic and Sync; `1,640` test passes, `0` failures or timeouts). The earlier
+  focused Linux concurrency run did not complete under an external Ubuntu
+  24.04 QEMU TCG VM, and no reproducible QEMU harness is stored in the
+  repository. Native validation does not claim anything about QEMU TCG behavior;
+  timing-sensitive stress tests will be slower under emulation. Use
+  `tests/run_tests.py --filter` and `tests/stress/run_linux_stress.py` to
+  reproduce.
 - **No automatic destroy insertion:** native thread, mutex, rwlock, condvar,
   sem, barrier, once, atomic, future, cancel and group handles require explicit
   destroy/join/detach calls for deterministic release; runtime shutdown retires
@@ -282,8 +310,22 @@ so Linux validation is not claimed. macOS is unsupported.
 - **No async I/O reactor:** `task.io_work`/`task.sleep` stay timer-backed and
   native sockets/files stay blocking; cancellation tokens do not interrupt an
   in-progress blocking syscall.
-- **No dedicated concurrency benchmark:** only functional and stress tests
-  exist; existing networking benchmark numbers are unrelated to this runtime.
+- **Concurrency benchmark observations:** `benchmarks/concurrency/` provides
+  a local-only loopback TCP and task benchmark runner. Phase 17 measured three
+  Linux runs on the 4-CPU host; medians and ranges are in
+  `docs/VERSION_LOG_v2.md` and `docs/concurrency.md` (`tcp_small_avg_us` median
+  `65.08`, `tcp_bulk_mib_s` median `291.822`, `tasks_per_s` median
+  `263643.554`). Results vary widely between runs and are local
+  single-machine observations, not universal performance claims. Raw result
+  files are not committed.
+- **Async sync rollback coverage:** cancellation observed after awaiting
+  `mutex.lock(resource)` or `semaphore.acquire(resource)` is rolled back only
+  for direct awaited calls with a simple cloneable `Name`/`MemberAccess`
+  resource; aliased named task handles and complex non-name resource
+  expressions are not rolled back.
+- **Suspended-coroutine waiter list:** a cancelled suspended coroutine can
+  leave a stale entry on the awaited token's waiter list; the entry is
+  reference-safe and non-leaking, and optional cleanup remains.
 - **macOS unsupported:** no native backend or validation; Darwin integration
   is untested.
 

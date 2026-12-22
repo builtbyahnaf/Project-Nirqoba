@@ -1279,7 +1279,8 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "task.release", "task.__await_prepare_stmt", "task.__await_prepare_val",
       "task.__await_suspend", "task.__check_cancel", "task.__await_extract",
       "task.__await_finish", "task.__release_raw", "task.__set_result",
-      "task.__poll_step_status", "task.__scope_enter", "task.__spawn",
+      "task.__rollback_handoff", "task.__poll_step_status",
+      "task.__scope_enter", "task.__spawn",
       "task.__await_suspend_join", "task.__await_suspend_select",
       "task.__wait_index", "task.__await_extract_at",
   };
@@ -9442,6 +9443,39 @@ class FunctionTranslator {
           if (!void_result && op.result.is_valid())
             set(op.result, adapt_runtime_result(call.getResult(), op.result.type,
                                                 loc));
+          return true;
+        }
+
+        if (op.callee == "task.__rollback_handoff" && args.size() == 3) {
+          auto from_i64 = ensure_runtime_fn(module_, builder_,
+                                            "nrq_task_handle_from_i64",
+                                            llvm_ptr_type(ctx_),
+                                            {builder_.getI64Type()});
+          mlir::Value token_ptr =
+              builder_.create<mlir::LLVM::CallOp>(
+                  loc, from_i64, mlir::ValueRange{args[0]}).getResult();
+          mlir::Value resource = args[1];
+          if (mlir::isa<mlir::IntegerType>(resource.getType())) {
+            mlir::Value bits = resource;
+            if (bits.getType() != builder_.getI64Type()) {
+              bits = builder_.create<mlir::LLVM::SExtOp>(
+                  loc, builder_.getI64Type(), bits).getResult();
+            }
+            resource = builder_.create<mlir::LLVM::IntToPtrOp>(
+                loc, llvm_ptr_type(ctx_), bits).getResult();
+          }
+          mlir::Value kind = args[2];
+          if (mlir::isa<mlir::IntegerType>(kind.getType()) &&
+              kind.getType() != builder_.getI64Type()) {
+            kind = builder_.create<mlir::LLVM::SExtOp>(
+                loc, builder_.getI64Type(), kind).getResult();
+          }
+          auto rollback_fn = ensure_runtime_fn(
+              module_, builder_, "nrq_task_rollback_handoff",
+              mlir::LLVM::LLVMVoidType::get(ctx_),
+              {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_), builder_.getI64Type()});
+          builder_.create<mlir::LLVM::CallOp>(
+              loc, rollback_fn, mlir::ValueRange{token_ptr, resource, kind});
           return true;
         }
 

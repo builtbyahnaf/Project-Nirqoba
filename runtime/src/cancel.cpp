@@ -93,26 +93,25 @@ void release_cancel_resources(bool wait) noexcept {
 extern "C" {
 
 void* nrq_cancel_token_create(void) {
-  std::shared_ptr<CancelResource> resource;
   try {
-    resource = std::make_shared<CancelResource>();
+    auto resource = std::make_shared<CancelResource>();
+    std::lock_guard<std::mutex> lock(registry_mutex);
+    size_t index = 0;
+    while (index < slots.size() && slots[index]) ++index;
+    if (index == slots.size()) {
+      slots.emplace_back();
+      generations.push_back(0);
+    }
+    if (next_generation == 0) next_generation = 1;
+    generations[index] = next_generation++;
+    slots[index] = std::move(resource);
+    live_tokens.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t raw = (static_cast<uint64_t>(generations[index]) << 32) |
+                         (static_cast<uint64_t>(index) + 1);
+    return reinterpret_cast<void*>(static_cast<uintptr_t>(raw));
   } catch (...) {
     return nullptr;
   }
-  std::lock_guard<std::mutex> lock(registry_mutex);
-  size_t index = 0;
-  while (index < slots.size() && slots[index]) ++index;
-  if (index == slots.size()) {
-    slots.emplace_back();
-    generations.push_back(0);
-  }
-  if (next_generation == 0) next_generation = 1;
-  generations[index] = next_generation++;
-  slots[index] = std::move(resource);
-  live_tokens.fetch_add(1, std::memory_order_relaxed);
-  const uint64_t raw = (static_cast<uint64_t>(generations[index]) << 32) |
-                       (static_cast<uint64_t>(index) + 1);
-  return reinterpret_cast<void*>(static_cast<uintptr_t>(raw));
 }
 
 int32_t nrq_cancel_token_cancel(void* handle) {
@@ -183,6 +182,11 @@ void nrq_cancel_token_destroy(void* handle) {
     resource->callback = nullptr;
     resource->context = nullptr;
   }
+  // Wake waiters so a thread parked in cancel.wait reports the destroyed token
+  // instead of sleeping until its timeout (or forever). The resource stays alive
+  // through the waiter's shared_ptr until the waiter wakes and takes its own
+  // reference into account.
+  resource->cv.notify_all();
   std::lock_guard<std::mutex> registry_lock(registry_mutex);
   uint32_t index = 0;
   uint32_t generation = 0;

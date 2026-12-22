@@ -1,5 +1,5 @@
 {
   "mode": "check",
   "expect_exit": 1,
-  "expect_stderr_contains": "moved"
+  "expect_stderr_contains": "use of 'value' after its allocation was deallocated"
 }
