@@ -1584,3 +1584,191 @@ TEST(SemaTest, GenericValueParametersAndSymbolicArrayLengths) {
         diag, "parameter 'N' of generic function 'bad' shadows a generic parameter"));
   }
 }
+
+TEST(SemaTest, GenericFunctionOverloads) {
+  // Overloads are distinguished by parameter shape, by arity, and finally by
+  // how many `where` constraints a matching template carries.
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "interface Describable { int function describe(); }\n"
+        "struct A { int x; }\n"
+        "impl Describable for A { int function describe() { return 1; } }\n"
+        "int function pick<T>(T value) { return 0; }\n"
+        "int function pick<T>(T value, int extra) { return 1; }\n"
+        "int function pick<T>(T value) where T: Describable { return 2; }\n"
+        "int function sum<T, const N: int>(T[N] values) { return N; }\n"
+        "int function sum<T>(T value) { return 7; }\n"
+        "int function main() {\n"
+        "  let A a = A { x: 1 };\n"
+        "  var int[3] xs = [1, 2, 3];\n"
+        "  return pick(a) + pick(a, 5) + pick(3) + sum<int>(4) + sum<int, 3>(xs);\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_TRUE(checker.check(*prog));
+    ASSERT_FALSE(diag.has_errors());
+  }
+  // Two bounds of equal specificity cannot choose between overloads.
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "interface Named { int function name(); }\n"
+        "interface Counted { int function count(); }\n"
+        "struct Thing { int x; }\n"
+        "impl Named for Thing { int function name() { return 1; } }\n"
+        "impl Counted for Thing { int function count() { return 2; } }\n"
+        "int function pick<T>(T value) where T: Named { return 1; }\n"
+        "int function pick<T>(T value) where T: Counted { return 2; }\n"
+        "int function main() {\n"
+        "  let Thing t = Thing { x: 0 };\n"
+        "  return pick(t);\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag,
+        "call to generic function 'pick' is ambiguous: 2 overloads match these "
+        "arguments equally well (1 'where' constraint)"));
+  }
+  // When every matching-shape overload fails on an argument type, the
+  // diagnostic names the overload set rather than an arbitrary candidate.
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function choose<T>(T value, int flag) { return 1; }\n"
+        "int function choose<T>(T value, string flag) { return 2; }\n"
+        "int function main() { return choose<int>(1, true); }",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag,
+        "no overload of generic function 'choose' matches these arguments: "
+        "argument 2 must be of type 'int', not 'bool'"));
+  }
+  // A single overload whose `where` clause fails keeps its focused bound error.
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "interface Show { int function show(); }\n"
+        "int function reveal<T>(T value) where T: Show { return 3; }\n"
+        "int function main() { return reveal(5); }",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(diag, "no 'impl Show for int' exists"));
+  }
+  // Alpha-equivalent templates are duplicates, not overloads.
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function same<T>(T value) { return 1; }\n"
+        "int function same<U>(U value) { return 2; }\n"
+        "int function main() { return same<int>(1); }",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag, "generic function 'same' is already defined"));
+  }
+  // Comptime templates cannot form an overload set.
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "comptime int function calc<T>(T v) { return 1; }\n"
+        "comptime int function calc<T>(T v, int extra) { return 2; }\n"
+        "int function main() { return calc<int>(1); }",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag, "generic comptime function 'calc' cannot be overloaded"));
+  }
+  // A generic template may not share its name with an ordinary function.
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function mix(int value) { return 0; }\n"
+        "int function mix<T>(T value) { return 1; }\n"
+        "int function main() { return mix(1); }",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag,
+        "generic function 'mix' conflicts with an existing function of the same "
+        "name"));
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "int function mix<T>(T value) { return 1; }\n"
+        "int function mix(int value) { return 0; }\n"
+        "int function main() { return mix(1); }",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag,
+        "function 'mix' conflicts with an existing generic function of the same "
+        "name"));
+  }
+  // An expected destination type selects the impl method before the type's
+  // plain method table, and two impls with the same return type are reported
+  // as ambiguous in a deterministic order.
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "interface Into<T> { T function into(); }\n"
+        "struct Meters { int amount; }\n"
+        "impl Into<int> for Meters {\n"
+        "  int function into() { return self.amount; }\n"
+        "}\n"
+        "impl Into<double> for Meters {\n"
+        "  double function into() { return (self.amount as double) / 1000.0; }\n"
+        "}\n"
+        "int function main() {\n"
+        "  let Meters m = Meters { amount: 2500 };\n"
+        "  let int whole = m.into();\n"
+        "  let double part = m.into();\n"
+        "  return whole;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_TRUE(checker.check(*prog));
+    ASSERT_FALSE(diag.has_errors());
+  }
+  {
+    DiagnosticEngine diag;
+    auto prog = parse_string(
+        "interface Left { int function value(); }\n"
+        "interface Right { int function value(); }\n"
+        "struct Thing { int x; }\n"
+        "impl Left for Thing { int function value() { return 1; } }\n"
+        "impl Right for Thing { int function value() { return 2; } }\n"
+        "int function main() {\n"
+        "  let Thing t = Thing { x: 0 };\n"
+        "  let int x = t.value();\n"
+        "  return x;\n"
+        "}",
+        diag);
+    ASSERT_FALSE(diag.has_errors());
+    TypeChecker checker(diag);
+    ASSERT_FALSE(checker.check(*prog));
+    ASSERT_TRUE(sema_diagnostic_contains(
+        diag,
+        "call to 'value' on 'Thing' is ambiguous: 2 impls ('Left', 'Right') "
+        "provide it with return type 'int'; no rule chooses between them"));
+  }
+}
