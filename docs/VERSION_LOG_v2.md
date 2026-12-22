@@ -12,6 +12,206 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.086-beta
+
+### Summary of Changes (since `1.082-beta`)
+
+Release label `1.082-beta` -> `1.086-beta`. Project Nirqoba V2 Micro-Phase 21:
+make unqualified imported-symbol usage canonical, deprecate unnecessary
+`module.symbol` qualification with a High-severity warning, add a configurable
+Low/Medium/High warning system with filtering and interactive High-warning
+confirmation, and extend the Altair-oriented configuration foundation. The
+existing import-resolution machinery, diagnostic engine, driver pipeline and
+`tomlsupport`/`fs`/`path`/`process` APIs are reused; no new import syntax,
+runtime lookup or second warning abstraction was added. The numeric CMake
+project version (`0.431.0`) is not changed by the release-label bump. Altair
+itself, its repository and any build graph were not modified. Only Windows x64
+was built and validated for this phase.
+
+#### Canonical Unqualified Imports
+
+- **Resolution behavior:** `import module;` continues to expose every public
+  function, type, constant, class, enum, generic declaration, alias and
+  constructor to compile-time name resolution. The existing priority order is
+  preserved: local variables/parameters and current-module declarations, then
+  explicit selective imports, then unique public whole-module exports in stable
+  import order, then the existing fallback. Local shadowing, selective-import
+  priority, private-symbol visibility, deterministic ordering and `NRQ3042`
+  ambiguity diagnostics are unchanged.
+- **Multiple and nested imports:** multiple whole-module imports, nested and
+  transitive module dependencies, generic functions/types and cross-module
+  struct field types resolve through the existing declaration-binding path.
+  Nested dependencies are discovered transitively by the module resolver, while
+  generic arguments and field types are checked in their declaring module
+  context; imports are not re-exported, so each module still imports the module
+  whose public export it references.
+- **No runtime lookup:** references bind directly to the canonical declaration
+  during semantic analysis; no runtime module search, string symbol lookup or
+  new import syntax was introduced.
+- **Fixtures:** added positive `import_unqualified_multiple`,
+  `import_unqualified_nested` and `import_unqualified_generic_nested` covering
+  multiple imports, nested module chains and generic cross-module references.
+
+#### Redundant Qualification Deprecation (`NRQ4001`)
+
+- **Diagnostic:** writes `module.symbol` (or `alias.symbol`) when that public
+  symbol is already available unqualified trigger High-severity `NRQ4001` with
+  a source location on the qualified root, the message
+  `module qualification '<written>' is unnecessary; '<replacement>' is already
+  available unqualified`, the help line `remove the module prefix;
+  qualification is only needed to disambiguate an unqualified name or reach a
+  symbol that is not exported`, and a replacement suggestion.
+- **Exact detection rules:** the warning requires a written qualified root
+  bound to a non-selective module import binding in the current module; probes
+  never emit diagnostics themselves. The unqualified name must resolve to the
+  same public declaration with the same winning priority order the compiler
+  would use (current module -> selective import -> unique whole-module export).
+  It is not emitted when unqualified resolution would be ambiguous, shadowed by
+  a local or current-module declaration, private, intercepted by a builtin, or
+  would resolve to a different declaration. Selective-only imports are not
+  flagged. Warnings are deduplicated per importing module, file, offset and
+  written form.
+- **Coverage:** ordinary and generic function calls, member/variant access,
+  static calls, constants, struct literals and alias/struct constructors are
+  covered; type annotations are not flagged. The suggestion is
+  semantics-preserving, and the warning is non-fatal: the qualified program
+  still compiles and runs unchanged when the warning is ignored or confirmed.
+- **Fixtures:** added positive `warning_redundant_qualification`,
+  `warning_qualification_legitimate`, `warning_alias_qualification` and
+  `warning_source_location`.
+
+#### Configurable Warning System
+
+- **Catalog and API:** added `WarningLevel { Low, Medium, High }`,
+  `WarningConfirmation { Auto, Always, Never }`, `WarningDescriptor`,
+  `warning_catalog()`, `find_warning_descriptor()` and `WarningFilter`
+  (`enabled`, `minimum_level`, `selection_only`, `selected_codes`,
+  `disabled_codes`, `allows()`). The catalog contains `NRQ4001` (High,
+  redundant module qualification), `NRQ4002` (Medium, redundant module alias)
+  and `NRQ4003` (Low, duplicate selective import).
+- **Separation from errors:** `DiagnosticEngine::warning(...)` filters at report
+  time; warnings never affect `has_errors()` or `error_count()`, and the
+  renderer skips already-rendered warnings. Warnings render once after
+  semantic analysis with release-mode `= help:`/`= suggestion:` lines (debug
+  style uses `= fix:`); errors retain their historical output and warning-free
+  code emits no diagnostics.
+- **CLI flags:** `--warnings=<spec>` (also two-argument form) accepts baseline
+  keywords `all`, `none`, `low`, `medium`, `high` and codes (`CODE`,
+  `+CODE`, `-CODE`). Baseline keywords set the threshold and reset prior
+  selection; positive-only code specs are selection-only; mixed/negative specs
+  keep the current baseline; disabled codes always win; unknown codes and
+  empty tokens are rejected. `--warning-level=<low|medium|high>`,
+  `--no-warnings` and `--warning-confirm=<auto|always|never>` are accepted by
+  `build`, `run`, `check` and `test`. Added the `nirqoba help warnings` topic
+  and listed the options in the command help.
+- **Fixtures:** positive `warning_level_medium`, `warning_selection_codes`,
+  `warning_negative_filter`, `warning_two_arg_filter`,
+  `warning_disabled_preserves_output`, `warning_medium_no_prompt`;
+  negative `warning_with_error`; CLI `help_warnings`.
+
+#### High-Warning Confirmation
+
+- **Prompt:** when High-severity warnings remain after filtering, the driver
+  prints on stderr, after semantic analysis and before lowering:
+  `Do you want to ignore this warning and still continue anyway? (Not recommended)`
+  followed by `Y = Confirm. N = Abort.`. It prompts once per compilation for
+  any number of High warnings; Low/Medium warnings never prompt.
+- **Input semantics:** `Y`/`y` (trimmed) continues; `N`/`n`, blank input, any
+  other answer or EOF aborts. Abort is user-requested cancellation: exit code
+  `5` with no additional error diagnostic, and the program is not lowered or
+  run.
+- **Policies:** `auto` (default) prompts only when stdin is an interactive
+  terminal, so redirected/closed/empty stdin continues without hanging;
+  `always` prompts even with redirected/closed input and treats EOF as abort;
+  `never` continues automatically. One decision covers the whole compilation.
+  Suppressing warnings removes both output and prompt while preserving runtime
+  behavior.
+- **Fixtures:** positive `warning_confirm_yes`, `warning_confirm_no`,
+  `warning_confirm_always_eof`, `warning_auto_redirected_continues`,
+  `warning_confirm_never_ignores_stdin`. The integration harness injects
+  `--warning-confirm=never` for fixtures that do not supply stdin or an
+  explicit policy, without overriding fixtures that test confirmation.
+
+#### Standard Library and Example Migration
+
+- **Compiler-driven migration:** using `NRQ4001` suggestions, removed 619
+  redundant module qualifications across `lib/std`, `lib/win32`, `lib/vulkan`
+  and `examples`; a second check of those roots reports zero `NRQ4001`
+  warnings. Files include `lib/std/{archive,compression,env,file,fs,glob,hash,
+  http,json,math3d,net,path,process,random,string,tls,tomlsupport,url}.nrqba`,
+  `lib/std/font/font.nrqba`, `lib/std/image/image.nrqba`,
+  `lib/vulkan/loader.nrqba`, `lib/win32/{graphics,time,window}.nrqba`,
+  `examples/altair_toml_loader/main.nrqba` and
+  `examples/multi_file/main.nrqba`. The `std_io_api` fixture was migrated to
+  unqualified `write_stdout`/`write_stderr`.
+- **Legitimate qualification kept:** `path.join` remains qualified in the
+  Altair loader example and fixture because `string.join` is also imported and
+  bare `join` would be genuinely ambiguous (`NRQ3042`).
+
+#### Altair-Oriented Configuration Foundation
+
+- **Audit and reuse:** audited the existing `tomlsupport`, `fs`, `path`,
+  `process` and module APIs and built the foundation on them without new
+  general-purpose abstractions. `tomlsupport` remains the schema-agnostic
+  TOML/typed-diagnostic/file-loading layer; the manifest schema stays in the
+  consumer.
+- **Manifest foundation fixture:** added Nirqoba-only
+  `tests/integration/positive/altair_manifest_foundation/`. It loads a valid
+  manifest with package metadata, three targets and three dependencies
+  (version-only, path-only, and a `../std` path normalized lexically), prints
+  resolved `entry_path` and dependency paths relative to the manifest
+  directory, reports value-validation diagnostics for an invalid manifest
+  (unknown root key, version missing a dot, invalid target kind, empty entry,
+  dependency lacking both version and path) and classifies a missing file as
+  I/O. It uses unqualified imported symbols throughout and emits no warnings or
+  errors.
+- **Example update:** `examples/altair_toml_loader/main.nrqba` now computes
+  `manifest_dir = dirname(manifest_path)`, resolves target entries and
+  dependency paths lexically against it, and prints the resolved paths;
+  `examples/altair_toml_loader/README.md` documents lexical resolution,
+  unqualified imports and the intentional `path.join` qualification. No path
+  existence checks, dependency resolution graph or compiler invocation were
+  added; the Altair repository was not changed.
+
+#### Tests and Validation
+
+- **Windows x64 validation:** full RelWithDebInfo build succeeded; `440`
+  runtime-check parity checks passed; unit suite `887/887`; full integration
+  and memory-model suite `1,424` total (`1,422` passed, `0` failed, `2` skipped:
+  pre-existing PGO instrumentation fixtures). Targeted warning/import/Altair
+  selections passed, including `33/33` for `std_path|std_fs|std_string|
+  std_toml|altair|import_` and `6/6` warning-confirmation groups.
+- **Example verification:** `examples/altair_toml_loader` compiles and runs with
+  no warnings or errors and prints resolved target/dependency paths for the
+  default manifest; the invalid-missing-file case reports the classified I/O
+  error.
+- **Documentation:** added `docs/warnings.md`; updated `docs/imports.md`,
+  `docs/compiler/cli.md`, `docs/SYNTAX_GUIDELINES.md`, `docs/serialization.md`,
+  `examples/altair_toml_loader/README.md`, `TODO.md`, `README.md` and this log.
+
+#### Limitations
+
+- Warning coverage is limited to the three catalogued codes; there are no
+  unused-symbol/style warnings, no source-level suppression attribute or
+  configuration file, and suppression is CLI-wide.
+- `NRQ4001` does not flag type annotations, selective-only imports, shadowed or
+  ambiguous names, private symbols or cases where the qualified target differs
+  from the unqualified winner. Warning codes `NRQ4001`–`NRQ4003` share the
+  `NRQ4xxx` range with internal TIR/MLIR error codes and are distinguished by
+  severity and catalog membership.
+- Interactive confirmation is a single post-Sema stdin prompt without a
+  per-warning acknowledgment store; unattended builds should pass
+  `--warning-confirm=never`.
+- The Altair foundation is configuration loading, validation diagnostics and
+  lexical manifest-relative path resolution only; it does not check path
+  existence, construct a dependency/build graph or invoke the compiler.
+- The existing aggregate-return cleanup quirk for owned string fields and the
+  TOML typed-access lifetime notes from earlier phases remain unchanged.
+- Only Windows x64 was built and validated for this phase; Linux/macOS parity
+  was not re-run.
+
+---
+
 ## Version 1.082-beta
 
 ### Summary of Changes (since `1.078-beta`)
