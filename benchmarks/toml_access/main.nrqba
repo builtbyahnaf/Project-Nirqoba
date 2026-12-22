@@ -1,0 +1,371 @@
+import result;
+import string;
+import time;
+import toml;
+
+// Typed TOML access benchmark for V2 Micro-Phase 19. Emits name/value pairs on
+// separate lines so run_benchmark.py can record them. One manifest is parsed
+// before timing; lookup, nested traversal and diagnostic phases then repeat
+// against that document and validate a checksum every round.
+
+void function emit(string name, int64 value) {
+    print(name);
+    print(value);
+}
+
+string_owned function build_manifest() {
+    var sb = string_builder.new();
+    string_builder.append(sb, "[package]\nname = \"bench-app\"\nversion = \"1.2.3\"\nedition = \"2026\"\nauthors = [\"Muhammad Tahmid Ahnaf\", \"Contributor\"]\n");
+    string_builder.append(sb, "[toolchain]\nchannel = \"stable\"\ncompiler = \"nirqoba\"\ntarget = \"x86_64-pc-windows-msvc\"\n");
+    string_builder.append(sb, "[server]\nhost = \"127.0.0.1\"\nport = 8080\n[server.tls]\nenabled = true\n");
+    string_builder.append(sb, "[dependencies]\n");
+    var int i = 0;
+    while (i < 20) {
+        string_builder.append(sb, "dep");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, " = { path = \"../dep");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, "\", version = \"0.1.0\", optional = false }\n");
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 12) {
+        string_builder.append(sb, "[[target]]\nname = \"target-");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, "\"\nkind = \"bin\"\nentry = \"src/main.nrqba\"\n");
+        i = i + 1;
+    }
+    string_builder.append(sb, "[profile.release]\nopt_level = 3\ndebug = false\nlto = \"thin\"\n");
+    string_builder.append(sb, "[env]\nNRQ_LOG = \"info\"\nNRQ_THREADS = 8\n");
+    return string_builder.build(sb);
+}
+
+int64 function check_dependency(
+    borrow mut ptr toml.TomlDocument doc,
+    borrow ptr toml.TomlSection deps,
+    string key
+) {
+    let result.Result<toml.TomlSection, toml.TomlDiagnostic> dep_r =
+        toml.require_table(doc, deps, key);
+    switch (dep_r) {
+        case Result.Ok(toml.TomlSection dep): {
+            var int64 sum = 0 as int64;
+            let result.Result<string, toml.TomlDiagnostic> version_r =
+                toml.require_string(doc, &dep, "version");
+            switch (version_r) {
+                case Result.Ok(string version): { sum = sum + (version.length as int64); }
+                case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+            let toml.TomlLookup<string> path_l = toml.optional_string(doc, &dep, "path");
+            switch (path_l) {
+                case toml.TomlLookup.Found(string path): { sum = sum + (path.length as int64); }
+                case toml.TomlLookup.Missing: { sum = sum + (1 as int64); }
+                case toml.TomlLookup.Invalid(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+            let toml.TomlLookup<bool> optional_l = toml.optional_bool(doc, &dep, "optional");
+            switch (optional_l) {
+                case toml.TomlLookup.Found(bool value): { sum = sum + (value ? 1 as int64 : 0 as int64); }
+                case toml.TomlLookup.Missing: { sum = sum + (1 as int64); }
+                case toml.TomlLookup.Invalid(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+            return sum;
+        }
+        case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+    }
+}
+
+int64 function lookup_once(
+    borrow mut ptr toml.TomlDocument doc,
+    borrow ptr toml.TomlSection root
+) {
+    var int64 sum = 0 as int64;
+    let result.Result<toml.TomlSection, toml.TomlDiagnostic> package_r =
+        toml.require_table(doc, root, "package");
+    switch (package_r) {
+        case Result.Ok(toml.TomlSection package): {
+            let result.Result<string, toml.TomlDiagnostic> name_r =
+                toml.require_string(doc, &package, "name");
+            switch (name_r) {
+                case Result.Ok(string name): { sum = sum + (name.length as int64); }
+                case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+            let result.Result<string, toml.TomlDiagnostic> version_r =
+                toml.require_string(doc, &package, "version");
+            switch (version_r) {
+                case Result.Ok(string version): { sum = sum + (version.length as int64); }
+                case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+            let result.Result<string, toml.TomlDiagnostic> edition_r =
+                toml.require_string(doc, &package, "edition");
+            switch (edition_r) {
+                case Result.Ok(string edition): { sum = sum + (edition.length as int64); }
+                case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> authors_r =
+                toml.require_array(doc, &package, "authors");
+            switch (authors_r) {
+                case Result.Ok(toml.TomlSection authors): {
+                    sum = sum + (doc.len(authors.node) as int64);
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+        }
+        case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+    }
+    let result.Result<toml.TomlSection, toml.TomlDiagnostic> toolchain_r =
+        toml.require_table(doc, root, "toolchain");
+    switch (toolchain_r) {
+        case Result.Ok(toml.TomlSection toolchain): {
+            let result.Result<string, toml.TomlDiagnostic> compiler_r =
+                toml.require_string(doc, &toolchain, "compiler");
+            switch (compiler_r) {
+                case Result.Ok(string compiler): { sum = sum + (compiler.length as int64); }
+                case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+            let result.Result<string, toml.TomlDiagnostic> target_r =
+                toml.require_string(doc, &toolchain, "target");
+            switch (target_r) {
+                case Result.Ok(string target): { sum = sum + (target.length as int64); }
+                case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+        }
+        case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+    }
+    let result.Result<toml.TomlSection, toml.TomlDiagnostic> deps_r =
+        toml.require_table(doc, root, "dependencies");
+    switch (deps_r) {
+        case Result.Ok(toml.TomlSection deps): {
+            var int32 cur = doc.first_child_of(deps.node);
+            while (cur != toml.TOML_NONE) {
+                let string key = doc.entry_key(cur);
+                let int64 dep_sum = check_dependency(doc, &deps, key);
+                if (dep_sum < (0 as int64)) { return 0 - 1 as int64; }
+                sum = sum + dep_sum;
+                cur = doc.next_sibling_of(cur);
+            }
+        }
+        case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+    }
+    return sum;
+}
+
+int64 function check_target(
+    borrow mut ptr toml.TomlDocument doc,
+    borrow ptr toml.TomlSection targets,
+    int i
+) {
+    let result.Result<toml.TomlSection, toml.TomlDiagnostic> item_r =
+        toml.element_table(doc, targets, i);
+    switch (item_r) {
+        case Result.Ok(toml.TomlSection item): {
+            var int64 sum = 0 as int64;
+            let result.Result<string, toml.TomlDiagnostic> name_r =
+                toml.require_string(doc, &item, "name");
+            switch (name_r) {
+                case Result.Ok(string name): { sum = sum + (name.length as int64); }
+                case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+            let result.Result<string, toml.TomlDiagnostic> kind_r =
+                toml.require_string(doc, &item, "kind");
+            switch (kind_r) {
+                case Result.Ok(string kind): { sum = sum + (kind.length as int64); }
+                case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+            let result.Result<string, toml.TomlDiagnostic> entry_r =
+                toml.require_string(doc, &item, "entry");
+            switch (entry_r) {
+                case Result.Ok(string entry): { sum = sum + (entry.length as int64); }
+                case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+            return sum;
+        }
+        case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+    }
+}
+
+int64 function nested_once(
+    borrow mut ptr toml.TomlDocument doc,
+    borrow ptr toml.TomlSection root
+) {
+    var int64 sum = 0 as int64;
+    let result.Result<toml.TomlSection, toml.TomlDiagnostic> server_r =
+        toml.require_table(doc, root, "server");
+    switch (server_r) {
+        case Result.Ok(toml.TomlSection server): {
+            let result.Result<string, toml.TomlDiagnostic> host_r =
+                toml.require_string(doc, &server, "host");
+            switch (host_r) {
+                case Result.Ok(string host): { sum = sum + (host.length as int64); }
+                case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+            let result.Result<int64, toml.TomlDiagnostic> port_r =
+                toml.require_integer(doc, &server, "port");
+            switch (port_r) {
+                case Result.Ok(int64 port): { sum = sum + port; }
+                case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> tls_r =
+                toml.require_table(doc, &server, "tls");
+            switch (tls_r) {
+                case Result.Ok(toml.TomlSection tls): {
+                    let result.Result<bool, toml.TomlDiagnostic> enabled_r =
+                        toml.require_bool(doc, &tls, "enabled");
+                    switch (enabled_r) {
+                        case Result.Ok(bool enabled): {
+                            sum = sum + (enabled ? 1 as int64 : 0 as int64);
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+        }
+        case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+    }
+    let result.Result<toml.TomlSection, toml.TomlDiagnostic> targets_r =
+        toml.require_array_of_tables(doc, root, "target");
+    switch (targets_r) {
+        case Result.Ok(toml.TomlSection targets): {
+            let int total = doc.len(targets.node) as int;
+            var int i = 0;
+            while (i < total) {
+                let int64 target_sum = check_target(doc, &targets, i);
+                if (target_sum < (0 as int64)) { return 0 - 1 as int64; }
+                sum = sum + target_sum;
+                i = i + 1;
+            }
+        }
+        case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+    }
+    let result.Result<toml.TomlSection, toml.TomlDiagnostic> profile_r =
+        toml.require_table(doc, root, "profile");
+    switch (profile_r) {
+        case Result.Ok(toml.TomlSection profile): {
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> release_r =
+                toml.require_table(doc, &profile, "release");
+            switch (release_r) {
+                case Result.Ok(toml.TomlSection release): {
+                    let result.Result<int64, toml.TomlDiagnostic> opt_r =
+                        toml.require_integer(doc, &release, "opt_level");
+                    switch (opt_r) {
+                        case Result.Ok(int64 opt): { sum = sum + opt; }
+                        case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+                    }
+                    let result.Result<bool, toml.TomlDiagnostic> debug_r =
+                        toml.require_bool(doc, &release, "debug");
+                    switch (debug_r) {
+                        case Result.Ok(bool debug): {
+                            sum = sum + (debug ? 1 as int64 : 0 as int64);
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+            }
+        }
+        case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1 as int64; }
+    }
+    return sum;
+}
+
+int64 function diagnostic_once(
+    borrow mut ptr toml.TomlDocument doc,
+    borrow ptr toml.TomlSection root
+) {
+    var int64 sum = 0 as int64;
+    let toml.TomlLookup<int64> wrong = toml.optional_integer(doc, root, "server");
+    switch (wrong) {
+        case toml.TomlLookup.Found(int64 value): { return 0 - 1 as int64; }
+        case toml.TomlLookup.Missing: { return 0 - 1 as int64; }
+        case toml.TomlLookup.Invalid(toml.TomlDiagnostic diag): {
+            let string_owned text = toml.format_diagnostic(&diag);
+            sum = sum + (text.length as int64) + ((diag.line as int64) * 1000 as int64);
+        }
+    }
+    let result.Result<string, toml.TomlDiagnostic> missing =
+        toml.require_string(doc, root, "absent_key");
+    switch (missing) {
+        case Result.Ok(string value): { return 0 - 1 as int64; }
+        case Result.Err(toml.TomlDiagnostic diag): {
+            let string_owned text = toml.format_diagnostic(&diag);
+            sum = sum + (text.length as int64) + ((diag.line as int64) * 1000 as int64);
+        }
+    }
+    return sum;
+}
+
+int function measure_lookup(borrow mut ptr toml.TomlDocument doc, int rounds) {
+    let toml.TomlSection root = toml.root_section(doc);
+    var int64 sum = 0 as int64;
+    var int ok = 1;
+    var int r = 0;
+    while (r < rounds) {
+        let int64 got = lookup_once(doc, &root);
+        if (got < (0 as int64)) { ok = 0; } else { sum = sum + got; }
+        r = r + 1;
+    }
+    emit("lookup_ok", ok as int64);
+    emit("lookup_checksum", sum);
+    return 0;
+}
+
+int function measure_nested(borrow mut ptr toml.TomlDocument doc, int rounds) {
+    let toml.TomlSection root = toml.root_section(doc);
+    var int64 sum = 0 as int64;
+    var int ok = 1;
+    var int r = 0;
+    while (r < rounds) {
+        let int64 got = nested_once(doc, &root);
+        if (got < (0 as int64)) { ok = 0; } else { sum = sum + got; }
+        r = r + 1;
+    }
+    emit("nested_ok", ok as int64);
+    emit("nested_checksum", sum);
+    return 0;
+}
+
+int function measure_diagnostics(borrow mut ptr toml.TomlDocument doc, int rounds) {
+    let toml.TomlSection root = toml.root_section(doc);
+    var int64 sum = 0 as int64;
+    var int ok = 1;
+    var int r = 0;
+    while (r < rounds) {
+        let int64 got = diagnostic_once(doc, &root);
+        if (got < (0 as int64)) { ok = 0; } else { sum = sum + got; }
+        r = r + 1;
+    }
+    emit("diagnostic_ok", ok as int64);
+    emit("diagnostic_checksum", sum);
+    return 0;
+}
+
+int function main() {
+    let string_owned manifest = build_manifest();
+    emit("manifest_bytes", manifest.length as int64);
+    let result.Result<toml.TomlDocument, toml.TomlError> parsed = toml.parse(manifest);
+    switch (parsed) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            emit("parse_ok", 1);
+            emit("lookup_rounds", 500);
+            var int64 t0 = time.monotonic_ms();
+            let int unused1 = measure_lookup(&doc, 500);
+            emit("lookup_ms", time.monotonic_ms() - t0);
+            emit("nested_rounds", 300);
+            t0 = time.monotonic_ms();
+            let int unused2 = measure_nested(&doc, 300);
+            emit("nested_ms", time.monotonic_ms() - t0);
+            emit("diagnostic_rounds", 500);
+            t0 = time.monotonic_ms();
+            let int unused3 = measure_diagnostics(&doc, 500);
+            emit("diagnostic_ms", time.monotonic_ms() - t0);
+        }
+        case Result.Err(toml.TomlError e): {
+            emit("parse_ok", 0);
+            emit("parse_error_line", e.line as int64);
+            emit("parse_error_column", e.column as int64);
+        }
+    }
+    print("benchmark_done");
+    return 0;
+}

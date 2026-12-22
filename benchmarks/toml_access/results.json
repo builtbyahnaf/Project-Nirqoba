@@ -1,0 +1,22 @@
+{
+  "name": "toml_access",
+  "generated_at_utc": "2026-12-22T13:33:59.555222+00:00",
+  "compiler": "build/msvc-dev/bin/nirqoba.exe",
+  "platform": "win32",
+  "metrics": {
+    "manifest_bytes": 2508,
+    "parse_ok": 1,
+    "lookup_rounds": 500,
+    "lookup_ok": 1,
+    "lookup_checksum": 149500,
+    "lookup_ms": 26,
+    "nested_rounds": 300,
+    "nested_ok": 1,
+    "nested_checksum": 2518500,
+    "nested_ms": 7,
+    "diagnostic_rounds": 500,
+    "diagnostic_ok": 1,
+    "diagnostic_checksum": 5571500,
+    "diagnostic_ms": 3
+  }
+}
