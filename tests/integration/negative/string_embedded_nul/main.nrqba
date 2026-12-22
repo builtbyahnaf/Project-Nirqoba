@@ -1,0 +1,1 @@
+int function main() { let string s = "a\0b"; return 0; }
