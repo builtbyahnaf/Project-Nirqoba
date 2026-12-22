@@ -1,6 +1,6 @@
 # Nirqoba Compiler CLI Reference
 
-**Current Release:** `0.996-prerelease`
+**Current Release:** `1.086-beta`
 
 ## Commands
 
@@ -41,7 +41,17 @@ nirqoba help [command] | -h | --help
 | `--keep-artifacts` | Keep generated `.obj` and `.exe` after `nirqoba run`. |
 | `--link-lib <name>` | Link an additional native library (e.g., `user32`, `gdi32`, `vulkan-1`); repeatable. |
 | `--link-arg <arg>` | Forward a custom argument or path flag to the native linker; repeatable. |
+| `--warnings=<spec>` | Warning selection: comma-separated baseline keywords (`all`, `none`, `low`, `medium`, `high`) and codes (`NRQ4001`, `+NRQ4001`, `-NRQ4001`). A positive-code-only spec selects exactly those codes. Also accepted as two arguments (`--warnings high`). |
+| `--warning-level=<l>` | Minimum displayed warning level: `low` (default), `medium`, `high`. |
+| `--no-warnings` | Disable all warnings. |
+| `--warning-confirm=<m>` | High-severity warning prompt policy: `auto` (default; prompt only on an interactive terminal), `always` (prompt even with redirected/closed stdin), `never` (never prompt). Also accepted as two arguments. |
 | `--verbose` | Print compilation stages and active optimization policies. |
+
+Warning options are accepted by `build`, `run`, `check` and `test`; use
+`nirqoba help warnings` for the catalog, examples and prompt behavior. Warning
+codes are validated against the warning catalog and unknown codes are rejected
+as usage errors. Warnings are non-fatal and separate from errors (see
+[warnings.md](../warnings.md)).
 
 ### Argument Forwarding (`run` and `test`)
 
@@ -80,6 +90,7 @@ Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and ar
 | `2` | Invalid command-line usage |
 | `3` | Input / file I/O error |
 | `4` | Environment / toolchain error |
+| `5` | User aborted at a High-severity warning prompt (user-requested cancellation, not a source error; pass `--warning-confirm=never` or answer `Y` to continue) |
 
 ## Diagnostic Code Ranges
 
@@ -88,7 +99,11 @@ Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and ar
 | `NRQ1xxx` | Lexer errors (empty source, invalid escapes, unterminated literals, integer overflow) |
 | `NRQ2xxx` | Parser errors (unexpected/missing tokens, unknown types, syntax errors) |
 | `NRQ3xxx` | Semantic, type, generic, trait, visibility, ownership, and borrow-checker errors |
-| `NRQ4xxx` | TIR verification and MLIR lowering internal/contract errors |
+| `NRQ4xxx` | User-facing warnings (`NRQ4001`–`NRQ4003`, see [warnings.md](../warnings.md)) and TIR verification / MLIR lowering internal/contract errors (error severity, `NRQ4001`–`NRQ4008`) |
 | `NRQ5xxx` | Backend, optimization, PGO, target, object emission, linker, and artifact publication errors |
 
-See [SYNTAX_GUIDELINES.md](../SYNTAX_GUIDELINES.md) for the complete diagnostic code table and fix patterns.
+Warning codes (`warning[NRQ4001]`, `warning[NRQ4002]`, `warning[NRQ4003]`) are
+validated against the warning catalog and filtered with the warning options;
+internal TIR/MLIR contract failures remain `error[NRQ4xxx]` diagnostics and
+cannot be disabled. See [SYNTAX_GUIDELINES.md](../SYNTAX_GUIDELINES.md) for the
+complete diagnostic code table and fix patterns.
