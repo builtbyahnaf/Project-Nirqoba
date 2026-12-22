@@ -1,0 +1,246 @@
+// Generic-heavy workload for V2 Micro-Phase 13.
+// 16 concrete record types implement `Score`; the loop calls generic
+// struct, bound-generic, overloaded-generic and plain generic templates
+// that monomorphize to 16 instances each.
+
+interface Score {
+    int function score();
+}
+
+struct Box<T> {
+    T value;
+}
+
+struct R0 {
+    int value;
+}
+
+impl Score for R0 {
+    int function score() {
+        return (self.value * 3 + 1) % 997;
+    }
+}
+
+struct R1 {
+    int value;
+}
+
+impl Score for R1 {
+    int function score() {
+        return (self.value * 4 + 2) % 997;
+    }
+}
+
+struct R2 {
+    int value;
+}
+
+impl Score for R2 {
+    int function score() {
+        return (self.value * 5 + 3) % 997;
+    }
+}
+
+struct R3 {
+    int value;
+}
+
+impl Score for R3 {
+    int function score() {
+        return (self.value * 6 + 4) % 997;
+    }
+}
+
+struct R4 {
+    int value;
+}
+
+impl Score for R4 {
+    int function score() {
+        return (self.value * 7 + 5) % 997;
+    }
+}
+
+struct R5 {
+    int value;
+}
+
+impl Score for R5 {
+    int function score() {
+        return (self.value * 8 + 6) % 997;
+    }
+}
+
+struct R6 {
+    int value;
+}
+
+impl Score for R6 {
+    int function score() {
+        return (self.value * 9 + 7) % 997;
+    }
+}
+
+struct R7 {
+    int value;
+}
+
+impl Score for R7 {
+    int function score() {
+        return (self.value * 10 + 8) % 997;
+    }
+}
+
+struct R8 {
+    int value;
+}
+
+impl Score for R8 {
+    int function score() {
+        return (self.value * 11 + 9) % 997;
+    }
+}
+
+struct R9 {
+    int value;
+}
+
+impl Score for R9 {
+    int function score() {
+        return (self.value * 12 + 10) % 997;
+    }
+}
+
+struct R10 {
+    int value;
+}
+
+impl Score for R10 {
+    int function score() {
+        return (self.value * 13 + 11) % 997;
+    }
+}
+
+struct R11 {
+    int value;
+}
+
+impl Score for R11 {
+    int function score() {
+        return (self.value * 14 + 12) % 997;
+    }
+}
+
+struct R12 {
+    int value;
+}
+
+impl Score for R12 {
+    int function score() {
+        return (self.value * 15 + 13) % 997;
+    }
+}
+
+struct R13 {
+    int value;
+}
+
+impl Score for R13 {
+    int function score() {
+        return (self.value * 16 + 14) % 997;
+    }
+}
+
+struct R14 {
+    int value;
+}
+
+impl Score for R14 {
+    int function score() {
+        return (self.value * 17 + 15) % 997;
+    }
+}
+
+struct R15 {
+    int value;
+}
+
+impl Score for R15 {
+    int function score() {
+        return (self.value * 18 + 16) % 997;
+    }
+}
+
+Box<T> function boxed<T>(T value) {
+    return Box<T> { value: value };
+}
+
+int function score_of<T>(T value) where T: Score {
+    return value.score();
+}
+
+int function chain<T>(T value) where T: Score {
+    let Box<T> box = boxed<T>(value);
+    return box.value.score() + score_of<T>(value) + 1;
+}
+
+int function pick<T>(T value) {
+    return 0;
+}
+
+int function pick<T>(T value) where T: Score {
+    return value.score();
+}
+
+int function main() {
+    var R0 r0 = R0 { value: 0 };
+    var R1 r1 = R1 { value: 1 };
+    var R2 r2 = R2 { value: 2 };
+    var R3 r3 = R3 { value: 3 };
+    var R4 r4 = R4 { value: 4 };
+    var R5 r5 = R5 { value: 5 };
+    var R6 r6 = R6 { value: 6 };
+    var R7 r7 = R7 { value: 7 };
+    var R8 r8 = R8 { value: 8 };
+    var R9 r9 = R9 { value: 9 };
+    var R10 r10 = R10 { value: 10 };
+    var R11 r11 = R11 { value: 11 };
+    var R12 r12 = R12 { value: 12 };
+    var R13 r13 = R13 { value: 13 };
+    var R14 r14 = R14 { value: 14 };
+    var R15 r15 = R15 { value: 15 };
+    var int iterations = 200000;
+    var int acc = 0;
+    var uint64 start = time.cycles();
+    for (var int i = 0; i < iterations; i += 1) {
+        r0.value = (i + 1) & 63;
+        r1.value = (i + 2) & 63;
+        r2.value = (i + 3) & 63;
+        r3.value = (i + 4) & 63;
+        r4.value = (i + 5) & 63;
+        r5.value = (i + 6) & 63;
+        r6.value = (i + 7) & 63;
+        r7.value = (i + 8) & 63;
+        r8.value = (i + 9) & 63;
+        r9.value = (i + 10) & 63;
+        r10.value = (i + 11) & 63;
+        r11.value = (i + 12) & 63;
+        r12.value = (i + 13) & 63;
+        r13.value = (i + 14) & 63;
+        r14.value = (i + 15) & 63;
+        r15.value = (i + 16) & 63;
+        acc = (acc + chain<R0>(r0) + pick(r0) + chain<R1>(r1) + pick(r1) + chain<R2>(r2) + pick(r2) + chain<R3>(r3) + pick(r3) + chain<R4>(r4) + pick(r4) + chain<R5>(r5) + pick(r5) + chain<R6>(r6) + pick(r6) + chain<R7>(r7) + pick(r7) + chain<R8>(r8) + pick(r8) + chain<R9>(r9) + pick(r9) + chain<R10>(r10) + pick(r10) + chain<R11>(r11) + pick(r11) + chain<R12>(r12) + pick(r12) + chain<R13>(r13) + pick(r13) + chain<R14>(r14) + pick(r14) + chain<R15>(r15) + pick(r15)) % 1000003;
+    }
+    var uint64 cycles = time.cycles() - start;
+
+    print("compiled_workload_cycles");
+    print(cycles);
+    print("iterations");
+    print(iterations);
+    print("instantiations");
+    print(16);
+    print("checksum");
+    print(acc);
+    print("benchmark_done");
+    return 0;
+}

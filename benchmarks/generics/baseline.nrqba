@@ -1,0 +1,312 @@
+// Hand-written baseline for the V2 Micro-Phase 13 generic benchmark.
+// Each record type and its score/chain/pick logic is written concretely,
+// with the same runtime loop as main.nrqba.
+
+struct R0 {
+    int value;
+}
+
+int function score_of_R0(R0 value) {
+    return (value.value * 3 + 1) % 997;
+}
+
+int function chain_R0(R0 value) {
+    return score_of_R0(value) + score_of_R0(value) + 1;
+}
+
+int function pick_R0(R0 value) {
+    return score_of_R0(value);
+}
+
+struct R1 {
+    int value;
+}
+
+int function score_of_R1(R1 value) {
+    return (value.value * 4 + 2) % 997;
+}
+
+int function chain_R1(R1 value) {
+    return score_of_R1(value) + score_of_R1(value) + 1;
+}
+
+int function pick_R1(R1 value) {
+    return score_of_R1(value);
+}
+
+struct R2 {
+    int value;
+}
+
+int function score_of_R2(R2 value) {
+    return (value.value * 5 + 3) % 997;
+}
+
+int function chain_R2(R2 value) {
+    return score_of_R2(value) + score_of_R2(value) + 1;
+}
+
+int function pick_R2(R2 value) {
+    return score_of_R2(value);
+}
+
+struct R3 {
+    int value;
+}
+
+int function score_of_R3(R3 value) {
+    return (value.value * 6 + 4) % 997;
+}
+
+int function chain_R3(R3 value) {
+    return score_of_R3(value) + score_of_R3(value) + 1;
+}
+
+int function pick_R3(R3 value) {
+    return score_of_R3(value);
+}
+
+struct R4 {
+    int value;
+}
+
+int function score_of_R4(R4 value) {
+    return (value.value * 7 + 5) % 997;
+}
+
+int function chain_R4(R4 value) {
+    return score_of_R4(value) + score_of_R4(value) + 1;
+}
+
+int function pick_R4(R4 value) {
+    return score_of_R4(value);
+}
+
+struct R5 {
+    int value;
+}
+
+int function score_of_R5(R5 value) {
+    return (value.value * 8 + 6) % 997;
+}
+
+int function chain_R5(R5 value) {
+    return score_of_R5(value) + score_of_R5(value) + 1;
+}
+
+int function pick_R5(R5 value) {
+    return score_of_R5(value);
+}
+
+struct R6 {
+    int value;
+}
+
+int function score_of_R6(R6 value) {
+    return (value.value * 9 + 7) % 997;
+}
+
+int function chain_R6(R6 value) {
+    return score_of_R6(value) + score_of_R6(value) + 1;
+}
+
+int function pick_R6(R6 value) {
+    return score_of_R6(value);
+}
+
+struct R7 {
+    int value;
+}
+
+int function score_of_R7(R7 value) {
+    return (value.value * 10 + 8) % 997;
+}
+
+int function chain_R7(R7 value) {
+    return score_of_R7(value) + score_of_R7(value) + 1;
+}
+
+int function pick_R7(R7 value) {
+    return score_of_R7(value);
+}
+
+struct R8 {
+    int value;
+}
+
+int function score_of_R8(R8 value) {
+    return (value.value * 11 + 9) % 997;
+}
+
+int function chain_R8(R8 value) {
+    return score_of_R8(value) + score_of_R8(value) + 1;
+}
+
+int function pick_R8(R8 value) {
+    return score_of_R8(value);
+}
+
+struct R9 {
+    int value;
+}
+
+int function score_of_R9(R9 value) {
+    return (value.value * 12 + 10) % 997;
+}
+
+int function chain_R9(R9 value) {
+    return score_of_R9(value) + score_of_R9(value) + 1;
+}
+
+int function pick_R9(R9 value) {
+    return score_of_R9(value);
+}
+
+struct R10 {
+    int value;
+}
+
+int function score_of_R10(R10 value) {
+    return (value.value * 13 + 11) % 997;
+}
+
+int function chain_R10(R10 value) {
+    return score_of_R10(value) + score_of_R10(value) + 1;
+}
+
+int function pick_R10(R10 value) {
+    return score_of_R10(value);
+}
+
+struct R11 {
+    int value;
+}
+
+int function score_of_R11(R11 value) {
+    return (value.value * 14 + 12) % 997;
+}
+
+int function chain_R11(R11 value) {
+    return score_of_R11(value) + score_of_R11(value) + 1;
+}
+
+int function pick_R11(R11 value) {
+    return score_of_R11(value);
+}
+
+struct R12 {
+    int value;
+}
+
+int function score_of_R12(R12 value) {
+    return (value.value * 15 + 13) % 997;
+}
+
+int function chain_R12(R12 value) {
+    return score_of_R12(value) + score_of_R12(value) + 1;
+}
+
+int function pick_R12(R12 value) {
+    return score_of_R12(value);
+}
+
+struct R13 {
+    int value;
+}
+
+int function score_of_R13(R13 value) {
+    return (value.value * 16 + 14) % 997;
+}
+
+int function chain_R13(R13 value) {
+    return score_of_R13(value) + score_of_R13(value) + 1;
+}
+
+int function pick_R13(R13 value) {
+    return score_of_R13(value);
+}
+
+struct R14 {
+    int value;
+}
+
+int function score_of_R14(R14 value) {
+    return (value.value * 17 + 15) % 997;
+}
+
+int function chain_R14(R14 value) {
+    return score_of_R14(value) + score_of_R14(value) + 1;
+}
+
+int function pick_R14(R14 value) {
+    return score_of_R14(value);
+}
+
+struct R15 {
+    int value;
+}
+
+int function score_of_R15(R15 value) {
+    return (value.value * 18 + 16) % 997;
+}
+
+int function chain_R15(R15 value) {
+    return score_of_R15(value) + score_of_R15(value) + 1;
+}
+
+int function pick_R15(R15 value) {
+    return score_of_R15(value);
+}
+
+int function main() {
+    var R0 r0 = R0 { value: 0 };
+    var R1 r1 = R1 { value: 1 };
+    var R2 r2 = R2 { value: 2 };
+    var R3 r3 = R3 { value: 3 };
+    var R4 r4 = R4 { value: 4 };
+    var R5 r5 = R5 { value: 5 };
+    var R6 r6 = R6 { value: 6 };
+    var R7 r7 = R7 { value: 7 };
+    var R8 r8 = R8 { value: 8 };
+    var R9 r9 = R9 { value: 9 };
+    var R10 r10 = R10 { value: 10 };
+    var R11 r11 = R11 { value: 11 };
+    var R12 r12 = R12 { value: 12 };
+    var R13 r13 = R13 { value: 13 };
+    var R14 r14 = R14 { value: 14 };
+    var R15 r15 = R15 { value: 15 };
+    var int iterations = 200000;
+    var int acc = 0;
+    var uint64 start = time.cycles();
+    for (var int i = 0; i < iterations; i += 1) {
+        r0.value = (i + 1) & 63;
+        r1.value = (i + 2) & 63;
+        r2.value = (i + 3) & 63;
+        r3.value = (i + 4) & 63;
+        r4.value = (i + 5) & 63;
+        r5.value = (i + 6) & 63;
+        r6.value = (i + 7) & 63;
+        r7.value = (i + 8) & 63;
+        r8.value = (i + 9) & 63;
+        r9.value = (i + 10) & 63;
+        r10.value = (i + 11) & 63;
+        r11.value = (i + 12) & 63;
+        r12.value = (i + 13) & 63;
+        r13.value = (i + 14) & 63;
+        r14.value = (i + 15) & 63;
+        r15.value = (i + 16) & 63;
+        acc = (acc + chain_R0(r0) + pick_R0(r0) + chain_R1(r1) + pick_R1(r1) + chain_R2(r2) + pick_R2(r2) + chain_R3(r3) + pick_R3(r3) + chain_R4(r4) + pick_R4(r4) + chain_R5(r5) + pick_R5(r5) + chain_R6(r6) + pick_R6(r6) + chain_R7(r7) + pick_R7(r7) + chain_R8(r8) + pick_R8(r8) + chain_R9(r9) + pick_R9(r9) + chain_R10(r10) + pick_R10(r10) + chain_R11(r11) + pick_R11(r11) + chain_R12(r12) + pick_R12(r12) + chain_R13(r13) + pick_R13(r13) + chain_R14(r14) + pick_R14(r14) + chain_R15(r15) + pick_R15(r15)) % 1000003;
+    }
+    var uint64 cycles = time.cycles() - start;
+
+    print("compiled_workload_cycles");
+    print(cycles);
+    print("iterations");
+    print(iterations);
+    print("instantiations");
+    print(16);
+    print("checksum");
+    print(acc);
+    print("benchmark_done");
+    return 0;
+}
