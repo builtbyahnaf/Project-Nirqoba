@@ -1624,6 +1624,44 @@ impl<T> Drop for Buffer<T> {
 4. Values returned to a caller transfer ownership without invoking `Drop` in the callee.
 5. `drop.in_place<T>(&slot)` invokes `T`'s destructor/CDMM release on an element slot without freeing the enclosing backing array (essential for `List<T>`, `HashMap<K, V>`, and `Set<T>`).
 
+<a id="s12-4"></a>
+### 12.4 Generic Function Overloads & Impl Method Selection
+
+Same-named runtime generic function templates form an **overload set**. Resolution is deterministic:
+
+1. Templates are filtered by generic-argument arity/kind and argument shape. Two templates that are alpha-equivalent (identical after renaming type parameters) are duplicates, not overloads, and are rejected with `generic function 'name' is already defined`.
+2. Generic `comptime` functions do not form overload sets (`generic comptime function 'name' cannot be overloaded`), and a generic function cannot share its name with an ordinary function in the same scope.
+3. Each shape-matching template's `where` bounds are checked. Among viable candidates, the template with the most `where` constraints wins. Two viable candidates with the same constraint count are ambiguous and report how many overloads matched and the constraint count.
+4. When no candidate matches, the diagnostic names the overload set (`no overload of generic function 'name' matches these arguments: ...`). A single failed candidate keeps its focused bound or type diagnostic.
+5. `public` overloads are exported together. Selective import `import module.name;` copies every public overload under the bare name and never imports private ones.
+6. If an imported or declared generic name conflicts with an existing name, the conflict is reported instead of silently shadowing.
+
+```nirqoba
+int function pick<T>(T value) { return 0; }
+int function pick<T>(T value, int extra) { return 1; }
+int function pick<T>(T value) where T: Describable { return 2; }
+
+pick(3);        // unconstrained template -> 0
+pick(3, 5);     // two-argument template -> 1
+pick(dog);      // bounded template -> 2 when Dog implements Describable
+```
+
+**Impl method selection:** when a method call on a value has an expected destination type and several `impl`s provide the same method name, the impl whose return type matches the destination is chosen before the type's plain method table. Impls are ordered by interface name, so the selection is deterministic. If two impls both match the expected return type, the call is rejected as ambiguous and the diagnostic lists the impls in sorted order. Applicable conditional generic impl templates are instantiated in sorted interface-name then source-line order; later declarations deterministically win over earlier duplicate concrete impls, and a duplicate concrete impl is diagnosed once.
+
+```nirqoba
+interface Into<T> { T function into(); }
+
+struct Meters { int amount; }
+impl Into<int> for Meters { int function into() { return self.amount; } }
+impl Into<double> for Meters {
+    double function into() { return (self.amount as double) / 1000.0; }
+}
+
+let Meters m = Meters { amount: 2500 };
+let int whole = m.into();      // selects Into<int>
+let double part = m.into();    // selects Into<double>
+```
+
 ---
 
 <a id="part-13"></a>

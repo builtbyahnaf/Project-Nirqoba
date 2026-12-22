@@ -273,6 +273,12 @@ value substitution, and caches concrete clones per template and argument set
 during one evaluation (bounded at 1,024 instances). TIR lowering materializes
 folded constants only at use sites in `compiler/lib/TIR/Builder.cpp`.
 
+Generic `comptime` templates do not form overload sets: each generic `comptime`
+name resolves to one template, and a second declaration with the same name is
+rejected (`generic comptime function 'name' cannot be overloaded`). Runtime
+generic templates do support overload resolution; those rules are documented in
+`docs/SYNTAX_GUIDELINES.md` section 12.4.
+
 ## Fixtures, Tests and Benchmark
 
 Positive integration fixtures:
@@ -326,8 +332,9 @@ claimed.
 - Generic `comptime` functions support type parameters and non-negative `int`
   compile-time value parameters on free functions. Compile-time value
   parameters are not supported on methods, structs, classes, enums or type
-  aliases; value-generic calls must spell every generic argument; and generic
-  comptime methods are not supported yet.
+  aliases; value-generic calls must spell every generic argument; generic
+  comptime methods are not supported yet; and generic `comptime` templates
+  cannot be overloaded (only runtime generic functions form overload sets).
 - String concatenation in Sema yields `string_owned`, so a `comptime` function
   cannot assign or return a concatenated string as static `string`; module
   constants can still fold static string expressions.
