@@ -247,7 +247,11 @@ TEST(ProcessRuntimeTest, RunsExecutableCapturesOutputAndWorkingDirectory) {
   const string cwd_utf8 = path_to_utf8(cwd_dir);
 
   void* cwd_cmd = create_shell_command();
+#if defined(_WIN32)
+  add_shell_script(cwd_cmd, "cd");
+#else
   add_shell_script(cwd_cmd, "pwd");
+#endif
   ASSERT_EQ(nrq_process_command_set_working_directory(cwd_cmd, cwd_utf8.c_str()),
             int32_t{0});
   set_stdio(cwd_cmd, 0, 2);
