@@ -1,0 +1,32 @@
+import result;
+
+interface IntoOne<T> { T function into(); }
+interface IntoTwo<T> { T function into(); }
+
+struct LowError { int code; }
+struct HighError { int code; }
+
+impl IntoOne<HighError> for LowError {
+    HighError function into() {
+        return HighError { code: self.code + 1 };
+    }
+}
+
+impl IntoTwo<HighError> for LowError {
+    HighError function into() {
+        return HighError { code: self.code + 2 };
+    }
+}
+
+result.Result<int, LowError> function low(int value) {
+    return result.ok(value);
+}
+
+result.Result<int, HighError> function high(int value) {
+    let int scaled = propagate low(value);
+    return result.ok(scaled);
+}
+
+int function main() {
+    return 0;
+}
