@@ -1,0 +1,12 @@
+{
+  "mode": "build_and_run",
+  "args": ["--warning-confirm=never"],
+  "expect_exit": 0,
+  "expect_stdout": "3\n",
+  "expect_stderr_contains": [
+    "warning[NRQ4001]: module qualification 'math.add' is unnecessary; 'add' is already available unqualified",
+    "= help: remove the module prefix; qualification is only needed to disambiguate an unqualified name or reach a symbol that is not exported",
+    "= suggestion: add"
+  ],
+  "expect_stderr_not_contains": ["error["]
+}
