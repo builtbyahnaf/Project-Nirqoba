@@ -1,0 +1,20 @@
+import result;
+
+struct LowError { int code; }
+struct HighError { int code; }
+
+result.Result<int, LowError> function low(int value) {
+    if (value < 0) {
+        return result.err(LowError { code: -value });
+    }
+    return result.ok(value);
+}
+
+result.Result<int, HighError> function high(int value) {
+    let int scaled = propagate low(value);
+    return result.ok(scaled);
+}
+
+int function main() {
+    return 0;
+}
