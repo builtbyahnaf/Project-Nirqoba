@@ -1,0 +1,14 @@
+import result;
+
+struct Holder {
+    result.Result<int, string> outcome;
+}
+
+result.Result<int, string> function read(Holder holder) {
+    let int value = propagate holder.outcome;
+    return result.ok(value);
+}
+
+int function main() {
+    return 0;
+}

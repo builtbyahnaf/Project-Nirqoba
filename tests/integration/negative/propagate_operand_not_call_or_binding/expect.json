@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "'propagate' applies to a Result or Option from a call or a binding"
+}
