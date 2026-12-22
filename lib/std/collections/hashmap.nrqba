@@ -71,34 +71,54 @@ int function map_slot(int hash, int capacity) {
 // True when the value was stored or replaced an existing key.
 bool function map_put<K, V>(borrow mut ptr HashMap<K, V> map, K key, int hash,
                            V value) {
-    var int slot = hashmap.map_slot(hash, (*map).capacity);
+    var int capacity = (*map).capacity;
+    var int slot = hashmap.map_slot(hash, capacity);
+    var int first_tombstone = -1;
+    var int insert_slot = -1;
     var int probes = 0;
-    while (probes < (*map).capacity) {
+    while (probes < capacity) {
         // A slot a removal vacated is free storage again, so a put may fill it.
         // The flag is what keeps a lookup from mistaking the slot it left behind
-        // for the end of the chain.
+        // for the end of the chain. Record the first one but keep probing until
+        // an equal live key is found or a truly empty slot ends the chain, so a
+        // duplicate key sitting after a tombstone is updated instead of copied.
         if (!(*map).entries[slot].used) {
-            if ((*map).count * 2 >= (*map).capacity) {
-                return false;
+            if ((*map).entries[slot].tombstone) {
+                if (first_tombstone < 0) {
+                    first_tombstone = slot;
+                }
+            } else {
+                insert_slot = slot;
+                if (first_tombstone >= 0) {
+                    insert_slot = first_tombstone;
+                }
+                break;
             }
-            (*map).entries[slot].used = true;
-            (*map).entries[slot].tombstone = false;
-            (*map).entries[slot].hash = hash;
-            (*map).entries[slot].key = key;
-            (*map).entries[slot].value = value;
-            (*map).count = (*map).count + 1;
-            return true;
-        }
-        if ((*map).entries[slot].hash == hash &&
-            (*map).entries[slot].key == key) {
+        } else if ((*map).entries[slot].hash == hash &&
+                   (*map).entries[slot].key == key) {
             drop.in_place<V>(&(*map).entries[slot].value);
             (*map).entries[slot].value = value;
             return true;
         }
-        slot = (slot + 1) % (*map).capacity;
+        slot = (slot + 1) % capacity;
         probes = probes + 1;
     }
-    return false;
+    if (insert_slot < 0) {
+        insert_slot = first_tombstone;
+    }
+    if (insert_slot < 0) {
+        return false;
+    }
+    if ((*map).count * 2 >= capacity) {
+        return false;
+    }
+    (*map).entries[insert_slot].used = true;
+    (*map).entries[insert_slot].tombstone = false;
+    (*map).entries[insert_slot].hash = hash;
+    (*map).entries[insert_slot].key = key;
+    (*map).entries[insert_slot].value = value;
+    (*map).count = (*map).count + 1;
+    return true;
 }
 
 // The value under `key`, or `None` when the key was never put. The probe stops
