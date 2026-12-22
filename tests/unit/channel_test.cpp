@@ -320,3 +320,30 @@ TEST(ChannelTest, CancelledRendezvousSenderDoesNotDeliverToReceiver) {
   nrq_channel_release(channel);
   shutdown();
 }
+
+TEST(ChannelTest, CancelledRendezvousReceiverDoesNotCreateBufferSlot) {
+  nrq_channel* channel = nrq_channel_create(0);
+  const int64_t sentinel = -42;
+  int64_t slot = sentinel;
+  void* receiver = nrq_channel_receive(channel, &slot, sizeof(slot));
+  ASSERT_FALSE(token_done(receiver));
+  nrq_task_cancel(receiver);
+
+  // No live receiver remains, so the unbuffered send must stay parked rather
+  // than committing its value into a capacity-0 buffer.
+  void* sender = nrq_channel_send(channel, 55);
+  EXPECT_FALSE(token_done(sender));
+  EXPECT_EQ(slot, sentinel);
+  EXPECT_EQ(nrq_channel_length(channel), 0);
+
+  // The parked sender still rendezvouses with the next receive.
+  int64_t delivered = 0;
+  EXPECT_EQ(nrq_channel_try_receive(channel, &delivered, sizeof(delivered)), 1);
+  EXPECT_EQ(delivered, 55);
+  EXPECT_TRUE(token_done(sender));
+
+  nrq_task_release(sender);
+  nrq_task_release(receiver);
+  nrq_channel_release(channel);
+  shutdown();
+}

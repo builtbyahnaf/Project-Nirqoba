@@ -612,12 +612,18 @@ int32_t nrq_tls_connect(const char* host, uint16_t port, int32_t timeout_ms,
   try {
     std::lock_guard<std::mutex> lock(tls_registry_mutex);
     void* token = allocate_tls_token();
-    if (!token || !tls_streams.emplace(token, resource).second) {
+    if (!token) {
+      if (out_detail) *out_detail = ENOMEM;
+      return NRQ_NET_ERR_IO;
+    }
+    if (!tls_streams.emplace(token, resource).second) {
+      if (out_detail) *out_detail = EIO;
       return NRQ_NET_ERR_IO;
     }
     *out_handle = token;
     return NRQ_NET_OK;
   } catch (...) {
+    if (out_detail) *out_detail = ENOMEM;
     return NRQ_NET_ERR_IO;
   }
 }
