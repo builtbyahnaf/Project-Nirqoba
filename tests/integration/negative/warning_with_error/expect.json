@@ -1,0 +1,9 @@
+{
+  "mode": "build",
+  "expect_exit": 1,
+  "expect_stdout": "",
+  "expect_stderr_contains": [
+    "warning[NRQ4001]: module qualification 'mathlib.add' is unnecessary; 'add' is already available unqualified",
+    "error[NRQ3015]"
+  ]
+}

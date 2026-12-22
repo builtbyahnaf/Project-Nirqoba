@@ -1,0 +1,8 @@
+import mathlib;
+
+int function main() {
+    print(mathlib.add(1, 2));
+    let int broken = "not an integer";
+    print(broken);
+    return 0;
+}
