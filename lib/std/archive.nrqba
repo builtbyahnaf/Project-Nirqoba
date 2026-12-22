@@ -131,15 +131,15 @@ uint32 function read_u32le(borrow ptr list.List<uint8> data, int64 offset) {
 }
 
 void function push_u16le(borrow mut ptr list.List<uint8> out, uint32 value) {
-    list.list_push<uint8>(out, (value & (255 as uint32)) as uint8);
-    list.list_push<uint8>(out, ((value >> (8 as uint32)) & (255 as uint32)) as uint8);
+    list_push<uint8>(out, (value & (255 as uint32)) as uint8);
+    list_push<uint8>(out, ((value >> (8 as uint32)) & (255 as uint32)) as uint8);
 }
 
 void function push_u32le(borrow mut ptr list.List<uint8> out, uint32 value) {
-    list.list_push<uint8>(out, (value & (255 as uint32)) as uint8);
-    list.list_push<uint8>(out, ((value >> (8 as uint32)) & (255 as uint32)) as uint8);
-    list.list_push<uint8>(out, ((value >> (16 as uint32)) & (255 as uint32)) as uint8);
-    list.list_push<uint8>(out, ((value >> (24 as uint32)) & (255 as uint32)) as uint8);
+    list_push<uint8>(out, (value & (255 as uint32)) as uint8);
+    list_push<uint8>(out, ((value >> (8 as uint32)) & (255 as uint32)) as uint8);
+    list_push<uint8>(out, ((value >> (16 as uint32)) & (255 as uint32)) as uint8);
+    list_push<uint8>(out, ((value >> (24 as uint32)) & (255 as uint32)) as uint8);
 }
 
 void function append_bytes(
@@ -150,7 +150,7 @@ void function append_bytes(
 ) {
     var int64 i = 0;
     while (i < count) {
-        list.list_push<uint8>(out, (*data).items[start + i]);
+        list_push<uint8>(out, (*data).items[start + i]);
         i = i + 1;
     }
 }
@@ -160,7 +160,7 @@ list.List<uint8> function copy_bytes(
     int64 start,
     int64 count
 ) {
-    var list.List<uint8> out = list.list_new<uint8>((count as int) > 0 ? (count as int) : 1);
+    var list.List<uint8> out = list_new<uint8>((count as int) > 0 ? (count as int) : 1);
     append_bytes(&out, data, start, count);
     return out;
 }
@@ -168,7 +168,7 @@ list.List<uint8> function copy_bytes(
 void function push_zeroes(borrow mut ptr list.List<uint8> out, int64 count) {
     var int64 i = 0;
     while (i < count) {
-        list.list_push<uint8>(out, 0 as uint8);
+        list_push<uint8>(out, 0 as uint8);
         i = i + 1;
     }
 }
@@ -202,18 +202,18 @@ string_owned function bytes_to_string(
             // dropped bytes by substituting a space when called defensively.
             value = 32;
         }
-        text_codec.append_byte(sb, value);
+        append_byte(sb, value);
         i = i + 1;
     }
     return string_builder.build(sb);
 }
 
 list.List<uint8> function string_to_bytes(string text) {
-    var list.List<uint8> out = list.list_new<uint8>(text.length > 0 ? text.length : 1);
+    var list.List<uint8> out = list_new<uint8>(text.length > 0 ? text.length : 1);
     var int i = 0;
     while (i < text.length) {
         let int code = (text[i] as int) & 255;
-        list.list_push<uint8>(&out, code as uint8);
+        list_push<uint8>(&out, code as uint8);
         i = i + 1;
     }
     return out;
@@ -256,18 +256,18 @@ bool function bytes_equal(
 // ---------------------------------------------------------------------------
 
 bool function is_reserved_device_component(borrow ptr list.List<uint8> component) {
-    let int n = list.list_len<uint8>(component);
+    let int n = list_len<uint8>(component);
     if (n == 0) {
         return false;
     }
     var sb = string_builder.new();
     var int i = 0;
     while (i < n) {
-        let int code = list.list_get<uint8>(component, i) as int;
+        let int code = list_get<uint8>(component, i) as int;
         if (code == 46) {
             break;
         }
-        text_codec.append_byte(sb, ascii_lower_code(code));
+        append_byte(sb, ascii_lower_code(code));
         i = i + 1;
     }
     let string_owned base = string_builder.build(sb);
@@ -297,7 +297,7 @@ public result.Result<string_owned, int> function canonical_entry_name(string raw
     if (raw.length == 0) {
         return result.err(ERR_UNSAFE_PATH);
     }
-    if (!text_codec.valid_utf8(raw)) {
+    if (!valid_utf8(raw)) {
         return result.err(ERR_UNSAFE_PATH);
     }
     let int first = (raw[0] as int) & 255;
@@ -307,7 +307,7 @@ public result.Result<string_owned, int> function canonical_entry_name(string raw
     if (raw.length >= 2 && is_ascii_alpha(first) && (((raw[1] as int) & 255) == 58)) {
         return result.err(ERR_UNSAFE_PATH);
     }
-    var list.List<uint8> component = list.list_new<uint8>(64);
+    var list.List<uint8> component = list_new<uint8>(64);
     var sb = string_builder.new();
     var bool has_component = false;
     var int i = 0;
@@ -325,14 +325,14 @@ public result.Result<string_owned, int> function canonical_entry_name(string raw
                 code == 124 || code == 63 || code == 42) {
                 return result.err(ERR_UNSAFE_PATH);
             }
-            list.list_push<uint8>(&component, code as uint8);
+            list_push<uint8>(&component, code as uint8);
         } else {
-            let int clen = list.list_len<uint8>(&component);
+            let int clen = list_len<uint8>(&component);
             if (clen > 0) {
                 var bool only_dots = true;
                 var int k = 0;
                 while (k < clen) {
-                    if (list.list_get<uint8>(&component, k) != (46 as uint8)) {
+                    if (list_get<uint8>(&component, k) != (46 as uint8)) {
                         only_dots = false;
                     }
                     k = k + 1;
@@ -343,7 +343,7 @@ public result.Result<string_owned, int> function canonical_entry_name(string raw
                 if (only_dots && clen == 1) {
                     // Skip `.` component.
                 } else {
-                    let int last = list.list_get<uint8>(&component, clen - 1) as int;
+                    let int last = list_get<uint8>(&component, clen - 1) as int;
                     if (last == 46 || last == 32) {
                         return result.err(ERR_UNSAFE_PATH);
                     }
@@ -357,7 +357,7 @@ public result.Result<string_owned, int> function canonical_entry_name(string raw
                     string_builder.append(sb, piece);
                     has_component = true;
                 }
-                list.list_clear<uint8>(&component);
+                list_clear<uint8>(&component);
             }
         }
         i = i + 1;
@@ -394,29 +394,29 @@ string_owned function join_entry_path(string root, string relative) {
 // wrappers instead of calling `list.list_new`/`list.list_push` with different
 // type arguments in one function body.
 list.List<ArchiveEntry> function new_entry_list(int capacity) {
-    return list.list_new<ArchiveEntry>(capacity);
+    return list_new<ArchiveEntry>(capacity);
 }
 void function push_entry(borrow mut ptr list.List<ArchiveEntry> items, ArchiveEntry value) {
-    list.list_push<ArchiveEntry>(items, value);
+    list_push<ArchiveEntry>(items, value);
 }
 int function entry_count_of(borrow ptr list.List<ArchiveEntry> items) {
-    return list.list_len<ArchiveEntry>(items);
+    return list_len<ArchiveEntry>(items);
 }
 list.List<uint64> function new_i64_list(int capacity) {
-    return list.list_new<uint64>(capacity);
+    return list_new<uint64>(capacity);
 }
 void function push_i64(borrow mut ptr list.List<uint64> items, int64 value) {
-    list.list_push<uint64>(items, value as uint64);
+    list_push<uint64>(items, value as uint64);
 }
 int64 function get_i64(borrow ptr list.List<uint64> items, int index) {
-    return list.list_get<uint64>(items, index) as int64;
+    return list_get<uint64>(items, index) as int64;
 }
 
 list.List<string_owned> function new_string_list(int capacity) {
-    return list.list_new<string_owned>(capacity);
+    return list_new<string_owned>(capacity);
 }
 void function push_string(borrow mut ptr list.List<string_owned> items, string_owned value) {
-    list.list_push<string_owned>(items, value);
+    list_push<string_owned>(items, value);
 }
 string_owned function get_string(borrow ptr list.List<string_owned> items, int index) {
     var sb = string_builder.new();
@@ -424,7 +424,7 @@ string_owned function get_string(borrow ptr list.List<string_owned> items, int i
     return string_builder.build(sb);
 }
 int function string_count(borrow ptr list.List<string_owned> items) {
-    return list.list_len<string_owned>(items);
+    return list_len<string_owned>(items);
 }
 
 uint32 function crc32_range(
@@ -432,7 +432,7 @@ uint32 function crc32_range(
     int64 start,
     int64 count
 ) {
-    var compression.Crc32 ctx = compression.Crc32.create();
+    var compression.Crc32 ctx = Crc32.create();
     var int64 i = 0;
     while (i < count) {
         ctx.update_byte((*data).items[start + i]);
@@ -503,7 +503,7 @@ bool function has_zero_byte(borrow ptr list.List<uint8> data, int64 start, int64
 result.Result<ParsedArchive, int> function parse_zip_bytes(
     borrow ptr list.List<uint8> data
 ) {
-    let int64 total = list.list_len<uint8>(data) as int64;
+    let int64 total = list_len<uint8>(data) as int64;
     if (total < 22) {
         return result.err(ERR_TRUNCATED);
     }
@@ -595,7 +595,7 @@ result.Result<ParsedArchive, int> function parse_zip_bytes(
             return result.err(ERR_TRUNCATED);
         }
         let string_owned name = bytes_to_string(data, cursor + 46, name_len as int64);
-        if (!text_codec.valid_utf8(name)) {
+        if (!valid_utf8(name)) {
             return result.err(ERR_MALFORMED);
         }
         let int64 local = local_offset as int64;
@@ -758,7 +758,7 @@ result.Result<string_owned, int> function read_tar_text_field(
         return result.ok("" + "");
     }
     let string_owned text = bytes_to_string(data, start, length);
-    if (!text_codec.valid_utf8(text)) {
+    if (!valid_utf8(text)) {
         return result.err(ERR_MALFORMED);
     }
     return result.ok(text);
@@ -823,7 +823,7 @@ string_owned function tar_prefix_field(
 result.Result<ParsedArchive, int> function parse_tar_bytes(
     borrow ptr list.List<uint8> data
 ) {
-    let int64 total = list.list_len<uint8>(data) as int64;
+    let int64 total = list_len<uint8>(data) as int64;
     if (total < 512) {
         return result.err(ERR_TRUNCATED);
     }
@@ -949,7 +949,7 @@ result.Result<ParsedArchive, int> function parse_tar_bytes(
 result.Result<ParsedArchive, int> function parse_archive_bytes(
     borrow ptr list.List<uint8> data
 ) {
-    let int64 total = list.list_len<uint8>(data) as int64;
+    let int64 total = list_len<uint8>(data) as int64;
     if (total >= 4 &&
         (*data).items[0] == (80 as uint8) && (*data).items[1] == (75 as uint8)) {
         return parse_zip_bytes(data);
@@ -991,7 +991,7 @@ result.Result<list.List<uint8>, int> function decode_entry_data(
     int method,
     int64 max_output
 ) {
-    let int64 total = list.list_len<uint8>(raw) as int64;
+    let int64 total = list_len<uint8>(raw) as int64;
     if (data_offset < 0 || compressed_size < 0 || uncompressed_size < 0 ||
         data_offset > total || compressed_size > total - data_offset) {
         return result.err(ERR_TRUNCATED);
@@ -1004,7 +1004,7 @@ result.Result<list.List<uint8>, int> function decode_entry_data(
             return result.err(ERR_MALFORMED);
         }
         var list.List<uint8> out = copy_bytes(raw, data_offset, compressed_size);
-        if (compression.crc32(&out) != expected_crc) {
+        if (crc32(&out) != expected_crc) {
             return result.err(ERR_CHECKSUM);
         }
         return result.ok(out);
@@ -1012,14 +1012,14 @@ result.Result<list.List<uint8>, int> function decode_entry_data(
     if (method == METHOD_DEFLATE) {
         var list.List<uint8> compressed = copy_bytes(raw, data_offset, compressed_size);
         let result.Result<list.List<uint8>, int> inflated =
-            compression.inflate_with_limit(&compressed, max_output);
+            inflate_with_limit(&compressed, max_output);
         switch (inflated) {
             case Result.Ok(list.List<uint8> data): {
                 var list.List<uint8> out = data;
-                if ((list.list_len<uint8>(&out) as int64) != uncompressed_size) {
+                if ((list_len<uint8>(&out) as int64) != uncompressed_size) {
                     return result.err(ERR_MALFORMED);
                 }
-                if (compression.crc32(&out) != expected_crc) {
+                if (crc32(&out) != expected_crc) {
                     return result.err(ERR_CHECKSUM);
                 }
                 return result.ok(out);
@@ -1084,14 +1084,14 @@ int function check_existing_prefixes(string target) {
         let bool boundary = (i == target.length) || code == 47 || code == 92;
         if (boundary) {
             let string_owned prefix = string.slice(target, 0, i);
-            if (fs.exists(prefix)) {
-                let result.Result<fs.FileMetadata, int> info = fs.metadata(prefix);
+            if (exists(prefix)) {
+                let result.Result<fs.FileMetadata, int> info = metadata(prefix);
                 switch (info) {
                     case Result.Ok(fs.FileMetadata meta): {
-                        if ((meta.attributes & fs.attribute_reparse_point()) != 0) {
+                        if ((meta.attributes & attribute_reparse_point()) != 0) {
                             return ERR_UNSAFE_PATH;
                         }
-                        let bool is_dir = (meta.attributes & fs.attribute_directory()) != 0;
+                        let bool is_dir = (meta.attributes & attribute_directory()) != 0;
                         if (!is_dir && i < target.length) {
                             return ERR_EXISTS;
                         }
@@ -1136,21 +1136,21 @@ int function ensure_relative_directories(
                 } else {
                     current = "" + current + piece;
                 }
-                if (fs.exists(current)) {
-                    let result.Result<fs.FileMetadata, int> info = fs.metadata(current);
+                if (exists(current)) {
+                    let result.Result<fs.FileMetadata, int> info = metadata(current);
                     switch (info) {
                         case Result.Ok(fs.FileMetadata meta): {
-                            if ((meta.attributes & fs.attribute_reparse_point()) != 0) {
+                            if ((meta.attributes & attribute_reparse_point()) != 0) {
                                 return ERR_UNSAFE_PATH;
                             }
-                            if ((meta.attributes & fs.attribute_directory()) == 0) {
+                            if ((meta.attributes & attribute_directory()) == 0) {
                                 return ERR_EXISTS;
                             }
                         }
                         case Result.Err(int code): { return ERR_IO; }
                     }
                 } else {
-                    let result.Result<bool, int> made = fs.create_dir(current);
+                    let result.Result<bool, int> made = create_dir(current);
                     switch (made) {
                         case Result.Ok(bool ok): {
                             push_string(created_dirs, "" + current);
@@ -1175,17 +1175,17 @@ void function rollback_extraction(
     var int i = string_count(created_files) - 1;
     while (i >= 0) {
         let string_owned path = get_string(created_files, i);
-        fs.remove_file(path);
+        remove_file(path);
         i = i - 1;
     }
     i = string_count(created_dirs) - 1;
     while (i >= 0) {
         let string_owned path = get_string(created_dirs, i);
-        fs.remove_dir(path);
+        remove_dir(path);
         i = i - 1;
     }
     if (root_created) {
-        fs.remove_dir(destination);
+        remove_dir(destination);
     }
 }
 
@@ -1214,14 +1214,14 @@ int function preflight_extraction(
     if (destination_prefix != 0) {
         return destination_prefix;
     }
-    if (fs.exists(destination)) {
-        let result.Result<fs.FileMetadata, int> info = fs.metadata(destination);
+    if (exists(destination)) {
+        let result.Result<fs.FileMetadata, int> info = metadata(destination);
         switch (info) {
             case Result.Ok(fs.FileMetadata meta): {
-                if ((meta.attributes & fs.attribute_reparse_point()) != 0) {
+                if ((meta.attributes & attribute_reparse_point()) != 0) {
                     return ERR_UNSAFE_PATH;
                 }
-                if ((meta.attributes & fs.attribute_directory()) == 0) {
+                if ((meta.attributes & attribute_directory()) == 0) {
                     return ERR_IO;
                 }
             }
@@ -1235,7 +1235,7 @@ int function preflight_extraction(
     var int64 total_size = 0;
     var int i = 0;
     while (i < count) {
-        let ArchiveEntry item = list.list_get<ArchiveEntry>(entries, i);
+        let ArchiveEntry item = list_get<ArchiveEntry>(entries, i);
         if (item.kind != ENTRY_FILE && item.kind != ENTRY_DIRECTORY) {
             return ERR_UNSAFE_ENTRY;
         }
@@ -1267,7 +1267,7 @@ int function preflight_extraction(
             if (ascii_equal_fold(name, other)) {
                 return ERR_MALFORMED;
             }
-            let ArchiveEntry previous = list.list_get<ArchiveEntry>(entries, j);
+            let ArchiveEntry previous = list_get<ArchiveEntry>(entries, j);
             if ((previous.kind == ENTRY_FILE && path_starts_with_fold(name, other)) ||
                 (item.kind == ENTRY_FILE && path_starts_with_fold(other, name))) {
                 return ERR_MALFORMED;
@@ -1280,14 +1280,14 @@ int function preflight_extraction(
             return prefix_status;
         }
         var int64 existed = 0;
-        if (fs.exists(target)) {
-            let result.Result<fs.FileMetadata, int> info = fs.metadata(target);
+        if (exists(target)) {
+            let result.Result<fs.FileMetadata, int> info = metadata(target);
             switch (info) {
                 case Result.Ok(fs.FileMetadata meta): {
-                    if ((meta.attributes & fs.attribute_reparse_point()) != 0) {
+                    if ((meta.attributes & attribute_reparse_point()) != 0) {
                         return ERR_UNSAFE_PATH;
                     }
-                    let bool is_dir = (meta.attributes & fs.attribute_directory()) != 0;
+                    let bool is_dir = (meta.attributes & attribute_directory()) != 0;
                     if (item.kind == ENTRY_DIRECTORY) {
                         if (!is_dir) {
                             return ERR_EXISTS;
@@ -1299,7 +1299,7 @@ int function preflight_extraction(
                         if (!options.overwrite) {
                             return ERR_EXISTS;
                         }
-                        if ((meta.attributes & fs.attribute_readonly()) != 0) {
+                        if ((meta.attributes & attribute_readonly()) != 0) {
                             return ERR_IO;
                         }
                         existed = 1;
@@ -1341,8 +1341,8 @@ int function write_decoded_entry(
     switch (decoded) {
         case Result.Ok(list.List<uint8> data): {
             var list.List<uint8> content = data;
-            let int64 expected = list.list_len<uint8>(&content) as int64;
-            let result.Result<int, int> wrote = fs.write_bytes(target, &content);
+            let int64 expected = list_len<uint8>(&content) as int64;
+            let result.Result<int, int> wrote = write_bytes(target, &content);
             switch (wrote) {
                 case Result.Ok(int written): {
                     return (written as int64) == expected ? 0 : ERR_IO;
@@ -1378,8 +1378,8 @@ result.Result<bool, int> function extract_parsed_entries(
         return result.err(preflight);
     }
     var bool root_created = false;
-    if (!fs.exists(destination)) {
-        let result.Result<bool, int> made_root = fs.create_dir_all(destination);
+    if (!exists(destination)) {
+        let result.Result<bool, int> made_root = create_dir_all(destination);
         switch (made_root) {
             case Result.Ok(bool ok): { root_created = true; }
             case Result.Err(int code): { return result.err(ERR_IO); }
@@ -1389,7 +1389,7 @@ result.Result<bool, int> function extract_parsed_entries(
     var list.List<string_owned> created_dirs = new_string_list(16);
     var int i = 0;
     while (i < count) {
-        let ArchiveEntry item = list.list_get<ArchiveEntry>(entries, i);
+        let ArchiveEntry item = list_get<ArchiveEntry>(entries, i);
         let string_owned name = get_string(&canonical_names, i);
         let string_owned target = join_entry_path(destination, name);
         if (item.kind == ENTRY_DIRECTORY) {
@@ -1438,7 +1438,7 @@ string_owned function trim_trailing_separators(string text) {
 }
 
 ArchiveEntry function copy_entry_at(borrow ptr list.List<ArchiveEntry> items, int index) {
-    let ArchiveEntry view = list.list_get<ArchiveEntry>(items, index);
+    let ArchiveEntry view = list_get<ArchiveEntry>(items, index);
     var sb = string_builder.new();
     string_builder.append(sb, view.name);
     return ArchiveEntry {
@@ -1483,10 +1483,10 @@ public class ArchiveReader {
     // Opens an archive from a file path. Missing paths return ERR_NOT_FOUND,
     // other read failures ERR_IO. The file is read fully into memory.
     public static function open(string path) -> result.Result<ArchiveReader, int> {
-        if (!fs.exists(path)) {
+        if (!exists(path)) {
             return result.err(ERR_NOT_FOUND);
         }
-        let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(path);
+        let result.Result<list.List<uint8>, int> loaded = read_bytes(path);
         switch (loaded) {
             case Result.Ok(list.List<uint8> data): {
                 var list.List<uint8> bytes = data;
@@ -1551,7 +1551,7 @@ public class ArchiveReader {
         var list.List<string_owned> out = new_string_list(self.entry_count());
         var int i = 0;
         while (i < self.entry_count()) {
-            let ArchiveEntry item = list.list_get<ArchiveEntry>(&self.entries, i);
+            let ArchiveEntry item = list_get<ArchiveEntry>(&self.entries, i);
             push_string(&out, "" + item.name);
             i = i + 1;
         }
@@ -1564,7 +1564,7 @@ public class ArchiveReader {
         let string_owned wanted = trim_trailing_separators(name);
         var int i = 0;
         while (i < self.entry_count()) {
-            let ArchiveEntry item = list.list_get<ArchiveEntry>(&self.entries, i);
+            let ArchiveEntry item = list_get<ArchiveEntry>(&self.entries, i);
             let string_owned present = trim_trailing_separators(item.name);
             if (present == wanted) {
                 return true;
@@ -1596,7 +1596,7 @@ public class ArchiveReader {
         if (index < 0 || index >= n) {
             return result.err(ERR_INVALID_ARGUMENT);
         }
-        let ArchiveEntry item = list.list_get<ArchiveEntry>(&self.entries, index);
+        let ArchiveEntry item = list_get<ArchiveEntry>(&self.entries, index);
         if (item.kind != ENTRY_FILE) {
             return result.err(ERR_UNSAFE_ENTRY);
         }
@@ -1656,10 +1656,10 @@ public result.Result<ArchiveInfo, int> function list_archive_bytes(
 
 // Lists archive metadata from a file path. Missing files return ERR_NOT_FOUND.
 public result.Result<ArchiveInfo, int> function list_archive_file(string path) {
-    if (!fs.exists(path)) {
+    if (!exists(path)) {
         return result.err(ERR_NOT_FOUND);
     }
-    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(path);
+    let result.Result<list.List<uint8>, int> loaded = read_bytes(path);
     switch (loaded) {
         case Result.Ok(list.List<uint8> data): {
             var list.List<uint8> bytes = data;
@@ -1723,13 +1723,13 @@ struct WriterEntry {
 }
 
 list.List<WriterEntry> function new_writer_list(int capacity) {
-    return list.list_new<WriterEntry>(capacity);
+    return list_new<WriterEntry>(capacity);
 }
 void function push_writer(borrow mut ptr list.List<WriterEntry> items, WriterEntry value) {
-    list.list_push<WriterEntry>(items, value);
+    list_push<WriterEntry>(items, value);
 }
 int function writer_count(borrow ptr list.List<WriterEntry> items) {
-    return list.list_len<WriterEntry>(items);
+    return list_len<WriterEntry>(items);
 }
 
 void function set_byte_at(borrow mut ptr list.List<uint8> buffer, int index, uint8 value) {
@@ -1771,7 +1771,7 @@ int function write_tar_octal_field(
 }
 
 list.List<uint8> function make_zero_block() {
-    var list.List<uint8> block = list.list_new<uint8>(512);
+    var list.List<uint8> block = list_new<uint8>(512);
     push_zeroes(&block, 512);
     return block;
 }
@@ -1791,7 +1791,7 @@ uint32 function unix_to_dos_date(int64 seconds) {
         return 0x21 as uint32;
     }
     let int64 safe = clamp_seconds_for_dos(seconds);
-    let time.DateTime dt = time.from_unix_ms((safe * 1000) as int64);
+    let time.DateTime dt = from_unix_ms((safe * 1000) as int64);
     var int year = dt.year as int;
     if (year < 1980) {
         return 0x21 as uint32;
@@ -1809,7 +1809,7 @@ uint32 function unix_to_dos_time(int64 seconds) {
         return 0 as uint32;
     }
     let int64 safe = clamp_seconds_for_dos(seconds);
-    let time.DateTime dt = time.from_unix_ms((safe * 1000) as int64);
+    let time.DateTime dt = from_unix_ms((safe * 1000) as int64);
     return ((((dt.hour as int) << 11) | ((dt.minute as int) << 5) |
              ((dt.second as int) / 2)) as uint32);
 }
@@ -1827,7 +1827,7 @@ int function append_file_payload(
 ) {
     *out_stored_length = 0;
     *out_method = METHOD_STORED;
-    let int64 total = list.list_len<uint8>(data) as int64;
+    let int64 total = list_len<uint8>(data) as int64;
     if (format_kind == FORMAT_TAR) {
         if (preferred_method != METHOD_AUTO && preferred_method != METHOD_STORED) {
             return ERR_UNSUPPORTED;
@@ -1844,11 +1844,11 @@ int function append_file_payload(
     if (preferred_method != METHOD_AUTO && preferred_method != METHOD_DEFLATE) {
         return ERR_UNSUPPORTED;
     }
-    let result.Result<list.List<uint8>, int> packed = compression.deflate(data);
+    let result.Result<list.List<uint8>, int> packed = deflate(data);
     switch (packed) {
         case Result.Ok(list.List<uint8> compressed): {
             var list.List<uint8> bytes = compressed;
-            let int64 clen = list.list_len<uint8>(&bytes) as int64;
+            let int64 clen = list_len<uint8>(&bytes) as int64;
             if (preferred_method == METHOD_AUTO && clen >= total) {
                 append_bytes(pool, data, 0, total);
                 *out_stored_length = total;
@@ -1896,7 +1896,7 @@ int function append_zip_local_entry(
     int64 modified_time,
     borrow mut ptr list.List<uint64> local_offsets
 ) {
-    let int64 pool_size = list.list_len<uint8>(pool) as int64;
+    let int64 pool_size = list_len<uint8>(pool) as int64;
     if (data_offset < 0 || data_length < 0 ||
         data_offset > pool_size || data_length > pool_size - data_offset) {
         return ERR_MALFORMED;
@@ -1906,11 +1906,11 @@ int function append_zip_local_entry(
     }
     let string_owned zip_name = archive_entry_name(name, kind);
     let list.List<uint8> name_bytes = string_to_bytes(zip_name);
-    let int64 name_len = list.list_len<uint8>(&name_bytes) as int64;
+    let int64 name_len = list_len<uint8>(&name_bytes) as int64;
     if (name_len <= 0 || name_len > 65535) {
         return ERR_UNSUPPORTED;
     }
-    let int64 local_offset = list.list_len<uint8>(out) as int64;
+    let int64 local_offset = list_len<uint8>(out) as int64;
     if (local_offset > 0xFFFFFFFF as int64) {
         return ERR_UNSUPPORTED;
     }
@@ -1952,7 +1952,7 @@ int function append_zip_central_entry(
 ) {
     let string_owned zip_name = archive_entry_name(name, kind);
     let list.List<uint8> name_bytes = string_to_bytes(zip_name);
-    let int64 name_len = list.list_len<uint8>(&name_bytes) as int64;
+    let int64 name_len = list_len<uint8>(&name_bytes) as int64;
     let uint32 dos_time_value = unix_to_dos_time(modified_time);
     let uint32 dos_date_value = unix_to_dos_date(modified_time);
     let uint32 file_crc = kind == ENTRY_DIRECTORY ? (0 as uint32) : crc;
@@ -1995,11 +1995,11 @@ result.Result<list.List<uint8>, int> function build_zip_bytes(
     if (count > 65535) {
         return result.err(ERR_UNSUPPORTED);
     }
-    var list.List<uint8> out = list.list_new<uint8>(1024);
+    var list.List<uint8> out = list_new<uint8>(1024);
     var list.List<uint64> local_offsets = new_i64_list(count > 0 ? count : 1);
     var int i = 0;
     while (i < count) {
-        let WriterEntry item = list.list_get<WriterEntry>(items, i);
+        let WriterEntry item = list_get<WriterEntry>(items, i);
         let int local_status = append_zip_local_entry(item.name, item.kind,
             &out, pool, item.data_offset, item.data_length, item.size, item.crc,
             item.method, item.modified_time, &local_offsets);
@@ -2008,13 +2008,13 @@ result.Result<list.List<uint8>, int> function build_zip_bytes(
         }
         i = i + 1;
     }
-    let int64 central_offset = list.list_len<uint8>(&out) as int64;
+    let int64 central_offset = list_len<uint8>(&out) as int64;
     if (central_offset > 0xFFFFFFFF as int64) {
         return result.err(ERR_UNSUPPORTED);
     }
     i = 0;
     while (i < count) {
-        let WriterEntry item = list.list_get<WriterEntry>(items, i);
+        let WriterEntry item = list_get<WriterEntry>(items, i);
         let int64 local_offset = get_i64(&local_offsets, i);
         let int central_status = append_zip_central_entry(item.name,
             item.kind, &out, item.data_length, item.size, item.crc, item.method,
@@ -2024,7 +2024,7 @@ result.Result<list.List<uint8>, int> function build_zip_bytes(
         }
         i = i + 1;
     }
-    let int64 central_size = (list.list_len<uint8>(&out) as int64) - central_offset;
+    let int64 central_size = (list_len<uint8>(&out) as int64) - central_offset;
     if (central_size > 0xFFFFFFFF as int64) {
         return result.err(ERR_UNSUPPORTED);
     }
@@ -2162,7 +2162,7 @@ int function append_tar_entry(
     int64 size,
     int64 modified_time
 ) {
-    let int64 pool_size = list.list_len<uint8>(pool) as int64;
+    let int64 pool_size = list_len<uint8>(pool) as int64;
     if (data_offset < 0 || data_length < 0 ||
         data_offset > pool_size || data_length > pool_size - data_offset) {
         return ERR_MALFORMED;
@@ -2196,10 +2196,10 @@ result.Result<list.List<uint8>, int> function build_tar_bytes(
     borrow ptr list.List<uint8> pool
 ) {
     let int count = writer_count(items);
-    var list.List<uint8> out = list.list_new<uint8>(1024);
+    var list.List<uint8> out = list_new<uint8>(1024);
     var int i = 0;
     while (i < count) {
-        let WriterEntry item = list.list_get<WriterEntry>(items, i);
+        let WriterEntry item = list_get<WriterEntry>(items, i);
         let int status = append_tar_entry(item.name, item.kind, &out, pool,
             item.data_offset, item.data_length, item.size, item.modified_time);
         if (status != 0) {
@@ -2222,7 +2222,7 @@ bool function writer_exists_fold(
     let int count = writer_count(items);
     var int i = 0;
     while (i < count) {
-        let WriterEntry item = list.list_get<WriterEntry>(items, i);
+        let WriterEntry item = list_get<WriterEntry>(items, i);
         if (ascii_equal_fold(item.name, canonical)) {
             return true;
         }
@@ -2283,7 +2283,7 @@ int function writer_add_file(
             if (writer_exists_fold(items, name)) {
                 return ERR_EXISTS;
             }
-            let int64 data_offset = list.list_len<uint8>(pool) as int64;
+            let int64 data_offset = list_len<uint8>(pool) as int64;
             var int64 stored_length = 0;
             var int stored_method = METHOD_STORED;
             let int status = append_file_payload(format_kind, data, preferred_method,
@@ -2295,8 +2295,8 @@ int function writer_add_file(
                 name: name,
                 data_offset: data_offset,
                 data_length: stored_length,
-                size: list.list_len<uint8>(data) as int64,
-                crc: compression.crc32(data),
+                size: list_len<uint8>(data) as int64,
+                crc: crc32(data),
                 method: stored_method,
                 kind: ENTRY_FILE,
                 modified_time: modified_time
@@ -2312,10 +2312,10 @@ int function write_archive_file_bytes(
     string path,
     borrow ptr list.List<uint8> data
 ) {
-    let result.Result<int, int> wrote = fs.write_bytes(path, data);
+    let result.Result<int, int> wrote = write_bytes(path, data);
     switch (wrote) {
         case Result.Ok(int count): {
-            return (count as int64) == (list.list_len<uint8>(data) as int64) ? 0 : ERR_IO;
+            return (count as int64) == (list_len<uint8>(data) as int64) ? 0 : ERR_IO;
         }
         case Result.Err(int code): { return ERR_IO; }
     }
@@ -2336,7 +2336,7 @@ public class ArchiveWriter {
         return ArchiveWriter {
             format_kind: FORMAT_ZIP,
             items: new_writer_list(8),
-            pool: list.list_new<uint8>(256)
+            pool: list_new<uint8>(256)
         };
     }
 
@@ -2344,7 +2344,7 @@ public class ArchiveWriter {
         return ArchiveWriter {
             format_kind: FORMAT_TAR,
             items: new_writer_list(8),
-            pool: list.list_new<uint8>(256)
+            pool: list_new<uint8>(256)
         };
     }
 
@@ -2424,10 +2424,10 @@ public class ArchiveWriter {
         string archive_name,
         string source_path
     ) {
-        if (!fs.exists(source_path)) {
+        if (!exists(source_path)) {
             return result.err(ERR_NOT_FOUND);
         }
-        let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(source_path);
+        let result.Result<list.List<uint8>, int> loaded = read_bytes(source_path);
         switch (loaded) {
             case Result.Ok(list.List<uint8> data): {
                 var list.List<uint8> bytes = data;
@@ -2444,18 +2444,18 @@ public class ArchiveWriter {
         string archive_name,
         string source_path
     ) {
-        if (!fs.exists(source_path)) {
+        if (!exists(source_path)) {
             return result.err(ERR_NOT_FOUND);
         }
         var int64 modified_seconds = 0;
-        let result.Result<fs.FileMetadata, int> info = fs.metadata(source_path);
+        let result.Result<fs.FileMetadata, int> info = metadata(source_path);
         switch (info) {
             case Result.Ok(fs.FileMetadata meta): {
                 modified_seconds = meta.modified_time_ms / 1000;
             }
             case Result.Err(int code): { modified_seconds = 0; }
         }
-        let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(source_path);
+        let result.Result<list.List<uint8>, int> loaded = read_bytes(source_path);
         switch (loaded) {
             case Result.Ok(list.List<uint8> data): {
                 var list.List<uint8> bytes = data;
@@ -2499,7 +2499,7 @@ public class ArchiveWriter {
     // existence check and write are separate filesystem calls; use this helper
     // for cooperative workflows, not as a lock against concurrent writers.
     public result.Result<bool, int> function write_new_file(string path) {
-        if (fs.exists(path)) {
+        if (exists(path)) {
             return result.err(ERR_EXISTS);
         }
         return self.write_to_file(path);
