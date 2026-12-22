@@ -1,0 +1,38 @@
+// Memory-model case: a match statement consumes its subject, each block arm
+// owns its bindings in its own scope, and leaving an arm by break releases the
+// payload exactly once.
+enum Holder {
+    One(string_owned),
+    Empty
+}
+
+int function main() {
+    var int i = 0;
+    var int sink = 0;
+    while (i < 3) {
+        let Holder h = Holder.One("item" + string.from_int(i));
+        match h {
+            Holder.One(text) => {
+                sink += text.length;
+                print(text.length);
+            }
+            Holder.Empty => { print(0); }
+        }
+        i += 1;
+    }
+    print(file.text_live_count());
+
+    while (true) {
+        let Holder h = Holder.One("stop" + "-now");
+        match h {
+            Holder.One(text) => {
+                print(text.length);
+                break;
+            }
+            Holder.Empty => { break; }
+        }
+    }
+    print(file.text_live_count());
+    print(sink);
+    return 0;
+}
