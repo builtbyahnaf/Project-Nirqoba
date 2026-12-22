@@ -1,0 +1,41 @@
+import result;
+
+// Regression coverage: postfix `?`, `attempt ... fetch_error`, `fallback`,
+// Result helpers and the new `propagate` form share the same Result enum and
+// keep their own semantics in one program.
+
+result.Result<int, string> function parse_positive(int value) {
+    if (value <= 0) {
+        return result.err("not positive");
+    }
+    return result.ok(value);
+}
+
+result.Result<int, string> function with_question(int value) {
+    let int parsed = parse_positive(value)?;
+    return result.ok(parsed * 2);
+}
+
+result.Result<int, string> function with_propagate(int value) {
+    let int parsed = propagate parse_positive(value);
+    return result.ok(parsed * 3);
+}
+
+int function with_attempt(int value) {
+    let int parsed = attempt parse_positive(value) fetch_error {
+        error_type default: fallback 7;
+    };
+    return parsed + 1;
+}
+
+int function main() {
+    print(with_question(4).unwrap());
+    print(with_question(0).unwrap_err());
+    print(with_propagate(4).unwrap());
+    var failed = with_propagate(0);
+    print(failed.unwrap_err());
+    print(with_attempt(5));
+    print(with_attempt(-2));
+    print(result.result_unwrap_or<int, string>(with_propagate(0), 99));
+    return 0;
+}

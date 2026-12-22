@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "8\nnot positive\n12\nnot positive\n6\n8\n99\n"
+}
