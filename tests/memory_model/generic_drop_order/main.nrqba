@@ -1,0 +1,26 @@
+// Memory-model check: a generic struct's `impl<T> Drop for Holder<T>` runs once
+// per concrete instance, locals in a scope drop in reverse declaration order,
+// and a value moved out by return drops in the caller's scope instead.
+struct Holder<T> {
+    int id;
+    T extra;
+}
+
+impl<T> Drop for Holder<T> {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+Holder<T> function make<T>(int id, T extra) {
+    return Holder<T> { id: id, extra: extra };
+}
+
+int function main() {
+    {
+        let Holder<int> a = make<int>(1, 10);
+        let Holder<int> b = make<int>(2, 20);
+    }
+    let Holder<int> c = make<int>(3, 30);
+    return 0;
+}
