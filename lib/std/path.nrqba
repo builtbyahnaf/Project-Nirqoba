@@ -113,12 +113,12 @@ public string_owned function join(string a, string b) {
 
 // Joins every component from left to right using `join`; each rooted
 // component resets the accumulated path, matching Windows path-combine rules.
-public string_owned function join_all(borrow ptr list.List<string_owned> parts) {
+public string_owned function join_all(borrow ptr List<string_owned> parts) {
     var string_owned out = "" + "";
-    let int n = list.list_len<string_owned>(parts);
+    let int n = list_len<string_owned>(parts);
     var int i = 0;
     while (i < n) {
-        let string part = string.at(parts, i);
+        let string part = at(parts, i);
         out = path.join(out, part);
         i = i + 1;
     }
@@ -176,8 +176,8 @@ public string_owned function normalize(string p) {
         start = 1;
     }
 
-    var list.List<int> seg_starts = list.list_new<int>(8);
-    var list.List<int> seg_ends = list.list_new<int>(8);
+    var List<int> seg_starts = list_new<int>(8);
+    var List<int> seg_ends = list_new<int>(8);
     var int depth = 0;
     var int i = start;
     let int len = p.length;
@@ -196,8 +196,8 @@ public string_owned function normalize(string p) {
             } else if (seg_len == 2 && p[seg_start] == '.' && p[seg_start + 1] == '.') {
                 var bool can_pop = false;
                 if (depth > 0) {
-                    let int ps = list.list_get<int>(&seg_starts, depth - 1);
-                    let int pe = list.list_get<int>(&seg_ends, depth - 1);
+                    let int ps = list_get<int>(&seg_starts, depth - 1);
+                    let int pe = list_get<int>(&seg_ends, depth - 1);
                     if (!(pe - ps == 2 && p[ps] == '.' && p[ps + 1] == '.')) {
                         can_pop = true;
                     }
@@ -205,34 +205,34 @@ public string_owned function normalize(string p) {
                 if (can_pop) {
                     depth = depth - 1;
                 } else if (!rooted) {
-                    if (depth < list.list_len<int>(&seg_starts)) {
-                        list.list_set<int>(&seg_starts, depth, seg_start);
-                        list.list_set<int>(&seg_ends, depth, i);
+                    if (depth < list_len<int>(&seg_starts)) {
+                        list_set<int>(&seg_starts, depth, seg_start);
+                        list_set<int>(&seg_ends, depth, i);
                     } else {
-                        list.list_push<int>(&seg_starts, seg_start);
-                        list.list_push<int>(&seg_ends, i);
+                        list_push<int>(&seg_starts, seg_start);
+                        list_push<int>(&seg_ends, i);
                     }
                     depth = depth + 1;
                 }
             } else {
-                if (depth < list.list_len<int>(&seg_starts)) {
-                    list.list_set<int>(&seg_starts, depth, seg_start);
-                    list.list_set<int>(&seg_ends, depth, i);
+                if (depth < list_len<int>(&seg_starts)) {
+                    list_set<int>(&seg_starts, depth, seg_start);
+                    list_set<int>(&seg_ends, depth, i);
                 } else {
-                    list.list_push<int>(&seg_starts, seg_start);
-                    list.list_push<int>(&seg_ends, i);
+                    list_push<int>(&seg_starts, seg_start);
+                    list_push<int>(&seg_ends, i);
                 }
                 depth = depth + 1;
             }
         }
     }
 
-    var list.List<string_owned> stack = list.list_new<string_owned>(depth > 0 ? depth : 1);
+    var List<string_owned> stack = list_new<string_owned>(depth > 0 ? depth : 1);
     var int k = 0;
     while (k < depth) {
-        let int s0 = list.list_get<int>(&seg_starts, k);
-        let int e0 = list.list_get<int>(&seg_ends, k);
-        list.list_push<string_owned>(&stack, string.slice(p, s0, e0));
+        let int s0 = list_get<int>(&seg_starts, k);
+        let int e0 = list_get<int>(&seg_ends, k);
+        list_push<string_owned>(&stack, string.slice(p, s0, e0));
         k = k + 1;
     }
 
@@ -313,8 +313,8 @@ bool function ascii_ieq(string a, string b) {
     return true;
 }
 
-list.List<string_owned> function path_components(string normalized, int start) {
-    var list.List<string_owned> parts = list.list_new<string_owned>(8);
+List<string_owned> function path_components(string normalized, int start) {
+    var List<string_owned> parts = list_new<string_owned>(8);
     var int i = start;
     let int len = normalized.length;
     while (i < len) {
@@ -326,13 +326,13 @@ list.List<string_owned> function path_components(string normalized, int start) {
             i = i + 1;
         }
         if (i > seg_start) {
-            list.list_push<string_owned>(&parts, string.slice(normalized, seg_start, i));
+            list_push<string_owned>(&parts, string.slice(normalized, seg_start, i));
         }
     }
     return parts;
 }
 
-result.Result<string_owned, int> function current_directory() {
+Result<string_owned, int> function current_directory() {
     @Nullable var ptr void raw = nullptr;
     let int32 status = nrq_fs_current_dir(&raw);
     if (status != (0 as int32) || raw == nullptr) {
@@ -351,7 +351,7 @@ result.Result<string_owned, int> function current_directory() {
 // links, junctions and `..` through links are not resolved. Returns
 // `Err(code)` only when the current directory cannot be queried or a
 // drive-relative path names another drive.
-public result.Result<string_owned, int> function absolute(string p) {
+public Result<string_owned, int> function absolute(string p) {
     let bool unc_path = unc_root_end(p) >= 0;
     let bool drive_abs = p.length >= 3 && has_drive_prefix(p) && is_sep(p[2]);
     let bool root_relative = p.length > 0 && is_sep(p[0]) && !unc_path;
@@ -360,7 +360,7 @@ public result.Result<string_owned, int> function absolute(string p) {
         return result.ok(normalize(p));
     }
 
-    let result.Result<string_owned, int> cwd_res = current_directory();
+    let Result<string_owned, int> cwd_res = current_directory();
     var string_owned cwd = "" + "";
     var bool cwd_ok = false;
     var int cwd_error = 0;
@@ -599,7 +599,7 @@ public string_owned function with_extension(string p, string ext) {
 // differences) without Unicode case folding. The result uses `/` separators
 // and is `.` when the paths are equal. `base` is always treated as a
 // directory. No filesystem or link resolution is performed.
-public result.Result<string_owned, int> function relative(string path_value, string base) {
+public Result<string_owned, int> function relative(string path_value, string base) {
     if (!is_absolute(path_value) || !is_absolute(base)) {
         return result.err(87);
     }
@@ -631,17 +631,17 @@ public result.Result<string_owned, int> function relative(string path_value, str
 
     let int p_start = normalized_root_len(np);
     let int b_start = normalized_root_len(nb);
-    var list.List<string_owned> p_parts = path_components(np, p_start);
-    var list.List<string_owned> b_parts = path_components(nb, b_start);
-    let int p_count = list.list_len<string_owned>(&p_parts);
-    let int b_count = list.list_len<string_owned>(&b_parts);
+    var List<string_owned> p_parts = path_components(np, p_start);
+    var List<string_owned> b_parts = path_components(nb, b_start);
+    let int p_count = list_len<string_owned>(&p_parts);
+    let int b_count = list_len<string_owned>(&b_parts);
 
     var int common = 0;
     let int limit = p_count < b_count ? p_count : b_count;
     var bool matching = true;
     while (common < limit && matching) {
-        let string pc = string.at(&p_parts, common);
-        let string bc = string.at(&b_parts, common);
+        let string pc = at(&p_parts, common);
+        let string bc = at(&b_parts, common);
         if (ascii_ieq(pc, bc)) {
             common = common + 1;
         } else {
@@ -666,7 +666,7 @@ public result.Result<string_owned, int> function relative(string path_value, str
         if (wrote) {
             string_builder.append(sb, "/");
         }
-        string_builder.append(sb, string.at(&p_parts, i));
+        string_builder.append(sb, at(&p_parts, i));
         wrote = true;
         i = i + 1;
     }
