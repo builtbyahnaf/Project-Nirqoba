@@ -1,0 +1,9 @@
+import other.mix;
+
+int function mix<T>(T value) {
+    return 1;
+}
+
+int function main() {
+    return mix(1);
+}

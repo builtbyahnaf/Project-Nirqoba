@@ -1,0 +1,5 @@
+module hidden;
+
+private int function secret<T>(T value) {
+    return 1;
+}

@@ -1,0 +1,5 @@
+import hidden.secret;
+
+int function main() {
+    return secret(1);
+}

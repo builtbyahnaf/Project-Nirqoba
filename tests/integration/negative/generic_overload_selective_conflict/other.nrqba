@@ -1,0 +1,5 @@
+module other;
+
+public int function mix<T>(T value) {
+    return 5;
+}

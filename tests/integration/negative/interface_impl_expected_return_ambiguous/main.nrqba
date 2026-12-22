@@ -1,0 +1,25 @@
+interface Left {
+    int function value();
+}
+
+interface Right {
+    int function value();
+}
+
+struct Thing {
+    int x;
+}
+
+impl Left for Thing {
+    int function value() { return 1; }
+}
+
+impl Right for Thing {
+    int function value() { return 2; }
+}
+
+int function main() {
+    let Thing t = Thing { x: 0 };
+    let int x = t.value();
+    return x;
+}
