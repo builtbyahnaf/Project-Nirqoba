@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and run the V2 Micro-Phase 11 recursive-pattern benchmark.
+"""Build and run the V2 Micro-Phase 14 recursive-pattern benchmark.
 
 Usage:
   python benchmarks/patterns/run_benchmark.py \
@@ -23,6 +23,7 @@ METRICS = (
     "match_nested_adt_cycles",
     "destructure_struct_cycles",
     "aggregate_match_cycles",
+    "match_statement_cycles",
 )
 
 
@@ -89,7 +90,7 @@ def main():
     first = runs[0]
     report = {
         "compiler": args.compiler,
-        "version": "1.035-beta",
+        "version": "1.051-beta",
         "optimization": "-O2",
         "platform": platform.platform(),
         "timer": "time.cycles() around the language workload only",
@@ -111,6 +112,7 @@ def main():
     nested = report["metrics"]["match_nested_adt_cycles"]["median_cycles"]
     structure = report["metrics"]["destructure_struct_cycles"]["median_cycles"]
     aggregate = report["metrics"]["aggregate_match_cycles"]["median_cycles"]
+    statement = report["metrics"]["match_statement_cycles"]["median_cycles"]
     dense_per_iteration = dense / iterations if iterations else 0
     report["cycles_per_iteration"] = {
         "switch_dense": round(dense_per_iteration, 4),
@@ -119,6 +121,7 @@ def main():
         if nested_iterations else None,
         "destructure_struct": round(structure / iterations, 4) if iterations else None,
         "aggregate_match": round(aggregate / iterations, 4) if iterations else None,
+        "match_statement": round(statement / iterations, 4) if iterations else None,
     }
     report["ratios"] = {
         "range_vs_dense": round(
@@ -132,6 +135,9 @@ def main():
             if dense_per_iteration and iterations else None,
         "aggregate_vs_dense": round(
             (aggregate / iterations) / dense_per_iteration, 4)
+            if dense_per_iteration and iterations else None,
+        "statement_vs_dense": round(
+            (statement / iterations) / dense_per_iteration, 4)
             if dense_per_iteration and iterations else None,
     }
     report["checksum"] = first["checksum"]

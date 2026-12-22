@@ -1,9 +1,10 @@
-// Focused recursive-pattern benchmark for V2 Micro-Phase 11.
+// Focused recursive-pattern benchmark for V2 Micro-Phase 11 and Phase 14.
 // - switch_dense_cycles: integer switch over contiguous literal cases.
 // - match_range_or_cycles: match over inclusive ranges, OR alternatives, and a guard.
 // - match_nested_adt_cycles: nested variant matching with payload projection.
 // - destructure_struct_cycles: struct destructuring inside a loop.
 // - aggregate_match_cycles: struct and tuple pattern tests with a guard.
+// - match_statement_cycles: statement-form match with block arms and a guard.
 // Every workload is timed with time.cycles() around the language loop only.
 
 enum Option<T> {
@@ -64,6 +65,17 @@ int function classify_pair((int, int) value) {
     };
 }
 
+int function classify_statement(int n) {
+    var int result = 0;
+    match n {
+        0..=3 => { result = 11; }
+        4..=7 | 12..=15 => { result = 22; }
+        k if k > 20 => { result = 33; }
+        _ => { result = 0; }
+    }
+    return result;
+}
+
 int function main() {
     var int iterations = 500000;
     var int sum = 0;
@@ -106,6 +118,13 @@ int function main() {
     }
     var uint64 aggregate_cycles = time.cycles() - start;
 
+    var int statement_sum = 0;
+    start = time.cycles();
+    for (var int i = 0; i < iterations; i += 1) {
+        statement_sum += classify_statement(i & 31);
+    }
+    var uint64 statement_cycles = time.cycles() - start;
+
     print("switch_dense_cycles");
     print(dense_cycles);
     print("match_range_or_cycles");
@@ -116,12 +135,14 @@ int function main() {
     print(structure_cycles);
     print("aggregate_match_cycles");
     print(aggregate_cycles);
+    print("match_statement_cycles");
+    print(statement_cycles);
     print("iterations");
     print(iterations);
     print("nested_iterations");
     print(nested_iterations);
     print("checksum");
-    print(sum * 100000 + range_sum * 1000 + nested_sum * 10 + structure_sum + aggregate_sum);
+    print(sum * 100000 + range_sum * 1000 + nested_sum * 10 + structure_sum + aggregate_sum + statement_sum);
     print("benchmark_done");
     return 0;
 }
