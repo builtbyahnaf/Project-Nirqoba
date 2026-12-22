@@ -566,10 +566,22 @@ public result.Result<Url, UrlError> function resolve(
         ref_index = ref_index + 1;
     }
     // Absolute URL.
-    var int first_slash = string.find(reference, "/");
-    var int scheme_marker = string.find(reference, "://");
-    if (scheme_marker >= 0) {
-        return parse(reference);
+    var int scheme_end = 0;
+    while (scheme_end < reference.length && reference[scheme_end] != '/' &&
+        reference[scheme_end] != '?' && reference[scheme_end] != '#') {
+        scheme_end = scheme_end + 1;
+    }
+    if (scheme_end + 2 < reference.length &&
+        substring(reference, scheme_end - 1, scheme_end + 2) == "://") {
+        var int si = 0;
+        var bool valid_scheme = scheme_end > 1;
+        while (si < scheme_end - 1) {
+            let int code = (reference[si] as int) & 255;
+            if (si == 0 && !is_alpha(code)) { valid_scheme = false; }
+            if (!is_scheme_char(code)) { valid_scheme = false; }
+            si = si + 1;
+        }
+        if (valid_scheme) { return parse(reference); }
     }
     var int colon = string.find(reference, ":");
     if (colon > 0) {
@@ -678,6 +690,21 @@ public result.Result<Url, UrlError> function from_parts(
     string path,
     string query
 ) {
+    if (path.length > 0 && path[0] != '/') {
+        return result.err(UrlError.InvalidCharacter);
+    }
+    let bool ipv6_host = string.find(host, ":") >= 0;
+    if (!ipv6_host) {
+        var int hi = 0;
+        while (hi < host.length) {
+            let int code = (host[hi] as int) & 255;
+            if (host[hi] == '/' || host[hi] == '?' || host[hi] == '#' ||
+                host[hi] == '@' || host[hi] == '\\' || code <= 32 || code >= 127) {
+                return result.err(UrlError.InvalidCharacter);
+            }
+            hi = hi + 1;
+        }
+    }
     var sb = string_builder.new();
     string_builder.append(sb, scheme);
     string_builder.append(sb, "://");

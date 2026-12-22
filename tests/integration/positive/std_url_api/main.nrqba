@@ -309,10 +309,32 @@ int function main() {
                 case Result.Ok(url.Url r): { print("fail: file reference accepted"); ok = false; }
                 case Result.Err(url.UrlError e): { }
             }
+            let result.Result<url.Url, url.UrlError> r11 =
+                url.resolve(&b, "next?redirect=http://evil.example/a");
+            switch (r11) {
+                case Result.Ok(url.Url r): {
+                    if (url.format(&r) != "https://example.com/a/b/next?redirect=http://evil.example/a") {
+                        print("fail: resolve query with scheme marker"); print(url.format(&r)); ok = false;
+                    }
+                }
+                case Result.Err(url.UrlError e): { print("fail: resolve query with scheme marker err"); ok = false; }
+            }
         }
         case Result.Err(url.UrlError e): { print("fail: base parse"); ok = false; }
     }
 
+    let result.Result<url.Url, url.UrlError> bad_path =
+        url.from_parts("https", "example.com", 443, "relative", "");
+    switch (bad_path) {
+        case Result.Ok(url.Url p): { print("fail: from_parts accepted relative path"); ok = false; }
+        case Result.Err(url.UrlError e): { }
+    }
+    let result.Result<url.Url, url.UrlError> bad_host =
+        url.from_parts("https", "example.com@evil.example", 443, "/", "");
+    switch (bad_host) {
+        case Result.Ok(url.Url p): { print("fail: from_parts accepted host delimiter"); ok = false; }
+        case Result.Err(url.UrlError e): { }
+    }
     let result.Result<url.Url, url.UrlError> parts =
         url.from_parts("https", "2001:db8::5", 9443, "/p", "a=1");
     switch (parts) {
