@@ -1,0 +1,10 @@
+import result;
+
+comptime int function pick(result.Result<int, string> held) {
+    let int value = propagate held;
+    return value;
+}
+
+int function main() {
+    return 0;
+}

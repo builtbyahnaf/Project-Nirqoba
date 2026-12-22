@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "'propagate' is a run-time early return and cannot be used in a compile-time function"
+}
