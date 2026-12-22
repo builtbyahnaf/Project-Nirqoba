@@ -355,9 +355,11 @@ not modified, no Linux validation is claimed, and macOS remains unsupported.
 
 ## Generic programming (Micro-Phase 13) limitations
 
-**Status:** in progress from `1.039-beta`; overload resolution and impl method
-selection are implemented and unit/fixture validated. Full-suite validation,
-benchmarks and release-label/bump updates are recorded when the phase closes.
+**Status:** implemented and validated on Windows x64 in `1.047-beta`; see
+`docs/generics.md`. Unit suite `846/846` passed and the full Windows integration
+and memory-model suite passed `1,338/1,340` (`0` failed, `2` pre-existing PGO
+skips). Linux and macOS were not validated for this phase, and Linux/concurrency
+work was left untouched.
 
 - **Overload ranking is bound-count based:** among runtime generic templates
   whose argument shape matches, the template with the most `where` constraints
@@ -371,5 +373,17 @@ benchmarks and release-label/bump updates are recorded when the phase closes.
   is rejected as ambiguous; there is no user-written disambiguation syntax yet.
 - **No value parameters outside free functions:** compile-time value parameters
   (`const N: int`) are accepted on generic free functions only, not on methods,
-  aggregates or aliases; runtime value-generic calls must spell all generic
-  arguments, and runtime value-generic recursion is monomorphized eagerly.
+  structs, classes, enums, interfaces or type aliases; runtime value-generic
+  calls must spell all generic arguments, and runtime value-generic recursion is
+  monomorphized eagerly.
+- **Generic method restrictions:** generic methods cannot be `async`, cannot
+  declare compile-time value parameters, and cannot shadow their owner's type
+  parameters. Generic `comptime` methods are not supported.
+- **No specialization attributes or associated types:** generic type aliases are
+  transparent only; specialization beyond deterministic overload sets and
+  conditional `impl` bounds is not available.
+- **Generic overload names are exclusive:** a runtime generic function cannot
+  share a name with an ordinary function in the same scope, and alpha-equivalent
+  generic templates are rejected as duplicates rather than treated as overloads.
+- **Platform validation:** only Windows x64 was validated for this phase; no
+  Linux or macOS generic-programming validation is claimed.

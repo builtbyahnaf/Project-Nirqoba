@@ -12,9 +12,9 @@
 </p>
 
 <p align="center">
-  <strong>Current Release:</strong> <code>1.039-beta</code> &nbsp;|&nbsp;
+  <strong>Current Release:</strong> <code>1.047-beta</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
-  <strong>Verification:</strong> 836/836 Unit Tests &middot; 1,251/1,253 Integration &amp; Memory-Model Tests (2 PGO skips)
+  <strong>Verification:</strong> 846/846 Unit Tests &middot; 1,338/1,340 Integration &amp; Memory-Model Tests (2 PGO skips)
 </p>
 
 <p align="center">
@@ -35,6 +35,7 @@ Rather than forcing developers to compromise between productive high-level synta
 
 > **Writing Nirqoba code (Humans & AI Agents):**
 > - Complete Language & Syntax Reference: [docs/SYNTAX_GUIDELINES.md](docs/SYNTAX_GUIDELINES.md)
+> - Generic Programming Guide: [docs/generics.md](docs/generics.md)
 > - Drop-in AI Coding Agent Rules: [docs/CODING_AGENTS.md](docs/CODING_AGENTS.md)
 > - 1.0-Stable Implementation & Operations for AI Agents: [docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md](docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md)
 > - Native Win32 & 2D Game Engine Guide: [docs/win32-game-engine.md](docs/win32-game-engine.md)
@@ -64,11 +65,11 @@ Nirqoba is developed around five fundamental principles:
 
 ---
 
-## Current Architectural Reality (`1.039-beta`)
+## Current Architectural Reality (`1.047-beta`)
 
-| Area | Current Status (`1.039-beta`) |
+| Area | Current Status (`1.047-beta`) |
 |---|---|
-| **Language Surface** | Feature-complete stable release: compile-time functions, lazy folded constants, `static_assert` and type introspection, generics, interfaces, `impl` blocks, OOP encapsulation (`public`/`private`), cross-module structs/classes/type aliases, path import aliasing (`import "path/to/module" as alias;`) with same-stem disambiguation, algebraic data types (`enum` with payloads + exhaustive `switch`/`match`), closures, `attempt` error handling, `Result<T, E>`, `Option<T>`, `Drop` destructors, modules & multi-file projects (`Nirqoba.toml` with `[build] link_libs`). |
+| **Language Surface** | Feature-complete stable release: advanced generic programming (multiple type/value parameters, constraints and compound bounds, inference, generic aliases, generic methods, conditional/generic-interface `impl` templates, deterministic overload/impl selection, generic compile-time templates), compile-time functions, lazy folded constants, `static_assert` and type introspection, interfaces, `impl` blocks, OOP encapsulation (`public`/`private`), cross-module structs/classes/type aliases, path import aliasing (`import "path/to/module" as alias;`) with same-stem disambiguation, algebraic data types (`enum` with payloads + exhaustive `switch`/`match`), closures, `attempt` error handling, `Result<T, E>`, `Option<T>`, `Drop` destructors, modules & multi-file projects (`Nirqoba.toml` with `[build] link_libs`). |
 | **Numerics & HPC** | Full signed/unsigned integers (`int4`..`int64`, `uint4`..`uint64`), floating-point widths (`float4`, `float8`, `float12`, `float16`, `float24`, `float`, `double`), native 1.58-bit ternary and 4/8/16-bit quantization, and pure-SSA `register` bindings. |
 | **Standard Library (`lib/std/`)** | `List<T>` (growable, with owning-element `Drop`), fixed-capacity open-addressed `HashMap<K, V>` and `Set<T>` (owning-element `Drop`) with `text_map` string-key helpers, `string_owned` (`string.nrqba`), `file` I/O (`file.nrqba`), binary asset I/O (`fs.nrqba` / `nrq_fs_read_bytes`), 2D game math & `Vec2` (`math.nrqba`), 3D Vulkan linear algebra & camera math (`Vec3`, `Vec4`, `Mat4`, `perspective_vk`, `look_at_vk` in `math3d.nrqba`), `env` (`args`, `var`, `exit`), `path` (join/normalize/stem/extension), directory & text filesystem ops (`fs`), string utilities (split/join/trim/replace/parse), wall-clock UTC & monotonic `time` (`DateTime`, ISO-8601), seedable Xoshiro256** `random.Rng` with FNV-1a/SplitMix64 hashing, TOML 1.0.0 `toml` parser & deterministic serializer, RFC 8259 `json` parser & compact/pretty serializer with exact 64-bit integers, FIPS 180-4 `hash` (SHA-256 and SHA-512, incremental contexts, streaming file hashing and digest utilities), ANSI/TrueColor `terminal.Terminal`, `Option<T>`, `Result<T, E>`. |
 | **Opt-In Media & Persistence Libraries** | Linked only when imported via `[build] link_libs`, never into the base runtime: `lib/sqlite` (SQLite with FTS5/JSON1, `Database`/`Statement`), `lib/std/image` (PNG/JPEG/BMP decoding via `stb_image`), `lib/audio` (polyphonic `miniaudio` mixing, headless mode for CI), and `lib/std/font` (TrueType metrics, glyph rasterization, atlas baking via `stb_truetype`). |
@@ -195,7 +196,7 @@ Nirqoba follows a predictable, CPU-first model:
 
 ## Development Status & Roadmap
 
-Current active release: **`1.039-beta`** (V2 Micro-Phase 12 closeout; see `docs/VERSION_LOG_v2.md`, `docs/comptime.md`, `docs/patterns.md` and `docs/readonly.md`). The `1.0-stable` release was the first stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`.
+Current active release: **`1.047-beta`** (V2 Micro-Phase 13 closeout; see `docs/VERSION_LOG_v2.md`, `docs/generics.md`, `docs/comptime.md`, `docs/patterns.md` and `docs/readonly.md`). The `1.0-stable` release was the first stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`.
 
 | Milestone | Scope | Status |
 |---|---|---|
@@ -213,7 +214,7 @@ Current active release: **`1.039-beta`** (V2 Micro-Phase 12 closeout; see `docs/
 | **0.997-prerelease** | SQLite, JSON, image decoding, polyphonic audio, TrueType fonts, path/fs/string/time/random stdlib, opt-in static libraries | Completed |
 | **0.998-prerelease** | Whole-codebase audit correctness pass across parser, Sema, TIR, lowering, runtime, stdlib, installer, and Vulkan (hardened uninstaller/installer, Vulkan handle rollback and minimized-window swapchain recovery) | Completed |
 | **1.0-stable** | Audit closure pass (borrow flow, verifier), 704 unit + 1,102 integration tests, Windows installer | **Released** |
-| **V2 Micro-Phases 1-12 (1.003-1.039-beta)** | System/io, serialization, hashing, archive/compression/imports, GC hardening, networking/TLS/HTTP, Linux networking validation, native concurrency runtime/builtins, source-aware readonly, recursive pattern matching and destructuring, compile-time functions/evaluation and introspection; Windows full-suite validated, Linux networking/TLS validated, Linux Phase 9 concurrency build-only | Completed |
+| **V2 Micro-Phases 1-13 (1.003-1.047-beta)** | System/io, serialization, hashing, archive/compression/imports, GC hardening, networking/TLS/HTTP, Linux networking validation, native concurrency runtime/builtins, source-aware readonly, recursive pattern matching and destructuring, compile-time functions/evaluation and introspection, mature generic programming across language/compiler/evaluator/tooling; Windows full-suite validated, Linux networking/TLS validated, Linux Phase 9 concurrency build-only | Completed |
 | **Post-v1.0** | Native CodeView/PDB emission, tensors & autodiff graphs, GPU compute runtime, Linux/macOS targets | Planned |
 
 ---
@@ -222,7 +223,7 @@ Current active release: **`1.039-beta`** (V2 Micro-Phase 12 closeout; see `docs/
 
 ```text
 Project-Nirqoba/
-├── CMakeLists.txt           # Root build configuration (version 1.039-beta)
+├── CMakeLists.txt           # Root build configuration (version 1.047-beta)
 ├── compiler/                # Frontend, AST, Sema, TIR, MLIR lowering, LLVM codegen, CLI Driver
 │   ├── include/nirqoba/     # Public compiler headers
 │   └── lib/                 # Frontend, Sema, TIR, Lowering, Backend (LLVMEmitter, ObjectEmitter), Driver, CLI
