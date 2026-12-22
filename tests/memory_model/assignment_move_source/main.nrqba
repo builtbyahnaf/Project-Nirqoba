@@ -1,0 +1,39 @@
+// Memory-model check: assigning a live owned binding to another slot is a
+// move. The destination releases the value it replaces and owns the moved
+// buffer from then on; the source binding's cleanup stands down so the buffer
+// is released exactly once. Self-assignment keeps the value alive.
+import file;
+
+struct Pack {
+    string_owned text;
+    int n;
+}
+
+int function main() {
+    {
+        var string_owned a = "a" + "-one";
+        var string_owned b = "b" + "-two";
+        print(file.text_live_count());
+        a = b;
+        print(file.text_live_count());
+        print(a);
+    }
+    print(file.text_live_count());
+    {
+        var Pack a = Pack { text: "old" + "-pack", n: 1 };
+        var Pack b = Pack { text: "new" + "-pack", n: 2 };
+        print(file.text_live_count());
+        a = b;
+        print(file.text_live_count());
+        print(a.text);
+        print(a.n);
+    }
+    print(file.text_live_count());
+    {
+        var string_owned x = "self" + "-text";
+        x = x;
+        print(x);
+    }
+    print(file.text_live_count());
+    return 0;
+}

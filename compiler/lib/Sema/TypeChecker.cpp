@@ -6247,6 +6247,36 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
       }
     }
   }
+  // Storing a live owned binding into a slot that owns its value moves the
+  // value instead of copying it. The destination's own teardown releases it,
+  // so the source binding has to stand down or both cleanups free the same
+  // storage. Pointer-like destinations are handled by the rebinding block
+  // below; owned text, resource-bearing aggregates, and user-Drop structs need
+  // the same transfer here. Self-assignment keeps its value.
+  const bool pointer_like_target =
+      (target_type.is_pointer() && !target_type.is_unowned_ffi_pointer()) ||
+      target_type.is_owned_array() || contains_owned_array(target_type) ||
+      target_type.is_dynamic_array();
+  const bool element_owned_target =
+      target_type.is_owned_string() || contains_owned_resource(target_type) ||
+      (target_type.is_struct() &&
+       find_destructor(target_type.struct_name()) != nullptr) ||
+      (target_type.is_tuple() && is_owned_element_type(target_type));
+  if (!pointer_like_target && element_owned_target &&
+      assignment.value().kind() == Expr::Kind::Name) {
+    const auto& source_name = static_cast<const NameExpr&>(assignment.value());
+    const bool self_assignment =
+        assignment.is_simple_name() && assignment.name() == source_name.name();
+    const Symbol* source = symbols_.lookup(source_name.name());
+    if (!self_assignment && source && !source->moved && !source->borrowed &&
+        !source->stored_element_view && !source->shared_allocation &&
+        source->owns_allocation) {
+      const_cast<Expr&>(assignment.value()).set_transfers_ownership(true);
+      symbols_.mark_name_moved(source_name.name());
+      if (source->allocation_id != 0)
+        symbols_.mark_allocation_moved(source->allocation_id);
+    }
+  }
   if (assignment.is_simple_name() && symbol && symbol->is_mutable() &&
       ((target_type.is_pointer() && !target_type.is_unowned_ffi_pointer()) ||
        target_type.is_owned_array() ||

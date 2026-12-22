@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "2\n1\nb-two\n0\n2\n1\nnew-pack\n2\n0\nself-text\n0\n"
+}
