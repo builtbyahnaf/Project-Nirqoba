@@ -1,0 +1,23 @@
+int function main() {
+    let uint64 a = 9223372036854775808 as uint64;
+    let uint64 b = 18446744073709551615u64;
+    let int c = -9223372036854775808;
+    let int d = 9223372036854775807;
+    let int e = -128i8 as int;
+    let int f = 255u8 as int;
+    let int g = 4294967295u32 as int;
+    let int h = 1_000_000;
+    let int i = 0xFF_FF;
+    let int j = 0b1010_0101;
+    print(a);
+    print(b);
+    print(c);
+    print(d);
+    print(e);
+    print(f);
+    print(g);
+    print(h);
+    print(i);
+    print(j);
+    return 0;
+}

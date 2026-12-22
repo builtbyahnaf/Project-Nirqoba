@@ -1,0 +1,8 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "NRQ1009",
+    "integer literal '200i8' is out of range for type 'int8'"
+  ]
+}

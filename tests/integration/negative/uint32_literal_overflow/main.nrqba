@@ -1,0 +1,4 @@
+int function main() {
+    let int a = 4294967296u32 as int;
+    return a;
+}

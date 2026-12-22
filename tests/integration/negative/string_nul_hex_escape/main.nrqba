@@ -1,0 +1,4 @@
+int function main() {
+    let string s = "a\x00b";
+    return 0;
+}

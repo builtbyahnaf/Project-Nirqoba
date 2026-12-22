@@ -1,0 +1,4 @@
+int function main() {
+    let int a = 300u8 as int;
+    return a;
+}

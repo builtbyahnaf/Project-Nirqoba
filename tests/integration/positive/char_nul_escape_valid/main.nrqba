@@ -1,0 +1,5 @@
+int function main() {
+    let char c = '\0';
+    print(c as int);
+    return 0;
+}

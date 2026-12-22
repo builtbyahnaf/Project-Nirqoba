@@ -1,0 +1,4 @@
+int function main() {
+    let int a = 9223372036854775808;
+    return a;
+}
