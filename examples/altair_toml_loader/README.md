@@ -30,3 +30,15 @@ Pass a path after `--` to validate another manifest. A missing file reports
 A schema violation, such as a target with `kind = "script"`, prints a
 `<section>:<line>:<column>: <message>` diagnostic built from the TOML source
 location of the offending value.
+
+Each valid target also prints `entry_path`, the declared `entry` resolved
+lexically against the manifest directory. Dependencies print their declared
+`path` and a `resolved` path against the same directory (for example,
+`../utils` becomes `examples/utils` when loading
+`examples/altair_toml_loader/altair.toml`). Only lexical normalization is
+performed; the paths are not checked for existence and no build graph is
+created.
+
+The example uses unqualified imported symbols from `string`, `path`,
+`fs`, `result`, `list` and `tomlsupport`; `path.join` stays qualified because
+`string.join` is also imported and the bare name would be ambiguous.
