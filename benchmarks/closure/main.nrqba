@@ -1,0 +1,38 @@
+// Closure capture and invocation workload for V2 Micro-Phase 16.
+// Three closures capture immutable values by value; one closure captures a
+// mutable counter by cell and updates it on every invocation. The loop invokes
+// all four closures 200,000 times each.
+
+int function main() {
+    let a = 11;
+    let b = 22;
+    let c = 33;
+    var counter = 0;
+
+    let f1 = fn (x: int) -> int { return (x + a) % 1000003; };
+    let f2 = fn (x: int) -> int { return (x + b) % 1000003; };
+    let f3 = fn (x: int) -> int { return (x + c) % 1000003; };
+    let bump = fn (x: int) -> int {
+        counter = (counter + x) % 1000003;
+        return counter;
+    };
+
+    var int iterations = 200000;
+    var int acc = 0;
+    var uint64 start = time.cycles();
+    for (var int i = 0; i < iterations; i += 1) {
+        acc = (acc + f1(i) + f2(i) + f3(i) + bump(i)) % 1000003;
+    }
+    var uint64 cycles = time.cycles() - start;
+
+    print("capture_invocation_cycles");
+    print(cycles);
+    print("iterations");
+    print(iterations);
+    print("closures");
+    print(4);
+    print("checksum");
+    print(acc);
+    print("benchmark_done");
+    return 0;
+}

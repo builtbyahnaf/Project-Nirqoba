@@ -1,0 +1,97 @@
+{
+  "compiler": "D:\\Actual Project Files\\Project Nirqoba\\build\\msvc-dev\\bin\\nirqoba.exe",
+  "version": "1.064-beta",
+  "optimization": "-O2",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "timer": "time.perf_counter() around each compiler invocation; time.cycles() around the runtime loop",
+  "runs": 7,
+  "workload": {
+    "immutable_value_captures": 3,
+    "mutable_cell_captures": 1,
+    "closures_per_iteration": 4,
+    "iterations": 200000,
+    "invocations_per_run": 800000,
+    "compile_repetitions_per_source": 7,
+    "runtime_runs": 7
+  },
+  "compile_time": {
+    "closure_main": {
+      "median_ms": 180.578,
+      "min_ms": 175.649,
+      "max_ms": 190.401,
+      "samples_ms": [
+        179.783,
+        190.401,
+        182.968,
+        180.578,
+        182.56,
+        175.649,
+        180.096
+      ]
+    },
+    "direct_baseline": {
+      "median_ms": 155.037,
+      "min_ms": 146.579,
+      "max_ms": 165.878,
+      "samples_ms": [
+        159.769,
+        165.878,
+        155.037,
+        147.703,
+        146.579,
+        148.62,
+        155.566
+      ]
+    },
+    "delta_median_ms": 25.541,
+    "ratio": 1.1647
+  },
+  "codegen": {
+    "closure_executable_bytes": 207872,
+    "baseline_executable_bytes": 122368,
+    "ratio": 1.6987
+  },
+  "metrics": {
+    "capture_invocation_cycles": {
+      "median_cycles": 4600602,
+      "min_cycles": 4342250,
+      "max_cycles": 4755355,
+      "samples": [
+        4602473,
+        4600781,
+        4342250,
+        4755355,
+        4600345,
+        4493200,
+        4600602
+      ]
+    }
+  },
+  "baseline_metrics": {
+    "capture_invocation_cycles": {
+      "median_cycles": 2754901,
+      "min_cycles": 2611617,
+      "max_cycles": 2931192,
+      "samples": [
+        2754901,
+        2931192,
+        2729440,
+        2905625,
+        2743756,
+        2905541,
+        2611617
+      ]
+    }
+  },
+  "cycles_per_invocation": {
+    "closure_median": 5.7508,
+    "baseline_median": 3.4436
+  },
+  "deterministic_output": {
+    "iterations": 200000,
+    "closures": 4
+  },
+  "checksum": 31962,
+  "baseline_checksum": 31962,
+  "checksum_match": true
+}

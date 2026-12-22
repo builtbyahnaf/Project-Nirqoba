@@ -1,0 +1,44 @@
+// Hand-written baseline for the V2 Micro-Phase 16 closure benchmark.
+// The immutable captures become ordinary function parameters and the mutable
+// cell capture becomes the caller's local counter. The loop performs the same
+// arithmetic and number of operations as main.nrqba.
+
+int function f1_base(int x, int a) {
+    return (x + a) % 1000003;
+}
+
+int function f2_base(int x, int b) {
+    return (x + b) % 1000003;
+}
+
+int function f3_base(int x, int c) {
+    return (x + c) % 1000003;
+}
+
+int function main() {
+    let a = 11;
+    let b = 22;
+    let c = 33;
+    var counter = 0;
+
+    var int iterations = 200000;
+    var int acc = 0;
+    var uint64 start = time.cycles();
+    for (var int i = 0; i < iterations; i += 1) {
+        counter = (counter + i) % 1000003;
+        acc = (acc + f1_base(i, a) + f2_base(i, b) + f3_base(i, c) +
+               counter) % 1000003;
+    }
+    var uint64 cycles = time.cycles() - start;
+
+    print("capture_invocation_cycles");
+    print(cycles);
+    print("iterations");
+    print(iterations);
+    print("closures");
+    print(4);
+    print("checksum");
+    print(acc);
+    print("benchmark_done");
+    return 0;
+}
