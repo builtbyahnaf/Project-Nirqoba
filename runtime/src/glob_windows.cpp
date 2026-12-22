@@ -52,6 +52,11 @@ struct CompiledPattern {
 
 struct DirEntry {
     std::string name;
+    // 8.3 short name reported by FindFirstFileW, empty when none exists.
+    // Directory-list paths can legitimately contain short components (the
+    // Windows temp directory often does), so a literal pattern component must
+    // match either spelling.
+    std::string alt_name;
     bool is_dir = false;
     bool hidden = false;
     bool reparse = false;
@@ -330,6 +335,7 @@ std::vector<DirEntry> list_directory_uncached(const std::string& directory) {
         }
         DirEntry entry;
         entry.name = wide_to_utf8(data.cFileName);
+        entry.alt_name = wide_to_utf8(data.cAlternateFileName);
         entry.is_dir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         entry.hidden = (data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0 ||
                        (!data.cFileName[0] ? false : data.cFileName[0] == L'.');
@@ -390,8 +396,20 @@ void traverse(GlobRequest& request, const CompiledPattern& pattern, size_t pi,
             !comp.explicit_dot) {
             continue;
         }
-        if (!wildcard_component_match(comp.text, entry.name)) continue;
-        const std::string child_out = join_child(out_path, entry.name);
+        bool matched_alt = false;
+        if (!wildcard_component_match(comp.text, entry.name)) {
+            if (entry.alt_name.empty() ||
+                !wildcard_component_match(comp.text, entry.alt_name)) {
+                continue;
+            }
+            matched_alt = true;
+        }
+        // Preserve the caller's literal spelling when a path component matched
+        // through its 8.3 alias, so result paths remain splice-compatible with
+        // the prefix the caller passed in. Wildcard matches keep the real name.
+        const std::string& out_name =
+            (matched_alt && !comp.wildcard) ? comp.text : entry.name;
+        const std::string child_out = join_child(out_path, out_name);
         if (is_last) {
             matches.insert(child_out);
         } else if (entry.is_dir && !entry.reparse) {
