@@ -1,0 +1,9 @@
+import vault;
+
+int function main() {
+    let vault.Box b = vault.make(1, 2);
+    print(match b {
+        vault.Box { open, hidden } => open + hidden
+    });
+    return 0;
+}

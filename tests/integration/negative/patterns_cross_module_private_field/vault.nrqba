@@ -1,0 +1,10 @@
+module vault;
+
+public struct Box {
+    public int open;
+    int hidden;
+}
+
+public Box function make(int open, int hidden) {
+    return Box { open: open, hidden: hidden };
+}
