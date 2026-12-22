@@ -1,6 +1,7 @@
 #include "nirqoba/TIR/BorrowFlow.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <map>
 #include <set>
 #include <string>
@@ -397,7 +398,8 @@ vector<Block> build_cfg(const tir::Function& function,
   return blocks;
 }
 
-void collect_uses(const tir::Op& op, unordered_set<int>& uses) {
+template <typename UseSet>
+void collect_uses(const tir::Op& op, UseSet& uses) {
   if (op.kind == tir::OpKind::Borrow) return;
   if (op.kind == tir::OpKind::EndBorrow) return;
   const auto add = [&](const tir::Value& value) {
@@ -410,25 +412,83 @@ void collect_uses(const tir::Op& op, unordered_set<int>& uses) {
   for (const tir::Value element : op.aggregate_elements) add(element);
 }
 
+// A liveness set over the function's value ids. Most ids fit in the bitset;
+// a set per operation used to copy an unordered_set of every live value, which
+// made verification quadratic in the number of locals times operations. Ids
+// outside the value record (only possible in malformed TIR) stay in a small
+// side set so membership still matches the old set semantics.
+class LiveSet {
+ public:
+  LiveSet() = default;
+  explicit LiveSet(int value_capacity)
+      : capacity_(value_capacity > 0 ? value_capacity : 0),
+        bits_((static_cast<size_t>(capacity_) + 63) / 64, 0) {}
+
+  bool insert(int id) {
+    if (id < 0 || id >= capacity_) return out_of_range_.insert(id).second;
+    const size_t word = static_cast<size_t>(id) >> 6;
+    const uint64_t mask = uint64_t{1} << (id & 63);
+    if ((bits_[word] & mask) != 0) return false;
+    bits_[word] |= mask;
+    return true;
+  }
+
+  bool erase(int id) {
+    if (id < 0 || id >= capacity_) return out_of_range_.erase(id) != 0;
+    const size_t word = static_cast<size_t>(id) >> 6;
+    const uint64_t mask = uint64_t{1} << (id & 63);
+    if ((bits_[word] & mask) == 0) return false;
+    bits_[word] &= ~mask;
+    return true;
+  }
+
+  bool count(int id) const {
+    if (id < 0 || id >= capacity_) return out_of_range_.count(id) != 0;
+    const size_t word = static_cast<size_t>(id) >> 6;
+    const uint64_t mask = uint64_t{1} << (id & 63);
+    return (bits_[word] & mask) != 0;
+  }
+
+  void unite(const LiveSet& other) {
+    // Every set built by one verification shares a capacity; resizing keeps a
+    // differently sized set from silently dropping bits.
+    if (bits_.size() < other.bits_.size()) bits_.resize(other.bits_.size(), 0);
+    for (size_t word = 0; word < other.bits_.size(); ++word)
+      bits_[word] |= other.bits_[word];
+    out_of_range_.insert(other.out_of_range_.begin(),
+                         other.out_of_range_.end());
+  }
+
+  bool operator==(const LiveSet& other) const {
+    return bits_ == other.bits_ && out_of_range_ == other.out_of_range_;
+  }
+  bool operator!=(const LiveSet& other) const { return !(*this == other); }
+
+ private:
+  int capacity_ = 0;
+  vector<uint64_t> bits_;
+  unordered_set<int> out_of_range_;
+};
+
 struct Liveness {
-  vector<unordered_set<int>> before;
-  vector<unordered_set<int>> after;
+  vector<LiveSet> before;
 };
 
 Liveness compute_liveness(const tir::Function& function,
                           const vector<Block>& blocks) {
   const auto& operations = function.operations();
-  vector<unordered_set<int>> live_in(blocks.size());
-  vector<unordered_set<int>> live_out(blocks.size());
+  const int value_capacity = static_cast<int>(function.value_count());
+  vector<LiveSet> live_in(blocks.size(), LiveSet(value_capacity));
+  vector<LiveSet> live_out(blocks.size(), LiveSet(value_capacity));
   bool changed = true;
   while (changed) {
     changed = false;
     for (size_t index = blocks.size(); index > 0; --index) {
       const Block& block = blocks[index - 1];
-      unordered_set<int> out;
+      LiveSet out(value_capacity);
       for (const int successor : block.successors)
-        out.insert(live_in[successor].begin(), live_in[successor].end());
-      unordered_set<int> in = out;
+        out.unite(live_in[successor]);
+      LiveSet in = out;
       for (size_t op_index = block.end; op_index > block.begin; --op_index) {
         const tir::Op& op = operations[op_index - 1];
         if (op.result.is_valid()) in.erase(op.result.id);
@@ -444,12 +504,10 @@ Liveness compute_liveness(const tir::Function& function,
 
   Liveness liveness;
   liveness.before.resize(operations.size());
-  liveness.after.resize(operations.size());
   for (const Block& block : blocks) {
-    unordered_set<int> live = live_out[block.id];
+    LiveSet live = live_out[block.id];
     for (size_t op_index = block.end; op_index > block.begin; --op_index) {
       const size_t index = op_index - 1;
-      liveness.after[index] = live;
       const tir::Op& op = operations[index];
       if (op.result.is_valid()) live.erase(op.result.id);
       collect_uses(op, live);
@@ -459,7 +517,12 @@ Liveness compute_liveness(const tir::Function& function,
   return liveness;
 }
 
-bool borrow_is_live(const FunctionMaps& maps, const unordered_set<int>& live,
+const LiveSet& live_before(const Liveness& liveness, size_t index) {
+  static const LiveSet empty;
+  return index < liveness.before.size() ? liveness.before[index] : empty;
+}
+
+bool borrow_is_live(const FunctionMaps& maps, const LiveSet& live,
                     int borrow) {
   const auto found = maps.aliases.find(borrow);
   if (found == maps.aliases.end()) return false;
@@ -607,7 +670,7 @@ void verify_return(const tir::Function& function, const FunctionMaps& maps,
 
 void verify_call(const tir::Function& function, const tir::Module& module,
                  const FunctionMaps& maps, const State& state,
-                 const unordered_set<int>& live, const tir::Op& op,
+                 const LiveSet& live, const tir::Op& op,
                  DiagnosticEngine& diagnostics, bool& ok) {
   const tir::Function* callee = find_callee(module, op.callee);
   if (callee == nullptr) return;
@@ -670,7 +733,11 @@ bool verify_borrow_flow(const tir::Function& function, const tir::Module& module
   const vector<Block> blocks = build_cfg(function, label_block);
   if (blocks.empty()) return true;
 
-  const Liveness liveness = compute_liveness(function, blocks);
+  // Liveness only answers whether any alias of an active borrow is still live.
+  // A function with no borrow operations has no aliases, so the fixed-point
+  // and per-operation sets are not needed at all.
+  const Liveness liveness =
+      maps.aliases.empty() ? Liveness{} : compute_liveness(function, blocks);
   vector<State> entry(blocks.size());
   vector<State> exit(blocks.size());
   vector<char> reached(blocks.size(), 0);
@@ -743,7 +810,7 @@ bool verify_borrow_flow(const tir::Function& function, const tir::Module& module
           }
           for (const auto& existing : state.active) {
             if (existing.second.owner_root != root) continue;
-            if (!borrow_is_live(maps, liveness.before[index],
+            if (!borrow_is_live(maps, live_before(liveness, index),
                                 existing.second.value))
               continue;
             if (!paths_overlap(existing.second.path, op.borrow_path)) continue;
@@ -822,7 +889,7 @@ bool verify_borrow_flow(const tir::Function& function, const tir::Module& module
             if (borrowed_aliases != maps.aliases.end() &&
                 borrowed_aliases->second.count(op.lhs.id) != 0)
               continue;
-            if (!borrow_is_live(maps, liveness.before[index],
+            if (!borrow_is_live(maps, live_before(liveness, index),
                                 active.second.value))
               continue;
             if (!paths_overlap(active.second.path, written)) continue;
@@ -841,7 +908,7 @@ bool verify_borrow_flow(const tir::Function& function, const tir::Module& module
           const int root = root_of(maps, op.operand.id);
           for (const auto& active : state.active) {
             if (active.second.owner_root != root) continue;
-            if (!borrow_is_live(maps, liveness.before[index],
+            if (!borrow_is_live(maps, live_before(liveness, index),
                                 active.second.value))
               continue;
             diagnostics.error(kBorrow, op.location,
@@ -872,7 +939,7 @@ bool verify_borrow_flow(const tir::Function& function, const tir::Module& module
             root = root_of(maps, op.operand.id);
           for (const auto& active : state.active) {
             if (active.second.owner_root != root) continue;
-            if (!borrow_is_live(maps, liveness.before[index],
+            if (!borrow_is_live(maps, live_before(liveness, index),
                                 active.second.value))
               continue;
             diagnostics.error(kBorrow, op.location,
@@ -899,7 +966,7 @@ bool verify_borrow_flow(const tir::Function& function, const tir::Module& module
               op.operand.is_valid() ? root_of(maps, op.operand.id) : -1;
           for (const auto& active : state.active) {
             if (active.second.owner_root == returned_root) continue;
-            if (!borrow_is_live(maps, liveness.before[index],
+            if (!borrow_is_live(maps, live_before(liveness, index),
                                 active.second.value))
               continue;
             diagnostics.error(kBorrow, op.location,
@@ -914,7 +981,7 @@ bool verify_borrow_flow(const tir::Function& function, const tir::Module& module
           break;
         }
         case tir::OpKind::Call:
-          verify_call(function, module, maps, state, liveness.before[index],
+          verify_call(function, module, maps, state, live_before(liveness, index),
                       op, diagnostics, ok);
           break;
         default:
