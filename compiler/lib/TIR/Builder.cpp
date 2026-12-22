@@ -3892,6 +3892,9 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
     case Stmt::Kind::Switch: {
       const auto& switch_stmt = static_cast<const SwitchStmt&>(statement);
       const std::size_t case_count = switch_stmt.cases().size();
+      const bool reference_subject =
+          switch_stmt.subject().type().is_valid() &&
+          switch_stmt.subject().type().is_readonly_reference();
       Type subject_type = switch_stmt.subject().type();
       const tir::Value subject =
           load_pattern_subject(switch_stmt.subject(), subject_type, function);
@@ -4059,14 +4062,14 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
               materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                            consuming, binding_slots,
                                            arm_or_slots[index], function);
-              if (consuming)
+              if (!reference_subject)
                 register_pattern_binding_cleanups(bindings, subject_type,
                                                   function);
             } else {
               materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                            consuming, binding_slots,
                                            arm_or_slots[index], function);
-              if (consuming)
+              if (!reference_subject)
                 register_pattern_binding_cleanups(bindings, subject_type,
                                                   function);
             }
@@ -5299,6 +5302,9 @@ tir::Value TirBuilder::load_pattern_subject(const Expr& subject_expr,
 
 tir::Value TirBuilder::lower_match(const MatchExpr& match,
                                    tir::Function& function) {
+  const bool reference_subject =
+      match.subject().type().is_valid() &&
+      match.subject().type().is_readonly_reference();
   Type subject_type = match.subject().type();
   const tir::Value subject =
       load_pattern_subject(match.subject(), subject_type, function);
@@ -5454,13 +5460,13 @@ tir::Value TirBuilder::lower_match(const MatchExpr& match,
           materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                        consuming, binding_slots,
                                        arm_or_slots[index], function);
-          if (consuming)
+          if (!reference_subject)
             register_pattern_binding_cleanups(bindings, subject_type, function);
         } else {
           materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                        consuming, binding_slots,
                                        arm_or_slots[index], function);
-          if (consuming)
+          if (!reference_subject)
             register_pattern_binding_cleanups(bindings, subject_type, function);
         }
       } else if (consuming) {
@@ -5531,6 +5537,9 @@ tir::Value TirBuilder::lower_match(const MatchExpr& match,
 
 void TirBuilder::lower_match_statement(const MatchStmt& match,
                                        tir::Function& function) {
+  const bool reference_subject =
+      match.subject().type().is_valid() &&
+      match.subject().type().is_readonly_reference();
   Type subject_type = match.subject().type();
   const tir::Value subject =
       load_pattern_subject(match.subject(), subject_type, function);
@@ -5654,13 +5663,13 @@ void TirBuilder::lower_match_statement(const MatchStmt& match,
           materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                        consuming, binding_slots,
                                        arm_or_slots[index], function);
-          if (consuming)
+          if (!reference_subject)
             register_pattern_binding_cleanups(bindings, subject_type, function);
         } else {
           materialize_pattern_bindings(*arm.pattern, subject, pattern_type,
                                        consuming, binding_slots,
                                        arm_or_slots[index], function);
-          if (consuming)
+          if (!reference_subject)
             register_pattern_binding_cleanups(bindings, subject_type, function);
         }
       } else if (consuming) {
