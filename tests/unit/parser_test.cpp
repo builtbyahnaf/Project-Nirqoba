@@ -648,3 +648,29 @@ TEST(ParserTest, ExternRejectsConflictingAndVariadicStdcall) {
     ASSERT_TRUE(diag.has_errors());
   }
 }
+
+TEST(ParserTest, DeeplyNestedBlocksStopAtTheRecursionBound) {
+  string source = "int function main() {\n";
+  for (int i = 0; i < 400; ++i) source += "{\n";
+  source += "return 0;\n";
+  for (int i = 0; i < 400; ++i) source += "}\n";
+  source += "}\n";
+
+  DiagnosticEngine diag;
+  SourceFile src("deep_blocks.nrqba", source);
+  Lexer lexer(src, diag);
+  auto tokens = lexer.tokenize();
+  Parser parser(std::move(tokens), diag);
+  auto program = parser.parse_program();
+
+  // At the recursion bound parse_unary returns a placeholder without
+  // consuming a token, so block loops must advance on their own or they spin
+  // forever on the same token.
+  ASSERT_TRUE(program != nullptr);
+  ASSERT_TRUE(diag.has_errors());
+  bool saw_limit = false;
+  for (const auto& diagnostic : diag.diagnostics()) {
+    if (diagnostic.code == diag::kParseNestingLimit) saw_limit = true;
+  }
+  ASSERT_TRUE(saw_limit);
+}

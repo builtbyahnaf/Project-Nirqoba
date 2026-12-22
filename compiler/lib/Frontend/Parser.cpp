@@ -2144,9 +2144,8 @@ unique_ptr<Program> Parser::parse_program() {
                          /*member=*/false, /*comptime=*/true);
       if (function) {
         program->functions().push_back(move(function));
-      } else if (position_ == before) {
-        advance();
       }
+      if (position_ == before) advance();
       continue;
     }
 
@@ -2159,9 +2158,8 @@ unique_ptr<Program> Parser::parse_program() {
       unique_ptr<FunctionDecl> function = parse_function(vis, /*external=*/true);
       if (function) {
         program->functions().push_back(move(function));
-      } else if (position_ == before) {
-        advance();
       }
+      if (position_ == before) advance();
       continue;
     }
 
@@ -2318,9 +2316,8 @@ unique_ptr<Program> Parser::parse_program() {
       unique_ptr<FunctionDecl> function = parse_function(vis);
       if (function) {
         program->functions().push_back(move(function));
-      } else if (position_ == before) {
-        advance();
       }
+      if (position_ == before) advance();
       continue;
     }
     error_at(peek(), diag::kUnexpectedToken,
@@ -3770,9 +3767,12 @@ unique_ptr<BlockStmt> Parser::parse_block() {
     StmtPtr statement = parse_statement();
     if (statement) {
       block->statements().push_back(move(statement));
-    } else if (position_ == before) {
-      advance();
     }
+    // A nested expression that hit the parser recursion bound can hand back a
+    // placeholder statement without consuming a token. Progress must not
+    // depend on the statement being null, or the block loop spins on the same
+    // token forever.
+    if (position_ == before) advance();
   }
   expect(TokenKind::RBrace, "to close the block");
   return block;
