@@ -48,6 +48,43 @@ public struct TomlError {
     public string_owned message;
 }
 
+// Access and validation diagnostics. `path` is a TOML-style key path such as
+// `package.name` or `bin[1].path`; quoted keys keep their TOML quoting.
+public const int32 TOML_DIAG_MISSING = 1;
+public const int32 TOML_DIAG_TYPE = 2;
+public const int32 TOML_DIAG_STRUCTURE = 3;
+public const int32 TOML_DIAG_UNEXPECTED = 4;
+public const int32 TOML_DIAG_VALUE = 5;
+
+// Structured configuration error produced by typed access or validation.
+// `line` and `column` are 1-based source positions when the node came from
+// `parse`; they are 0 for builder-created nodes with no source location.
+public struct TomlDiagnostic {
+    public int32 code;
+    public string_owned path;
+    public int32 line;
+    public int32 column;
+    public string_owned expected;
+    public string_owned actual;
+    public string_owned message;
+}
+
+// Result of an optional key lookup: `Found` carries the typed value,
+// `Missing` means the key is absent, and `Invalid` means the key exists but
+// cannot satisfy the requested type.
+public enum TomlLookup<T> {
+    Found(T),
+    Missing,
+    Invalid(TomlDiagnostic)
+}
+
+// A node handle plus its diagnostic key path. The node handle is valid only
+// while the `TomlDocument` that produced it lives.
+public struct TomlSection {
+    public int32 node;
+    public string_owned path;
+}
+
 // Decoded calendar value for a TOML date/time node. Exactly one of `has_date`
 // and `has_time` may be false:
 //   offset date-time  has_date=true, has_time=true, has_offset=true
@@ -275,6 +312,8 @@ public class TomlDocument {
     private list.List<string_owned> entry_keys;
     private list.List<int32> table_states;
     private list.List<bool> array_is_aot;
+    private list.List<int32> src_lines;
+    private list.List<int32> src_cols;
     private int32 root_id;
 
     // Creates an empty document with a root table.
@@ -292,6 +331,8 @@ public class TomlDocument {
             entry_keys: list.list_new<string_owned>(32),
             table_states: list.list_new<int32>(32),
             array_is_aot: list.list_new<bool>(32),
+            src_lines: list.list_new<int32>(32),
+            src_cols: list.list_new<int32>(32),
             root_id: TOML_NONE
         };
         let int32 root = doc.alloc_node(TOML_TABLE, false, 0, 0.0, "");
@@ -328,6 +369,8 @@ public class TomlDocument {
         list.list_push<string_owned>(&self.entry_keys, "" + "");
         list.list_push<int32>(&self.table_states, 0 as int32);
         list.list_push<bool>(&self.array_is_aot, false);
+        list.list_push<int32>(&self.src_lines, 0 as int32);
+        list.list_push<int32>(&self.src_cols, 0 as int32);
         return id;
     }
 
@@ -532,6 +575,31 @@ public class TomlDocument {
 
     bool function valid_id(int32 id) {
         return id >= (0 as int32) && (id as int) < list.list_len<int32>(&self.kinds);
+    }
+
+    // Records the 1-based source position of a parsed node. Builder-created
+    // nodes keep 0, 0 because no source position exists for them.
+    public void function set_location(int32 id, int32 line, int32 column) {
+        if (self.valid_id(id)) {
+            list.list_set<int32>(&self.src_lines, id as int, line);
+            list.list_set<int32>(&self.src_cols, id as int, column);
+        }
+    }
+
+    // 1-based source line of a node, or 0 when unavailable.
+    public int32 function line_of(int32 id) {
+        if (!self.valid_id(id)) {
+            return 0 as int32;
+        }
+        return list.list_get<int32>(&self.src_lines, id as int);
+    }
+
+    // 1-based source byte column of a node, or 0 when unavailable.
+    public int32 function column_of(int32 id) {
+        if (!self.valid_id(id)) {
+            return 0 as int32;
+        }
+        return list.list_get<int32>(&self.src_cols, id as int);
     }
 
     public int32 function kind(int32 id) {
@@ -1475,6 +1543,7 @@ void function insert_dotted_key(
         let int32 existing = (*doc).find_key(cur, key);
         if (existing == TOML_NONE) {
             let int32 child = (*doc).make_table_with_state(3 as int32);
+            (*doc).set_location(child, (*doc).line_of(value_id), (*doc).column_of(value_id));
             (*doc).insert_key(cur, key, child);
             cur = child;
         } else if ((*doc).kind(existing) == TOML_TABLE) {
@@ -1575,6 +1644,17 @@ bool function is_three_quotes(string src, borrow mut ptr ParseState st, char quo
 
 int32 function parse_value(string src, borrow mut ptr ParseState st, borrow mut ptr TomlDocument doc) {
     skip_ws(src, st);
+    let int32 start_line = (*st).line;
+    let int32 start_col = (*st).col;
+    let int32 id = parse_value_inner(src, st, doc);
+    if (id != TOML_NONE && (*doc).line_of(id) == (0 as int32)) {
+        (*doc).set_location(id, start_line, start_col);
+    }
+    return id;
+}
+
+int32 function parse_value_inner(string src, borrow mut ptr ParseState st, borrow mut ptr TomlDocument doc) {
+    skip_ws(src, st);
     if ((*st).pos >= (*st).len) {
         fail_at(st, "expected a value before end of input");
         return TOML_NONE;
@@ -1630,7 +1710,9 @@ int32 function open_table_header(
     borrow mut ptr TomlDocument doc,
     borrow ptr list.List<string_owned> path,
     bool array_of_tables,
-    borrow mut ptr ParseState st
+    borrow mut ptr ParseState st,
+    int32 src_line,
+    int32 src_col
 ) {
     var int32 cur = (*doc).root();
     let int count = list.list_len<string_owned>(path);
@@ -1642,13 +1724,16 @@ int32 function open_table_header(
         if (is_last && array_of_tables) {
             if (existing == TOML_NONE) {
                 let int32 arr = (*doc).make_aot_array();
+                (*doc).set_location(arr, src_line, src_col);
                 (*doc).insert_key(cur, key, arr);
                 let int32 element = (*doc).make_table();
+                (*doc).set_location(element, src_line, src_col);
                 (*doc).array_push(arr, element);
                 return element;
             }
             if ((*doc).kind(existing) == TOML_ARRAY && (*doc).is_aot(existing)) {
                 let int32 element = (*doc).make_table();
+                (*doc).set_location(element, src_line, src_col);
                 (*doc).array_push(existing, element);
                 return element;
             }
@@ -1658,6 +1743,7 @@ int32 function open_table_header(
         if (is_last) {
             if (existing == TOML_NONE) {
                 let int32 table = (*doc).make_table();
+                (*doc).set_location(table, src_line, src_col);
                 (*doc).insert_key(cur, key, table);
                 return table;
             }
@@ -1675,6 +1761,7 @@ int32 function open_table_header(
         }
         if (existing == TOML_NONE) {
             let int32 table = (*doc).make_table_with_state(1 as int32);
+            (*doc).set_location(table, src_line, src_col);
             (*doc).insert_key(cur, key, table);
             cur = table;
         } else if ((*doc).kind(existing) == TOML_TABLE) {
@@ -1771,6 +1858,7 @@ public result.Result<TomlDocument, TomlError> function parse_with_depth(
             st.pos = 3;
         }
     }
+    doc.set_location(doc.root(), 1 as int32, 1 as int32);
     var int32 current = doc.root();
     var list.List<string_owned> path = list.list_new<string_owned>(2);
     while (!st.failed) {
@@ -1780,6 +1868,8 @@ public result.Result<TomlDocument, TomlError> function parse_with_depth(
         }
         list.list_clear<string_owned>(&path);
         if (input[st.pos] == '[') {
+            let int32 header_line = st.line;
+            let int32 header_col = st.col;
             var bool is_array_table = false;
             if (st.pos + 1 < st.len && input[st.pos + 1] == '[') {
                 is_array_table = true;
@@ -1811,7 +1901,8 @@ public result.Result<TomlDocument, TomlError> function parse_with_depth(
             if (st.failed) {
                 break;
             }
-            let int32 opened = open_table_header(&doc, &path, is_array_table, &st);
+            let int32 opened = open_table_header(
+                &doc, &path, is_array_table, &st, header_line, header_col);
             if (st.failed) {
                 break;
             }
@@ -2090,3 +2181,729 @@ public result.Result<string_owned, TomlError> function try_stringify(borrow mut 
 }
 
 
+// ---------------------------------------------------------------------------
+// Typed configuration access and diagnostics
+// ---------------------------------------------------------------------------
+//
+// These helpers are schema-agnostic. They add composable typed lookup and
+// diagnostic primitives to the existing node-pool document model; schema rules
+// (required fields, allowed keys, value ranges) stay in the consumer.
+
+string_owned function indexed_path(string prefix, int index) {
+    var sb = string_builder.new();
+    string_builder.append(sb, prefix);
+    string_builder.append(sb, "[");
+    string_builder.append(sb, string.from_int(index));
+    string_builder.append(sb, "]");
+    return string_builder.build(sb);
+}
+
+// Human-readable TOML kind name, or "missing"/"invalid" for invalid handles.
+public string function kind_name(int32 kind) {
+    if (kind == TOML_STRING) { return "string"; }
+    if (kind == TOML_INTEGER) { return "integer"; }
+    if (kind == TOML_FLOAT) { return "float"; }
+    if (kind == TOML_BOOL) { return "boolean"; }
+    if (kind == TOML_DATETIME) { return "datetime"; }
+    if (kind == TOML_LOCAL_DATETIME) { return "local_datetime"; }
+    if (kind == TOML_LOCAL_DATE) { return "local_date"; }
+    if (kind == TOML_LOCAL_TIME) { return "local_time"; }
+    if (kind == TOML_ARRAY) { return "array"; }
+    if (kind == TOML_TABLE) { return "table"; }
+    if (kind == TOML_NONE) { return "missing"; }
+    return "invalid";
+}
+
+// Human-readable diagnostic category name.
+public string function diagnostic_code_name(int32 code) {
+    if (code == TOML_DIAG_MISSING) { return "missing_key"; }
+    if (code == TOML_DIAG_TYPE) { return "type_mismatch"; }
+    if (code == TOML_DIAG_STRUCTURE) { return "invalid_structure"; }
+    if (code == TOML_DIAG_UNEXPECTED) { return "unexpected_key"; }
+    if (code == TOML_DIAG_VALUE) { return "invalid_value"; }
+    return "unknown";
+}
+
+string function node_kind_name(borrow mut ptr TomlDocument doc, int32 id) {
+    if (id == TOML_NONE) {
+        return "missing";
+    }
+    let int32 k = (*doc).kind(id);
+    if (k == TOML_ARRAY && (*doc).is_aot(id)) {
+        return "array of tables";
+    }
+    return kind_name(k);
+}
+
+TomlDiagnostic function make_diagnostic(
+    int32 code,
+    string path,
+    int32 line,
+    int32 column,
+    string expected,
+    string actual,
+    string message
+) {
+    return TomlDiagnostic {
+        code: code,
+        path: "" + path,
+        line: line,
+        column: column,
+        expected: "" + expected,
+        actual: "" + actual,
+        message: "" + message
+    };
+}
+
+TomlDiagnostic function diagnostic_for_node(
+    borrow mut ptr TomlDocument doc,
+    int32 code,
+    int32 node_id,
+    string path,
+    string expected,
+    string actual,
+    string message
+) {
+    var int32 line = 0 as int32;
+    var int32 column = 0 as int32;
+    if (node_id != TOML_NONE) {
+        line = (*doc).line_of(node_id);
+        column = (*doc).column_of(node_id);
+    }
+    return make_diagnostic(code, path, line, column, expected, actual, message);
+}
+
+TomlDiagnostic function type_diagnostic(
+    borrow mut ptr TomlDocument doc,
+    int32 node_id,
+    string path,
+    string expected
+) {
+    let string actual = node_kind_name(doc, node_id);
+    return diagnostic_for_node(
+        doc,
+        TOML_DIAG_TYPE,
+        node_id,
+        path,
+        expected,
+        actual,
+        "expected " + expected + ", found " + actual
+    );
+}
+
+TomlDiagnostic function missing_diagnostic(
+    borrow mut ptr TomlDocument doc,
+    int32 parent_id,
+    string path,
+    string expected
+) {
+    return diagnostic_for_node(
+        doc,
+        TOML_DIAG_MISSING,
+        parent_id,
+        path,
+        expected,
+        "missing",
+        "missing required key"
+    );
+}
+
+TomlLookup<int32> function lookup_key_node(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let int32 parent_node = (*parent).node;
+    if (!(*doc).is_table(parent_node)) {
+        let string actual = node_kind_name(doc, parent_node);
+        return TomlLookup<int32>.Invalid(diagnostic_for_node(
+            doc,
+            TOML_DIAG_STRUCTURE,
+            parent_node,
+            (*parent).path,
+            "table",
+            actual,
+            "expected a table before looking up a key, found " + actual
+        ));
+    }
+    let int32 child = (*doc).find_key(parent_node, key);
+    if (child == TOML_NONE) {
+        return TomlLookup<int32>.Missing;
+    }
+    return TomlLookup<int32>.Found(child);
+}
+
+// Creates a section rooted at the document's root table. Child sections append
+// TOML-quoted path segments so diagnostics identify the full key path.
+public TomlSection function root_section(borrow mut ptr TomlDocument doc) {
+    return TomlSection {
+        node: (*doc).root(),
+        path: "" + ""
+    };
+}
+
+// Creates a section for a known node handle. Callers are responsible for
+// supplying the diagnostic path and for keeping `doc` alive.
+public TomlSection function section(int32 node_id, string path) {
+    return TomlSection {
+        node: node_id,
+        path: "" + path
+    };
+}
+
+// ----- optional typed lookups (Missing vs Invalid vs Found) ----------------
+
+public TomlLookup<string> function optional_string(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let string_owned path = extended_prefix((*parent).path, key);
+    let TomlLookup<int32> found = lookup_key_node(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(int32 node_id): {
+            if (!(*doc).is_string(node_id)) {
+                return TomlLookup<string>.Invalid(type_diagnostic(doc, node_id, path, "string"));
+            }
+            return TomlLookup<string>.Found((*doc).as_string(node_id));
+        }
+        case TomlLookup.Missing: {
+            return TomlLookup<string>.Missing;
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): {
+            return TomlLookup<string>.Invalid(diagnostic);
+        }
+    }
+}
+
+public TomlLookup<int64> function optional_integer(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let string_owned path = extended_prefix((*parent).path, key);
+    let TomlLookup<int32> found = lookup_key_node(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(int32 node_id): {
+            if (!(*doc).is_integer(node_id)) {
+                return TomlLookup<int64>.Invalid(type_diagnostic(doc, node_id, path, "integer"));
+            }
+            return TomlLookup<int64>.Found((*doc).as_integer(node_id));
+        }
+        case TomlLookup.Missing: {
+            return TomlLookup<int64>.Missing;
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): {
+            return TomlLookup<int64>.Invalid(diagnostic);
+        }
+    }
+}
+
+public TomlLookup<double> function optional_float(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let string_owned path = extended_prefix((*parent).path, key);
+    let TomlLookup<int32> found = lookup_key_node(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(int32 node_id): {
+            if (!(*doc).is_float(node_id)) {
+                return TomlLookup<double>.Invalid(type_diagnostic(doc, node_id, path, "float"));
+            }
+            return TomlLookup<double>.Found((*doc).as_float(node_id));
+        }
+        case TomlLookup.Missing: {
+            return TomlLookup<double>.Missing;
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): {
+            return TomlLookup<double>.Invalid(diagnostic);
+        }
+    }
+}
+
+public TomlLookup<bool> function optional_bool(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let string_owned path = extended_prefix((*parent).path, key);
+    let TomlLookup<int32> found = lookup_key_node(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(int32 node_id): {
+            if (!(*doc).is_bool(node_id)) {
+                return TomlLookup<bool>.Invalid(type_diagnostic(doc, node_id, path, "boolean"));
+            }
+            return TomlLookup<bool>.Found((*doc).as_bool(node_id));
+        }
+        case TomlLookup.Missing: {
+            return TomlLookup<bool>.Missing;
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): {
+            return TomlLookup<bool>.Invalid(diagnostic);
+        }
+    }
+}
+
+public TomlLookup<TomlDateTime> function optional_datetime(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let string_owned path = extended_prefix((*parent).path, key);
+    let TomlLookup<int32> found = lookup_key_node(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(int32 node_id): {
+            if (!(*doc).is_datetime(node_id)) {
+                return TomlLookup<TomlDateTime>.Invalid(
+                    type_diagnostic(doc, node_id, path, "date/time"));
+            }
+            return TomlLookup<TomlDateTime>.Found((*doc).as_datetime(node_id));
+        }
+        case TomlLookup.Missing: {
+            return TomlLookup<TomlDateTime>.Missing;
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): {
+            return TomlLookup<TomlDateTime>.Invalid(diagnostic);
+        }
+    }
+}
+
+public TomlLookup<TomlSection> function optional_array(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let string_owned path = extended_prefix((*parent).path, key);
+    let TomlLookup<int32> found = lookup_key_node(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(int32 node_id): {
+            if (!(*doc).is_array(node_id)) {
+                return TomlLookup<TomlSection>.Invalid(
+                    type_diagnostic(doc, node_id, path, "array"));
+            }
+            return TomlLookup<TomlSection>.Found(TomlSection {
+                node: node_id,
+                path: "" + path
+            });
+        }
+        case TomlLookup.Missing: {
+            return TomlLookup<TomlSection>.Missing;
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): {
+            return TomlLookup<TomlSection>.Invalid(diagnostic);
+        }
+    }
+}
+
+public TomlLookup<TomlSection> function optional_array_of_tables(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let string_owned path = extended_prefix((*parent).path, key);
+    let TomlLookup<int32> found = lookup_key_node(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(int32 node_id): {
+            if (!(*doc).is_array(node_id) || !(*doc).is_aot(node_id)) {
+                return TomlLookup<TomlSection>.Invalid(
+                    type_diagnostic(doc, node_id, path, "array of tables"));
+            }
+            return TomlLookup<TomlSection>.Found(TomlSection {
+                node: node_id,
+                path: "" + path
+            });
+        }
+        case TomlLookup.Missing: {
+            return TomlLookup<TomlSection>.Missing;
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): {
+            return TomlLookup<TomlSection>.Invalid(diagnostic);
+        }
+    }
+}
+
+public TomlLookup<TomlSection> function optional_table(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let string_owned path = extended_prefix((*parent).path, key);
+    let TomlLookup<int32> found = lookup_key_node(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(int32 node_id): {
+            if (!(*doc).is_table(node_id)) {
+                return TomlLookup<TomlSection>.Invalid(
+                    type_diagnostic(doc, node_id, path, "table"));
+            }
+            return TomlLookup<TomlSection>.Found(TomlSection {
+                node: node_id,
+                path: "" + path
+            });
+        }
+        case TomlLookup.Missing: {
+            return TomlLookup<TomlSection>.Missing;
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): {
+            return TomlLookup<TomlSection>.Invalid(diagnostic);
+        }
+    }
+}
+
+// ----- required typed lookups (Result with a structured diagnostic) -------
+
+public result.Result<string, TomlDiagnostic> function require_string(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let TomlLookup<string> found = optional_string(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(string value): { return result.ok(value); }
+        case TomlLookup.Missing: {
+            let string_owned path = extended_prefix((*parent).path, key);
+            return result.err(missing_diagnostic(doc, (*parent).node, path, "string"));
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): { return result.err(diagnostic); }
+    }
+}
+
+public result.Result<int64, TomlDiagnostic> function require_integer(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let TomlLookup<int64> found = optional_integer(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(int64 value): { return result.ok(value); }
+        case TomlLookup.Missing: {
+            let string_owned path = extended_prefix((*parent).path, key);
+            return result.err(missing_diagnostic(doc, (*parent).node, path, "integer"));
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): { return result.err(diagnostic); }
+    }
+}
+
+public result.Result<double, TomlDiagnostic> function require_float(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let TomlLookup<double> found = optional_float(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(double value): { return result.ok(value); }
+        case TomlLookup.Missing: {
+            let string_owned path = extended_prefix((*parent).path, key);
+            return result.err(missing_diagnostic(doc, (*parent).node, path, "float"));
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): { return result.err(diagnostic); }
+    }
+}
+
+public result.Result<bool, TomlDiagnostic> function require_bool(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let TomlLookup<bool> found = optional_bool(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(bool value): { return result.ok(value); }
+        case TomlLookup.Missing: {
+            let string_owned path = extended_prefix((*parent).path, key);
+            return result.err(missing_diagnostic(doc, (*parent).node, path, "boolean"));
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): { return result.err(diagnostic); }
+    }
+}
+
+public result.Result<TomlDateTime, TomlDiagnostic> function require_datetime(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let TomlLookup<TomlDateTime> found = optional_datetime(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(TomlDateTime value): { return result.ok(value); }
+        case TomlLookup.Missing: {
+            let string_owned path = extended_prefix((*parent).path, key);
+            return result.err(missing_diagnostic(doc, (*parent).node, path, "date/time"));
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): { return result.err(diagnostic); }
+    }
+}
+
+public result.Result<TomlSection, TomlDiagnostic> function require_array(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let TomlLookup<TomlSection> found = optional_array(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(TomlSection section_value): { return result.ok(section_value); }
+        case TomlLookup.Missing: {
+            let string_owned path = extended_prefix((*parent).path, key);
+            return result.err(missing_diagnostic(doc, (*parent).node, path, "array"));
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): { return result.err(diagnostic); }
+    }
+}
+
+public result.Result<TomlSection, TomlDiagnostic> function require_array_of_tables(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let TomlLookup<TomlSection> found = optional_array_of_tables(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(TomlSection section_value): { return result.ok(section_value); }
+        case TomlLookup.Missing: {
+            let string_owned path = extended_prefix((*parent).path, key);
+            return result.err(missing_diagnostic(doc, (*parent).node, path, "array of tables"));
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): { return result.err(diagnostic); }
+    }
+}
+
+public result.Result<TomlSection, TomlDiagnostic> function require_table(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection parent,
+    string key
+) {
+    let TomlLookup<TomlSection> found = optional_table(doc, parent, key);
+    switch (found) {
+        case TomlLookup.Found(TomlSection section_value): { return result.ok(section_value); }
+        case TomlLookup.Missing: {
+            let string_owned path = extended_prefix((*parent).path, key);
+            return result.err(missing_diagnostic(doc, (*parent).node, path, "table"));
+        }
+        case TomlLookup.Invalid(TomlDiagnostic diagnostic): { return result.err(diagnostic); }
+    }
+}
+
+// ----- array and array-of-table traversal ----------------------------------
+
+// Returns the array element at `index` as a section with path `arr[index]`.
+public result.Result<TomlSection, TomlDiagnostic> function element_section(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection array_section,
+    int index
+) {
+    let int32 array_node = (*array_section).node;
+    if (!(*doc).is_array(array_node)) {
+        let string actual = node_kind_name(doc, array_node);
+        return result.err(diagnostic_for_node(
+            doc,
+            TOML_DIAG_STRUCTURE,
+            array_node,
+            (*array_section).path,
+            "array",
+            actual,
+            "expected an array, found " + actual
+        ));
+    }
+    let int32 count = (*doc).len(array_node);
+    let string_owned path = indexed_path((*array_section).path, index);
+    if (index < 0 || index >= (count as int)) {
+        return result.err(diagnostic_for_node(
+            doc,
+            TOML_DIAG_STRUCTURE,
+            array_node,
+            path,
+            "array element",
+            "missing",
+            "array index " + string.from_int(index) + " is out of bounds for length " +
+                string.from_int(count as int)
+        ));
+    }
+    let int32 child = (*doc).at(array_node, index as int32);
+    if (child == TOML_NONE) {
+        return result.err(diagnostic_for_node(
+            doc,
+            TOML_DIAG_STRUCTURE,
+            array_node,
+            path,
+            "array element",
+            "missing",
+            "array element is not reachable"
+        ));
+    }
+    return result.ok(TomlSection {
+        node: child,
+        path: path
+    });
+}
+
+// Returns an array element that must be a table. This is the traversal
+// primitive for `[[array_of_tables]]` entries.
+public result.Result<TomlSection, TomlDiagnostic> function element_table(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection array_section,
+    int index
+) {
+    let result.Result<TomlSection, TomlDiagnostic> element =
+        element_section(doc, array_section, index);
+    switch (element) {
+        case Result.Ok(TomlSection child): {
+            if (!(*doc).is_table(child.node)) {
+                return result.err(type_diagnostic(doc, child.node, child.path, "table"));
+            }
+            return result.ok(child);
+        }
+        case Result.Err(TomlDiagnostic diagnostic): { return result.err(diagnostic); }
+    }
+}
+
+// ----- typed value access on an existing section ---------------------------
+
+public result.Result<string, TomlDiagnostic> function value_string(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection section_value
+) {
+    let int32 node_id = (*section_value).node;
+    if (!(*doc).is_string(node_id)) {
+        return result.err(type_diagnostic(doc, node_id, (*section_value).path, "string"));
+    }
+    return result.ok((*doc).as_string(node_id));
+}
+
+public result.Result<int64, TomlDiagnostic> function value_integer(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection section_value
+) {
+    let int32 node_id = (*section_value).node;
+    if (!(*doc).is_integer(node_id)) {
+        return result.err(type_diagnostic(doc, node_id, (*section_value).path, "integer"));
+    }
+    return result.ok((*doc).as_integer(node_id));
+}
+
+public result.Result<double, TomlDiagnostic> function value_float(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection section_value
+) {
+    let int32 node_id = (*section_value).node;
+    if (!(*doc).is_float(node_id)) {
+        return result.err(type_diagnostic(doc, node_id, (*section_value).path, "float"));
+    }
+    return result.ok((*doc).as_float(node_id));
+}
+
+public result.Result<bool, TomlDiagnostic> function value_bool(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection section_value
+) {
+    let int32 node_id = (*section_value).node;
+    if (!(*doc).is_bool(node_id)) {
+        return result.err(type_diagnostic(doc, node_id, (*section_value).path, "boolean"));
+    }
+    return result.ok((*doc).as_bool(node_id));
+}
+
+public result.Result<TomlDateTime, TomlDiagnostic> function value_datetime(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection section_value
+) {
+    let int32 node_id = (*section_value).node;
+    if (!(*doc).is_datetime(node_id)) {
+        return result.err(type_diagnostic(doc, node_id, (*section_value).path, "date/time"));
+    }
+    return result.ok((*doc).as_datetime(node_id));
+}
+
+// ----- strict key validation and value diagnostics -------------------------
+
+// Checks that every key in `section` appears in `allowed`. Returns Ok(true)
+// when the table contains no unexpected key, or Err with an unexpected-key
+// diagnostic for the first offending key in insertion order.
+public result.Result<bool, TomlDiagnostic> function validate_allowed_keys(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection section_value,
+    borrow ptr list.List<string_owned> allowed
+) {
+    let int32 table_node = (*section_value).node;
+    if (!(*doc).is_table(table_node)) {
+        let string actual = node_kind_name(doc, table_node);
+        return result.err(diagnostic_for_node(
+            doc,
+            TOML_DIAG_STRUCTURE,
+            table_node,
+            (*section_value).path,
+            "table",
+            actual,
+            "expected a table for strict key validation, found " + actual
+        ));
+    }
+    var int32 cur = (*doc).first_child_of(table_node);
+    while (cur != TOML_NONE) {
+        let string key = (*doc).entry_key(cur);
+        var bool known = false;
+        var int i = 0;
+        while (i < list.list_len<string_owned>(allowed)) {
+            if (string.at(allowed, i) == key) {
+                known = true;
+                break;
+            }
+            i = i + 1;
+        }
+        if (!known) {
+            let string_owned path = extended_prefix((*section_value).path, key);
+            let string actual = node_kind_name(doc, cur);
+            return result.err(diagnostic_for_node(
+                doc,
+                TOML_DIAG_UNEXPECTED,
+                cur,
+                path,
+                "one of the allowed keys",
+                actual,
+                "unexpected key"
+            ));
+        }
+        cur = (*doc).next_sibling_of(cur);
+    }
+    return result.ok(true);
+}
+
+// Builds an invalid-value diagnostic for a semantic range or format check
+// performed by the consumer. Path, line and column come from `section_value`.
+public TomlDiagnostic function value_error(
+    borrow mut ptr TomlDocument doc,
+    borrow ptr TomlSection section_value,
+    string message
+) {
+    let int32 node_id = (*section_value).node;
+    let string actual = node_kind_name(doc, node_id);
+    return diagnostic_for_node(
+        doc,
+        TOML_DIAG_VALUE,
+        node_id,
+        (*section_value).path,
+        "",
+        actual,
+        message
+    );
+}
+
+// Formats a diagnostic as `path:line:column: message` plus expected/actual
+// type context when present. Useful for CLI and build-tool reporting.
+public string_owned function format_diagnostic(borrow ptr TomlDiagnostic diagnostic) {
+    var sb = string_builder.new();
+    if ((*diagnostic).path.length > 0) {
+        string_builder.append(sb, (*diagnostic).path);
+    } else {
+        string_builder.append(sb, "<root>");
+    }
+    string_builder.append(sb, ":");
+    string_builder.append(sb, string.from_int((*diagnostic).line as int));
+    string_builder.append(sb, ":");
+    string_builder.append(sb, string.from_int((*diagnostic).column as int));
+    string_builder.append(sb, ": ");
+    string_builder.append(sb, (*diagnostic).message);
+    if ((*diagnostic).expected.length > 0) {
+        string_builder.append(sb, " (expected ");
+        string_builder.append(sb, (*diagnostic).expected);
+        string_builder.append(sb, ", found ");
+        string_builder.append(sb, (*diagnostic).actual);
+        string_builder.append(sb, ")");
+    }
+    return string_builder.build(sb);
+}
