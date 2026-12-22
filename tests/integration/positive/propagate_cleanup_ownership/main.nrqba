@@ -1,0 +1,54 @@
+import result;
+
+// A propagated failure is a return from the enclosing function. Every live
+// defer, automatic cleanup and user destructor in every enclosing scope runs in
+// LIFO order, and owned text and arrays return to a zero live count.
+
+struct Marker {
+    int id;
+}
+
+impl Drop for Marker {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+result.Result<int, string> function leaf(int value) {
+    if (value < 0) {
+        return result.err("stopped");
+    }
+    return result.ok(value * 4);
+}
+
+result.Result<int, string> function frame(int value) {
+    let Marker outer = Marker { id: 1 };
+    defer print(10);
+    defer print(11);
+    var text = file.read_text_owned("tests/integration/positive/file_owned_annotation/data.txt");
+    defer file.free_text(text);
+    var values = memory.owned_array<int>(3);
+    values[0] = 7;
+    {
+        let Marker inner = Marker { id: 2 };
+        defer print(12);
+        let int scaled = propagate leaf(value);
+        print(scaled);
+        return result.ok(scaled + values[0]);
+    }
+}
+
+int function main() {
+    var good = frame(3);
+    print(good.unwrap());
+    print(file.text_live_count());
+    print(memory.array_live_count());
+
+    var bad = frame(-1);
+    if (bad.is_err()) {
+        print(bad.unwrap_err());
+    }
+    print(file.text_live_count());
+    print(memory.array_live_count());
+    return 0;
+}
