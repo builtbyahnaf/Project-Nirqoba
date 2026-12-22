@@ -89,14 +89,19 @@ char* nrq_string_slice(const char* text, int64_t start, int64_t end) {
 }
 
 char* nrq_string_from_int(int64_t value) {
-    char digits[32];
-    const int written = std::snprintf(digits, sizeof(digits), "%lld",
-                                      static_cast<long long>(value));
-    if (written < 0) return own_copy("", 0);
-    const size_t chars = static_cast<size_t>(written) < sizeof(digits)
-                             ? static_cast<size_t>(written)
-                             : sizeof(digits) - 1;
-    return own_copy(digits, chars);
+    char digits[24];
+    size_t first = sizeof(digits);
+    const bool negative = value < 0;
+    // Compute the magnitude in uint64_t so INT64_MIN cannot overflow.
+    uint64_t magnitude = negative
+                             ? static_cast<uint64_t>(-(value + 1)) + 1
+                             : static_cast<uint64_t>(value);
+    do {
+        digits[--first] = static_cast<char>('0' + magnitude % 10);
+        magnitude /= 10;
+    } while (magnitude != 0);
+    if (negative) digits[--first] = '-';
+    return own_copy(digits + first, sizeof(digits) - first);
 }
 
 char* nrq_string_from_float(double value) {
