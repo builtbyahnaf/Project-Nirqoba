@@ -2206,6 +2206,59 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
   return resolve_aggregate_type(method.return_type());
 }
 
+bool TypeChecker::try_check_impl_method_call(CallExpr& call,
+                                             const Type& receiver_type,
+                                             const std::string& target,
+                                             const std::string& method_name,
+                                             Type& result) {
+  if (!expected_value_type_.is_valid()) return false;
+  // The impls that provide this method with the destination's return type are
+  // gathered in a stable order. Exactly one selects the method; two or more mean
+  // the destination type does not say which impl the call means, and the
+  // diagnostic names them instead of picking whichever happened to be visited
+  // first from the unordered impl table.
+  vector<std::pair<string, const FunctionDecl*>> matching_impl_methods;
+  for (const auto& entry : impls_) {
+    if (entry.second.target_name != target) continue;
+    const InterfaceInfo* iface = find_interface(entry.second.interface_name);
+    if (iface == nullptr) continue;
+    const auto method_it = iface->method_index.find(method_name);
+    if (method_it == iface->method_index.end()) continue;
+    const FunctionDecl& signature = *iface->methods[method_it->second];
+    if (resolve_aggregate_type(signature.return_type()) != expected_value_type_)
+      continue;
+    const auto concrete = entry.second.methods.find(method_name);
+    if (concrete == entry.second.methods.end()) continue;
+    matching_impl_methods.emplace_back(entry.second.interface_name,
+                                       concrete->second);
+  }
+  sort(matching_impl_methods.begin(), matching_impl_methods.end(),
+       [](const auto& left, const auto& right) {
+         return left.first < right.first;
+       });
+  if (matching_impl_methods.empty()) return false;
+  if (matching_impl_methods.size() == 1) {
+    result = check_method_call(call, receiver_type,
+                               *matching_impl_methods.front().second);
+    return true;
+  }
+  string names;
+  for (const auto& entry : matching_impl_methods) {
+    if (!names.empty()) names += ", ";
+    names += "'" + entry.first + "'";
+  }
+  diagnostics_.error(
+      diag::kTypeMismatch, call.location(),
+      "call to '" + method_name + "' on '" + target + "' is ambiguous: " +
+          to_string(matching_impl_methods.size()) + " impls (" + names +
+          ") provide it with return type '" + expected_value_type_.to_string() +
+          "'; no rule chooses between them");
+  for (const ExprPtr& argument : call.arguments())
+    check_expression(const_cast<Expr&>(*argument));
+  result = Type::error();
+  return true;
+}
+
 bool TypeChecker::check(Program& program) {
   functions_.clear();
   structs_.clear();
@@ -2235,6 +2288,7 @@ bool TypeChecker::check(Program& program) {
   module_suppressed_names_.clear();
   destructors_.clear();
   generic_functions_.clear();
+  generic_function_overloads_.clear();
   generic_instances_.clear();
   pending_generic_functions_.clear();
   instantiation_depth_ = 0;
@@ -2437,7 +2491,12 @@ bool TypeChecker::check(Program& program) {
         sig.parameter_effects[i] |= BorrowEffectEscape;
     }
 
-    if (!functions_.emplace(function->name(), move(sig)).second) {
+    if (generic_functions_.count(function->name()) != 0) {
+      diagnostics_.error(
+          diag::kDuplicateFunction, function->location(),
+          "function '" + function->name() +
+              "' conflicts with an existing generic function of the same name");
+    } else if (!functions_.emplace(function->name(), move(sig)).second) {
       diagnostics_.error(diag::kDuplicateFunction, function->location(),
                          "function '" + function->name() + "' is already defined");
     }
@@ -2589,6 +2648,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   classes_.clear();
   async_functions_.clear();
   generic_functions_.clear();
+  generic_function_overloads_.clear();
   generic_instances_.clear();
   pending_generic_functions_.clear();
   instantiation_depth_ = 0;
@@ -2921,7 +2981,13 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
 
       // Every module is reachable by its qualified name, including the entry
       // module, so `import app; app.helper()` keeps working.
-      if (!functions_.emplace(qualified, sig).second) {
+      if (generic_functions_.count(qualified) != 0 ||
+          (is_entry && generic_functions_.count(function->name()) != 0)) {
+        diagnostics_.error(
+            diag::kDuplicateFunction, function->location(),
+            "function '" + function->name() +
+                "' conflicts with an existing generic function of the same name");
+      } else if (!functions_.emplace(qualified, sig).second) {
         diagnostics_.error(diag::kDuplicateFunction, function->location(),
                            "function '" + function->name() +
                                "' is already defined in module '" + unit->name + "'");
@@ -2964,6 +3030,43 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
             diagnostics_.error(diag::kImportConflict, imp->location(),
                                "import of '" + qualified + "' conflicts with an existing '" +
                                    imp->item_name() + "'");
+          }
+          continue;
+        }
+        auto gf = generic_functions_.find(qualified);
+        if (gf != generic_functions_.end()) {
+          // A selective import brings every public overload of the template
+          // under its bare name. Private overloads are left behind; importing
+          // only private entries is rejected the same way a function import is.
+          vector<GenericFunctionInfo> exported;
+          if (gf->second.visibility == Visibility::Public)
+            exported.push_back(gf->second);
+          auto overloads = generic_function_overloads_.find(qualified);
+          if (overloads != generic_function_overloads_.end())
+            for (const GenericFunctionInfo& info : overloads->second)
+              if (info.visibility == Visibility::Public)
+                exported.push_back(info);
+          if (exported.empty()) {
+            diagnostics_.error(diag::kPrivateAccessViolation, imp->location(),
+                               "cannot import private generic function '" +
+                                   qualified + "'");
+            continue;
+          }
+          auto inserted =
+              generic_functions_.emplace(imp->item_name(), exported.front());
+          if (!inserted.second &&
+              inserted.first->second.symbol != exported.front().symbol) {
+            diagnostics_.error(diag::kImportConflict, imp->location(),
+                               "import of '" + qualified +
+                                   "' conflicts with an existing '" +
+                                   imp->item_name() + "'");
+            continue;
+          }
+          if (inserted.second && exported.size() > 1) {
+            auto& destination =
+                generic_function_overloads_[imp->item_name()];
+            for (size_t i = 1; i < exported.size(); ++i)
+              destination.push_back(exported[i]);
           }
           continue;
         }
@@ -11280,29 +11383,172 @@ bool TypeChecker::verify_declared_bounds(
   return satisfied;
 }
 
+// Two generic declarations are the same overload when their generic parameter
+// lists, declared constraints, run-time parameter shapes and return types agree
+// up to renaming of the generic parameters. The comparison substitutes unique
+// placeholders for each parameter so `identity<T>(T value)` and
+// `identity<U>(U value)` are recognized as the same template, while `T[N]` and
+// `T[M]` with a different shape stay distinct.
+static bool generic_declarations_equivalent(const FunctionDecl& a,
+                                            const FunctionDecl& b) {
+  if (a.type_parameters().size() != b.type_parameters().size() ||
+      a.value_parameters().size() != b.value_parameters().size() ||
+      a.parameters().size() != b.parameters().size()) {
+    return false;
+  }
+  vector<bool> order_a = a.generic_parameter_order();
+  vector<bool> order_b = b.generic_parameter_order();
+  if (order_a.empty()) order_a.assign(a.type_parameters().size(), false);
+  if (order_b.empty()) order_b.assign(b.type_parameters().size(), false);
+  if (order_a != order_b) return false;
+
+  TypeSubstitution types_a;
+  TypeSubstitution types_b;
+  for (size_t i = 0; i < a.type_parameters().size(); ++i) {
+    const string placeholder =
+        "__nirqoba_overload_type_parameter_" + to_string(i);
+    types_a.emplace(a.type_parameters()[i], Type::struct_type(placeholder));
+    types_b.emplace(b.type_parameters()[i], Type::struct_type(placeholder));
+  }
+  ValueSubstitution values_a;
+  ValueSubstitution values_b;
+  for (size_t i = 0; i < a.value_parameters().size(); ++i) {
+    const long long placeholder = 1000000000LL + static_cast<long long>(i);
+    values_a.emplace(a.value_parameters()[i].name, placeholder);
+    values_b.emplace(b.value_parameters()[i].name, placeholder);
+  }
+
+  const auto bounds_key = [](const FunctionDecl& declaration) {
+    vector<string> keys;
+    keys.reserve(declaration.bounds().size());
+    for (const TypeBound& bound : declaration.bounds()) {
+      const auto parameter =
+          find(declaration.type_parameters().begin(),
+               declaration.type_parameters().end(), bound.type_parameter);
+      if (parameter == declaration.type_parameters().end()) continue;
+      keys.push_back(to_string(parameter - declaration.type_parameters().begin()) +
+                     ":" + bound.trait_name);
+    }
+    sort(keys.begin(), keys.end());
+    return keys;
+  };
+  if (bounds_key(a) != bounds_key(b)) return false;
+
+  for (size_t i = 0; i < a.parameters().size(); ++i) {
+    const Parameter& left = a.parameters()[i];
+    const Parameter& right = b.parameters()[i];
+    if (left.borrowed != right.borrowed ||
+        left.mutable_borrow != right.mutable_borrow ||
+        left.shared != right.shared || left.out != right.out ||
+        left.resource_domain != right.resource_domain)
+      return false;
+    const Type left_type =
+        substitute_type_variables(left.type, types_a, values_a);
+    const Type right_type =
+        substitute_type_variables(right.type, types_b, values_b);
+    if (!(left_type == right_type)) return false;
+  }
+  const Type left_return =
+      substitute_type_variables(a.return_type(), types_a, values_a);
+  const Type right_return =
+      substitute_type_variables(b.return_type(), types_b, values_b);
+  return left_return == right_return;
+}
+
 const TypeChecker::GenericFunctionInfo* TypeChecker::find_generic_function(
     const string& name) const {
+  const auto all = find_generic_functions(name);
+  return all.empty() ? nullptr : all.front();
+}
+
+std::vector<const TypeChecker::GenericFunctionInfo*>
+TypeChecker::find_generic_functions(const string& name) const {
+  vector<const GenericFunctionInfo*> result;
   const string resolved = resolve_module_alias(name);
+  const auto has_key = [&](const string& key) {
+    if (generic_functions_.count(key) != 0) return true;
+    const auto overloads = generic_function_overloads_.find(key);
+    return overloads != generic_function_overloads_.end() &&
+           !overloads->second.empty();
+  };
+  const auto has_public_export = [&](const string& key) {
+    const auto primary = generic_functions_.find(key);
+    if (primary != generic_functions_.end() &&
+        primary->second.visibility == Visibility::Public)
+      return true;
+    const auto overloads = generic_function_overloads_.find(key);
+    if (overloads == generic_function_overloads_.end()) return false;
+    for (const GenericFunctionInfo& info : overloads->second)
+      if (info.visibility == Visibility::Public) return true;
+    return false;
+  };
+  const auto append_key = [&](const string& key, bool require_public) {
+    const auto primary = generic_functions_.find(key);
+    if (primary != generic_functions_.end() &&
+        (!require_public || primary->second.visibility == Visibility::Public))
+      result.push_back(&primary->second);
+    const auto overloads = generic_function_overloads_.find(key);
+    if (overloads == generic_function_overloads_.end()) return;
+    for (const GenericFunctionInfo& info : overloads->second)
+      if (!require_public || info.visibility == Visibility::Public)
+        result.push_back(&info);
+  };
+
   if (resolved.find('.') != string::npos) {
-    auto it = generic_functions_.find(resolved);
-    return it != generic_functions_.end() ? &it->second : nullptr;
+    append_key(resolved, false);
+    return result;
   }
   if (!current_module_.empty()) {
-    auto local = generic_functions_.find(current_module_ + "." + resolved);
-    if (local != generic_functions_.end()) return &local->second;
+    const string local = current_module_ + "." + resolved;
+    if (has_key(local)) {
+      append_key(local, false);
+      return result;
+    }
   }
-  if (is_selectively_imported(resolved)) {
-    auto selective = generic_functions_.find(resolved);
-    if (selective != generic_functions_.end()) return &selective->second;
+  if (is_selectively_imported(resolved) && has_key(resolved)) {
+    append_key(resolved, false);
+    return result;
   }
-  if (const auto* imported = find_imported_export(
-          generic_functions_, resolved, [](const GenericFunctionInfo& g) {
-            return g.visibility == Visibility::Public;
-          }, "generic function")) {
-    return imported;
+
+  // An unqualified name can be exported by several whole-module imports. Exactly
+  // one module provides the candidates; two or more are an import ambiguity, just
+  // as for a single function or type.
+  const auto imports = module_unqualified_imports_.find(current_module_);
+  if (imports != module_unqualified_imports_.end()) {
+    vector<string> matches;
+    for (const string& module : imports->second) {
+      const string key = module + "." + resolved;
+      if (!has_public_export(key)) continue;
+      if (find(matches.begin(), matches.end(), key) == matches.end())
+        matches.push_back(key);
+    }
+    if (matches.size() == 1) {
+      append_key(matches.front(), true);
+      return result;
+    }
+    if (matches.size() > 1) {
+      sort(matches.begin(), matches.end());
+      const string dedup_key =
+          current_module_ + "|generic function|" + resolved;
+      if (reported_import_ambiguities_.insert(dedup_key).second) {
+        string modules;
+        for (const string& key : matches) {
+          if (!modules.empty()) modules += ", ";
+          modules += "'" +
+                     key.substr(0, key.size() - resolved.size() - 1) + "'";
+        }
+        diagnostics_.error(
+            diag::kAmbiguousImport, SourceLocation{},
+            "ambiguous generic function '" + resolved +
+                "' is exported by multiple imported modules (" + modules +
+                "); qualify it as '" + matches.front() + "'");
+      }
+      return result;
+    }
   }
-  auto it = generic_functions_.find(resolved);
-  return it != generic_functions_.end() ? &it->second : nullptr;
+
+  if (has_key(resolved)) append_key(resolved, false);
+  return result;
 }
 
 bool TypeChecker::implements_interface(const std::string& interface_name,
@@ -11409,12 +11655,67 @@ void TypeChecker::register_generic_function(const FunctionDecl& function,
                        "with type arguments");
   }
 
-  const auto add = [&](const std::string& key) {
-    if (!generic_functions_.emplace(key, info).second) {
+  const string canonical_key =
+      module_name.empty() ? info.name : module_name + "." + info.name;
+  // A generic template and an ordinary function cannot share a name: an ordinary
+  // call always resolves to the declared function first, so the generic overload
+  // would be silently unreachable. Reject the collision where it is declared
+  // rather than leaving one of the two dead.
+  if (functions_.count(canonical_key) != 0 ||
+      (register_bare && functions_.count(info.name) != 0)) {
+    diagnostics_.error(
+        diag::kDuplicateFunction, function.location(),
+        "generic function '" + function.name() +
+            "' conflicts with an existing function of the same name");
+    return;
+  }
+  vector<const GenericFunctionInfo*> existing;
+  const auto primary = generic_functions_.find(canonical_key);
+  if (primary != generic_functions_.end())
+    existing.push_back(&primary->second);
+  const auto overloads = generic_function_overloads_.find(canonical_key);
+  if (overloads != generic_function_overloads_.end())
+    for (const GenericFunctionInfo& entry : overloads->second)
+      existing.push_back(&entry);
+  for (const GenericFunctionInfo* entry : existing) {
+    if (entry->declaration != nullptr &&
+        generic_declarations_equivalent(*entry->declaration, function)) {
       diagnostics_.error(diag::kDuplicateFunction, function.location(),
                          "generic function '" + function.name() +
                              "' is already defined");
+      return;
     }
+  }
+  if (!existing.empty()) {
+    const bool comptime_involved =
+        function.is_comptime() ||
+        any_of(existing.begin(), existing.end(),
+               [](const GenericFunctionInfo* entry) {
+                 return entry->declaration != nullptr &&
+                        entry->declaration->is_comptime();
+               });
+    if (comptime_involved) {
+      diagnostics_.error(
+          diag::kDuplicateFunction, function.location(),
+          "generic comptime function '" + function.name() +
+              "' cannot be overloaded");
+      return;
+    }
+    info.overload_index = existing.size();
+    info.symbol += "__ov" + to_string(info.overload_index);
+  }
+
+  // A runtime generic function may have several overloads under one name. The
+  // first declaration stays in `generic_functions_`, so single-template lookups
+  // and import ambiguity checks keep their one-entry-per-module view; later
+  // declarations are appended in source order. The module key and the entry
+  // unit's bare spelling receive the same declaration and overload index.
+  const auto add = [&](const std::string& key) {
+    if (generic_functions_.count(key) == 0) {
+      generic_functions_.emplace(key, info);
+      return;
+    }
+    generic_function_overloads_[key].push_back(info);
   };
   if (!module_name.empty()) add(module_name + "." + info.name);
   if (register_bare) add(info.name);
@@ -11900,9 +12201,354 @@ FunctionSignature TypeChecker::make_signature(const FunctionDecl& function,
   return signature;
 }
 
+bool TypeChecker::evaluate_generic_candidate(
+    const CallExpr& call, const GenericFunctionInfo& info,
+    const std::vector<Type>& argument_types, const Type& expected_result,
+    std::vector<Type>& type_arguments,
+    std::vector<long long>& value_arguments, bool& generic_ok,
+    bool& signature_ok, bool& bounds_ok, std::string& failure) {
+  type_arguments.clear();
+  value_arguments.clear();
+  generic_ok = false;
+  signature_ok = false;
+  bounds_ok = false;
+  failure.clear();
+  const FunctionDecl* declaration = info.declaration;
+  if (declaration == nullptr) {
+    failure = "its declaration is unavailable";
+    return false;
+  }
+  vector<bool> declared_order = info.generic_parameter_order;
+  if (declared_order.empty())
+    declared_order.assign(info.type_parameters.size(), false);
+  if (declared_order.size() !=
+      info.type_parameters.size() + info.value_parameters.size()) {
+    failure = "its generic parameter list is inconsistent";
+    return false;
+  }
+  const bool declared_has_values =
+      !info.value_parameters.empty() ||
+      find(declared_order.begin(), declared_order.end(), true) !=
+          declared_order.end();
+
+  vector<bool> provided_order = call.generic_argument_order();
+  if (provided_order.empty()) {
+    provided_order.assign(call.type_arguments().size(), false);
+    provided_order.insert(provided_order.end(),
+                          call.value_arguments().size(), true);
+  }
+  size_t provided_types = 0;
+  size_t provided_values = 0;
+  for (const bool is_value : provided_order)
+    (is_value ? provided_values : provided_types)++;
+  if (provided_order.size() !=
+          call.type_arguments().size() + call.value_arguments().size() ||
+      provided_types != call.type_arguments().size() ||
+      provided_values != call.value_arguments().size()) {
+    failure = "the call has a malformed generic argument list";
+    return false;
+  }
+  const bool call_has_values =
+      !call.value_arguments().empty() ||
+      find(provided_order.begin(), provided_order.end(), true) !=
+          provided_order.end();
+
+  if (declared_has_values || call_has_values) {
+    // A runtime value-generic template is never partially inferred: the call has
+    // to name every type and value parameter in the declared order.
+    if (provided_order.size() != declared_order.size()) {
+      const size_t type_count = info.type_parameters.size();
+      const size_t value_count = info.value_parameters.size();
+      failure = "it expects " + to_string(declared_order.size()) +
+                " generic argument" + (declared_order.size() == 1 ? "" : "s") +
+                " (" + to_string(type_count) + " type" +
+                (type_count == 1 ? "" : "s") + ", " + to_string(value_count) +
+                " compile-time value" + (value_count == 1 ? "" : "s") +
+                "), found " + to_string(provided_order.size());
+      return false;
+    }
+    for (size_t i = 0; i < declared_order.size(); ++i) {
+      if (provided_order[i] == declared_order[i]) continue;
+      failure = "generic argument " + to_string(i + 1) +
+                " has the wrong kind (expected " +
+                (declared_order[i] ? "compile-time value" : "type") + ")";
+      return false;
+    }
+    for (const Type& written : call.type_arguments()) {
+      const Type resolved = resolve_aggregate_type(written);
+      if (!resolved.is_valid()) {
+        failure = "a written type argument is not a known type";
+        return false;
+      }
+      if (resolved.is_void() || resolved.is_function() ||
+          resolved.is_c_function_pointer()) {
+        failure = "'" + resolved.to_string() +
+                  "' cannot be a type argument: an instance has to be able to "
+                  "store and return a value of it";
+        return false;
+      }
+      type_arguments.push_back(resolved);
+    }
+    for (size_t i = 0; i < call.value_arguments().size(); ++i) {
+      const Expr& value_expr = *call.value_arguments()[i];
+      const string parameter_name =
+          i < info.value_parameters.size() ? info.value_parameters[i].name : "?";
+      FoldedConstant folded;
+      string eval_error;
+      if (!eval_comptime_expression(value_expr, Type::int_type(), folded,
+                                    eval_error) ||
+          folded.kind != FoldedConstant::Kind::Int) {
+        failure = "compile-time value argument for '" + parameter_name +
+                  "' must be an integer constant" +
+                  (eval_error.empty() ? "" : ": " + eval_error);
+        return false;
+      }
+      if (folded.int_value < 0) {
+        failure = "compile-time value argument for '" + parameter_name +
+                  "' must be non-negative, found " +
+                  to_string(folded.int_value);
+        return false;
+      }
+      value_arguments.push_back(folded.int_value);
+    }
+  } else if (!call.type_arguments().empty()) {
+    if (call.type_arguments().size() != info.type_parameters.size()) {
+      failure = "it expects " + to_string(info.type_parameters.size()) +
+                " type argument" +
+                (info.type_parameters.size() == 1 ? "" : "s") + ", found " +
+                to_string(call.type_arguments().size());
+      return false;
+    }
+    for (const Type& written : call.type_arguments()) {
+      const Type resolved = resolve_aggregate_type(written);
+      if (!resolved.is_valid()) {
+        failure = "a written type argument is not a known type";
+        return false;
+      }
+      if (resolved.is_void() || resolved.is_function() ||
+          resolved.is_c_function_pointer()) {
+        failure = "'" + resolved.to_string() +
+                  "' cannot be a type argument: an instance has to be able to "
+                  "store and return a value of it";
+        return false;
+      }
+      type_arguments.push_back(resolved);
+    }
+  } else {
+    const unordered_set<string> parameter_set(info.type_parameters.begin(),
+                                               info.type_parameters.end());
+    unordered_map<string, Type> inferred;
+    const size_t declared_count = declaration->parameters().size();
+    const size_t argument_count = min(argument_types.size(), declared_count);
+    for (size_t i = 0; i < argument_count; ++i) {
+      GenericInferenceConflict conflict;
+      const Type& pattern = declaration->parameters()[i].type;
+      if (!unify_generic_type_impl(pattern, argument_types[i], parameter_set,
+                                   inferred, &conflict)) {
+        if (!conflict.parameter.empty()) {
+          failure = "cannot infer type argument for '" + conflict.parameter +
+                    "': it would have to be both '" +
+                    conflict.first.to_string() + "' and '" +
+                    conflict.second.to_string() + "'";
+        } else {
+          failure = "cannot infer its type arguments from argument " +
+                    to_string(i + 1) + " of type '" +
+                    argument_types[i].to_string() + "'";
+        }
+        return false;
+      }
+    }
+    bool unresolved = false;
+    for (const string& parameter : info.type_parameters)
+      if (inferred.count(parameter) == 0) unresolved = true;
+    if (unresolved && declaration->return_type().is_valid() &&
+        !declaration->return_type().is_void() && expected_result.is_valid() &&
+        !expected_result.is_void()) {
+      GenericInferenceConflict conflict;
+      if (!unify_generic_type_impl(declaration->return_type(), expected_result,
+                                   parameter_set, inferred, &conflict)) {
+        if (!conflict.parameter.empty()) {
+          failure = "cannot infer type argument for '" + conflict.parameter +
+                    "': the arguments require '" +
+                    conflict.first.to_string() +
+                    "' but the expected result requires '" +
+                    conflict.second.to_string() + "'";
+          return false;
+        }
+      }
+    }
+    for (const string& parameter : info.type_parameters) {
+      if (inferred.count(parameter) != 0) continue;
+      failure = "cannot infer type argument '" + parameter + "'";
+      return false;
+    }
+    for (const string& parameter : info.type_parameters) {
+      const Type inferred_type = inferred[parameter];
+      if (inferred_type.is_void() || inferred_type.is_function() ||
+          inferred_type.is_c_function_pointer()) {
+        failure = "'" + inferred_type.to_string() +
+                  "' cannot be a type argument: an instance has to be able to "
+                  "store and return a value of it";
+        return false;
+      }
+      type_arguments.push_back(inferred_type);
+    }
+  }
+  generic_ok = true;
+
+  bounds_ok = verify_declared_bounds("generic function", info.name,
+                                     info.type_parameters, info.bounds,
+                                     type_arguments, call.location(),
+                                     /*report=*/false);
+  if (!bounds_ok) failure = "the type arguments do not satisfy its 'where' constraints";
+
+  if (argument_types.size() != declaration->parameters().size()) {
+    failure = "it expects " + to_string(declaration->parameters().size()) +
+              " argument" +
+              (declaration->parameters().size() == 1 ? "" : "s") + ", found " +
+              to_string(argument_types.size());
+    return false;
+  }
+  TypeSubstitution type_substitution;
+  for (size_t i = 0; i < info.type_parameters.size(); ++i)
+    type_substitution.emplace(info.type_parameters[i], type_arguments[i]);
+  ValueSubstitution value_substitution;
+  for (size_t i = 0; i < info.value_parameters.size(); ++i)
+    value_substitution.emplace(info.value_parameters[i].name,
+                               value_arguments[i]);
+  const string saved_module = current_module_;
+  current_module_ = info.module_name;
+  bool compatible = true;
+  for (size_t i = 0; i < declaration->parameters().size(); ++i) {
+    Type expected = substitute_type_variables(
+        declaration->parameters()[i].type, type_substitution,
+        value_substitution);
+    expected = resolve_aggregate_type(expected);
+    const Type& actual = argument_types[i];
+    const bool borrowed_owned_text =
+        expected.is_string() && !expected.is_owned_string() &&
+        actual.is_owned_string();
+    const bool readonly_reference_argument =
+        expected.is_readonly_reference() && actual.is_pointer() &&
+        actual.element_type() == expected.element_type();
+    const bool matches =
+        expected.is_valid() && actual.is_valid() &&
+        (expected == actual || borrowed_owned_text ||
+         readonly_reference_argument || interface_accepts(expected, actual));
+    if (!matches) {
+      failure = "argument " + to_string(i + 1) + " must be of type '" +
+                expected.to_string() + "', not '" + actual.to_string() + "'";
+      compatible = false;
+      break;
+    }
+  }
+  current_module_ = saved_module;
+  if (!compatible) return false;
+  signature_ok = true;
+  return generic_ok && signature_ok && bounds_ok;
+}
+
+std::string TypeChecker::resolve_generic_call(
+    CallExpr& call, const std::vector<const GenericFunctionInfo*>& candidates,
+    std::vector<Type>* prechecked_arguments) {
+  if (candidates.empty()) return {};
+  if (candidates.size() == 1)
+    return instantiate_generic_call(call, *candidates.front(),
+                                    prechecked_arguments);
+
+  const Type expected_result = expected_value_type_;
+  vector<Type> checked;
+  checked.reserve(call.arguments().size());
+  bool arguments_ok = true;
+  for (const ExprPtr& argument : call.arguments()) {
+    const Type actual = check_expression(const_cast<Expr&>(*argument));
+    checked.push_back(actual);
+    if (!actual.is_valid()) arguments_ok = false;
+  }
+  if (prechecked_arguments != nullptr) *prechecked_arguments = checked;
+  if (!arguments_ok) return {};
+
+  struct EvaluatedCandidate {
+    const GenericFunctionInfo* info = nullptr;
+    vector<Type> type_arguments;
+    vector<long long> value_arguments;
+    bool generic_ok = false;
+    bool signature_ok = false;
+    bool bounds_ok = false;
+    string failure;
+  };
+  vector<EvaluatedCandidate> evaluated;
+  evaluated.reserve(candidates.size());
+  for (const GenericFunctionInfo* info : candidates) {
+    EvaluatedCandidate entry;
+    entry.info = info;
+    evaluate_generic_candidate(call, *info, checked, expected_result,
+                               entry.type_arguments, entry.value_arguments,
+                               entry.generic_ok, entry.signature_ok,
+                               entry.bounds_ok, entry.failure);
+    evaluated.push_back(std::move(entry));
+  }
+
+  vector<size_t> viable;
+  for (size_t i = 0; i < evaluated.size(); ++i)
+    if (evaluated[i].generic_ok && evaluated[i].signature_ok &&
+        evaluated[i].bounds_ok)
+      viable.push_back(i);
+  if (viable.empty()) {
+    // A candidate whose generic and run-time argument shapes both work but whose
+    // constraints fail gets the same focused unsatisfied-bound diagnostic a
+    // single template would.
+    for (const EvaluatedCandidate& entry : evaluated) {
+      if (entry.generic_ok && entry.signature_ok && !entry.bounds_ok) {
+        verify_generic_bounds(*entry.info, entry.type_arguments,
+                              call.location());
+        return {};
+      }
+    }
+    size_t diagnostic_index = evaluated.size();
+    for (size_t i = 0; i < evaluated.size(); ++i)
+      if (evaluated[i].generic_ok) {
+        diagnostic_index = i;
+        break;
+      }
+    if (diagnostic_index == evaluated.size()) diagnostic_index = 0;
+    string message = "no overload of generic function '" + call.callee() +
+                     "' matches these arguments";
+    if (!evaluated[diagnostic_index].failure.empty())
+      message += ": " + evaluated[diagnostic_index].failure;
+    diagnostics_.error(diag::kTypeMismatch, call.location(), message);
+    return {};
+  }
+
+  // More `where` constraints is more specific. Two overloads that both match
+  // with the same top count are ambiguous; no declaration-order winner is
+  // chosen behind the caller's back.
+  size_t best_specificity = 0;
+  for (const size_t index : viable)
+    best_specificity =
+        max(best_specificity, evaluated[index].info->bounds.size());
+  vector<size_t> top;
+  for (const size_t index : viable)
+    if (evaluated[index].info->bounds.size() == best_specificity)
+      top.push_back(index);
+  if (top.size() > 1) {
+    string message = "call to generic function '" + call.callee() +
+                     "' is ambiguous: " + to_string(top.size()) +
+                     " overloads match these arguments equally well";
+    if (best_specificity != 0)
+      message += " (" + to_string(best_specificity) + " 'where' constraint" +
+                 (best_specificity == 1 ? "" : "s") + ")";
+    diagnostics_.error(diag::kTypeMismatch, call.location(), message);
+    return {};
+  }
+  const EvaluatedCandidate& chosen = evaluated[top.front()];
+  return instantiate_generic_call(call, *chosen.info, &checked,
+                                  /*arguments_prechecked=*/true);
+}
+
 std::string TypeChecker::instantiate_generic_call(
     CallExpr& call, const GenericFunctionInfo& info,
-    std::vector<Type>* prechecked_arguments) {
+    std::vector<Type>* prechecked_arguments, bool arguments_prechecked) {
   const std::vector<std::string>& parameters = info.type_parameters;
   const Type expected_result = expected_value_type_;
   std::string spelled;
@@ -11911,8 +12557,16 @@ std::string TypeChecker::instantiate_generic_call(
     spelled += parameters[i];
   }
   bool arguments_checked = false;
+  const bool reuse_prechecked =
+      arguments_prechecked && prechecked_arguments != nullptr &&
+      prechecked_arguments->size() == call.arguments().size();
   const auto check_written_arguments = [&]() {
     if (arguments_checked) return;
+    if (reuse_prechecked) {
+      arguments_checked = true;
+      return;
+    }
+    arguments_checked = true;
     for (const ExprPtr& argument : call.arguments())
       check_expression(const_cast<Expr&>(*argument));
   };
@@ -12117,18 +12771,26 @@ std::string TypeChecker::instantiate_generic_call(
     // Infer from the argument types. Each argument is checked exactly once here
     // and its type is handed back to the caller, so the ordinary argument rules
     // (ownership, borrows and interface coercion) run against the deduced
-    // signature without evaluating the expression a second time.
-    std::vector<Type> local_checked;
-    std::vector<Type>& checked =
-        prechecked_arguments != nullptr ? *prechecked_arguments : local_checked;
-    checked.clear();
-    checked.reserve(call.arguments().size());
+    // signature without evaluating the expression a second time. An overload
+    // resolver that already checked the arguments passes their types in so the
+    // expressions are not evaluated again for the chosen template.
     bool arguments_ok = true;
-    for (const ExprPtr& argument : call.arguments()) {
-      const Type actual = check_expression(const_cast<Expr&>(*argument));
-      checked.push_back(actual);
-      if (!actual.is_valid()) arguments_ok = false;
+    std::vector<Type> local_checked;
+    std::vector<Type>* checked_ptr = &local_checked;
+    if (reuse_prechecked) {
+      checked_ptr = prechecked_arguments;
+    } else {
+      if (prechecked_arguments != nullptr) checked_ptr = prechecked_arguments;
+      else checked_ptr = &local_checked;
+      checked_ptr->clear();
+      checked_ptr->reserve(call.arguments().size());
+      for (const ExprPtr& argument : call.arguments()) {
+        const Type actual = check_expression(const_cast<Expr&>(*argument));
+        checked_ptr->push_back(actual);
+        if (!actual.is_valid()) arguments_ok = false;
+      }
     }
+    std::vector<Type>& checked = *checked_ptr;
     arguments_checked = true;
     if (!arguments_ok) return {};
 
@@ -12383,18 +13045,25 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
   // `check_impls` reads `impl<T> Sized for Box<T>`. Marking the target then
   // would hide it from every later walk, so a target is remembered only once an
   // impl block for it exists.
-  bool has_impl = false;
+  // `generic_impls_` is an unordered map, so the blocks that apply to one target
+  // are collected and ordered by their `interface for target` key before any of
+  // them clone methods. That makes method table overwrites, duplicate-impl
+  // winners and diagnostics identical from run to run.
+  vector<const GenericImplInfo*> matching_impls;
   for (const auto& entry : generic_impls_) {
-    if (entry.second.target_name == base) {
-      has_impl = true;
-      break;
-    }
+    if (entry.second.target_name == base)
+      matching_impls.push_back(&entry.second);
   }
-  if (!has_impl) return;
+  if (matching_impls.empty()) return;
+  sort(matching_impls.begin(), matching_impls.end(),
+       [](const GenericImplInfo* left, const GenericImplInfo* right) {
+         if (left->interface_name != right->interface_name)
+           return left->interface_name < right->interface_name;
+         return left->location.line < right->location.line;
+       });
   if (!instantiated_generic_impl_targets_.insert(canonical).second) return;
-  for (const auto& entry : generic_impls_) {
-    const GenericImplInfo& info = entry.second;
-    if (info.target_name != base) continue;
+  for (const GenericImplInfo* impl_entry : matching_impls) {
+    const GenericImplInfo& info = *impl_entry;
     // A conditional impl (`impl<T> Show for Box<T> where T: Show`) applies only
     // when the concrete argument keeps its promise. When it does not, the target
     // simply has no impl from this block; a later call that requires the
@@ -14573,19 +15242,12 @@ Type TypeChecker::check_call(CallExpr& call) {
       // Two impls may provide the same method name for one type, as `Into<int>`
       // and `Into<double>` do. The destination's type is what names the one the
       // call means, so it decides before the type's plain method table does.
-      if (expected_value_type_.is_valid()) {
-        for (const auto& entry : impls_) {
-          if (entry.second.target_name != method_owner.struct_name()) continue;
-          const InterfaceInfo* iface = find_interface(entry.second.interface_name);
-          if (iface == nullptr) continue;
-          const auto method_it = iface->method_index.find(call.callee());
-          if (method_it == iface->method_index.end()) continue;
-          const FunctionDecl& signature = *iface->methods[method_it->second];
-          if (signature.return_type() != expected_value_type_) continue;
-          const auto concrete = entry.second.methods.find(call.callee());
-          if (concrete == entry.second.methods.end()) continue;
-          return check_method_call(call, receiver_type, *concrete->second);
-        }
+      {
+        Type impl_result;
+        if (try_check_impl_method_call(call, receiver_type,
+                                       method_owner.struct_name(),
+                                       call.callee(), impl_result))
+          return impl_result;
       }
       if (const GenericMethodInfo* generic_method =
               find_generic_method(method_owner.struct_name(), call.callee())) {
@@ -15424,6 +16086,16 @@ Type TypeChecker::check_call(CallExpr& call) {
           call.set_receiver(std::move(receiver_expr));
           call.set_method_call(true);
           return check_interface_call(call, owner);
+        }
+        {
+          auto receiver_expr = make_unique<NameExpr>(call.location(), receiver);
+          receiver_expr->set_type(symbol->type);
+          call.set_receiver(std::move(receiver_expr));
+          Type impl_result;
+          if (try_check_impl_method_call(call, owner, owner.struct_name(),
+                                         member, impl_result))
+            return impl_result;
+          call.set_receiver(nullptr);
         }
         if (const GenericMethodInfo* generic_method =
                 find_generic_method(owner.struct_name(), member)) {
@@ -18418,9 +19090,10 @@ Type TypeChecker::check_call(CallExpr& call) {
   // run against concrete parameter types.
   const FunctionSignature* resolved = find_function(call.callee());
   if (resolved == nullptr) {
-    if (const GenericFunctionInfo* generic = find_generic_function(call.callee())) {
-      const std::string instance =
-          instantiate_generic_call(call, *generic, &prechecked_arguments);
+    const auto generics = find_generic_functions(call.callee());
+    if (!generics.empty()) {
+      const std::string instance = resolve_generic_call(
+          call, generics, &prechecked_arguments);
       if (instance.empty()) return Type::error();
       call.set_resolved_symbol(instance);
       resolved = find_function(instance);

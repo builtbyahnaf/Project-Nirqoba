@@ -364,8 +364,18 @@ class TypeChecker {
     std::string module_name;
     Visibility visibility = Visibility::Public;
     SourceLocation location;
+    // Position of this declaration among same-named generic overloads in its
+    // module. The first overload keeps the ordinary template symbol so existing
+    // mangled names stay stable; later overloads carry a suffix that keeps their
+    // monomorphized symbols distinct.
+    std::size_t overload_index = 0;
   };
   const GenericFunctionInfo* find_generic_function(const std::string& name) const;
+  // Every generic declaration visible under `name` in declaration order. The
+  // first entry is the same template find_generic_function returns; an overload
+  // set has more than one entry.
+  std::vector<const GenericFunctionInfo*> find_generic_functions(
+      const std::string& name) const;
   // True when `type_name` has an `impl` for `interface_name`. A bound is a promise
   // the call site has to keep, so the answer is read from the same catalog the
   // dispatch tables are built from.
@@ -388,6 +398,15 @@ class TypeChecker {
   Type check_method_call(CallExpr& call, const Type& receiver_type,
                          const FunctionDecl& method,
                          const std::vector<Type>* prechecked_arguments = nullptr);
+  // Selects the impl that provides `method_name` for `target` with the expected
+  // destination type before the type's plain method table is consulted. Returns
+  // true when the call was handled (selected or reported ambiguous); returns
+  // false when no impl matches the destination type and ordinary method lookup
+  // should continue.
+  bool try_check_impl_method_call(CallExpr& call, const Type& receiver_type,
+                                  const std::string& target,
+                                  const std::string& method_name,
+                                  Type& result);
 
   // The declared fields of every struct this checker registered, keyed by name,
   // and the struct types whose owning edges can close a cycle. One walk produces
@@ -425,9 +444,29 @@ class TypeChecker {
   // Monomorphizes the instance one call site asks for and registers its
   // signature, returning the instance's link symbol (empty when the call cannot
   // be instantiated; a diagnostic has then been emitted).
-  std::string instantiate_generic_call(CallExpr& call,
-                                       const GenericFunctionInfo& info,
-                                       std::vector<Type>* prechecked_arguments = nullptr);
+  std::string instantiate_generic_call(
+      CallExpr& call, const GenericFunctionInfo& info,
+      std::vector<Type>* prechecked_arguments = nullptr,
+      bool arguments_prechecked = false);
+  // Chooses one template from an overload set, reports ambiguity or the reason
+  // no overload applies, and monomorphizes the selected template. A single
+  // candidate is delegated to instantiate_generic_call unchanged so existing
+  // focused diagnostics are preserved.
+  std::string resolve_generic_call(
+      CallExpr& call, const std::vector<const GenericFunctionInfo*>& candidates,
+      std::vector<Type>* prechecked_arguments);
+  // Checks whether one candidate of an overload set applies to already-checked
+  // argument types. Pure with respect to diagnostics: it fills the deduced type
+  // and value arguments and returns false when the candidate does not match.
+  // `generic_ok` is true when the generic argument list/deduction itself works,
+  // `signature_ok` when all run-time argument types match, and `bounds_ok` when
+  // the deduced type arguments satisfy the declaration's `where` clause.
+  bool evaluate_generic_candidate(
+      const CallExpr& call, const GenericFunctionInfo& info,
+      const std::vector<Type>& argument_types, const Type& expected_result,
+      std::vector<Type>& type_arguments,
+      std::vector<long long>& value_arguments, bool& generic_ok,
+      bool& signature_ok, bool& bounds_ok, std::string& failure);
   // Validates a declaration's `where` clause once, where it is written: each
   // constrained name has to be one of the declaration's type parameters, each
   // listed trait has to exist, and a parameter starts only one clause (`+`
@@ -1061,6 +1100,11 @@ class TypeChecker {
   };
 
   std::unordered_map<std::string, GenericFunctionInfo> generic_functions_;
+  // Second and later same-named generic templates, keyed like the primary map.
+  // Kept separate so every existing single-template lookup and the import
+  // ambiguity helper continue to see one public entry per module and name.
+  std::unordered_map<std::string, std::vector<GenericFunctionInfo>>
+      generic_function_overloads_;
   // Generic method templates keyed by `<owner canonical>::<member name>`.
   std::unordered_map<std::string, GenericMethodInfo> generic_methods_;
   // Flattened declarations that are method templates, not global generic
