@@ -1,0 +1,20 @@
+import owners;
+
+// Generic structs and generic functions cross the module boundary with their
+// ownership intact: a moved-in `string_owned` label is dropped exactly once by
+// the imported `impl<T> Drop`, whether the local leaves scope or the generic
+// parameter is consumed by another imported generic function.
+int function main() {
+    {
+        let owners.Tagged<int> a =
+            owners.make<int>(1, "a" + "-one");
+        print(a.label);
+        let owners.Tagged<string> b =
+            owners.make<string>("v", "b" + "-two");
+        print(b.label);
+    }
+    print(file.text_live_count());
+    owners.consume<int>(owners.make<int>(3, "c" + "-three"));
+    print(file.text_live_count());
+    return 0;
+}

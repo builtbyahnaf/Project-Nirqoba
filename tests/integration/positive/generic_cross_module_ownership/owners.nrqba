@@ -1,0 +1,20 @@
+module owners;
+
+public struct Tagged<T> {
+    public T value;
+    public string_owned label;
+}
+
+impl<T> Drop for Tagged<T> {
+    void function drop() {
+        print(self.label);
+    }
+}
+
+public Tagged<T> function make<T>(T value, string_owned label) {
+    return Tagged<T> { value: value, label: label };
+}
+
+public void function consume<T>(Tagged<T> item) {
+    print(item.label);
+}
