@@ -518,6 +518,14 @@ ExprPtr clone_expression(const Expr& source, const Substitution& substitution) {
       cloned->set_consumes_adt_subject(match.consumes_adt_subject());
       return cloned;
     }
+    case Expr::Kind::Propagate: {
+      const auto& propagated = static_cast<const PropagateExpr&>(source);
+      auto copy = std::make_unique<PropagateExpr>(
+          location, clone_expression(propagated.operand(), substitution));
+      if (propagated.has_conversion_symbol())
+        copy->set_conversion_symbol(propagated.conversion_symbol());
+      return copy;
+    }
     case Expr::Kind::Attempt: {
       const auto& attempt = static_cast<const AttemptExpr&>(source);
       switch (attempt.form()) {
