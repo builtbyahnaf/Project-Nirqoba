@@ -3189,6 +3189,44 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           if (destroys_before_store) break;
         }
       }
+      // Overwriting a managed member or element destroys the value it held
+      // before the new value lands. The value is loaded first because the
+      // release runs through a temporary, and self-assignment of the same field
+      // path keeps the value alive. Pointer-like and shared fields have their
+      // own release paths below and in lowering, so they are left alone here.
+      auto needs_overwrite_release = [&](const Type& type) {
+        if (!type.is_valid()) return false;
+        if (type.is_owned_pointer() || type.is_owned_array() || type.is_soa() ||
+            type.is_shared_pointer())
+          return false;
+        return !destructor_symbol_for(type).empty() ||
+               contains_owned_resource_tir(type) ||
+               has_nested_destructor(type);
+      };
+      bool destination_is_live = false;
+      if (assignment.target().kind() == Expr::Kind::MemberAccess) {
+        destination_is_live = assignment.destination_holds_live_value();
+      } else if (assignment.target().kind() == Expr::Kind::Index) {
+        const Type& base_type =
+            static_cast<const IndexExpr&>(assignment.target()).base().type();
+        destination_is_live =
+            base_type.is_array() || base_type.is_dynamic_array() ||
+            base_type.is_owned_array() || base_type.is_array_view();
+      }
+      if (destination_is_live && needs_overwrite_release(slot.type)) {
+        const bool same_member_path =
+            assignment.target().kind() == Expr::Kind::MemberAccess &&
+            assignment.value().kind() == Expr::Kind::MemberAccess &&
+            !borrow_path_spelling(assignment.target()).empty() &&
+            borrow_path_spelling(assignment.target()) ==
+                borrow_path_spelling(assignment.value());
+        if (!same_member_path) {
+          tir::Value previous =
+              load_value(function, assignment.location(), slot);
+          release_owned_value(slot.type, previous, assignment.location(),
+                              function);
+        }
+      }
       tir::Op store;
       store.kind = tir::OpKind::Store;
       store.location = assignment.location();

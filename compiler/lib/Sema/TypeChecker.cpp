@@ -5741,7 +5741,8 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
     // the symbol table still lists as uninitialized has never been written, so
     // the first store into it is an initialization, not an overwrite.
     if (field_path(assignment.target(), live_root, live_path) &&
-        !symbols_.field_is_uninitialized(live_root, live_path))
+        !symbols_.field_is_uninitialized(live_root, live_path) &&
+        !symbols_.field_is_definitely_moved(live_root, live_path))
       const_cast<AssignmentStmt&>(assignment).set_destination_holds_live_value(
           true);
     string target_root;

@@ -1,0 +1,74 @@
+// Memory-model check: assigning over a live managed member or fixed-array
+// element destroys the old value before storing the replacement. Owned text
+// buffers are released, user-Drop values run their destructor immediately, and
+// a moved binding used as the replacement stands its own cleanup down.
+import file;
+
+struct Holder {
+    string_owned text;
+}
+
+struct Inner {
+    int id;
+}
+
+impl Drop for Inner {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+struct Outer {
+    Inner inner;
+    int n;
+}
+
+int function main() {
+    {
+        var Holder h = Holder { text: "old" + "-text" };
+        print(file.text_live_count());
+        h.text = "new" + "-text";
+        print(file.text_live_count());
+        print(h.text);
+    }
+    print(file.text_live_count());
+    {
+        var Outer o = Outer { inner: Inner { id: 1 }, n: 0 };
+        print(10);
+        o.inner = Inner { id: 2 };
+        print(o.inner.id);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    {
+        var (string_owned, int) t = ("tup" + "-text", 1);
+        print(file.text_live_count());
+        t.0 = "new" + "-text";
+        print(file.text_live_count());
+        print(t.0);
+    }
+    print(file.text_live_count());
+    {
+        var string_owned[2] arr = ["a" + "b", "c" + "d"];
+        print(file.text_live_count());
+        arr[0] = "e" + "f";
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    {
+        var Inner[2] guards = [Inner { id: 3 }, Inner { id: 4 }];
+        print(20);
+        guards[1] = Inner { id: 5 };
+        print(21);
+    }
+    {
+        var Holder h = Holder { text: "old" + "-field" };
+        var string_owned s = "source" + "-text";
+        print(file.text_live_count());
+        h.text = s;
+        print(file.text_live_count());
+        print(h.text);
+    }
+    print(file.text_live_count());
+    return 0;
+}
