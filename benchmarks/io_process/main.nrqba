@@ -1,6 +1,8 @@
 import env;
+import fs;
 import io;
 import list;
+import path;
 import process;
 import result;
 import string;
@@ -51,10 +53,38 @@ int function child_mode(string mode) {
         }
         return 0;
     }
+    if (mode == "child-memory") {
+        let string_owned block = make_block("0123456789abcdef", 4096);
+        var int i = 0;
+        while (i < 32) {
+            if (!io.write_stdout(block)) { return 4; }
+            if (!io.write_stderr(block)) { return 5; }
+            i = i + 1;
+        }
+        return 0;
+    }
     if (mode == "child-exit") {
         return 17;
     }
     return 6;
+}
+
+int function drain_total(borrow ptr process.Process child, int stream) {
+    var int total = 0;
+    var bool done = false;
+    while (!done) {
+        let result.Result<process.StreamChunk, int> got =
+            child.read_stream_bytes(stream, 16384, false);
+        switch (got) {
+            case Result.Ok(process.StreamChunk chunk): {
+                let int n = chunk.length();
+                total = total + n;
+                if (chunk.eof) { done = true; }
+            }
+            case Result.Err(int code): { return -1; }
+        }
+    }
+    return total;
 }
 
 bool function run_child(borrow ptr process.Command command) {
@@ -256,13 +286,198 @@ int function bench_process() {
     return 0;
 }
 
+void function emit_bytes_pair(
+    string ms_name,
+    int64 ms,
+    string runs_name,
+    int runs,
+    string out_name,
+    int64 out_bytes,
+    string err_name,
+    int64 err_bytes,
+    string ok_name,
+    bool ok
+) {
+    emit_stdout(ms_name, ms);
+    emit_stdout(runs_name, runs as int64);
+    emit_stdout(out_name, out_bytes);
+    emit_stdout(err_name, err_bytes);
+    emit_stdout(ok_name, ok ? (1 as int64) : (0 as int64));
+}
+
+int function bench_capture_memory() {
+    var string_owned exe = "" + "";
+    let result.Result<string_owned, int> current = process.current_executable();
+    switch (current) {
+        case Result.Ok(string_owned value): { exe = "" + value; }
+        case Result.Err(int code): { emit_stdout("process_capture_memory_ok", 0); return 2; }
+    }
+    let int runs = 6;
+    let int per_stream = 32 * 65536;
+
+    let result.Result<process.Command, int> made = process.Command.new(exe);
+    switch (made) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-memory");
+            var bool ok = true;
+            let int64 start = time.monotonic_ms();
+            var int i = 0;
+            while (i < runs) {
+                let result.Result<process.Output, process.SpawnError> ran = command.run();
+                switch (ran) {
+                    case Result.Ok(process.Output output): {
+                        if (output.exit_code != 0 ||
+                            output.stdout.length != per_stream ||
+                            output.stderr.length != per_stream) { ok = false; }
+                    }
+                    case Result.Err(process.SpawnError error): { ok = false; }
+                }
+                i = i + 1;
+            }
+            emit_bytes_pair(
+                "process_capture_memory_ms", time.monotonic_ms() - start,
+                "process_capture_memory_runs", runs,
+                "process_capture_memory_stdout_bytes", (runs * per_stream) as int64,
+                "process_capture_memory_stderr_bytes", (runs * per_stream) as int64,
+                "process_capture_memory_ok", ok
+            );
+        }
+        case Result.Err(int code): { emit_stdout("process_capture_memory_ok", 0); }
+    }
+    return 0;
+}
+
+int function bench_stream_memory() {
+    var string_owned exe = "" + "";
+    let result.Result<string_owned, int> current = process.current_executable();
+    switch (current) {
+        case Result.Ok(string_owned value): { exe = "" + value; }
+        case Result.Err(int code): { emit_stdout("process_stream_memory_ok", 0); return 2; }
+    }
+    let int runs = 6;
+    let int per_stream = 32 * 65536;
+
+    let result.Result<process.Command, int> made = process.Command.new(exe);
+    switch (made) {
+        case Result.Ok(process.Command command): {
+            if (command.arg("child-memory").is_err()) {
+                emit_stdout("process_stream_memory_ok", 0);
+                return 3;
+            }
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_stream());
+            command.set_stdio(process.stream_stderr(), process.stdio_stream());
+            var bool ok = true;
+            let int64 start = time.monotonic_ms();
+            var int i = 0;
+            while (i < runs) {
+                let result.Result<process.Process, int> spawned = command.spawn();
+                switch (spawned) {
+                    case Result.Ok(process.Process child): {
+                        let int out_total = drain_total(&child, process.stream_stdout());
+                        let int err_total = drain_total(&child, process.stream_stderr());
+                        let bool waited = child.wait().is_ok();
+                        if (!waited || out_total != per_stream || err_total != per_stream) {
+                            ok = false;
+                        }
+                    }
+                    case Result.Err(int code): { ok = false; }
+                }
+                i = i + 1;
+            }
+            emit_bytes_pair(
+                "process_stream_memory_ms", time.monotonic_ms() - start,
+                "process_stream_memory_runs", runs,
+                "process_stream_memory_stdout_bytes", (runs * per_stream) as int64,
+                "process_stream_memory_stderr_bytes", (runs * per_stream) as int64,
+                "process_stream_memory_ok", ok
+            );
+        }
+        case Result.Err(int code): { emit_stdout("process_stream_memory_ok", 0); }
+    }
+    return 0;
+}
+
+int function bench_file_memory() {
+    var string_owned exe = "" + "";
+    let result.Result<string_owned, int> current = process.current_executable();
+    switch (current) {
+        case Result.Ok(string_owned value): { exe = "" + value; }
+        case Result.Err(int code): { emit_stdout("process_file_memory_ok", 0); return 2; }
+    }
+    let int runs = 6;
+    let int per_stream = 32 * 65536;
+
+    var bool ok = true;
+    let result.Result<string_owned, int> temp = fs.create_temp_dir("nrq_ioproc_file-");
+    switch (temp) {
+        case Result.Ok(string_owned root): {
+            let string_owned out_path = path.join(root, "out.bin");
+            let string_owned err_path = path.join(root, "err.bin");
+            let result.Result<process.Command, int> made = process.Command.new(exe);
+            switch (made) {
+                case Result.Ok(process.Command command): {
+                    if (command.arg("child-memory").is_err()) { ok = false; }
+                    command.set_stdio(process.stream_stdin(), process.stdio_null());
+                    if (command.redirect_stdout(out_path).is_err()) { ok = false; }
+                    if (command.redirect_stderr(err_path).is_err()) { ok = false; }
+                    let int64 start = time.monotonic_ms();
+                    var int i = 0;
+                    while (i < runs) {
+                        let result.Result<process.Process, int> spawned = command.spawn();
+                        switch (spawned) {
+                            case Result.Ok(process.Process child): {
+                                let bool waited = child.wait().is_ok();
+                                var bool size_ok = waited;
+                                let result.Result<int64, int> out_size = fs.file_size(out_path);
+                                switch (out_size) {
+                                    case Result.Ok(int64 size): {
+                                        if (size != (per_stream as int64)) { size_ok = false; }
+                                    }
+                                    case Result.Err(int code): { size_ok = false; }
+                                }
+                                let result.Result<int64, int> err_size = fs.file_size(err_path);
+                                switch (err_size) {
+                                    case Result.Ok(int64 size): {
+                                        if (size != (per_stream as int64)) { size_ok = false; }
+                                    }
+                                    case Result.Err(int code): { size_ok = false; }
+                                }
+                                if (!size_ok) { ok = false; }
+                            }
+                            case Result.Err(int code): { ok = false; }
+                        }
+                        i = i + 1;
+                    }
+                    let int64 elapsed = time.monotonic_ms() - start;
+                    if (fs.remove_dir_all(root).is_err()) { ok = false; }
+                    emit_bytes_pair(
+                        "process_file_memory_ms", elapsed,
+                        "process_file_memory_runs", runs,
+                        "process_file_memory_stdout_bytes", (runs * per_stream) as int64,
+                        "process_file_memory_stderr_bytes", (runs * per_stream) as int64,
+                        "process_file_memory_ok", ok
+                    );
+                }
+                case Result.Err(int code): {
+                    fs.remove_dir_all(root);
+                    emit_stdout("process_file_memory_ok", 0);
+                }
+            }
+        }
+        case Result.Err(int code): { emit_stdout("process_file_memory_ok", 0); }
+    }
+    return 0;
+}
+
 int function main() {
     let list.List<string_owned> arguments = env.args();
     var string_owned mode = "" + "";
     if (list.list_len<string_owned>(&arguments) > 0) {
         mode = "" + string.at(&arguments, 0);
     }
-    if (mode == "child-small" || mode == "child-large" || mode == "child-exit") {
+    if (mode == "child-small" || mode == "child-large" ||
+        mode == "child-memory" || mode == "child-exit") {
         return child_mode(mode);
     }
     if (mode == "io-write") {
@@ -273,6 +488,15 @@ int function main() {
     }
     if (mode == "process") {
         return bench_process();
+    }
+    if (mode == "capture-memory") {
+        return bench_capture_memory();
+    }
+    if (mode == "stream-memory") {
+        return bench_stream_memory();
+    }
+    if (mode == "file-memory") {
+        return bench_file_memory();
     }
     print("missing_mode");
     return 1;
