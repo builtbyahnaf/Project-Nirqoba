@@ -13,11 +13,11 @@ public class Timer {
     public static function create() -> Timer {
         var int64 frequency = 1 as int64;
         var int64 now = 0 as int64;
-        kernel32.QueryPerformanceFrequency(&frequency);
+        QueryPerformanceFrequency(&frequency);
         if (frequency <= (0 as int64)) {
             frequency = 1 as int64;
         }
-        kernel32.QueryPerformanceCounter(&now);
+        QueryPerformanceCounter(&now);
         return Timer {
             freq: frequency,
             start_ticks: now,
@@ -31,7 +31,7 @@ public class Timer {
 
     public function reset() -> void {
         var int64 now = 0 as int64;
-        kernel32.QueryPerformanceCounter(&now);
+        QueryPerformanceCounter(&now);
         self.start_ticks = now;
         self.last_ticks = now;
     }
@@ -39,7 +39,7 @@ public class Timer {
     // Advances the frame timestamp and returns delta time in seconds.
     public function tick_seconds() -> double {
         var int64 now = 0 as int64;
-        kernel32.QueryPerformanceCounter(&now);
+        QueryPerformanceCounter(&now);
         let int64 delta = now - self.last_ticks;
         self.last_ticks = now;
         if (delta <= (0 as int64)) {
@@ -56,7 +56,7 @@ public class Timer {
     // Returns total elapsed time in seconds since creation or last reset.
     public function elapsed_seconds() -> double {
         var int64 now = 0 as int64;
-        kernel32.QueryPerformanceCounter(&now);
+        QueryPerformanceCounter(&now);
         let int64 delta = now - self.start_ticks;
         if (delta <= (0 as int64)) {
             return 0.0;
