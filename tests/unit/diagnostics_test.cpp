@@ -187,3 +187,48 @@ TEST(DiagnosticsTest, ReleaseWarningsRenderSuggestions) {
   ASSERT_TRUE(error_rendered.find("= help:") == std::string::npos);
   ASSERT_TRUE(error_rendered.find("= suggestion:") == std::string::npos);
 }
+
+TEST(DiagnosticsTest, CapsReportedErrorsAndCountsSuppressed) {
+  DiagnosticEngine diag;
+  SourceLocation loc;
+  loc.file = "flood.nrqba";
+  loc.line = 1;
+  loc.column = 1;
+  loc.length = 1;
+
+  const size_t extra = 25;
+  for (size_t i = 0; i < DiagnosticEngine::kMaxReportedErrors + extra; ++i) {
+    diag.error("NRQ2004", loc, "bad token");
+  }
+  ASSERT_EQ(diag.error_count(), DiagnosticEngine::kMaxReportedErrors);
+  ASSERT_EQ(diag.diagnostics().size(), DiagnosticEngine::kMaxReportedErrors);
+  ASSERT_EQ(diag.suppressed_error_count(), extra);
+  ASSERT_TRUE(diag.has_errors());
+
+  // Notes and warnings are not error-budget items and stay visible.
+  diag.note("NRQ0001", loc, "still recorded");
+  ASSERT_EQ(diag.diagnostics().size(), DiagnosticEngine::kMaxReportedErrors + 1);
+}
+
+TEST(DiagnosticsTest, LongSourceLinesUseWindowedSnippet) {
+  const std::string line(2000, 'a');
+  SourceFile src("long.nrqba", line + "\n");
+  Diagnostic d;
+  d.severity = Severity::Error;
+  d.code = "NRQ2004";
+  d.location = src.location(1500, 1);
+  d.message = "long line";
+
+  DiagnosticRenderOptions release_options;
+  release_options.debug_style = false;
+  const std::string rendered = format_diagnostic(d, &src, release_options);
+  ASSERT_TRUE(rendered.size() < 700u);
+  ASSERT_TRUE(rendered.find("...") != std::string::npos);
+
+  DiagnosticRenderOptions debug_options;
+  debug_options.debug_style = true;
+  debug_options.base_dir = ".";
+  const std::string debug_rendered = format_diagnostic(d, &src, debug_options);
+  ASSERT_TRUE(debug_rendered.size() < 800u);
+  ASSERT_TRUE(debug_rendered.find("...") != std::string::npos);
+}

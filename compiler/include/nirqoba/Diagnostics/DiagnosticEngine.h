@@ -16,12 +16,23 @@ namespace nirq {
 
 class DiagnosticEngine {
  public:
+  // A malformed program can trigger an error at every token of a huge
+  // expression. Keep the first errors useful and count the rest so the
+  // renderer can print one terminal notice instead of a multi-megabyte flood.
+  static constexpr std::size_t kMaxReportedErrors = 100;
+
   void report(Severity severity, std::string code, SourceLocation location,
               std::string message, std::string help = {},
               std::string suggestion = {}) {
+    const bool is_error = severity == Severity::Error || severity == Severity::Fatal;
+    if (is_error && recorded_error_count_ >= kMaxReportedErrors) {
+      ++suppressed_error_count_;
+      return;
+    }
     diagnostics_.push_back(Diagnostic{severity, std::move(code),
                                       std::move(location), std::move(message),
                                       std::move(help), std::move(suggestion)});
+    if (is_error) ++recorded_error_count_;
   }
 
   // Reports a catalog warning if the active filter accepts its code. Warnings
@@ -62,13 +73,8 @@ class DiagnosticEngine {
     return false;
   }
 
-  std::size_t error_count() const {
-    std::size_t count = 0;
-    for (const Diagnostic& diagnostic : diagnostics_) {
-      if (diagnostic.is_error()) ++count;
-    }
-    return count;
-  }
+  std::size_t error_count() const { return recorded_error_count_; }
+  std::size_t suppressed_error_count() const { return suppressed_error_count_; }
 
   std::size_t warning_count() const {
     std::size_t count = 0;
@@ -104,6 +110,8 @@ class DiagnosticEngine {
   std::vector<Diagnostic> diagnostics_;
   WarningFilter warning_filter_;
   std::size_t rendered_warning_count_ = 0;
+  std::size_t recorded_error_count_ = 0;
+  std::size_t suppressed_error_count_ = 0;
 };
 
 }  // namespace nirq

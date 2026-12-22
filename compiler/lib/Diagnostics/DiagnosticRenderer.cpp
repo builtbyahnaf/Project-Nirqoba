@@ -1,5 +1,6 @@
 #include "nirqoba/Diagnostics/DiagnosticRenderer.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <sstream>
 #include <string>
@@ -8,6 +9,41 @@ namespace nirq {
 using namespace std;
 
 namespace {
+
+// Snippets are capped so one very long generated line cannot make every
+// diagnostic huge. The window stays centered near the reported column and the
+// underline is capped independently.
+constexpr size_t kMaxSnippetLineLength = 200;
+constexpr size_t kMaxSnippetSpan = 80;
+
+struct SourceSnippet {
+  string line;
+  size_t column = 0;
+  size_t span = 1;
+};
+
+SourceSnippet make_snippet(const string_view& text, size_t column, size_t span) {
+  SourceSnippet snippet;
+  column = std::min(column, text.size());
+  const size_t requested_span = span > 0 ? span : 1;
+  const size_t visible_span = std::min(requested_span, kMaxSnippetSpan);
+  size_t start = 0;
+  size_t end = text.size();
+  if (text.size() > kMaxSnippetLineLength) {
+    const size_t context_before = kMaxSnippetLineLength / 2;
+    if (column > context_before) start = column - context_before;
+    if (start + kMaxSnippetLineLength > text.size())
+      start = text.size() - kMaxSnippetLineLength;
+    end = std::min(text.size(), start + kMaxSnippetLineLength);
+  }
+  const string prefix = start > 0 ? "..." : "";
+  const string suffix = end < text.size() ? "..." : "";
+  snippet.line = prefix + string(text.substr(start, end - start)) + suffix;
+  snippet.column = prefix.size() + (column >= start ? column - start : 0);
+  const size_t available = end > column ? end - column : 0;
+  snippet.span = std::min(visible_span, std::max<size_t>(1, available));
+  return snippet;
+}
 
 // Extracts the first single-quoted identifier/token from a diagnostic message
 // so debug-mode help hints can name the exact symbol or token involved.
@@ -82,12 +118,13 @@ string format_release(const Diagnostic& diag, const SourceFile* source) {
   if (source != nullptr && diag.location.is_valid() && diag.location.line > 0) {
     const string_view line_text = source->line_text(diag.location.line);
     if (!line_text.empty()) {
-      out << line_text << "\n";
       const size_t col = diag.location.column > 0 ? diag.location.column - 1 : 0;
       const size_t span = diag.location.length > 0 ? diag.location.length : 1;
-      string underline(col, ' ');
+      const SourceSnippet snippet = make_snippet(line_text, col, span);
+      out << snippet.line << "\n";
+      string underline(snippet.column, ' ');
       underline.push_back('^');
-      if (span > 1) underline.append(span - 1, '~');
+      if (snippet.span > 1) underline.append(snippet.span - 1, '~');
       out << underline << "\n";
     }
   }
@@ -128,10 +165,11 @@ string format_debug_rust_style(const Diagnostic& diag, const SourceFile* source,
     if (!line_text.empty()) {
       const size_t col = diag.location.column > 0 ? diag.location.column - 1 : 0;
       const size_t span = diag.location.length > 0 ? diag.location.length : 1;
-      string carets(col, ' ');
-      carets.append(span, '^');
+      const SourceSnippet snippet = make_snippet(line_text, col, span);
+      string carets(snippet.column, ' ');
+      carets.append(snippet.span, '^');
       out << pad << " |\n";
-      out << line_num << " | " << line_text << "\n";
+      out << line_num << " | " << snippet.line << "\n";
       out << pad << " | " << carets << "\n";
     }
   }
@@ -175,6 +213,12 @@ void render_diagnostics(const DiagnosticEngine& engine, const SourceFile* source
     const string rendered = format_diagnostic(diag, source, options);
     fwrite(rendered.data(), 1, rendered.size(), stderr);
   }
+  if (engine.suppressed_error_count() > 0) {
+    const string tail =
+        "error: too many errors emitted; further diagnostics suppressed (" +
+        to_string(engine.suppressed_error_count()) + " additional)\n";
+    fwrite(tail.data(), 1, tail.size(), stderr);
+  }
 }
 
 void render_diagnostics(const DiagnosticEngine& engine,
@@ -198,6 +242,12 @@ void render_diagnostics(const DiagnosticEngine& engine,
     }
     const string rendered = format_diagnostic(diag, match, options);
     fwrite(rendered.data(), 1, rendered.size(), stderr);
+  }
+  if (engine.suppressed_error_count() > 0) {
+    const string tail =
+        "error: too many errors emitted; further diagnostics suppressed (" +
+        to_string(engine.suppressed_error_count()) + " additional)\n";
+    fwrite(tail.data(), 1, tail.size(), stderr);
   }
 }
 

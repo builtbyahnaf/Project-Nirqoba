@@ -1,0 +1,8 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "NRQ2004",
+    "too many errors emitted; further diagnostics suppressed"
+  ]
+}
