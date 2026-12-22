@@ -1540,6 +1540,8 @@ int function handle(Message msg) {
 ## Part 12: Generics, Type Aliases, Interfaces, `impl`, and `Drop`
 
 > **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 11](#part-11) | [Next: Part 13: Error Handling](#part-13)
+>
+> See `docs/generics.md` for the complete generic programming guide, including value parameters, inference, overloads, impl selection, compile-time templates, ownership, fixtures and limitations.
 
 <a id="s12-1"></a>
 ### 12.1 Lazy Monomorphization & `where` Bounds

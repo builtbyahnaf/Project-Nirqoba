@@ -1,8 +1,10 @@
 # Compile-Time Programming and Evaluation
 
 **Status:** implemented and validated on Windows x64 in `1.039-beta` (V2
-Micro-Phase 12). No Linux-specific validation was performed for this phase;
-Linux and concurrency work was left untouched, and macOS remains unsupported.
+Micro-Phase 12); generic `comptime` template support was extended and validated
+in `1.047-beta` (Micro-Phase 13; see `docs/generics.md`). No Linux-specific
+validation was performed for these phases; Linux and concurrency work was left
+untouched, and macOS remains unsupported.
 
 Nirqoba evaluates a checked, bounded subset of the language during compilation
 through `comptime` functions, module-level `const` declarations, `static_assert`
