@@ -12,6 +12,152 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.071-beta
+
+### Summary of Changes (since `1.064-beta`)
+
+Release label `1.064-beta` -> `1.071-beta`. Project Nirqoba V2 Micro-Phase 17:
+completion, integration and validation of Linux networking, TLS/HTTP and
+concurrency. The numeric CMake project version (`0.431.0`) is not changed by
+the release-label bump. Windows behavior and public semantics were preserved
+by auditing both platform implementations before edits; no Linux-only
+semantic change was made without a documented reason.
+
+#### Networking, TLS and HTTP
+
+- **Linux POSIX sockets and net layer:** fixed the UDP close path deadlock,
+  bounded poll cancellation for TCP accept/read/write and UDP send/receive,
+  mapped `POLLNVAL` to `Closed`, validated zero-length handles, rejected
+  wildcard addresses that do not match the socket family, and added stdlib
+  UDP family and port validation. Added six unit tests covering close
+  wakeups, timeouts, validation and descriptor cleanup.
+- **OpenSSL TLS and URL:** made OpenSSL initialization run once via
+  `call_once`, drained and cleared the error queue, enabled
+  `SSL_MODE_ENABLE_PARTIAL_WRITE` and `SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER`,
+  latched clean `close_notify` EOF, added zero-length handle checks, handled
+  allocation and registry failures with `ENOMEM`/`EIO` detail, capped
+  `TlsStream.read` at int32, rejected invalid characters in URL relative
+  references, and registered `tests/unit/tls_runtime_test.cpp` in CMake.
+- **Networking test guard:** kept the existing Windows wildcard-family
+  behavior and scoped the regression test to Linux.
+
+#### Concurrency, Scheduler and Async Runtime
+
+- **Sync, atomics, channels and lifecycle:** rejected negative timed waits
+  for mutex/rwlock, fixed the cancelled channel sender commit race, validated
+  atomic CAS widths and per-operation memory orders, woke waiters and caught
+  allocation failures during cancel destroy, rejected double future destroy,
+  and joined/freed threads when spawn registration fails. Added focused unit
+  tests for each path.
+- **Channel rendezvous:** an unbuffered send now drops cancelled receivers
+  before checking for a live peer, stays parked when no live receiver exists,
+  and never pushes into a capacity-0 buffer in the cancellation fallback.
+  Covered by `CancelledRendezvousReceiverDoesNotCreateBufferSlot`.
+- **Scheduler:** fixed frame drop before terminal publication and wakeup, the
+  wait-any registration winner race, retention of timeout-expired tasks, and
+  draining during shutdown. Added bounded scheduler stress tests.
+- **Task timeout scopes:** preserved `Task::active_scope` across await and
+  restored it during step execution; detached timeout timers remain armed
+  during scope exit under lock protection. Covered by
+  `async_timeout_child_after_await`.
+- **Async sync cancellation handoff:** compiler rollback and runtime helper
+  `nrq_task_rollback_handoff` release a direct awaited `mutex.lock(resource)`
+  or `semaphore.acquire(resource)` when cancellation is observed after await.
+  Covered by `async_sync_cancel_handoff_rollback`. This covers direct awaited
+  calls with a simple cloneable `Name`/`MemberAccess` resource only.
+
+#### Test Tooling and Benchmarks
+
+- **Test runner:** `tests/run_tests.py` gained `--filter REGEX` and
+  `--timeout SECONDS`, process-group/tree termination on timeout, stricter
+  stderr matching, and robust server cleanup.
+- **Stress and benchmark runners:** added `tests/stress/run_linux_stress.py`
+  and `benchmarks/concurrency/`; updated `benchmarks/networking/run_benchmark.py`
+  with Linux defaults and timeout handling. Benchmark runners validate
+  positive arguments and required metrics, and process-tree cleanup always
+  signals the process group on POSIX or uses `taskkill /T` on Windows.
+- **Fixture refresh:** refreshed 11 stale negative-fixture diagnostics under
+  stricter stderr matching and rewrote two negative fixtures so they reach
+  the intended rejection paths.
+
+#### Linux Validation (`1.071-beta`)
+
+- **Environment:** Zorin OS 18.2 (Ubuntu 24.04 noble base), x86_64, kernel
+  `7.0.0-44-generic`, 4 CPUs, 7.7 GiB RAM, GCC 13.3.0, OpenSSL 3.0.13,
+  LLVM/MLIR 23.1.4, `RelWithDebInfo`, native Linux host.
+- **Build:** `cmake --build --preset linux-dev --parallel 4` succeeded.
+- **Unit suite:** `877/877` passed.
+- **Integration and memory-model suite:** `1,386` total, `1,375` passed,
+  `0` failed, `11` skipped. Ten skips are `win32`-target fixtures on a Linux
+  host; one is `projects/win32_vulkan_3d` because no Vulkan ICD is installed.
+- **Focused networking/TLS/HTTP:** `9/9` passed. Repeated async/cancellation
+  integration filter: `8/8` on each of 5 runs.
+- **Repeated stress (`10` fresh runs per filter, `0` failures or timeouts):**
+  Scheduler `350` passes, Cancel `270`, AsyncSync `110`, Channel `160`,
+  Future `80`, Thread `340`, Atomic `70`, Sync `260` (`1,640` test passes over
+  `80` runs).
+- **QEMU TCG status:** no QEMU harness or binary is present in this
+  environment, so validation ran natively. The earlier QEMU TCG concurrency
+  stall was not reproduced natively; the working stress/filter harness did
+  expose and fix real scheduler and cancellation defects. No claim is made
+  about QEMU TCG behavior until a reproducible QEMU harness is stored and run.
+
+#### Windows Validation
+
+Windows x64 build, unit, integration, memory-model and benchmark validation
+could not be rerun in this environment because no Windows host or toolchain is
+available. Windows code paths were audited and kept behavior-compatible, but
+the last recorded Windows validation remains `1.064-beta`. Rerun the full
+Windows suites before making Windows-specific pass claims for `1.071-beta`.
+
+#### Linux Benchmarks
+
+Measured with the repository runners over 3 runs each on the 4-CPU host above;
+values are medians with observed ranges. Loopback traffic uses Python test
+servers and shows substantial run-to-run variance; these are local
+single-machine observations, not universal performance claims.
+
+- **Networking:** `tcp_small_avg_us` `91.602` (`63.592` to `100.972`),
+  `tcp_large_mib_s` `254.388` (`222.519` to `274.725`),
+  `tcp_streamed_mib_s` `304.298` (`270.106` to `359.163`),
+  `udp_mib_s` `12.306` (`8.875` to `13.671`),
+  `tls_handshake_avg_us` `4425.25` (`3994.0` to `8403.75`),
+  `http_avg_us` `912.49` (`712.18` to `1420.54`),
+  `http_requests_per_s` `1095.902` (`703.958` to `1404.139`),
+  `https_avg_us` `5424.55` (`4673.6` to `7398.75`),
+  `https_requests_per_s` `184.347` (`135.158` to `213.968`),
+  `download_mib_s` `187.935` (`119.129` to `208.921`),
+  `upload_mib_s` `196.628` (`191.911` to `246.853`),
+  `download_ws_delta_bytes` `65536` (`65536` each run),
+  `upload_ws_delta_bytes` `0` (`0` to `16384`),
+  `stream_mem_ws_peak_delta_bytes` `0`, `stream_mem_ws_after_delta_bytes` `0`.
+- **Concurrency:** `tcp_small_avg_us` `65.08` (`51.188` to `74.662`),
+  `tcp_bulk_mib_s` `291.822` (`245.068` to `325.945`),
+  `tasks_per_s` `263643.554` (`161995.788` to `288766.965`),
+  `task_iterations_per_s` `263643553.915` (`161995788.11` to
+  `288766965.059`).
+
+#### Remaining Limitations
+
+- Windows x64 revalidation is outstanding for this release label.
+- Async sync cancellation rollback covers only direct awaited
+  `mutex.lock`/`semaphore.acquire` with `Name`/`MemberAccess` resources; aliased
+  named task handles and complex non-name resource expressions are not
+  rolled back.
+- A cancelled suspended coroutine can leave a stale entry on the awaited
+  token's waiter list. The entry is reference-safe and non-leaking; optional
+  cleanup remains.
+- Existing networking limits remain: blocking-only APIs, no async
+  cancellation, blocking DNS, HTTP/1.1 only, no revocation checks or pinning,
+  no fuzzing campaign, and no macOS backend.
+- Existing concurrency limits remain: no automatic destroy insertion, no
+  async I/O reactor, and no macOS backend. No reproducible QEMU harness is
+  stored in the repository.
+- Benchmark results are three-run local loopback observations with wide
+  variance; no cross-platform or long-duration performance claim is made.
+
+---
+
 ## Version 1.064-beta
 
 ### Summary of Changes (since `1.061-beta`)

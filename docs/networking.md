@@ -33,13 +33,16 @@ ownership, and cleanup.
 | Platform | DNS/TCP/UDP/listeners | TLS | Validation in this phase |
 |---|---|---|---|
 | Windows x64 (MSVC) | Implemented with Winsock2 | Implemented with Schannel (TLS 1.2/1.3; SSLv2/3 and TLS 1.0/1.1 disabled) | Built and tested on this host: unit, integration, security, memory-model, benchmark |
-| Linux x86_64 | Implemented in `runtime/src/net_linux.cpp` using POSIX sockets/poll/getaddrinfo | Implemented with OpenSSL in `runtime/src/tls_openssl.cpp` (TLS 1.2 minimum; compression disabled; OpenSSL 3.0.13 used for validation) | Built and tested in an Ubuntu 24.04 x86_64 VM (kernel 6.8, GCC 13, LLVM/MLIR 23.1.4): unit `NetTest`, Linux TLS runtime unit tests, all networking integration fixtures, networking memory-model fixture |
+| Linux x86_64 | Implemented in `runtime/src/net_linux.cpp` using POSIX sockets/poll/getaddrinfo | Implemented with OpenSSL in `runtime/src/tls_openssl.cpp` (TLS 1.2 minimum; compression disabled; OpenSSL 3.0.13 used for validation) | Validated in `1.071-beta` on native Zorin OS 18.2 (Ubuntu 24.04 noble base), kernel 7.0.0-44, GCC 13.3.0, LLVM/MLIR 23.1.4: full unit `877/877`, full integration and memory-model `1,375/1,386` (`11` skips), focused networking/TLS/HTTP `9/9`, all networking integration fixtures, and Linux benchmark medians |
 | macOS | No backend yet | Unsupported | **Not implemented or validated** |
 
-Linux networking and TLS were compiled and exercised in a QEMU-hosted Ubuntu
+Micro-Phase 8 first validated Linux networking and TLS in a QEMU-hosted Ubuntu
 24.04 VM; the repository does not include a reproducible QEMU VM harness, so
-that environment was external. The non-networking Linux unit failures recorded
-in earlier revisions were resolved by the Linux compatibility work in
+that environment was external. Micro-Phase 17 (`1.071-beta`) revalidated
+networking, TLS, URL and HTTP natively on this Zorin OS 18.2 host: the full
+unit suite, full integration and memory-model suites, repeated stress runs and
+both benchmark runners completed. The non-networking Linux unit failures
+recorded in earlier revisions were resolved by the Linux compatibility work in
 `1.061-beta` (portable unit test registration, shared 8-byte GC span alignment
 and platform-specific test expectations); `TODO.md` no longer tracks them.
 macOS remains unimplemented.
@@ -47,8 +50,8 @@ macOS remains unimplemented.
 Phase 17 hardening fixes cover Linux close wakeups, `POLLNVAL` and zero-length
 handle checks, wildcard-family validation and `UdpSocket` validation in the net
 layer, plus OpenSSL initialization, error draining, partial-write progress,
-clean-close EOF handling, zero-length handle checks and URL resolve character
-validation in the TLS/URL layers.
+clean-close EOF handling, zero-length handle checks, allocation/registry
+failure detail and URL resolve character validation in the TLS/URL layers.
 
 ## 2. Network types and addressing (`import net;`)
 
@@ -705,14 +708,15 @@ security):**
 - No async DNS or cancellation API; DNS resolution is blocking and its
   timeout is controlled by the OS resolver. Read/write/connect timeouts are
   deadline-based per operation and return `Timeout`.
-- Linux networking and TLS are validated on Ubuntu 24.04 with OpenSSL 3.0.13
-  in an external QEMU VM; no reproducible QEMU harness is committed to the
-  repository, and other distributions/OpenSSL versions are not yet covered by
-  tests. Network fixtures and the benchmark use fixed loopback ports
-  (`19180`, `19200`, `19201`, `19443` to `19448`), so networking suites and
-  benchmarks must not run concurrently on the same host. macOS has no backend
-  and is unsupported. The uncompiled POSIX remnants for macOS must not be
-  treated as supported.
+- Linux networking and TLS are validated on Zorin OS 18.2 (Ubuntu 24.04
+  noble base) with GCC 13.3.0 and OpenSSL 3.0.13 on a native host; an earlier
+  Micro-Phase 8 validation also passed in an external QEMU-hosted Ubuntu 24.04
+  VM. No reproducible QEMU harness is committed to the repository, and other
+  distributions/OpenSSL versions are not yet covered by tests. Network fixtures
+  and the benchmark use fixed loopback ports (`19180`, `19200`, `19201`,
+  `19443` to `19448`), so networking suites and benchmarks must not run
+  concurrently on the same host. macOS has no backend and is unsupported. The
+  uncompiled POSIX remnants for macOS must not be treated as supported.
 - UDP provides best-effort datagrams only; no reliability, ordering, retry,
   or flow control is promised. Datagram truncation behavior differs by
   platform (Windows returns an I/O error for oversized datagrams).
@@ -766,8 +770,12 @@ are:
 - Integration fixtures: `std_url_api`, `std_net_api`, `std_tls_api`,
   `std_http_api`, `std_http_security`, `std_http_streaming`, `std_http_https`.
   They use only controlled local servers and fixture certificates. All seven
-  pass on Windows and on Linux (Ubuntu 24.04, OpenSSL 3.0.13). The fixtures
-  bind fixed loopback ports, so run them sequentially rather than in parallel.
+  pass on Windows (last Windows validation `1.064-beta`) and on Linux (`1.071-beta`,
+  Zorin OS 18.2, OpenSSL 3.0.13). The full Linux integration and memory-model
+  suite ran `1,386` cases: `1,375` passed, `0` failed, `11` skipped (`10`
+  `win32`-target fixtures and `1` Vulkan ICD fixture); the focused
+  networking/TLS/HTTP selection passed `9/9`. The fixtures bind fixed loopback
+  ports, so run them sequentially rather than in parallel.
 - Memory-model fixture: `tests/memory_model/std_networking_cleanup` verifies
   repeated TCP/TLS/HTTP requests, streaming download/upload, and chunked
   reads leave zero live owned text allocations. It passes on Windows and
@@ -785,9 +793,23 @@ are:
   working-set observations. `run_benchmark.py` auto-detects the Linux compiler
   under `build/linux-dev/bin/nirqoba` when not on Windows and accepts
   `--compiler` and `--out`; it uses the same fixed ports as the integration
-  servers and must not run alongside them. Recorded baseline results remain
-  the Windows observations in `results.json`. See the benchmark README for
-  methodology, environment, and limitations.
+  servers and must not run alongside them. Recorded baseline results in
+  `results.json` remain the Windows observations. Phase 17 measured three
+  Linux runs on the 4-CPU native host (medians with observed ranges, recorded
+  in `docs/VERSION_LOG_v2.md`): `tcp_small_avg_us` `91.602` (`63.592` to
+  `100.972`), `tcp_large_mib_s` `254.388` (`222.519` to `274.725`),
+  `tcp_streamed_mib_s` `304.298` (`270.106` to `359.163`), `udp_mib_s`
+  `12.306` (`8.875` to `13.671`), `tls_handshake_avg_us` `4425.25` (`3994.0`
+  to `8403.75`), `http_avg_us` `912.49` (`712.18` to `1420.54`),
+  `http_requests_per_s` `1095.902` (`703.958` to `1404.139`), `https_avg_us`
+  `5424.55` (`4673.6` to `7398.75`), `https_requests_per_s` `184.347`
+  (`135.158` to `213.968`), `download_mib_s` `187.935` (`119.129` to
+  `208.921`), `upload_mib_s` `196.628` (`191.911` to `246.853`),
+  `download_ws_delta_bytes` `65536` (`65536` each run), `upload_ws_delta_bytes`
+  `0` (`0` to `16384`), and stream working-set peak/after deltas `0`. Loopback
+  measurements with Python servers vary widely between runs; these are
+  local single-machine observations, not universal performance claims. See the
+  benchmark README for methodology, environment, and limitations.
 
 ## 14. Document and ownership rules for new code
 
