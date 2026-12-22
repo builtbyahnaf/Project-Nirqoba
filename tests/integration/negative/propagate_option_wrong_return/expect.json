@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "'propagate' on an Option needs an enclosing function that returns an Option"
+}

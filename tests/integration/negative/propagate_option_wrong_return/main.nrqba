@@ -1,0 +1,18 @@
+enum Option<T> { Some(T), None }
+enum Result<T, E> { Ok(T), Err(E) }
+
+Option<int> function maybe(int value) {
+    if (value > 0) {
+        return Option<int>.Some(value);
+    }
+    return Option<int>.None;
+}
+
+Result<int, string> function wrap(int value) {
+    let int unwrapped = propagate maybe(value);
+    return Result<int, string>.Ok(unwrapped);
+}
+
+int function main() {
+    return 0;
+}
