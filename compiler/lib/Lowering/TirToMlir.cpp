@@ -9400,6 +9400,15 @@ class FunctionTranslator {
           mlir::Value handle_ptr =
               builder_.create<mlir::LLVM::CallOp>(loc, from_i64, mlir::ValueRange{args[0]})
                   .getResult();
+          // Owned await temporaries are cancelled before their handle is dropped:
+          // if the coroutine is unwinding from cancellation, a still-pending
+          // timer or launched child must not keep the enclosing scope waiting
+          // for its eventual completion. Cancelling an already terminal task is
+          // a no-op.
+          auto cancel_fn = ensure_runtime_fn(module_, builder_, "nrq_task_cancel",
+                                             mlir::LLVM::LLVMVoidType::get(ctx_),
+                                             {llvm_ptr_type(ctx_)});
+          builder_.create<mlir::LLVM::CallOp>(loc, cancel_fn, mlir::ValueRange{handle_ptr});
           auto rel_fn = ensure_runtime_fn(module_, builder_, "nrq_task_release",
                                           mlir::LLVM::LLVMVoidType::get(ctx_),
                                           {llvm_ptr_type(ctx_)});

@@ -1369,8 +1369,13 @@ int32_t nrq_task_suspend_on(void* target_handle) {
   if (!current) return 1;
 
   if (task_is_cancelled(current)) {
+    // Report the cancellation without suspending: the caller falls through to
+    // the post-suspend cancellation guard, which releases any owned await
+    // temporary (such as a just-created sleep timer) before finishing. Returning
+    // 1 here would park a machine that the coordinator then treats as already
+    // terminal, stranding that temporary until its own deadline.
     tls_step_status = NRQ_TASK_STEP_CANCELLED;
-    return 1;
+    return 0;
   }
 
   Task* target = static_cast<Task*>(target_handle);
