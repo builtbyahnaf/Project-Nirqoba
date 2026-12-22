@@ -9,6 +9,7 @@ enable_testing()
 add_executable(nirqoba_unit_tests
   support/unit_test_main.cpp
 
+  unit/test_harness_test.cpp
   unit/lexer_test.cpp
   unit/parser_test.cpp
   unit/sema_test.cpp
@@ -138,3 +139,5 @@ add_test(
   COMMAND nirqoba_unit_tests
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
+
+set_tests_properties(nirqoba_unit_tests PROPERTIES TIMEOUT 120)
