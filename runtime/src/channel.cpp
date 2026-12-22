@@ -135,18 +135,27 @@ void wake_waiters(nrq_channel& channel) {
     if (!channel.senders.empty()) {
       const SendWait sender = channel.senders.front();
       if (has_room_locked(channel)) {
+        // Resolve the sender before committing its value: a sender token that
+        // was cancelled in the meantime never sent, so its value must not enter
+        // the buffer.
         channel.senders.pop_front();
-        channel.buffer.push_back(sender.value);
-        nrq_task_try_resolve(sender.token, 1);
+        if (nrq_task_try_resolve(sender.token, 1) != 0) {
+          channel.buffer.push_back(sender.value);
+        }
         progress = true;
       } else if (channel.capacity == 0 && !channel.receivers.empty()) {
         // Rendezvous: the value goes straight from the sender to the first live
         // receiver, so neither side needs a buffer slot to hold it in between.
-        if (deliver_to_first_receiver_locked(channel, sender.value)) {
-          channel.senders.pop_front();
-          nrq_task_try_resolve(sender.token, 1);
-          progress = true;
+        // Claim the sender first so a cancelled sender cannot hand a value to a
+        // receiver; if every queued receiver turns out cancelled, keep the
+        // committed value buffered for the next receiver instead of losing it.
+        channel.senders.pop_front();
+        if (nrq_task_try_resolve(sender.token, 1) != 0) {
+          if (!deliver_to_first_receiver_locked(channel, sender.value)) {
+            channel.buffer.push_back(sender.value);
+          }
         }
+        progress = true;
       }
     }
 

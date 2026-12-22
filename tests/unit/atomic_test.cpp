@@ -153,3 +153,25 @@ TEST(AtomicTest, ConcurrentCompareExchangeFormsOneWinner) {
   ASSERT_EQ(state, uint32_t{1});
   ASSERT_EQ(winners.load(std::memory_order_relaxed), 1);
 }
+
+TEST(AtomicTest, CompareExchangeRejectsOutOfWidthExpected) {
+  uint8_t byte = 5;
+  // An expected value with bits outside the location's width can never equal
+  // the zero-extended previous value, so no exchange may take place.
+  ASSERT_EQ(nrq_atomic_compare_exchange(&byte, 1, 0x105, 9, NRQ_ATOMIC_SEQ_CST,
+                                        NRQ_ATOMIC_SEQ_CST),
+            uint64_t{5});
+  ASSERT_EQ(byte, uint8_t{5});
+
+  uint16_t half = 7;
+  ASSERT_EQ(nrq_atomic_compare_exchange(&half, 2, 0x10007, 9, NRQ_ATOMIC_SEQ_CST,
+                                        NRQ_ATOMIC_ACQUIRE),
+            uint64_t{7});
+  ASSERT_EQ(half, uint16_t{7});
+
+  uint32_t word = 11;
+  ASSERT_EQ(nrq_atomic_compare_exchange(&word, 4, 0x10000000bull, 9,
+                                        NRQ_ATOMIC_ACQ_REL, NRQ_ATOMIC_RELAXED),
+            uint64_t{11});
+  ASSERT_EQ(word, uint32_t{11});
+}

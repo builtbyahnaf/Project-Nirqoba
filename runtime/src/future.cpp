@@ -239,6 +239,8 @@ void nrq_future_destroy(void* handle) {
   auto resource = find_future(handle, "future.destroy received an invalid or destroyed future");
   {
     std::lock_guard<std::mutex> lock(resource->state);
+    if (resource->closing)
+      nrq_runtime_fatal("future.destroy received an invalid or destroyed future");
     if (resource->status == NRQ_FUTURE_PENDING)
       nrq_runtime_fatal("future.destroy cannot destroy a pending future");
     if (resource->waiters != 0)

@@ -211,3 +211,68 @@ TEST(SyncTest, OnceEnterElectsExactlyOneCallerUntilFinish) {
   ASSERT_EQ(nrq_once_is_done(once), int32_t{1});
   nrq_once_destroy(once);
 }
+TEST(SyncTest, MutexLockForNegativeWaitsWithoutDeadline) {
+  void* mutex = nrq_mutex_create();
+  ASSERT_NE(mutex, nullptr);
+  nrq_mutex_lock(mutex);
+  std::atomic<int32_t> result{-1};
+  std::atomic<bool> attempted{false};
+  std::thread waiter([&] {
+    attempted.store(true, std::memory_order_release);
+    const int32_t acquired = nrq_mutex_lock_for(mutex, -1);
+    result.store(acquired, std::memory_order_release);
+    if (acquired == 1) nrq_mutex_unlock(mutex);
+  });
+  while (!attempted.load(std::memory_order_acquire)) {
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  ASSERT_EQ(result.load(std::memory_order_acquire), int32_t{-1});
+  nrq_mutex_unlock(mutex);
+  waiter.join();
+  ASSERT_EQ(result.load(std::memory_order_acquire), int32_t{1});
+  nrq_mutex_destroy(mutex);
+}
+
+TEST(SyncTest, RwLockReadLockForNegativeWaitsWithoutDeadline) {
+  void* lock = nrq_rwlock_create();
+  ASSERT_NE(lock, nullptr);
+  nrq_rwlock_write_lock(lock);
+  std::atomic<int32_t> result{-1};
+  std::atomic<bool> attempted{false};
+  std::thread waiter([&] {
+    attempted.store(true, std::memory_order_release);
+    const int32_t acquired = nrq_rwlock_read_lock_for(lock, -1);
+    result.store(acquired, std::memory_order_release);
+    if (acquired == 1) nrq_rwlock_read_unlock(lock);
+  });
+  while (!attempted.load(std::memory_order_acquire)) {
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  ASSERT_EQ(result.load(std::memory_order_acquire), int32_t{-1});
+  nrq_rwlock_write_unlock(lock);
+  waiter.join();
+  ASSERT_EQ(result.load(std::memory_order_acquire), int32_t{1});
+  nrq_rwlock_destroy(lock);
+}
+
+TEST(SyncTest, RwLockWriteLockForNegativeWaitsWithoutDeadline) {
+  void* lock = nrq_rwlock_create();
+  ASSERT_NE(lock, nullptr);
+  nrq_rwlock_read_lock(lock);
+  std::atomic<int32_t> result{-1};
+  std::atomic<bool> attempted{false};
+  std::thread waiter([&] {
+    attempted.store(true, std::memory_order_release);
+    const int32_t acquired = nrq_rwlock_write_lock_for(lock, -1);
+    result.store(acquired, std::memory_order_release);
+    if (acquired == 1) nrq_rwlock_write_unlock(lock);
+  });
+  while (!attempted.load(std::memory_order_acquire)) {
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  ASSERT_EQ(result.load(std::memory_order_acquire), int32_t{-1});
+  nrq_rwlock_read_unlock(lock);
+  waiter.join();
+  ASSERT_EQ(result.load(std::memory_order_acquire), int32_t{1});
+  nrq_rwlock_destroy(lock);
+}
