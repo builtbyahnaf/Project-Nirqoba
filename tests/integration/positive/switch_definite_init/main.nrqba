@@ -1,0 +1,30 @@
+struct Point {
+    int x;
+    int y;
+}
+
+int function f(int mode) {
+    var Point p = uninit;
+    switch (mode) {
+        case 0: {
+            p.x = 1;
+            p.y = 2;
+        }
+        case 1: {
+            p.x = 3;
+            p.y = 4;
+        }
+        default: {
+            p.x = 5;
+            p.y = 6;
+        }
+    }
+    return p.x + p.y;
+}
+
+int function main() {
+    print(f(0));
+    print(f(1));
+    print(f(2));
+    return 0;
+}

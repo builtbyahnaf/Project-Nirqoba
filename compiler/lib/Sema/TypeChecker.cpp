@@ -9007,10 +9007,17 @@ void TypeChecker::check_switch(SwitchStmt& statement) {
     }
   }
 
+  // Merge every arm state pairwise. Folding each arm against `incoming` would
+  // keep the incoming initialization state in the union even when every arm
+  // initializes a field, falsely rejecting valid programs after match/switch.
   symbols_ = incoming;
-  for (const SymbolTable& state : completed) {
+  for (size_t arm_index = 0; arm_index < completed.size(); ++arm_index) {
+    if (arm_index == 0) {
+      symbols_ = completed[0];
+      continue;
+    }
     const SymbolTable merged = symbols_;
-    symbols_.merge_conditional_ownership(merged, state);
+    symbols_.merge_conditional_ownership(merged, completed[arm_index]);
   }
 }
 
@@ -9271,10 +9278,17 @@ Type TypeChecker::check_match(MatchExpr& match) {
     }
   }
 
+  // Merge every arm state pairwise. Folding each arm against `incoming` would
+  // keep the incoming initialization state in the union even when every arm
+  // initializes a field, falsely rejecting valid programs after match/switch.
   symbols_ = incoming;
-  for (const SymbolTable& state : completed) {
+  for (size_t arm_index = 0; arm_index < completed.size(); ++arm_index) {
+    if (arm_index == 0) {
+      symbols_ = completed[0];
+      continue;
+    }
     const SymbolTable merged = symbols_;
-    symbols_.merge_conditional_ownership(merged, state);
+    symbols_.merge_conditional_ownership(merged, completed[arm_index]);
   }
 
   if (!result_known) {
@@ -9533,10 +9547,17 @@ void TypeChecker::check_match_statement(MatchStmt& match) {
     }
   }
 
+  // Merge every arm state pairwise. Folding each arm against `incoming` would
+  // keep the incoming initialization state in the union even when every arm
+  // initializes a field, falsely rejecting valid programs after match/switch.
   symbols_ = incoming;
-  for (const SymbolTable& state : completed) {
+  for (size_t arm_index = 0; arm_index < completed.size(); ++arm_index) {
+    if (arm_index == 0) {
+      symbols_ = completed[0];
+      continue;
+    }
     const SymbolTable merged = symbols_;
-    symbols_.merge_conditional_ownership(merged, state);
+    symbols_.merge_conditional_ownership(merged, completed[arm_index]);
   }
 }
 
