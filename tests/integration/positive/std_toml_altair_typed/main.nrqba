@@ -1,0 +1,781 @@
+// Realistic Altair `altair.toml` manifest consumed through the typed public
+// TOML API. Covers metadata, toolchain, source directories, multiple targets,
+// profiles, runtime env tables and dependencies, with strict key validation at
+// every schema level and semantic range/format checks supplied by the consumer.
+import list;
+import result;
+import string;
+import toml;
+
+// Loop-body helpers keep typed lookups out of direct generic-enum switch
+// payloads inside a `while`, matching the language's borrow analysis rules.
+int function check_include_item(
+    borrow mut ptr toml.TomlDocument doc,
+    borrow ptr toml.TomlSection include,
+    int i
+) {
+    let result.Result<toml.TomlSection, toml.TomlDiagnostic> item_r =
+        toml.element_section(doc, include, i);
+    switch (item_r) {
+        case Result.Ok(toml.TomlSection item): {
+            let result.Result<string, toml.TomlDiagnostic> text_r =
+                toml.value_string(doc, &item);
+            switch (text_r) {
+                case Result.Ok(string text): {
+                    print(text);
+                    if (text == "altair.toml") { return 1; }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1; }
+            }
+        }
+        case Result.Err(toml.TomlDiagnostic diag): { return 0 - 1; }
+    }
+    return 0;
+}
+
+bool function check_target_item(
+    borrow mut ptr toml.TomlDocument doc,
+    borrow ptr toml.TomlSection targets,
+    int i,
+    borrow ptr list.List<string_owned> target_allowed
+) {
+    var bool ok = true;
+    let result.Result<toml.TomlSection, toml.TomlDiagnostic> item_r =
+        toml.element_table(doc, targets, i);
+    switch (item_r) {
+        case Result.Ok(toml.TomlSection item): {
+            print(item.path);
+            let result.Result<bool, toml.TomlDiagnostic> strict =
+                toml.validate_allowed_keys(doc, &item, target_allowed);
+            switch (strict) {
+                case Result.Ok(bool clean): { if (!clean) { ok = false; } }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+            let result.Result<string, toml.TomlDiagnostic> name_r =
+                toml.require_string(doc, &item, "name");
+            switch (name_r) {
+                case Result.Ok(string name): {
+                    print(name);
+                    if (i == 0 && name != "altair-demo") { ok = false; }
+                    if (i == 1 && name != "altair-core") { ok = false; }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+            let result.Result<string, toml.TomlDiagnostic> kind_r =
+                toml.require_string(doc, &item, "kind");
+            switch (kind_r) {
+                case Result.Ok(string kind): {
+                    print(kind);
+                    if (kind != "bin" && kind != "lib") {
+                        let toml.TomlDiagnostic bad =
+                            toml.value_error(doc, &item, "target kind must be bin or lib");
+                        print(toml.format_diagnostic(&bad));
+                        ok = false;
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+            let result.Result<string, toml.TomlDiagnostic> entry_r =
+                toml.require_string(doc, &item, "entry");
+            switch (entry_r) {
+                case Result.Ok(string entry): {
+                    print(entry);
+                    if (i == 0 && entry != "src/main.nrqba") { ok = false; }
+                    if (i == 1 && entry != "src/lib.nrqba") { ok = false; }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+            let result.Result<string, toml.TomlDiagnostic> out_r =
+                toml.require_string(doc, &item, "out_dir");
+            switch (out_r) {
+                case Result.Ok(string out_dir): {
+                    print(out_dir);
+                    if (out_dir.length == 0) { ok = false; }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+        }
+        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+    }
+    return ok;
+}
+
+bool function check_dependency(
+    borrow mut ptr toml.TomlDocument doc,
+    borrow ptr toml.TomlSection deps_table,
+    string dep_name,
+    borrow ptr list.List<string_owned> dep_allowed
+) {
+    var bool ok = true;
+    print(dep_name);
+    let result.Result<toml.TomlSection, toml.TomlDiagnostic> dep_r =
+        toml.require_table(doc, deps_table, dep_name);
+    switch (dep_r) {
+        case Result.Ok(toml.TomlSection dep): {
+            let result.Result<bool, toml.TomlDiagnostic> strict =
+                toml.validate_allowed_keys(doc, &dep, dep_allowed);
+            switch (strict) {
+                case Result.Ok(bool clean): { if (!clean) { ok = false; } }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+            let result.Result<string, toml.TomlDiagnostic> version_r =
+                toml.require_string(doc, &dep, "version");
+            switch (version_r) {
+                case Result.Ok(string version): {
+                    print(version);
+                    if (version.length == 0) { ok = false; }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+            let toml.TomlLookup<string> path_l =
+                toml.optional_string(doc, &dep, "path");
+            switch (path_l) {
+                case toml.TomlLookup.Found(string path): { print(path); }
+                case toml.TomlLookup.Missing: { print("no_path"); }
+                case toml.TomlLookup.Invalid(toml.TomlDiagnostic diag): { ok = false; }
+            }
+            let toml.TomlLookup<bool> optional_l =
+                toml.optional_bool(doc, &dep, "optional");
+            switch (optional_l) {
+                case toml.TomlLookup.Found(bool value): { print(value); }
+                case toml.TomlLookup.Missing: { print("required"); }
+                case toml.TomlLookup.Invalid(toml.TomlDiagnostic diag): { ok = false; }
+            }
+            let toml.TomlLookup<toml.TomlSection> features_l =
+                toml.optional_array(doc, &dep, "features");
+            switch (features_l) {
+                case toml.TomlLookup.Found(toml.TomlSection features): {
+                    print(doc.len(features.node));
+                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> f0 =
+                        toml.element_section(doc, &features, 0);
+                    switch (f0) {
+                        case Result.Ok(toml.TomlSection item): {
+                            let result.Result<string, toml.TomlDiagnostic> text =
+                                toml.value_string(doc, &item);
+                            switch (text) {
+                                case Result.Ok(string value): { print(value); }
+                                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                            }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                }
+                case toml.TomlLookup.Missing: { print("no_features"); }
+                case toml.TomlLookup.Invalid(toml.TomlDiagnostic diag): { ok = false; }
+            }
+        }
+        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+    }
+    return ok;
+}
+
+int function main() {
+    var bool ok = true;
+
+    let string_owned manifest = ""
+        + "[package]\n"
+        + "name = \"altair-demo\"\n"
+        + "version = \"1.078.0\"\n"
+        + "edition = \"2026\"\n"
+        + "description = \"\"\"\nRealistic Altair manifest fixture\nfor typed TOML consumption.\"\"\"\n"
+        + "authors = [\"Muhammad Tahmid Ahnaf\", \"Contributor\"]\n"
+        + "keywords = [\"nirqoba\", \"altair\", \"toml\"]\n"
+        + "\n"
+        + "[toolchain]\n"
+        + "channel = \"stable\"\n"
+        + "compiler = \"nirqoba\"\n"
+        + "min_version = \"1.078-beta\"\n"
+        + "target = \"x86_64-pc-windows-msvc\"\n"
+        + "\n"
+        + "[source]\n"
+        + "root = \"src\"\n"
+        + "include = [\"src\", \"resources\", \"altair.toml\"]\n"
+        + "exclude = [\"build\", \"vendor\"]\n"
+        + "\n"
+        + "[[target]]\n"
+        + "name = \"altair-demo\"\n"
+        + "kind = \"bin\"\n"
+        + "entry = \"src/main.nrqba\"\n"
+        + "out_dir = \"build/bin\"\n"
+        + "\n"
+        + "[[target]]\n"
+        + "name = \"altair-core\"\n"
+        + "kind = \"lib\"\n"
+        + "entry = \"src/lib.nrqba\"\n"
+        + "out_dir = \"build/lib\"\n"
+        + "\n"
+        + "[dependencies]\n"
+        + "utils = { path = \"../utils\", version = \"0.2.0\", optional = false }\n"
+        + "http = { version = \"1.2.3\", optional = true, features = [\"tls\", \"http2\"] }\n"
+        + "serde = { version = \"1.0.0\", features = [\"derive\"] }\n"
+        + "\n"
+        + "[dev-dependencies]\n"
+        + "testkit = { path = \"../testkit\", version = \"0.1.0\" }\n"
+        + "\n"
+        + "[profile.dev]\n"
+        + "opt_level = 0\n"
+        + "debug = true\n"
+        + "lto = \"off\"\n"
+        + "\n"
+        + "[profile.release]\n"
+        + "opt_level = 3\n"
+        + "debug = false\n"
+        + "lto = \"thin\"\n"
+        + "codegen_units = 4\n"
+        + "\n"
+        + "[env]\n"
+        + "NRQ_LOG = \"info\"\n"
+        + "NRQ_THREADS = 8\n"
+        + "\n"
+        + "[env.production]\n"
+        + "NRQ_LOG = \"warn\"\n";
+
+    let result.Result<toml.TomlDocument, toml.TomlError> parsed = toml.parse(manifest);
+    switch (parsed) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            let toml.TomlSection root = toml.root_section(&doc);
+
+            // Root schema: only the manifest top-level tables are accepted.
+            var list.List<string_owned> root_allowed = list.list_new<string_owned>(8);
+            list.list_push<string_owned>(&root_allowed, "" + "package");
+            list.list_push<string_owned>(&root_allowed, "" + "toolchain");
+            list.list_push<string_owned>(&root_allowed, "" + "source");
+            list.list_push<string_owned>(&root_allowed, "" + "target");
+            list.list_push<string_owned>(&root_allowed, "" + "dependencies");
+            list.list_push<string_owned>(&root_allowed, "" + "dev-dependencies");
+            list.list_push<string_owned>(&root_allowed, "" + "profile");
+            list.list_push<string_owned>(&root_allowed, "" + "env");
+            let result.Result<bool, toml.TomlDiagnostic> root_strict =
+                toml.validate_allowed_keys(&doc, &root, &root_allowed);
+            switch (root_strict) {
+                case Result.Ok(bool clean): { if (!clean) { ok = false; } }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+
+            // [package] metadata.
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> package_r =
+                toml.require_table(&doc, &root, "package");
+            switch (package_r) {
+                case Result.Ok(toml.TomlSection package): {
+                    var list.List<string_owned> package_allowed = list.list_new<string_owned>(8);
+                    list.list_push<string_owned>(&package_allowed, "" + "name");
+                    list.list_push<string_owned>(&package_allowed, "" + "version");
+                    list.list_push<string_owned>(&package_allowed, "" + "edition");
+                    list.list_push<string_owned>(&package_allowed, "" + "description");
+                    list.list_push<string_owned>(&package_allowed, "" + "authors");
+                    list.list_push<string_owned>(&package_allowed, "" + "keywords");
+                    let result.Result<bool, toml.TomlDiagnostic> package_strict =
+                        toml.validate_allowed_keys(&doc, &package, &package_allowed);
+                    switch (package_strict) {
+                        case Result.Ok(bool clean): { if (!clean) { ok = false; } }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+
+                    let result.Result<string, toml.TomlDiagnostic> name_r =
+                        toml.require_string(&doc, &package, "name");
+                    switch (name_r) {
+                        case Result.Ok(string name): {
+                            print(name);
+                            if (name != "altair-demo") { ok = false; }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<string, toml.TomlDiagnostic> version_r =
+                        toml.require_string(&doc, &package, "version");
+                    switch (version_r) {
+                        case Result.Ok(string version): {
+                            print(version);
+                            print(string.contains(version, "."));
+                            if (version != "1.078.0") { ok = false; }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<string, toml.TomlDiagnostic> edition_r =
+                        toml.require_string(&doc, &package, "edition");
+                    switch (edition_r) {
+                        case Result.Ok(string edition): {
+                            print(edition);
+                            if (edition != "2026") { ok = false; }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<string, toml.TomlDiagnostic> desc_r =
+                        toml.require_string(&doc, &package, "description");
+                    switch (desc_r) {
+                        case Result.Ok(string description): {
+                            print(string.contains(description, "Altair manifest"));
+                            if (!string.contains(description, "Altair manifest")) { ok = false; }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> authors_r =
+                        toml.require_array(&doc, &package, "authors");
+                    switch (authors_r) {
+                        case Result.Ok(toml.TomlSection authors): {
+                            print(doc.len(authors.node) == (2 as int32));
+                            let result.Result<toml.TomlSection, toml.TomlDiagnostic> author0 =
+                                toml.element_section(&doc, &authors, 0);
+                            switch (author0) {
+                                case Result.Ok(toml.TomlSection item): {
+                                    let result.Result<string, toml.TomlDiagnostic> text =
+                                        toml.value_string(&doc, &item);
+                                    switch (text) {
+                                        case Result.Ok(string value): {
+                                            print(value);
+                                            if (value != "Muhammad Tahmid Ahnaf") { ok = false; }
+                                        }
+                                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                                    }
+                                }
+                                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                            }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> keywords_r =
+                        toml.require_array(&doc, &package, "keywords");
+                    switch (keywords_r) {
+                        case Result.Ok(toml.TomlSection keywords): {
+                            print(doc.len(keywords.node) == (3 as int32));
+                            let result.Result<toml.TomlSection, toml.TomlDiagnostic> keyword2 =
+                                toml.element_section(&doc, &keywords, 2);
+                            switch (keyword2) {
+                                case Result.Ok(toml.TomlSection item): {
+                                    let result.Result<string, toml.TomlDiagnostic> text =
+                                        toml.value_string(&doc, &item);
+                                    switch (text) {
+                                        case Result.Ok(string value): {
+                                            print(value);
+                                            if (value != "toml") { ok = false; }
+                                        }
+                                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                                    }
+                                }
+                                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                            }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+
+            // [toolchain] selection.
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> toolchain_r =
+                toml.require_table(&doc, &root, "toolchain");
+            switch (toolchain_r) {
+                case Result.Ok(toml.TomlSection toolchain): {
+                    var list.List<string_owned> toolchain_allowed = list.list_new<string_owned>(6);
+                    list.list_push<string_owned>(&toolchain_allowed, "" + "channel");
+                    list.list_push<string_owned>(&toolchain_allowed, "" + "compiler");
+                    list.list_push<string_owned>(&toolchain_allowed, "" + "min_version");
+                    list.list_push<string_owned>(&toolchain_allowed, "" + "target");
+                    let result.Result<bool, toml.TomlDiagnostic> toolchain_strict =
+                        toml.validate_allowed_keys(&doc, &toolchain, &toolchain_allowed);
+                    switch (toolchain_strict) {
+                        case Result.Ok(bool clean): { if (!clean) { ok = false; } }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<string, toml.TomlDiagnostic> channel_r =
+                        toml.require_string(&doc, &toolchain, "channel");
+                    switch (channel_r) {
+                        case Result.Ok(string channel): {
+                            print(channel);
+                            if (channel != "stable") { ok = false; }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<string, toml.TomlDiagnostic> compiler_r =
+                        toml.require_string(&doc, &toolchain, "compiler");
+                    switch (compiler_r) {
+                        case Result.Ok(string compiler): {
+                            print(compiler);
+                            if (compiler != "nirqoba") { ok = false; }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let toml.TomlLookup<string> min_r =
+                        toml.optional_string(&doc, &toolchain, "min_version");
+                    switch (min_r) {
+                        case toml.TomlLookup.Found(string value): {
+                            print(value);
+                            if (value != "1.078-beta") { ok = false; }
+                        }
+                        case toml.TomlLookup.Missing: { ok = false; }
+                        case toml.TomlLookup.Invalid(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<string, toml.TomlDiagnostic> triple_r =
+                        toml.require_string(&doc, &toolchain, "target");
+                    switch (triple_r) {
+                        case Result.Ok(string triple): {
+                            print(triple);
+                            if (triple != "x86_64-pc-windows-msvc") { ok = false; }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+
+            // [source] directories and include/exclude lists.
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> source_r =
+                toml.require_table(&doc, &root, "source");
+            switch (source_r) {
+                case Result.Ok(toml.TomlSection source): {
+                    var list.List<string_owned> source_allowed = list.list_new<string_owned>(4);
+                    list.list_push<string_owned>(&source_allowed, "" + "root");
+                    list.list_push<string_owned>(&source_allowed, "" + "include");
+                    list.list_push<string_owned>(&source_allowed, "" + "exclude");
+                    let result.Result<bool, toml.TomlDiagnostic> source_strict =
+                        toml.validate_allowed_keys(&doc, &source, &source_allowed);
+                    switch (source_strict) {
+                        case Result.Ok(bool clean): { if (!clean) { ok = false; } }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<string, toml.TomlDiagnostic> source_root_r =
+                        toml.require_string(&doc, &source, "root");
+                    switch (source_root_r) {
+                        case Result.Ok(string value): {
+                            print(value);
+                            if (value != "src") { ok = false; }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> include_r =
+                        toml.require_array(&doc, &source, "include");
+                    switch (include_r) {
+                        case Result.Ok(toml.TomlSection include): {
+                            print(doc.len(include.node) == (3 as int32));
+                            var int extra = 0;
+                            let int include_count = doc.len(include.node) as int;
+                            var int i = 0;
+                            while (i < include_count) {
+                                let int found = check_include_item(&doc, &include, i);
+                                if (found < 0) { ok = false; }
+                                if (found == 1) { extra = extra + 1; }
+                                i = i + 1;
+                            }
+                            if (extra != 1) { ok = false; }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> exclude_r =
+                        toml.require_array(&doc, &source, "exclude");
+                    switch (exclude_r) {
+                        case Result.Ok(toml.TomlSection exclude): {
+                            print(doc.len(exclude.node) == (2 as int32));
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+
+            // Multiple [[target]] entries via AOT traversal.
+            var list.List<string_owned> target_allowed = list.list_new<string_owned>(6);
+            list.list_push<string_owned>(&target_allowed, "" + "name");
+            list.list_push<string_owned>(&target_allowed, "" + "kind");
+            list.list_push<string_owned>(&target_allowed, "" + "entry");
+            list.list_push<string_owned>(&target_allowed, "" + "out_dir");
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> targets_r =
+                toml.require_array_of_tables(&doc, &root, "target");
+            switch (targets_r) {
+                case Result.Ok(toml.TomlSection targets): {
+                    let int32 target_count = doc.len(targets.node);
+                    print(target_count == (2 as int32));
+                    if (target_count != (2 as int32)) { ok = false; }
+                    let int target_total = target_count as int;
+                    var int i = 0;
+                    while (i < target_total) {
+                        if (!check_target_item(&doc, &targets, i, &target_allowed)) { ok = false; }
+                        i = i + 1;
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+
+            // [dependencies]: dynamic dependency names, each entry a table with
+            // only path/version/optional/features keys.
+            var list.List<string_owned> dep_allowed = list.list_new<string_owned>(6);
+            list.list_push<string_owned>(&dep_allowed, "" + "path");
+            list.list_push<string_owned>(&dep_allowed, "" + "version");
+            list.list_push<string_owned>(&dep_allowed, "" + "optional");
+            list.list_push<string_owned>(&dep_allowed, "" + "features");
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> deps_r =
+                toml.require_table(&doc, &root, "dependencies");
+            switch (deps_r) {
+                case Result.Ok(toml.TomlSection deps_table): {
+                    print(doc.len(deps_table.node) == (3 as int32));
+                    var int32 cur = doc.first_child_of(deps_table.node);
+                    var int dep_count = 0;
+                    while (cur != toml.TOML_NONE) {
+                        let string dep_name = doc.entry_key(cur);
+                        if (!check_dependency(&doc, &deps_table, dep_name, &dep_allowed)) {
+                            ok = false;
+                        }
+                        dep_count = dep_count + 1;
+                        cur = doc.next_sibling_of(cur);
+                    }
+                    print(dep_count == 3);
+                    if (dep_count != 3) { ok = false; }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+
+            // [dev-dependencies] with one dependency.
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> dev_r =
+                toml.require_table(&doc, &root, "dev-dependencies");
+            switch (dev_r) {
+                case Result.Ok(toml.TomlSection dev_deps): {
+                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> testkit_r =
+                        toml.require_table(&doc, &dev_deps, "testkit");
+                    switch (testkit_r) {
+                        case Result.Ok(toml.TomlSection testkit): {
+                            let result.Result<string, toml.TomlDiagnostic> path_r =
+                                toml.require_string(&doc, &testkit, "path");
+                            switch (path_r) {
+                                case Result.Ok(string path): {
+                                    print(path);
+                                    if (path != "../testkit") { ok = false; }
+                                }
+                                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                            }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+
+            // [profile.*] with semantic range checks.
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> profile_r =
+                toml.require_table(&doc, &root, "profile");
+            switch (profile_r) {
+                case Result.Ok(toml.TomlSection profile): {
+                    var list.List<string_owned> profile_allowed = list.list_new<string_owned>(4);
+                    list.list_push<string_owned>(&profile_allowed, "" + "dev");
+                    list.list_push<string_owned>(&profile_allowed, "" + "release");
+                    let result.Result<bool, toml.TomlDiagnostic> strict =
+                        toml.validate_allowed_keys(&doc, &profile, &profile_allowed);
+                    switch (strict) {
+                        case Result.Ok(bool clean): { if (!clean) { ok = false; } }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    var list.List<string_owned> profile_entry_allowed = list.list_new<string_owned>(8);
+                    list.list_push<string_owned>(&profile_entry_allowed, "" + "opt_level");
+                    list.list_push<string_owned>(&profile_entry_allowed, "" + "debug");
+                    list.list_push<string_owned>(&profile_entry_allowed, "" + "lto");
+                    list.list_push<string_owned>(&profile_entry_allowed, "" + "codegen_units");
+                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> rel_r =
+                        toml.require_table(&doc, &profile, "release");
+                    switch (rel_r) {
+                        case Result.Ok(toml.TomlSection release): {
+                            let result.Result<bool, toml.TomlDiagnostic> strict2 =
+                                toml.validate_allowed_keys(&doc, &release, &profile_entry_allowed);
+                            switch (strict2) {
+                                case Result.Ok(bool clean): { if (!clean) { ok = false; } }
+                                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                            }
+                            let result.Result<int64, toml.TomlDiagnostic> opt_r =
+                                toml.require_integer(&doc, &release, "opt_level");
+                            switch (opt_r) {
+                                case Result.Ok(int64 value): {
+                                    print(value);
+                                    if (value < (0 as int64) || value > (3 as int64)) {
+                                        let toml.TomlDiagnostic bad =
+                                            toml.value_error(&doc, &release, "opt_level must be 0..3");
+                                        print(toml.format_diagnostic(&bad));
+                                        ok = false;
+                                    }
+                                }
+                                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                            }
+                            let result.Result<bool, toml.TomlDiagnostic> debug_r =
+                                toml.require_bool(&doc, &release, "debug");
+                            switch (debug_r) {
+                                case Result.Ok(bool value): {
+                                    print(value);
+                                    if (value) { ok = false; }
+                                }
+                                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                            }
+                            let result.Result<string, toml.TomlDiagnostic> lto_r =
+                                toml.require_string(&doc, &release, "lto");
+                            switch (lto_r) {
+                                case Result.Ok(string value): {
+                                    print(value);
+                                    if (value != "thin") { ok = false; }
+                                }
+                                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                            }
+                            let result.Result<int64, toml.TomlDiagnostic> units_r =
+                                toml.require_integer(&doc, &release, "codegen_units");
+                            switch (units_r) {
+                                case Result.Ok(int64 value): {
+                                    print(value);
+                                    if (value != (4 as int64)) { ok = false; }
+                                }
+                                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                            }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> dev_r =
+                        toml.require_table(&doc, &profile, "dev");
+                    switch (dev_r) {
+                        case Result.Ok(toml.TomlSection dev): {
+                            let result.Result<int64, toml.TomlDiagnostic> opt_r =
+                                toml.require_integer(&doc, &dev, "opt_level");
+                            switch (opt_r) {
+                                case Result.Ok(int64 value): {
+                                    print(value == (0 as int64));
+                                    if (value != (0 as int64)) { ok = false; }
+                                }
+                                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                            }
+                            let result.Result<bool, toml.TomlDiagnostic> debug_r =
+                                toml.require_bool(&doc, &dev, "debug");
+                            switch (debug_r) {
+                                case Result.Ok(bool value): {
+                                    print(value);
+                                    if (!value) { ok = false; }
+                                }
+                                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                            }
+                            let result.Result<string, toml.TomlDiagnostic> lto_r =
+                                toml.require_string(&doc, &dev, "lto");
+                            switch (lto_r) {
+                                case Result.Ok(string value): {
+                                    print(value);
+                                    if (value != "off") { ok = false; }
+                                }
+                                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                            }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+
+            // [env] and nested [env.production].
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> env_r =
+                toml.require_table(&doc, &root, "env");
+            switch (env_r) {
+                case Result.Ok(toml.TomlSection env_table): {
+                    var list.List<string_owned> env_allowed = list.list_new<string_owned>(4);
+                    list.list_push<string_owned>(&env_allowed, "" + "NRQ_LOG");
+                    list.list_push<string_owned>(&env_allowed, "" + "NRQ_THREADS");
+                    list.list_push<string_owned>(&env_allowed, "" + "production");
+                    let result.Result<bool, toml.TomlDiagnostic> strict =
+                        toml.validate_allowed_keys(&doc, &env_table, &env_allowed);
+                    switch (strict) {
+                        case Result.Ok(bool clean): { if (!clean) { ok = false; } }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<string, toml.TomlDiagnostic> log_r =
+                        toml.require_string(&doc, &env_table, "NRQ_LOG");
+                    switch (log_r) {
+                        case Result.Ok(string value): {
+                            print(value);
+                            if (value != "info") { ok = false; }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<int64, toml.TomlDiagnostic> threads_r =
+                        toml.require_integer(&doc, &env_table, "NRQ_THREADS");
+                    switch (threads_r) {
+                        case Result.Ok(int64 value): {
+                            print(value);
+                            if (value != (8 as int64)) { ok = false; }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> prod_r =
+                        toml.require_table(&doc, &env_table, "production");
+                    switch (prod_r) {
+                        case Result.Ok(toml.TomlSection production): {
+                            let result.Result<string, toml.TomlDiagnostic> prod_log =
+                                toml.require_string(&doc, &production, "NRQ_LOG");
+                            switch (prod_log) {
+                                case Result.Ok(string value): {
+                                    print(value);
+                                    if (value != "warn") { ok = false; }
+                                }
+                                case Result.Err(toml.TomlDiagnostic diag): {
+                                    print(toml.format_diagnostic(&diag));
+                                    ok = false;
+                                }
+                            }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+
+            // Round-trip through deterministic serialization and typed access.
+            let string_owned rendered = toml.stringify(&doc);
+            let result.Result<toml.TomlDocument, toml.TomlError> reparsed = toml.parse(rendered);
+            switch (reparsed) {
+                case Result.Ok(toml.TomlDocument d2): {
+                    var toml.TomlDocument doc2 = d2;
+                    let toml.TomlSection root2 = toml.root_section(&doc2);
+                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> pkg2_r =
+                        toml.require_table(&doc2, &root2, "package");
+                    switch (pkg2_r) {
+                        case Result.Ok(toml.TomlSection pkg2): {
+                            let result.Result<string, toml.TomlDiagnostic> name2_r =
+                                toml.require_string(&doc2, &pkg2, "name");
+                            switch (name2_r) {
+                                case Result.Ok(string name): {
+                                    print(name);
+                                    if (name != "altair-demo") { ok = false; }
+                                }
+                                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                            }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> targets2_r =
+                        toml.require_array_of_tables(&doc2, &root2, "target");
+                    switch (targets2_r) {
+                        case Result.Ok(toml.TomlSection targets2): {
+                            let result.Result<toml.TomlSection, toml.TomlDiagnostic> target_one =
+                                toml.element_table(&doc2, &targets2, 1);
+                            switch (target_one) {
+                                case Result.Ok(toml.TomlSection item): {
+                                    let result.Result<string, toml.TomlDiagnostic> kind_r =
+                                        toml.require_string(&doc2, &item, "kind");
+                                    switch (kind_r) {
+                                        case Result.Ok(string kind): {
+                                            print(kind);
+                                            if (kind != "lib") { ok = false; }
+                                        }
+                                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                                    }
+                                }
+                                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                            }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                }
+                case Result.Err(toml.TomlError e): { ok = false; }
+            }
+        }
+        case Result.Err(toml.TomlError e): {
+            print("manifest_parse_error");
+            print(e.line);
+            print(e.column);
+            print(e.message);
+            ok = false;
+        }
+    }
+
+    print(ok);
+    print("altair_typed_manifest_ok");
+    if (!ok) { return 1; }
+    return 0;
+}

@@ -1,0 +1,324 @@
+// Negative typed-TOML fixture: deterministic diagnostics for missing required
+// keys, wrong types, invalid nested structures, unexpected keys and consumer
+// semantic value errors, including key paths, expected/actual types and source
+// positions.
+import list;
+import result;
+import string;
+import toml;
+
+int function main() {
+    var bool ok = true;
+
+    // 1. Missing required field carries path/type/missing and parent location.
+    let string missing_src = "\n[package]\nname = \"demo\"\n";
+    let result.Result<toml.TomlDocument, toml.TomlError> missing_parsed =
+        toml.parse(missing_src);
+    switch (missing_parsed) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            let toml.TomlSection root = toml.root_section(&doc);
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> package_r =
+                toml.require_table(&doc, &root, "package");
+            switch (package_r) {
+                case Result.Ok(toml.TomlSection package): {
+                    let toml.TomlLookup<string> opt =
+                        toml.optional_string(&doc, &package, "version");
+                    switch (opt) {
+                        case toml.TomlLookup.Found(string value): { ok = false; }
+                        case toml.TomlLookup.Missing: { print("optional_missing"); }
+                        case toml.TomlLookup.Invalid(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                    let result.Result<string, toml.TomlDiagnostic> req =
+                        toml.require_string(&doc, &package, "version");
+                    switch (req) {
+                        case Result.Ok(string value): { ok = false; }
+                        case Result.Err(toml.TomlDiagnostic diag): {
+                            print(diag.code == toml.TOML_DIAG_MISSING);
+                            print(toml.diagnostic_code_name(diag.code));
+                            print(diag.path);
+                            print(diag.expected);
+                            print(diag.actual);
+                            print(diag.line == (2 as int32));
+                            print(diag.column == (1 as int32));
+                            let string_owned text = toml.format_diagnostic(&diag);
+                            print(text);
+                            if (diag.code != toml.TOML_DIAG_MISSING ||
+                                toml.diagnostic_code_name(diag.code) != "missing_key" ||
+                                diag.path != "package.version" ||
+                                diag.expected != "string" ||
+                                diag.actual != "missing" ||
+                                diag.line != (2 as int32) ||
+                                diag.column != (1 as int32) ||
+                                text != "package.version:2:1: missing required key (expected string, found missing)") {
+                                ok = false;
+                            }
+                        }
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+        }
+        case Result.Err(toml.TomlError e): { ok = false; }
+    }
+
+    // 2. Wrong type: optional lookup distinguishes Invalid from Missing.
+    let string type_src = "port = \"8080\"\n";
+    let result.Result<toml.TomlDocument, toml.TomlError> type_parsed = toml.parse(type_src);
+    switch (type_parsed) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            let toml.TomlSection root = toml.root_section(&doc);
+            let toml.TomlLookup<int64> port_l = toml.optional_integer(&doc, &root, "port");
+            switch (port_l) {
+                case toml.TomlLookup.Found(int64 value): { ok = false; }
+                case toml.TomlLookup.Missing: { ok = false; }
+                case toml.TomlLookup.Invalid(toml.TomlDiagnostic diag): {
+                    print(diag.code == toml.TOML_DIAG_TYPE);
+                    print(toml.diagnostic_code_name(diag.code));
+                    print(diag.path);
+                    print(diag.expected);
+                    print(diag.actual);
+                    print(diag.line == (1 as int32));
+                    print(diag.column == (8 as int32));
+                    let string_owned text = toml.format_diagnostic(&diag);
+                    print(text);
+                    if (diag.code != toml.TOML_DIAG_TYPE ||
+                        diag.path != "port" ||
+                        diag.expected != "integer" ||
+                        diag.actual != "string" ||
+                        diag.line != (1 as int32) ||
+                        diag.column != (8 as int32) ||
+                        text != "port:1:8: expected integer, found string (expected integer, found string)") {
+                        ok = false;
+                    }
+                }
+            }
+        }
+        case Result.Err(toml.TomlError e): { ok = false; }
+    }
+
+    // 3. Malformed nested structure: looking up through or validating a scalar
+    // as a table yields a structure diagnostic, not a missing key.
+    let string nested_src = "[server]\nhost = \"localhost\"\n";
+    let result.Result<toml.TomlDocument, toml.TomlError> nested_parsed = toml.parse(nested_src);
+    switch (nested_parsed) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            let toml.TomlSection root = toml.root_section(&doc);
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> server_r =
+                toml.require_table(&doc, &root, "server");
+            switch (server_r) {
+                case Result.Ok(toml.TomlSection server): {
+                    let int32 host_node = doc.get(server.node, "host");
+                    let toml.TomlSection host_section =
+                        toml.section(host_node, "server.host");
+                    let toml.TomlLookup<string> child_l =
+                        toml.optional_string(&doc, &host_section, "child");
+                    switch (child_l) {
+                        case toml.TomlLookup.Found(string value): { ok = false; }
+                        case toml.TomlLookup.Missing: { ok = false; }
+                        case toml.TomlLookup.Invalid(toml.TomlDiagnostic diag): {
+                            print(diag.code == toml.TOML_DIAG_STRUCTURE);
+                            print(toml.diagnostic_code_name(diag.code));
+                            print(diag.path);
+                            print(diag.expected);
+                            print(diag.actual);
+                            print(diag.line == (2 as int32));
+                            print(diag.column == (8 as int32));
+                            if (diag.code != toml.TOML_DIAG_STRUCTURE ||
+                                diag.path != "server.host" ||
+                                diag.expected != "table" ||
+                                diag.actual != "string" ||
+                                diag.line != (2 as int32) ||
+                                diag.column != (8 as int32)) {
+                                ok = false;
+                            }
+                        }
+                    }
+                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> elem =
+                        toml.element_section(&doc, &host_section, 0);
+                    switch (elem) {
+                        case Result.Ok(toml.TomlSection value): { ok = false; }
+                        case Result.Err(toml.TomlDiagnostic diag): {
+                            print(diag.code == toml.TOML_DIAG_STRUCTURE);
+                            print(diag.path);
+                            print(diag.expected);
+                            if (diag.code != toml.TOML_DIAG_STRUCTURE ||
+                                diag.path != "server.host" ||
+                                diag.expected != "array") {
+                                ok = false;
+                            }
+                        }
+                    }
+                    var list.List<string_owned> host_allowed = list.list_new<string_owned>(2);
+                    list.list_push<string_owned>(&host_allowed, "" + "host");
+                    let result.Result<bool, toml.TomlDiagnostic> strict =
+                        toml.validate_allowed_keys(&doc, &host_section, &host_allowed);
+                    switch (strict) {
+                        case Result.Ok(bool value): { ok = false; }
+                        case Result.Err(toml.TomlDiagnostic diag): {
+                            print(diag.code == toml.TOML_DIAG_STRUCTURE);
+                            print(diag.path);
+                            if (diag.code != toml.TOML_DIAG_STRUCTURE ||
+                                diag.path != "server.host") {
+                                ok = false;
+                            }
+                        }
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+        }
+        case Result.Err(toml.TomlError e): { ok = false; }
+    }
+
+    // 4. Array element that is not a table cannot be traversed as a table.
+    let string mixed_src = "values = [1, \"two\"]\n";
+    let result.Result<toml.TomlDocument, toml.TomlError> mixed_parsed = toml.parse(mixed_src);
+    switch (mixed_parsed) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            let toml.TomlSection root = toml.root_section(&doc);
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> values_r =
+                toml.require_array(&doc, &root, "values");
+            switch (values_r) {
+                case Result.Ok(toml.TomlSection values): {
+                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> bad =
+                        toml.element_table(&doc, &values, 0);
+                    switch (bad) {
+                        case Result.Ok(toml.TomlSection item): { ok = false; }
+                        case Result.Err(toml.TomlDiagnostic diag): {
+                            print(diag.code == toml.TOML_DIAG_TYPE);
+                            print(diag.path);
+                            print(diag.expected);
+                            print(diag.actual);
+                            print(diag.line == (1 as int32));
+                            if (diag.code != toml.TOML_DIAG_TYPE ||
+                                diag.path != "values[0]" ||
+                                diag.expected != "table" ||
+                                diag.actual != "integer" ||
+                                diag.line != (1 as int32)) {
+                                ok = false;
+                            }
+                        }
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+        }
+        case Result.Err(toml.TomlError e): { ok = false; }
+    }
+
+    // 5. Strict unexpected-key checking reports the first offending key in
+    // insertion order with its path and source location.
+    let string extra_src = "[package]\nname = \"demo\"\ntypo = true\n";
+    let result.Result<toml.TomlDocument, toml.TomlError> extra_parsed = toml.parse(extra_src);
+    switch (extra_parsed) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            let toml.TomlSection root = toml.root_section(&doc);
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> package_r =
+                toml.require_table(&doc, &root, "package");
+            switch (package_r) {
+                case Result.Ok(toml.TomlSection package): {
+                    var list.List<string_owned> allowed = list.list_new<string_owned>(2);
+                    list.list_push<string_owned>(&allowed, "" + "name");
+                    let result.Result<bool, toml.TomlDiagnostic> strict =
+                        toml.validate_allowed_keys(&doc, &package, &allowed);
+                    switch (strict) {
+                        case Result.Ok(bool value): { ok = false; }
+                        case Result.Err(toml.TomlDiagnostic diag): {
+                            print(diag.code == toml.TOML_DIAG_UNEXPECTED);
+                            print(toml.diagnostic_code_name(diag.code));
+                            print(diag.path);
+                            print(diag.expected);
+                            print(diag.actual);
+                            print(diag.line == (3 as int32));
+                            print(diag.column == (8 as int32));
+                            let string_owned text = toml.format_diagnostic(&diag);
+                            print(text);
+                            if (diag.code != toml.TOML_DIAG_UNEXPECTED ||
+                                diag.path != "package.typo" ||
+                                diag.expected != "one of the allowed keys" ||
+                                diag.actual != "boolean" ||
+                                diag.line != (3 as int32) ||
+                                diag.column != (8 as int32) ||
+                                text != "package.typo:3:8: unexpected key (expected one of the allowed keys, found boolean)") {
+                                ok = false;
+                            }
+                        }
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+        }
+        case Result.Err(toml.TomlError e): { ok = false; }
+    }
+
+    // 6. Consumer semantic validation reports invalid values with field context.
+    let string value_src = "[profile.release]\nopt_level = 9\n";
+    let result.Result<toml.TomlDocument, toml.TomlError> value_parsed = toml.parse(value_src);
+    switch (value_parsed) {
+        case Result.Ok(toml.TomlDocument d): {
+            var toml.TomlDocument doc = d;
+            let toml.TomlSection root = toml.root_section(&doc);
+            let result.Result<toml.TomlSection, toml.TomlDiagnostic> profile_r =
+                toml.require_table(&doc, &root, "profile");
+            switch (profile_r) {
+                case Result.Ok(toml.TomlSection profile): {
+                    let result.Result<toml.TomlSection, toml.TomlDiagnostic> release_r =
+                        toml.require_table(&doc, &profile, "release");
+                    switch (release_r) {
+                        case Result.Ok(toml.TomlSection release): {
+                            let result.Result<int64, toml.TomlDiagnostic> opt_r =
+                                toml.require_integer(&doc, &release, "opt_level");
+                            var bool validation_ok = false;
+                            switch (opt_r) {
+                                case Result.Ok(int64 opt_level): {
+                                    print(opt_level);
+                                    if (opt_level < (0 as int64) || opt_level > (3 as int64)) {
+                                        validation_ok = true;
+                                        let int32 opt_node = doc.get(release.node, "opt_level");
+                                        let toml.TomlSection opt_section =
+                                            toml.section(opt_node, "profile.release.opt_level");
+                                        let toml.TomlDiagnostic diag =
+                                            toml.value_error(&doc, &opt_section, "opt_level must be 0..3");
+                                        print(diag.code == toml.TOML_DIAG_VALUE);
+                                        print(toml.diagnostic_code_name(diag.code));
+                                        print(diag.path);
+                                        print(diag.expected.length == 0);
+                                        print(diag.actual);
+                                        print(diag.line == (2 as int32));
+                                        print(diag.column == (13 as int32));
+                                        let string_owned text = toml.format_diagnostic(&diag);
+                                        print(text);
+                                        if (diag.code != toml.TOML_DIAG_VALUE ||
+                                            diag.path != "profile.release.opt_level" ||
+                                            diag.expected.length != 0 ||
+                                            diag.actual != "integer" ||
+                                            diag.line != (2 as int32) ||
+                                            diag.column != (13 as int32) ||
+                                            text != "profile.release.opt_level:2:13: opt_level must be 0..3") {
+                                            ok = false;
+                                        }
+                                    }
+                                }
+                                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                            }
+                            if (!validation_ok) { ok = false; }
+                        }
+                        case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+                    }
+                }
+                case Result.Err(toml.TomlDiagnostic diag): { ok = false; }
+            }
+        }
+        case Result.Err(toml.TomlError e): { ok = false; }
+    }
+
+    print(ok);
+    print("toml_typed_diagnostics_ok");
+    if (!ok) { return 1; }
+    return 0;
+}

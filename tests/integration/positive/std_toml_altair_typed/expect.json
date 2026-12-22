@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "altair-demo\n1.078.0\ntrue\n2026\ntrue\ntrue\nMuhammad Tahmid Ahnaf\ntrue\ntoml\nstable\nnirqoba\n1.078-beta\nx86_64-pc-windows-msvc\nsrc\ntrue\nsrc\nresources\naltair.toml\ntrue\ntrue\ntarget[0]\naltair-demo\nbin\nsrc/main.nrqba\nbuild/bin\ntarget[1]\naltair-core\nlib\nsrc/lib.nrqba\nbuild/lib\ntrue\nutils\n0.2.0\n../utils\nfalse\nno_features\nhttp\n1.2.3\nno_path\ntrue\n2\ntls\nserde\n1.0.0\nno_path\nrequired\n1\nderive\ntrue\n../testkit\n3\nfalse\nthin\n4\ntrue\ntrue\noff\ninfo\n8\nwarn\naltair-demo\nlib\ntrue\naltair_typed_manifest_ok\n"
+}

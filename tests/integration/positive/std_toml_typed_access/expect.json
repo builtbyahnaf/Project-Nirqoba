@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "config\nmissing_ok\ntrue\ntype_mismatch\ntitle\ninteger\nstring\ntrue\ntrue\ntitle:1:9: expected integer, found string (expected integer, found string)\n42\n9223372036854775807\n-9223372036854775808\ntrue\ntrue\ninteger\ntype_mismatch\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nstring\nlocalhost\ntrue\ntrue\nmissing_key\nserver.tls.cert\nstring\nmissing\ntrue\ntrue\ncount\ninteger\ntags[0]\nalpha\ntrue\ntags[2]\ntags[-1]\nservice[1]\nworker\n8001\narray\narray\ntrue\ntrue\nunexpected_key\nratio\none of the allowed keys\nfloat\ntrue\ntrue\ninvalid_value\ncount\ntrue\ntrue\ncount:2:9: count must be positive\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntoml_typed_access_ok\n"
+}

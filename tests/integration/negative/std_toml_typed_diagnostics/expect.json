@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "optional_missing\ntrue\nmissing_key\npackage.version\nstring\nmissing\ntrue\ntrue\npackage.version:2:1: missing required key (expected string, found missing)\ntrue\ntype_mismatch\nport\ninteger\nstring\ntrue\ntrue\nport:1:8: expected integer, found string (expected integer, found string)\ntrue\ninvalid_structure\nserver.host\ntable\nstring\ntrue\ntrue\ntrue\nserver.host\narray\ntrue\nserver.host\ntrue\nvalues[0]\ntable\ninteger\ntrue\ntrue\nunexpected_key\npackage.typo\none of the allowed keys\nboolean\ntrue\ntrue\npackage.typo:3:8: unexpected key (expected one of the allowed keys, found boolean)\n9\ntrue\ninvalid_value\nprofile.release.opt_level\ntrue\ninteger\ntrue\ntrue\nprofile.release.opt_level:2:13: opt_level must be 0..3\ntrue\ntoml_typed_diagnostics_ok\n"
+}
