@@ -395,18 +395,32 @@ TEST(ComptimeTest, SemaRejectsCompileTimeRuntimeBoundaryViolations) {
         "runtime function 'runtime_value' cannot be called at compile time"));
   }
   {
+    // Match expressions and statements are evaluated at compile time, including
+    // literal, range and wildcard patterns.
     auto analysis = analyze(
         "comptime int function pick(int n) {\n"
         "  return match n {\n"
         "    0 => 1,\n"
+        "    1..=4 => 3,\n"
         "    _ => 2\n"
         "  };\n"
         "}\n"
+        "comptime int function statement_pick(int n) {\n"
+        "  var int result = 0;\n"
+        "  match n {\n"
+        "    0 => { result = 10; }\n"
+        "    _ => { result = 20; }\n"
+        "  }\n"
+        "  return result;\n"
+        "}\n"
         "const int X = pick(0);\n"
-        "int function main() { return X; }\n");
-    ASSERT_TRUE(analysis->diag.has_errors());
-    ASSERT_TRUE(message_seen(
-        analysis->diag, "this expression is not supported in compile-time evaluation"));
+        "const int Y = pick(3);\n"
+        "const int Z = statement_pick(1);\n"
+        "int function main() { return X + Y + Z; }\n");
+    ASSERT_FALSE(analysis->diag.has_errors());
+    ASSERT_EQ(analysis->checker->find_const("X")->value.int_value, 1LL);
+    ASSERT_EQ(analysis->checker->find_const("Y")->value.int_value, 3LL);
+    ASSERT_EQ(analysis->checker->find_const("Z")->value.int_value, 20LL);
   }
   {
     // Generic comptime templates are interpreted directly during constant
