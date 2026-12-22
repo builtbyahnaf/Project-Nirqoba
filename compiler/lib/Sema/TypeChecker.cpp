@@ -7209,8 +7209,10 @@ bool coverage_useful_impl(
 }
 
 std::string pattern_bare_name(const std::string& name) {
-  const std::size_t dot = name.rfind('.');
-  return dot == std::string::npos ? name : name.substr(dot + 1);
+  const std::size_t open = name.find('<');
+  const std::string base = open == std::string::npos ? name : name.substr(0, open);
+  const std::size_t dot = base.rfind('.');
+  return dot == std::string::npos ? base : base.substr(dot + 1);
 }
 
 void collect_pattern_binding_info(const Pattern& pattern,
@@ -8098,7 +8100,8 @@ void TypeChecker::check_pattern_variant(Pattern& pattern,
         pattern.pattern_enum_name == expected.adt_name() ||
         pattern_bare_name(pattern.pattern_enum_name) ==
             pattern_bare_name(expected.adt_name()) ||
-        pattern_bare_name(pattern.pattern_enum_name) == expected_base;
+        pattern_bare_name(pattern.pattern_enum_name) ==
+            pattern_bare_name(expected_base);
     if (!pattern.pattern_type_args.empty() &&
         !pattern.pattern_enum_name.empty()) {
       const Type pattern_adt = resolve_aggregate_type(Type::generic_type(
@@ -8181,7 +8184,7 @@ void TypeChecker::check_pattern_struct(Pattern& pattern, const Type& expected,
                                           : expected.generic_base_name();
     matches = name == expected_name ||
               pattern_bare_name(name) == pattern_bare_name(expected_name) ||
-              pattern_bare_name(name) == expected_base;
+              pattern_bare_name(name) == pattern_bare_name(expected_base);
     if (!pattern.pattern_type_args.empty()) {
       const Type pattern_struct = resolve_aggregate_type(
           Type::generic_type(name, pattern.pattern_type_args));
@@ -13670,7 +13673,9 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
       } else if (const GenericEnumInfo* ge = find_generic_enum(base_name)) {
         if (expected_value_type_.is_adt() &&
             (expected_value_type_.generic_base_name() == ge->name ||
-             expected_value_type_.generic_base_name() == base_name)) {
+             expected_value_type_.generic_base_name() == base_name ||
+             pattern_bare_name(expected_value_type_.generic_base_name()) ==
+                 pattern_bare_name(base_name))) {
           adt_type = expected_value_type_;
           adt_info = find_adt(adt_type.adt_name());
         } else {
