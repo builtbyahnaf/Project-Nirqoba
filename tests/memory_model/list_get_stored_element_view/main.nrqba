@@ -1,0 +1,55 @@
+// Memory-model check: `list_get` and `list_get_checked` return shallow copies
+// of elements the list still owns. The copies and any pattern bindings read
+// from them are non-owning views: reading fields, matching, and scalar reads
+// never release the stored elements, and the list releases each element
+// exactly once when it leaves scope.
+import file;
+import list;
+import option;
+
+struct Holder {
+    string_owned text;
+    int n;
+}
+
+Holder function make_holder(string_owned text, int n) {
+    return Holder { text: text, n: n };
+}
+
+int function main() {
+    {
+        var list.List<Holder> items = list_new<Holder>(2);
+        list_push<Holder>(&items, make_holder("stored" + "-one", 1));
+        list_push<Holder>(&items, make_holder("stored" + "-two", 2));
+        print(file.text_live_count());
+        {
+            let Holder copy = list_get<Holder>(&items, 0);
+            print(copy.text);
+            print(copy.n);
+            print(file.text_live_count());
+        }
+        print(file.text_live_count());
+        let Option<Holder> maybe = list_get_checked<Holder>(&items, 1);
+        match maybe {
+            Option.Some(Holder h) => {
+                print(h.text);
+                print(h.n);
+            }
+            Option.None => { print("none"); }
+        }
+        print(file.text_live_count());
+        print(list_get<Holder>(&items, 0).text.length);
+        print(list_get<Holder>(&items, 0).n);
+        match list_get_checked<Holder>(&items, 0) {
+            Option.Some(Holder h) => { print(h.text.length); }
+            Option.None => { print("none"); }
+        }
+        print(file.text_live_count());
+        var list.List<uint16> nums = list_new<uint16>(1);
+        list_push<uint16>(&nums, 9 as uint16);
+        print(list_get<uint16>(&nums, 0));
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    return 0;
+}

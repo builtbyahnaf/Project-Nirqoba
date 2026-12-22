@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "2\nstored-one\n1\n2\n2\nstored-two\n2\n2\n10\n1\n10\n2\n9\n2\n0\n"
+}

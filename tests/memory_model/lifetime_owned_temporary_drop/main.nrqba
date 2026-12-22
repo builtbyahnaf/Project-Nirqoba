@@ -1,0 +1,56 @@
+// Memory-model check: owned strings and aggregates created by an expression are
+// released at the end of that expression, or by the binding that receives
+// them. Owned temporary bases (member reads, `length` queries, calls returning
+// an owned string, and field extraction from an aggregate temporary) never leak
+// and are never freed twice; `file.text_live_count()` returns to zero.
+import file;
+
+struct Holder {
+    string_owned text;
+    int n;
+}
+
+string_owned function make_text() { return "hello" + "world"; }
+
+Holder function make_holder() {
+    return Holder { text: "holder" + "-text", n: 7 };
+}
+
+int function take_ref(string s) { return s.length; }
+int function take_text(string_owned s) { return s.length; }
+
+int function main() {
+    print(take_ref("a" + "b"));
+    print(file.text_live_count());
+    print(take_text("c" + "d"));
+    print(file.text_live_count());
+    print(("e" + "f").length);
+    print(file.text_live_count());
+    print(make_text().length);
+    print(file.text_live_count());
+    {
+        let string_owned t = "g" + "h";
+        print(t.length);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    {
+        let Holder h = make_holder();
+        print(h.text);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    print(make_holder().text);
+    print(file.text_live_count());
+    print(make_holder().text.length);
+    print(file.text_live_count());
+    print(make_holder().n);
+    print(file.text_live_count());
+    {
+        let string_owned extracted = make_holder().text;
+        print(extracted);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    return 0;
+}

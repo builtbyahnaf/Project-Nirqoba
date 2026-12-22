@@ -1,5 +1,5 @@
 {
   "mode": "build_and_run",
   "expect_exit": 0,
-  "expect_stdout": "one-a\ntwo-b\n2\n2\n"
+  "expect_stdout": "one-a\ntwo-b\n2\n0\n"
 }

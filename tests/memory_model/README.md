@@ -19,6 +19,8 @@ are included automatically by `tests/run_tests.py`.
 | `recursive_calls` | Each recursive frame destroys its own owner |
 | `partial_initialization` | Uninitialized aggregate fields are not destroyed |
 | `nested_aggregate` | Nested fields are destroyed on normal and early exits |
+| `lifetime_owned_temporary_drop` | Owned strings and aggregates produced by expressions are released at expression or binding scope exit, including member access and `length` queries on temporaries |
+| `list_get_stored_element_view` | `list_get`/`list_get_checked` copies and their pattern bindings are non-owning views; the list releases stored elements exactly once at scope exit |
 | `reowned_slot` | A moved slot that receives a new owner gets a fresh obligation |
 | `overwrite_owner` | A still-live owner is destroyed before replacement |
 | `shared_move` | A shared token transfers without changing its count |
