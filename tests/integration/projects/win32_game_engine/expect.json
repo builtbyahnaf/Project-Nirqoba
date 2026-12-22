@@ -1,5 +1,8 @@
 {
   "mode": "project_run",
   "expect_exit": 0,
-  "expect_stdout": "22\n100\n120\n80\ntrue\n100\ngame_engine_ok\n"
+  "expect_stdout": "22\n100\n120\n80\ntrue\n100\ngame_engine_ok\n",
+  "platforms": [
+    "win32"
+  ]
 }

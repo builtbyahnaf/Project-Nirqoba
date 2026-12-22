@@ -1,5 +1,8 @@
 {
   "mode": "project_run",
   "expect_exit": 0,
-  "expect_stdout": "16\ntrue\ntrue\ntrue\ntrue\nscaled_present_ok\n"
+  "expect_stdout": "16\ntrue\ntrue\ntrue\ntrue\nscaled_present_ok\n",
+  "platforms": [
+    "win32"
+  ]
 }

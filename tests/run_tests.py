@@ -170,6 +170,13 @@ def find_llvm_objdump(compiler_exe):
     for candidate in candidates:
         if candidate.exists():
             return candidate
+    # The pruned Linux LLVM SDK may omit llvm-objdump. GNU objdump accepts the
+    # same `-d --no-show-raw-insn` flags and produces the ELF header line and
+    # register mnemonics the assembly fixtures assert on.
+    if sys.platform != "win32":
+        fallback = shutil.which("objdump")
+        if fallback:
+            return Path(fallback)
     return None
 
 
@@ -229,6 +236,15 @@ def check_coff_header(obj_path):
         return False, f"Expected 0x64 0x86, got {header.hex()}"
 
 
+def platform_entries(spec, key):
+    """Returns a list expectation plus any entry targeted at this platform."""
+    entries = list(spec.get(key, []) or [])
+    by_platform = spec.get(key + "_by_platform")
+    if isinstance(by_platform, dict):
+        entries.extend(by_platform.get(sys.platform, []) or [])
+    return entries
+
+
 def check_outputs(spec, out, err, stage):
     """Applies the stdout/stderr assertions shared by the normal and PGO modes."""
     if spec.get("expect_stdout") is not None:
@@ -239,11 +255,11 @@ def check_outputs(spec, out, err, stage):
                 f"{stage}: stdout mismatch.\nExpected:\n{normalized_exp}\nGot:\n{normalized_out}"
             )
 
-    for needle in spec.get("expect_stdout_contains", []):
+    for needle in platform_entries(spec, "expect_stdout_contains"):
         if needle not in out:
             return False, f"{stage}: stdout does not contain '{needle}'.\nGot:\n{out}"
 
-    for needle in spec.get("expect_stdout_not_contains", []):
+    for needle in platform_entries(spec, "expect_stdout_not_contains"):
         if needle in out:
             return False, f"{stage}: stdout unexpectedly contains '{needle}'.\nGot:\n{out}"
 
@@ -330,10 +346,10 @@ def run_pgo_roundtrip(case_dir, source_file, compiler_exe, temp_dir, spec):
     )
     if code != 0:
         return False, f"Profile-use IR build failed with exit {code}.\nStderr: {err}\nStdout: {ir}"
-    for needle in spec.get("expect_ir_contains", []):
+    for needle in platform_entries(spec, "expect_ir_contains"):
         if needle not in ir:
             return False, f"Profile-use IR does not contain '{needle}'.\nGot:\n{ir}"
-    for needle in spec.get("expect_ir_not_contains", []):
+    for needle in platform_entries(spec, "expect_ir_not_contains"):
         if needle in ir:
             return False, f"Profile-use IR unexpectedly contains '{needle}'.\nGot:\n{ir}"
 
@@ -383,10 +399,10 @@ def run_pgo_sample(case_dir, source_file, compiler_exe, temp_dir, spec):
             f"Sample-profile IR build failed with exit {code}.\n"
             f"Stderr: {err}\nStdout: {ir}"
         )
-    for needle in spec.get("expect_ir_contains", []):
+    for needle in platform_entries(spec, "expect_ir_contains"):
         if needle not in ir:
             return False, f"Sample-profile IR does not contain '{needle}'.\nGot:\n{ir}"
-    for needle in spec.get("expect_ir_not_contains", []):
+    for needle in platform_entries(spec, "expect_ir_not_contains"):
         if needle in ir:
             return False, f"Sample-profile IR unexpectedly contains '{needle}'.\nGot:\n{ir}"
 
@@ -443,8 +459,8 @@ def run_case(case_dir, compiler_exe, temp_dir):
     expected_exit = spec.get("expect_exit", 0)
     expected_stdout = spec.get("expect_stdout", None)
     expected_stderr_contains = spec.get("expect_stderr_contains", None)
-    expected_stdout_contains = spec.get("expect_stdout_contains", None)
-    expected_stdout_not_contains = spec.get("expect_stdout_not_contains", None)
+    expected_stdout_contains = platform_entries(spec, "expect_stdout_contains")
+    expected_stdout_not_contains = platform_entries(spec, "expect_stdout_not_contains")
     source_file = case_dir / "main.nrqba"
 
     if not source_file.exists() and "source_file" in spec:
@@ -524,10 +540,9 @@ def run_case(case_dir, compiler_exe, temp_dir):
         if normalized_out != normalized_exp:
             return False, f"Stdout mismatch.\nExpected:\n{normalized_exp}\nGot:\n{normalized_out}"
 
-    if expected_stdout_contains is not None:
-        for needle in expected_stdout_contains:
-            if needle not in out:
-                return False, f"Stdout does not contain '{needle}'.\nGot:\n{out}"
+    for needle in expected_stdout_contains:
+        if needle not in out:
+            return False, f"Stdout does not contain '{needle}'.\nGot:\n{out}"
 
     ordered = spec.get("expect_stdout_index_order")
     if ordered:
@@ -539,10 +554,9 @@ def run_case(case_dir, compiler_exe, temp_dir):
                     f"Stdout does not contain '{needle}' after position {position}.\nGot:\n{out}")
             position = found
 
-    if expected_stdout_not_contains is not None:
-        for needle in expected_stdout_not_contains:
-            if needle in out:
-                return False, f"Stdout unexpectedly contains '{needle}'.\nGot:\n{out}"
+    for needle in expected_stdout_not_contains:
+        if needle in out:
+            return False, f"Stdout unexpectedly contains '{needle}'.\nGot:\n{out}"
 
     if expected_stderr_contains is not None:
         for needle in expected_stderr_contains:
@@ -564,7 +578,9 @@ def run_case(case_dir, compiler_exe, temp_dir):
     # describes what lowering emitted rather than what survived optimization.
     asserts_ir = (spec.get("expect_ir_counts") or
                   spec.get("expect_ir_contains") is not None or
-                  spec.get("expect_ir_not_contains") is not None)
+                  spec.get("expect_ir_contains_by_platform") is not None or
+                  spec.get("expect_ir_not_contains") is not None or
+                  spec.get("expect_ir_not_contains_by_platform") is not None)
     if asserts_ir and mode in ("build", "build_and_run", "assembly_check", "target_assembly"):
         ir_code, ir_out, ir_err = run_command(
             [str(compiler_exe), "build", str(source_file),
@@ -574,10 +590,10 @@ def run_case(case_dir, compiler_exe, temp_dir):
             return False, (
                 f"IR emission failed with exit {ir_code}.\nStderr: {ir_err}\nStdout: {ir_out}"
             )
-        for needle in spec.get("expect_ir_contains", []):
+        for needle in platform_entries(spec, "expect_ir_contains"):
             if needle not in ir_out:
                 return False, f"Emitted IR does not contain '{needle}'.\nGot:\n{ir_out}"
-        for needle in spec.get("expect_ir_not_contains", []):
+        for needle in platform_entries(spec, "expect_ir_not_contains"):
             if needle in ir_out:
                 return False, f"Emitted IR unexpectedly contains '{needle}'.\nGot:\n{ir_out}"
         for needle, expected in spec.get("expect_ir_counts", {}).items():
@@ -595,7 +611,9 @@ def run_case(case_dir, compiler_exe, temp_dir):
     # module handed to the target machine.
     asserts_optimized = (spec.get("expect_optimized_ir_counts") or
                          spec.get("expect_optimized_ir_contains") is not None or
-                         spec.get("expect_optimized_ir_not_contains") is not None)
+                         spec.get("expect_optimized_ir_contains_by_platform") is not None or
+                         spec.get("expect_optimized_ir_not_contains") is not None or
+                         spec.get("expect_optimized_ir_not_contains_by_platform") is not None)
     if asserts_optimized and mode in ("build", "build_and_run", "assembly_check", "target_assembly"):
         opt_code, opt_out, opt_err = run_command(
             [str(compiler_exe), "build", str(source_file),
@@ -605,12 +623,12 @@ def run_case(case_dir, compiler_exe, temp_dir):
             return False, (
                 f"Optimized IR emission failed with exit {opt_code}.\nStderr: {opt_err}\nStdout: {opt_out}"
             )
-        for needle in spec.get("expect_optimized_ir_contains", []):
+        for needle in platform_entries(spec, "expect_optimized_ir_contains"):
             if needle not in opt_out:
                 return False, (
                     f"Optimized IR does not contain '{needle}'.\nGot:\n{opt_out}"
                 )
-        for needle in spec.get("expect_optimized_ir_not_contains", []):
+        for needle in platform_entries(spec, "expect_optimized_ir_not_contains"):
             if needle in opt_out:
                 return False, (
                     f"Optimized IR unexpectedly contains '{needle}'.\nGot:\n{opt_out}"
