@@ -1,0 +1,7 @@
+module alpha;
+
+import "missing_dep";
+
+public int function value() {
+    return missing_dep.value();
+}

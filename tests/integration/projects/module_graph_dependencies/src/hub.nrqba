@@ -1,0 +1,9 @@
+module hub;
+
+import "left";
+import "right";
+import "shared";
+
+public int function value() {
+    return left.value() + right.value() + shared.base();
+}

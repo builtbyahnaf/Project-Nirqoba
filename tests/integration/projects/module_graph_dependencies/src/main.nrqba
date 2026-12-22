@@ -1,0 +1,14 @@
+import "direct";
+import "hub";
+import "left";
+import "right";
+import "shared";
+
+int function main() {
+    print(direct.value());
+    print(shared.base());
+    print(left.value());
+    print(right.value());
+    print(hub.value());
+    return 0;
+}

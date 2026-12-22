@@ -1,0 +1,12 @@
+# The mapped dependency key must agree with the module the library file
+# declares, even when that file was already loaded through its path.
+[package]
+name = "module_mapping_conflict_loaded"
+version = "0.1.0"
+
+[bin]
+name = "module_mapping_conflict_loaded"
+path = "src/main.nrqba"
+
+[dependencies]
+alias = { path = "dep_project" }

@@ -1,0 +1,9 @@
+{
+  "mode": "check",
+  "module_paths": ["modules"],
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "NRQ3011",
+    "call to undeclared function 'base'"
+  ]
+}

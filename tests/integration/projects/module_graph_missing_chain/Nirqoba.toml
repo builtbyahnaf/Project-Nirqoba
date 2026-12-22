@@ -1,0 +1,8 @@
+# A missing transitive import reports the importer and the full import chain.
+[package]
+name = "module_graph_missing_chain"
+version = "0.1.0"
+
+[bin]
+name = "module_graph_missing_chain"
+path = "src/main.nrqba"

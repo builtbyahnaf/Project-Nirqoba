@@ -1,0 +1,5 @@
+module direct;
+
+public int function value() {
+    return 1;
+}

@@ -1,0 +1,6 @@
+import "alpha";
+
+int function main() {
+    print(alpha.value());
+    return 0;
+}

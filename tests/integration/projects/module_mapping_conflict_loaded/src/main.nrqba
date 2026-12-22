@@ -1,0 +1,8 @@
+import "lib";
+import "alias";
+
+int function main() {
+    print(lib.ok());
+    print(alias.ok());
+    return 0;
+}

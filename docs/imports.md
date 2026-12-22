@@ -190,3 +190,41 @@ Negative fixtures:
 Compile-time behavior is measured in `benchmarks/archive_compression/` with a
 generated 24-module, 72-function project comparing unqualified imports against
 qualified alias imports.
+
+## Module Dependency Resolution (Micro-Phase 20)
+
+Module discovery and dependency ordering live in
+`compiler/include/nirqoba/Driver/ModuleResolver.h` and
+`compiler/lib/Driver/ModuleResolver.cpp`. The resolver does not add new import
+syntax; it makes existing module imports deterministic and diagnosable:
+
+- **Canonical identity:** each module file has one canonical path key (resolved
+  weakly-canonical path with an absolute lexical fallback, ASCII-lowercased on
+  Windows), so `a/../b`, absolute and relative spellings, and a root file passed
+  twice resolve to a single module. Root input deduplicates by canonical key.
+- **Deterministic load order:** `load_order_` records first-discovery order;
+  dependency edges are deduplicated and the remaining unresolved modules are
+  visited in deterministic sorted order. Every module is parsed, checked and
+  compiled once; symbols are registered once.
+- **Transitive imports:** imports pulled in by imported modules are resolved
+  recursively before use. Dependency edges carry the importing module, and
+  mapping conflicts on a target file that is already loaded are still
+  validated.
+- **Per-module visibility:** an import declaration is scoped to its importing
+  module. A module does not inherit another module's imports; it must import
+  the module whose public export it references. Qualified access and public
+  visibility rules are unchanged.
+- **Cycle diagnostics:** cyclic dependencies retain the
+  `cyclic module dependency detected: ...` prefix and report the dependency
+  chain (`a -> b -> c -> a`).
+- **Missing-module diagnostics:** a missing module reports
+  `module '<name>' not found in the project's 'src' tree or its path dependencies (imported by '<importer>'; import chain: <root> -> ... -> <name>)`,
+  giving both the importer and the full discovery chain.
+- **Failure recovery:** a failed resolution produces diagnostics without
+  partially registering duplicate modules, so repeated checks and commands see
+  the same deterministic result.
+
+Fixtures covering these rules are listed in
+`docs/serialization.md` section 6 and `tests/integration/projects/`; the
+generated 34-file, 97-edge module-graph check and run are measured in
+`benchmarks/phase20_tooling/`.

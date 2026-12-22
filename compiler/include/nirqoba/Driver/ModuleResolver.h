@@ -63,6 +63,11 @@ class ModuleResolver {
   // fails, so an error path returns this instead of an empty list.
   std::vector<std::unique_ptr<ModuleUnit>> partial_modules();
 
+  // Formats the root-to-`module_name` import chain, ending with `next` when a
+  // missing module is being reported.
+  std::string import_chain(const std::string& module_name,
+                           const std::string& next) const;
+
   DiagnosticEngine& diagnostics_;
   std::vector<std::filesystem::path> search_paths_;
   std::unordered_map<std::string, std::unique_ptr<ModuleUnit>> loaded_modules_;
@@ -71,6 +76,12 @@ class ModuleResolver {
   // The module a file was loaded as, keyed by its canonical path. Two imports
   // that reach one file through different names load it once.
   std::unordered_map<std::string, std::string> loaded_paths_;
+  // Canonical module names in deterministic load order. Resolution, partial
+  // result assembly and cycle traversal iterate this instead of the unordered
+  // module map so diagnostics and dependency order stay stable.
+  std::vector<std::string> load_order_;
+  // First-discovery parent of each module, used to report dependency chains.
+  std::unordered_map<std::string, std::string> parent_module_;
   // Source files whose lex or parse failed before a module unit existed. They
   // are kept so the diagnostic can point at the offending line.
   std::vector<std::pair<std::string, std::unique_ptr<SourceFile>>> failed_sources_;

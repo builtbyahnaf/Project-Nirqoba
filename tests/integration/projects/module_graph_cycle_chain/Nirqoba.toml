@@ -1,0 +1,8 @@
+# A three-module cycle reports the path that closes the cycle.
+[package]
+name = "module_graph_cycle_chain"
+version = "0.1.0"
+
+[bin]
+name = "module_graph_cycle_chain"
+path = "src/main.nrqba"

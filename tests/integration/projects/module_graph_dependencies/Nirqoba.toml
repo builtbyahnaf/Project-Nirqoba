@@ -1,0 +1,9 @@
+# Deterministic module graph: direct, transitive and diamond dependencies
+# resolve in dependency order and every shared file is compiled once.
+[package]
+name = "module_graph_dependencies"
+version = "0.1.0"
+
+[bin]
+name = "module_graph_dependencies"
+path = "src/main.nrqba"

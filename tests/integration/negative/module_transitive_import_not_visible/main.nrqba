@@ -1,0 +1,9 @@
+// `alpha` imports `shared` and calls it unqualified inside its own module.
+// That import stays scoped to `alpha`; importing `alpha` does not make
+// `shared`'s exports visible in `main`.
+import alpha;
+
+int function main() {
+    print(base());
+    return 0;
+}

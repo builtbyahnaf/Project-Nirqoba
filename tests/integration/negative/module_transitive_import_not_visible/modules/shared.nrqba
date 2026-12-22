@@ -1,0 +1,5 @@
+module shared;
+
+public int function base() {
+    return 10;
+}

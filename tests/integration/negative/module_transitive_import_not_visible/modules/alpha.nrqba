@@ -1,0 +1,7 @@
+module alpha;
+
+import "shared";
+
+public int function value() {
+    return base() + 1;
+}

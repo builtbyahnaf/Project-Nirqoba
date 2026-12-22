@@ -1,0 +1,11 @@
+module left;
+
+import "shared";
+
+public int function value() {
+    return base() + 2;
+}
+
+public int function uses_shared() {
+    return shared.base();
+}

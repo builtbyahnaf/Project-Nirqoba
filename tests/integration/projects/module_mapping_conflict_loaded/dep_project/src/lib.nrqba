@@ -1,0 +1,5 @@
+module actual;
+
+public int function ok() {
+    return 1;
+}

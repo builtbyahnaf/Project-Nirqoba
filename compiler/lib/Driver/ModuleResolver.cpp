@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <sstream>
+#include <unordered_set>
 
 #include "nirqoba/Diagnostics/Diagnostic.h"
 #include "nirqoba/Frontend/Lexer.h"
@@ -11,13 +12,57 @@
 namespace nirq {
 using namespace std;
 
+namespace {
+
+// Canonical identity for a source file. Windows paths are case-insensitive, so
+// the key folds ASCII letters there; otherwise the same file reached through
+// different spellings would load twice. A failed canonicalization still yields
+// a stable absolute lexical key rather than an empty one.
+string canonical_path_key(const filesystem::path& path) {
+  error_code canonical_error;
+  filesystem::path key = filesystem::weakly_canonical(path, canonical_error);
+  if (canonical_error) {
+    error_code absolute_error;
+    key = filesystem::absolute(path, absolute_error);
+    if (absolute_error) key = path;
+    key = key.lexically_normal();
+  }
+  string text = key.generic_string();
+#ifdef _WIN32
+  for (char& ch : text) {
+    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+  }
+#endif
+  return text;
+}
+
+}  // namespace
+
 vector<unique_ptr<ModuleUnit>> ModuleResolver::partial_modules() {
   vector<unique_ptr<ModuleUnit>> result;
   result.reserve(loaded_modules_.size() + failed_sources_.size());
-  for (auto& entry : loaded_modules_) {
-    if (entry.second) result.push_back(move(entry.second));
+  for (const auto& name : load_order_) {
+    auto found = loaded_modules_.find(name);
+    if (found != loaded_modules_.end() && found->second)
+      result.push_back(move(found->second));
+  }
+  // Any module not in load_order_ would be an internal bookkeeping error;
+  // retain it deterministically by name rather than dropping it.
+  vector<string> remaining;
+  for (const auto& entry : loaded_modules_) {
+    if (entry.second) remaining.push_back(entry.first);
+  }
+  sort(remaining.begin(), remaining.end());
+  for (const auto& name : remaining) {
+    auto found = loaded_modules_.find(name);
+    if (found != loaded_modules_.end() && found->second)
+      result.push_back(move(found->second));
   }
   loaded_modules_.clear();
+  loaded_paths_.clear();
+  load_order_.clear();
+  dependency_edges_.clear();
+  parent_module_.clear();
   for (auto& entry : failed_sources_) {
     auto unit = make_unique<ModuleUnit>();
     unit->name = entry.first;
@@ -28,22 +73,51 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::partial_modules() {
   return result;
 }
 
+string ModuleResolver::import_chain(const string& module_name,
+                                    const string& next) const {
+  vector<string> chain;
+  string current = module_name;
+  unordered_set<string> seen;
+  while (!current.empty() && seen.insert(current).second) {
+    chain.push_back(current);
+    const auto parent = parent_module_.find(current);
+    if (parent == parent_module_.end()) break;
+    current = parent->second;
+  }
+  reverse(chain.begin(), chain.end());
+  string text;
+  for (const string& name : chain) {
+    if (!text.empty()) text += " -> ";
+    text += name;
+  }
+  if (!next.empty()) {
+    if (!text.empty()) text += " -> ";
+    text += next;
+  }
+  return text;
+}
+
 vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
     const vector<filesystem::path>& root_files) {
   loaded_modules_.clear();
   loaded_paths_.clear();
   dependency_edges_.clear();
   failed_sources_.clear();
+  load_order_.clear();
+  parent_module_.clear();
 
   vector<string> root_module_names;
   for (const auto& root_file : root_files) {
+    // Naming the same root file twice compiles it once: a second unit would
+    // register every declaration again under a renamed module identity.
+    const string root_key = canonical_path_key(root_file);
+    if (loaded_paths_.find(root_key) != loaded_paths_.end()) continue;
+
     string mod_name;
     if (!load_module(root_file, true, "", mod_name)) {
       return partial_modules();
     }
-    error_code path_error;
-    loaded_paths_[filesystem::weakly_canonical(root_file, path_error).string()] =
-        mod_name;
+    loaded_paths_[root_key] = mod_name;
     root_module_names.push_back(mod_name);
   }
 
@@ -59,34 +133,37 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
     for (const auto& imp : imports) {
       const string& target_mod = imp->module_name();
 
+      const filesystem::path target_file =
+          find_module_file(target_mod, it->second->file_path);
+
       // A builtin's namespace used to be only virtual (`file` was a set of
       // intrinsics and nothing to import). It stays virtual only while no
       // module file backs it: once `lib/std/file.nrqba` exists, `import file;`
       // is an ordinary module import.
-      if (module_mappings_.count(target_mod) == 0 &&
+      if (target_file.empty() &&
+          module_mappings_.count(target_mod) == 0 &&
           (target_mod == "io" || target_mod == "file" ||
            target_mod == "math" || target_mod == "time" ||
-           target_mod == "system") &&
-          find_module_file(target_mod, it->second->file_path).empty()) {
+           target_mod == "system")) {
         continue;
       }
 
-      const filesystem::path target_file =
-          find_module_file(target_mod, it->second->file_path);
       if (target_file.empty()) {
-        diagnostics_.error(diag::kModuleNotFound, imp->location(),
-                           "module '" + target_mod +
-                               "' not found in the project's 'src' tree or "
-                               "its path dependencies");
+        diagnostics_.error(
+            diag::kModuleNotFound, imp->location(),
+            "module '" + target_mod +
+                "' not found in the project's 'src' tree or its path "
+                "dependencies (imported by '" +
+                current_name + "'; import chain: " +
+                import_chain(current_name, target_mod) + ")");
         return partial_modules();
       }
 
       // One file is one module however many names reach it: a dependency and a
       // file in the tree can both point at it, and loading it twice would
-      // define every declaration in it twice.
-      error_code path_error;
-      const string target_key =
-          filesystem::weakly_canonical(target_file, path_error).string();
+      // define every declaration in it twice. The canonical key also catches
+      // the same file reached through a relative spelling or path casing.
+      const string target_key = canonical_path_key(target_file);
       string loaded_name;
       if (const auto already = loaded_paths_.find(target_key);
           already != loaded_paths_.end()) {
@@ -95,30 +172,36 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
         if (!load_module(target_file, false, target_mod, loaded_name))
           return partial_modules();
         loaded_paths_[target_key] = loaded_name;
-        // A dependency exposes the name its `[dependencies]` key gave it, so
-        // the file it names has to declare that name. An import that resolved
-        // to another module's file would otherwise name one module and load
-        // the declarations of another.
-        if (module_mappings_.count(target_mod) != 0 &&
-            loaded_name != target_mod) {
-          diagnostics_.error(
-              diag::kImportConflict, imp->location(),
-              "dependency '" + target_mod + "' declares module '" +
-                  loaded_name + "' in '" + target_file.string() +
-                  "'; the key in [dependencies] is the module name");
-          return partial_modules();
-        }
+        parent_module_[loaded_name] = current_name;
         queue.push_back(loaded_name);
       }
+      // A dependency exposes the name its `[dependencies]` key gave it, so
+      // the file it names has to declare that name. Check already-loaded files
+      // too: the first import may have reached the file by its path, and the
+      // mapped name must still agree with the declaration.
+      if (module_mappings_.count(target_mod) != 0 &&
+          loaded_name != target_mod) {
+        diagnostics_.error(
+            diag::kImportConflict, imp->location(),
+            "dependency '" + target_mod + "' declares module '" +
+                loaded_name + "' in '" + target_file.string() +
+                "'; the key in [dependencies] is the module name");
+        return partial_modules();
+      }
       imp->set_resolved_module(loaded_name);
-      dependency_edges_[current_name].push_back(loaded_name);
+      auto& edges = dependency_edges_[current_name];
+      if (find(edges.begin(), edges.end(), loaded_name) == edges.end()) {
+        edges.push_back(loaded_name);
+      }
     }
   }
 
-  // Detect cycles and perform topological sort using DFS.
+  // Detect cycles and perform topological sort using DFS. Roots and remaining
+  // modules are visited in deterministic load order, and each module's
+  // dependencies are visited in source import order.
   unordered_map<string, NodeState> states;
-  for (const auto& kv : loaded_modules_) {
-    states[kv.first] = NodeState::Unvisited;
+  for (const auto& name : load_order_) {
+    states[name] = NodeState::Unvisited;
   }
 
   vector<string> current_path;
@@ -132,10 +215,11 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
     }
   }
 
-  // Also visit any remaining unvisited modules.
-  for (const auto& kv : loaded_modules_) {
-    if (states[kv.first] == NodeState::Unvisited) {
-      if (!dfs_sort(kv.first, states, current_path, sorted_names)) {
+  // Also visit any remaining unvisited modules (for example a root that also
+  // appeared as a dependency) in deterministic load order.
+  for (const auto& name : load_order_) {
+    if (states[name] == NodeState::Unvisited) {
+      if (!dfs_sort(name, states, current_path, sorted_names)) {
         return partial_modules();
       }
     }
@@ -242,6 +326,7 @@ bool ModuleResolver::load_module(const filesystem::path& file_path, bool is_root
   unit->is_root = is_root;
 
   out_module_name = mod_name;
+  load_order_.push_back(mod_name);
   loaded_modules_[mod_name] = move(unit);
   return true;
 }

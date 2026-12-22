@@ -1,0 +1,6 @@
+{
+  "mode": "raw",
+  "cwd": ".",
+  "args": ["check", "main.nrqba", "main.nrqba"],
+  "expect_exit": 0
+}

@@ -1,0 +1,9 @@
+{
+  "mode": "project_build",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "NRQ3028",
+    "module 'missing_dep' not found",
+    "imported by 'alpha'; import chain: main -> alpha -> missing_dep"
+  ]
+}

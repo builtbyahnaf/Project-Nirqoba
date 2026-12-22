@@ -1,0 +1,6 @@
+// Naming the same root file twice compiles it once instead of registering a
+// second module with duplicate symbols.
+int function main() {
+    print(42);
+    return 0;
+}

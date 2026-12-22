@@ -1,0 +1,8 @@
+{
+  "mode": "project_build",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "NRQ3032",
+    "dependency 'alias' declares module 'actual'"
+  ]
+}

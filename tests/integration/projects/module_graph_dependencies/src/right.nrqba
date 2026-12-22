@@ -1,0 +1,7 @@
+module right;
+
+import "shared";
+
+public int function value() {
+    return shared.base() + 3;
+}
