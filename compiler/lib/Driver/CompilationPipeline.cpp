@@ -1,6 +1,7 @@
 #include "nirqoba/Driver/CompilationPipeline.h"
 #include "nirqoba/Lowering/TirToMlir.h"
 
+#include <cctype>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -51,6 +52,31 @@ namespace fs = filesystem;
 bool file_exists(const string& path) {
   ifstream f(path);
   return f.good();
+}
+
+// Windows import libraries that accompany a runtime or binding module have no
+// POSIX counterpart. The Linux link drops them rather than failing on
+// `cannot find -luser32`; any real call to a Win32 symbol still fails at link
+// time, which is the correct diagnostic for a genuinely Windows-only program.
+bool is_windows_only_link_library(const string& raw) {
+  string name;
+  name.reserve(raw.size());
+  for (const char ch : raw) {
+    name.push_back(static_cast<char>(
+        std::tolower(static_cast<unsigned char>(ch))));
+  }
+  if (name.size() > 4 && name.compare(name.size() - 4, 4, ".lib") == 0)
+    name.erase(name.size() - 4);
+  static const char* const kWindowsOnly[] = {
+      "advapi32", "bcrypt", "comctl32", "comdlg32", "crypt32", "d3d11",
+      "d3d12", "d3dcompiler", "dxgi",  "gdi32",   "gdiplus", "imm32",
+      "kernel32", "msimg32",  "ole32", "opengl32", "rpcrt4", "shell32",
+      "shlwapi",  "user32",   "uuid",  "winmm",    "winspool", "ws2_32",
+  };
+  for (const char* entry : kWindowsOnly) {
+    if (name == entry) return true;
+  }
+  return false;
 }
 
 string get_executable_dir() {
@@ -780,8 +806,21 @@ int run_pipeline(const PipelineOptions& options,
   }
 
   for (const auto& lib : options.link_libs) {
-    if (!lib.empty() && (lib[0] == '-' || lib.find('/') != string::npos ||
-                         fs::path(lib).has_extension())) {
+    if (lib.empty()) continue;
+    if (is_windows_only_link_library(lib)) continue;
+    string lowered;
+    for (const char ch : lib) {
+      lowered.push_back(static_cast<char>(
+          std::tolower(static_cast<unsigned char>(ch))));
+    }
+    if (lowered == "vulkan-1") {
+      // The Windows loader import library's POSIX equivalent is the versioned
+      // loader shared object, which ships without a development symlink.
+      link_args.push_back("-l:libvulkan.so.1");
+      continue;
+    }
+    if (lib[0] == '-' || lib.find('/') != string::npos ||
+        fs::path(lib).has_extension()) {
       // `--link-lib=-lfoo`, `--link-lib foo.a`, or a path to an archive.
       link_args.push_back(lib);
     } else {
