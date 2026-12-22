@@ -58,6 +58,19 @@ int32_t status_from(DWORD error) {
     return static_cast<int32_t>(nonzero_error(error));
 }
 
+// A trailing separator makes Windows resolve a reparse point to its target
+// before reporting attributes, which would hide the reparse bit. Trim them
+// (keeping drive roots like `C:\` intact) before metadata queries.
+std::wstring trim_trailing_separators(const std::wstring& raw) {
+    std::wstring path = raw;
+    while (path.size() > 1 &&
+           (path.back() == L'\\' || path.back() == L'/')) {
+        if (path.size() == 3 && path[1] == L':') break;
+        path.pop_back();
+    }
+    return path;
+}
+
 std::wstring join_child_path(const std::wstring& directory,
                              const wchar_t* child) {
     std::wstring out = directory;
@@ -753,7 +766,7 @@ int32_t nrq_fs_stats(const char* path, int64_t* out_size,
     if (out_created_ms != nullptr) *out_created_ms = 0;
     if (out_attributes != nullptr) *out_attributes = 0;
     if (path == nullptr || path[0] == '\0') return ERROR_INVALID_PARAMETER;
-    const std::wstring wide = utf8_path_to_wide(path);
+    const std::wstring wide = trim_trailing_separators(utf8_path_to_wide(path));
     if (wide.empty()) return ERROR_INVALID_PARAMETER;
     WIN32_FILE_ATTRIBUTE_DATA data{};
     if (!GetFileAttributesExW(wide.c_str(), GetFileExInfoStandard, &data)) {
