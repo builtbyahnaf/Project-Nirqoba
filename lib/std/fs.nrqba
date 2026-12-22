@@ -13,7 +13,7 @@ import path;
 // turn a code into readable text. Directory listings and recursive walks are
 // sorted by UTF-8 byte order, so callers observe deterministic order.
 //
-// Ownership: values returned in `string_owned` or `list.List<...>` are owned
+// Ownership: values returned in `string_owned` or `List<...>` are owned
 // by the caller and released when their scope ends. The `File` class owns one
 // OS handle; `Drop` closes it if `close` was not called explicitly.
 
@@ -234,7 +234,7 @@ public int function seek_end() {
 
 // Reads all bytes of `path` into a CDMM-owned `List<uint8>`. This loads the
 // whole file; use `File.read_chunk` when the file may be large.
-public result.Result<list.List<uint8>, int> function read_bytes(string path) {
+public Result<List<uint8>, int> function read_bytes(string path) {
     @Nullable var ptr void raw = nullptr;
     var int64 byte_len = 0 as int64;
     let int32 status = nrq_fs_read_bytes(path, &raw, &byte_len);
@@ -242,11 +242,11 @@ public result.Result<list.List<uint8>, int> function read_bytes(string path) {
         return result.err(status as int);
     }
     let int count = byte_len as int;
-    var list.List<uint8> bytes = list.list_new<uint8>(count);
+    var List<uint8> bytes = list_new<uint8>(count);
     var int i = 0;
     while (i < count) {
         let uint8 b = nrq_fs_byte_at(raw, i as int64);
-        list.list_push<uint8>(&bytes, b);
+        list_push<uint8>(&bytes, b);
         i = i + 1;
     }
     nrq_fs_free_bytes(raw);
@@ -255,9 +255,9 @@ public result.Result<list.List<uint8>, int> function read_bytes(string path) {
 
 // Writes all bytes from `data` to `path`, creating or truncating the file.
 // Returns the number of bytes written.
-public result.Result<int, int> function write_bytes(
+public Result<int, int> function write_bytes(
     string path,
-    borrow ptr list.List<uint8> data
+    borrow ptr List<uint8> data
 ) {
     let int count = (*data).len;
     if (count <= 0) {
@@ -280,7 +280,7 @@ public bool function exists(string path) {
 }
 
 // Queries the exact byte size of `path`.
-public result.Result<int64, int> function file_size(string path) {
+public Result<int64, int> function file_size(string path) {
     var int64 size = 0 as int64;
     let int32 status = nrq_fs_byte_size(path, &size);
     if (status != (0 as int32)) {
@@ -290,7 +290,7 @@ public result.Result<int64, int> function file_size(string path) {
 }
 
 // Reads a UTF-8 text file into a CDMM-owned `string_owned`.
-public result.Result<string_owned, int> function read_text(string path) {
+public Result<string_owned, int> function read_text(string path) {
     @Nullable var ptr void raw = nullptr;
     let int32 status = nrq_fs_read_text_copy(path, &raw);
     if (status != (0 as int32)) {
@@ -302,7 +302,7 @@ public result.Result<string_owned, int> function read_text(string path) {
 }
 
 // Writes UTF-8 text to `path`, creating or truncating the file.
-public result.Result<bool, int> function write_text(string path, string content) {
+public Result<bool, int> function write_text(string path, string content) {
     let int32 status = nrq_file_write_text(path, content);
     if (status != (0 as int32)) {
         return result.err(status as int);
@@ -311,7 +311,7 @@ public result.Result<bool, int> function write_text(string path, string content)
 }
 
 // Appends UTF-8 text to `path`, creating the file when it does not exist.
-public result.Result<bool, int> function append_text(string path, string content) {
+public Result<bool, int> function append_text(string path, string content) {
     let int32 status = nrq_fs_append_text(path, content, content.length as int64);
     if (status != (0 as int32)) {
         return result.err(status as int);
@@ -321,9 +321,9 @@ public result.Result<bool, int> function append_text(string path, string content
 
 // Appends all bytes from `data` to `path`, creating the file when absent.
 // Returns the number of bytes appended.
-public result.Result<int, int> function append_bytes(
+public Result<int, int> function append_bytes(
     string path,
-    borrow ptr list.List<uint8> data
+    borrow ptr List<uint8> data
 ) {
     let int count = (*data).len;
     var int32 status = 0 as int32;
@@ -349,7 +349,7 @@ public bool function is_dir(string path) {
 }
 
 // Creates a single directory at `path`.
-public result.Result<bool, int> function create_dir(string path) {
+public Result<bool, int> function create_dir(string path) {
     let int32 status = nrq_fs_create_dir(path);
     if (status != (0 as int32)) {
         return result.err(status as int);
@@ -359,7 +359,7 @@ public result.Result<bool, int> function create_dir(string path) {
 
 // Recursively creates `path` and all missing parent directories. Existing
 // directories along the path are accepted; a file in the path is an error.
-public result.Result<bool, int> function create_dir_all(string path) {
+public Result<bool, int> function create_dir_all(string path) {
     let int32 status = nrq_fs_create_dir_all(path);
     if (status != (0 as int32)) {
         return result.err(status as int);
@@ -369,7 +369,7 @@ public result.Result<bool, int> function create_dir_all(string path) {
 
 // Removes a file at `path`. A read-only file is not removed; clear the
 // attribute first with `set_readonly(path, false)`.
-public result.Result<bool, int> function remove_file(string path) {
+public Result<bool, int> function remove_file(string path) {
     let int32 status = nrq_fs_remove_file(path);
     if (status != (0 as int32)) {
         return result.err(status as int);
@@ -378,7 +378,7 @@ public result.Result<bool, int> function remove_file(string path) {
 }
 
 // Removes an empty directory at `path`.
-public result.Result<bool, int> function remove_dir(string path) {
+public Result<bool, int> function remove_dir(string path) {
     let int32 status = nrq_fs_remove_dir(path);
     if (status != (0 as int32)) {
         return result.err(status as int);
@@ -389,7 +389,7 @@ public result.Result<bool, int> function remove_dir(string path) {
 // Recursively removes directory `path` and all of its contents. Read-only
 // entries are made writable for removal; directory reparse points are removed
 // as links and never traversed.
-public result.Result<bool, int> function remove_dir_all(string path) {
+public Result<bool, int> function remove_dir_all(string path) {
     let int32 status = nrq_fs_remove_dir_all(path);
     if (status != (0 as int32)) {
         return result.err(status as int);
@@ -398,7 +398,7 @@ public result.Result<bool, int> function remove_dir_all(string path) {
 }
 
 // Renames or moves `src` to `dst`, replacing an existing target file.
-public result.Result<bool, int> function rename(string src, string dst) {
+public Result<bool, int> function rename(string src, string dst) {
     let int32 status = nrq_fs_rename(src, dst);
     if (status != (0 as int32)) {
         return result.err(status as int);
@@ -408,7 +408,7 @@ public result.Result<bool, int> function rename(string src, string dst) {
 
 // Copies file `src` to `dst`. When `overwrite` is false an existing destination
 // is an error; when true it is replaced.
-public result.Result<bool, int> function copy_file(
+public Result<bool, int> function copy_file(
     string src,
     string dst,
     bool overwrite
@@ -421,7 +421,7 @@ public result.Result<bool, int> function copy_file(
 }
 
 // Moves or renames file `src` to `dst` with an explicit overwrite policy.
-public result.Result<bool, int> function move_file(
+public Result<bool, int> function move_file(
     string src,
     string dst,
     bool overwrite
@@ -434,7 +434,7 @@ public result.Result<bool, int> function move_file(
 }
 
 // Retrieves metadata for `path` (size, timestamps, attributes).
-public result.Result<FileMetadata, int> function metadata(string path) {
+public Result<FileMetadata, int> function metadata(string path) {
     var int64 size = 0 as int64;
     var int64 modified = 0 as int64;
     var int64 created = 0 as int64;
@@ -455,7 +455,7 @@ public result.Result<FileMetadata, int> function metadata(string path) {
 // legacy compiler intrinsic `fs.modified_time` returns a raw int64 for older
 // code; this Result-based wrapper is named `modified_time_ms` so both can
 // coexist.
-public result.Result<int64, int> function modified_time_ms(string path) {
+public Result<int64, int> function modified_time_ms(string path) {
     var int64 stamp = 0 as int64;
     let int32 status = nrq_fs_modified_time(path, &stamp);
     if (status != (0 as int32)) {
@@ -465,7 +465,7 @@ public result.Result<int64, int> function modified_time_ms(string path) {
 }
 
 // Sets or clears the read-only attribute of `path`.
-public result.Result<bool, int> function set_readonly(string path, bool readonly) {
+public Result<bool, int> function set_readonly(string path, bool readonly) {
     let int32 status = nrq_fs_set_readonly(path, readonly ? (1 as int32) : (0 as int32));
     if (status != (0 as int32)) {
         return result.err(status as int);
@@ -475,8 +475,8 @@ public result.Result<bool, int> function set_readonly(string path, bool readonly
 
 // Identifies the entry type at `path`: `type_file()` (1) or `type_directory()`
 // (2). A missing path or an error returns `Err(Win32 code)`.
-public result.Result<int, int> function file_type(string path) {
-    let result.Result<FileMetadata, int> info = metadata(path);
+public Result<int, int> function file_type(string path) {
+    let Result<FileMetadata, int> info = metadata(path);
     switch (info) {
         case Result.Ok(FileMetadata data): {
             let bool directory = (data.attributes & attribute_directory()) != 0;
@@ -505,7 +505,7 @@ public string_owned function error_message(int code) {
 
 // Lists directory entry names in `path` (excluding `.` and `..`), sorted by
 // UTF-8 byte order.
-public result.Result<list.List<string_owned>, int> function list_dir(string path) {
+public Result<List<string_owned>, int> function list_dir(string path) {
     @Nullable var ptr void raw_list = nullptr;
     var int64 count = 0 as int64;
     let int32 status = nrq_fs_list_dir_open(path, &raw_list, &count);
@@ -513,11 +513,11 @@ public result.Result<list.List<string_owned>, int> function list_dir(string path
         return result.err(status as int);
     }
     let int n = count as int;
-    var list.List<string_owned> out = list.list_new<string_owned>(n);
+    var List<string_owned> out = list_new<string_owned>(n);
     var int i = 0;
     while (i < n) {
         let string entry = nrq_fs_list_dir_entry(raw_list, i as int64);
-        list.list_push<string_owned>(&out, "" + entry);
+        list_push<string_owned>(&out, "" + entry);
         i = i + 1;
     }
     nrq_fs_list_dir_free(raw_list);
@@ -525,7 +525,7 @@ public result.Result<list.List<string_owned>, int> function list_dir(string path
 }
 
 // Returns the process working directory.
-public result.Result<string_owned, int> function current_dir() {
+public Result<string_owned, int> function current_dir() {
     @Nullable var ptr void raw = nullptr;
     let int32 status = nrq_fs_current_dir(&raw);
     if (status != (0 as int32) || raw == nullptr) {
@@ -537,7 +537,7 @@ public result.Result<string_owned, int> function current_dir() {
 }
 
 // Returns the system temporary directory without a trailing separator.
-public result.Result<string_owned, int> function temp_dir() {
+public Result<string_owned, int> function temp_dir() {
     @Nullable var ptr void raw = nullptr;
     let int32 status = nrq_fs_temp_dir(&raw);
     if (status != (0 as int32) || raw == nullptr) {
@@ -551,7 +551,7 @@ public result.Result<string_owned, int> function temp_dir() {
 // Creates a uniquely named empty file under the system temporary directory.
 // `prefix` and `suffix` must not contain path separators or characters that
 // are reserved in Windows filenames. The caller owns and must remove the file.
-public result.Result<string_owned, int> function create_temp_file(
+public Result<string_owned, int> function create_temp_file(
     string prefix,
     string suffix
 ) {
@@ -567,7 +567,7 @@ public result.Result<string_owned, int> function create_temp_file(
 
 // Creates a uniquely named empty directory under the system temporary
 // directory. The caller owns it and must remove it.
-public result.Result<string_owned, int> function create_temp_dir(string prefix) {
+public Result<string_owned, int> function create_temp_dir(string prefix) {
     @Nullable var ptr void raw = nullptr;
     let int32 status = nrq_fs_create_temp_dir(prefix, &raw);
     if (status != (0 as int32) || raw == nullptr) {
@@ -587,7 +587,7 @@ public class File {
     private ptr void handle;
 
     // Opens `path` with the bitwise OR of the `open_*` mode flags.
-    public static function open(string path, int mode) -> result.Result<File, int> {
+    public static function open(string path, int mode) -> Result<File, int> {
         @Nullable var ptr void raw = nullptr;
         let int32 status = nrq_fs_open(path, mode as int32, &raw);
         if (status != (0 as int32) || raw == nullptr) {
@@ -597,7 +597,7 @@ public class File {
     }
 
     // Convenience opener for reading an existing file.
-    public static function open_existing(string path) -> result.Result<File, int> {
+    public static function open_existing(string path) -> Result<File, int> {
         @Nullable var ptr void raw = nullptr;
         let int32 status = nrq_fs_open(path, open_read() as int32, &raw);
         if (status != (0 as int32) || raw == nullptr) {
@@ -612,7 +612,7 @@ public class File {
 
     // Reads up to `max_bytes` bytes from the current position. An empty list
     // means end of file; `Err(code)` reports a failure.
-    public result.Result<list.List<uint8>, int> function read_chunk(int max_bytes) {
+    public Result<List<uint8>, int> function read_chunk(int max_bytes) {
         if (self.handle == nullptr) {
             return result.err(6);
         }
@@ -628,11 +628,11 @@ public class File {
             return result.err(status as int);
         }
         let int count = len as int;
-        var list.List<uint8> out = list.list_new<uint8>(count);
+        var List<uint8> out = list_new<uint8>(count);
         var int i = 0;
         while (i < count) {
             let uint8 b = nrq_fs_byte_at(raw, i as int64);
-            list.list_push<uint8>(&out, b);
+            list_push<uint8>(&out, b);
             i = i + 1;
         }
         nrq_fs_free_bytes(raw);
@@ -641,8 +641,8 @@ public class File {
 
     // Writes every byte of `data` at the current position (or at the end for
     // append handles). Returns the number of bytes written.
-    public result.Result<int, int> function write_bytes(
-        borrow ptr list.List<uint8> data
+    public Result<int, int> function write_bytes(
+        borrow ptr List<uint8> data
     ) {
         if (self.handle == nullptr) {
             return result.err(6);
@@ -661,7 +661,7 @@ public class File {
     }
 
     // Writes all UTF-8 bytes of `text` at the current position.
-    public result.Result<int, int> function write_text(string text) {
+    public Result<int, int> function write_text(string text) {
         if (self.handle == nullptr) {
             return result.err(6);
         }
@@ -674,7 +674,7 @@ public class File {
     }
 
     // Flushes OS buffers for the handle.
-    public result.Result<bool, int> function flush() {
+    public Result<bool, int> function flush() {
         if (self.handle == nullptr) {
             return result.err(6);
         }
@@ -687,7 +687,7 @@ public class File {
 
     // Moves the file pointer and returns the new absolute offset. `origin` is
     // one of `seek_begin()`, `seek_current()` or `seek_end()`.
-    public result.Result<int64, int> function seek(int64 offset, int origin) {
+    public Result<int64, int> function seek(int64 offset, int origin) {
         if (self.handle == nullptr) {
             return result.err(6);
         }
@@ -705,7 +705,7 @@ public class File {
     }
 
     // Returns the current absolute file offset.
-    public result.Result<int64, int> function tell() {
+    public Result<int64, int> function tell() {
         if (self.handle == nullptr) {
             return result.err(6);
         }
@@ -718,7 +718,7 @@ public class File {
     }
 
     // Returns the current byte size of the open file.
-    public result.Result<int64, int> function size() {
+    public Result<int64, int> function size() {
         if (self.handle == nullptr) {
             return result.err(6);
         }
@@ -732,7 +732,7 @@ public class File {
 
     // Closes the handle. Calling `close` again is harmless and returns
     // `Ok(true)`. `Drop` calls the runtime close if the handle is still open.
-    public result.Result<bool, int> function close() {
+    public Result<bool, int> function close() {
         if (self.handle == nullptr) {
             return result.ok(true);
         }
@@ -756,19 +756,19 @@ impl Drop for File {
 }
 
 // Recursive walk helper. Appends entries in sorted depth-first order.
-result.Result<bool, int> function walk_visit(
+Result<bool, int> function walk_visit(
     string directory,
-    borrow mut ptr list.List<WalkEntry> out
+    borrow mut ptr List<WalkEntry> out
 ) {
-    let result.Result<list.List<string_owned>, int> listing = list_dir(directory);
+    let Result<List<string_owned>, int> listing = list_dir(directory);
     switch (listing) {
-        case Result.Ok(list.List<string_owned> names): {
-            let int n = list.list_len<string_owned>(&names);
+        case Result.Ok(List<string_owned> names): {
+            let int n = list_len<string_owned>(&names);
             var int i = 0;
             while (i < n) {
-                let string entry_name = string.at(&names, i);
+                let string entry_name = at(&names, i);
                 let string_owned child = path.join(directory, entry_name);
-                let result.Result<FileMetadata, int> info = metadata(child);
+                let Result<FileMetadata, int> info = metadata(child);
                 switch (info) {
                     case Result.Ok(FileMetadata data): {
                         let bool directory_entry = (data.attributes & attribute_directory()) != 0;
@@ -777,12 +777,12 @@ result.Result<bool, int> function walk_visit(
                         if (directory_entry) {
                             kind = type_directory();
                         }
-                        list.list_push<WalkEntry>(out, WalkEntry {
+                        list_push<WalkEntry>(out, WalkEntry {
                             path: "" + child,
                             kind: kind
                         });
                         if (directory_entry && !link_entry) {
-                            let result.Result<bool, int> nested = walk_visit(child, out);
+                            let Result<bool, int> nested = walk_visit(child, out);
                             switch (nested) {
                                 case Result.Ok(bool visited): { }
                                 case Result.Err(int code): {
@@ -810,9 +810,9 @@ result.Result<bool, int> function walk_visit(
 // (symlinks and junctions) are reported as entries but are not descended into,
 // which prevents cycles. Returns `Err(code)` on the first listing or metadata
 // failure.
-public result.Result<list.List<WalkEntry>, int> function walk(string root) {
-    var list.List<WalkEntry> out = list.list_new<WalkEntry>(32);
-    let result.Result<bool, int> status = walk_visit(root, &out);
+public Result<List<WalkEntry>, int> function walk(string root) {
+    var List<WalkEntry> out = list_new<WalkEntry>(32);
+    let Result<bool, int> status = walk_visit(root, &out);
     var int error_code = 0;
     var bool failed = false;
     switch (status) {
