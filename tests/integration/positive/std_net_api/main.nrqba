@@ -202,6 +202,22 @@ int function main() {
                 case Result.Ok(int count): { if (count <= 0) { ok = false; } }
                 case Result.Err(net.NetError e): { print("fail: tcp write"); ok = false; }
             }
+            // A read size that cannot be represented as a positive int32
+            // capacity must be rejected before any buffer is allocated.
+            let result.Result<list.List<uint8>, net.NetError> huge_read =
+                s.read(2147483648);
+            switch (huge_read) {
+                case Result.Ok(list.List<uint8> bytes): {
+                    print("fail: oversized tcp read accepted");
+                    ok = false;
+                }
+                case Result.Err(net.NetError e): {
+                    if (net.error_name(e) != "invalid_argument") {
+                        print("fail: oversized tcp read name");
+                        ok = false;
+                    }
+                }
+            }
             var sb = string_builder.new();
             var bool eof = false;
             while (!eof) {

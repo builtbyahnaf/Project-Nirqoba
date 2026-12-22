@@ -657,7 +657,9 @@ public class TcpStream {
     // cleanly (EOF). Err reports timeout, reset, or I/O failure.
     public result.Result<list.List<uint8>, NetError> function read(int max_bytes) {
         if (self.handle == nullptr) { return result.err(NetError.Closed); }
-        if (max_bytes <= 0) { return result.err(NetError.InvalidArgument); }
+        if (max_bytes <= 0 || max_bytes > 2147483647) {
+            return result.err(NetError.InvalidArgument);
+        }
         var list.List<uint8> buffer = list_new<uint8>(max_bytes);
         let result.Result<int, NetError> read_result = tcp_read_into(
             self.handle,
@@ -667,6 +669,9 @@ public class TcpStream {
         );
         switch (read_result) {
             case Result.Ok(int count): {
+                if (count < 0 || count > max_bytes || count > buffer.cap) {
+                    return result.err(NetError.IoError(0));
+                }
                 buffer.len = count;
                 return result.ok(buffer);
             }
