@@ -82,6 +82,20 @@ int function run_tls_tests(borrow ptr tls.ClientConfig config) {
             var tls.TlsStream s = stream;
             s.set_read_timeout(3000);
             s.set_write_timeout(3000);
+            let result.Result<list.List<uint8>, tls.TlsError> huge_read =
+                s.read(2147483648);
+            switch (huge_read) {
+                case Result.Ok(list.List<uint8> bytes): {
+                    print("fail: oversized tls read accepted");
+                    ok = false;
+                }
+                case Result.Err(tls.TlsError e): {
+                    if (tls.error_name(e) != "invalid_configuration") {
+                        print("fail: oversized tls read name");
+                        ok = false;
+                    }
+                }
+            }
             let result.Result<int, tls.TlsError> w = s.write_text(
                 "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
             );
@@ -123,6 +137,40 @@ int function run_tls_tests(borrow ptr tls.ClientConfig config) {
             print(tls.error_detail(e));
             ok = false;
         }
+    }
+    // A read request larger than the bounded initial capacity must not
+    // eagerly allocate the full request; the returned buffer stays bounded.
+    let result.Result<tls.TlsStream, tls.TlsError> large_conn =
+        tls.TlsStream.connect("127.0.0.1", 19443, config);
+    switch (large_conn) {
+        case Result.Ok(tls.TlsStream stream): {
+            var tls.TlsStream ls = stream;
+            ls.set_read_timeout(5000);
+            ls.set_write_timeout(5000);
+            let result.Result<int, tls.TlsError> lw = ls.write_text(
+                "GET /large?size=200000 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            );
+            switch (lw) {
+                case Result.Ok(int count): { if (count <= 0) { print("fail: tls large write"); ok = false; } }
+                case Result.Err(tls.TlsError e): { print("fail: tls large write"); ok = false; }
+            }
+            let result.Result<list.List<uint8>, tls.TlsError> lr = ls.read(200000);
+            switch (lr) {
+                case Result.Ok(list.List<uint8> bytes): {
+                    if (bytes.len <= 0 || bytes.len > 65536 ||
+                        list.list_capacity<uint8>(&bytes) > 65536) {
+                        print("fail: tls bounded read");
+                        ok = false;
+                    }
+                }
+                case Result.Err(tls.TlsError e): {
+                    print("fail: tls large read");
+                    ok = false;
+                }
+            }
+            ls.close();
+        }
+        case Result.Err(tls.TlsError e): { print("fail: tls large connect"); ok = false; }
     }
     // Verify IP SAN acceptance separately.
     let result.Result<tls.TlsStream, tls.TlsError> ip_ok =

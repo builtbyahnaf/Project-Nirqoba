@@ -152,7 +152,7 @@ public result.Result<ClientConfig, TlsError> function custom_ca_config(string pe
 result.Result<int, TlsError> function tls_read_into(
     ptr void handle,
     borrow mut ptr list.List<uint8> buffer,
-    int max_bytes,
+    int capacity,
     int timeout_ms
 ) {
     var int32 count = 0 as int32;
@@ -160,7 +160,7 @@ result.Result<int, TlsError> function tls_read_into(
     let int32 status = nrq_tls_read(
         handle,
         &(*buffer).items[0],
-        max_bytes as int32,
+        capacity as int32,
         timeout_ms as int32,
         &count,
         &detail
@@ -259,15 +259,25 @@ public class TlsStream {
         if (max_bytes <= 0 || max_bytes > 2147483647) {
             return result.err(TlsError.InvalidConfiguration);
         }
-        var list.List<uint8> buffer = list_new<uint8>(max_bytes);
+        // Bound the eager allocation; the runtime writes at most `capacity`
+        // bytes, so a larger request still returns at most `max_bytes` (and
+        // usually fewer) with an empty Ok list reserved for EOF.
+        var int capacity = max_bytes;
+        if (capacity > 65536) {
+            capacity = 65536;
+        }
+        var list.List<uint8> buffer = list_new<uint8>(capacity);
         let result.Result<int, TlsError> read_result = tls_read_into(
             self.handle,
             &buffer,
-            max_bytes,
+            capacity,
             self.read_timeout_ms
         );
         switch (read_result) {
             case Result.Ok(int count): {
+                if (count < 0 || count > max_bytes || count > buffer.cap) {
+                    return result.err(TlsError.IoError(0));
+                }
                 buffer.len = count;
                 return result.ok(buffer);
             }
