@@ -1,0 +1,62 @@
+import result;
+
+// Explicit propagation returns from the enclosing function through the normal
+// return path. It works on a call and on a binding, and it binds like a prefix
+// operator, so `propagate parse(v) + 1` adds after the successful unwrap.
+
+result.Result<int, string> function parse(int value) {
+    if (value < 0) {
+        return result.err("negative");
+    }
+    return result.ok(value * 2);
+}
+
+result.Result<int, string> function from_call(int value) {
+    return result.ok(propagate parse(value) + 1);
+}
+
+result.Result<int, string> function from_binding(int value) {
+    var pending = parse(value);
+    let int doubled = propagate pending;
+    return result.ok(doubled + 10);
+}
+
+result.Result<int, string> function nested(int value) {
+    if (value > 3) {
+        let int result_value = propagate parse(value);
+        return result.ok(result_value + 100);
+    }
+    var index = 0;
+    while (index < 1) {
+        var stored = parse(value);
+        let int result_value = propagate stored;
+        return result.ok(result_value + 200);
+    }
+    return result.ok(0);
+}
+
+int function main() {
+    var good = from_call(5);
+    print(good.unwrap());
+    var bad = from_call(-1);
+    if (bad.is_err()) {
+        print(bad.unwrap_err());
+    }
+
+    var bound_good = from_binding(7);
+    print(bound_good.unwrap());
+    var bound_bad = from_binding(-4);
+    if (bound_bad.is_err()) {
+        print(bound_bad.unwrap_err());
+    }
+
+    var deep = nested(6);
+    print(deep.unwrap());
+    var loop = nested(2);
+    print(loop.unwrap());
+    var stopped = nested(-2);
+    if (stopped.is_err()) {
+        print(stopped.unwrap_err());
+    }
+    return 0;
+}
