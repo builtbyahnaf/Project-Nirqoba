@@ -14,7 +14,7 @@
 <p align="center">
   <strong>Current Release:</strong> <code>1.075-beta</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
-  <strong>Verification:</strong> 862/862 Unit Tests &middot; 1,385/1,387 Integration &amp; Memory-Model Tests (2 PGO skips)
+  <strong>Verification:</strong> 862/862 Unit Tests &middot; 1,386/1,388 Integration &amp; Memory-Model Tests (2 PGO skips)
 </p>
 
 <p align="center">

@@ -1018,6 +1018,11 @@ Micro-Phase 18 (`1.075-beta`) additions verified on Windows:
   working-directory and environment overrides, separate stdout/stderr, artifact
   creation, warning and failure diagnostics, missing executable classification,
   streamed stderr, termination, and temp cleanup.
+- Negative process-contract fixture (`tests/integration/negative/std_process_errors`)
+  covering empty executable names, invalid output-file/mode arguments, missing
+  executable and invalid working-directory classification, output-file launch
+  failure, non-piped stdin error `6`, non-mode-3 stream read error `6`, and
+  invalid mode-3 read arguments error `87`.
 
 Not in this phase / future work:
 

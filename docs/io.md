@@ -412,6 +412,12 @@ build-tool use, without modifying the Altair repository:
     redirects, and temp cleanup.
   - `tests/integration/positive/std_process_altair_orchestration` – Altair-style
     compiler orchestration described in section 4.3.
+  - `tests/integration/negative/std_process_errors` – negative contract checks:
+    empty executable name (`87`), invalid output-file/mode arguments (`87`),
+    missing executable (`ProgramNotFound`), invalid working directory
+    (`InvalidWorkingDirectory`), output-file launch failure without launching,
+    non-piped stdin write (`6`), reading a non-mode-3 stream (`6`), and invalid
+    mode-3 read arguments (`87`).
 - Memory-model fixture:
   `tests/memory_model/std_process_stream_cleanup` runs 4 mode-3 stream rounds,
   4 output-file redirect rounds with size checks, 3 terminate rounds, and 3

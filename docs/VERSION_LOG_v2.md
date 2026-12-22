@@ -104,8 +104,12 @@ bump. Linux/concurrency work and macOS were intentionally left untouched.
 - **Integration fixtures:** added positive `std_process_io` (100 lines x
   1024 bytes per stream, binary payload checks, mixed stream modes,
   nonblocking empty read, delayed output, file redirects, spawn/validation
-  failures, redirect-clearing and `run()` override, temp cleanup) and
-  `std_process_altair_orchestration`. Existing `std_process_run`,
+  failures, redirect-clearing and `run()` override, temp cleanup),
+  `std_process_altair_orchestration`, and negative `std_process_errors`
+  (empty executable name, invalid output-file/mode arguments, missing
+  executable and invalid working-directory classification, output-file launch
+  failure, non-piped stdin error 6, non-mode-3 stream read error 6, and
+  invalid mode-3 read arguments error 87). Existing `std_process_run`,
   `std_process_api`, and `std_io_*` fixtures continue to pass.
 - **Memory-model fixture:** added `std_process_stream_cleanup`, covering 4
   mode-3 stream rounds, 4 file-redirect rounds with size checks, 3 terminate
@@ -113,7 +117,7 @@ bump. Linux/concurrency work and macOS were intentionally left untouched.
   `0`, `0`. Existing `std_io_process_cleanup` continues to pass.
 - **Windows x64 validation:** build succeeded with the runtime parity check
   (`435` invariant checks present in both configurations). Full integration and
-  memory-model suite: `1,387` total, `1,385` passed, `0` failed, `2` skipped
+  memory-model suite: `1,388` total, `1,386` passed, `0` failed, `2` skipped
   (pre-existing PGO profile-runtime fixtures). Linux and macOS were not
   validated for this phase.
 - **Benchmark:** extended `benchmarks/io_process/` with `capture-memory`,
