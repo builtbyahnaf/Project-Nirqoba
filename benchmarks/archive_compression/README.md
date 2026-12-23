@@ -150,3 +150,36 @@ resolved declarations and adds no runtime module lookups.
   harness; no benchmark result is hand-edited.
 - To compare a change, run the same command on the same machine and compare the
   raw `results.json` metrics.
+
+## Measured Result: Linux `1.098-psi`
+
+Native Linux x86_64 run on 2026-12-23 (UTC), Zorin OS 18.2, Linux
+7.0.0-44-generic, Intel Core i5-1235U with 4 logical CPUs, GCC/G++ 13.3.0 and
+LLVM/MLIR 23.1.4. The compiler was `build/linux-1098/bin/nirqoba`
+(`Nirqoba version 1.098-psi`), `RelWithDebInfo`, benchmark compile flag
+`-O2`. Raw timings, checksums, workload metadata and all import samples are
+in `results-1.098-linux.json`.
+
+| Workload | Time per operation (us) | Throughput (MiB/s) |
+|---|---:|---:|
+| CRC-32 | 133.46 | 468.31 |
+| DEFLATE compress | 175.30 | 356.53 |
+| DEFLATE inflate | 43.05 | 1451.80 |
+| GZIP compress | 314.70 | 198.60 |
+| GZIP decompress | 210.50 | 296.91 |
+| ZIP create | 304.40 | 205.32 |
+| ZIP parse and read entry | 290.20 | 215.37 |
+| ZIP extract | 1462.00 | 42.75 |
+| TAR create | 225.70 | 276.92 |
+| TAR parse and read entry | 350.90 | 178.11 |
+| TAR extract | 1069.20 | 58.46 |
+| ZIP directory create | 143.00 | 109.27 |
+| ZIP directory extract | 2493.50 | 6.27 |
+| GZIP file compress, 4 KiB chunks | 722.00 | 86.57 |
+| GZIP file compress, 64 KiB chunks | 488.00 | 128.07 |
+| GZIP file decompress | 232.00 | 269.40 |
+
+Import compile medians (24 modules, 72 exported functions, 5 repetitions):
+unqualified `6.198 ms`, qualified alias `6.653 ms` (ratio `0.932`); this is
+a single run on a shared host and is not a performance claim. Compressed and
+archive sizes matched the historical Windows baseline.

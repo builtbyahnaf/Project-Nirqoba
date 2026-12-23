@@ -244,6 +244,54 @@ given; `--expect-checksum N` pins the expected work checksum; `--timeout S`
 sets the per-binary timeout; use `--sessions N` for a shorter smoke run
 (`--sessions 2` was used while developing the runner).
 
+## Result (`1.098-psi` Linux x86_64, paired against `1.095-psi`)
+
+Native Linux x86_64 host: Zorin OS 18.2, Linux 7.0.0-44-generic, 12th Gen
+Intel Core i5-1235U, 4 logical CPUs, GCC/G++ 13.3.0, LLVM/MLIR 23.1.4. Both
+runtime libraries were `RelWithDebInfo` builds compiled with identical
+`-std=c++20 -O2 -DNDEBUG -DNRQ_RUNTIME_DEBUG_ENABLED=0 -pthread` flags. The
+run used 1 discarded warmup session and 6 timed sessions alternating A/B and
+B/A with CPU pinning to auto-selected distinct cores `[0, 1]`. The 21-metric
+work checksum matched across all sessions (`8304861834426496932`).
+
+- A `0aab1cd5` (`1.095-psi`, sha256 `fd4ef8ab...4187d5`)
+- B `ae6867bd` (`1.098-psi`, sha256 `3025f7cb...e9b6ad3`)
+
+Raw per-session samples, dispersion, paired deltas, host metadata and digests
+are in `results-1.098-linux-vs-1.095.json`.
+
+| Metric (ns/op) | A med | B med | B/A | A/B wins |
+| --- | ---: | ---: | ---: | ---: |
+| `atomic.compare_exchange_seq_cst` | 6.43 | 6.80 | 1.058 | 1/5 |
+| `atomic.fetch_add_relaxed` | 7.56 | 7.79 | 1.030 | 3/3 |
+| `atomic.load_store_relaxed` | 8.71 | 8.80 | 1.011 | 2/4 |
+| `atomic.release_acquire_pair` | 8.23 | 8.68 | 1.055 | 3/3 |
+| `barrier.two_threads_rendezvous` | 15496.93 | 16821.01 | 1.085 | 1/5 |
+| `cancel.create_cancel_destroy` | 218.32 | 214.69 | 0.983 | 2/4 |
+| `condvar.notify_all_no_waiters` | 61.27 | 61.47 | 1.003 | 3/3 |
+| `condvar.notify_one_no_waiters` | 38.93 | 38.06 | 0.978 | 2/4 |
+| `condvar.notify_one_pingpong_round_trip` | 33942.24 | 33000.85 | 0.972 | 4/2 |
+| `condvar.pingpong_round_trip` | 33623.22 | 33319.10 | 0.991 | 3/3 |
+| `future.create_complete_destroy` | 212.02 | 228.28 | 1.077 | 0/6 |
+| `future.create_then_complete_destroy` | 186.54 | 202.16 | 1.084 | 1/5 |
+| `mutex.contended_two_threads` | 185.64 | 185.85 | 1.001 | 4/2 |
+| `mutex.create_destroy` | 39.12 | 38.14 | 0.975 | 4/2 |
+| `mutex.lock_unlock` | 42.03 | 42.01 | 1.000 | 5/1 |
+| `once.enter_finish_destroy` | 190.59 | 190.09 | 0.997 | 2/4 |
+| `rwlock.read_lock_unlock` | 86.74 | 82.66 | 0.953 | 5/1 |
+| `rwlock.write_lock_unlock` | 86.35 | 80.24 | 0.929 | 4/2 |
+| `semaphore.acquire_release` | 119.28 | 120.60 | 1.011 | 1/5 |
+| `semaphore.pingpong_round_trip` | 30986.93 | 31296.87 | 1.010 | 3/3 |
+| `thread.spawn_join` | 48043.15 | 47807.24 | 0.995 | 3/3 |
+
+The shared host was not idle (start load average `1.13`), and the runner did
+not have a pinned expected checksum. Most metrics are close to parity with
+mixed win counts; the `future.create_complete_destroy` and
+`future.create_then_complete_destroy` medians were higher in all or five of
+six sessions respectively, recorded as observed deltas to recheck on an idle
+host rather than a confirmed regression. No `1.098-psi` runtime-concurrency
+change targeted those futures.
+
 ## Platform limits
 
 The `1.093-psi` Windows x64 result above predates the three `condvar.notify_*`
