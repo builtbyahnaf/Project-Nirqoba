@@ -1,0 +1,66 @@
+import time;
+
+// A rolled-back hand-off must remember the exact resource expression used for
+// the acquire, even when it is an alias, a call result, or a member/call chain
+// that cannot safely be re-evaluated in the cancellation guard after resumption.
+
+type LockAlias = Mutex;
+type PermitAlias = Semaphore;
+
+LockAlias function resolve_lock(LockAlias handle) {
+    return handle;
+}
+
+PermitAlias function resolve_permit(PermitAlias handle) {
+    return handle;
+}
+
+async int function worker_mutex(LockAlias alias, int tag) {
+    await mutex.lock(resolve_lock(alias));
+    mutex.unlock(resolve_lock(alias));
+    return tag;
+}
+
+async int function worker_semaphore(PermitAlias alias, int tag) {
+    await semaphore.acquire(resolve_permit(alias));
+    semaphore.release(resolve_permit(alias));
+    return tag;
+}
+
+async int function blocker(int milliseconds) {
+    time.sleep_ms(milliseconds as int32);
+    return 0;
+}
+
+int function main() {
+    task.configure(1, 2);
+    var m = Mutex.create();
+    var s = Semaphore.create(1);
+    defer mutex.release(m);
+    defer semaphore.destroy(s);
+    await mutex.lock(m);
+    await semaphore.acquire(s);
+
+    int mutex_locked = 1;
+    int semaphore_count = 0;
+    task_scope {
+        Task<int> wm = launch worker_mutex(m, 1);
+        Task<int> ws = launch worker_semaphore(s, 2);
+        time.sleep_ms(40 as int32);
+        Task<int> gate = launch blocker(200);
+        time.sleep_ms(60 as int32);
+        task.cancel(wm);
+        task.cancel(ws);
+        time.sleep_ms(10 as int32);
+        mutex.unlock(m);
+        semaphore.release(s);
+        await gate;
+        await wm;
+        await ws;
+        mutex_locked = mutex.is_locked(m) ? 1 : 0;
+        semaphore_count = semaphore.count(s);
+    }
+    print(mutex_locked);
+    print(semaphore_count);
+    return 0;
+}

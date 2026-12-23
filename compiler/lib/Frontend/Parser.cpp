@@ -1222,25 +1222,7 @@ void desugar_async_function(FunctionDecl& function, Program& program,
   // awaited token is released.
   struct SyncHandoffRollback {
     int32_t kind = -1;
-    ExprPtr resource;
-  };
-  std::function<ExprPtr(const Expr&)> clone_arm_expression =
-      [&](const Expr& expression) -> ExprPtr {
-    switch (expression.kind()) {
-      case Expr::Kind::Name: {
-        const auto& name = static_cast<const NameExpr&>(expression);
-        return std::make_unique<NameExpr>(name.location(), name.name());
-      }
-      case Expr::Kind::MemberAccess: {
-        const auto& member = static_cast<const MemberAccessExpr&>(expression);
-        ExprPtr base = clone_arm_expression(member.base());
-        if (!base) return nullptr;
-        return std::make_unique<MemberAccessExpr>(
-            member.location(), std::move(base), member.member());
-      }
-      default:
-        return nullptr;
-    }
+    std::string resource_field;
   };
 
   auto emit_cancel_guard = [&](std::vector<StmtPtr>& out,
@@ -1251,20 +1233,18 @@ void desugar_async_function(FunctionDecl& function, Program& program,
     auto cancel_block = std::make_unique<BlockStmt>(where);
     // Return a handed-off lock/permit while the awaited token handle is still
     // alive; releasing the token first can free it before its status is read.
-    if (rollback != nullptr && rollback->kind >= 0 && rollback->resource &&
+    if (rollback != nullptr && rollback->kind >= 0 &&
+        !rollback->resource_field.empty() &&
         !rollback_handle_field.empty()) {
-      ExprPtr resource = clone_arm_expression(*rollback->resource);
-      if (resource) {
-        std::vector<ExprPtr> rollback_args;
-        rollback_args.push_back(async_field(where, rollback_handle_field));
-        rollback_args.push_back(std::move(resource));
-        rollback_args.push_back(std::make_unique<IntegerLiteralExpr>(
-            where, rollback->kind));
-        cancel_block->statements().push_back(std::make_unique<ExprStmt>(
-            where, std::make_unique<CallExpr>(
-                       where, "task.__rollback_handoff",
-                       std::move(rollback_args))));
-      }
+      std::vector<ExprPtr> rollback_args;
+      rollback_args.push_back(async_field(where, rollback_handle_field));
+      rollback_args.push_back(async_field(where, rollback->resource_field));
+      rollback_args.push_back(std::make_unique<IntegerLiteralExpr>(
+          where, rollback->kind));
+      cancel_block->statements().push_back(std::make_unique<ExprStmt>(
+          where, std::make_unique<CallExpr>(
+                     where, "task.__rollback_handoff",
+                     std::move(rollback_args))));
     }
     if (!temp_handle_field.empty()) {
       std::vector<ExprPtr> rel_args;
@@ -1318,10 +1298,11 @@ void desugar_async_function(FunctionDecl& function, Program& program,
     const std::string temp_field = owns_temporary ? handle_field : std::string{};
 
     SyncHandoffRollback rollback;
+    ExprPtr captured_resource;
     if (awaited_operand && awaited_operand->kind() == Expr::Kind::Call) {
-      const auto& call = static_cast<const CallExpr&>(*awaited_operand);
+      auto& call = static_cast<CallExpr&>(*awaited_operand);
       if (call.receiver() == nullptr && call.callee_expr() == nullptr &&
-          !call.arguments().empty()) {
+          call.arguments().size() == 1) {
         int32_t kind = -1;
         if (call.callee() == "mutex.lock") {
           kind = 0;
@@ -1329,13 +1310,30 @@ void desugar_async_function(FunctionDecl& function, Program& program,
           kind = 1;
         }
         if (kind >= 0) {
-          ExprPtr resource = clone_arm_expression(*call.arguments()[0]);
-          if (resource) {
+          const std::string resource_field =
+              "__rollback_r_" + std::to_string(suspension);
+          const Type resource_type = kind == 0 ? Type::async_mutex_type()
+                                               : Type::async_semaphore_type();
+          ExprPtr initial = async_zero_value(resource_type, where);
+          if (initial) {
+            extra_fields.push_back(AsyncMachineField{
+                resource_field, resource_type, std::move(initial)});
             rollback.kind = kind;
-            rollback.resource = std::move(resource);
+            rollback.resource_field = resource_field;
+            // Capture the resource expression once, before suspension. Aliases,
+            // indexed elements and call results would otherwise be re-evaluated
+            // (or unavailable) in the cancel guard after resumption.
+            captured_resource = std::move(call.arguments_mut()[0]);
+            call.arguments_mut()[0] = async_field(where, resource_field);
           }
         }
       }
+    }
+
+    if (captured_resource) {
+      out.push_back(std::make_unique<AssignmentStmt>(
+          where, async_field(where, rollback.resource_field),
+          std::move(captured_resource)));
     }
 
     // 1. Evaluate the operand and obtain its raw handle (or 0 for plain awaits).

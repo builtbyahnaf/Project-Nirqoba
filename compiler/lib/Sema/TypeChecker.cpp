@@ -16154,7 +16154,9 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
       consume_field_move(const_cast<Expr&>(*expr.positional_inits()[i]), field_type);
       if (is_null_pointer_literal(*expr.positional_inits()[i]) &&
           (field_type.is_pointer() || field_type.is_managed_pointer() ||
-           field_type.is_task() || is_owning_aggregate_type(field_type))) {
+           field_type.is_task() || field_type.is_async_mutex() ||
+           field_type.is_async_semaphore() ||
+           is_owning_aggregate_type(field_type))) {
         // The machine's hoisted binding starts empty, so the null takes the
         // field's type and the slot holds a word no destructor will follow.
         const_cast<Expr&>(*expr.positional_inits()[i]).set_type(field_type);
@@ -16269,6 +16271,8 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
                    (expected_field_type.is_pointer() ||
                     expected_field_type.is_managed_pointer() ||
                     expected_field_type.is_task() ||
+                    expected_field_type.is_async_mutex() ||
+                    expected_field_type.is_async_semaphore() ||
                     is_owning_aggregate_type(expected_field_type))) &&
                  !(expected_field_type.is_owned_pointer() &&
                    init_type.is_pointer() && !init_type.is_owned_pointer() &&
@@ -16285,7 +16289,10 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
         // The literal takes the field's type, so the aggregate it is packed into
         // holds a pointer word where the layout expects one.
         if (expected_field_type.is_pointer() || expected_field_type.is_managed_pointer() ||
-            expected_field_type.is_task() || is_owning_aggregate_type(expected_field_type))
+            expected_field_type.is_task() ||
+            expected_field_type.is_async_mutex() ||
+            expected_field_type.is_async_semaphore() ||
+            is_owning_aggregate_type(expected_field_type))
           const_cast<Expr&>(*kv.second).set_type(expected_field_type);
       }
       if (field_def)
