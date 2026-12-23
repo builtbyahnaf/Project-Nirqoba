@@ -2655,12 +2655,11 @@ class FunctionTranslator {
                                           continue_block);
 
     builder_.setInsertionPointToStart(release_block);
-    emit_gc_root_unregistration(coerced, payload, loc);
-    auto release_fn = ensure_runtime_fn(
-        module_, builder_, "nrq_memory_deallocate_checked",
-        mlir::LLVM::LLVMVoidType::get(ctx_), {ptr});
-    builder_.create<mlir::LLVM::CallOp>(loc, release_fn,
-                                        mlir::ValueRange{coerced});
+    // The null-arena path owns the storage through the general allocator, so it
+    // must run the same typed teardown as an explicit release: user `Drop`,
+    // nested field destruction, collector-root removal, then the block free.
+    emit_pointee_teardown(coerced, payload, /*stack_placed=*/false,
+                          /*typed_payload=*/true, loc);
     builder_.create<mlir::LLVM::BrOp>(loc, continue_block);
 
     builder_.setInsertionPointToStart(continue_block);
@@ -4157,6 +4156,16 @@ class FunctionTranslator {
     if (type.is_dynamic_array()) {
       mlir::Value descriptor = extract_or_self();
       mlir::Value data = extract(descriptor, {0});
+      if (type.element_type().is_owned_string()) {
+        mlir::Value length = extract(descriptor, {1});
+        mlir::Type element_mlir =
+            tir_type_to_mlir(type.element_type(), ctx_, builder_);
+        if (element_mlir) {
+          emit_element_teardown_loop(data, length, type.element_type(),
+                                     element_mlir, "nrq_file_text_release",
+                                     SourceLocation{}, loc);
+        }
+      }
       auto release = ensure_runtime_fn(
           module_, builder_, "nrq_array_free",
           mlir::LLVM::LLVMVoidType::get(ctx_), {llvm_ptr_type(ctx_)});
@@ -4269,6 +4278,19 @@ class FunctionTranslator {
     if (type.is_owned_array()) {
       mlir::Value descriptor = extract_or_self();
       mlir::Value data = extract(descriptor, {0});
+      // Element storage is zero-initialised for owned text and managed
+      // references, so scanning the capacity is safe and releases nested
+      // resources before the backing block goes away.
+      if (type.element_type().is_owned_string()) {
+        mlir::Value capacity = extract(descriptor, {1});
+        mlir::Type element_mlir =
+            tir_type_to_mlir(type.element_type(), ctx_, builder_);
+        if (element_mlir) {
+          emit_element_teardown_loop(data, capacity, type.element_type(),
+                                     element_mlir, "nrq_file_text_release",
+                                     SourceLocation{}, loc);
+        }
+      }
       if (release_payload_has_managed_reference(type)) unregister_root(data);
       auto release = ensure_runtime_fn(
           module_, builder_, "nrq_memory_deallocate_checked",
@@ -4402,10 +4424,9 @@ class FunctionTranslator {
   // path: the pointee's user `Drop` runs first, then its managed fields are walked,
   // its collector roots are removed, and only then is the block returned to the
   // allocator (unless it was stack-placed).
-  void emit_owned_pointer_teardown(mlir::Value pointer, const Type& released,
-                                   bool stack_placed, mlir::Location loc) {
-    const Type payload = released.is_pointer() ? released.element_type()
-                                               : Type::error();
+  void emit_pointee_teardown(mlir::Value pointer, const Type& payload,
+                             bool stack_placed, bool typed_payload,
+                             mlir::Location loc) {
     auto deallocate_if_heap = [&]() {
       if (stack_placed) return;
       auto free_fn = ensure_runtime_fn(
@@ -4414,7 +4435,7 @@ class FunctionTranslator {
       builder_.create<mlir::LLVM::CallOp>(loc, free_fn,
                                           mlir::ValueRange{pointer});
     };
-    if (released.is_owned_pointer() && payload.is_struct()) {
+    if (typed_payload && payload.is_struct()) {
       emit_if_non_null(pointer, loc, [&]() {
         const auto drop_it = payload_drops_.find(payload.struct_name());
         if (drop_it != payload_drops_.end() && !drop_it->second.empty()) {
@@ -4435,8 +4456,7 @@ class FunctionTranslator {
       });
       return;
     }
-    if (released.is_owned_pointer() &&
-        (payload.is_tuple() || payload.is_array())) {
+    if (typed_payload && (payload.is_tuple() || payload.is_array())) {
       emit_if_non_null(pointer, loc, [&]() {
         mlir::Type payload_mlir = tir_type_to_mlir(payload, ctx_, builder_);
         if (payload_mlir) {
@@ -4473,6 +4493,14 @@ class FunctionTranslator {
     if (stack_placed) return;
     emit_gc_root_unregistration(pointer, payload, loc);
     deallocate_if_heap();
+  }
+
+  void emit_owned_pointer_teardown(mlir::Value pointer, const Type& released,
+                                   bool stack_placed, mlir::Location loc) {
+    const Type payload = released.is_pointer() ? released.element_type()
+                                               : Type::error();
+    emit_pointee_teardown(pointer, payload, stack_placed,
+                          released.is_owned_pointer(), loc);
   }
 
   // Storing a reference into a field is two ownership operations: the value joins

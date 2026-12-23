@@ -1,0 +1,21 @@
+// Aggregate and payload teardown walks must destroy owned-string elements in
+// owned arrays, not just free the backing buffer. The live text count proves
+// every element is released before the block exits.
+struct Holder {
+    owned_array<string_owned> fixed;
+}
+
+int function main() {
+    {
+        var owned ptr Holder holder = memory.allocate<Holder>(sizeof(Holder));
+        var owned_array<string_owned> fixed = memory.owned_array<string_owned>(2);
+        fixed[0] = "alpha" + "-one";
+        fixed[1] = "beta" + "-two";
+        *holder = Holder { fixed: fixed };
+        print(file.text_live_count());
+        print(holder.fixed[0].length + holder.fixed[1].length);
+    }
+    print(file.text_live_count());
+    print(memory.array_live_count());
+    return 0;
+}

@@ -1,0 +1,40 @@
+// A partially promoted callee can receive a null arena handle at an escaping
+// call site. When a non-return path releases the heap-allocated payload there,
+// the null-arena arm must still destroy typed fields (here the owned string)
+// before freeing the block.
+struct Box {
+    string_owned label;
+}
+
+owned ptr Box function make_box(string_owned label) {
+    var owned ptr Box box = memory.allocate<Box>(sizeof(Box));
+    *box = Box { label: label };
+    return box;
+}
+
+owned ptr Box function choose_box(bool keep, owned ptr Box fallback, string_owned label) {
+    var owned ptr Box value = memory.allocate<Box>(sizeof(Box));
+    *value = Box { label: label };
+    if (!keep) {
+        return fallback;
+    }
+    return value;
+}
+
+void function consume(owned ptr Box value) { }
+
+void function bounded_call() {
+    var owned ptr Box bounded = choose_box(
+        true, make_box("fallback" + "-bounded"), "bounded" + "-box");
+    print(file.text_live_count());
+}
+
+int function main() {
+    bounded_call();
+    print(file.text_live_count());
+    var owned ptr Box escaped = choose_box(
+        false, make_box("fallback" + "-escaped"), "released" + "-early");
+    consume(escaped);
+    print(file.text_live_count());
+    return 0;
+}
