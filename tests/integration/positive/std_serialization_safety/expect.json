@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "cwd": ".",
+  "expect_exit": 0,
+  "expect_stdout": "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n{\"child\":{\"value\":\"new\"},\"items\":[\"x\"]}\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nserialization_safety_ok\n"
+}
