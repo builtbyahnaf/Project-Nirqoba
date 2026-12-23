@@ -164,12 +164,31 @@ bool looks_like_llvm_lib_dir(const fs::path& dir) {
 #endif
 
 // Finds the LLVM profile runtime. The main LLVM SDK ships compiler headers and
-// libraries but not compiler-rt, so PGO builds look in the packaged clang
-// toolchain as well.
+// libraries but not compiler-rt, so PGO builds prefer the runtime built from
+// the vendored compiler-rt sources, then fall back to the packaged clang
+// toolchain.
 string locate_profile_runtime_lib() {
+  if (const char* explicit_path = std::getenv("NIRQOBA_PROFILE_RUNTIME");
+      explicit_path != nullptr && explicit_path[0] != '\0') {
+    if (file_exists(explicit_path)) return explicit_path;
+    return {};
+  }
 #ifdef _WIN32
-  vector<fs::path> roots;
+  // Prefer the runtime built alongside this compiler: it is compiled from the
+  // same compiler-rt revision as the LLVM SDK, so its raw profile format
+  // matches the instrumentation. A system clang runtime can be a different
+  // version and reject the counters, leaving default.profraw empty.
   const fs::path exe_dir = get_executable_dir();
+  for (const fs::path& bundled : {
+           exe_dir / ".." / "lib" / "clang_rt.profile-x86_64.lib",
+           exe_dir / ".." / ".." / "runtime" / "clang_rt.profile-x86_64.lib",
+           exe_dir / "clang_rt.profile-x86_64.lib",
+       }) {
+    std::error_code ec;
+    if (fs::exists(bundled, ec)) return bundled.string();
+  }
+
+  vector<fs::path> roots;
   roots.push_back(exe_dir / ".." / ".." / "toolchain");
   roots.push_back(fs::path("toolchain"));
 
@@ -191,11 +210,6 @@ string locate_profile_runtime_lib() {
   }
   return {};
 #else
-  if (const char* explicit_path = std::getenv("NIRQOBA_PROFILE_RUNTIME");
-      explicit_path != nullptr && explicit_path[0] != '\0') {
-    if (file_exists(explicit_path)) return explicit_path;
-    return {};
-  }
 
 #if defined(__aarch64__)
   const char* arch = "aarch64";
@@ -741,9 +755,10 @@ int run_pipeline(const PipelineOptions& options,
       diagnostics.error(
           diag::kToolchainUnavailable, SourceLocation{},
           "cannot find clang_rt.profile-x86_64.lib for --pgo-generate; the "
-          "pinned LLVM SDK ships no compiler-rt, so the profile runtime must "
-          "be installed under toolchain/<name>/lib/clang/<version>/lib/"
-          "windows/ (NRQ5003)");
+          "pinned LLVM SDK ships no compiler-rt, so use the archive built "
+          "alongside the compiler (build/<config>/lib), set "
+          "NIRQOBA_PROFILE_RUNTIME, or install one under toolchain/<name>/"
+          "lib/clang/<version>/lib/windows/ (NRQ5003)");
       return fail_with(diagnostics, sources, options);
     }
     link_args.push_back(profile_runtime);
