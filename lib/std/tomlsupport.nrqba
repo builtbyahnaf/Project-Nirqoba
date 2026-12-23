@@ -328,6 +328,7 @@ public class TomlDocument {
     private List<int32> last_child;
     private List<int32> child_count;
     private List<int32> next_sibling;
+    private List<int32> parent;
     private List<string_owned> entry_keys;
     private List<int32> table_states;
     private List<bool> array_is_aot;
@@ -347,6 +348,7 @@ public class TomlDocument {
             last_child: list_new<int32>(32),
             child_count: list_new<int32>(32),
             next_sibling: list_new<int32>(32),
+            parent: list_new<int32>(32),
             entry_keys: list_new<string_owned>(32),
             table_states: list_new<int32>(32),
             array_is_aot: list_new<bool>(32),
@@ -385,6 +387,7 @@ public class TomlDocument {
         list_push<int32>(&self.last_child, TOML_NONE);
         list_push<int32>(&self.child_count, 0 as int32);
         list_push<int32>(&self.next_sibling, TOML_NONE);
+        list_push<int32>(&self.parent, TOML_NONE);
         list_push<string_owned>(&self.entry_keys, "" + "");
         list_push<int32>(&self.table_states, 0 as int32);
         list_push<bool>(&self.array_is_aot, false);
@@ -465,11 +468,39 @@ public class TomlDocument {
         return self.kind(id) == TOML_ARRAY && self.is_aot(id);
     }
 
+    // Attaches a node only when it is currently unattached and is not the
+    // parent or one of its ancestors. This keeps the document a tree so
+    // serialization cannot loop or recurse through a cycle.
+    bool function can_attach(int32 parent_id, int32 child_id) {
+        if (child_id == parent_id) {
+            return false;
+        }
+        if (list_get<int32>(&self.parent, child_id as int) != TOML_NONE) {
+            return false;
+        }
+        var int32 ancestor = parent_id;
+        while (ancestor != TOML_NONE) {
+            if (ancestor == child_id) {
+                return false;
+            }
+            ancestor = list_get<int32>(&self.parent, ancestor as int);
+        }
+        return true;
+    }
+
+    void function detach_node(int32 node_id) {
+        list_set<int32>(&self.parent, node_id as int, TOML_NONE);
+        list_set<int32>(&self.next_sibling, node_id as int, TOML_NONE);
+    }
+
     public bool function array_push(int32 arr_id, int32 child_id) {
         if (!self.valid_id(arr_id) || !self.valid_id(child_id)) {
             return false;
         }
         if (self.kind(arr_id) != TOML_ARRAY) {
+            return false;
+        }
+        if (!self.can_attach(arr_id, child_id)) {
             return false;
         }
         list_set<int32>(&self.next_sibling, child_id as int, TOML_NONE);
@@ -480,6 +511,7 @@ public class TomlDocument {
             list_set<int32>(&self.next_sibling, last as int, child_id);
         }
         list_set<int32>(&self.last_child, arr_id as int, child_id);
+        list_set<int32>(&self.parent, child_id as int, arr_id);
         let int32 cur_len = list_get<int32>(&self.child_count, arr_id as int);
         list_set<int32>(&self.child_count, arr_id as int, cur_len + (1 as int32));
         return true;
@@ -500,7 +532,8 @@ public class TomlDocument {
     }
 
     // Inserts a new key. Returns false when the key already exists, when the
-    // parent is not a table, or when a handle is invalid.
+    // parent is not a table, when a handle is invalid, or when attaching the
+    // child would create a cycle or reuse an already-attached node.
     public bool function insert_key(int32 table_id, string key, int32 child_id) {
         if (!self.valid_id(table_id) || !self.valid_id(child_id)) {
             return false;
@@ -509,6 +542,9 @@ public class TomlDocument {
             return false;
         }
         if (self.find_key(table_id, key) != TOML_NONE) {
+            return false;
+        }
+        if (!self.can_attach(table_id, child_id)) {
             return false;
         }
         list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
@@ -520,6 +556,7 @@ public class TomlDocument {
             list_set<int32>(&self.next_sibling, last as int, child_id);
         }
         list_set<int32>(&self.last_child, table_id as int, child_id);
+        list_set<int32>(&self.parent, child_id as int, table_id);
         let int32 cur_len = list_get<int32>(&self.child_count, table_id as int);
         list_set<int32>(&self.child_count, table_id as int, cur_len + (1 as int32));
         return true;
@@ -527,7 +564,7 @@ public class TomlDocument {
 
     // Sets `key` in table `table_id`. An existing key keeps its position and
     // receives the new value; a new key is appended. Returns false on a bad
-    // parent or child handle.
+    // parent or child handle, a cycle, or a child that is already attached.
     public bool function table_set(int32 table_id, string key, int32 child_id) {
         if (!self.valid_id(table_id) || !self.valid_id(child_id)) {
             return false;
@@ -539,11 +576,15 @@ public class TomlDocument {
         if (existing == TOML_NONE) {
             return self.insert_key(table_id, key, child_id);
         }
+        if (!self.can_attach(table_id, child_id)) {
+            return false;
+        }
         var int32 prev = TOML_NONE;
         var int32 cur = list_get<int32>(&self.first_child, table_id as int);
         while (cur != TOML_NONE) {
             if (at(&self.entry_keys, cur as int) == key) {
                 let int32 next = list_get<int32>(&self.next_sibling, cur as int);
+                self.detach_node(cur);
                 list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
                 list_set<int32>(&self.next_sibling, child_id as int, next);
                 if (prev == TOML_NONE) {
@@ -554,7 +595,8 @@ public class TomlDocument {
                 if (list_get<int32>(&self.last_child, table_id as int) == cur) {
                     list_set<int32>(&self.last_child, table_id as int, child_id);
                 }
-                return true;
+                list_set<int32>(&self.parent, child_id as int, table_id);
+                        return true;
             }
             prev = cur;
             cur = list_get<int32>(&self.next_sibling, cur as int);
@@ -581,7 +623,7 @@ public class TomlDocument {
                 if (list_get<int32>(&self.last_child, table_id as int) == cur) {
                     list_set<int32>(&self.last_child, table_id as int, prev);
                 }
-                list_set<int32>(&self.next_sibling, cur as int, TOML_NONE);
+                self.detach_node(cur);
                 let int32 cur_len = list_get<int32>(&self.child_count, table_id as int);
                 list_set<int32>(&self.child_count, table_id as int, cur_len - (1 as int32));
                 return true;
