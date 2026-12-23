@@ -37,55 +37,130 @@ the entry itself states.
 
 ---
 
-## Deferred audit findings (`1.097-psi`)
+## Deferred audit findings (`1.098-psi`)
 
-The `1.097-psi` audit was scoped to compiler correctness (comptime, type
-checking, patterns, ABI, codegen) and platform-neutral stdlib foundations
-(JSON, TOML, hashing, streaming ZIP/TAR/DEFLATE/GZIP/CRC32), with security
-adversarial inputs and measured performance. The following are **not fixed**
-and are recorded for follow-up:
+The `1.098-psi` audit rechecked the `1.097-psi` deferred leads and inspected
+the parser, TIR ownership, archive extraction, Windows filesystem, GZIP file
+helpers and large-file read seams. The parser backtracking, TIR
+`dynamic_array` overwrite-release, rvalue-index release, archive
+check-then-open, GZIP write-count, empty-GZIP-member and skipped-PGO leads were
+fixed, disproven or reclassified as recorded in `docs/VERSION_LOG_v2.md`.
+The following confirmed findings remain **unfixed** and are recorded for
+follow-up; none is a confirmed critical or high-severity issue in the audited
+scope:
 
-- **Parser backtracking delimiter depth (unconfirmed, low):**
-  `compiler/lib/Parser/Parser.cpp` saves and restores `position_` in several
-  backtracking paths (around 4862, 4937 and 5001) without restoring
-  `delimiter_depth_`. No failing source repro was found during the audit; a
-  repro is needed before changing parser state restoration.
-- **TIR overwrite-release and rvalue-index release (unverified, medium if
-  real):** `compiler/lib/TIR/Builder.cpp` around 3614-3665 excludes
-  `owned_array` but not `dynamic_array` from overwrite-release, and around
-  7932+ releases rvalue index bases via `denotes_existing_storage`. Both are
-  source-inspection leads without a failing lifetime repro or leak evidence;
-  they were left unchanged to avoid speculative ownership changes.
-- **Archive check-then-open TOCTOU (speculative, low):** extraction validates
-  path prefixes and reparse points and then opens targets with separate
-  filesystem calls; a concurrent local attacker who can modify the destination
-  between checks can race them. The same limitation existed before
-  `1.097-psi`; use a private destination directory for untrusted archives.
-- **GZIP file helper write-count (informational):** `compression.nrqba`
-  `gzip_decompress_file_with_limit` does not inspect the count returned by its
-  write helper; the runtime `write_all_bytes` path currently makes this benign,
-  so no behaviour change was made.
-- **>4 GiB text-read fix not exercised end to end:** the Windows
-  `nrq_file_read_text`/`read_owned_text` fix is source-reviewed and compiled,
-  but the regression suite does not create a >4 GiB file on this host. A
-  targeted large-file test remains to be added.
-- **PGO fixtures skipped on Windows:** `pgo/profile_consumption_branch` and
-  `pgo/profile_consumption_loop` skip because the pinned LLVM toolchain lacks
-  `clang_rt.profile-x86_64.lib`; final integration count is therefore
-  `Passed: 1497 | Failed: 0 | Skipped: 2` out of 1499 discovered cases.
-- **Performance candidates measured and not retained:** table-driven CRC-32
-  variants (a 256-entry module `const` table was roughly 6x slower and a local
-  table showed no paired win) were reverted. JSON `object_set` O(k^2) scans,
-  `parse_number` allocation thrash and SHA-256's 32-bit words held in `uint64`
-  remain potential follow-ups; no measured change was kept for them in
-  `1.097-psi`. The TOML table key index was retained after paired A/B
-  (numeric-heavy parse median 861 ms -> 781 ms, 4 of 5 sessions faster; nested
-  table parse slightly slower within host noise).
+- **Call-returned aggregate dereference overwrite leaks previous fields
+  (confirmed, medium — leak only, no use-after-free):**
+  `compiler/lib/TIR/Builder.cpp` dereference liveness tracking (around
+  `destination_is_live`, lines 3642-3674) recognizes the literal
+  `*p = Box { ... }` form, but a call-returned aggregate such as
+  `*p = make_box(1)` does not register a previous-pointee field teardown, so a
+  second store overwrites the first buffer without releasing it. Impact:
+  repeated overwrites leak managed fields (for example `dynamic_array`
+  buffers); no invalid free or use-after-free was observed. Repro: run two
+  consecutive `*p = make_box(1)` assignments and compare live buffer counts
+  (both baseline and fixed builds print `1,2,2,2` and leak both buffers).
+  Deferral reason: requires teardown registration for call-result temporaries
+  across assignment without double-free risk; separate TIR ownership design.
+  Mitigation: assign the call result to a local aggregate first or avoid
+  repeated pointer overwrite from call results until fixed.
+- **Owned-pointer temporary with managed fields leaks pointee teardown
+  (confirmed, low–medium — leak only):**
+  `compiler/lib/TIR/Builder.cpp` aggregate/temporary cleanup. Owned-pointer
+  temporaries returning structs with managed fields (`make_ptr().label`, and
+  even `var p = make_ptr();`) do not run pointee field teardown; the probe
+  leaves `file.text_live_count() == 1`. Impact: leaked owned fields at scope
+  end or after temporary use; no use-after-free observed. Deferral reason:
+  pointer-temporary lifetime/teardown is a separate TIR ownership gap from the
+  fixed dereference overwrite path. Mitigation: explicitly destroy or avoid
+  managed fields in pointer-returned temporaries until fixed.
+- **`owned_array<string_owned>` element teardown not automatic (confirmed,
+  low — documented contract gap):**
+  `compiler/lib/TIR/Builder.cpp` `owned_array` release frees only the backing
+  buffer unless an enclosing container `Drop` tears down elements (see the
+  `owned_array_owning_elements` contract). Repro `lead2_slab_drop` leaves
+  `text_live_count() == 1` after scope exit. Impact: owned-string elements
+  leak when an owned array is destroyed directly. Deferral reason: changing
+  direct `owned_array` release to per-element teardown is a broader ownership
+  contract change. Mitigation: wrap owned elements in a container with
+  owning-element `Drop` or release elements explicitly.
+- **Same-path GZIP compression destroys the source (confirmed, medium —
+  data loss on misuse):**
+  `lib/std/compression.nrqba` `gzip_compress_file_with_buffer` opens the
+  source first, then opens and truncates the destination while the source
+  handle is still open. If both paths resolve to the same file,
+  `gzip_compress_file(path, path)` returns `Ok(true)` after destroying the
+  source contents and writing only an empty-member archive. Impact: caller
+  data loss when source and destination are accidentally the same path;
+  no corruption on distinct paths. Repro: create a non-empty file, call
+  `gzip_compress_file(path, path)`, observe the original bytes are gone.
+  Deferral reason: fixing this safely needs same-file detection and/or
+  temporary-file atomic replacement, which is outside the write-count and
+  empty-member fixes. Mitigation: always use a distinct destination path.
+- **`read_owned_text` null-on-OOM contract (confirmed, low):**
+  `runtime/src/file_windows.cpp` `read_owned_text` (around lines 235-238)
+  returns `nullptr` when `nrq_memory_allocate` fails for a non-empty file,
+  while the language-level owner expects a valid owned string to release.
+  Impact: potential null dereference or destructor crash only under
+  allocation failure. Repro: not reliably triggered on the host; source
+  inspection and sibling `empty_owned_text` contract show the mismatch.
+  Deferral reason: OOM semantics need a language/runtime-level decision; no
+  safe fallback allocation exists when memory is exhausted. Mitigation: none
+  beyond avoiding multi-gigabyte text reads under memory pressure.
+- **Full >4 GiB destination allocation path in `read_text`/`read_owned_text`
+  not executed (confirmed coverage gap, low):**
+  `runtime/src/file_windows.cpp` text readers and
+  `tests/integration/positive/qa_large_file_text_read_windows`. The sparse
+  probe validates a genuine `4,294,975,488`-byte file through the shared
+  `read_file_chunks` loop with a fixed 1 MiB scratch buffer, but it does not
+  allocate the >4 GiB destination used by the actual text readers. Host memory
+  was ~15.7 GB total / ~1.7 GB free, so the real allocation path was not run.
+  Impact: chunk-boundary and termination logic is exercised, but the actual
+  >4 GiB destination allocation and NUL terminator path is covered only by
+  source review. Deferral reason: host RAM limit. Mitigation: run the real
+  text-reader allocation test on a host with sufficient free memory.
+- **Archive non-ASCII case collision under `overwrite=true` (confirmed,
+  low):**
+  `lib/std/archive.nrqba` preflight folds entry names ASCII-only (around
+  lines 1350-1365), and the extra filesystem collision recheck runs only when
+  the target did not pre-exist (`existed == 0`, around lines 1503-1512).
+  On a case-insensitive Windows filesystem, entries whose names fold only
+  under non-ASCII rules (for example `Ä.txt`/`ä.txt`) can resolve to the same
+  pre-existing target when overwrite is enabled, so both writes target that
+  file. Impact: later entry overwrites the earlier entry in the same archive;
+  with overwrite disabled the existing-target check fails with `ERR_EXISTS`
+  and rolls back. Repro: extract such an archive with `overwrite=true` over a
+  pre-existing target on Windows. Deferral reason: proper non-ASCII case
+  folding needs a Windows filesystem-equivalence check beyond ASCII. Mitigation:
+  use `overwrite=false` for untrusted archives and avoid non-ASCII
+  case-colliding names.
+- **Archive rollback cannot restore replaced files and ignores removal errors
+  (confirmed, low):**
+  `lib/std/archive.nrqba` `rollback_extraction` (around lines 1259-1280)
+  removes files/directories created by the extraction in reverse order, but a
+  pre-existing file replaced under `overwrite=true` is gone, and the return
+  values of rollback `remove_file`/`remove_dir` calls are ignored. Impact:
+  partial extraction failure after an overwrite cannot restore the original
+  file, and a rollback cleanup failure is silent. Repro: overwrite an existing
+  target with a multi-entry archive whose later entry fails, then inspect the
+  replaced file and rollback residue. Deferral reason: restoring overwritten
+  content requires backup/temporary-file machinery; cleanup errors need a
+  richer result contract. Mitigation: extract untrusted archives into a fresh
+  destination with `overwrite=false`.
+- **Performance follow-ups measured or identified:** table-driven CRC-32
+  variants were slower or neutral and were reverted in `1.097-psi`; JSON
+  `object_set` O(k^2) scans, `parse_number` allocation thrash and SHA-256's
+  32-bit words held in `uint64` remain potential follow-ups. The
+  `1.098-psi` archive secure-open path has a measured extraction cost (see
+  `docs/VERSION_LOG_v2.md`); the security requirement is retained and no
+  universal speedup is claimed. The TOML key index retained in `1.097-psi`
+  remains in place.
 
 Explicitly out of scope and only noted, not investigated or fixed: Linux/POSIX
-paths, networking, TLS, process/child I/O, console, threads/synchronization/
-futures/schedulers/channels/async, runtime lifecycle and runtime performance
-(owned by parallel `1.095-psi`), macOS, and unrelated feature work.
+paths (including `LNX-01`), networking, TLS, process/child I/O, console,
+threads/synchronization/futures/schedulers/channels/async, runtime lifecycle
+and runtime performance owned by parallel work, macOS, and unrelated feature
+work. Linux/macOS were not built, tested or benchmarked for `1.098-psi`.
 
 ---
 
