@@ -108,6 +108,49 @@ void return_value(tir::Function& function, tir::Value value) {
   function.add_operation(op);
 }
 
+tir::Value field_pointer(tir::Function& function, tir::Value owner,
+                         const std::string& field) {
+  tir::Op op;
+  op.kind = tir::OpKind::GetElementPtr;
+  op.lhs = owner;
+  op.string_value = field;
+  op.result = function.allocate_value(pointer_type());
+  function.add_operation(op);
+  return op.result;
+}
+
+tir::Value move_value(tir::Function& function, tir::Value value) {
+  tir::Op op;
+  op.kind = tir::OpKind::Move;
+  op.operand = value;
+  op.result = function.allocate_value(value.type, value.ownership);
+  function.add_operation(op);
+  return op.result;
+}
+
+void borrow_path(tir::Function& function, tir::Value address, tir::Value storage,
+                 const std::string& path, bool mutable_access) {
+  tir::Op op;
+  op.kind = tir::OpKind::Borrow;
+  op.operand = address;
+  op.lhs = storage;
+  op.mutable_borrow = mutable_access;
+  op.borrow_path = path;
+  function.add_operation(op);
+}
+
+void end_borrow(tir::Function& function, tir::Value address) {
+  tir::Op op;
+  op.kind = tir::OpKind::EndBorrow;
+  op.operand = address;
+  function.add_operation(op);
+}
+
+Type box_type() {
+  return Type::struct_type(
+      "Box", {{"p", pointer_type()}, {"tag", Type::i64_type()}});
+}
+
 }  // namespace
 
 // A block that ends without a terminator falls into the block that follows it.
@@ -380,6 +423,71 @@ TEST(BorrowFlowTest, APackedBorrowStaysLiveThroughTheAggregate) {
   // The write comes while the aggregate still holds the borrow.
   store(function, owner, constant_int(function, Type::i64_type()));
   store(function, alloca_slot(function, "keep", pair), pack.result);
+  return_value(function, constant_int(function, Type::i64_type()));
+
+  tir::Module module;
+  DiagnosticEngine diagnostics;
+  ASSERT_FALSE(verify_borrow_flow(function, module, diagnostics));
+  ASSERT_TRUE(diagnostics.has_errors());
+}
+
+// Moving one field out of an aggregate invalidates only that storage path. A
+// later borrow of a disjoint field of the same owner is still valid.
+TEST(BorrowFlowTest, MovingAFieldKeepsDisjointFieldBorrowable) {
+  tir::Function function("disjoint_after_move", Type::i64_type());
+  const tir::Value owner = alloca_slot(function, "b", box_type());
+  const tir::Value field_p = field_pointer(function, owner, "p");
+  const tir::Value loaded = load(function, field_p);
+  move_value(function, loaded);
+  const tir::Value field_tag = field_pointer(function, owner, "tag");
+  const tir::Value address =
+      address_of(function, field_tag, ValueOwnership::Borrowed);
+  borrow_path(function, address, field_tag, "b.tag",
+              /*mutable_access=*/false);
+  end_borrow(function, address);
+  return_value(function, constant_int(function, Type::i64_type()));
+
+  tir::Module module;
+  DiagnosticEngine diagnostics;
+  ASSERT_TRUE(verify_borrow_flow(function, module, diagnostics));
+  ASSERT_FALSE(diagnostics.has_errors());
+}
+
+// Reinitializing the exact moved field restores its storage path, so a borrow
+// of that field after the store is valid again.
+TEST(BorrowFlowTest, ReinitializingAMovedFieldRestoresItsBorrow) {
+  tir::Function function("reinit_restores", Type::i64_type());
+  const tir::Value owner = alloca_slot(function, "b", box_type());
+  const tir::Value field_p = field_pointer(function, owner, "p");
+  const tir::Value loaded = load(function, field_p);
+  move_value(function, loaded);
+  store(function, field_p, constant_int(function, pointer_type()));
+  const tir::Value address =
+      address_of(function, field_p, ValueOwnership::Borrowed);
+  borrow_path(function, address, field_p, "b.p", /*mutable_access=*/false);
+  end_borrow(function, address);
+  return_value(function, constant_int(function, Type::i64_type()));
+
+  tir::Module module;
+  DiagnosticEngine diagnostics;
+  ASSERT_TRUE(verify_borrow_flow(function, module, diagnostics));
+  ASSERT_FALSE(diagnostics.has_errors());
+}
+
+// Storing one field does not restore an owner whose whole storage was moved.
+// The ancestor path stays invalid, so borrowing any field is still rejected.
+TEST(BorrowFlowTest, StoringAFieldDoesNotClearWholeOwnerInvalidation) {
+  tir::Function function("partial_restore_stays_invalid", Type::i64_type());
+  const tir::Value owner = alloca_slot(function, "b", box_type());
+  const tir::Value loaded = load(function, owner);
+  move_value(function, loaded);
+  const tir::Value field_p = field_pointer(function, owner, "p");
+  store(function, field_p, constant_int(function, pointer_type()));
+  const tir::Value field_tag = field_pointer(function, owner, "tag");
+  const tir::Value address =
+      address_of(function, field_tag, ValueOwnership::Borrowed);
+  borrow_path(function, address, field_tag, "b.tag",
+              /*mutable_access=*/false);
   return_value(function, constant_int(function, Type::i64_type()));
 
   tir::Module module;

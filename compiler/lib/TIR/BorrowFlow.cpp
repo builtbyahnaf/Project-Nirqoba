@@ -45,12 +45,35 @@ struct ActiveBorrow {
 };
 
 // The abstract state at a block boundary. `active` is keyed by the borrowed
-// pointer value; `invalid` holds owner storage roots that were destroyed or
-// moved on at least one path reaching the block.
+// pointer value; `invalid` holds owner storage paths (root, dotted path) that
+// were destroyed or moved on at least one path reaching the block. A field move
+// invalidates only its own storage path, so a borrow of a disjoint field of the
+// same owner stays valid.
 struct State {
   map<int, ActiveBorrow> active;
-  set<int> invalid;
+  set<pair<int, string>> invalid;
 };
+
+// True when a borrow of `path` in the storage rooted at `root` reaches a moved
+// or destroyed path. An empty path names the whole root.
+bool invalid_overlaps(const State& state, int root, const string& path) {
+  for (const auto& entry : state.invalid)
+    if (entry.first == root && paths_overlap(entry.second, path)) return true;
+  return false;
+}
+
+// Reinitializing `path` restores the storage it names. An invalid ancestor such
+// as a moved whole owner is only cleared by storing that ancestor itself; a
+// partially written nested struct leaves its parent invalid.
+void clear_reinitialized(State& state, int root, const string& path) {
+  if (root < 0 || path.empty()) return;
+  for (auto it = state.invalid.begin(); it != state.invalid.end();) {
+    if (it->first == root && path_is_ancestor(path, it->second))
+      it = state.invalid.erase(it);
+    else
+      ++it;
+  }
+}
 
 bool same_state(const State& left, const State& right) {
   if (left.invalid != right.invalid ||
@@ -102,6 +125,9 @@ struct FunctionMaps {
   // Dotted storage path of a slot or projection, used to distinguish a write
   // to a borrowed field from a write to a disjoint field of the same owner.
   unordered_map<int, string> storage_path;
+  // Storage path a loaded value was read from. Unlike `storage_path`, this is
+  // never used for write checks: it only names the storage a move reads out of.
+  unordered_map<int, string> loaded_path;
   // Values that carry a borrowed reference, directly or inside an aggregate.
   unordered_set<int> contains_borrow;
   // The same, restricted to borrows of storage this frame owns.
@@ -119,6 +145,17 @@ int root_of(const FunctionMaps& maps, int value) {
   const auto loaded = maps.loaded_from.find(value);
   if (loaded != maps.loaded_from.end()) return loaded->second;
   return value;
+}
+
+// Storage path of a value that names storage, or of a value loaded from it.
+// An empty result means the exact path is unknown, so it names the whole root.
+string storage_path_of(const FunctionMaps& maps, int value) {
+  if (value < 0) return {};
+  const auto direct = maps.storage_path.find(value);
+  if (direct != maps.storage_path.end()) return direct->second;
+  const auto loaded = maps.loaded_path.find(value);
+  if (loaded != maps.loaded_path.end()) return loaded->second;
+  return {};
 }
 
 void collect_aliases(const tir::Function& function, const tir::Module& module,
@@ -255,8 +292,12 @@ void collect_maps(const tir::Function& function, FunctionMaps& maps) {
           maps.storage_path[op.result.id] = source->second;
       }
     } else if (op.kind == tir::OpKind::Load) {
-      if (op.result.is_valid())
+      if (op.result.is_valid()) {
         maps.loaded_from[op.result.id] = root_of(maps, op.lhs.id);
+        const auto source = maps.storage_path.find(op.lhs.id);
+        if (source != maps.storage_path.end())
+          maps.loaded_path[op.result.id] = source->second;
+      }
     } else if (op.kind == tir::OpKind::Store) {
       if (op.result.is_valid())
         maps.root[op.result.id] = root_of(maps, op.lhs.id);
@@ -555,9 +596,11 @@ void transfer_block(const tir::Function& function, const FunctionMaps& maps,
       case tir::OpKind::Move: {
         const int root = root_of(maps, op.operand.id);
         if (root < 0) break;
-        state.invalid.insert(root);
+        const string path = storage_path_of(maps, op.operand.id);
+        state.invalid.insert({root, path});
         for (auto it = state.active.begin(); it != state.active.end();) {
-          if (it->second.owner_root == root)
+          if (it->second.owner_root == root &&
+              paths_overlap(it->second.path, path))
             it = state.active.erase(it);
           else
             ++it;
@@ -566,19 +609,31 @@ void transfer_block(const tir::Function& function, const FunctionMaps& maps,
       }
       case tir::OpKind::Drop: {
         int root = -1;
+        string path;
         if (const tir::DestructionObligation* obligation =
-                function.obligation(op.obligation_id))
+                function.obligation(op.obligation_id)) {
           root = root_of(maps, obligation->owner.id);
-        else
+          path = storage_path_of(maps, obligation->owner.id);
+        } else {
           root = root_of(maps, op.operand.id);
+          path = storage_path_of(maps, op.operand.id);
+        }
         if (root < 0) break;
-        state.invalid.insert(root);
+        state.invalid.insert({root, path});
         for (auto it = state.active.begin(); it != state.active.end();) {
-          if (it->second.owner_root == root)
+          if (it->second.owner_root == root &&
+              paths_overlap(it->second.path, path))
             it = state.active.erase(it);
           else
             ++it;
         }
+        break;
+      }
+      case tir::OpKind::Store: {
+        if (!op.lhs.is_valid()) break;
+        const auto target = maps.storage_path.find(op.lhs.id);
+        if (target != maps.storage_path.end())
+          clear_reinitialized(state, root_of(maps, op.lhs.id), target->second);
         break;
       }
       default:
@@ -794,7 +849,7 @@ bool verify_borrow_flow(const tir::Function& function, const tir::Module& module
           if (!op.operand.is_valid()) break;
           borrow_operations.insert(op.operand.id);
           const int root = root_of(maps, op.lhs.id);
-          if (state.invalid.count(root) != 0) {
+          if (invalid_overlaps(state, root, op.borrow_path)) {
             diagnostics.error(kBorrow, op.location,
                               function_value(function, op.operand.id) +
                                   "borrows storage after its owner was moved "
@@ -902,12 +957,15 @@ bool verify_borrow_flow(const tir::Function& function, const tir::Module& module
             ok = false;
             break;
           }
+          clear_reinitialized(state, root, written);
           break;
         }
         case tir::OpKind::Move: {
           const int root = root_of(maps, op.operand.id);
+          const string path = storage_path_of(maps, op.operand.id);
           for (const auto& active : state.active) {
             if (active.second.owner_root != root) continue;
+            if (!paths_overlap(active.second.path, path)) continue;
             if (!borrow_is_live(maps, live_before(liveness, index),
                                 active.second.value))
               continue;
@@ -920,9 +978,10 @@ bool verify_borrow_flow(const tir::Function& function, const tir::Module& module
             break;
           }
           if (root >= 0) {
-            state.invalid.insert(root);
+            state.invalid.insert({root, path});
             for (auto it = state.active.begin(); it != state.active.end();) {
-              if (it->second.owner_root == root)
+              if (it->second.owner_root == root &&
+                  paths_overlap(it->second.path, path))
                 it = state.active.erase(it);
               else
                 ++it;
@@ -932,13 +991,18 @@ bool verify_borrow_flow(const tir::Function& function, const tir::Module& module
         }
         case tir::OpKind::Drop: {
           int root = -1;
+          string path;
           if (const tir::DestructionObligation* obligation =
-                  function.obligation(op.obligation_id))
+                  function.obligation(op.obligation_id)) {
             root = root_of(maps, obligation->owner.id);
-          else
+            path = storage_path_of(maps, obligation->owner.id);
+          } else {
             root = root_of(maps, op.operand.id);
+            path = storage_path_of(maps, op.operand.id);
+          }
           for (const auto& active : state.active) {
             if (active.second.owner_root != root) continue;
+            if (!paths_overlap(active.second.path, path)) continue;
             if (!borrow_is_live(maps, live_before(liveness, index),
                                 active.second.value))
               continue;
@@ -951,9 +1015,10 @@ bool verify_borrow_flow(const tir::Function& function, const tir::Module& module
             break;
           }
           if (root >= 0) {
-            state.invalid.insert(root);
+            state.invalid.insert({root, path});
             for (auto it = state.active.begin(); it != state.active.end();) {
-              if (it->second.owner_root == root)
+              if (it->second.owner_root == root &&
+                  paths_overlap(it->second.path, path))
                 it = state.active.erase(it);
               else
                 ++it;
