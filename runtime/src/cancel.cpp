@@ -52,7 +52,8 @@ void run_lookup_hook() {
   if (hook != nullptr) hook();
 }
 #else
-void run_lookup_hook() {}
+// Inline so release builds at /Ob1 do not pay a call for the debug-only seam.
+inline void run_lookup_hook() {}
 #endif
 
 bool decode_token(void* handle, uint32_t& index, uint32_t& generation) {
@@ -184,6 +185,7 @@ int32_t nrq_cancel_token_cancel(void* handle) {
   Callback callback = nullptr;
   void* context = nullptr;
   bool run_callback = false;
+  bool notify = false;
   {
     std::lock_guard<std::mutex> lock(resource->state);
     if (resource->closing) nrq_runtime_fatal("cancel.cancel received a destroyed token");
@@ -197,8 +199,9 @@ int32_t nrq_cancel_token_cancel(void* handle) {
       begin_callback_locked(*resource);
       run_callback = true;
     }
+    notify = resource->waiters > 0;
   }
-  resource->cv.notify_all();
+  if (notify) resource->cv.notify_all();
   if (run_callback) run_tracked_callback(*resource, callback, context);
   return 1;
 }
@@ -257,16 +260,18 @@ void nrq_cancel_token_destroy(void* handle) {
     resource->closing = true;
     resource->callback = nullptr;
     resource->context = nullptr;
-    const auto self = std::this_thread::get_id();
     // Wait for callbacks on other threads before returning. A callback running
     // on this thread is not waited on, preserving the documented ability for a
     // callback to destroy the token being cancelled.
-    resource->cv.wait(lock, [&] {
-      for (const auto& id : resource->active_callbacks) {
-        if (id != self) return false;
-      }
-      return true;
-    });
+    if (!resource->active_callbacks.empty()) {
+      const auto self = std::this_thread::get_id();
+      resource->cv.wait(lock, [&] {
+        for (const auto& id : resource->active_callbacks) {
+          if (id != self) return false;
+        }
+        return true;
+      });
+    }
   }
   // Wake waiters so a thread parked in cancel.wait reports the destroyed token
   // instead of sleeping until its timeout (or forever). The resource stays alive

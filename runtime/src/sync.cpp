@@ -50,8 +50,10 @@ void run_after_unlock_hook() {
   if (hook != nullptr) hook();
 }
 #else
-void run_lookup_hook() {}
-void run_after_unlock_hook() {}
+// Inline so release builds, which compile at /Ob1, do not pay a call on every
+// lookup and unlock for a seam only the debug runtime uses.
+inline void run_lookup_hook() {}
+inline void run_after_unlock_hook() {}
 #endif
 
 bool decode_token(void* handle, uint32_t& index, uint32_t& generation) {
@@ -428,6 +430,15 @@ struct CondvarWaiter {
   bool notified = false;
 };
 
+// A thread is blocked in at most one condvar wait at a time, so its waiter
+// node can be reused across waits. Keeping the condition variable out of the
+// per-wait stack construction avoids re-initialising an OS wait primitive on
+// every call.
+CondvarWaiter& thread_condvar_waiter() {
+  thread_local CondvarWaiter waiter;
+  return waiter;
+}
+
 struct CondvarResource {
   std::mutex state;
   std::vector<CondvarWaiter*> waiters;
@@ -457,7 +468,8 @@ int32_t condvar_wait_impl(CondvarResource& condvar, MutexResource& mutex,
     if (!mutex.locked || mutex.owner != std::this_thread::get_id())
       nrq_runtime_fatal("condvar.wait requires the calling thread to hold the mutex");
   }
-  CondvarWaiter waiter;
+  CondvarWaiter& waiter = thread_condvar_waiter();
+  waiter.notified = false;
   std::unique_lock<std::mutex> lock(condvar.state);
   if (condvar.closing) nrq_runtime_fatal("condvar.wait received a destroyed condvar");
   condvar.waiters.push_back(&waiter);

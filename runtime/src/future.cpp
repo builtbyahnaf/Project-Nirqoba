@@ -43,7 +43,8 @@ void run_lookup_hook() {
   if (hook != nullptr) hook();
 }
 #else
-void run_lookup_hook() {}
+// Inline so release builds at /Ob1 do not pay a call for the debug-only seam.
+inline void run_lookup_hook() {}
 #endif
 std::vector<std::shared_ptr<FutureResource>> slots;
 std::vector<uint32_t> generations;
@@ -95,6 +96,7 @@ void* insert_future(std::shared_ptr<FutureResource> resource) {
 // lock. Returns 0 when the future was already settled.
 int32_t settle(FutureResource& resource, int64_t terminal_status, int64_t value,
                int64_t error, nrq_future_continuation_fn& continuation) {
+  bool notify = false;
   {
     std::lock_guard<std::mutex> lock(resource.state);
     if (resource.closing) nrq_runtime_fatal("future settled after destroy");
@@ -105,8 +107,9 @@ int32_t settle(FutureResource& resource, int64_t terminal_status, int64_t value,
     continuation = resource.continuation;
     resource.continuation = nullptr;
     if (continuation != nullptr) ++resource.active_continuations;
+    notify = resource.waiters > 0;
   }
-  resource.cv.notify_all();
+  if (notify) resource.cv.notify_all();
   return 1;
 }
 
@@ -124,7 +127,7 @@ void finish_continuation(FutureResource& resource) {
   {
     std::lock_guard<std::mutex> lock(resource.state);
     if (resource.active_continuations > 0) --resource.active_continuations;
-    wake = resource.active_continuations == 0;
+    wake = resource.active_continuations == 0 && resource.closing;
   }
   if (wake) resource.cv.notify_all();
 }
@@ -302,11 +305,12 @@ void nrq_future_destroy(void* handle) {
     resource->closing = true;
     // A documented-contract violation by the callback itself would otherwise
     // deadlock here; report it rather than waiting forever.
-    if (resource->active_continuations > 0 &&
-        tls_continuation_resource == resource.get()) {
-      nrq_runtime_fatal("future.destroy cannot be called from its own continuation");
+    if (resource->active_continuations > 0) {
+      if (tls_continuation_resource == resource.get()) {
+        nrq_runtime_fatal("future.destroy cannot be called from its own continuation");
+      }
+      resource->cv.wait(lock, [&] { return resource->active_continuations == 0; });
     }
-    resource->cv.wait(lock, [&] { return resource->active_continuations == 0; });
   }
   std::lock_guard<std::mutex> registry_lock(registry_mutex);
   uint32_t index = 0;
