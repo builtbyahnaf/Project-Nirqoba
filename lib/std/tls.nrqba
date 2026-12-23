@@ -13,9 +13,10 @@ import string;
 // disable certificate verification. Protocol policy excludes SSLv2/SSLv3,
 // TLS 1.0 and TLS 1.1; the Windows Schannel backend negotiates TLS 1.2/1.3.
 //
-// All read/write timeouts are milliseconds; a negative timeout waits without a
-// deadline. `TlsStream` owns its native TLS/TCP resources and `Drop` closes
-// them deterministically.
+// All timeouts are milliseconds. A negative read/write timeout waits without a
+// deadline; a negative `connect_timeout_ms` is rejected as
+// `InvalidConfiguration`. `TlsStream` owns its native TLS/TCP resources and
+// `Drop` closes them deterministically.
 
 extern "C" __cdecl int32 function nrq_tls_connect(
     ptr byte host,
