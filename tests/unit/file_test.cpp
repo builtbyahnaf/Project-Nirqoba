@@ -21,6 +21,7 @@ static const char* null_device() {
 }
 
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <vector>
 
@@ -112,6 +113,67 @@ TEST(FileTest, ReadsZeroSizeProcfsFilesAndTreatsReadErrorsAsEmpty) {
   std::filesystem::remove(directory, ec);
 }
 #endif
+
+TEST(FileTest, ConcurrentAppendsKeepWholeWritesIntact) {
+  const auto temp_file =
+      std::filesystem::temp_directory_path() /
+      ("nrq_file_append_atomic_" +
+       std::to_string(static_cast<unsigned long long>(
+           std::chrono::steady_clock::now().time_since_epoch().count())) +
+       ".txt");
+  const std::string path = temp_file.string();
+
+  constexpr int kThreads = 4;
+  constexpr int kWritesPerThread = 40;
+  std::vector<std::string> blocks;
+  for (int thread_index = 0; thread_index < kThreads; ++thread_index) {
+    blocks.emplace_back(96, static_cast<char>('A' + thread_index));
+    blocks.back().push_back('\n');
+  }
+
+  std::atomic<bool> start{false};
+  std::vector<int32_t> failures(kThreads, 0);
+  std::vector<std::thread> workers;
+  for (int thread_index = 0; thread_index < kThreads; ++thread_index) {
+    workers.emplace_back([&, thread_index] {
+      while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
+      for (int iteration = 0; iteration < kWritesPerThread; ++iteration) {
+        if (nrq_file_append_text(path.c_str(), blocks[thread_index].c_str()) !=
+            0) {
+          failures[thread_index] = 1;
+          return;
+        }
+      }
+    });
+  }
+  start.store(true, std::memory_order_release);
+  for (std::thread& worker : workers) worker.join();
+  for (int32_t failure : failures) ASSERT_EQ(failure, int32_t{0});
+
+  const char* content = nrq_file_read_text(path.c_str());
+  ASSERT_NE(content, nullptr);
+  const std::string text(content);
+  ASSERT_EQ(text.size(),
+            static_cast<size_t>(kThreads * kWritesPerThread * 97));
+  size_t offset = 0;
+  while (offset < text.size()) {
+    const size_t newline = text.find('\n', offset);
+    ASSERT_NE(newline, std::string::npos);
+    const std::string line = text.substr(offset, newline - offset);
+    ASSERT_EQ(line.size(), static_cast<size_t>(96));
+    for (char ch : line) {
+      ASSERT_TRUE(ch >= 'A' && ch < static_cast<char>('A' + kThreads));
+    }
+    for (char ch : line) {
+      if (ch != line[0]) {
+        ASSERT_TRUE(false);
+      }
+    }
+    offset = newline + 1;
+  }
+  std::error_code ec;
+  std::filesystem::remove(temp_file, ec);
+}
 
 TEST(FileTest, BinaryFsReadWriteRoundTripsExactBytes) {
   const auto temp_file =
