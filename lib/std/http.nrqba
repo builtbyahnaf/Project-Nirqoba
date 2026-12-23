@@ -22,8 +22,10 @@ import url;
 // be read incrementally with `HttpStream.read_chunk` or downloaded directly to
 // a file with `download_to_file`, so large transfers do not need to fit in
 // memory. Buffered `Client.send` enforces `Request.max_body_bytes` (default
-// 64 MiB). Response header bytes are bounded by
-// `Request.max_response_header_bytes` (default 64 KiB).
+// 64 MiB; zero means unlimited, negative is rejected as `InvalidArgument` when
+// the stream opens). Response header bytes are bounded by
+// `Request.max_response_header_bytes` (default 64 KiB; zero or negative is
+// rejected when the stream opens).
 
 extern "C" __cdecl int32 function nrq_net_tcp_read(
     ptr void handle,
@@ -496,6 +498,9 @@ public class Request {
         return result.ok(true);
     }
 
+    // Sets the response header/body limits. `max_body_bytes == 0` means
+    // unlimited; a negative body limit or a non-positive header limit is
+    // rejected with `InvalidArgument` when the request stream is opened.
     public void function set_limits(
         int max_header_bytes,
         int64 max_body_bytes
