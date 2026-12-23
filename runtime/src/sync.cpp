@@ -36,6 +36,7 @@ uint32_t next_generation = 1;
 // state lock and observes `closing`.
 std::atomic<void (*)()> debug_lookup_hook{nullptr};
 std::atomic<void (*)()> debug_after_unlock_hook{nullptr};
+std::atomic<void (*)()> debug_notify_hook{nullptr};
 
 void run_lookup_hook() {
   auto hook = debug_lookup_hook.exchange(nullptr, std::memory_order_acq_rel);
@@ -49,11 +50,17 @@ void run_after_unlock_hook() {
   auto hook = debug_after_unlock_hook.exchange(nullptr, std::memory_order_acq_rel);
   if (hook != nullptr) hook();
 }
+
+void run_notify_hook() {
+  auto hook = debug_notify_hook.exchange(nullptr, std::memory_order_acq_rel);
+  if (hook != nullptr) hook();
+}
 #else
 // Inline so release builds, which compile at /Ob1, do not pay a call on every
 // lookup and unlock for a seam only the debug runtime uses.
 inline void run_lookup_hook() {}
 inline void run_after_unlock_hook() {}
+inline void run_notify_hook() {}
 #endif
 
 bool decode_token(void* handle, uint32_t& index, uint32_t& generation) {
@@ -428,6 +435,10 @@ struct CondvarWaiter {
   // the single selected waiter instead of the whole waiter set.
   std::condition_variable cv;
   bool notified = false;
+  // Publication time under the condvar state lock, used to classify a timed
+  // wait by when the notification was published rather than when this thread
+  // happened to resume after the deadline.
+  Clock::time_point notified_at{};
 };
 
 // A thread is blocked in at most one condvar wait at a time, so its waiter
@@ -455,8 +466,16 @@ std::shared_ptr<CondvarResource> find_condvar(void* handle) {
 
 void notify_condvar_waiters_locked(CondvarResource& condvar,
                                    bool mark_notified) {
+  const Clock::time_point published =
+      mark_notified ? Clock::now() : Clock::time_point{};
   for (CondvarWaiter* waiter : condvar.waiters) {
-    if (mark_notified) waiter->notified = true;
+    if (mark_notified) {
+      waiter->notified = true;
+      waiter->notified_at = published;
+    }
+  }
+  if (mark_notified) run_notify_hook();
+  for (CondvarWaiter* waiter : condvar.waiters) {
     waiter->cv.notify_one();
   }
 }
@@ -470,6 +489,7 @@ int32_t condvar_wait_impl(CondvarResource& condvar, MutexResource& mutex,
   }
   CondvarWaiter& waiter = thread_condvar_waiter();
   waiter.notified = false;
+  waiter.notified_at = Clock::time_point{};
   std::unique_lock<std::mutex> lock(condvar.state);
   if (condvar.closing) nrq_runtime_fatal("condvar.wait received a destroyed condvar");
   condvar.waiters.push_back(&waiter);
@@ -489,9 +509,12 @@ int32_t condvar_wait_impl(CondvarResource& condvar, MutexResource& mutex,
       result = waiter.notified ? 1 : 0;
     } else {
       const bool woken = waiter.cv.wait_until(lock, deadline, ready);
-      // A notification arriving at or after the deadline does not override the
-      // timeout for this caller; the late notification is forwarded below.
-      result = (woken && waiter.notified && Clock::now() < deadline) ? 1 : 0;
+      // Classify by when the notification was published under condvar.state,
+      // not by when this waiter resumed. A notification published before the
+      // deadline succeeds even if the waiter thread is scheduled late; one
+      // published at or after the deadline stays a timeout and is forwarded.
+      result =
+          (woken && waiter.notified && waiter.notified_at < deadline) ? 1 : 0;
     }
   } else {
     // Untimed and negative-timeout waits both wait without a deadline.
@@ -830,6 +853,8 @@ void nrq_condvar_notify_one(void* handle) {
   for (CondvarWaiter* waiter : resource->waiters) {
     if (!waiter->notified) {
       waiter->notified = true;
+      waiter->notified_at = Clock::now();
+      run_notify_hook();
       waiter->cv.notify_one();
       break;
     }
@@ -1061,6 +1086,10 @@ int64_t nrq_debug_condvar_waiter_count(void* handle) {
 
 void nrq_debug_set_sync_after_unlock_hook(void (*hook)(void)) {
   debug_after_unlock_hook.store(hook, std::memory_order_release);
+}
+
+void nrq_debug_set_sync_notify_hook(void (*hook)(void)) {
+  debug_notify_hook.store(hook, std::memory_order_release);
 }
 #endif
 
