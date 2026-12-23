@@ -433,14 +433,29 @@ class TypeChecker::ComptimeEvaluator {
                                       right.constant.char_value)
                                 : right.constant.int_value;
       if (ordering) {
+        const bool use_unsigned =
+            left.type.is_unsigned_integer() ||
+            right.type.is_unsigned_integer() ||
+            (left.type.is_integer() && left.type.is_unsigned_integer());
+        const uint64_t ul = static_cast<uint64_t>(lhs);
+        const uint64_t ur = static_cast<uint64_t>(rhs);
+        auto less = [&]() {
+          return use_unsigned ? ul < ur : lhs < rhs;
+        };
+        auto equal = [&]() {
+          return use_unsigned ? ul == ur : lhs == rhs;
+        };
         out = Value{};
         out.type = Type::bool_type();
         out.constant.kind = FoldedConstant::Kind::Bool;
         switch (op) {
-          case BinaryOp::Less: out.constant.bool_value = lhs < rhs; break;
-          case BinaryOp::LessEqual: out.constant.bool_value = lhs <= rhs; break;
-          case BinaryOp::Greater: out.constant.bool_value = lhs > rhs; break;
-          default: out.constant.bool_value = lhs >= rhs; break;
+          case BinaryOp::Less: out.constant.bool_value = less(); break;
+          case BinaryOp::LessEqual:
+            out.constant.bool_value = less() || equal();
+            break;
+          case BinaryOp::Greater: out.constant.bool_value = !less() && !equal();
+            break;
+          default: out.constant.bool_value = !less(); break;
         }
         return true;
       }
