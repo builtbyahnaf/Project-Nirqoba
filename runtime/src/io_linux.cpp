@@ -297,20 +297,25 @@ int32_t nrq_read_line(char* out_buf, size_t max_bytes, size_t* out_bytes_read) {
         return ERROR_INVALID_HANDLE;
     }
     size_t total = 0;
+    int32_t status = 0;
     while (total < max_bytes - 1) {
         char c = 0;
         ssize_t got = 0;
         do {
             got = ::read(0, &c, 1);
         } while (got < 0 && errno == EINTR);
-        if (got <= 0) break;
+        if (got == 0) break;  // EOF is a successful short read
+        if (got < 0) {
+            status = nirq::posix::win32_from_errno(errno);
+            break;
+        }
         if (c == '\n') break;
         if (c == '\r') continue;
         out_buf[total++] = c;
     }
     out_buf[total] = '\0';
     if (out_bytes_read) *out_bytes_read = total;
-    return 0;
+    return status;
 }
 
 char* nrq_input_line(const char* prompt) {

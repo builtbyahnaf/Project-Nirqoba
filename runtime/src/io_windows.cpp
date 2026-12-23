@@ -297,20 +297,32 @@ int32_t nrq_read_line(char* out_buf, size_t max_bytes, size_t* out_bytes_read) {
         return static_cast<int32_t>(GetLastError());
     }
 
-    // Read byte by byte until '\n', EOF, or buffer exhaustion.
+    // Read byte by byte until '\n', EOF, buffer exhaustion, or a read error.
+    // EOF (`bytes_read == 0` on success) is a successful short read; a failed
+    // ReadFile propagates its Win32 error code instead of looking like EOF.
     size_t total = 0;
+    int32_t status = 0;
     while (total < max_bytes - 1) {
         char c;
         DWORD bytes_read = 0;
         BOOL ok = ReadFile(h, &c, 1, &bytes_read, nullptr);
-        if (!ok || bytes_read == 0) break;  // EOF or error
-        if (c == '\n') break;               // end of line
-        if (c == '\r') continue;            // strip carriage return
+        if (!ok) {
+            const DWORD error = GetLastError();
+            // A closed pipe writer and an explicit end-of-file condition are
+            // normal EOF for line input, not read failures.
+            if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) break;
+            status = static_cast<int32_t>(error);
+            if (status == 0) status = ERROR_READ_FAULT;
+            break;
+        }
+        if (bytes_read == 0) break;  // EOF
+        if (c == '\n') break;        // end of line
+        if (c == '\r') continue;     // strip carriage return
         out_buf[total++] = c;
     }
     out_buf[total] = '\0';
     if (out_bytes_read) *out_bytes_read = total;
-    return 0;
+    return status;
 }
 
 // Reads one line, however long, by pulling fixed-size chunks until the reader

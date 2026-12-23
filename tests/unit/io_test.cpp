@@ -364,6 +364,86 @@ TEST(IoTest, ConcurrentPrintAndRawWritesDoNotInterleave) {
   ASSERT_TRUE(expected.empty());
 }
 
+TEST(IoTest, ReadLineSeparatesEofFromReadErrors) {
+  char buffer[16];
+  size_t bytes = 999;
+
+#if defined(_WIN32)
+  HANDLE saved_in = GetStdHandle(STD_INPUT_HANDLE);
+
+  // A pipe's read end delivers two lines and then a clean EOF.
+  HANDLE read_end = nullptr;
+  HANDLE write_end = nullptr;
+  ASSERT_TRUE(CreatePipe(&read_end, &write_end, nullptr, 0));
+  const char input[] = "hello\r\nworld\n";
+  DWORD written = 0;
+  ASSERT_TRUE(WriteFile(write_end, input, sizeof(input) - 1, &written,
+                        nullptr));
+  ASSERT_EQ(written, static_cast<DWORD>(sizeof(input) - 1));
+  CloseHandle(write_end);
+  ASSERT_TRUE(SetStdHandle(STD_INPUT_HANDLE, read_end));
+  ASSERT_EQ(nrq_read_line(buffer, sizeof(buffer), &bytes), int32_t{0});
+  ASSERT_EQ(bytes, size_t{5});
+  ASSERT_TRUE(string(buffer) == "hello");
+  ASSERT_EQ(nrq_read_line(buffer, sizeof(buffer), &bytes), int32_t{0});
+  ASSERT_EQ(bytes, size_t{5});
+  ASSERT_TRUE(string(buffer) == "world");
+  bytes = 999;
+  ASSERT_EQ(nrq_read_line(buffer, sizeof(buffer), &bytes), int32_t{0});
+  ASSERT_EQ(bytes, size_t{0});
+  ASSERT_TRUE(string(buffer) == "");
+  CloseHandle(read_end);
+
+  // Reading from a write-only pipe end fails; that must report an error
+  // rather than a successful empty line.
+  HANDLE bad_read = nullptr;
+  HANDLE bad_write = nullptr;
+  ASSERT_TRUE(CreatePipe(&bad_read, &bad_write, nullptr, 0));
+  ASSERT_TRUE(SetStdHandle(STD_INPUT_HANDLE, bad_write));
+  bytes = 999;
+  const int32_t bad_status = nrq_read_line(buffer, sizeof(buffer), &bytes);
+  ASSERT_NE(bad_status, int32_t{0});
+  ASSERT_TRUE(string(buffer) == "");
+
+  SetStdHandle(STD_INPUT_HANDLE, saved_in);
+  CloseHandle(bad_write);
+  CloseHandle(bad_read);
+#else
+  const int saved_in = ::dup(STDIN_FILENO);
+
+  int input_pipe[2] = {-1, -1};
+  ASSERT_EQ(::pipe(input_pipe), 0);
+  const char input[] = "hello\r\nworld\n";
+  ASSERT_EQ(::write(input_pipe[1], input, sizeof(input) - 1),
+            static_cast<ssize_t>(sizeof(input) - 1));
+  ::close(input_pipe[1]);
+  ASSERT_EQ(::dup2(input_pipe[0], STDIN_FILENO), STDIN_FILENO);
+  ASSERT_EQ(nrq_read_line(buffer, sizeof(buffer), &bytes), int32_t{0});
+  ASSERT_EQ(bytes, size_t{5});
+  ASSERT_TRUE(string(buffer) == "hello");
+  ASSERT_EQ(nrq_read_line(buffer, sizeof(buffer), &bytes), int32_t{0});
+  ASSERT_EQ(bytes, size_t{5});
+  ASSERT_TRUE(string(buffer) == "world");
+  ASSERT_EQ(nrq_read_line(buffer, sizeof(buffer), &bytes), int32_t{0});
+  ASSERT_EQ(bytes, size_t{0});
+  ASSERT_TRUE(string(buffer) == "");
+
+  int bad_pipe[2] = {-1, -1};
+  ASSERT_EQ(::pipe(bad_pipe), 0);
+  ASSERT_EQ(::dup2(bad_pipe[1], STDIN_FILENO), STDIN_FILENO);
+  bytes = 999;
+  const int32_t bad_status = nrq_read_line(buffer, sizeof(buffer), &bytes);
+  ASSERT_NE(bad_status, int32_t{0});
+  ASSERT_TRUE(string(buffer) == "");
+
+  ASSERT_EQ(::dup2(saved_in, STDIN_FILENO), STDIN_FILENO);
+  ::close(saved_in);
+  ::close(input_pipe[0]);
+  ::close(bad_pipe[0]);
+  ::close(bad_pipe[1]);
+#endif
+}
+
 TEST(IoTest, ConcurrentWritesAreSerializedPerStream) {
   const size_t block_size = 8192;
   const int thread_count = 8;
