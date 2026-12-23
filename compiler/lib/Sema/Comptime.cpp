@@ -1296,7 +1296,8 @@ class TypeChecker::ComptimeEvaluator {
             if (operand.constant.kind != FoldedConstant::Kind::Int)
               return fail("'~' requires an integer compile-time operand");
             out = operand;
-            out.constant.int_value = ~operand.constant.int_value;
+            out.constant.int_value = normalize_int_value(
+                ~operand.constant.int_value, operand.type);
             return true;
           default:
             return fail("this unary operator is not supported at compile time");
