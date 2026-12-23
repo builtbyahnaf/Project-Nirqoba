@@ -315,7 +315,10 @@ bool rwlock_try_write_lock_impl(RWLockResource& resource) {
   int64_t* own_reads = resource.reader_entry(std::this_thread::get_id(), false);
   if (own_reads != nullptr && *own_reads != 0)
     nrq_runtime_fatal("rwlock.try_write_lock cannot upgrade a held read lock");
-  if (resource.writing || resource.readers != 0) return false;
+  // Writer-preferring: a try-writer must not barge ahead of writers that are
+  // already queued, or a stream of try-locks could starve them.
+  if (resource.writing || resource.readers != 0 || resource.waiting_writers != 0)
+    return false;
   resource.writing = true;
   resource.writer = std::this_thread::get_id();
   return true;

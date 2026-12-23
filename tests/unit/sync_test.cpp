@@ -269,6 +269,40 @@ TEST(SyncTest, SemaphoreAcquireForNegativeWaitsWithoutDeadline) {
   nrq_sem_destroy(semaphore);
 }
 
+TEST(SyncTest, RwLockTryWriteDoesNotBargeAheadOfWaitingWriter) {
+  void* lock = nrq_rwlock_create();
+  ASSERT_NE(lock, nullptr);
+  int barges = 0;
+  for (int round = 0; round < 200; ++round) {
+    nrq_rwlock_read_lock(lock);
+    std::atomic<bool> attempted{false};
+    std::atomic<bool> release_writer{false};
+    std::thread writer([&] {
+      attempted.store(true, std::memory_order_release);
+      nrq_rwlock_write_lock(lock);
+      // Hold the lock until the try-lock has been attempted, so a successful
+      // try-lock can only mean it barged ahead of this waiting writer.
+      while (!release_writer.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      nrq_rwlock_write_unlock(lock);
+    });
+    while (!attempted.load(std::memory_order_acquire)) {
+    }
+    // Give the writer time to register itself as waiting on the lock.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    nrq_rwlock_read_unlock(lock);
+    if (nrq_rwlock_try_write_lock(lock) == 1) {
+      ++barges;
+      nrq_rwlock_write_unlock(lock);
+    }
+    release_writer.store(true, std::memory_order_release);
+    writer.join();
+  }
+  ASSERT_EQ(barges, 0);
+  nrq_rwlock_destroy(lock);
+}
+
 TEST(SyncTest, RwLockReadLockForNegativeWaitsWithoutDeadline) {
   void* lock = nrq_rwlock_create();
   ASSERT_NE(lock, nullptr);
