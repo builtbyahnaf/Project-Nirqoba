@@ -5,7 +5,12 @@
 #include <windows.h>
 #else
 #include "win32_errors_linux.h"
+#include "posix_errno_win32.h"
+#include <cerrno>
+#include <unistd.h>
 #endif
+
+#include <string>
 
 static const char* null_device() {
 #if defined(_WIN32)
@@ -68,6 +73,23 @@ TEST(FileTest, ConcurrentOperationsAndCloseKeepResourceLifetimeSafe) {
   ASSERT_EQ(nrq_file_write_handle(handle, "stale"),
             static_cast<int32_t>(ERROR_INVALID_HANDLE));
 }
+
+#if !defined(_WIN32)
+TEST(FileTest, WriteToBrokenPipeReturnsErrorWithoutSigpipe) {
+  int fds[2] = {-1, -1};
+  ASSERT_EQ(::pipe(fds), 0);
+  ASSERT_EQ(::close(fds[0]), 0);
+  // Reopen the write end through procfs so the file API gets a path whose
+  // reader is already closed; writing must fail with EPIPE, not kill the
+  // process with SIGPIPE.
+  const std::string path =
+      "/proc/self/fd/" + std::to_string(static_cast<long long>(fds[1]));
+  const int32_t expected = nirq::posix::win32_from_errno(EPIPE);
+  ASSERT_EQ(nrq_file_write_text(path.c_str(), "payload"), expected);
+  ASSERT_EQ(nrq_file_append_text(path.c_str(), "payload"), expected);
+  ASSERT_EQ(::close(fds[1]), 0);
+}
+#endif
 
 TEST(FileTest, BinaryFsReadWriteRoundTripsExactBytes) {
   const auto temp_file =
