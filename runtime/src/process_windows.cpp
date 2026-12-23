@@ -43,6 +43,9 @@ using nirq::win32::utf8_to_wide;
 using nirq::win32::wide_to_utf8;
 using nirq::win32::win32_error_text;
 
+constexpr size_t kMaxCapturedStreamBytes = 16u * 1024u * 1024u;
+constexpr uint64_t kMaxSpoolBacklogBytes = 16u * 1024u * 1024u;
+
 int32_t status_from(DWORD error) {
     const DWORD normalized = error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE;
     return static_cast<int32_t>(normalized);
@@ -97,6 +100,8 @@ struct Process {
     std::string stderr_buffer;
     bool stdout_streaming = false;
     bool stderr_streaming = false;
+    std::atomic<bool> stdout_truncated{false};
+    std::atomic<bool> stderr_truncated{false};
     std::mutex stream_mutex;
     std::condition_variable stream_cv;
     SpoolFile stdout_spool;
@@ -446,24 +451,56 @@ void reader_loop(HANDLE handle, Process* process, bool is_stderr) {
             int32_t& stream_error = is_stderr ? process->stderr_stream_error
                                               : process->stdout_stream_error;
             if (stream_error == 0) {
-                if (is_stderr) {
-                    append_spool_locked(process->stderr_spool,
-                                        process->stderr_produced, buffer, got,
-                                        stream_error);
-                } else {
-                    append_spool_locked(process->stdout_spool,
-                                        process->stdout_produced, buffer, got,
-                                        stream_error);
+                const uint64_t produced = is_stderr
+                                              ? process->stderr_produced
+                                              : process->stdout_produced;
+                const uint64_t consumed = is_stderr
+                                              ? process->stderr_consumed
+                                              : process->stdout_consumed;
+                const uint64_t backlog =
+                    produced >= consumed ? produced - consumed : 0;
+                const size_t room =
+                    backlog < kMaxSpoolBacklogBytes
+                        ? static_cast<size_t>(kMaxSpoolBacklogBytes - backlog)
+                        : 0;
+                const size_t take =
+                    std::min(room, static_cast<size_t>(got));
+                if (take > 0) {
+                    if (is_stderr) {
+                        append_spool_locked(process->stderr_spool,
+                                            process->stderr_produced, buffer,
+                                            take, stream_error);
+                    } else {
+                        append_spool_locked(process->stdout_spool,
+                                            process->stdout_produced, buffer,
+                                            take, stream_error);
+                    }
+                }
+                if (take < static_cast<size_t>(got)) {
+                    if (is_stderr) {
+                        process->stderr_truncated.store(true);
+                    } else {
+                        process->stdout_truncated.store(true);
+                    }
                 }
             }
             process->stream_cv.notify_all();
             continue;
         }
         std::lock_guard<std::mutex> lock(process->output_mutex);
-        if (is_stderr) {
-            process->stderr_buffer.append(buffer, got);
-        } else {
-            process->stdout_buffer.append(buffer, got);
+        std::string& output =
+            is_stderr ? process->stderr_buffer : process->stdout_buffer;
+        const size_t room = output.size() < kMaxCapturedStreamBytes
+                                ? kMaxCapturedStreamBytes - output.size()
+                                : 0;
+        const size_t take = std::min(room, static_cast<size_t>(got));
+        if (take > 0) output.append(buffer, take);
+        if (take < static_cast<size_t>(got)) {
+            if (is_stderr) {
+                process->stderr_truncated.store(true);
+            } else {
+                process->stdout_truncated.store(true);
+            }
         }
     }
     if (streaming) {
@@ -1086,6 +1123,21 @@ int32_t nrq_process_read_stream(void* handle, int32_t stream,
                                      : process->stdout_produced,
                            current_consumed);
     }
+    return 0;
+}
+
+int32_t nrq_process_stream_truncated(void* handle, int32_t stream,
+                                     int32_t* out_truncated) {
+    if (out_truncated != nullptr) *out_truncated = 0;
+    if (handle == nullptr || out_truncated == nullptr ||
+        (stream != 1 && stream != 2)) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    auto* process = static_cast<Process*>(handle);
+    const bool truncated = stream == 2
+                               ? process->stderr_truncated.load()
+                               : process->stdout_truncated.load();
+    *out_truncated = truncated ? 1 : 0;
     return 0;
 }
 

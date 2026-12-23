@@ -21,6 +21,12 @@ extern "C" {
 // for stdout/stderr. Mode 4 is only created by set_output_file (the file is
 // created or truncated when the command is spawned). Calling set_stdio for a
 // stream clears any file redirection configured for that stream.
+//
+// Resource limits: mode-1 captured output is capped at 16 MiB per stream, and
+// mode 3 keeps at most 16 MiB of unread spool data per stream. Output beyond
+// the limit is drained from the child pipe and discarded so the child cannot
+// deadlock on a full pipe or exhaust parent memory/disk space without bound.
+// Use nrq_process_stream_truncated to check whether bytes were discarded.
 
 // Creates a command builder with `program` (UTF-8). Returns 0 on success,
 // ERROR_INVALID_PARAMETER (87) for a null/empty program, or
@@ -96,6 +102,13 @@ int32_t nrq_process_read_stream(void* process, int32_t stream,
                                 int64_t max_bytes, int32_t nonblocking,
                                 void** out_data, int64_t* out_len,
                                 int32_t* out_eof);
+
+// Sets `*out_truncated` to 1 when output on `stream` (1 = stdout, 2 = stderr)
+// exceeded the runtime capture/spool limit and excess bytes were discarded, or
+// 0 otherwise. Returns 0, or ERROR_INVALID_PARAMETER for a null handle/out
+// pointer or a stream other than 1 or 2.
+int32_t nrq_process_stream_truncated(void* process, int32_t stream,
+                                     int32_t* out_truncated);
 
 // Copies captured stdout/stderr bytes into a newly allocated buffer
 // (`out_data`, `out_len`; free with nrq_process_free_bytes) or a newly
