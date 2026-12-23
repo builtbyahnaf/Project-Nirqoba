@@ -14,6 +14,7 @@
 extern "C" int64_t nrq_debug_semaphore_waiter_count(void* handle);
 extern "C" int64_t nrq_debug_mutex_waiter_count(void* handle);
 extern "C" int64_t nrq_debug_rwlock_waiter_count(void* handle);
+extern "C" int64_t nrq_debug_condvar_waiter_count(void* handle);
 extern "C" void nrq_debug_set_sync_lookup_hook(void (*hook)(void));
 extern "C" void nrq_debug_set_sync_after_unlock_hook(void (*hook)(void));
 #endif
@@ -376,6 +377,248 @@ TEST(SyncTest, CondvarTimeoutForwardsNotificationToNextWaiter) {
   second.join();
   ASSERT_EQ(first_result.load(std::memory_order_acquire), int32_t{0});
   ASSERT_EQ(second_result.load(std::memory_order_acquire), int32_t{1});
+  nrq_condvar_destroy(condvar);
+  nrq_mutex_destroy(mutex);
+}
+
+TEST(SyncTest, CondvarNotifyOneManyWaitersWakesExactlyOneEach) {
+  void* mutex = nrq_mutex_create();
+  void* condvar = nrq_condvar_create();
+  ASSERT_NE(mutex, nullptr);
+  ASSERT_NE(condvar, nullptr);
+  constexpr int kWaiters = 8;
+  std::atomic<int> woken{0};
+  std::vector<std::thread> waiters;
+  for (int i = 0; i < kWaiters; ++i) {
+    waiters.emplace_back([&] {
+      nrq_mutex_lock(mutex);
+      if (nrq_condvar_wait_for(condvar, mutex, 5000) == 1) {
+        woken.fetch_add(1, std::memory_order_release);
+      }
+      nrq_mutex_unlock(mutex);
+    });
+  }
+  while (nrq_debug_condvar_waiter_count(condvar) < kWaiters) {
+    std::this_thread::yield();
+  }
+  for (int expected = 1; expected <= kWaiters; ++expected) {
+    nrq_condvar_notify_one(condvar);
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(1000);
+    while (woken.load(std::memory_order_acquire) < expected &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+    ASSERT_EQ(woken.load(std::memory_order_acquire), expected);
+    // No extra waiter may be released by one notify_one.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    ASSERT_EQ(woken.load(std::memory_order_acquire), expected);
+  }
+  for (std::thread& waiter : waiters) waiter.join();
+  ASSERT_EQ(woken.load(std::memory_order_acquire), kWaiters);
+  nrq_condvar_destroy(condvar);
+  nrq_mutex_destroy(mutex);
+}
+
+TEST(SyncTest, CondvarNotifyAllWakesEveryWaiter) {
+  void* mutex = nrq_mutex_create();
+  void* condvar = nrq_condvar_create();
+  ASSERT_NE(mutex, nullptr);
+  ASSERT_NE(condvar, nullptr);
+  constexpr int kWaiters = 8;
+  std::atomic<int> woken{0};
+  std::vector<std::thread> waiters;
+  for (int i = 0; i < kWaiters; ++i) {
+    waiters.emplace_back([&] {
+      nrq_mutex_lock(mutex);
+      if (nrq_condvar_wait_for(condvar, mutex, 5000) == 1) {
+        woken.fetch_add(1, std::memory_order_release);
+      }
+      nrq_mutex_unlock(mutex);
+    });
+  }
+  while (nrq_debug_condvar_waiter_count(condvar) < kWaiters) {
+    std::this_thread::yield();
+  }
+  nrq_condvar_notify_all(condvar);
+  for (std::thread& waiter : waiters) waiter.join();
+  ASSERT_EQ(woken.load(std::memory_order_acquire), kWaiters);
+  nrq_condvar_destroy(condvar);
+  nrq_mutex_destroy(mutex);
+}
+
+TEST(SyncTest, CondvarNotifyRacingParkingDoesNotLoseWakeup) {
+  constexpr int kIterations = 100;
+  for (int iteration = 0; iteration < kIterations; ++iteration) {
+    void* mutex = nrq_mutex_create();
+    void* condvar = nrq_condvar_create();
+    ASSERT_NE(mutex, nullptr);
+    ASSERT_NE(condvar, nullptr);
+    bool ready = false;  // Protected by mutex.
+    std::atomic<bool> holding{false};
+    std::atomic<bool> woke{false};
+    std::atomic<bool> timed_out{false};
+    std::thread waiter([&] {
+      nrq_mutex_lock(mutex);
+      holding.store(true, std::memory_order_release);
+      while (!ready) {
+        if (nrq_condvar_wait_for(condvar, mutex, 1000) == 0) {
+          timed_out.store(true, std::memory_order_release);
+        }
+      }
+      woke.store(true, std::memory_order_release);
+      nrq_mutex_unlock(mutex);
+    });
+    while (!holding.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    // The waiter releases the mutex only after registering with the condvar,
+    // so the notifier races directly with the transition into parking.
+    nrq_mutex_lock(mutex);
+    ready = true;
+    nrq_mutex_unlock(mutex);
+    nrq_condvar_notify_one(condvar);
+    waiter.join();
+    ASSERT_TRUE(woke.load(std::memory_order_acquire));
+    ASSERT_FALSE(timed_out.load(std::memory_order_acquire));
+    nrq_condvar_destroy(condvar);
+    nrq_mutex_destroy(mutex);
+  }
+}
+
+TEST(SyncTest, CondvarZeroTimeoutDoesNotConsumePendingNotify) {
+  void* mutex = nrq_mutex_create();
+  void* condvar = nrq_condvar_create();
+  ASSERT_NE(mutex, nullptr);
+  ASSERT_NE(condvar, nullptr);
+  std::atomic<int32_t> waiter_result{-1};
+  std::thread waiter([&] {
+    nrq_mutex_lock(mutex);
+    waiter_result.store(nrq_condvar_wait_for(condvar, mutex, 5000),
+                        std::memory_order_release);
+    nrq_mutex_unlock(mutex);
+  });
+  while (nrq_debug_condvar_waiter_count(condvar) < 1) {
+    std::this_thread::yield();
+  }
+  nrq_mutex_lock(mutex);
+  ASSERT_EQ(nrq_condvar_wait_for(condvar, mutex, 0), int32_t{0});
+  // A negative timeout waits without a deadline, but do not park it here: a
+  // single notify_one must still reach the blocked waiter.
+  nrq_mutex_unlock(mutex);
+  nrq_condvar_notify_one(condvar);
+  waiter.join();
+  ASSERT_EQ(waiter_result.load(std::memory_order_acquire), int32_t{1});
+  nrq_condvar_destroy(condvar);
+  nrq_mutex_destroy(mutex);
+}
+
+TEST(SyncTest, CondvarNegativeTimeoutWaitsUntilNotified) {
+  void* mutex = nrq_mutex_create();
+  void* condvar = nrq_condvar_create();
+  ASSERT_NE(mutex, nullptr);
+  ASSERT_NE(condvar, nullptr);
+  std::atomic<int32_t> result{-1};
+  std::thread waiter([&] {
+    nrq_mutex_lock(mutex);
+    result.store(nrq_condvar_wait_for(condvar, mutex, -1),
+                 std::memory_order_release);
+    nrq_mutex_unlock(mutex);
+  });
+  while (nrq_debug_condvar_waiter_count(condvar) < 1) {
+    std::this_thread::yield();
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  nrq_condvar_notify_one(condvar);
+  waiter.join();
+  ASSERT_EQ(result.load(std::memory_order_acquire), int32_t{1});
+  nrq_condvar_destroy(condvar);
+  nrq_mutex_destroy(mutex);
+}
+
+TEST(SyncTest, CondvarDestroyRejectsBlockedWaiter) {
+  EXPECT_FATAL({
+    void* mutex = nrq_mutex_create();
+    void* condvar = nrq_condvar_create();
+    ASSERT_NE(mutex, nullptr);
+    ASSERT_NE(condvar, nullptr);
+    std::thread waiter([condvar, mutex] {
+      nrq_mutex_lock(mutex);
+      nrq_condvar_wait(condvar, mutex);
+    });
+    while (nrq_debug_condvar_waiter_count(condvar) == 0) {
+      std::this_thread::yield();
+    }
+    nrq_condvar_destroy(condvar);
+    waiter.detach();
+  });
+}
+
+TEST(SyncTest, CondvarLifecycleChurnAfterNotify) {
+  constexpr int kIterations = 100;
+  for (int iteration = 0; iteration < kIterations; ++iteration) {
+    void* mutex = nrq_mutex_create();
+    void* condvar = nrq_condvar_create();
+    ASSERT_NE(mutex, nullptr);
+    ASSERT_NE(condvar, nullptr);
+    std::atomic<int32_t> result{-1};
+    std::thread waiter([&] {
+      nrq_mutex_lock(mutex);
+      result.store(nrq_condvar_wait(condvar, mutex),
+                   std::memory_order_release);
+      nrq_mutex_unlock(mutex);
+    });
+    while (nrq_debug_condvar_waiter_count(condvar) < 1) {
+      std::this_thread::yield();
+    }
+    nrq_condvar_notify_one(condvar);
+    waiter.join();
+    ASSERT_EQ(result.load(std::memory_order_acquire), int32_t{1});
+    ASSERT_EQ(nrq_debug_condvar_waiter_count(condvar), int64_t{0});
+    nrq_condvar_destroy(condvar);
+    nrq_mutex_destroy(mutex);
+  }
+}
+
+TEST(SyncTest, CondvarHighContentionNotifyWithoutMutex) {
+  void* mutex = nrq_mutex_create();
+  void* condvar = nrq_condvar_create();
+  ASSERT_NE(mutex, nullptr);
+  ASSERT_NE(condvar, nullptr);
+  constexpr int kWaiters = 6;
+  constexpr int kNotifies = 3000;
+  bool done = false;  // Protected by mutex.
+  std::atomic<int> exited{0};
+  std::vector<std::thread> waiters;
+  for (int i = 0; i < kWaiters; ++i) {
+    waiters.emplace_back([&] {
+      nrq_mutex_lock(mutex);
+      while (!done) {
+        nrq_condvar_wait(condvar, mutex);
+      }
+      exited.fetch_add(1, std::memory_order_release);
+      nrq_mutex_unlock(mutex);
+    });
+  }
+  while (nrq_debug_condvar_waiter_count(condvar) < kWaiters) {
+    std::this_thread::yield();
+  }
+  // Hammer notify_one from a thread that never holds the associated mutex.
+  std::thread notifier([&] {
+    for (int i = 0; i < kNotifies; ++i) {
+      nrq_condvar_notify_one(condvar);
+      if ((i & 31) == 0) std::this_thread::yield();
+    }
+  });
+  notifier.join();
+  nrq_mutex_lock(mutex);
+  done = true;
+  nrq_mutex_unlock(mutex);
+  // Release everyone still parked; waiters between iterations observe `done`
+  // when they reacquire the mutex.
+  nrq_condvar_notify_all(condvar);
+  for (std::thread& waiter : waiters) waiter.join();
+  ASSERT_EQ(exited.load(std::memory_order_acquire), kWaiters);
   nrq_condvar_destroy(condvar);
   nrq_mutex_destroy(mutex);
 }

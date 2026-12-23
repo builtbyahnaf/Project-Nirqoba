@@ -1053,6 +1053,12 @@ int64_t nrq_debug_rwlock_waiter_count(void* handle) {
   return resource->waiting_readers + resource->waiting_writers;
 }
 
+int64_t nrq_debug_condvar_waiter_count(void* handle) {
+  auto resource = find_condvar(handle);
+  std::lock_guard<std::mutex> lock(resource->state);
+  return static_cast<int64_t>(resource->waiters.size());
+}
+
 void nrq_debug_set_sync_after_unlock_hook(void (*hook)(void)) {
   debug_after_unlock_hook.store(hook, std::memory_order_release);
 }
