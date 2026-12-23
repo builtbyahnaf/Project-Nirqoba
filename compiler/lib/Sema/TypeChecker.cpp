@@ -9064,6 +9064,34 @@ void TypeChecker::check_pattern_range(Pattern& pattern, const Type& expected,
     context.had_error = true;
     return;
   }
+  auto endpoint_in_range = [&](long long value) -> bool {
+    if (expected.is_char()) return value >= 0 && value <= 0xFFFFFFFFLL;
+    if (expected.is_unsigned_integer()) {
+      const int width = expected.bit_width();
+      if (width > 0 && width < 64)
+        return value >= 0 &&
+               static_cast<unsigned long long>(value) < (1ULL << width);
+      return true;
+    }
+    if (expected.is_signed_integer()) {
+      const int width = expected.bit_width();
+      if (width > 0 && width < 64) {
+        const long long min_value = -(1LL << (width - 1));
+        const long long max_value = (1LL << (width - 1)) - 1;
+        return value >= min_value && value <= max_value;
+      }
+    }
+    return true;
+  };
+  if (!endpoint_in_range(lower.value) || !endpoint_in_range(upper.value)) {
+    const Pattern& bad = !endpoint_in_range(lower.value) ? lower_pattern
+                                                         : upper_pattern;
+    diagnostics_.error(diag::kTypeMismatch, bad.location,
+                       "range pattern bound is out of range for type '" +
+                           expected.to_string() + "'");
+    context.had_error = true;
+    return;
+  }
   if (pattern.range_inclusive ? (lower.value > upper.value)
                               : (lower.value >= upper.value)) {
     diagnostics_.error(
