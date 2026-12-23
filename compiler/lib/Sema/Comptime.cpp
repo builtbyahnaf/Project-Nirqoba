@@ -1004,7 +1004,19 @@ class TypeChecker::ComptimeEvaluator {
         const auto& lit = static_cast<const IntegerLiteralExpr&>(expr);
         if (lit.is_null_pointer())
           return fail("'nullptr' is not a compile-time constant value");
-        Type type = expected.is_integer() ? expected : Type::int_type();
+        Type type = Type::int_type();
+        const std::string& suffix = lit.suffix();
+        if (suffix == "i8" || suffix == "int8") type = Type::i8_type();
+        else if (suffix == "i16" || suffix == "int16") type = Type::i16_type();
+        else if (suffix == "i32" || suffix == "int32") type = Type::i32_type();
+        else if (suffix == "i64" || suffix == "int64") type = Type::i64_type();
+        else if (suffix == "u8" || suffix == "uint8") type = Type::u8_type();
+        else if (suffix == "u16" || suffix == "uint16") type = Type::u16_type();
+        else if (suffix == "u32" || suffix == "uint32") type = Type::u32_type();
+        else if (suffix == "u64" || suffix == "uint64" || suffix == "uint")
+          type = Type::u64_type();
+        else if (expected.is_integer())
+          type = expected;
         out = make_int(lit.value(), type);
         return true;
       }
