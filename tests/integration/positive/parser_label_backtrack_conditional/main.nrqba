@@ -1,0 +1,44 @@
+import result;
+
+// Match and switch expression labels that look like patterns are parsed
+// speculatively. A parenthesized constant expression label such as `(-TWO)`
+// fails the pattern attempt inside the parentheses, so the parser must restore
+// delimiter accounting before re-reading it as an expression; otherwise a
+// following conditional misreads `ok_value()?` as the true branch of a ternary
+// instead of a Result propagation.
+const int TWO = 2;
+
+result.Result<int, string> function ok_value() {
+    return result.ok(5);
+}
+
+result.Result<int, string> function pick(int x) {
+    let int value = x < 0
+        ? (match x {
+            (-TWO) => 1,
+            _ => 2
+          }) + ok_value()? + 1
+        : 9;
+    return result.ok(value);
+}
+
+int function summarize(int x) {
+    int total = 0;
+    match x {
+        (-TWO) => { total = total + 10; }
+        _ => { total = total + 1; }
+    }
+    switch (x) {
+        case (-TWO): { total = total + 20; }
+        default: { total = total + 2; }
+    }
+    return total + (x < 0 ? 100 : 0);
+}
+
+int function main() {
+    print(pick(-2).unwrap());
+    print(pick(5).unwrap());
+    print(summarize(-2));
+    print(summarize(5));
+    return 0;
+}
