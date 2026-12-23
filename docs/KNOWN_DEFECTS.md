@@ -6,12 +6,20 @@ it, what was tried and rejected, what remains unknown, and what the current
 mitigation is. An entry leaves this file only when a fix is verified by the gate
 the entry itself states.
 
+> Note for `1.098-psi`: `KD-001` and `KD-002` remain resolved and gate-verified
+> in `0.957-beta`. `1.098-psi` closed the verified parser speculative-state,
+> TIR ownership, archive extraction TOCTOU, GZIP file-helper, large-file probe
+> and PGO runtime findings recorded in `docs/VERSION_LOG_v2.md`; the
+> `1.097-psi` deferred list was either fixed or disproven and is removed. The
+> confirmed remaining and lower-severity audit findings are listed under
+> "Deferred audit findings (`1.098-psi`)" below rather than as resolved items.
+> `LNX-01` (Linux executable lookup/exec race) remains deferred.
+>
 > Note for `1.097-psi`: `KD-001` and `KD-002` remain resolved and
 > gate-verified in `0.957-beta`. `1.097-psi` fixed the confirmed
 > compiler, stdlib and Windows text-read defects recorded in
-> `docs/VERSION_LOG_v2.md`; the deferred and unconfirmed audit leads are listed
-> under "Deferred audit findings (`1.097-psi`)" below rather than as resolved
-> items. `LNX-01` (Linux executable lookup/exec race) remains deferred.
+> `docs/VERSION_LOG_v2.md`; its deferred leads are superseded by the
+> `1.098-psi` note above.
 >
 > Note for `1.093-psi`: `KD-001` and `KD-002` remain resolved and
 > gate-verified in `0.957-beta`. `1.093-psi` fixed the confirmed
