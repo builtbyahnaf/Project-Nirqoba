@@ -3,6 +3,7 @@
 #if defined(_WIN32)
 #include <windows.h>
 #else
+#include "win32_errors_linux.h"
 #include <fcntl.h>
 #include <unistd.h>
 #endif
@@ -363,6 +364,105 @@ TEST(IoTest, ConcurrentPrintAndRawWritesDoNotInterleave) {
   ASSERT_EQ(lines, size_t{thread_count * iterations * 3});
   ASSERT_TRUE(expected.empty());
 }
+
+#if defined(__linux__)
+TEST(IoTest, LinuxPrintHelpersGuardNullInputsAndClosedStdout) {
+  const int saved_out = ::dup(STDOUT_FILENO);
+  ASSERT_TRUE(saved_out >= 0);
+  TemporaryFile out_file("print-guards.bin");
+  ASSERT_TRUE(out_file.fd >= 0);
+  ASSERT_EQ(::dup2(out_file.fd, STDOUT_FILENO), STDOUT_FILENO);
+
+  // A null string with bytes is rejected without writing anything.
+  const int32_t null_bytes_status = nrq_print_string(nullptr, 1);
+  // A null string with zero bytes and a null C string each publish one empty
+  // line instead of dereferencing the pointer.
+  const int32_t null_empty_status = nrq_print_string(nullptr, 0);
+  const int32_t null_cstr_status = nrq_print_cstr(nullptr);
+  const int32_t empty_cstr_status = nrq_print_cstr("");
+
+  ASSERT_EQ(::dup2(saved_out, STDOUT_FILENO), STDOUT_FILENO);
+  ASSERT_NE(null_bytes_status, int32_t{0});
+  ASSERT_EQ(null_empty_status, int32_t{0});
+  ASSERT_EQ(null_cstr_status, int32_t{0});
+  ASSERT_EQ(empty_cstr_status, int32_t{0});
+  const vector<uint8_t> written = read_all(out_file.path);
+  ASSERT_TRUE(string(written.begin(), written.end()) == "\n\n\n");
+
+  // A closed stdout is a no-op success for print helpers, while an invalid
+  // non-empty null string is still rejected before the descriptor check.
+  ::close(STDOUT_FILENO);
+  const int32_t closed_statuses[] = {
+      nrq_print_string("x", 1),
+      nrq_print_string(nullptr, 0),
+      nrq_print_cstr(nullptr),
+      nrq_print_cstr("x"),
+      nrq_print_int(-42),
+      nrq_print_uint(42),
+      nrq_print_f64(1.5),
+      nrq_print_f32(1.5f),
+      nrq_print_bool(1),
+      nrq_print_char('a'),
+      nrq_print_pointer(nullptr),
+  };
+  const int32_t closed_null_status = nrq_print_string(nullptr, 1);
+  ASSERT_EQ(::dup2(saved_out, STDOUT_FILENO), STDOUT_FILENO);
+  ::close(saved_out);
+  for (int32_t status : closed_statuses) ASSERT_EQ(status, int32_t{0});
+  ASSERT_NE(closed_null_status, int32_t{0});
+}
+
+TEST(IoTest, LinuxReadLineValidatesArgumentsAndClosedStdin) {
+  char buffer[8];
+  size_t bytes = 999;
+  std::memcpy(buffer, "keep", 5);
+
+  const int32_t null_buffer_status = nrq_read_line(nullptr, sizeof(buffer), &bytes);
+  const int32_t zero_size_status = nrq_read_line(buffer, 0, &bytes);
+  ASSERT_NE(null_buffer_status, int32_t{0});
+  ASSERT_NE(zero_size_status, int32_t{0});
+
+  const int saved_in = ::dup(STDIN_FILENO);
+  ASSERT_TRUE(saved_in >= 0);
+  ::close(STDIN_FILENO);
+  std::memcpy(buffer, "xyz", 4);
+  bytes = 999;
+  const int32_t closed_status = nrq_read_line(buffer, sizeof(buffer), &bytes);
+  const size_t closed_bytes = bytes;
+  const bool closed_cleared = buffer[0] == '\0';
+  std::memcpy(buffer, "xyz", 4);
+  const int32_t closed_null_count_status =
+      nrq_read_line(buffer, sizeof(buffer), nullptr);
+  const bool null_count_cleared = buffer[0] == '\0';
+  ASSERT_EQ(::dup2(saved_in, STDIN_FILENO), STDIN_FILENO);
+  ::close(saved_in);
+
+  ASSERT_EQ(closed_status, static_cast<int32_t>(ERROR_INVALID_HANDLE));
+  ASSERT_EQ(closed_bytes, size_t{0});
+  ASSERT_TRUE(closed_cleared);
+  ASSERT_EQ(closed_null_count_status,
+            static_cast<int32_t>(ERROR_INVALID_HANDLE));
+  ASSERT_TRUE(null_count_cleared);
+
+  // A null byte-count output pointer is optional on the success path.
+  int input_pipe[2] = {-1, -1};
+  ASSERT_EQ(::pipe(input_pipe), 0);
+  const char input[] = "ok\n";
+  ASSERT_EQ(::write(input_pipe[1], input, sizeof(input) - 1),
+            static_cast<ssize_t>(sizeof(input) - 1));
+  ::close(input_pipe[1]);
+  const int restore_in = ::dup(STDIN_FILENO);
+  ASSERT_TRUE(restore_in >= 0);
+  ASSERT_EQ(::dup2(input_pipe[0], STDIN_FILENO), STDIN_FILENO);
+  buffer[0] = '?';
+  const int32_t ok_status = nrq_read_line(buffer, sizeof(buffer), nullptr);
+  ASSERT_EQ(::dup2(restore_in, STDIN_FILENO), STDIN_FILENO);
+  ::close(restore_in);
+  ::close(input_pipe[0]);
+  ASSERT_EQ(ok_status, int32_t{0});
+  ASSERT_TRUE(string(buffer) == "ok");
+}
+#endif
 
 TEST(IoTest, ReadLineSeparatesEofFromReadErrors) {
   char buffer[16];
