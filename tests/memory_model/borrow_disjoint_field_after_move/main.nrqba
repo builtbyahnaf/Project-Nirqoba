@@ -1,0 +1,16 @@
+// Borrowing a field that is disjoint from a moved field must stay valid.
+struct Box {
+    public owned ptr int p;
+    public int tag;
+}
+
+int function main() {
+    var Box b = Box { p: memory.allocate<int>(1), tag: 3 };
+    *b.p = 1;
+    let owned ptr int q = b.p;
+    *q = 2;
+    let int* view = &b.tag;
+    *view = 9;
+    print(*view + *q);
+    return 0;
+}

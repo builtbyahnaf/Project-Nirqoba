@@ -1,0 +1,29 @@
+// Reinitializing a moved field on every branch restores it at the join point.
+struct Box {
+    public owned ptr int p;
+    public int tag;
+}
+
+int function check(bool flag) {
+    var Box b = Box { p: memory.allocate<int>(1), tag: 0 };
+    *b.p = 1;
+    if (flag) {
+        let owned ptr int q = b.p;
+        *q = 2;
+        b.p = memory.allocate<int>(1);
+        *b.p = 3;
+    } else {
+        let owned ptr int q = b.p;
+        *q = 4;
+        b.p = memory.allocate<int>(1);
+        *b.p = 5;
+    }
+    let int* view = &(*b.p);
+    return *view;
+}
+
+int function main() {
+    print(check(true));
+    print(check(false));
+    return 0;
+}

@@ -1,0 +1,37 @@
+// A move of one nested field must not invalidate sibling fields at any depth.
+struct Inner {
+    public owned ptr int p;
+    public int tag;
+}
+
+struct Outer {
+    public Inner inner;
+    public int extra;
+}
+
+int function reinit() {
+    var Outer o = Outer {
+        inner: Inner { p: memory.allocate<int>(1), tag: 2 },
+        extra: 3
+    };
+    let owned ptr int q = o.inner.p;
+    *q = 4;
+    o.inner.p = memory.allocate<int>(1);
+    *o.inner.p = 5;
+    let int* view = &o.inner.tag;
+    return *view + *q + *o.inner.p;
+}
+
+int function main() {
+    var Outer o = Outer {
+        inner: Inner { p: memory.allocate<int>(1), tag: 2 },
+        extra: 3
+    };
+    let owned ptr int q = o.inner.p;
+    *q = 4;
+    let int* view = &o.inner.tag;
+    *view = 6;
+    print(*view + *q);
+    print(reinit());
+    return 0;
+}
