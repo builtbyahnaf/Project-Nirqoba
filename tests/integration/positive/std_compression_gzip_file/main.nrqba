@@ -1,0 +1,243 @@
+import compression;
+import fs;
+import list;
+import path;
+import result;
+
+bool function equal_bytes(borrow ptr list.List<uint8> a, borrow ptr list.List<uint8> b) {
+    if (list.list_len<uint8>(a) != list.list_len<uint8>(b)) {
+        return false;
+    }
+    var int i = 0;
+    while (i < list.list_len<uint8>(a)) {
+        if (list.list_get<uint8>(a, i) != list.list_get<uint8>(b, i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool function file_equals(string file_path, borrow ptr list.List<uint8> expected) {
+    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(file_path);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> data): {
+            var list.List<uint8> got = data;
+            return equal_bytes(&got, expected);
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function file_text_equals(string file_path, string expected) {
+    let result.Result<string_owned, int> loaded = fs.read_text(file_path);
+    switch (loaded) {
+        case Result.Ok(string_owned text): { return text == expected; }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+int function main() {
+    let result.Result<string_owned, int> temporary = fs.create_temp_dir("nrqgzipfile-");
+    switch (temporary) {
+        case Result.Ok(string_owned root): {
+            let string_owned source = path.join(root, "source.bin");
+            let string_owned archive = path.join(root, "source.gz");
+            let string_owned empty_source = path.join(root, "empty.bin");
+            let string_owned empty_archive = path.join(root, "empty.gz");
+            let string_owned empty_file_archive = path.join(root, "empty_file.gz");
+            let string_owned bad_archive = path.join(root, "bad.gz");
+
+            var list.List<uint8> payload = list.list_new<uint8>(4096);
+            var int i = 0;
+            while (i < 4096) {
+                list.list_push<uint8>(&payload, ((i * 37 + 11) % 251) as uint8);
+                i = i + 1;
+            }
+            print(fs.write_bytes(source, &payload).is_ok());
+            var list.List<uint8> empty_payload = list.list_new<uint8>(1);
+            print(fs.write_bytes(empty_source, &empty_payload).is_ok());
+
+            let result.Result<bool, int> packed = compression.gzip_compress_file(source, archive);
+            switch (packed) {
+                case Result.Ok(bool ok): { print(ok); }
+                case Result.Err(int code): { print(false); }
+            }
+            let result.Result<list.List<uint8>, int> empty_packed =
+                compression.gzip_compress(&empty_payload);
+            switch (empty_packed) {
+                case Result.Ok(list.List<uint8> empty_compressed_data): {
+                    var list.List<uint8> empty_compressed = empty_compressed_data;
+                    print(fs.write_bytes(empty_archive, &empty_compressed).is_ok());
+                }
+                case Result.Err(int code): { print(false); }
+            }
+            // Compressing an empty file still writes a complete empty GZIP member.
+            let result.Result<bool, int> empty_file_packed =
+                compression.gzip_compress_file(empty_source, empty_file_archive);
+            switch (empty_file_packed) {
+                case Result.Ok(bool ok): { print(ok); }
+                case Result.Err(int code): { print(false); }
+            }
+            let string_owned empty_file_out = path.join(root, "empty_file_out.bin");
+            let result.Result<bool, int> empty_file_roundtrip =
+                compression.gzip_decompress_file_with_limit(
+                    empty_file_archive, empty_file_out, 0
+                );
+            switch (empty_file_roundtrip) {
+                case Result.Ok(bool ok): {
+                    print(ok && file_equals(empty_file_out, &empty_payload));
+                }
+                case Result.Err(int code): { print(false); }
+            }
+
+            // Exact output-size boundary and a successful overwrite.
+            let string_owned exact_out = path.join(root, "exact.bin");
+            print(fs.write_text(exact_out, "stale").is_ok());
+            let result.Result<bool, int> exact =
+                compression.gzip_decompress_file_with_limit(archive, exact_out, 4096);
+            switch (exact) {
+                case Result.Ok(bool ok): {
+                    print(ok && file_equals(exact_out, &payload));
+                }
+                case Result.Err(int code): { print(false); }
+            }
+
+            // One byte below the boundary must fail without creating output.
+            let string_owned short_out = path.join(root, "short.bin");
+            let result.Result<bool, int> one_short =
+                compression.gzip_decompress_file_with_limit(archive, short_out, 4095);
+            switch (one_short) {
+                case Result.Ok(bool ok): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_LIMIT && !fs.exists(short_out));
+                }
+            }
+
+            // Empty output is valid at limit zero; non-empty output is not.
+            let string_owned empty_out = path.join(root, "empty_out.bin");
+            let result.Result<bool, int> empty_exact =
+                compression.gzip_decompress_file_with_limit(empty_archive, empty_out, 0);
+            switch (empty_exact) {
+                case Result.Ok(bool ok): {
+                    print(ok && file_equals(empty_out, &empty_payload));
+                }
+                case Result.Err(int code): { print(false); }
+            }
+            let string_owned zero_out = path.join(root, "zero_out.bin");
+            let result.Result<bool, int> zero_limit =
+                compression.gzip_decompress_file_with_limit(archive, zero_out, 0);
+            switch (zero_limit) {
+                case Result.Ok(bool ok): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_LIMIT && !fs.exists(zero_out));
+                }
+            }
+            let string_owned negative_out = path.join(root, "negative_out.bin");
+            let result.Result<bool, int> negative =
+                compression.gzip_decompress_file_with_limit(archive, negative_out, -1);
+            switch (negative) {
+                case Result.Ok(bool ok): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_INVALID_ARGUMENT && !fs.exists(negative_out));
+                }
+            }
+
+            // A pre-existing destination survives every decompression failure.
+            let string_owned preserved = path.join(root, "preserved.bin");
+            print(fs.write_text(preserved, "keep-me").is_ok());
+            let result.Result<bool, int> limit_failure =
+                compression.gzip_decompress_file_with_limit(archive, preserved, 1);
+            switch (limit_failure) {
+                case Result.Ok(bool ok): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_LIMIT &&
+                          file_text_equals(preserved, "keep-me"));
+                }
+            }
+            print(fs.write_text(bad_archive, "not a gzip stream").is_ok());
+            let result.Result<bool, int> malformed =
+                compression.gzip_decompress_file_with_limit(bad_archive, preserved, 4096);
+            switch (malformed) {
+                case Result.Ok(bool ok): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_MALFORMED &&
+                          file_text_equals(preserved, "keep-me"));
+                }
+            }
+
+            // Missing input and destination open/write failures map to ERR_IO.
+            let string_owned missing_source = path.join(root, "missing.gz");
+            let result.Result<bool, int> missing_input =
+                compression.gzip_decompress_file_with_limit(missing_source, preserved, 4096);
+            switch (missing_input) {
+                case Result.Ok(bool ok): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_IO &&
+                          file_text_equals(preserved, "keep-me"));
+                }
+            }
+            let string_owned directory_target = path.join(root, "target_dir");
+            print(fs.create_dir(directory_target).is_ok());
+            let result.Result<bool, int> directory_write =
+                compression.gzip_decompress_file_with_limit(archive, directory_target, 4096);
+            switch (directory_write) {
+                case Result.Ok(bool ok): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_IO && fs.is_dir(directory_target));
+                }
+            }
+            let string_owned absent_parent = path.join(root, "absent/child.bin");
+            let result.Result<bool, int> parent_write =
+                compression.gzip_decompress_file_with_limit(archive, absent_parent, 4096);
+            switch (parent_write) {
+                case Result.Ok(bool ok): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_IO && !fs.exists(absent_parent));
+                }
+            }
+
+            let string_owned readonly_target = path.join(root, "readonly.bin");
+            print(fs.write_text(readonly_target, "original").is_ok());
+            print(fs.set_readonly(readonly_target, true).is_ok());
+            let result.Result<bool, int> readonly_write =
+                compression.gzip_decompress_file_with_limit(archive, readonly_target, 4096);
+            switch (readonly_write) {
+                case Result.Ok(bool ok): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_IO);
+                }
+            }
+            fs.set_readonly(readonly_target, false);
+            print(file_text_equals(readonly_target, "original"));
+
+            // Cleanup removes the scratch tree completely.
+            print(fs.remove_dir_all(root).is_ok() && !fs.exists(root));
+        }
+        case Result.Err(int code): {
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            return 1;
+        }
+    }
+    print("gzip_file_ok");
+    return 0;
+}
