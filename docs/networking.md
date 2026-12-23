@@ -292,7 +292,8 @@ Instances provide the same read/write/close surface as `TcpStream`:
 `is_open`, `set_read_timeout`, `set_write_timeout`, `read`,
 `read_with_timeout`, `write`, `write_with_timeout`, `write_text`, `into_raw`,
 `close`, and deterministic `Drop` cleanup. Timeouts use the same millisecond
-convention (`< 0` no deadline, `0` immediate poll). Note that
+convention (`< 0` no deadline, `0` immediate poll). A negative
+`connect_timeout_ms` is rejected as `InvalidConfiguration`. Note that
 `ClientConfig.trust_mode == 1` is accepted only with `has_custom_ca == true`;
 the convenience `custom_ca_config(pem)` sets both. The read/write timeouts are
 stored at connect time; changing them through a config after connecting does
@@ -511,7 +512,9 @@ request.set_timeouts(int connect_ms, int read_ms, int write_ms) -> Result<bool, 
 - Defaults: follow redirects on, `max_redirects = 5` (valid range `0..50`;
   outside returns `InvalidArgument`), response header limit `65536` bytes,
   response body limit `67108864` bytes (64 MiB), and all timeouts `30000` ms.
-  `set_limits` sets header/body limits; zero body limit means unlimited.
+  `set_limits` sets header/body limits; zero body limit means unlimited, and a
+  negative body limit or non-positive header limit makes the request fail
+  with `InvalidArgument` when its stream opens.
   `set_timeouts` rejects negative values with `InvalidArgument`.
 
 ### 9.3 Response API
