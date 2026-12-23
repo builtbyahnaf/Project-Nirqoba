@@ -1082,6 +1082,34 @@ result.Result<list.List<uint8>, int> function decode_entry_data(
     return result.err(ERR_UNSUPPORTED);
 }
 
+// Validates a stored entry directly in the archive buffer. Extraction preflight
+// uses this so stored payloads are checked without allocating and copying the
+// bytes; extraction decodes and writes them in a later pass.
+int function verify_stored_entry(
+    borrow ptr list.List<uint8> raw,
+    int64 data_offset,
+    int64 compressed_size,
+    int64 uncompressed_size,
+    uint32 expected_crc,
+    int64 max_output
+) {
+    let int64 total = list_len<uint8>(raw) as int64;
+    if (data_offset < 0 || compressed_size < 0 || uncompressed_size < 0 ||
+        data_offset > total || compressed_size > total - data_offset) {
+        return ERR_TRUNCATED;
+    }
+    if (uncompressed_size > max_output) {
+        return ERR_LIMIT;
+    }
+    if (compressed_size != uncompressed_size) {
+        return ERR_MALFORMED;
+    }
+    if (crc32_range(raw, data_offset, compressed_size) != expected_crc) {
+        return ERR_CHECKSUM;
+    }
+    return 0;
+}
+
 // ---------------------------------------------------------------------------
 // Defensive extraction helpers
 // ---------------------------------------------------------------------------
@@ -1361,12 +1389,21 @@ int function preflight_extraction(
         if (item.kind == ENTRY_FILE) {
             let int64 offset = get_i64(offsets, i);
             let int method = get_i64(methods, i) as int;
-            let result.Result<list.List<uint8>, int> verified = decode_entry_data(
-                raw, offset, item.compressed_size, item.size, item.crc32,
-                method, options.max_entry_size);
-            switch (verified) {
-                case Result.Ok(list.List<uint8> data): { }
-                case Result.Err(int code): { return code; }
+            if (method == METHOD_STORED) {
+                let int stored_verified = verify_stored_entry(
+                    raw, offset, item.compressed_size, item.size, item.crc32,
+                    options.max_entry_size);
+                if (stored_verified != 0) {
+                    return stored_verified;
+                }
+            } else {
+                let result.Result<list.List<uint8>, int> verified = decode_entry_data(
+                    raw, offset, item.compressed_size, item.size, item.crc32,
+                    method, options.max_entry_size);
+                switch (verified) {
+                    case Result.Ok(list.List<uint8> data): { }
+                    case Result.Err(int code): { return code; }
+                }
             }
         }
         push_string(canonical_names, "" + name);
