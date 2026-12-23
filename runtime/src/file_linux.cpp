@@ -79,6 +79,30 @@ std::shared_ptr<FileResource> find_file_resource(void* token) {
 // API writing to a closed FIFO/socket reports EPIPE instead of terminating the
 // process. A SIGPIPE that was already pending before the write belongs to
 // another part of the program and is preserved.
+// Reads a regular file to EOF into `out`. `size_hint` (from fstat) is only a
+// reservation hint: pseudo-filesystems report st_size == 0 even when readable
+// content is available, and a file may change while being read. Returns false
+// on a read or allocation error so callers do not return a silent partial read.
+bool read_regular_file(int fd, size_t size_hint, std::string& out) {
+    out.clear();
+    try {
+        if (size_hint > 0) out.reserve(size_hint);
+        char buffer[8192];
+        for (;;) {
+            const ssize_t got = ::read(fd, buffer, sizeof(buffer));
+            if (got > 0) {
+                out.append(buffer, static_cast<size_t>(got));
+                continue;
+            }
+            if (got == 0) return true;
+            if (errno == EINTR) continue;
+            return false;
+        }
+    } catch (...) {
+        return false;
+    }
+}
+
 bool write_all_fd(int fd, const void* data, size_t len, int32_t& error) {
     sigset_t blocked;
     sigset_t pending_before;
@@ -170,33 +194,49 @@ const char* nrq_file_read_text(const char* path) {
         ::close(fd);
         return kEmptyString;
     }
+    if (!S_ISREG(info.st_mode)) {
+        // Non-regular objects (pipes, devices) have no reliable size; preserve
+        // the previous bounded read using st_size rather than looping forever
+        // on streams such as /dev/zero.
+        const size_t bytes_to_read = static_cast<size_t>(info.st_size);
+        char* buffer =
+            nirq::runtime::allocate_process_string(bytes_to_read + 1);
+        if (!buffer) {
+            ::close(fd);
+            return kEmptyString;
+        }
+        buffer[bytes_to_read] = '\0';
+        size_t total_read = 0;
+        while (total_read < bytes_to_read) {
+            const ssize_t chunk = ::read(fd, buffer + total_read,
+                                         bytes_to_read - total_read);
+            if (chunk < 0) {
+                if (errno == EINTR) continue;
+                ::close(fd);
+                return kEmptyString;
+            }
+            if (chunk == 0) break;
+            total_read += static_cast<size_t>(chunk);
+        }
+        buffer[total_read] = '\0';
+        ::close(fd);
+        return buffer;
+    }
+
+    std::string content;
+    const bool ok =
+        read_regular_file(fd, static_cast<size_t>(info.st_size), content);
+    ::close(fd);
+    if (!ok) return kEmptyString;
 
     // The returned string is borrowed by the language, so its lifetime is the
     // process. Allocate it from the runtime-owned arena; the OS reclaims the
     // arena at termination.
-    const size_t bytes_to_read = static_cast<size_t>(info.st_size);
     char* buffer =
-        nirq::runtime::allocate_process_string(bytes_to_read + 1);
-    if (!buffer) {
-        ::close(fd);
-        return kEmptyString;
-    }
-    buffer[bytes_to_read] = '\0';
-
-    size_t total_read = 0;
-    while (total_read < bytes_to_read) {
-        ssize_t chunk = ::read(fd, buffer + total_read,
-                               bytes_to_read - total_read);
-        if (chunk < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (chunk == 0) break;
-        total_read += static_cast<size_t>(chunk);
-    }
-
-    buffer[total_read] = '\0';
-    ::close(fd);
+        nirq::runtime::allocate_process_string(content.size() + 1);
+    if (!buffer) return kEmptyString;
+    if (!content.empty()) std::memcpy(buffer, content.data(), content.size());
+    buffer[content.size()] = '\0';
     return buffer;
 }
 
@@ -226,34 +266,50 @@ char* read_owned_text(const char* path) {
         ::close(fd);
         return empty_owned_text();
     }
-    const size_t bytes_to_read = static_cast<size_t>(info.st_size);
-    if (bytes_to_read == 0) {
-        ::close(fd);
-        return empty_owned_text();
+
+    std::string content;
+    if (S_ISREG(info.st_mode)) {
+        const bool ok =
+            read_regular_file(fd, static_cast<size_t>(info.st_size), content);
+        if (!ok) {
+            ::close(fd);
+            return empty_owned_text();
+        }
+    } else {
+        const size_t bytes_to_read = static_cast<size_t>(info.st_size);
+        if (bytes_to_read == 0) {
+            ::close(fd);
+            return empty_owned_text();
+        }
+        try {
+            content.resize(bytes_to_read);
+        } catch (...) {
+            ::close(fd);
+            return nullptr;
+        }
+        size_t total_read = 0;
+        while (total_read < bytes_to_read) {
+            const ssize_t chunk = ::read(fd, content.data() + total_read,
+                                         bytes_to_read - total_read);
+            if (chunk < 0) {
+                if (errno == EINTR) continue;
+                ::close(fd);
+                return empty_owned_text();
+            }
+            if (chunk == 0) break;
+            total_read += static_cast<size_t>(chunk);
+        }
+        content.resize(total_read);
     }
+    ::close(fd);
+    if (content.empty()) return empty_owned_text();
 
     char* buffer =
-        static_cast<char*>(nrq_memory_allocate(bytes_to_read + 1, 1));
-    if (!buffer) {
-        ::close(fd);
-        return nullptr;
-    }
+        static_cast<char*>(nrq_memory_allocate(content.size() + 1, 1));
+    if (!buffer) return nullptr;
     live_owned_texts.fetch_add(1, std::memory_order_relaxed);
-    buffer[bytes_to_read] = '\0';
-
-    size_t total_read = 0;
-    while (total_read < bytes_to_read) {
-        ssize_t chunk = ::read(fd, buffer + total_read,
-                               bytes_to_read - total_read);
-        if (chunk < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (chunk == 0) break;
-        total_read += static_cast<size_t>(chunk);
-    }
-    buffer[total_read] = '\0';
-    ::close(fd);
+    std::memcpy(buffer, content.data(), content.size());
+    buffer[content.size()] = '\0';
     return buffer;
 }
 
