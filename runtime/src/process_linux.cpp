@@ -245,13 +245,31 @@ int32_t build_environment(const Command& command,
     return 0;
 }
 
+// Returns the child's PATH from its prepared environment. The parent's PATH is
+// deliberately not consulted: when environment inheritance is disabled (or
+// PATH was removed), lookup uses the documented default search path instead of
+// leaking the parent's search configuration.
 std::string environment_path(const std::vector<std::string>& entries) {
     for (const std::string& entry : entries) {
         if (entry.compare(0, 5, "PATH=") == 0) return entry.substr(5);
     }
-    const char* inherited = std::getenv("PATH");
-    if (inherited != nullptr && inherited[0] != '\0') return inherited;
     return "/usr/local/bin:/usr/bin:/bin";
+}
+
+// Resolves a PATH entry against the directory the child will actually run in.
+// Absolute entries are used verbatim; relative entries (including "." and the
+// empty entry) are anchored to `working_dir` when one was configured, so the
+// file opened and validated here is the same file the child working directory
+// implies. When no working directory is configured the parent's CWD is the
+// child's CWD and relative entries resolve naturally there.
+std::string resolve_path_directory(const std::string& directory,
+                                   const std::string& working_dir) {
+    const std::string normalized = directory.empty() ? "." : directory;
+    if (!normalized.empty() && normalized[0] == '/') return normalized;
+    if (working_dir.empty()) return normalized;
+    if (normalized == ".") return working_dir;
+    if (working_dir.back() == '/') return working_dir + normalized;
+    return working_dir + "/" + normalized;
 }
 
 enum class CandidateResult {
@@ -336,38 +354,31 @@ int32_t inspect_candidate(const std::string& candidate, bool explicit_path,
     return 0;
 }
 
-// Resolves `program` the way CreateProcessW searches for the executable:
-// names containing a slash are used as-is; bare names are searched against
-// PATH (and, as Windows does, the current directory first). The candidate is
-// opened and validated once; `out_fd` is that opened object, not a path, so
-// the launch cannot be redirected by replacing the file or its permissions
-// after this lookup.
+// Resolves `program`: names containing a slash are used as-is; bare names are
+// searched only against the child's PATH (no implicit parent-CWD entry; an
+// explicit "." or empty PATH entry still searches the child's working
+// directory). The candidate is opened and validated once; `out_fd` is that
+// opened object, not a path, so the launch cannot be redirected by replacing
+// the file or its permissions after this lookup.
 int32_t open_program(const std::string& program,
                      const std::vector<std::string>& env_entries,
-                     int& out_fd) {
+                     const std::string& working_dir, int& out_fd) {
     out_fd = -1;
     if (program.find('/') != std::string::npos) {
         CandidateResult result = CandidateResult::kError;
         return inspect_candidate(program, true, out_fd, result);
     }
-    std::vector<std::string> directories;
-    directories.push_back(".");
     const std::string path = environment_path(env_entries);
+    int32_t fallback_error = ERROR_FILE_NOT_FOUND;
     size_t start = 0;
     while (start <= path.size()) {
         const size_t end = path.find(':', start);
-        std::string directory =
+        const std::string raw_directory =
             end == std::string::npos ? path.substr(start)
                                      : path.substr(start, end - start);
-        if (directory.empty()) directory = ".";
-        directories.push_back(std::move(directory));
-        if (end == std::string::npos) break;
-        start = end + 1;
-    }
-    int32_t fallback_error = ERROR_FILE_NOT_FOUND;
-    for (const std::string& directory : directories) {
-        const std::string candidate =
-            directory == "." ? program : (directory + "/" + program);
+        const std::string directory =
+            resolve_path_directory(raw_directory, working_dir);
+        const std::string candidate = directory + "/" + program;
         int fd = -1;
         CandidateResult result = CandidateResult::kSkip;
         const int32_t status = inspect_candidate(candidate, false, fd, result);
@@ -378,6 +389,8 @@ int32_t open_program(const std::string& program,
         if (result == CandidateResult::kError) {
             fallback_error = status;
         }
+        if (end == std::string::npos) break;
+        start = end + 1;
     }
     return fallback_error;
 }
@@ -809,9 +822,10 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
     std::string working_dir;
 
     try {
+        if (command->has_working_dir) working_dir = command->working_dir;
         build_environment(*command, env_entries);
-        const int32_t resolve_status =
-            open_program(command->program, env_entries, executable_fd);
+        const int32_t resolve_status = open_program(
+            command->program, env_entries, working_dir, executable_fd);
         if (resolve_status != 0) return resolve_status;
         argv_storage.reserve(command->args.size() + 1);
         argv_storage.push_back(command->program);
@@ -822,7 +836,6 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
         envp.reserve(env_entries.size() + 1);
         for (std::string& item : env_entries) envp.push_back(item.data());
         envp.push_back(nullptr);
-        if (command->has_working_dir) working_dir = command->working_dir;
     } catch (...) {
         close_fd(executable_fd);
         return ERROR_NOT_ENOUGH_MEMORY;
