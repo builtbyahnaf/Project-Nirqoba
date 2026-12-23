@@ -69,6 +69,30 @@ std::shared_ptr<FileResource> find_file_resource(void* token) {
     if (slot.generation != generation) return nullptr;
     return slot.resource;
 }
+
+// Reads a regular file to EOF into `out`. The reported size is only a
+// reservation hint; a failed ReadFile rejects the read so callers never
+// publish a silent partial string.
+bool read_all_handle(HANDLE h, std::string& out) {
+    out.clear();
+    try {
+        LARGE_INTEGER size{};
+        if (GetFileSizeEx(h, &size) && size.QuadPart > 0) {
+            out.reserve(static_cast<size_t>(size.QuadPart));
+        }
+        char buffer[8192];
+        for (;;) {
+            DWORD got = 0;
+            if (!ReadFile(h, buffer, sizeof(buffer), &got, nullptr)) {
+                return false;
+            }
+            if (got == 0) return true;
+            out.append(buffer, static_cast<size_t>(got));
+        }
+    } catch (...) {
+        return false;
+    }
+}
 }
 
 namespace nirq::runtime {
@@ -110,34 +134,17 @@ const char* nrq_file_read_text(const char* path) {
         return kEmptyString;
     }
 
-    LARGE_INTEGER file_size;
-    if (!GetFileSizeEx(h, &file_size) || file_size.QuadPart < 0) {
-        CloseHandle(h);
-        return kEmptyString;
-    }
+    std::string content;
+    const bool ok = read_all_handle(h, content);
+    CloseHandle(h);
+    if (!ok) return kEmptyString;
 
     // The returned string is borrowed by the language, so its lifetime is the
     // process. Allocate it from the runtime-owned arena; shutdown releases it.
-    size_t bytes_to_read = static_cast<size_t>(file_size.QuadPart);
-    char* buffer = nirq::runtime::allocate_process_string(bytes_to_read + 1);
-    if (!buffer) {
-        CloseHandle(h);
-        return kEmptyString;
-    }
-    buffer[bytes_to_read] = '\0';
-
-    DWORD total_read = 0;
-    while (total_read < bytes_to_read) {
-        DWORD chunk = 0;
-        DWORD to_read = static_cast<DWORD>(bytes_to_read - total_read);
-        if (!ReadFile(h, buffer + total_read, to_read, &chunk, nullptr) || chunk == 0) {
-            break;
-        }
-        total_read += chunk;
-    }
-
-    buffer[total_read] = '\0';
-    CloseHandle(h);
+    char* buffer = nirq::runtime::allocate_process_string(content.size() + 1);
+    if (!buffer) return kEmptyString;
+    if (!content.empty()) std::memcpy(buffer, content.data(), content.size());
+    buffer[content.size()] = '\0';
     return buffer;
 }
 
@@ -167,36 +174,16 @@ char* read_owned_text(const char* path) {
                            nullptr);
     if (h == INVALID_HANDLE_VALUE) return empty_owned_text();
 
-    LARGE_INTEGER file_size;
-    if (!GetFileSizeEx(h, &file_size) || file_size.QuadPart < 0) {
-        CloseHandle(h);
-        return empty_owned_text();
-    }
-    const size_t bytes_to_read = static_cast<size_t>(file_size.QuadPart);
-    if (bytes_to_read == 0) {
-        CloseHandle(h);
-        return empty_owned_text();
-    }
-
-    char* buffer = static_cast<char*>(nrq_memory_allocate(bytes_to_read + 1, 1));
-    if (!buffer) {
-        CloseHandle(h);
-        return nullptr;
-    }
-    live_owned_texts.fetch_add(1, std::memory_order_relaxed);
-    buffer[bytes_to_read] = '\0';
-
-    DWORD total_read = 0;
-    while (total_read < bytes_to_read) {
-        DWORD chunk = 0;
-        const DWORD to_read = static_cast<DWORD>(bytes_to_read - total_read);
-        if (!ReadFile(h, buffer + total_read, to_read, &chunk, nullptr) || chunk == 0) {
-            break;
-        }
-        total_read += chunk;
-    }
-    buffer[total_read] = '\0';
+    std::string content;
+    const bool ok = read_all_handle(h, content);
     CloseHandle(h);
+    if (!ok || content.empty()) return empty_owned_text();
+
+    char* buffer = static_cast<char*>(nrq_memory_allocate(content.size() + 1, 1));
+    if (!buffer) return nullptr;
+    live_owned_texts.fetch_add(1, std::memory_order_relaxed);
+    std::memcpy(buffer, content.data(), content.size());
+    buffer[content.size()] = '\0';
     return buffer;
 }
 
@@ -268,18 +255,14 @@ int32_t nrq_file_append_text(const char* path, const char* text) {
 
     const std::wstring wide_path = utf8_path_to_wide(path);
     if (wide_path.empty()) return ERROR_INVALID_PARAMETER;
-    HANDLE h = CreateFileW(wide_path.c_str(), GENERIC_WRITE,
-                           FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
-                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    // FILE_APPEND_DATA makes each WriteFile append at the current end of file
+    // without a separate seek, matching Linux O_APPEND append semantics.
+    HANDLE h = CreateFileW(wide_path.c_str(), FILE_APPEND_DATA,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         return static_cast<int32_t>(GetLastError());
-    }
-
-    LARGE_INTEGER zero = {0};
-    if (!SetFilePointerEx(h, zero, nullptr, FILE_END)) {
-        int32_t err = static_cast<int32_t>(GetLastError());
-        CloseHandle(h);
-        return err;
     }
 
     const size_t len = strlen(text);

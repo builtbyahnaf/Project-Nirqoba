@@ -302,7 +302,7 @@ int32_t nrq_read_line(char* out_buf, size_t max_bytes, size_t* out_bytes_read) {
     if (h == INVALID_HANDLE_VALUE || h == nullptr) {
         if (out_bytes_read) *out_bytes_read = 0;
         out_buf[0] = '\0';
-        return static_cast<int32_t>(GetLastError());
+        return ERROR_INVALID_HANDLE;
     }
 
     // Read byte by byte until '\n', EOF, buffer exhaustion, or a read error.
