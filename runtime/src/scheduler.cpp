@@ -113,6 +113,9 @@ struct Task {
   // TimeoutState reference, or the reactor already popped the entry.
   Clock::time_point timer_deadline{};
   bool timer_armed = false;
+  // Scheduler generation that created this task. A task queued into a restarted
+  // scheduler with a different generation is cancelled instead of running.
+  uint64_t scheduler_generation = 0;
 
   bool is_terminal() const {
     return state == TaskState::Completed ||
@@ -255,6 +258,12 @@ struct WorkerPool {
 struct Scheduler {
   std::mutex lifecycle_mutex;
   std::atomic<bool> initialized{false};
+  // Set while a shutdown drain is in progress so spawns that race it reject
+  // with a terminal cancelled handle instead of touching stopped pools.
+  std::atomic<bool> stopping{false};
+  // Incremented on startup and at the end of shutdown; tasks carry the
+  // generation they were created in and cannot enqueue into a later one.
+  std::atomic<uint64_t> generation{0};
   int64_t configured_cpu_workers = 0;
   int64_t configured_io_workers = 0;
   int64_t active_cpu_workers = 0;
@@ -475,19 +484,28 @@ void enqueue_task(Task* task) {
   WorkDeque* target =
       (tls_worker_pool == &pool && tls_worker_deque != nullptr) ? tls_worker_deque
                                                                 : &pool.inject;
+  bool reject = false;
   {
     // Holding `wait_mutex` while publishing closes the race with shutdown,
     // which sets `stopping` under the same mutex before draining the queues.
     // Lock order: wait_mutex, deque mutex, task mutex.
     std::lock_guard<std::mutex> wait_lock(pool.wait_mutex);
-    if (pool.stopping.load(std::memory_order_relaxed) && !pool.draining) {
-      // During a terminating shutdown, release the queue reference instead of
-      // leaking. A waiting shutdown drains queued work to completion first.
-      release_task(task);
-      return;
+    const uint64_t generation = sched.generation.load(std::memory_order_acquire);
+    if (task->scheduler_generation != generation ||
+        (pool.stopping.load(std::memory_order_relaxed) && !pool.draining)) {
+      reject = true;
+    } else {
+      push_to_deque(*target, task);
+      ++pool.work_seq;
     }
-    push_to_deque(*target, task);
-    ++pool.work_seq;
+  }
+  if (reject) {
+    // The queue reference is consumed here, and the task is published as
+    // cancelled so a racing spawn returns a terminal handle instead of an
+    // active task that can never run. Its caller handle keeps it alive.
+    finish_task(task, TaskState::Cancelled, 0, 0);
+    release_task(task);
+    return;
   }
   pool.cv.notify_one();
 }
@@ -677,6 +695,16 @@ void unregister_pending_token(Task* task) {
   Scheduler& sched = scheduler();
   std::lock_guard<std::mutex> lock(sched.token_mutex);
   sched.pending_tokens.erase(task);
+}
+
+// Turns a task whose spawn raced shutdown into an already-terminal cancelled
+// task. The caller still owns the returned handle, owning frames are dropped by
+// the normal finish path, and active/completed accounting stays balanced.
+Task* reject_task(Task* task) {
+  Scheduler& sched = scheduler();
+  sched.active_tasks.fetch_add(1, std::memory_order_relaxed);
+  finish_task(task, TaskState::Cancelled, 0, 0);
+  return task;
 }
 
 // Cancels every pending token that has not reached a terminal state, and marks
@@ -1073,12 +1101,17 @@ void timer_reactor_loop() {
   }
 }
 
-void ensure_scheduler_initialized() {
+// Returns true when the scheduler is running and accepting work. A spawn that
+// races shutdown observes `stopping` and is rejected instead of enqueueing into
+// pools that are being joined.
+bool ensure_scheduler_initialized() {
   Scheduler& sched = scheduler();
-  if (sched.initialized.load(std::memory_order_acquire)) return;
+  if (sched.stopping.load(std::memory_order_acquire)) return false;
+  if (sched.initialized.load(std::memory_order_acquire)) return true;
 
   std::lock_guard<std::mutex> lock(sched.lifecycle_mutex);
-  if (sched.initialized.load(std::memory_order_relaxed)) return;
+  if (sched.stopping.load(std::memory_order_relaxed)) return false;
+  if (sched.initialized.load(std::memory_order_relaxed)) return true;
 
   int64_t cpu_count = sched.configured_cpu_workers;
   if (cpu_count <= 0) {
@@ -1119,11 +1152,16 @@ void ensure_scheduler_initialized() {
                                 pool.deques[static_cast<size_t>(i)].get());
     }
   };
+  // Advance the generation before publishing `initialized` and before the
+  // pools start accepting work: a task created in a previous run carries an
+  // older generation and can never enqueue into these fresh pools.
+  sched.generation.fetch_add(1, std::memory_order_acq_rel);
   start_pool(sched.cpu_pool, cpu_count);
   start_pool(sched.io_pool, io_count);
 
   sched.timer_thread = std::thread(timer_reactor_loop);
   sched.initialized.store(true, std::memory_order_release);
+  return true;
 }
 
 void attach_task_to_current_scope(Task* task) {
@@ -1178,7 +1216,7 @@ bool detach_armed_timer(Task* task, TimeoutState*& timeout_out) {
 }
 
 void* spawn_timer_task(int64_t milliseconds, int64_t payload) {
-  ensure_scheduler_initialized();
+  const bool accepting = ensure_scheduler_initialized();
   if (milliseconds < 0) milliseconds = 0;
 
   Task* task = new Task();
@@ -1188,6 +1226,9 @@ void* spawn_timer_task(int64_t milliseconds, int64_t payload) {
   task->exec_state.store(ExecIdle, std::memory_order_release);
 
   Scheduler& sched = scheduler();
+  if (!accepting) {
+    return static_cast<void*>(reject_task(task));
+  }
   sched.active_tasks.fetch_add(1, std::memory_order_relaxed);
   attach_task_to_current_scope(task);
 
@@ -1207,17 +1248,22 @@ void* spawn_timer_task(int64_t milliseconds, int64_t payload) {
 // Arms a deadline for a timed region. The wheel owns one reference to the
 // region, and the caller owns the suspended task handle the region disarms.
 void* spawn_timeout_timer(int64_t milliseconds, TimeoutState* state) {
-  ensure_scheduler_initialized();
+  const bool accepting = ensure_scheduler_initialized();
   if (milliseconds < 0) milliseconds = 0;
 
   Task* task = new Task();
   task->pool_kind = NRQ_TASK_POOL_IO;
   task->state = TaskState::Suspended;
   task->exec_state.store(ExecIdle, std::memory_order_release);
-  task->timeout_state = state;
-  retain_timeout_state(state);
 
   Scheduler& sched = scheduler();
+  if (!accepting) {
+    // The region still owns its TimeoutState until nrq_timeout_exit; no timer
+    // ref is taken and no wheel entry is created for the rejected deadline.
+    return static_cast<void*>(reject_task(task));
+  }
+  task->timeout_state = state;
+  retain_timeout_state(state);
   sched.active_tasks.fetch_add(1, std::memory_order_relaxed);
   // The timer is an internal deadline owned by the region's TimeoutState, not a
   // child of the region: attaching it to the scope would make the region's own
@@ -1237,7 +1283,7 @@ void* spawn_timeout_timer(int64_t milliseconds, TimeoutState* state) {
 
 // A suspended token with no step: whoever holds the queue entry resolves it.
 void* spawn_pending_task() {
-  ensure_scheduler_initialized();
+  const bool accepting = ensure_scheduler_initialized();
 
   Task* task = new Task();
   task->pool_kind = NRQ_TASK_POOL_CPU;
@@ -1245,6 +1291,14 @@ void* spawn_pending_task() {
   task->exec_state.store(ExecIdle, std::memory_order_release);
 
   Scheduler& sched = scheduler();
+  if (!accepting) {
+    // Preserve the resolver-reference contract of a normal pending token: the
+    // subsystem that would have queued the operation still consumes one ref
+    // through try_resolve/resolve_cancelled.
+    reject_task(task);
+    retain_task(task);
+    return static_cast<void*>(task);
+  }
   sched.active_tasks.fetch_add(1, std::memory_order_relaxed);
   attach_task_to_current_scope(task);
 
@@ -1267,6 +1321,28 @@ void* spawn_pending_task() {
   return static_cast<void*>(task);
 }
 
+// Collects every task still sitting in a pool's queues and clears its queue
+// membership. Caller holds `pool.wait_mutex`; lock order is wait_mutex, deque
+// mutex, task mutex, matching enqueue/pop/priority-change paths.
+void collect_pool_queues_locked(WorkerPool& pool, std::vector<Task*>& out) {
+  auto drain = [&](WorkDeque& deque) {
+    std::lock_guard<std::mutex> lock(deque.mutex);
+    for (int32_t priority = 0; priority < 3; ++priority) {
+      for (Task* task : deque.queues[priority]) {
+        std::lock_guard<std::mutex> task_lock(task->mutex);
+        if (task->queued_in == &deque) {
+          task->queued_in = nullptr;
+          task->queued_priority = -1;
+        }
+        out.push_back(task);
+      }
+      deque.queues[priority].clear();
+    }
+  };
+  for (auto& deque : pool.deques) drain(*deque);
+  drain(pool.inject);
+}
+
 }  // namespace
 
 namespace nirq::runtime {
@@ -1283,6 +1359,10 @@ void shutdown_scheduler(bool wait) noexcept {
     return;
   }
   if (!sched.initialized.load(std::memory_order_relaxed)) return;
+
+  // Reject new spawns from here until the scheduler is fully torn down. Tasks
+  // already created in this generation can still be resumed and drained.
+  sched.stopping.store(true, std::memory_order_release);
 
   auto stop_pool = [](WorkerPool& pool, bool wait) {
     {
@@ -1336,22 +1416,7 @@ void shutdown_scheduler(bool wait) noexcept {
       std::vector<Task*> leftovers;
       {
         std::lock_guard<std::mutex> wait_lock(pool.wait_mutex);
-        auto drain = [&](WorkDeque& deque) {
-          std::lock_guard<std::mutex> lock(deque.mutex);
-          for (int32_t priority = 0; priority < 3; ++priority) {
-            for (Task* task : deque.queues[priority]) {
-              std::lock_guard<std::mutex> task_lock(task->mutex);
-              if (task->queued_in == &deque) {
-                task->queued_in = nullptr;
-                task->queued_priority = -1;
-              }
-              leftovers.push_back(task);
-            }
-            deque.queues[priority].clear();
-          }
-        };
-        for (auto& deque : pool.deques) drain(*deque);
-        drain(pool.inject);
+        collect_pool_queues_locked(pool, leftovers);
       }
       for (Task* leftover : leftovers) {
         finish_task(leftover, TaskState::Cancelled, 0, 0);
@@ -1365,9 +1430,21 @@ void shutdown_scheduler(bool wait) noexcept {
       if (processed == 0) break;
     }
     auto finish_pool = [](WorkerPool& pool) {
-      std::lock_guard<std::mutex> lock(pool.wait_mutex);
-      pool.draining = false;
-      pool.deques.clear();
+      std::vector<Task*> leftovers;
+      {
+        // Clear `draining` and collect any task enqueued after the last loop
+        // iteration under the same lock, so an enqueue either lands in this
+        // batch or sees `stopping && !draining` and cancels itself. No queue
+        // entry is dropped without finishing its task.
+        std::lock_guard<std::mutex> wait_lock(pool.wait_mutex);
+        pool.draining = false;
+        collect_pool_queues_locked(pool, leftovers);
+        pool.deques.clear();
+      }
+      for (Task* leftover : leftovers) {
+        finish_task(leftover, TaskState::Cancelled, 0, 0);
+        release_task(leftover);
+      }
     };
     finish_pool(sched.cpu_pool);
     finish_pool(sched.io_pool);
@@ -1388,7 +1465,11 @@ void shutdown_scheduler(bool wait) noexcept {
 
   sched.active_cpu_workers = 0;
   sched.active_io_workers = 0;
+  // Retire this run's generation before marking the scheduler uninitialized,
+  // then allow a later spawn to start a fresh scheduler.
+  sched.generation.fetch_add(1, std::memory_order_acq_rel);
   sched.initialized.store(false, std::memory_order_release);
+  sched.stopping.store(false, std::memory_order_release);
 }
 
 }  // namespace nirq::runtime
@@ -1469,7 +1550,7 @@ static void* spawn_task(const void* initial_frame, size_t frame_size,
                        nrq_task_frame_drop_fn frame_drop, int32_t pool_kind,
                        int32_t priority = NRQ_TASK_PRIORITY_NORMAL) {
   if (!step_fn) nrq_runtime_fatal("nrq_task_spawn received a null step function");
-  ensure_scheduler_initialized();
+  const bool accepting = ensure_scheduler_initialized();
 
   Task* task = new Task();
   task->pool_kind = (pool_kind == NRQ_TASK_POOL_IO) ? NRQ_TASK_POOL_IO : NRQ_TASK_POOL_CPU;
@@ -1487,6 +1568,14 @@ static void* spawn_task(const void* initial_frame, size_t frame_size,
   }
 
   Scheduler& sched = scheduler();
+  if (!accepting || sched.stopping.load(std::memory_order_acquire)) {
+    // A spawn racing shutdown returns a terminal cancelled handle: the step is
+    // never queued, and the owning frame is dropped by reject_task.
+    return static_cast<void*>(reject_task(task));
+  }
+  // Stamp the run that created this task. `enqueue_task` refuses a task whose
+  // generation no longer matches, so it cannot enter pools from a later run.
+  task->scheduler_generation = sched.generation.load(std::memory_order_acquire);
   sched.active_tasks.fetch_add(1, std::memory_order_relaxed);
   attach_task_to_current_scope(task);
 
@@ -2298,7 +2387,7 @@ int64_t nrq_task_error_code(void* handle) {
 }
 
 void* nrq_scope_enter(void) {
-  ensure_scheduler_initialized();
+  (void)ensure_scheduler_initialized();
   TaskScope* scope = new TaskScope();
   scope->parent = tls_current_scope;
   scope->owning_task = tls_current_task;

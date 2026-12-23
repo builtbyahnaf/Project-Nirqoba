@@ -1218,6 +1218,7 @@ struct DrainArmedTimerFrame {
   std::atomic<bool>* started;
   std::atomic<bool>* go;
   std::atomic<bool>* dropped;
+  std::atomic<int64_t>* timer_status;
   void* timer;
 };
 
@@ -1227,7 +1228,11 @@ int64_t drain_armed_timer_step(void* raw) {
   while (!frame->go->load(std::memory_order_acquire)) {
     std::this_thread::yield();
   }
+  // Shutdown has already begun: the spawn itself is rejected with a terminal
+  // cancelled handle, so awaiting it does not suspend the draining worker.
   frame->timer = nrq_task_sleep(60000);
+  frame->timer_status->store(nrq_task_status(frame->timer),
+                             std::memory_order_release);
   if (nrq_task_suspend_on(frame->timer) != 0) {
     return NRQ_TASK_STEP_SUSPENDED;
   }
@@ -1253,7 +1258,8 @@ TEST(SchedulerTest, ShutdownCancelsTimerArmedDuringWorkerDrain) {
   std::atomic<bool> started{false};
   std::atomic<bool> go{false};
   std::atomic<bool> dropped{false};
-  DrainArmedTimerFrame frame{&started, &go, &dropped, nullptr};
+  std::atomic<int64_t> timer_status{-1};
+  DrainArmedTimerFrame frame{&started, &go, &dropped, &timer_status, nullptr};
   void* handle = nrq_task_spawn_owning(&frame, sizeof(frame),
                                        &drain_armed_timer_step,
                                        &drain_armed_timer_drop,
@@ -1263,17 +1269,19 @@ TEST(SchedulerTest, ShutdownCancelsTimerArmedDuringWorkerDrain) {
     std::this_thread::yield();
   }
   // The shutdown thread blocks joining the busy worker, which keeps the timer
-  // reactor alive until the worker's step has armed its timer and suspended.
+  // reactor alive until the worker's step has attempted to arm its timer.
   std::thread shutdown_thread([] { nrq_scheduler_shutdown(); });
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   go.store(true, std::memory_order_release);
   shutdown_thread.join();
 
-  ASSERT_EQ(nrq_task_status(handle), int64_t{NRQ_TASK_STATUS_CANCELLED});
+  ASSERT_EQ(nrq_task_status(handle), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  ASSERT_EQ(timer_status.load(std::memory_order_acquire),
+            int64_t{NRQ_TASK_STATUS_CANCELLED});
   ASSERT_TRUE(dropped.load(std::memory_order_acquire));
   nrq_task_release(handle);
 
-  // Restart after the drained timer was cancelled and retired.
+  // Restart after the rejected timer was dropped and retired.
   nrq_scheduler_configure(1, 0);
   AddFrame add{20, 22};
   void* check = nrq_task_spawn(&add, sizeof(add), &add_step, NRQ_TASK_POOL_CPU);
@@ -1345,20 +1353,24 @@ struct BlockingTimerDrainFrame {
   std::atomic<bool>* go;
   std::atomic<int64_t>* timer_status;
   std::atomic<int64_t>* awaited;
+  void* timer;
 };
 
 int64_t blocking_timer_drain_step(void* raw) {
   auto* frame = static_cast<BlockingTimerDrainFrame*>(raw);
+  // Arm the far deadline before shutdown starts, so this exercises the path
+  // where the reactor must cancel an already-armed timer while workers drain.
+  frame->timer = nrq_task_sleep(3600000);
   frame->started->store(true, std::memory_order_release);
   while (!frame->go->load(std::memory_order_acquire)) {
     std::this_thread::yield();
   }
-  void* timer = nrq_task_sleep(3600000);
-  const int64_t value = nrq_task_await_sync(timer);
+  const int64_t value = nrq_task_await_sync(frame->timer);
   frame->awaited->store(value, std::memory_order_release);
-  frame->timer_status->store(nrq_task_status(timer),
+  frame->timer_status->store(nrq_task_status(frame->timer),
                              std::memory_order_release);
-  nrq_task_release(timer);
+  nrq_task_release(frame->timer);
+  frame->timer = nullptr;
   nrq_task_set_current_result(value);
   return NRQ_TASK_STEP_COMPLETED;
 }
@@ -1375,7 +1387,7 @@ TEST(SchedulerTest, ShutdownCancelsTimerBlockedOnByDrainingWorker) {
   std::atomic<bool> go{false};
   std::atomic<int64_t> timer_status{-1};
   std::atomic<int64_t> awaited{-1};
-  BlockingTimerDrainFrame frame{&started, &go, &timer_status, &awaited};
+  BlockingTimerDrainFrame frame{&started, &go, &timer_status, &awaited, nullptr};
   void* worker = nrq_task_spawn(&frame, sizeof(frame),
                                 &blocking_timer_drain_step,
                                 NRQ_TASK_POOL_CPU);
@@ -1386,9 +1398,9 @@ TEST(SchedulerTest, ShutdownCancelsTimerBlockedOnByDrainingWorker) {
   while (nrq_debug_scheduler_timer_stopping() == 0) {
     std::this_thread::yield();
   }
-  // The worker arms and synchronously awaits a far-future timer after shutdown
-  // has already started cancelling timers; the reactor stays alive and cancels
-  // the new timer promptly instead of blocking the worker join for an hour.
+  // The worker synchronously awaits its already-armed far-future timer once
+  // shutdown has started cancelling timers; the reactor stays alive and cancels
+  // the timer promptly instead of blocking the worker join for an hour.
   go.store(true, std::memory_order_release);
   shutdown_thread.join();
 
@@ -1407,6 +1419,179 @@ TEST(SchedulerTest, ShutdownCancelsTimerBlockedOnByDrainingWorker) {
   nrq_task_release(check);
   nrq_scheduler_shutdown();
 #endif
+}
+
+namespace {
+
+struct BusyBlockFrame {
+  std::atomic<bool>* started;
+  std::atomic<bool>* release;
+  std::atomic<int64_t>* result;
+};
+
+int64_t busy_block_step(void* raw) {
+  auto* frame = static_cast<BusyBlockFrame*>(raw);
+  frame->started->store(true, std::memory_order_release);
+  while (!frame->release->load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  frame->result->store(9, std::memory_order_release);
+  nrq_task_set_current_result(9);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+struct RejectDropFrame {
+  std::atomic<bool>* dropped;
+};
+
+void reject_drop_frame(void* raw) {
+  auto* frame = static_cast<RejectDropFrame*>(raw);
+  frame->dropped->store(true, std::memory_order_release);
+}
+
+int64_t reject_step(void*) { return NRQ_TASK_STEP_COMPLETED; }
+
+}  // namespace
+
+TEST(SchedulerTest, SpawnDuringShutdownReturnsTerminalCancelledHandles) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+
+  std::atomic<bool> started{false};
+  std::atomic<bool> release{false};
+  std::atomic<int64_t> result{-1};
+  BusyBlockFrame busy{&started, &release, &result};
+  void* worker = nrq_task_spawn(&busy, sizeof(busy), &busy_block_step,
+                                NRQ_TASK_POOL_CPU);
+  ASSERT_NE(worker, nullptr);
+  while (!started.load(std::memory_order_acquire)) std::this_thread::yield();
+  const int64_t active_before = nrq_scheduler_active_task_count();
+  ASSERT_EQ(active_before, int64_t{1});
+
+  std::thread shutdown_thread([] { nrq_scheduler_shutdown(); });
+  bool shutdown_started = false;
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+  while (nrq_debug_scheduler_timer_stopping() == 0) std::this_thread::yield();
+  shutdown_started = true;
+#else
+  for (int i = 0; i < 200; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  shutdown_started = true;
+#endif
+  ASSERT_TRUE(shutdown_started);
+
+  // Owning spawn: the frame is dropped through the normal teardown even though
+  // the step never runs, and the handle is immediately terminal.
+  std::atomic<bool> dropped{false};
+  RejectDropFrame reject{&dropped};
+  void* rejected = nrq_task_spawn_owning(&reject, sizeof(reject), &reject_step,
+                                         &reject_drop_frame,
+                                         NRQ_TASK_POOL_CPU);
+  ASSERT_NE(rejected, nullptr);
+  ASSERT_EQ(nrq_task_status(rejected), int64_t{NRQ_TASK_STATUS_CANCELLED});
+  ASSERT_EQ(nrq_task_await_sync(rejected), int64_t{0});
+  ASSERT_TRUE(dropped.load(std::memory_order_acquire));
+  ASSERT_EQ(nrq_scheduler_active_task_count(), active_before);
+  nrq_task_release(rejected);
+
+  // Timers, pending tokens and timed regions all reject without arming a wheel
+  // entry or leaving an active task behind.
+  void* timer = nrq_task_sleep(60000);
+  ASSERT_EQ(nrq_task_status(timer), int64_t{NRQ_TASK_STATUS_CANCELLED});
+  ASSERT_EQ(nrq_task_await_sync(timer), int64_t{0});
+  ASSERT_EQ(nrq_scheduler_active_task_count(), active_before);
+  nrq_task_release(timer);
+
+  void* token = nrq_task_pending();
+  ASSERT_EQ(nrq_task_status(token), int64_t{NRQ_TASK_STATUS_CANCELLED});
+  nrq_task_resolve_cancelled(token);
+  nrq_task_release(token);
+  ASSERT_EQ(nrq_scheduler_active_task_count(), active_before);
+
+  void* region = nrq_timeout_enter(60000);
+  ASSERT_NE(region, nullptr);
+  ASSERT_EQ(nrq_timeout_exit(region), int32_t{0});
+  ASSERT_EQ(nrq_scheduler_active_task_count(), active_before);
+
+  release.store(true, std::memory_order_release);
+  shutdown_thread.join();
+  ASSERT_EQ(nrq_task_status(worker), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  ASSERT_EQ(result.load(std::memory_order_acquire), int64_t{9});
+  ASSERT_EQ(nrq_scheduler_active_task_count(), int64_t{0});
+  nrq_task_release(worker);
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+  ASSERT_EQ(nrq_debug_scheduler_timer_count(), int64_t{0});
+#endif
+
+  // A spawn after shutdown restarts the scheduler normally.
+  nrq_scheduler_configure(1, 0);
+  AddFrame add{20, 22};
+  void* check = nrq_task_spawn(&add, sizeof(add), &add_step, NRQ_TASK_POOL_CPU);
+  ASSERT_EQ(nrq_task_await_sync(check), int64_t{42});
+  ASSERT_EQ(nrq_task_status(check), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  nrq_task_release(check);
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, ConcurrentSpawnAndShutdownKeepAccountingBalanced) {
+  constexpr int kRounds = 10;
+  constexpr int kProducers = 3;
+  constexpr int kTasksPerProducer = 100;
+  for (int round = 0; round < kRounds; ++round) {
+    nrq_scheduler_shutdown();
+    nrq_scheduler_configure(2, 1);
+
+    std::atomic<int> ready{0};
+    std::atomic<bool> go{false};
+    std::vector<std::vector<void*>> per_producer(kProducers);
+    std::vector<std::thread> producers;
+    producers.reserve(kProducers);
+    for (int t = 0; t < kProducers; ++t) {
+      producers.emplace_back([&, t] {
+        ready.fetch_add(1, std::memory_order_release);
+        while (!go.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+        per_producer[t].reserve(kTasksPerProducer);
+        for (int i = 0; i < kTasksPerProducer; ++i) {
+          AddFrame frame{static_cast<int64_t>(t * 1000 + i), 1};
+          void* handle = nrq_task_spawn(&frame, sizeof(frame), &add_step,
+                                        NRQ_TASK_POOL_CPU);
+          if (handle != nullptr) per_producer[t].push_back(handle);
+        }
+      });
+    }
+    while (ready.load(std::memory_order_acquire) < kProducers) {
+      std::this_thread::yield();
+    }
+    std::thread shutdown_thread([] { nrq_scheduler_shutdown(); });
+    go.store(true, std::memory_order_release);
+
+    for (std::thread& producer : producers) producer.join();
+    shutdown_thread.join();
+
+    // Handles are either terminal (rejected or cancelled during the drain),
+    // completed before shutdown, or completed in a restarted scheduler if a
+    // spawn raced past shutdown. Every one must settle without leaking refs.
+    std::size_t total = 0;
+    for (auto& handles : per_producer) {
+      total += handles.size();
+      for (void* handle : handles) {
+        nrq_task_await_sync(handle);
+        const int64_t status = nrq_task_status(handle);
+        ASSERT_TRUE(status == NRQ_TASK_STATUS_COMPLETED ||
+                    status == NRQ_TASK_STATUS_CANCELLED);
+        nrq_task_release(handle);
+      }
+    }
+    ASSERT_EQ(total, std::size_t{kProducers * kTasksPerProducer});
+
+    // If a late spawn restarted the scheduler, a final shutdown retires it;
+    // either way no task may remain active.
+    nrq_scheduler_shutdown();
+    ASSERT_EQ(nrq_scheduler_active_task_count(), int64_t{0});
+  }
 }
 
 TEST(SchedulerTest, ShutdownCancelsPendingTokenAwaitedByWorker) {

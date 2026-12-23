@@ -221,6 +221,14 @@ both.
   join. A token created by a step while shutdown is draining is cancelled on
   creation; its resolver reference stays with the subsystem that queued it so
   the later resolve/abort consumes it safely.
+- **Spawns during shutdown.** Once shutdown starts, a concurrent spawn of a
+  task, timer, timed region or pending token is rejected with an already
+  terminal cancelled handle (the normal resolver reference is still retained
+  for a rejected pending token, and an owning task frame is dropped through its
+  teardown hook). No queue entry, timer-wheel entry or active task is left
+  behind. Tasks and resumptions created in the retiring run carry a scheduler
+  generation and cannot enqueue into a later restart; a spawn after shutdown
+  completes starts a fresh scheduler generation normally.
 - **Task groups (`group.*`).** `group.create`, `group.add(group, task)`,
   `group.wait`, `group.cancel`, `group.count`, `group.destroy`. A group is a
   join point over a dynamic set of tasks: it keeps each added active task
@@ -264,13 +272,13 @@ At normal program return, `nrq_runtime_shutdown` runs these steps in order:
    `future.wait`/`future.get`; a woken waiter on a destroyed future is fatal.
 3. `release_mutex_resources(true)` - retires sync handles and wakes threads
    parked in sync waits.
-4. `shutdown_scheduler(true)` - cancels unresolved pending tokens first, tells
-   the timer reactor to cancel existing and newly armed timers promptly while
+4. `shutdown_scheduler(true)` - rejects new spawns, cancels unresolved pending
+   tokens, tells the timer reactor to cancel existing timers promptly while
    keeping the reactor alive, stops and joins both worker pools (so a draining
-   step can still arm and synchronously await a timer and have it cancelled
-   instead of waiting out its deadline), then retires the timer reactor,
-   cancels/drains any unexecuted queued tasks so frames leak nothing, and resets
-   scheduler state.
+   step that synchronously awaits an already-armed deadline has it cancelled
+   instead of waiting it out), then retires the timer reactor, cancels/drains
+   any unexecuted queued tasks so frames leak nothing, retires the scheduler
+   generation, and resets scheduler state.
 5. `release_thread_resources(true)` - retires remaining thread handles and
    joins still-joinable threads so no user thread outlives the runtime it may
    allocate from. A thread that is itself shutting the runtime down is detached
