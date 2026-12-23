@@ -895,6 +895,9 @@ public result.Result<list.List<uint8>, int> function inflate_with_limit(
     if (error != 0) {
         return result.err(error);
     }
+    if (consumed != (*input).len) {
+        return result.err(ERR_MALFORMED);
+    }
     return result.ok(out);
 }
 
