@@ -29,6 +29,8 @@ int32_t nrq_cancel_token_wait(void* token, int64_t timeout_ms);
 // registered callback that did not run yet.
 void nrq_cancel_token_on_cancel(void* token, void (*callback)(void* context),
                                 void* context);
+// Waits for callbacks running on other threads before returning. A callback may
+// destroy the token on its own thread without deadlocking.
 void nrq_cancel_token_destroy(void* token);
 int64_t nrq_cancel_token_live_count(void);
 

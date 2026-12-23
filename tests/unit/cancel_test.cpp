@@ -123,6 +123,73 @@ TEST(CancelTest, TimedWaitExpiresAndCancelAfterWaitIsIdempotentCheck) {
 }
 
 namespace {
+struct BlockingCallbackContext {
+  std::atomic<bool> started{false};
+  std::atomic<bool> release{false};
+  std::atomic<bool> finished{false};
+};
+
+void blocking_callback(void* context) {
+  auto* state = static_cast<BlockingCallbackContext*>(context);
+  state->started.store(true, std::memory_order_release);
+  while (!state->release.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  state->finished.store(true, std::memory_order_release);
+}
+}  // namespace
+
+TEST(CancelTest, DestroyWaitsForInFlightCallback) {
+  const int64_t baseline = nrq_cancel_token_live_count();
+  void* token = nrq_cancel_token_create();
+  ASSERT_NE(token, nullptr);
+  BlockingCallbackContext state;
+  nrq_cancel_token_on_cancel(token, &blocking_callback, &state);
+  std::thread canceller([&] { nrq_cancel_token_cancel(token); });
+  while (!state.started.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  std::atomic<bool> destroyed{false};
+  std::thread destroyer([&] {
+    nrq_cancel_token_destroy(token);
+    destroyed.store(true, std::memory_order_release);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  ASSERT_TRUE(!destroyed.load(std::memory_order_acquire));
+  state.release.store(true, std::memory_order_release);
+  canceller.join();
+  destroyer.join();
+  ASSERT_TRUE(state.finished.load(std::memory_order_acquire));
+  ASSERT_TRUE(destroyed.load(std::memory_order_acquire));
+  ASSERT_EQ(nrq_cancel_token_live_count(), baseline);
+}
+
+TEST(CancelTest, DestroyAfterCancellationWaitsForImmediateCallback) {
+  void* token = nrq_cancel_token_create();
+  ASSERT_NE(token, nullptr);
+  ASSERT_EQ(nrq_cancel_token_cancel(token), int32_t{1});
+  BlockingCallbackContext state;
+  std::thread registrar([&] {
+    nrq_cancel_token_on_cancel(token, &blocking_callback, &state);
+  });
+  while (!state.started.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  std::atomic<bool> destroyed{false};
+  std::thread destroyer([&] {
+    nrq_cancel_token_destroy(token);
+    destroyed.store(true, std::memory_order_release);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  ASSERT_TRUE(!destroyed.load(std::memory_order_acquire));
+  state.release.store(true, std::memory_order_release);
+  registrar.join();
+  destroyer.join();
+  ASSERT_TRUE(state.finished.load(std::memory_order_acquire));
+  ASSERT_TRUE(destroyed.load(std::memory_order_acquire));
+}
+
+namespace {
 std::atomic<int> g_reentrant_destroys{0};
 
 void destroy_own_token(void* context) {

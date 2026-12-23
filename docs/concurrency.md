@@ -166,8 +166,9 @@ returns `true` only for the call that performed the cancellation),
 `cancel.on_cancel` registers a callback that runs once on the cancelling thread,
 or immediately on the calling thread when the token is already cancelled; it
 replaces a previous callback that has not run yet. Destroying the token drops
-any callback that has not fired. Token waiters are woken on a condition
-variable, never by polling.
+any callback that has not fired and waits for callbacks already running on
+other threads to finish; a callback may still destroy its own token without
+deadlocking. Token waiters are woken on a condition variable, never by polling.
 
 Cancellation tokens are independent of coroutine task cancellation
 (`task.cancel`, task scopes, `task.is_cancelled`); a program can use either or

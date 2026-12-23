@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -26,6 +27,10 @@ struct CancelResource {
   bool closing = false;
   Callback callback = nullptr;
   void* context = nullptr;
+  // Threads currently executing a callback for this token. `destroy` waits for
+  // every callback except one running on the calling thread, so a callback may
+  // still destroy its own token without deadlocking.
+  std::vector<std::thread::id> active_callbacks;
 };
 
 std::mutex registry_mutex;
@@ -51,6 +56,29 @@ std::shared_ptr<CancelResource> find_token(void* handle, const char* who) {
   if (index >= slots.size() || generations[index] != generation || !slots[index])
     nrq_runtime_fatal(who);
   return slots[index];
+}
+
+void begin_callback_locked(CancelResource& resource) {
+  resource.active_callbacks.push_back(std::this_thread::get_id());
+}
+
+void run_tracked_callback(CancelResource& resource, Callback callback,
+                          void* context) {
+  callback(context);
+  bool wake_destroy = false;
+  {
+    std::lock_guard<std::mutex> lock(resource.state);
+    const auto self = std::this_thread::get_id();
+    for (auto it = resource.active_callbacks.begin();
+         it != resource.active_callbacks.end(); ++it) {
+      if (*it == self) {
+        resource.active_callbacks.erase(it);
+        break;
+      }
+    }
+    wake_destroy = resource.closing;
+  }
+  if (wake_destroy) resource.cv.notify_all();
 }
 
 Clock::time_point deadline_from(int64_t milliseconds) {
@@ -118,6 +146,7 @@ int32_t nrq_cancel_token_cancel(void* handle) {
   auto resource = find_token(handle, "cancel.cancel received an invalid or destroyed token");
   Callback callback = nullptr;
   void* context = nullptr;
+  bool run_callback = false;
   {
     std::lock_guard<std::mutex> lock(resource->state);
     if (resource->closing) nrq_runtime_fatal("cancel.cancel received a destroyed token");
@@ -127,9 +156,13 @@ int32_t nrq_cancel_token_cancel(void* handle) {
     context = resource->context;
     resource->callback = nullptr;
     resource->context = nullptr;
+    if (callback != nullptr) {
+      begin_callback_locked(*resource);
+      run_callback = true;
+    }
   }
   resource->cv.notify_all();
-  if (callback != nullptr) callback(context);
+  if (run_callback) run_tracked_callback(*resource, callback, context);
   return 1;
 }
 
@@ -163,24 +196,35 @@ void nrq_cancel_token_on_cancel(void* handle, void (*callback)(void* context),
     std::lock_guard<std::mutex> lock(resource->state);
     if (resource->closing) nrq_runtime_fatal("cancel.on_cancel received a destroyed token");
     if (resource->cancelled) {
+      begin_callback_locked(*resource);
       run_now = true;
     } else {
       resource->callback = callback;
       resource->context = context;
     }
   }
-  if (run_now) callback(context);
+  if (run_now) run_tracked_callback(*resource, callback, context);
 }
 
 void nrq_cancel_token_destroy(void* handle) {
   if (!handle) return;
   auto resource = find_token(handle, "cancel.destroy received an invalid or destroyed token");
   {
-    std::lock_guard<std::mutex> lock(resource->state);
+    std::unique_lock<std::mutex> lock(resource->state);
     if (resource->closing) nrq_runtime_fatal("cancel.destroy received a destroyed token");
     resource->closing = true;
     resource->callback = nullptr;
     resource->context = nullptr;
+    const auto self = std::this_thread::get_id();
+    // Wait for callbacks on other threads before returning. A callback running
+    // on this thread is not waited on, preserving the documented ability for a
+    // callback to destroy the token being cancelled.
+    resource->cv.wait(lock, [&] {
+      for (const auto& id : resource->active_callbacks) {
+        if (id != self) return false;
+      }
+      return true;
+    });
   }
   // Wake waiters so a thread parked in cancel.wait reports the destroyed token
   // instead of sleeping until its timeout (or forever). The resource stays alive
