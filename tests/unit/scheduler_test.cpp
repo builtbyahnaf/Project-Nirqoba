@@ -420,6 +420,133 @@ TEST(SchedulerTest, WaitAllResumesOnlyAfterEveryHandleResolves) {
   nrq_scheduler_shutdown();
 }
 
+namespace {
+
+struct RegisteredWaitFrame {
+  void* handles[2];
+  int32_t any_mode;
+  std::atomic<bool>* entered;
+  std::atomic<int64_t>* observed_index;
+  int64_t state;
+};
+
+int64_t registered_wait_step(void* raw) {
+  auto* frame = static_cast<RegisteredWaitFrame*>(raw);
+  if (frame->state == 0) {
+    const int32_t suspended = frame->any_mode != 0
+                                  ? nrq_task_suspend_any(frame->handles, 2)
+                                  : nrq_task_suspend_all(frame->handles, 2);
+    frame->entered->store(true, std::memory_order_release);
+    if (suspended != 0) {
+      frame->state = 1;
+      return nrq_task_poll_step_status();
+    }
+    frame->state = 1;
+  }
+  frame->observed_index->store(nrq_task_wait_index(), std::memory_order_release);
+  nrq_task_set_current_result(1);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+void wait_for_entered(const std::atomic<bool>& entered) {
+  while (!entered.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+}
+
+}  // namespace
+
+TEST(SchedulerTest, WaitAllDropsHandleReleasedBeforeItResolves) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 1);
+
+  void* first = nrq_task_pending();
+  void* second = nrq_task_pending();
+  std::atomic<bool> entered{false};
+  std::atomic<int64_t> observed{-99};
+  RegisteredWaitFrame frame{{first, second}, 0, &entered, &observed, 0};
+  void* waiter = nrq_task_spawn(&frame, sizeof(frame), &registered_wait_step,
+                                NRQ_TASK_POOL_CPU);
+  wait_for_entered(entered);
+
+  // Release the first handle before it resolves: it is dropped from the
+  // wait-all, and its later resolution must not satisfy the waiter.
+  nrq_task_release(first);
+  nrq_task_try_resolve(first, 3);
+  ASSERT_EQ(nrq_task_status(waiter), int64_t{NRQ_TASK_STATUS_ACTIVE});
+
+  nrq_task_try_resolve(second, 4);
+  ASSERT_EQ(nrq_task_await_sync(waiter), int64_t{1});
+  ASSERT_EQ(nrq_task_status(waiter), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  ASSERT_EQ(observed.load(std::memory_order_acquire), int64_t{-1});
+
+  nrq_task_release(waiter);
+  nrq_task_release(second);
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, WaitAnyDropsHandleReleasedBeforeItResolves) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 1);
+
+  void* first = nrq_task_pending();
+  void* second = nrq_task_pending();
+  std::atomic<bool> entered{false};
+  std::atomic<int64_t> observed{-99};
+  RegisteredWaitFrame frame{{first, second}, 1, &entered, &observed, 0};
+  void* waiter = nrq_task_spawn(&frame, sizeof(frame), &registered_wait_step,
+                                NRQ_TASK_POOL_CPU);
+  wait_for_entered(entered);
+
+  // The first handle was released before it resolved, so its later resolution
+  // must be ignored. The second handle is the only eligible winner.
+  nrq_task_release(first);
+  nrq_task_try_resolve(first, 7);
+  nrq_task_try_resolve(second, 9);
+  ASSERT_EQ(nrq_task_await_sync(waiter), int64_t{1});
+  ASSERT_EQ(nrq_task_status(waiter), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  ASSERT_EQ(observed.load(std::memory_order_acquire), int64_t{1});
+
+  nrq_task_release(waiter);
+  nrq_task_release(second);
+  nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, WaitAnyReleasingEveryHandleWakesTheWaiter) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 1);
+
+  void* first = nrq_task_pending();
+  void* second = nrq_task_pending();
+  std::atomic<bool> entered{false};
+  std::atomic<int64_t> observed{-99};
+  RegisteredWaitFrame frame{{first, second}, 1, &entered, &observed, 0};
+  void* waiter = nrq_task_spawn(&frame, sizeof(frame), &registered_wait_step,
+                                NRQ_TASK_POOL_CPU);
+  wait_for_entered(entered);
+
+  nrq_task_release(first);
+  nrq_task_release(second);
+  bool finished = false;
+  for (int attempt = 0; attempt < 2000; ++attempt) {
+    if (nrq_task_status(waiter) != NRQ_TASK_STATUS_ACTIVE) {
+      finished = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_TRUE(finished);
+  ASSERT_EQ(nrq_task_status(waiter), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  ASSERT_EQ(observed.load(std::memory_order_acquire), int64_t{-1});
+
+  // The resolver references can still be consumed after the handles were
+  // released; they must find no waiters left to wake.
+  nrq_task_try_resolve(first, 1);
+  nrq_task_try_resolve(second, 2);
+  nrq_task_release(waiter);
+  nrq_scheduler_shutdown();
+}
+
 int64_t multi_wait_fixed_step(void* raw) {
   auto* frame = static_cast<MultiWaitFrame*>(raw);
   if (frame->state == 0) {

@@ -304,17 +304,25 @@ void retain_task(Task* task) {
   task->refs.fetch_add(1, std::memory_order_relaxed);
 }
 
+void enqueue_task(Task* task);
+void schedule_resume(Task* task);
+void drop_wait_group_handle(WaitGroup* group, Task* handle);
+bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
+                 int64_t error_code);
+
 void release_task(Task* task) {
   if (!task) return;
   if (task->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
     // A handle released without ever resolving cannot wake the waits registered
     // on it, so their registrations are dropped here rather than leaked.
+    std::vector<Task*> waiters;
     std::vector<WaitGroup*> groups;
     std::vector<TaskGroup*> task_groups;
     void* frame = nullptr;
     nrq_task_frame_drop_fn frame_drop = nullptr;
     {
       std::lock_guard<std::mutex> lock(task->mutex);
+      waiters.swap(task->waiters);
       groups.swap(task->group_waiters);
       task_groups.swap(task->group_watchers);
       frame = task->frame;
@@ -330,7 +338,18 @@ void release_task(Task* task) {
       if (frame_drop) frame_drop(frame);
       std::free(frame);
     }
-    for (WaitGroup* group : groups) release_wait_group(group);
+    // A destroyed unresolved target can never satisfy a single-handle wait.
+    // Wake those waiters as cancelled before dropping their registration refs,
+    // otherwise both the waiter and its suspended coroutine are stranded.
+    for (Task* waiter : waiters) {
+      waiter->cancel_requested.store(true, std::memory_order_release);
+      schedule_resume(waiter);
+      release_task(waiter);
+    }
+    // Each registration consumes its group reference, removes the target from
+    // the group's handle list, and may satisfy a wait-all whose last live
+    // handle was just released.
+    for (WaitGroup* group : groups) drop_wait_group_handle(group, task);
     // The task is being destroyed, so any group still watching it only has its
     // bookkeeping dropped; no task reference is released here.
     for (TaskGroup* group : task_groups) notify_task_group(group, task, false);
@@ -338,11 +357,6 @@ void release_task(Task* task) {
     delete task;
   }
 }
-
-void enqueue_task(Task* task);
-void schedule_resume(Task* task);
-bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
-                 int64_t error_code);
 void cancel_scope_tree(TaskScope* scope, int64_t error_code);
 
 bool scope_is_cancelled(TaskScope* scope) {
@@ -496,18 +510,80 @@ void schedule_resume(Task* task) {
   }
 }
 
-// Removes a group's registration from a handle that has not completed yet, so
-// a wait already satisfied elsewhere cannot resume its task a second time.
-bool detach_wait_group(WaitGroup* group, Task* handle) {
+// Removes one registration from a handle that has not completed yet, so a wait
+// already satisfied elsewhere cannot resume its task a second time. The group
+// mutex is held across the handle lock: a handle release that reached zero
+// references waits for the group mutex before its final drop, so the Task
+// cannot be deleted while this lock is taken. No path takes a handle mutex and
+// then the group mutex.
+bool detach_wait_group_locked(WaitGroup* group, Task* handle) {
   std::lock_guard<std::mutex> lock(handle->mutex);
   auto& list = handle->group_waiters;
   for (auto it = list.begin(); it != list.end(); ++it) {
     if (*it == group) {
       list.erase(it);
+      for (std::size_t i = 0; i < group->handles.size(); ++i) {
+        if (group->handles[i] == handle) {
+          group->handles[i] = nullptr;
+          break;
+        }
+      }
+      group->remaining.fetch_sub(1, std::memory_order_acq_rel);
       return true;
     }
   }
   return false;
+}
+
+bool detach_wait_group(WaitGroup* group, Task* handle) {
+  if (group == nullptr || handle == nullptr) return false;
+  std::lock_guard<std::mutex> lock(group->mutex);
+  return detach_wait_group_locked(group, handle);
+}
+
+// Drops this handle from the group entry's active list, decrements the live
+// registration count, and fires the wait when no live handle remains. Called
+// once per registration in `handle->group_waiters` when the handle is released
+// before resolving (or destroyed unfinished).
+void drop_wait_group_handle(WaitGroup* group, Task* handle) {
+  Task* resume = nullptr;
+  bool fired_now = false;
+  int64_t winner = -1;
+  {
+    std::lock_guard<std::mutex> lock(group->mutex);
+    bool removed = false;
+    for (std::size_t i = 0; i < group->handles.size(); ++i) {
+      if (group->handles[i] == handle) {
+        group->handles[i] = nullptr;
+        removed = true;
+        break;
+      }
+    }
+    int64_t previous = 0;
+    if (removed) {
+      previous = group->remaining.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    if (removed && !group->fired && previous == 1) {
+      // The drop-bias already happened: no live handle remains. For wait-any
+      // no handle can ever win, so wake with index -1 instead of hanging.
+      group->fired = true;
+      fired_now = true;
+      if (group->any_mode != 0) {
+        group->winner_index = -1;
+        winner = -1;
+      }
+      resume = group->waiter;
+      group->waiter = nullptr;
+      if (resume != nullptr && group->any_mode != 0) {
+        resume->wait_index.store(winner, std::memory_order_relaxed);
+      }
+    }
+  }
+  if (fired_now && resume != nullptr) {
+    schedule_resume(resume);
+    release_task(resume);
+  }
+  release_wait_group(group);
 }
 
 // Called once per handle registration when that handle reaches a terminal state.
@@ -516,40 +592,52 @@ bool detach_wait_group(WaitGroup* group, Task* handle) {
 void notify_wait_group(WaitGroup* group, Task* source) {
   Task* resume = nullptr;
   bool detach = false;
+  int64_t detached = 0;
   {
     std::lock_guard<std::mutex> lock(group->mutex);
+    std::size_t matched = group->handles.size();
+    for (std::size_t i = 0; i < group->handles.size(); ++i) {
+      if (group->handles[i] == source) {
+        group->handles[i] = nullptr;
+        matched = i;
+        break;
+      }
+    }
+    bool consumed = matched != group->handles.size();
+    int64_t previous = 0;
+    if (consumed) {
+      previous = group->remaining.fetch_sub(1, std::memory_order_acq_rel);
+    }
     if (!group->fired) {
       if (group->any_mode != 0) {
-        group->fired = true;
-        resume = group->waiter;
-        group->waiter = nullptr;
-        detach = true;
-        for (std::size_t i = 0; i < group->handles.size(); ++i) {
-          if (group->handles[i] == source) {
-            // Report the argument position, not the position in the
-            // null-handle-free list: `task.select` names its winner by the
-            // handle the source program wrote there.
-            group->winner_index = group->handle_indices[i];
-            break;
+        if (consumed) {
+          group->fired = true;
+          resume = group->waiter;
+          group->waiter = nullptr;
+          detach = true;
+          // Report the argument position, not the position in the
+          // null-handle-free list: `task.select` names its winner by the
+          // handle the source program wrote there.
+          group->winner_index = group->handle_indices[matched];
+          if (resume != nullptr) {
+            resume->wait_index.store(group->winner_index,
+                                     std::memory_order_relaxed);
           }
         }
-        if (resume != nullptr) {
-          resume->wait_index.store(group->winner_index,
-                                   std::memory_order_relaxed);
-        }
-      } else if (group->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+      } else if (consumed && previous == 1) {
         group->fired = true;
         resume = group->waiter;
         group->waiter = nullptr;
       }
     }
-  }
-  if (detach) {
-    for (Task* handle : group->handles) {
-      if (handle == source) continue;
-      if (detach_wait_group(group, handle)) release_wait_group(group);
+    if (detach) {
+      for (Task* handle : group->handles) {
+        if (handle == nullptr || handle == source) continue;
+        if (detach_wait_group_locked(group, handle)) ++detached;
+      }
     }
   }
+  for (int64_t i = 0; i < detached; ++i) release_wait_group(group);
   if (resume) {
     schedule_resume(resume);
     release_task(resume);
@@ -1295,7 +1383,19 @@ void* nrq_task_spawn_priority(const void* initial_frame, size_t frame_size,
 }
 
 void nrq_task_release(void* handle) {
-  release_task(static_cast<Task*>(handle));
+  Task* task = static_cast<Task*>(handle);
+  if (!task) return;
+  // Releasing a handle drops it from every multi-wait it registered on, even
+  // when an internal owner (resolver, timer wheel, scope) keeps the Task alive
+  // long enough for a later resolution. Swap under the task lock so a racing
+  // completion or wait-any detach cannot double-consume the registrations.
+  std::vector<WaitGroup*> groups;
+  {
+    std::lock_guard<std::mutex> lock(task->mutex);
+    groups.swap(task->group_waiters);
+  }
+  for (WaitGroup* group : groups) drop_wait_group_handle(group, task);
+  release_task(task);
 }
 
 int32_t nrq_task_set_priority(void* handle, int32_t priority) {
@@ -1700,15 +1800,23 @@ int32_t suspend_many(void** raw_handles, int64_t count, int32_t any_mode) {
     current->wait_index.store(-1, std::memory_order_relaxed);
   }
 
-  // Drop the registration bias. A wait-all whose handles all finished while the
-  // loop was running is satisfied now and must not park.
-  if (any_mode == 0 &&
-      group->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+  // Drop the registration bias. A wait whose handles all finished, or were all
+  // released before resolving, while the loop was running is satisfied now and
+  // must not park.
+  if (group->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    int64_t winner = -1;
     {
       std::lock_guard<std::mutex> lock(group->mutex);
-      group->fired = true;
+      if (!group->fired) {
+        group->fired = true;
+        if (any_mode != 0) group->winner_index = -1;
+      }
+      winner = group->winner_index;
     }
     release_wait_group(group);
+    if (any_mode != 0 && current != nullptr) {
+      current->wait_index.store(winner, std::memory_order_relaxed);
+    }
     return 0;
   }
 

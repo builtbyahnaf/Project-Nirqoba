@@ -202,6 +202,16 @@ both.
   or suspended task it takes effect on the next enqueue. An out-of-range value
   is a fatal error. `task.set_current_priority` sets the executing coroutine's
   priority and returns the previous one (`1` outside a coroutine).
+- **Releasing a handle before it resolves.** `task.join`/`task.select` and the
+  raw `nrq_task_suspend_all`/`nrq_task_suspend_any` waiters drop a handle from
+  the wait as soon as the handle is released, even if an internal owner (such
+  as a pending-token resolver or the timer wheel) keeps the task alive for a
+  later resolution. A wait-all resumes after the remaining live handles resolve
+  or are released; a wait-any resumes only on a live handle's terminal state.
+  If every handle of a wait-any is released, the waiter resumes with
+  `task.wait_index()` `-1` instead of parking forever. A destroyed unresolved
+  task also wakes any single-handle waiters as cancelled before dropping their
+  registration references.
 - **Task groups (`group.*`).** `group.create`, `group.add(group, task)`,
   `group.wait`, `group.cancel`, `group.count`, `group.destroy`. A group is a
   join point over a dynamic set of tasks: it keeps each added active task
