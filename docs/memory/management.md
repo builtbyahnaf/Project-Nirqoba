@@ -367,7 +367,10 @@ mask. Field assignment initializes the field and clears that path (and its
 descendants); reading a field before it is initialized is NRQ3033. Destruction runs
 the normal recursive `aggregate.owned_drop`, which releases only fields holding a
 non-null owner: uninitialized fields are null because the slot was zeroed, so they are
-skipped by the runtime without extra checks. Ordinary fully initialized aggregates are
+skipped by the runtime without extra checks. Fields of user-`Drop` struct type carry a
+per-field liveness guard that starts false for `uninit`, so an untouched field does not
+run `Drop` on zeroed storage; assigning a field arms its guard and moving it disarms
+the old value. Ordinary fully initialized aggregates are
 unaffected and carry no additional state.
 
 ## Partial-initialization guards (0.397-beta)
