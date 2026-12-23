@@ -96,8 +96,8 @@ int function main() {
         }
         case Result.Err(int code): { print(false); }
     }
-    // Initial output capacity is clamped by the output limit and input size;
-    // trailing bytes after a complete stream must not drive allocation.
+    // Trailing bytes after a complete stream are malformed input; bounded
+    // initial output capacity still applies to the valid stream itself.
     let result.Result<list.List<uint8>, int> empty_loaded =
         fs.read_bytes("empty_deflate.bin");
     switch (empty_loaded) {
@@ -118,13 +118,15 @@ int function main() {
                 compression.inflate_with_limit(&padded, 2147483647);
             switch (clamped) {
                 case Result.Ok(list.List<uint8> got): {
-                    print(list.list_len<uint8>(&got) == 0 &&
-                          list.list_capacity<uint8>(&got) <= 65536);
+                    print(false);
                 }
-                case Result.Err(int code): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_MALFORMED);
+                }
             }
+            var list.List<uint8> valid_empty = empty_data;
             let result.Result<list.List<uint8>, int> zero_limit =
-                compression.inflate_with_limit(&padded, 0);
+                compression.inflate_with_limit(&valid_empty, 0);
             switch (zero_limit) {
                 case Result.Ok(list.List<uint8> got): {
                     print(list.list_len<uint8>(&got) == 0 &&
@@ -154,6 +156,21 @@ int function main() {
                 case Result.Ok(list.List<uint8> got): { print(false); }
                 case Result.Err(int code): {
                     print(code == compression.ERR_LIMIT);
+                }
+            }
+            var list.List<uint8> trailing = list.list_new<uint8>(fixed_payload.len + 1);
+            var int ti = 0;
+            while (ti < fixed_payload.len) {
+                list.list_push<uint8>(&trailing, list.list_get<uint8>(&fixed_payload, ti));
+                ti = ti + 1;
+            }
+            list.list_push<uint8>(&trailing, 0 as uint8);
+            let result.Result<list.List<uint8>, int> trailing_out =
+                compression.inflate(&trailing);
+            switch (trailing_out) {
+                case Result.Ok(list.List<uint8> got): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_MALFORMED);
                 }
             }
         }
