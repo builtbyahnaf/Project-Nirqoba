@@ -119,6 +119,100 @@ TEST(AtomicTest, LockFreeQueriesAndFences) {
   nrq_atomic_fence(NRQ_ATOMIC_SEQ_CST);
 }
 
+TEST(AtomicTest, RejectsZeroWidth) {
+  uint64_t value = 0;
+  EXPECT_FATAL(nrq_atomic_load(&value, 0, NRQ_ATOMIC_RELAXED));
+}
+
+TEST(AtomicTest, RejectsNonPowerOfTwoWidths) {
+  uint64_t value = 0;
+  EXPECT_FATAL(nrq_atomic_store(&value, 3, 1, NRQ_ATOMIC_RELAXED));
+  EXPECT_FATAL(nrq_atomic_exchange(&value, 5, 1, NRQ_ATOMIC_RELAXED));
+  EXPECT_FATAL(nrq_atomic_fetch_add(&value, 16, 1, NRQ_ATOMIC_RELAXED));
+  EXPECT_FATAL(nrq_atomic_compare_exchange(&value, 6, 0, 1,
+                                           NRQ_ATOMIC_SEQ_CST,
+                                           NRQ_ATOMIC_RELAXED));
+}
+
+TEST(AtomicTest, RejectsNullAndMisalignedAddresses) {
+  EXPECT_FATAL(nrq_atomic_load(nullptr, 4, NRQ_ATOMIC_RELAXED));
+  alignas(8) uint8_t storage[16] = {};
+  EXPECT_FATAL(nrq_atomic_load(storage + 1, 2, NRQ_ATOMIC_RELAXED));
+  EXPECT_FATAL(nrq_atomic_store(storage + 2, 4, 1, NRQ_ATOMIC_RELAXED));
+  EXPECT_FATAL(nrq_atomic_exchange(storage + 4, 8, 1, NRQ_ATOMIC_RELAXED));
+  EXPECT_FATAL(nrq_atomic_fetch_or(storage + 1, 2, 1, NRQ_ATOMIC_RELAXED));
+  EXPECT_FATAL(nrq_atomic_compare_exchange(storage + 2, 4, 0, 1,
+                                           NRQ_ATOMIC_SEQ_CST,
+                                           NRQ_ATOMIC_RELAXED));
+}
+
+TEST(AtomicTest, RejectsLoadOrderingsThatStore) {
+  uint32_t value = 0;
+  EXPECT_FATAL(nrq_atomic_load(&value, 4, NRQ_ATOMIC_RELEASE));
+  EXPECT_FATAL(nrq_atomic_load(&value, 4, NRQ_ATOMIC_ACQ_REL));
+}
+
+TEST(AtomicTest, RejectsStoreOrderingsThatLoad) {
+  uint32_t value = 0;
+  EXPECT_FATAL(nrq_atomic_store(&value, 4, 1, NRQ_ATOMIC_CONSUME));
+  EXPECT_FATAL(nrq_atomic_store(&value, 4, 1, NRQ_ATOMIC_ACQUIRE));
+  EXPECT_FATAL(nrq_atomic_store(&value, 4, 1, NRQ_ATOMIC_ACQ_REL));
+}
+
+TEST(AtomicTest, RejectsUnknownMemoryOrderings) {
+  uint32_t value = 0;
+  EXPECT_FATAL(nrq_atomic_load(&value, 4, -1));
+  EXPECT_FATAL(nrq_atomic_store(&value, 4, 1, 6));
+  EXPECT_FATAL(nrq_atomic_exchange(&value, 4, 1, 7));
+  EXPECT_FATAL(nrq_atomic_fetch_xor(&value, 4, 1, 100));
+  nrq_atomic_fence(NRQ_ATOMIC_SEQ_CST);
+  EXPECT_FATAL(nrq_atomic_fence(NRQ_ATOMIC_CONSUME));
+  EXPECT_FATAL(nrq_atomic_fence(9));
+}
+
+TEST(AtomicTest, RejectsInvalidCompareExchangeFailureOrderings) {
+  uint32_t value = 5;
+  // Failure ordering can never ask to store.
+  EXPECT_FATAL(nrq_atomic_compare_exchange(&value, 4, 5, 9,
+                                           NRQ_ATOMIC_SEQ_CST,
+                                           NRQ_ATOMIC_RELEASE));
+  EXPECT_FATAL(nrq_atomic_compare_exchange(&value, 4, 5, 9,
+                                           NRQ_ATOMIC_SEQ_CST,
+                                           NRQ_ATOMIC_ACQ_REL));
+  // Failure ordering may not be stronger than the success ordering.
+  EXPECT_FATAL(nrq_atomic_compare_exchange(&value, 4, 5, 9,
+                                           NRQ_ATOMIC_RELAXED,
+                                           NRQ_ATOMIC_ACQUIRE));
+  EXPECT_FATAL(nrq_atomic_compare_exchange(&value, 4, 5, 9,
+                                           NRQ_ATOMIC_ACQUIRE,
+                                           NRQ_ATOMIC_SEQ_CST));
+  // Invalid failure ordering is diagnosed even when expected is out of width
+  // and the operation would otherwise take the mismatch path.
+  EXPECT_FATAL({
+    uint8_t byte = 5;
+    (void)nrq_atomic_compare_exchange(&byte, 1, 0x105, 9,
+                                      NRQ_ATOMIC_SEQ_CST,
+                                      NRQ_ATOMIC_RELEASE);
+  });
+}
+
+TEST(AtomicTest, CompareExchangeAcceptsFailureOrderAtOrBelowSuccess) {
+  uint32_t value = 5;
+  // consume failure is normalized to acquire, which equals an acquire success.
+  ASSERT_EQ(nrq_atomic_compare_exchange(&value, 4, 5, 6, NRQ_ATOMIC_ACQUIRE,
+                                        NRQ_ATOMIC_CONSUME),
+            uint64_t{5});
+  ASSERT_EQ(value, uint32_t{6});
+  ASSERT_EQ(nrq_atomic_compare_exchange(&value, 4, 7, 8, NRQ_ATOMIC_SEQ_CST,
+                                        NRQ_ATOMIC_ACQUIRE),
+            uint64_t{6});
+  ASSERT_EQ(value, uint32_t{6});
+  ASSERT_EQ(nrq_atomic_compare_exchange(&value, 4, 6, 8, NRQ_ATOMIC_SEQ_CST,
+                                        NRQ_ATOMIC_SEQ_CST),
+            uint64_t{6});
+  ASSERT_EQ(value, uint32_t{8});
+}
+
 TEST(AtomicTest, ConcurrentFetchAddIsAtomic) {
   uint64_t counter = 0;
   std::atomic<bool> go{false};
