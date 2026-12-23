@@ -1187,6 +1187,16 @@ int function check_existing_prefixes(string target) {
     return 0;
 }
 
+int function map_extract_io_error(int code) {
+    if (code == 80 || code == 183) {
+        return ERR_EXISTS;
+    }
+    if (code == 1921) {
+        return ERR_UNSAFE_PATH;
+    }
+    return ERR_IO;
+}
+
 // Creates every missing directory component of `canonical_dir` under `root`.
 // Each existing component must be a real directory (not a reparse point).
 // Newly created directories are appended to `created_dirs` so a failed
@@ -1233,7 +1243,9 @@ int function ensure_relative_directories(
                         case Result.Ok(bool ok): {
                             push_string(created_dirs, "" + current);
                         }
-                        case Result.Err(int code): { return ERR_IO; }
+                        case Result.Err(int code): {
+                            return map_extract_io_error(code);
+                        }
                     }
                 }
             }
@@ -1416,15 +1428,46 @@ int function preflight_extraction(
     return 0;
 }
 
-int function write_decoded_entry(
+result.Result<fs.File, int> function open_extract_target(
     string target,
+    bool existed
+) {
+    if (!existed) {
+        let result.Result<fs.File, int> opened = fs.File.open(
+            target,
+            fs.open_write() | fs.open_create() | fs.open_exclusive() | fs.open_secure()
+        );
+        switch (opened) {
+            case Result.Ok(fs.File file): { return result.ok(file); }
+            case Result.Err(int code): {
+                return result.err(map_extract_io_error(code));
+            }
+        }
+    }
+    let result.Result<fs.File, int> opened = fs.File.open(
+        target,
+        fs.open_write() | fs.open_truncate() | fs.open_secure()
+    );
+    switch (opened) {
+        case Result.Ok(fs.File file): { return result.ok(file); }
+        case Result.Err(int code): {
+            return result.err(map_extract_io_error(code));
+        }
+    }
+    return result.err(ERR_IO);
+}
+
+int function write_extracted_entry(
+    string target,
+    bool existed,
     borrow ptr list.List<uint8> raw,
     int64 offset,
     int method,
     int64 stored_size,
     int64 expanded_size,
     uint32 expected_crc,
-    int64 max_entry_size
+    int64 max_entry_size,
+    borrow mut ptr list.List<string_owned> created_files
 ) {
     let result.Result<list.List<uint8>, int> decoded = decode_entry_data(
         raw, offset, stored_size, expanded_size, expected_crc, method, max_entry_size);
@@ -1432,12 +1475,44 @@ int function write_decoded_entry(
         case Result.Ok(list.List<uint8> data): {
             var list.List<uint8> content = data;
             let int64 expected = list_len<uint8>(&content) as int64;
-            let result.Result<int, int> wrote = write_bytes(target, &content);
-            switch (wrote) {
-                case Result.Ok(int written): {
-                    return (written as int64) == expected ? 0 : ERR_IO;
+            let result.Result<fs.File, int> opened =
+                open_extract_target(target, existed);
+            switch (opened) {
+                case Result.Ok(fs.File file): {
+                    if (!existed) {
+                        // The exclusive open succeeded, so this extraction
+                        // created the target and rollback may remove it.
+                        push_string(created_files, "" + target);
+                    }
+                    var bool write_ok = true;
+                    let result.Result<int, int> wrote = file.write_bytes(&content);
+                    switch (wrote) {
+                        case Result.Ok(int written): {
+                            if ((written as int64) != expected) {
+                                write_ok = false;
+                            }
+                        }
+                        case Result.Err(int code): { write_ok = false; }
+                    }
+                    if (write_ok) {
+                        let result.Result<bool, int> flushed = file.flush();
+                        switch (flushed) {
+                            case Result.Ok(bool value): {
+                                if (!value) { write_ok = false; }
+                            }
+                            case Result.Err(int code): { write_ok = false; }
+                        }
+                    }
+                    let result.Result<bool, int> closed = file.close();
+                    switch (closed) {
+                        case Result.Ok(bool value): {
+                            if (!value) { write_ok = false; }
+                        }
+                        case Result.Err(int code): { write_ok = false; }
+                    }
+                    return write_ok ? 0 : ERR_IO;
                 }
-                case Result.Err(int code): { return ERR_IO; }
+                case Result.Err(int code): { return code; }
             }
         }
         case Result.Err(int code): { return code; }
@@ -1472,7 +1547,9 @@ result.Result<bool, int> function extract_parsed_entries(
         let result.Result<bool, int> made_root = create_dir_all(destination);
         switch (made_root) {
             case Result.Ok(bool ok): { root_created = true; }
-            case Result.Err(int code): { return result.err(ERR_IO); }
+            case Result.Err(int code): {
+                return result.err(map_extract_io_error(code));
+            }
         }
     }
     var list.List<string_owned> created_files = new_string_list(16);
@@ -1500,21 +1577,18 @@ result.Result<bool, int> function extract_parsed_entries(
             let int64 offset = get_i64(offsets, i);
             let int method = get_i64(methods, i) as int;
             let int64 existed = get_i64(&existed_flags, i);
-            if (existed == 0) {
-                // Record the target before writing so a failed create or
-                // partial write is removed by rollback. Also recheck the
-                // target so an in-archive case collision that preflight did
-                // not fold (non-ASCII names on Windows) cannot silently
-                // overwrite an earlier entry.
-                if (exists(target)) {
-                    rollback_extraction(&created_files, &created_dirs, root_created, destination);
-                    return result.err(ERR_EXISTS);
-                }
-                push_string(&created_files, "" + target);
-            }
-            let int write_status = write_decoded_entry(target, raw, offset, method,
-                                                      item.compressed_size, item.size,
-                                                      item.crc32, options.max_entry_size);
+            let int write_status = write_extracted_entry(
+                target,
+                existed != 0,
+                raw,
+                offset,
+                method,
+                item.compressed_size,
+                item.size,
+                item.crc32,
+                options.max_entry_size,
+                &created_files
+            );
             if (write_status != 0) {
                 rollback_extraction(&created_files, &created_dirs, root_created, destination);
                 return result.err(write_status);
