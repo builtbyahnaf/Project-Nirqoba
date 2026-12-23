@@ -1496,19 +1496,31 @@ class TypeChecker::ComptimeEvaluator {
       } else if (operand.constant.kind == FoldedConstant::Kind::Bool) {
         value = operand.constant.bool_value ? 1 : 0;
       } else if (operand.constant.kind == FoldedConstant::Kind::Float) {
-        value = static_cast<long long>(operand.constant.float_value);
+        const double raw = operand.constant.float_value;
+        if (!std::isfinite(raw))
+          return fail("cannot convert a non-finite float to an integer at "
+                      "compile time");
+        const double truncated = std::trunc(raw);
+        const int width = target.bit_width();
+        if (target.is_unsigned_integer()) {
+          const double limit = std::ldexp(1.0, width >= 64 ? 64 : width);
+          if (truncated < 0.0 || truncated >= limit)
+            return fail("float value is out of range for compile-time cast to '" +
+                        target.to_string() + "'");
+          value = static_cast<long long>(
+              static_cast<uint64_t>(truncated) & int_width_mask(width));
+        } else {
+          const double limit =
+              std::ldexp(1.0, width >= 64 ? 63 : width - 1);
+          if (truncated < -limit || truncated >= limit)
+            return fail("float value is out of range for compile-time cast to '" +
+                        target.to_string() + "'");
+          value = static_cast<long long>(truncated);
+        }
       } else {
         return fail("cannot cast this compile-time value to an integer");
       }
-      if (target.is_unsigned_integer() && target.bit_width() < 64) {
-        const long long mask = (1LL << target.bit_width()) - 1;
-        value &= mask;
-      } else if (target.is_signed_integer() && target.bit_width() < 64) {
-        const long long mask = (1LL << target.bit_width()) - 1;
-        value &= mask;
-        const long long sign = 1LL << (target.bit_width() - 1);
-        if (value & sign) value -= (1LL << target.bit_width());
-      }
+      value = normalize_int_value(value, target);
       out = Value{};
       out.type = target;
       out.constant.kind = FoldedConstant::Kind::Int;
