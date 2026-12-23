@@ -26,9 +26,11 @@ struct FutureResource {
   int64_t error = 0;
   int64_t waiters = 0;
   nrq_future_continuation_fn continuation = nullptr;
+  int64_t active_continuations = 0;
   bool closing = false;
 };
 
+thread_local FutureResource* tls_continuation_resource = nullptr;
 std::mutex registry_mutex;
 std::vector<std::shared_ptr<FutureResource>> slots;
 std::vector<uint32_t> generations;
@@ -84,6 +86,7 @@ int32_t settle(FutureResource& resource, int64_t terminal_status, int64_t value,
     resource.error = error;
     continuation = resource.continuation;
     resource.continuation = nullptr;
+    if (continuation != nullptr) ++resource.active_continuations;
   }
   resource.cv.notify_all();
   return 1;
@@ -98,9 +101,25 @@ Clock::time_point deadline_from(int64_t milliseconds) {
   return now + std::chrono::milliseconds(milliseconds);
 }
 
-void run_continuation(nrq_future_continuation_fn continuation, int64_t status,
-                      int64_t value) {
-  if (continuation != nullptr) continuation(status == NRQ_FUTURE_COMPLETED ? value : 0);
+void finish_continuation(FutureResource& resource) {
+  bool wake = false;
+  {
+    std::lock_guard<std::mutex> lock(resource.state);
+    if (resource.active_continuations > 0) --resource.active_continuations;
+    wake = resource.active_continuations == 0;
+  }
+  if (wake) resource.cv.notify_all();
+}
+
+void run_tracked_continuation(FutureResource& resource,
+                              nrq_future_continuation_fn continuation,
+                              int64_t status, int64_t value) {
+  if (continuation == nullptr) return;
+  FutureResource* previous = tls_continuation_resource;
+  tls_continuation_resource = &resource;
+  continuation(status == NRQ_FUTURE_COMPLETED ? value : 0);
+  tls_continuation_resource = previous;
+  finish_continuation(resource);
 }
 
 }  // namespace
@@ -145,7 +164,8 @@ int32_t nrq_future_complete(void* handle, int64_t value) {
   auto resource = find_future(handle, "future.complete received an invalid or destroyed future");
   nrq_future_continuation_fn continuation = nullptr;
   const int32_t won = settle(*resource, NRQ_FUTURE_COMPLETED, value, 0, continuation);
-  if (won) run_continuation(continuation, NRQ_FUTURE_COMPLETED, value);
+  if (won && continuation != nullptr)
+    run_tracked_continuation(*resource, continuation, NRQ_FUTURE_COMPLETED, value);
   return won;
 }
 
@@ -153,7 +173,8 @@ int32_t nrq_future_fail(void* handle, int64_t error_code) {
   auto resource = find_future(handle, "future.fail received an invalid or destroyed future");
   nrq_future_continuation_fn continuation = nullptr;
   const int32_t won = settle(*resource, NRQ_FUTURE_FAILED, 0, error_code, continuation);
-  if (won) run_continuation(continuation, NRQ_FUTURE_FAILED, 0);
+  if (won && continuation != nullptr)
+    run_tracked_continuation(*resource, continuation, NRQ_FUTURE_FAILED, 0);
   return won;
 }
 
@@ -161,7 +182,8 @@ int32_t nrq_future_cancel(void* handle) {
   auto resource = find_future(handle, "future.cancel received an invalid or destroyed future");
   nrq_future_continuation_fn continuation = nullptr;
   const int32_t won = settle(*resource, NRQ_FUTURE_CANCELLED, 0, 0, continuation);
-  if (won) run_continuation(continuation, NRQ_FUTURE_CANCELLED, 0);
+  if (won && continuation != nullptr)
+    run_tracked_continuation(*resource, continuation, NRQ_FUTURE_CANCELLED, 0);
   return won;
 }
 
@@ -229,8 +251,10 @@ int32_t nrq_future_then(void* handle, nrq_future_continuation_fn continuation) {
     }
     settled_status = resource->status;
     settled_value = resource->value;
+    ++resource->active_continuations;
   }
-  run_continuation(continuation, settled_status, settled_value);
+  run_tracked_continuation(*resource, continuation, settled_status,
+                           settled_value);
   return 1;
 }
 
@@ -238,7 +262,7 @@ void nrq_future_destroy(void* handle) {
   if (!handle) return;
   auto resource = find_future(handle, "future.destroy received an invalid or destroyed future");
   {
-    std::lock_guard<std::mutex> lock(resource->state);
+    std::unique_lock<std::mutex> lock(resource->state);
     if (resource->closing)
       nrq_runtime_fatal("future.destroy received an invalid or destroyed future");
     if (resource->status == NRQ_FUTURE_PENDING)
@@ -246,6 +270,13 @@ void nrq_future_destroy(void* handle) {
     if (resource->waiters != 0)
       nrq_runtime_fatal("future.destroy cannot destroy a future with blocked waiters");
     resource->closing = true;
+    // A documented-contract violation by the callback itself would otherwise
+    // deadlock here; report it rather than waiting forever.
+    if (resource->active_continuations > 0 &&
+        tls_continuation_resource == resource.get()) {
+      nrq_runtime_fatal("future.destroy cannot be called from its own continuation");
+    }
+    resource->cv.wait(lock, [&] { return resource->active_continuations == 0; });
   }
   std::lock_guard<std::mutex> registry_lock(registry_mutex);
   uint32_t index = 0;

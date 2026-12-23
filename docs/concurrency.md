@@ -153,6 +153,8 @@ failed or cancelled future passes `0`. Only the most recently registered
 pending callback is kept; registering replaces the previous one. A continuation
 must not destroy the future from inside the callback. Destroying a pending
 future or one with blocked waiters is a fatal error; settle or cancel it first.
+Destroy waits for a continuation already running on another thread to finish
+before returning.
 
 ### Cooperative cancellation tokens (`cancel.*`)
 
