@@ -25,6 +25,7 @@ static const char* null_device() {
 #include <vector>
 
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include "nirqoba/runtime/file.h"
 #include "nirqoba/runtime/fs_ops.h"
@@ -88,6 +89,27 @@ TEST(FileTest, WriteToBrokenPipeReturnsErrorWithoutSigpipe) {
   ASSERT_EQ(nrq_file_write_text(path.c_str(), "payload"), expected);
   ASSERT_EQ(nrq_file_append_text(path.c_str(), "payload"), expected);
   ASSERT_EQ(::close(fds[1]), 0);
+}
+#endif
+
+#if defined(__linux__)
+TEST(FileTest, ReadsZeroSizeProcfsFilesAndTreatsReadErrorsAsEmpty) {
+  const char* status = nrq_file_read_text("/proc/self/status");
+  ASSERT_NE(status, nullptr);
+  ASSERT_TRUE(std::strlen(status) > 0);
+  ASSERT_TRUE(std::strstr(status, "Name:") != nullptr);
+
+  const auto directory =
+      std::filesystem::temp_directory_path() /
+      ("nrq_file_read_dir_" + std::to_string(static_cast<long long>(::getpid())));
+  std::error_code ec;
+  std::filesystem::create_directories(directory, ec);
+  ASSERT_FALSE(ec);
+  const std::string path = directory.string();
+  const char* failed = nrq_file_read_text(path.c_str());
+  ASSERT_NE(failed, nullptr);
+  ASSERT_EQ(std::strlen(failed), static_cast<size_t>(0));
+  std::filesystem::remove(directory, ec);
 }
 #endif
 

@@ -41,6 +41,19 @@ TEST(FileOwnedTextTest, AnEmptyPathAllocatesNothingExtra) {
   ASSERT_EQ(nrq_file_text_live_count(), before);
 }
 
+#if defined(__linux__)
+TEST(FileOwnedTextTest, ZeroSizeProcfsFileIsReadToEofAndReleased) {
+  const int32_t before = nrq_file_text_live_count();
+  char* text = nrq_file_read_text_owned("/proc/self/status");
+  ASSERT_NE(text, nullptr);
+  ASSERT_TRUE(std::strlen(text) > 0);
+  ASSERT_TRUE(std::strstr(text, "Name:") != nullptr);
+  ASSERT_EQ(nrq_file_text_live_count(), before + 1);
+  nrq_file_text_release(text);
+  ASSERT_EQ(nrq_file_text_live_count(), before);
+}
+#endif
+
 TEST(FileOwnedTextTest, ARepeatedReadReleaseCycleDoesNotGrowTheLiveCount) {
   const int32_t before = nrq_file_text_live_count();
   for (int index = 0; index < 2000; ++index) {
