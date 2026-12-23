@@ -110,8 +110,24 @@ void release_cancel_resources(bool wait) noexcept {
     {
       std::lock_guard<std::mutex> lock(resource->state);
       resource->closing = true;
+      resource->callback = nullptr;
+      resource->context = nullptr;
     }
     resource->cv.notify_all();
+    if (wait) {
+      std::unique_lock<std::mutex> lock(resource->state);
+      const auto self = std::this_thread::get_id();
+      // A callback that itself shuts the runtime down cannot wait for its own
+      // return; every other running callback must finish before shutdown
+      // returns and tears down the runtime it may still use.
+      auto only_self = [&] {
+        for (const auto& id : resource->active_callbacks) {
+          if (id != self) return false;
+        }
+        return true;
+      };
+      if (!only_self()) resource->cv.wait(lock, only_self);
+    }
     live_tokens.fetch_sub(1, std::memory_order_relaxed);
   }
 }

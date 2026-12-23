@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "nirqoba/runtime/cancel.h"
+#include "nirqoba/runtime/io.h"
 
 namespace {
 
@@ -187,6 +188,31 @@ TEST(CancelTest, DestroyAfterCancellationWaitsForImmediateCallback) {
   destroyer.join();
   ASSERT_TRUE(state.finished.load(std::memory_order_acquire));
   ASSERT_TRUE(destroyed.load(std::memory_order_acquire));
+}
+
+TEST(CancelTest, RuntimeShutdownWaitsForRunningCallback) {
+  const int64_t baseline = nrq_cancel_token_live_count();
+  void* token = nrq_cancel_token_create();
+  ASSERT_NE(token, nullptr);
+  BlockingCallbackContext state;
+  nrq_cancel_token_on_cancel(token, &blocking_callback, &state);
+  std::thread canceller([&] { nrq_cancel_token_cancel(token); });
+  while (!state.started.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  std::atomic<bool> shutdown_done{false};
+  std::thread shutdown_thread([&] {
+    nrq_runtime_shutdown();
+    shutdown_done.store(true, std::memory_order_release);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  ASSERT_TRUE(!shutdown_done.load(std::memory_order_acquire));
+  state.release.store(true, std::memory_order_release);
+  canceller.join();
+  shutdown_thread.join();
+  ASSERT_TRUE(state.finished.load(std::memory_order_acquire));
+  ASSERT_TRUE(shutdown_done.load(std::memory_order_acquire));
+  ASSERT_EQ(nrq_cancel_token_live_count(), baseline);
 }
 
 namespace {
