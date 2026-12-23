@@ -2647,6 +2647,99 @@ void TirBuilder::track_assignment_cleanup(const tir::Value& slot,
   deferred_expressions_[owner_scope].push_back(std::move(cleanup));
 }
 
+void TirBuilder::restore_owned_cleanup(const tir::Value& slot,
+                                       const std::string& provided_callee,
+                                       const SourceLocation& location,
+                                       tir::Function& function) {
+  if (!slot.is_valid()) return;
+  std::size_t owner_scope = scopes_.empty() ? 0 : scopes_.size() - 1;
+  for (std::size_t depth = scopes_.size(); depth > 0; --depth) {
+    bool found_slot = false;
+    for (const auto& binding : scopes_[depth - 1])
+      if (binding.second.id == slot.id) found_slot = true;
+    if (found_slot) {
+      owner_scope = depth - 1;
+      break;
+    }
+  }
+  if (owner_scope >= deferred_expressions_.size()) return;
+
+  const Type type = slot.type;
+  const std::string drop_callee = destructor_symbol_for(type);
+  const bool nested_drop = has_nested_destructor(type);
+  const bool owns_resources =
+      contains_owned_resource_tir(type) || !provided_callee.empty();
+  std::string callee = provided_callee;
+  if (callee.empty()) {
+    if (type.is_owned_string()) {
+      callee = "file.free_text";
+    } else if (type.is_dynamic_array()) {
+      callee = "nrq_array_free";
+    } else if (type.is_owned_array()) {
+      callee = "array.owned_release";
+    } else if (type.is_soa()) {
+      callee = "soa.owned_release";
+    } else if (type.is_shared_pointer()) {
+      callee = "memory.shared_release";
+    } else if (type.is_owned_pointer()) {
+      const std::string& domain = type.resource_domain();
+      if (domain == "file") callee = "file.close";
+      else if (domain == "socket") callee = "socket.close";
+      else if (domain == "mutex") callee = "mutex.destroy";
+      else if (domain == "mapping") callee = "memory.unmap_file";
+      else if (domain == "secure") callee = "memory.secure_release";
+      else callee = "memory.deallocate";
+    } else if (type.is_struct() || type.is_tuple() || type.is_adt() ||
+               type.is_array()) {
+      if (contains_owned_resource_tir(type) || nested_drop)
+        callee = "aggregate.owned_drop";
+      else if (!drop_callee.empty())
+        callee = "aggregate.user_drop";
+    }
+  }
+  if (callee.empty() && drop_callee.empty() && !nested_drop) return;
+
+  DeferredCall* existing = nullptr;
+  for (auto& pending : deferred_expressions_[owner_scope]) {
+    if (!pending.automatic || !pending.owner_slot.is_valid() ||
+        pending.owner_slot.id != slot.id)
+      continue;
+    if (pending.release_slot_on_exit) continue;
+    existing = &pending;
+    break;
+  }
+  const bool needs_obligation =
+      owns_resources && !callee.empty() && callee != "aggregate.user_drop" &&
+      callee != "aggregate.field_destroy";
+  if (existing != nullptr) {
+    existing->active = true;
+    existing->location = location;
+    if (existing->callee.empty()) existing->callee = callee;
+    if (existing->drop_callee.empty()) existing->drop_callee = drop_callee;
+    if ((!drop_callee.empty() || nested_drop) &&
+        !existing->drop_live_slot.is_valid()) {
+      existing->drop_live_slot = allocate_drop_live_flag(
+          function, location, "restore_drop");
+    }
+    if (needs_obligation && existing->field_releases.empty())
+      register_obligation(slot, existing->callee, location, function);
+    return;
+  }
+
+  DeferredCall cleanup;
+  cleanup.callee = callee;
+  cleanup.location = location;
+  cleanup.automatic = true;
+  cleanup.owner_slot = slot;
+  cleanup.drop_callee = drop_callee;
+  if (!drop_callee.empty() || nested_drop)
+    cleanup.drop_live_slot =
+        allocate_drop_live_flag(function, location, "restore_drop");
+  if (needs_obligation)
+    register_obligation(slot, cleanup.callee, location, function);
+  deferred_expressions_[owner_scope].push_back(std::move(cleanup));
+}
+
 void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function) {
   if (lower_statement_depth_ >= kMaxLowerStatementDepth) {
     report_lower_statement_depth_limit(statement.location());
@@ -2953,6 +3046,13 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       store.result = slot;
       function.add_operation(std::move(store));
 
+      scopes_.back().emplace(declaration.name(), slot);
+      // A stored-element view names storage the list or aggregate still owns:
+      // registering an automatic cleanup here would destroy the element a second
+      // time. The slot holds the view value; later assignments decide whether it
+      // becomes an owner again.
+      if (declaration.is_stored_element_view()) return;
+
       // Copying an aggregate with shared fields acquires one reference per copied
       // field; a transferring initializer moves them instead and must not retain.
       const Expr& copy_source = declaration.initializer();
@@ -2970,7 +3070,6 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         function.add_operation(std::move(retain));
       }
 
-      scopes_.back().emplace(declaration.name(), slot);
       // An interface made from an allocated temporary owns that object: no binding
       // names the object, so only the interface can release it. A coercion of a
       // named allocation leaves ownership with that binding, which already frees
@@ -3255,8 +3354,11 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
            stored.ownership() == ValueOwnership::Shared);
       function.add_operation(std::move(store));
       bump_readonly_source_version(assignment.target(), function);
-      if (assignment.target().kind() == Expr::Kind::Name) {
-        set_drop_live_flag(slot, true, function, assignment.location());
+      if (assignment.target().kind() == Expr::Kind::Name &&
+          assignment.stored_element_view()) {
+        set_drop_live_flag(slot, false, function, assignment.location());
+        suppress_automatic_cleanup(slot);
+        return;
       }
       const Expr& copy_source = assignment.value();
       const bool copies_shared_aggregate =
@@ -3365,6 +3467,8 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
                  pending.callee == "aggregate.field_destroy")) {
               pending.field_releases = std::move(releases);
               pending.active = true;
+              set_drop_live_flag(tracked_owner, true, function,
+                                 assignment.location());
               return;
             }
           }
@@ -3376,14 +3480,31 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         teardown.owner_slot = tracked_owner;
         teardown.deref_owner_slot_for_field_destroy = deref_owner;
         teardown.field_releases = std::move(releases);
+        teardown.drop_callee = destructor_symbol_for(slot.type);
+        if (!teardown.drop_callee.empty() || has_nested_destructor(slot.type)) {
+          teardown.drop_live_slot = allocate_drop_live_flag(
+              function, assignment.location(), "field_destroy");
+        }
         if (owner_scope < deferred_expressions_.size())
           deferred_expressions_[owner_scope].push_back(std::move(teardown));
         else
           deferred_expressions_.back().push_back(std::move(teardown));
         return;
       }
-      track_assignment_cleanup(slot, assignment.cleanup_callee(),
-                               assignment.location());
+      bool restored_cleanup = false;
+      if (assignment.target().kind() == Expr::Kind::Name &&
+          assignment.restores_owned_cleanup()) {
+        restore_owned_cleanup(slot, assignment.cleanup_callee(),
+                              assignment.location(), function);
+        restored_cleanup = true;
+      }
+      if (assignment.target().kind() == Expr::Kind::Name) {
+        set_drop_live_flag(slot, true, function, assignment.location());
+      }
+      if (!restored_cleanup) {
+        track_assignment_cleanup(slot, assignment.cleanup_callee(),
+                                 assignment.location());
+      }
       return;
     }
     case Stmt::Kind::CompoundAssignment: {

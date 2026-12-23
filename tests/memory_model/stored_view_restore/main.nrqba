@@ -1,0 +1,64 @@
+import file;
+import list;
+
+struct Tracked {
+    int id;
+    string_owned payload;
+}
+impl Drop for Tracked { void function drop() { print(self.id); } }
+
+struct Holder {
+    string_owned text;
+    int n;
+}
+
+int function main() {
+    {
+        var list.List<Tracked> items = list_new<Tracked>(1);
+        list_push<Tracked>(&items, Tracked { id: 7, payload: "stored" + "-text" });
+        var Tracked v = Tracked { id: 1, payload: "init" + "-text" };
+        v = list_get<Tracked>(&items, 0);
+        print(v.id);
+        print(file.text_live_count());
+        v = Tracked { id: 9, payload: "new" + "-text" };
+        print(v.id);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    {
+        var list.List<Tracked> items = list_new<Tracked>(1);
+        list_push<Tracked>(&items, Tracked { id: 7, payload: "stored" + "-text" });
+        var Tracked src = Tracked { id: 3, payload: "src" + "-text" };
+        var Tracked v = list_get<Tracked>(&items, 0);
+        print(v.id);
+        v = src;
+        print(v.id);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    {
+        var list.List<Holder> items = list_new<Holder>(1);
+        list_push<Holder>(&items, Holder { text: "stored" + "-text", n: 1 });
+        var string_owned s = "init" + "-text";
+        print(file.text_live_count());
+        s = list_get<Holder>(&items, 0).text;
+        print(s);
+        print(file.text_live_count());
+        s = "next" + "-text";
+        print(s);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    {
+        var list.List<Holder> items = list_new<Holder>(2);
+        list_push<Holder>(&items, Holder { text: "one" + "-text", n: 1 });
+        list_push<Holder>(&items, Holder { text: "two" + "-text", n: 2 });
+        var string_owned s = "init" + "-text";
+        s = list_get<Holder>(&items, 0).text;
+        s = list_get<Holder>(&items, 1).text;
+        print(s);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    return 0;
+}

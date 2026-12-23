@@ -1,0 +1,17 @@
+import list;
+
+struct Holder {
+    string_owned text;
+    int n;
+}
+
+string_owned function take_first() {
+    var list.List<Holder> items = list_new<Holder>(1);
+    list_push<Holder>(&items, Holder { text: "stored" + "-text", n: 1 });
+    let Holder h = list_get<Holder>(&items, 0);
+    return h.text;
+}
+
+int function main() {
+    return 0;
+}

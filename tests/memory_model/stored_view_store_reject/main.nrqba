@@ -1,0 +1,14 @@
+import list;
+
+struct Holder {
+    string_owned text;
+    int n;
+}
+
+int function main() {
+    var list.List<Holder> items = list_new<Holder>(1);
+    list_push<Holder>(&items, Holder { text: "stored" + "-text", n: 1 });
+    var Holder out = Holder { text: "out" + "-text", n: 2 };
+    out.text = list_get<Holder>(&items, 0).text;
+    return 0;
+}

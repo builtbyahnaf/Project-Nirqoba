@@ -947,6 +947,10 @@ class VariableDeclarationStmt : public Stmt {
     readonly_kind_ = kind;
     readonly_source_name_ = std::move(source_name);
   }
+  // True when the binding only views an element owned by a stored container
+  // (a `list_get` copy or a field/element of one). It installs no cleanup.
+  bool is_stored_element_view() const { return stored_element_view_; }
+  void set_stored_element_view(bool view = true) { stored_element_view_ = view; }
 
  private:
   BindingKind binding_;
@@ -961,6 +965,7 @@ class VariableDeclarationStmt : public Stmt {
   SourceLocation register_location_;
   ReadonlyDeclarationKind readonly_kind_ = ReadonlyDeclarationKind::None;
   std::string readonly_source_name_;
+  bool stored_element_view_ = false;
 };
 
 class DestructuringStmt : public Stmt {
@@ -1037,12 +1042,26 @@ class AssignmentStmt : public Stmt {
     destination_is_shared_storage_ = shared;
   }
 
+  // True when this statement replaces the binding with a view of a stored
+  // element: the destination stops owning its previous value.
+  bool stored_element_view() const { return stored_element_view_; }
+  void set_stored_element_view(bool view = true) { stored_element_view_ = view; }
+
+  // True when an owned value replaces a binding that held a stored-element
+  // view, so lowering must install the destination's cleanup again.
+  bool restores_owned_cleanup() const { return restores_owned_cleanup_; }
+  void set_restores_owned_cleanup(bool restores = true) {
+    restores_owned_cleanup_ = restores;
+  }
+
  private:
   ExprPtr target_;
   ExprPtr value_;
   std::string cleanup_callee_;
   bool destination_holds_live_value_ = false;
   bool destination_is_shared_storage_ = false;
+  bool stored_element_view_ = false;
+  bool restores_owned_cleanup_ = false;
 };
 
 class CompoundAssignmentStmt : public Stmt {

@@ -1,0 +1,18 @@
+import list;
+
+struct Tracked {
+    int id;
+    string_owned payload;
+}
+impl Drop for Tracked { void function drop() { print(self.id); } }
+
+void function consume(Tracked t) { print(t.id); }
+
+int function main() {
+    {
+        var list.List<Tracked> items = list_new<Tracked>(1);
+        list_push<Tracked>(&items, Tracked { id: 7, payload: "stored" + "-text" });
+        consume(list_get<Tracked>(&items, 0));
+    }
+    return 0;
+}

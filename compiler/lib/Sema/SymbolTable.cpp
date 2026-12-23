@@ -359,6 +359,7 @@ void SymbolTable::set_pointer_ownership(const string& name,
       found->second.borrow_targets.clear();
       found->second.shared_allocation = shared_allocation;
       found->second.manual_allocation = manual_allocation;
+      found->second.stored_element_view = false;
       found->second.cleanup_callee = std::move(cleanup_callee);
       found->second.borrow_owner = std::move(borrow_owner);
       found->second.borrow_paths = std::move(borrow_paths);

@@ -303,6 +303,15 @@ class TirBuilder {
   // after a move, explicit release, or an uninitialized declaration.
   void track_assignment_cleanup(const tir::Value& slot, const std::string& callee,
                                 const SourceLocation& location);
+  // Reinstalls the cleanup of a binding that was turned into a stored-element
+  // view and is now receiving an owned value again. Reactivates the original
+  // pending cleanup when one exists, otherwise derives the cleanup from the
+  // slot type (including user-`Drop` teardown, which Sema cannot spell as a
+  // callee).
+  void restore_owned_cleanup(const tir::Value& slot,
+                             const std::string& provided_callee,
+                             const SourceLocation& location,
+                             tir::Function& function);
 
   struct ConditionalRegion {
     explicit ConditionalRegion(std::size_t& depth) : depth_(depth) { ++depth_; }

@@ -680,6 +680,12 @@ class TypeChecker {
   // True when the expression denotes a shallow copy of a container-owned
   // element (`list_get`/`list_get_checked`, or a binding/field derived from one).
   bool is_stored_element_view(const Expr& expression) const;
+  // True when the type owns storage that must be destroyed or released:
+  // owning pointers/text/arrays/containers, user-`Drop` structs, and
+  // aggregates containing any of those. Raw pointer and scalar views do not.
+  bool type_requires_owned_storage(const Type& type) const;
+  bool type_requires_owned_storage(
+      const Type& type, std::unordered_set<std::string>& active) const;
   // Method and static-method calls pass owned arguments with the same transfer
   // contract as free function calls: owned text, owned arrays and owning pointer
   // parameters move their value to the callee and stand the caller's cleanup

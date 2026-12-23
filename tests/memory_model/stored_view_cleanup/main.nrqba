@@ -1,0 +1,45 @@
+import file;
+import list;
+
+struct Tracked {
+    int id;
+    string_owned payload;
+}
+impl Drop for Tracked { void function drop() { print(self.id); } }
+
+struct Leaf { string_owned text; }
+impl Drop for Leaf { void function drop() { print(self.text.length); } }
+
+struct Outer {
+    Leaf leaf;
+    int n;
+}
+
+int function main() {
+    {
+        var list.List<Tracked> items = list_new<Tracked>(1);
+        list_push<Tracked>(&items, Tracked { id: 7, payload: "stored" + "-text" });
+        print(file.text_live_count());
+        let Tracked copy = list_get<Tracked>(&items, 0);
+        print(copy.id);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    {
+        var list.List<Outer> items = list_new<Outer>(1);
+        list_push<Outer>(&items, Outer { leaf: Leaf { text: "stored" + "-inner" }, n: 5 });
+        print(file.text_live_count());
+        let Outer copy = list_get<Outer>(&items, 0);
+        print(copy.n);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    {
+        var list.List<Tracked> items = list_new<Tracked>(1);
+        list_push<Tracked>(&items, Tracked { id: 7, payload: "stored" + "-text" });
+        var Tracked t = Tracked { id: 1, payload: "local" + "-text" };
+        t = list_get<Tracked>(&items, 0);
+        print(t.id);
+    }
+    return 0;
+}
