@@ -6,6 +6,13 @@ it, what was tried and rejected, what remains unknown, and what the current
 mitigation is. An entry leaves this file only when a fix is verified by the gate
 the entry itself states.
 
+> Note for `1.097-psi`: `KD-001` and `KD-002` remain resolved and
+> gate-verified in `0.957-beta`. `1.097-psi` fixed the confirmed
+> compiler, stdlib and Windows text-read defects recorded in
+> `docs/VERSION_LOG_v2.md`; the deferred and unconfirmed audit leads are listed
+> under "Deferred audit findings (`1.097-psi`)" below rather than as resolved
+> items. `LNX-01` (Linux executable lookup/exec race) remains deferred.
+>
 > Note for `1.093-psi`: `KD-001` and `KD-002` remain resolved and
 > gate-verified in `0.957-beta`. `1.093-psi` fixed the confirmed
 > runtime/concurrency defects (destroy races, shutdown waits, scheduler/timer,
@@ -19,6 +26,58 @@ the entry itself states.
 > spans) remain without a concrete failing repro; SC-01 was promoted and fixed
 > in `1.091-psi`. A performance follow-up (condvar ping-pong cost of
 > per-waiter wake) is tracked in `TODO.md`, not as a correctness defect.
+
+---
+
+## Deferred audit findings (`1.097-psi`)
+
+The `1.097-psi` audit was scoped to compiler correctness (comptime, type
+checking, patterns, ABI, codegen) and platform-neutral stdlib foundations
+(JSON, TOML, hashing, streaming ZIP/TAR/DEFLATE/GZIP/CRC32), with security
+adversarial inputs and measured performance. The following are **not fixed**
+and are recorded for follow-up:
+
+- **Parser backtracking delimiter depth (unconfirmed, low):**
+  `compiler/lib/Parser/Parser.cpp` saves and restores `position_` in several
+  backtracking paths (around 4862, 4937 and 5001) without restoring
+  `delimiter_depth_`. No failing source repro was found during the audit; a
+  repro is needed before changing parser state restoration.
+- **TIR overwrite-release and rvalue-index release (unverified, medium if
+  real):** `compiler/lib/TIR/Builder.cpp` around 3614-3665 excludes
+  `owned_array` but not `dynamic_array` from overwrite-release, and around
+  7932+ releases rvalue index bases via `denotes_existing_storage`. Both are
+  source-inspection leads without a failing lifetime repro or leak evidence;
+  they were left unchanged to avoid speculative ownership changes.
+- **Archive check-then-open TOCTOU (speculative, low):** extraction validates
+  path prefixes and reparse points and then opens targets with separate
+  filesystem calls; a concurrent local attacker who can modify the destination
+  between checks can race them. The same limitation existed before
+  `1.097-psi`; use a private destination directory for untrusted archives.
+- **GZIP file helper write-count (informational):** `compression.nrqba`
+  `gzip_decompress_file_with_limit` does not inspect the count returned by its
+  write helper; the runtime `write_all_bytes` path currently makes this benign,
+  so no behaviour change was made.
+- **>4 GiB text-read fix not exercised end to end:** the Windows
+  `nrq_file_read_text`/`read_owned_text` fix is source-reviewed and compiled,
+  but the regression suite does not create a >4 GiB file on this host. A
+  targeted large-file test remains to be added.
+- **PGO fixtures skipped on Windows:** `pgo/profile_consumption_branch` and
+  `pgo/profile_consumption_loop` skip because the pinned LLVM toolchain lacks
+  `clang_rt.profile-x86_64.lib`; final integration count is therefore
+  `Passed: 1497 | Failed: 0 | Skipped: 2` out of 1499 discovered cases.
+- **Performance candidates measured and not retained:** table-driven CRC-32
+  variants (a 256-entry module `const` table was roughly 6x slower and a local
+  table showed no paired win) were reverted. JSON `object_set` O(k^2) scans,
+  `parse_number` allocation thrash and SHA-256's 32-bit words held in `uint64`
+  remain potential follow-ups; no measured change was kept for them in
+  `1.097-psi`. The TOML table key index was retained after paired A/B
+  (numeric-heavy parse median 861 ms -> 781 ms, 4 of 5 sessions faster; nested
+  table parse slightly slower within host noise).
+
+Explicitly out of scope and only noted, not investigated or fixed: Linux/POSIX
+paths, networking, TLS, process/child I/O, console, threads/synchronization/
+futures/schedulers/channels/async, runtime lifecycle and runtime performance
+(owned by parallel `1.095-psi`), macOS, and unrelated feature work.
 
 ---
 
