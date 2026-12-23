@@ -73,6 +73,8 @@ Exclusive, non-recursive, owner-checked. `mutex.create`, `mutex.lock`,
 `mutex.try_lock` (bool), `mutex.lock_for(handle, ms)` (bool; negative waits
 without a deadline), `mutex.unlock`, `mutex.is_locked` (bool), `mutex.destroy`.
 Re-locking from the thread that already holds the mutex is a fatal error.
+Destroy rejects a mutex that is still locked or has an acquirer blocked in
+`lock`/`lock_for`, including an acquirer woken by an unlock but not yet resumed.
 
 ### Read-write lock (`rwlock.*`)
 
@@ -80,7 +82,9 @@ Shared readers, exclusive writer, writer-preferring so waiting writers are not
 starved by new readers. Non-recursive and not upgradable. `rwlock.create`,
 `rwlock.read_lock`, `rwlock.try_read_lock`, `rwlock.read_lock_for`,
 `rwlock.write_lock`, `rwlock.try_write_lock`, `rwlock.write_lock_for`,
-`rwlock.read_unlock`, `rwlock.write_unlock`, `rwlock.destroy`.
+`rwlock.read_unlock`, `rwlock.write_unlock`, `rwlock.destroy`. Destroy rejects
+a lock that is held or has a waiting reader or writer, including waiters woken
+by an unlock but not yet resumed.
 
 ### Condition variable (`condvar.*`)
 

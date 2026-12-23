@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <thread>
 #include <vector>
 
@@ -11,7 +12,10 @@
 
 #if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
 extern "C" int64_t nrq_debug_semaphore_waiter_count(void* handle);
+extern "C" int64_t nrq_debug_mutex_waiter_count(void* handle);
+extern "C" int64_t nrq_debug_rwlock_waiter_count(void* handle);
 extern "C" void nrq_debug_set_sync_lookup_hook(void (*hook)(void));
+extern "C" void nrq_debug_set_sync_after_unlock_hook(void (*hook)(void));
 #endif
 
 namespace {
@@ -32,7 +36,83 @@ void blocking_sync_lookup_hook() {
   }
 }
 
+struct SyncUnlockHookState {
+  std::atomic<bool> entered{false};
+  std::atomic<bool> release{false};
+};
+
+std::atomic<SyncUnlockHookState*> g_sync_unlock_hook_state{nullptr};
+
+void blocking_sync_unlock_hook() {
+  auto* state = g_sync_unlock_hook_state.load(std::memory_order_acquire);
+  if (state == nullptr) return;
+  state->entered.store(true, std::memory_order_release);
+  while (!state->release.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+}
+
 }  // namespace
+
+TEST(SyncTest, MutexDestroyRejectsWakingAcquirer) {
+  EXPECT_FATAL({
+    void* mutex = nrq_mutex_create();
+    ASSERT_NE(mutex, nullptr);
+    nrq_mutex_lock(mutex);
+    SyncUnlockHookState state;
+    g_sync_unlock_hook_state.store(&state, std::memory_order_release);
+    nrq_debug_set_sync_after_unlock_hook(&blocking_sync_unlock_hook);
+    std::thread acquirer([mutex] {
+      nrq_mutex_lock(mutex);
+      nrq_mutex_unlock(mutex);
+    });
+    while (nrq_debug_mutex_waiter_count(mutex) == 0) {
+      std::this_thread::yield();
+    }
+    std::thread destroyer([mutex, &state] {
+      while (!state.entered.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      // The owner has unlocked but the acquirer is still parked waiting for
+      // the notification. Retiring the mutex here must be a fatal error.
+      nrq_mutex_destroy(mutex);
+      // Old behaviour: destroy returned silently. Fail the death test with a
+      // non-70 exit code instead of letting the woken acquirer report later.
+      std::_Exit(42);
+    });
+    nrq_mutex_unlock(mutex);
+    destroyer.join();
+  });
+}
+
+TEST(SyncTest, RwlockDestroyRejectsWakingReader) {
+  EXPECT_FATAL({
+    void* rwlock = nrq_rwlock_create();
+    ASSERT_NE(rwlock, nullptr);
+    nrq_rwlock_write_lock(rwlock);
+    SyncUnlockHookState state;
+    g_sync_unlock_hook_state.store(&state, std::memory_order_release);
+    nrq_debug_set_sync_after_unlock_hook(&blocking_sync_unlock_hook);
+    std::thread reader([rwlock] {
+      nrq_rwlock_read_lock(rwlock);
+      nrq_rwlock_read_unlock(rwlock);
+    });
+    while (nrq_debug_rwlock_waiter_count(rwlock) == 0) {
+      std::this_thread::yield();
+    }
+    std::thread destroyer([rwlock, &state] {
+      while (!state.entered.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      // The writer has released ownership but the reader is still parked.
+      // Retiring the lock here must be a fatal error.
+      nrq_rwlock_destroy(rwlock);
+      std::_Exit(42);
+    });
+    nrq_rwlock_write_unlock(rwlock);
+    destroyer.join();
+  });
+}
 
 TEST(SyncTest, MutexSerializesConcurrentNativeCallers) {
   void* mutex = nrq_mutex_create();
