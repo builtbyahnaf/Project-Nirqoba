@@ -873,6 +873,80 @@ TEST(SchedulerTest, RepeatedSchedulerShutdownAndRestart) {
   }
 }
 
+TEST(SchedulerTest, RepeatedShutdownWithOutstandingTimersAndPendingTokensLeavesNoResidue) {
+  constexpr int kRounds = 12;
+  nrq_scheduler_shutdown();
+  for (int round = 0; round < kRounds; ++round) {
+    nrq_scheduler_configure(round % 2 == 0 ? 2 : 3, round % 3 == 0 ? 1 : 0);
+
+    std::vector<void*> timers;
+    for (int i = 0; i < 32; ++i) {
+      void* timer = nrq_task_sleep(3600000 + i);
+      ASSERT_NE(timer, nullptr);
+      timers.push_back(timer);
+    }
+    std::vector<void*> tokens;
+    for (int i = 0; i < 16; ++i) {
+      void* token = nrq_task_pending();
+      ASSERT_NE(token, nullptr);
+      tokens.push_back(token);
+    }
+    std::vector<YieldStepsFrame> frames(8);
+    std::vector<void*> tasks;
+    for (int i = 0; i < 8; ++i) {
+      frames[i] = YieldStepsFrame{0, 4, 0};
+      void* task = nrq_task_spawn(&frames[i], sizeof(YieldStepsFrame),
+                                  &yield_steps_step,
+                                  (i % 2 == 0) ? NRQ_TASK_POOL_CPU
+                                               : NRQ_TASK_POOL_IO);
+      ASSERT_NE(task, nullptr);
+      tasks.push_back(task);
+    }
+
+    // Retire half of the timers and pending tokens before shutdown, then let
+    // shutdown cancel everything that is still outstanding.
+    for (std::size_t i = 0; i < timers.size(); i += 2) {
+      nrq_task_cancel(timers[i]);
+      ASSERT_EQ(nrq_task_status(timers[i]), int64_t{NRQ_TASK_STATUS_CANCELLED});
+      nrq_task_release(timers[i]);
+      timers[i] = nullptr;
+    }
+    for (std::size_t i = 0; i < tokens.size(); i += 2) {
+      nrq_task_cancel(tokens[i]);
+      ASSERT_EQ(nrq_task_status(tokens[i]), int64_t{NRQ_TASK_STATUS_CANCELLED});
+      nrq_task_resolve_cancelled(tokens[i]);
+      nrq_task_release(tokens[i]);
+      tokens[i] = nullptr;
+    }
+
+    nrq_scheduler_shutdown();
+    for (void* handle : tasks) {
+      nrq_task_await_sync(handle);
+      const int64_t status = nrq_task_status(handle);
+      ASSERT_TRUE(status == NRQ_TASK_STATUS_COMPLETED ||
+                  status == NRQ_TASK_STATUS_CANCELLED);
+      nrq_task_release(handle);
+    }
+    for (void* timer : timers) {
+      if (timer == nullptr) continue;
+      ASSERT_EQ(nrq_task_status(timer), int64_t{NRQ_TASK_STATUS_CANCELLED});
+      ASSERT_EQ(nrq_task_await_sync(timer), int64_t{0});
+      nrq_task_release(timer);
+    }
+    for (void* token : tokens) {
+      if (token == nullptr) continue;
+      ASSERT_EQ(nrq_task_status(token), int64_t{NRQ_TASK_STATUS_CANCELLED});
+      nrq_task_resolve_cancelled(token);
+      nrq_task_release(token);
+    }
+    ASSERT_EQ(nrq_scheduler_active_task_count(), int64_t{0});
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+    ASSERT_EQ(nrq_debug_scheduler_timer_count(), int64_t{0});
+#endif
+  }
+  nrq_scheduler_shutdown();
+}
+
 namespace {
 
 struct BlockerFrame {
