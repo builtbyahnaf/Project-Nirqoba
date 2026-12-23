@@ -1,0 +1,4 @@
+int function main() {
+    let uint64 x = (9223372036854775808 + 1) as uint64;
+    return 0;
+}
