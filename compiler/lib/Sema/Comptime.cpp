@@ -234,10 +234,32 @@ class TypeChecker::ComptimeEvaluator {
            type.is_char() || type.is_string();
   }
 
+  static uint64_t int_width_mask(int width) {
+    return width >= 64 ? ~uint64_t{0} : ((uint64_t{1} << width) - 1);
+  }
+
+  // Wraps an integer result to the declared type's width and signedness. This
+  // matches the runtime's LLVM wrapping arithmetic so compile-time folding and
+  // runtime execution produce the same value for every integer type.
+  static long long normalize_int_value(long long value, const Type& type) {
+    if (!type.is_integer() || type.is_enum()) return value;
+    const int width = type.bit_width();
+    if (width <= 0 || width >= 64) return value;
+    const uint64_t mask = int_width_mask(width);
+    uint64_t bits = static_cast<uint64_t>(value) & mask;
+    if (type.is_signed_integer()) {
+      const uint64_t sign = uint64_t{1} << (width - 1);
+      if ((bits & sign) != 0) bits |= ~mask;
+    }
+    return static_cast<long long>(bits);
+  }
+
   Value make_int(long long value, const Type& type,
                  FoldedConstant::Kind kind = FoldedConstant::Kind::Int) {
     Value out;
     out.type = type.is_valid() ? type : Type::int_type();
+    if (out.type.is_integer() && !out.type.is_enum())
+      value = normalize_int_value(value, out.type);
     out.constant.kind = kind;
     out.constant.int_value = value;
     return out;
