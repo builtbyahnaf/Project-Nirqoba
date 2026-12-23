@@ -728,10 +728,14 @@ void cancel_pending_tokens_for_shutdown() {
   }
 }
 
-// Publishes a terminal state. Answers false when another thread already did, so
-// a resolver racing a cancellation can tell whether it is the one that won.
-bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
-                 int64_t error_code) {
+// Everything a task's terminal publication needs, captured while its mutex is
+// held. Publishing wakes waiters and drops references outside every task lock,
+// so one or two tasks can be marked terminal together and published afterwards.
+struct FinishedTask {
+  Task* task = nullptr;
+  TaskState state = TaskState::Pending;
+  int64_t result_bits = 0;
+  int64_t error_code = 0;
   std::vector<Task*> to_wake;
   std::vector<WaitGroup*> groups_to_notify;
   std::vector<TaskGroup*> task_groups_to_notify;
@@ -739,63 +743,76 @@ bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
   WaitGroup* parked = nullptr;
   void* frame = nullptr;
   nrq_task_frame_drop_fn frame_drop = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(task->mutex);
-    if (task->is_terminal()) return false;
-    // Hold a temporary reference for the duration of this call: group
-    // notifications and the scope's child reference below can both drop their
-    // own reference, and the bookkeeping after the state is published still
-    // needs the task to stay alive.
-    retain_task(task);
-    // Account for the finishing task before publishing it as terminal. A
-    // synchronous waiter observes `is_terminal()` (directly, or through the
-    // condition variable) and may read the active count as soon as it wakes,
-    // so the decrement has to happen-before that observation. The task mutex
-    // is what orders the two: every waiter takes it before checking the state.
-    Scheduler& sched = scheduler();
-    sched.active_tasks.fetch_sub(1, std::memory_order_relaxed);
-    sched.completed_tasks.fetch_add(1, std::memory_order_relaxed);
-    task->state = terminal_state;
-    task->result_bits = result_bits;
-    task->error_code = error_code;
-    task->exec_state.store(ExecIdle, std::memory_order_release);
-    to_wake.swap(task->waiters);
-    groups_to_notify.swap(task->group_waiters);
-    task_groups_to_notify.swap(task->group_watchers);
-    parked = task->parked_group;
-    task->parked_group = nullptr;
-    scope = task->parent_scope;
-    // Take the frame here so its owning-state teardown completes before any
-    // waiter, scope, or task group is told the task is done. The worker's
-    // queue reference can outlive the terminal publication, so deferring the
-    // drop to release_task would let a scope exit observe live owned state
-    // after the task already finished.
-    frame = task->frame;
-    frame_drop = task->frame_drop;
-    task->frame = nullptr;
-    task->frame_drop = nullptr;
-  }
+};
+
+// Marks a non-terminal task terminal. Caller holds `task->mutex`; returns false
+// when another thread already published a terminal state.
+bool mark_finished_locked(Task* task, TaskState terminal_state,
+                          int64_t result_bits, int64_t error_code,
+                          FinishedTask& out) {
+  if (task->is_terminal()) return false;
+  // Hold a temporary reference for the duration of publication: group
+  // notifications and the scope's child reference can both drop their own
+  // reference while the bookkeeping below still needs the task alive.
+  retain_task(task);
+  // Account for the finishing task before publishing it as terminal. A
+  // synchronous waiter observes `is_terminal()` (directly, or through the
+  // condition variable) and may read the active count as soon as it wakes, so
+  // the decrement has to happen-before that observation. The task mutex is what
+  // orders the two: every waiter takes it before checking the state.
+  Scheduler& sched = scheduler();
+  sched.active_tasks.fetch_sub(1, std::memory_order_relaxed);
+  sched.completed_tasks.fetch_add(1, std::memory_order_relaxed);
+  out.task = task;
+  out.state = terminal_state;
+  out.result_bits = result_bits;
+  out.error_code = error_code;
+  task->state = terminal_state;
+  task->result_bits = result_bits;
+  task->error_code = error_code;
+  task->exec_state.store(ExecIdle, std::memory_order_release);
+  out.to_wake.swap(task->waiters);
+  out.groups_to_notify.swap(task->group_waiters);
+  out.task_groups_to_notify.swap(task->group_watchers);
+  out.parked = task->parked_group;
+  task->parked_group = nullptr;
+  out.scope = task->parent_scope;
+  // Take the frame here so its owning-state teardown completes before any
+  // waiter, scope, or task group is told the task is done. The worker's queue
+  // reference can outlive the terminal publication, so deferring the drop to
+  // release_task would let a scope exit observe live owned state after the
+  // task already finished.
+  out.frame = task->frame;
+  out.frame_drop = task->frame_drop;
+  task->frame = nullptr;
+  task->frame_drop = nullptr;
+  return true;
+}
+
+void publish_finished(FinishedTask& finished) {
+  Task* task = finished.task;
   unregister_pending_token(task);
-  if (frame != nullptr) {
-    if (frame_drop) frame_drop(frame);
-    std::free(frame);
+  if (finished.frame != nullptr) {
+    if (finished.frame_drop) finished.frame_drop(finished.frame);
+    std::free(finished.frame);
   }
   task->done_cv.notify_all();
 
   // If this task failed, immediately initiate cancellation across its parent
   // scope and all siblings before marking the child completed.
-  if (terminal_state == TaskState::Failed && scope != nullptr) {
-    cancel_scope_tree(scope, error_code != 0 ? error_code : 1);
+  if (finished.state == TaskState::Failed && finished.scope != nullptr) {
+    cancel_scope_tree(finished.scope,
+                      finished.error_code != 0 ? finished.error_code : 1);
   }
 
-  for (Task* waiter : to_wake) {
+  for (Task* waiter : finished.to_wake) {
     schedule_resume(waiter);
     release_task(waiter);
   }
-  for (WaitGroup* group : groups_to_notify) {
+  for (WaitGroup* group : finished.groups_to_notify) {
     notify_wait_group(group, task);
   }
-  for (TaskGroup* group : task_groups_to_notify) {
+  for (TaskGroup* group : finished.task_groups_to_notify) {
     notify_task_group(group, task, true);
   }
 
@@ -804,35 +821,53 @@ bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
   // `task_scope` from retaining every completed sleep, channel operation or
   // spawned task for the lifetime of the scope.
   bool release_scope_child = false;
-  if (scope != nullptr) {
-    std::lock_guard<std::mutex> lock(scope->mutex);
-    auto child = std::find(scope->children.begin(), scope->children.end(), task);
-    if (child != scope->children.end()) {
-      scope->children.erase(child);
+  if (finished.scope != nullptr) {
+    std::lock_guard<std::mutex> lock(finished.scope->mutex);
+    auto child = std::find(finished.scope->children.begin(),
+                           finished.scope->children.end(), task);
+    if (child != finished.scope->children.end()) {
+      finished.scope->children.erase(child);
       release_scope_child = true;
     }
-    if (scope->pending_children > 0) --scope->pending_children;
-    if (scope->pending_children == 0) scope->done_cv.notify_all();
+    if (finished.scope->pending_children > 0) --finished.scope->pending_children;
+    if (finished.scope->pending_children == 0) {
+      finished.scope->done_cv.notify_all();
+    }
   }
 
   // This task was parked in a multi-wait that did not fire (cancellation or a
   // timeout resumed it): drop the group's reference on it.
-  if (parked != nullptr) {
+  if (finished.parked != nullptr) {
     bool was_waiter = false;
     {
-      std::lock_guard<std::mutex> lock(parked->mutex);
-      if (parked->waiter == task) {
-        parked->waiter = nullptr;
+      std::lock_guard<std::mutex> lock(finished.parked->mutex);
+      if (finished.parked->waiter == task) {
+        finished.parked->waiter = nullptr;
         was_waiter = true;
       }
     }
     if (was_waiter) release_task(task);
-    release_wait_group(parked);
+    release_wait_group(finished.parked);
   }
   // Last use of `task`: the scope's reference may be the one that frees it.
   if (release_scope_child) release_task(task);
-  // Drop the temporary reference taken at the top of this call.
+  // Drop the temporary reference taken by mark_finished_locked.
   release_task(task);
+}
+
+// Publishes a terminal state. Answers false when another thread already did, so
+// a resolver racing a cancellation can tell whether it is the one that won.
+bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
+                 int64_t error_code) {
+  FinishedTask finished;
+  {
+    std::lock_guard<std::mutex> lock(task->mutex);
+    if (!mark_finished_locked(task, terminal_state, result_bits, error_code,
+                              finished)) {
+      return false;
+    }
+  }
+  publish_finished(finished);
   return true;
 }
 
@@ -1776,29 +1811,82 @@ void nrq_task_resolve(void* handle, int64_t result_bits) {
   nrq_task_try_resolve(handle, result_bits);
 }
 
+static void write_delivery_slot(void* out, int64_t value, int64_t out_size) {
+  if (out == nullptr) return;
+  const int64_t bytes = out_size <= 0 || out_size > 8 ? 8 : out_size;
+  std::memcpy(out, &value, static_cast<std::size_t>(bytes));
+}
+
 int32_t nrq_task_try_deliver(void* handle, int64_t value, void* out,
                              int64_t out_size) {
   Task* task = static_cast<Task*>(handle);
   if (!task) return 0;
-  bool live = false;
+  bool delivered = false;
+  FinishedTask finished;
   {
-    // The slot belongs to the waiting coroutine's frame. Taking the task lock
-    // orders this write against cancellation (which publishes the terminal
-    // state under the same lock) and against the resume that reads the slot.
+    // The slot belongs to the waiting coroutine's frame. Writing it and marking
+    // the task terminal under one lock makes cancellation atomic with delivery:
+    // cancel either wins before the write (slot untouched) or sees the completed
+    // task; it cannot slip between the write and the terminal state.
     std::lock_guard<std::mutex> lock(task->mutex);
     if (!task->is_terminal()) {
-      if (out != nullptr) {
-        const int64_t bytes = out_size <= 0 || out_size > 8 ? 8 : out_size;
-        std::memcpy(out, &value, static_cast<std::size_t>(bytes));
-      }
-      live = true;
+      write_delivery_slot(out, value, out_size);
+      // A receive completes with "performed": the message itself travelled in
+      // the slot, not in the token's result word.
+      delivered = mark_finished_locked(task, TaskState::Completed, 1, 0,
+                                       finished);
     }
   }
-  // A receive completes with "performed": the message itself travelled in the
-  // slot, not in the token's result word.
-  const bool won = live && finish_task(task, TaskState::Completed, 1, 0);
+  if (delivered) publish_finished(finished);
+  // The resolver's reference is consumed whether or not delivery won.
   release_task(task);
-  return won ? 1 : 0;
+  return delivered ? 1 : 0;
+}
+
+// Atomically completes a pending rendezvous sender and receiver. Both tokens are
+// checked and marked terminal under both task locks, and the receiver's slot is
+// written before either publication, so cancellation of either side can never
+// lose a value or report a send that had no live receiver. On success both
+// resolver references are consumed; on failure neither is, leaving both in
+// whatever state the caller finds them (the caller prunes a terminal entry).
+int32_t nrq_task_try_rendezvous(void* send_handle, int64_t value,
+                                void* recv_handle, void* out,
+                                int64_t out_size) {
+  Task* sender = static_cast<Task*>(send_handle);
+  Task* receiver = static_cast<Task*>(recv_handle);
+  if (!sender || !receiver || sender == receiver) return 0;
+  FinishedTask send_done;
+  FinishedTask recv_done;
+  bool committed = false;
+  {
+    std::unique_lock<std::mutex> first(sender->mutex, std::defer_lock);
+    std::unique_lock<std::mutex> second(receiver->mutex, std::defer_lock);
+    // Lock in address order so cancellation or an opposite rendezvous pair can
+    // never deadlock on the two task mutexes.
+    if (reinterpret_cast<uintptr_t>(sender) <
+        reinterpret_cast<uintptr_t>(receiver)) {
+      first.lock();
+      second.lock();
+    } else {
+      second.lock();
+      first.lock();
+    }
+    if (!sender->is_terminal() && !receiver->is_terminal()) {
+      write_delivery_slot(out, value, out_size);
+      const bool sender_marked =
+          mark_finished_locked(sender, TaskState::Completed, 1, 0, send_done);
+      const bool receiver_marked = mark_finished_locked(
+          receiver, TaskState::Completed, 1, 0, recv_done);
+      committed = sender_marked && receiver_marked;
+    }
+  }
+  if (committed) {
+    publish_finished(send_done);
+    publish_finished(recv_done);
+    release_task(sender);
+    release_task(receiver);
+  }
+  return committed ? 1 : 0;
 }
 
 void nrq_task_resolve_cancelled(void* handle) {

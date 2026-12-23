@@ -1594,6 +1594,41 @@ TEST(SchedulerTest, ConcurrentSpawnAndShutdownKeepAccountingBalanced) {
   }
 }
 
+TEST(SchedulerTest, TryDeliverRacingCancellationLeavesSlotConsistent) {
+  constexpr int kRounds = 600;
+  for (int round = 0; round < kRounds; ++round) {
+    const int64_t sentinel = -123456;
+    int64_t slot = sentinel;
+    void* token = nrq_task_pending();
+    ASSERT_NE(token, nullptr);
+    std::atomic<bool> go{false};
+    std::atomic<int32_t> delivered{-1};
+    std::thread deliverer([&] {
+      while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+      delivered.store(nrq_task_try_deliver(token, 55, &slot, sizeof(slot)),
+                      std::memory_order_release);
+    });
+    std::thread canceller([&] {
+      while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+      nrq_task_cancel(token);
+    });
+    go.store(true, std::memory_order_release);
+    deliverer.join();
+    canceller.join();
+    if (delivered.load(std::memory_order_acquire) == 1) {
+      ASSERT_EQ(nrq_task_status(token), int64_t{NRQ_TASK_STATUS_COMPLETED});
+      ASSERT_EQ(slot, int64_t{55});
+    } else {
+      // Cancellation won: the receiver slot was never written and the token is
+      // terminal cancelled, never a half-delivered state.
+      ASSERT_EQ(nrq_task_status(token), int64_t{NRQ_TASK_STATUS_CANCELLED});
+      ASSERT_EQ(slot, sentinel);
+    }
+    nrq_task_release(token);
+  }
+  nrq_scheduler_shutdown();
+}
+
 TEST(SchedulerTest, ShutdownCancelsPendingTokenAwaitedByWorker) {
   nrq_scheduler_shutdown();
   nrq_scheduler_configure(1, 0);
