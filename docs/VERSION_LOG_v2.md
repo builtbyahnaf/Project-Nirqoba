@@ -12,6 +12,138 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.1-stable
+
+### Summary of Changes (since `1.098-psi`)
+
+Release label `1.098-psi` -> `1.1-stable`. This is the stable `1.1` release: it
+consolidates the audited `1.0-stable` language, runtime and toolchain with V2
+work and the `1.089-psi`–`1.098-psi` stabilization milestones, and closes the
+post-`1.098-psi` follow-ups. No language syntax or public library API was added
+for this release beyond `fs.open_secure() = 64` from `1.098-psi`.
+
+### Changes in the release
+
+- **TIR ownership and teardown (`compiler/lib/TIR/Builder.cpp`,
+  `compiler/lib/Lowering/TirToMlir.cpp`):** registered teardown for
+  call-returned aggregate assignment (`*p = make_box(1)`), owned-pointer
+  binding and temporary pointee teardown, and direct
+  `owned_array<string_owned>` element teardown. The null-arena arm of
+  `emit_release_unless_arena` now runs the same typed pointee teardown as an
+  explicit release (user `Drop`, aggregate field walk, collector-root removal,
+  then deallocation), and aggregate/payload walks destroy owned-string elements
+  in `owned_array` (capacity) and `dynamic_array` (length) before freeing
+  their buffers. Regression fixtures include
+  `ownership_deref_aggregate_overwrite`,
+  `owned_pointer_return_cleanup`, `owned_pointer_user_drop_cleanup`,
+  `owned_array_string_elements_direct`,
+  `ownership_deref_nested_call_aggregate`,
+  `owned_pointer_nested_array_field_teardown` and
+  `arena_null_payload_early_release`.
+- **Same-path GZIP compression (`lib/std/compression.nrqba`,
+  `runtime/src/fs.cpp`, `lib/std/fs.nrqba`):** rejects both a lexically
+  normalized absolute-path match and a physical file-identity match with
+  `ERR_INVALID_ARGUMENT` before opening or truncating either file. The new
+  `nrq_fs_same_file` / `fs.same_file` compares volume serial plus file index on
+  Windows (`st_dev`/`st_ino` on POSIX), covering hard links, junctions,
+  symlinks, 8.3 short names, `\\?\` prefixes, trailing dot/space aliases and
+  non-ASCII case variants. Fixtures:
+  `std_compression_gzip_same_path_alias` and unit test
+  `FsStreamRuntimeTest.SameFileComparesPhysicalIdentity`.
+- **Archive overwrite rollback (`lib/std/archive.nrqba`):** rejects non-ASCII
+  case aliases of existing overwrite targets in preflight with `ERR_EXISTS`;
+  overwrite targets are backed up under the reserved destination-local
+  directory `<destination>/nrqba_archive_backup/` in exclusive
+  `backup_<n>.tmp` files copied through secure handles in 64 KiB chunks and
+  restored on rollback. Preflight rejects archive entries named
+  `nrqba_archive_backup` or under it with `ERR_UNSAFE_PATH`. Covered by the
+  extended `std_archive_adversarial` fixture and the new
+  `std_archive_overwrite_rollback` fixture; residual limits remain in
+  `TODO.md` and `docs/KNOWN_DEFECTS.md`.
+- **Owned-text allocation failure (`runtime/src/file_windows.cpp`,
+  `runtime/src/file_linux.cpp`, `runtime/include/nirqoba/runtime/file.h`):**
+  `read_owned_text` returns a process-lifetime static empty sentinel instead of
+  `nullptr` on allocation failure; release accepts the sentinel and `nullptr`
+  without deallocation or live-count change. Unit test added.
+- **JSON and SHA-256 performance (`lib/std/json.nrqba`, `lib/std/hash.nrqba`):**
+  added a JSON object key index with `prev_sibling`, direct integer
+  accumulation in `parse_number`, and bulk column/UTF-8 escaping fast paths;
+  SHA-256 uses native `uint32` state, schedule and rounds (digest remains
+  `uint64[8]` low bits, 320-byte buffers). Prebuilt-compiler A/B measurements
+  showed large object-lookup gains and smaller parse/SHA-256 gains; no
+  universal speedup is claimed (see `TODO.md`).
+- **Direct >4 GiB text read verification:** temporary Windows x64 probes ran
+  the real `file.read_text`, `file.read_text_owned`, `nrq_fs_read_text_copy`
+  (behind `fs.read_text`) and `fs.read_text` paths against a genuine
+  `4,294,975,488`-byte sparse file. Each path exited 0 and verified boundary
+  markers at `0`, `2,147,483,644`, `4,294,967,292`, `file_size - 4`, a NUL
+  terminator at `file_size`, and the owned-text live count returning to 0; the
+  temporary sparse file was removed. The probes were not committed fixtures.
+- **Native Linux x86_64 validation:** the merged tree (including the
+  post-1.098 follow-ups) was built, tested and benchmarked natively on Linux
+  x86_64; results and commands are recorded below and in `TODO_FOR_LINUX.md`,
+  with raw benchmark output under `benchmarks/`.
+
+### Documentation
+
+`README.md`, `TODO.md`, `TODO_FOR_LINUX.md`, `docs/readiness.md`,
+`docs/KNOWN_DEFECTS.md`, `docs/architecture/00-overview.md`,
+`docs/architecture/05-backend-and-linker.md`, `CMakeLists.txt`
+(`NIRQOBA_VERSION_LABEL`) and this file are updated for `1.1-stable`. The
+README code sample now demonstrates the `attempt` / `fetch_error` /
+`error_type` / `fallback` error-handling family with compiler-verified output.
+Historical release rows and entries remain as recorded.
+
+### Validation
+
+#### Windows x64 (compiler/stdlib gates)
+
+- Build: full `RelWithDebInfo` build succeeded; runtime parity reported `452`
+  invariant checks in both configurations.
+- Unit tests: `992/992` passed, 0 failed.
+- Integration and memory-model tests: `Total: 1520 | Passed: 1520 | Failed: 0
+  | Skipped: 0` (including both PGO fixtures with the vendored compiler-rt
+  runtime).
+- Stress: `3/3` runs passed (`2,973` test passes, 0 failures, 0 timeouts) on
+  the earlier pre-follow-up tree; stress was not rerun for the post-1.098
+  follow-ups.
+- Direct >4 GiB text destination allocation: verified with temporary probes as
+  described above.
+
+#### Native Linux x86_64 (`1.1-stable` tree with post-1.098 follow-ups)
+
+- Host/toolchain: Zorin OS 18.2, Linux `7.0.0-44-generic` x86_64, 12th Gen
+  Intel Core i5-1235U (4 logical CPUs), GCC/G++ 13.3.0, CMake 3.31.6, Ninja
+  1.12.1, Python 3.12.3, OpenSSL 3.0.13, LLVM/MLIR 23.1.4; fresh
+  `build/linux-1098` Ninja `RelWithDebInfo` build, assertions ON, WERROR OFF,
+  serial `--parallel 1`.
+- Build: succeeded serially.
+- Unit tests: `1010/1010` passed, 0 failed, including the owned-text OOM
+  sentinel and physical same-file tests.
+- Integration and memory-model tests: `Total: 1520 | Passed: 1504 | Failed: 0
+  | Skipped: 16`. The skips were `15` `win32`-target fixtures and `1` Vulkan
+  ICD fixture; skips were not counted as passes. Windows-only secure-open,
+  archive rollback/adversarial, same-path GZIP alias and >4 GiB sparse-probe
+  fixtures were among the skips.
+- Stress: `3/3` runs passed (`3,030` test passes, 0 failures, 0 timeouts).
+- PGO fixtures: `pgo/profile_consumption_branch` and
+  `pgo/profile_consumption_loop` passed (`2/2`, `0` skipped) using the
+  vendored compiler-rt runtime `build/linux-1098/lib/libclang_rt.profile-x86_64.a`.
+- Benchmarks: single native Linux archive/compression run in
+  `benchmarks/archive_compression/results-1.098-linux.json`; paired
+  runtime-concurrency run against the `1.095-psi` baseline (`6` timed sessions
+  plus `1` warmup, pinned cores `[0, 1]`, matching checksum
+  `8304861834426496932`) in
+  `benchmarks/runtime_concurrency/results-1.098-linux-vs-1.095.json`. The host
+  was not idle (start load average `1.13`); results are paired observations on
+  a shared host, not universal performance claims.
+- Not validated: macOS builds and tests; actual >4 GiB destination allocation
+  on Linux; Windows-only fixtures skipped on Linux; and any out-of-scope
+  networking/process/concurrency areas. Full Linux commands and remaining
+  platform limits are in `TODO_FOR_LINUX.md`.
+
+---
+
 ## Version 1.098-psi
 
 ### Summary of Changes (since `1.097-psi`)

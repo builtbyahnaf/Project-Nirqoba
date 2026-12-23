@@ -2,9 +2,9 @@
 
 ## Status
 
-Linux x86_64 validation was performed natively for `1.098-psi` (including the
-post-1.098 follow-up commits) on the current tree; it was not just inspected or
-emulated. Host/toolchain recorded for the run:
+Linux x86_64 validation was performed natively for the `1.1-stable` tree
+(including the `1.098-psi` work and post-1.098 follow-up commits); it was not
+just inspected or emulated. Host/toolchain recorded for the run:
 
 - **Distro/kernel:** Zorin OS 18.2, Linux 7.0.0-44-generic x86_64
 - **CPU:** 12th Gen Intel(R) Core(TM) i5-1235U, 4 logical CPUs online
@@ -141,7 +141,7 @@ of the Windows-only source changed in `1.098-psi` (see `TODO.md`).
 ## Remaining platform gaps
 
 - **Windows x64:** not built, tested or benchmarked on this Linux host for
-  `1.098-psi` or its post-1.098 follow-ups. The snapshot release notes record
+  `1.1-stable` or its post-1.098 follow-ups. The snapshot release notes record
   author-side Windows x64 results (build parity `452`, post-follow-up unit
   `992/992`, integration/memory-model `1520/1520` with `0` skips, stress `3/3`
   on the `1.098-psi` tree not rerun for the follow-ups); those are historical
@@ -156,10 +156,13 @@ of the Windows-only source changed in `1.098-psi` (see `TODO.md`).
   reparse-point/TOCTOU adversarial fixtures remain Windows-only. The POSIX
   physical-identity same-file check (`st_dev`/`st_ino`) and owned-text OOM
   sentinel are compiled and unit-tested on Linux (`1010/1010` unit pass).
-- **Full >4 GiB text destination allocation:** still unexecuted; the Windows
-  sparse probe streams the file through the shared read loop but the actual
-  `read_text`/`read_owned_text` 4 GiB destination allocation was not run on
-  this host.
+- **Full >4 GiB text destination allocation:** verified on Windows x64 with
+  temporary probes (`file.read_text`, `file.read_text_owned`,
+  `nrq_fs_read_text_copy` behind `fs.read_text`, and `fs.read_text` against a
+  genuine `4,294,975,488`-byte sparse file; all markers and the trailing NUL
+  verified, probes not committed fixtures). It was not run on this Linux host;
+  the Windows sparse-probe fixture remains skipped on Linux and is not counted
+  as a pass.
 - **Benchmarks:** the runtime-concurrency and archive/compression results were
   taken on a shared non-idle host; treat deltas as paired observations, not
   universal performance claims.

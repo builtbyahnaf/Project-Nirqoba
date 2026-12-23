@@ -9,6 +9,22 @@ fixes applied in the working tree; those are validated by the recorded
 Windows x64 and/or native Linux x86_64 validation runs, while their residual
 limits remain open.
 
+> Note for `1.1-stable`: `KD-001` and `KD-002` remain resolved and
+> gate-verified in `0.957-beta`. `1.1-stable` is the stable release
+> consolidating `1.0-stable` with V2 work and the `1.089-psi`–`1.098-psi`
+> hardening passes, including the post-1.098 follow-ups recorded below: TIR
+> null-arena and nested owned-array element teardown, physical file-identity
+> same-path GZIP rejection, destination-local archive rollback backups, the
+> `read_owned_text` allocation-failure sentinel, JSON/SHA-256 fast paths, and
+> the direct >4 GiB text-reader allocation verification on Windows x64.
+> Validation: Windows x64 build parity `452`, unit `992/992`,
+> integration/memory-model `1520/1520` (`0` skipped), and native Linux x86_64
+> unit `1010/1010`, integration/memory-model `1504/1520` (`0` failed, `16`
+> platform/Vulkan skips; skips not counted as passes), stress `3/3` and PGO
+> `2/2`. No confirmed critical or high-severity defect or release blocker
+> remains in the audited scope; residual limits are documented below and in
+> `TODO.md`/`TODO_FOR_LINUX.md`. macOS remains unvalidated.
+>
 > Note for `1.098-psi`: `KD-001` and `KD-002` remain resolved and gate-verified
 > in `0.957-beta`. `1.098-psi` closed the verified parser speculative-state,
 > TIR ownership, archive extraction TOCTOU, GZIP file-helper, large-file probe
@@ -17,13 +33,13 @@ limits remain open.
 > confirmed audit findings are listed under "Deferred audit findings
 > (`1.098-psi`)" below; that section includes post-1.098 follow-up fixes
 > (validated on Windows x64 and natively on Linux x86_64) as well as the
-> remaining low-severity coverage gap. Native Linux x86_64 validation of the
-> merged tree with post-1.098 follow-ups passed unit `1010/1010`,
-> integration/memory-model `1504/1520` (`0` failed, `16` platform/Vulkan
-> skips; skips not counted as passes), stress `3/3` and PGO `2/2`; Windows-only
-> fixtures skipped on Linux are not counted as passes. `LNX-01` (Linux
-> executable lookup/exec race) is fixed on Linux in `1.095-psi` (see the note
-> below).
+> direct >4 GiB text-reader allocation verification on Windows x64. Native Linux
+> x86_64 validation of the merged tree with post-1.098 follow-ups passed unit
+> `1010/1010`, integration/memory-model `1504/1520` (`0` failed, `16`
+> platform/Vulkan skips; skips not counted as passes), stress `3/3` and PGO
+> `2/2`; Windows-only fixtures skipped on Linux are not counted as passes.
+> `LNX-01` (Linux executable lookup/exec race) is fixed on Linux in `1.095-psi`
+> (see the note below).
 >
 > Note for `1.097-psi`: `KD-001` and `KD-002` remain resolved and
 > gate-verified in `0.957-beta`. `1.097-psi` fixed the confirmed
@@ -74,15 +90,15 @@ helpers and large-file read seams. The parser backtracking, TIR
 `dynamic_array` overwrite-release, rvalue-index release, archive
 check-then-open, GZIP write-count, empty-GZIP-member and skipped-PGO leads were
 fixed, disproven or reclassified as recorded in `docs/VERSION_LOG_v2.md`.
-The `1.098-psi` audit confirmed the findings below. All of them except the
->4 GiB coverage gap have since been addressed in the post-1.098 follow-ups;
-those fixes were validated on Windows x64 (full build with `452`
-runtime-parity checks, integration/memory-model `1520/1520`, unit `992/992`,
-`0` failures) and natively on Linux x86_64 (unit `1010/1010`,
-integration/memory-model `1504/1520` with `0` failed and `16` platform/Vulkan
-skips, stress `3/3`, PGO `2/2`; Windows-only fixtures skipped on Linux are not
-counted as passes). None is a confirmed critical or high-severity issue or
-release blocker in the audited scope.
+The `1.098-psi` audit confirmed the findings below. All of them have since
+been addressed or directly verified in the post-1.098 follow-ups on Windows
+x64 (full build with `452` runtime-parity checks, integration/memory-model
+`1520/1520`, unit `992/992`, `0` failures; the >4 GiB allocation checks ran
+as separate temporary probes outside the suite) and validated natively on
+Linux x86_64 (unit `1010/1010`, integration/memory-model `1504/1520` with `0`
+failed and `16` platform/Vulkan skips, stress `3/3`, PGO `2/2`; Windows-only
+fixtures skipped on Linux are not counted as passes). None is a confirmed
+critical or high-severity issue or release blocker in the audited scope.
 
 ### Fixed in post-1.098 follow-ups
 
@@ -179,21 +195,22 @@ release blocker in the audited scope.
   6.52 s (~16%), 12k-unique parse 7.95 s -> 7.80 s (~2%), and SHA-256
   1 MiB x4 21.1-26.4 ms -> 17.4-21.5 ms (~17.5-19%). The tree passed the
   Windows x64 full build and test validation described above.
+- **Full >4 GiB text destination allocation (verified by direct run; no
+  defect found):** temporary Windows x64 probes ran the real
+  `file.read_text_owned`, `file.read_text`, `nrq_fs_read_text_copy` (the
+  runtime allocation behind `fs.read_text`) and `fs.read_text` paths in
+  separate processes against a genuine `4,294,975,488`-byte sparse file on a
+  host with ~15.7 GiB RAM (~6.0 GiB physical and ~12.0 GiB commit free). Each
+  path completed with exit 0 in 3.9-4.5 s and verified `HEAD` at `0`,
+  `BOUND2GB` at `2,147,483,644`, `BOUND4GB` at `4,294,967,292`, `TAIL` at
+  `file_size - 4` and a NUL terminator at `file_size`; the owned-text live
+  count was `1` during the read and `0` before and after scope exit, and the
+  sparse file was deleted on close. The probes were temporary and are not a
+  committed suite fixture. The existing memory-light
+  `qa_large_file_text_read_windows` fixture remains unchanged.
 
 ### Still unfixed or open
 
-- **Full >4 GiB destination allocation path in `read_text`/`read_owned_text`
-  not executed (confirmed coverage gap, low):**
-  `runtime/src/file_windows.cpp` text readers and
-  `tests/integration/positive/qa_large_file_text_read_windows`. The sparse
-  probe validates a genuine `4,294,975,488`-byte file through the shared
-  `read_file_chunks` loop with a fixed 1 MiB scratch buffer, but it does not
-  allocate the >4 GiB destination used by the actual text readers. Host memory
-  was ~15.7 GB total / ~1.7 GB free, so the real allocation path was not run.
-  Impact: chunk-boundary and termination logic is exercised, but the actual
-  >4 GiB destination allocation and NUL terminator path is covered only by
-  source review. Deferral reason: host RAM limit. Mitigation: run the real
-  text-reader allocation test on a host with sufficient free memory.
 - **Residual performance follow-ups:** JSON `at`/`key_at`/`value_at` still
   walk the sibling list; the JSON index retains stale slots and can grow with
   replace/remove churn (currently doubles capacity then rebuilds; consider

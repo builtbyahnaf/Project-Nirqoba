@@ -1,6 +1,6 @@
 # 05: Backend and Linker Architecture
 
-**Current Release:** `1.098-psi` (LLVM/MLIR 23.1.4)
+**Current Release:** `1.1-stable` (LLVM/MLIR 23.1.4)
 
 ## 1. LLVM IR Emission & Debug Translation (`LLVMEmitter`)
 

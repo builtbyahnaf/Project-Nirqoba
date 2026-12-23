@@ -5,25 +5,27 @@ current checkout. It was created in V2 Micro-Phase 6 (`1.014-beta`) to record
 the exact portability and validation gaps instead of claiming platform support
 that has not been implemented or tested.
 
-## Compiler and stdlib follow-ups (`1.098-psi`)
+## Compiler and stdlib follow-ups (closed in `1.1-stable`)
 
-**Status:** `1.098-psi` closed the verified correctness and security gaps
-carried from `1.097-psi` on Windows x64 (see `docs/VERSION_LOG_v2.md`); the
-merged tree including the post-1.098 follow-ups was also validated natively on
-Linux x86_64 (unit `1010/1010`, integration/memory-model `1504/1520` with `0`
-failed and `16` platform/Vulkan skips, stress `3/3`, PGO `2/2`; see
-`TODO_FOR_LINUX.md`):
+**Status:** `1.1-stable` is the stable release consolidating the audited
+`1.0-stable` language/toolchain with V2 work and the `1.089-psi`–`1.098-psi`
+hardening passes (see `docs/VERSION_LOG_v2.md`). `1.098-psi` closed the
+verified correctness and security gaps carried from `1.097-psi` on Windows x64;
+the merged tree including the post-1.098 follow-ups was also validated natively
+on Linux x86_64 (unit `1010/1010`, integration/memory-model `1504/1520` with
+`0` failed and `16` platform/Vulkan skips, stress `3/3`, PGO `2/2`; see
+`TODO_FOR_LINUX.md`). `1.1-stable` adds
 speculative parser state/diagnostic restoration, TIR `dynamic_array` indexed
 lvalue and dereferenced aggregate overwrite release, secure handle-anchored
 archive extraction and filesystem traversal, the GZIP file-helper write-count
-check and empty-member fix, an automated genuine >4 GiB sparse read probe, and a
-vendored compiler-rt Windows PGO profile runtime. The post-1.098 follow-ups
-below close the remaining confirmed leak, same-path and archive backup-path
-limits on Windows x64 (full build with `452` runtime-parity checks,
+check and empty-member fix, an automated genuine >4 GiB sparse read probe, a
+vendored compiler-rt Windows PGO profile runtime, and the post-1.098 follow-ups
+below that close the remaining confirmed leak, same-path and archive
+backup-path limits on Windows x64 (full build with `452` runtime-parity checks,
 integration/memory-model `1520/1520`, unit `992/992`, `0` failures). No
-confirmed critical or high-severity blocker remains in the audited scope; what
-remains is the >4 GiB coverage gap, the documented residual limits below, and
-open performance follow-ups:
+confirmed critical or high-severity blocker remains in the audited scope. The
+remaining items are the documented residual limits below and open performance
+follow-ups:
 
 - **TIR dereference/temporary leaks (fixed):**
   call-returned aggregate assignment (`*p = make_box(1)`), owned-pointer
@@ -64,12 +66,18 @@ open performance follow-ups:
   failure; release accepts the sentinel and `nullptr` without deallocation or
   live-count change. Unit test added and passing in the Windows x64 full
   validation run above.
-- **Full >4 GiB text destination allocation unexecuted:** the sparse Windows
-  probe streams a genuine `4,294,975,488`-byte file through the shared
-  `read_file_chunks` loop with a 1 MiB scratch buffer, but the real
-  `read_text`/`read_owned_text` 4 GiB destination allocation was not run on this
-  host (~15.7 GB RAM, ~1.7 GB free). Run it on a host with sufficient free
-  memory.
+- **Full >4 GiB text destination allocation (verified):** temporary Windows x64
+  probes ran the real `file.read_text_owned`, `file.read_text`,
+  `nrq_fs_read_text_copy` (the runtime allocation behind `fs.read_text`) and
+  `fs.read_text` paths in separate processes against a genuine
+  `4,294,975,488`-byte sparse file on a host with ~15.7 GiB RAM (~6.0 GiB
+  physical and ~12.0 GiB commit free). Each path exited 0 in 3.9-4.5 s and
+  verified `HEAD` at `0`, `BOUND2GB` at `2,147,483,644`, `BOUND4GB` at
+  `4,294,967,292`, `TAIL` at `file_size - 4` and a NUL terminator at
+  `file_size`; the owned-text live count was `1` during the read and `0` before
+  and after scope exit, and the sparse file was deleted on close. The probes
+  were temporary and are not committed suite fixtures; the memory-light
+  `qa_large_file_text_read_windows` fixture remains unchanged.
 - **Archive non-ASCII collision/rollback (fixed):** non-ASCII case aliases of
   existing overwrite targets are rejected in preflight with `ERR_EXISTS`;
   overwrite targets are backed up under the reserved destination-local
@@ -116,7 +124,7 @@ open performance follow-ups:
   per-round switch (possible 64-entry `uint32` table); SHA-512 untouched.
   Table-driven CRC-32 variants were slower or neutral and reverted in
   `1.097-psi`.
-- **Linux validated natively (`1.098-psi`):** Linux x86_64 (Zorin OS 18.2,
+- **Linux validated natively (in `1.1-stable`):** Linux x86_64 (Zorin OS 18.2,
   Linux `7.0.0-44-generic`, GCC 13.3.0, LLVM/MLIR 23.1.4) was configured,
   built serially and tested on the merged tree including the post-1.098
   follow-ups: unit `1010/1010`; integration/memory-model `1520` total,

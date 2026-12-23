@@ -1,11 +1,12 @@
 # Language Readiness Audit and Benchmark
 
-> **Release Status (`1.098-psi`, 2026-12-23):** Nirqoba is in the fifth
-> stabilization milestone toward `1.1-stable`, following the audited
-> `1.0-stable` release cut on 2026-12-12, `1.089-psi`, `1.091-psi`,
-> `1.093-psi`, `1.095-psi` and `1.097-psi`.
+> **Release Status (`1.1-stable`, 2026-12-24):** Nirqoba `1.1-stable` is the
+> stable release consolidating the audited `1.0-stable` release cut on
+> 2026-12-12 with the V2 work and the `1.089-psi`, `1.091-psi`, `1.093-psi`,
+> `1.095-psi`, `1.097-psi` and `1.098-psi` stabilization milestones, plus the
+> post-1.098 follow-ups.
 >
-> - **Verification Gates (Windows x64, merged `1.095-psi` + `1.097-psi` + `1.098-psi` tree with post-1.098 follow-ups):**
+> - **Verification Gates (Windows x64, `1.1-stable` tree with post-1.098 follow-ups):**
 >   **992 / 992** C++ unit tests passing; **1,520 / 1,520** end-to-end integration
 >   and memory-model tests passing (0 failed, 0 skipped); runtime parity **452**
 >   checks present in both build configurations. The previously skipped
@@ -13,7 +14,7 @@
 >   pass with the bundled compiler-rt profile runtime; stress was **3/3** runs
 >   (`2,973` test passes, 0 failures, 0 timeouts) on the `1.098-psi` tree and was
 >   not rerun for the follow-ups.
-> - **Verification Gates (Linux x86_64, native, merged `1.095-psi` + `1.097-psi` + `1.098-psi` tree with post-1.098 follow-ups):**
+> - **Verification Gates (Linux x86_64, native, `1.1-stable` tree with post-1.098 follow-ups):**
 >   **1,010 / 1,010** C++ unit tests passing; **1,504 / 1,520** end-to-end integration
 >   and memory-model tests passing (0 failed, 16 skipped: 15 `win32`-target fixtures
 >   and 1 Vulkan ICD fixture; skips not counted as passes). Both PGO fixtures pass
@@ -26,30 +27,50 @@
 >   are documented in `TODO_FOR_LINUX.md`.
 > - **Post-1.098 follow-ups (validated on Windows x64 and natively on Linux x86_64):** physical file-identity
 >   same-path GZIP rejection (`fs.same_file` / `nrq_fs_same_file`), destination-local
->   reserved archive rollback backups, and typed null-arena plus nested owned-array
->   element teardown. No confirmed critical or high-severity release blocker remains
->   in the audited scope; the >4 GiB text destination allocation coverage gap stays
->   documented.
-> - **Current Release (`1.098-psi`):** Correctness and security hardening with
->   no new language features and only the `fs.open_secure() = 64` public mode
->   constant added: speculative parser checkpoint restoring delimiter depth,
->   buffered diagnostics and `>>` token splits; TIR `dynamic_array` indexed
->   lvalue and dereferenced aggregate overwrite release plus dynamic-array
->   member move; handle-anchored Windows filesystem opens and archive
->   extraction without check-then-open traversal, with exclusive target
->   creation and rollback; GZIP file-helper write-count check and valid
->   empty-file member; a genuine `4 GiB + 8 KiB` sparse read probe (the real
->   >4 GiB text destination allocation remains unexecuted on this host); and
->   vendored upstream compiler-rt profile sources so PGO fixtures run without
->   skips. The merged tree including post-1.098 follow-ups was also built,
->   tested and benchmarked natively on Linux x86_64 (see Verification Gates
->   above and `TODO_FOR_LINUX.md`); Windows-only secure-open/archive-rollback/
->   adversarial/same-path-alias/>4 GiB-probe fixtures were skipped on Linux
->   and not counted as passes. macOS was not built, tested or benchmarked for
->   this release; `LNX-01` was fixed on Linux in the parallel `1.095-psi`
->   release (see below). See
->   [`VERSION_LOG_v2.md`](VERSION_LOG_v2.md), `TODO.md` and
->   [`KNOWN_DEFECTS.md`](KNOWN_DEFECTS.md).
+>   reserved archive rollback backups, typed null-arena plus nested owned-array
+>   element teardown, and direct temporary-probe execution of the real >4 GiB
+>   text destination allocation paths (`file.read_text`, `file.read_text_owned`,
+>   `nrq_fs_read_text_copy` behind `fs.read_text`, and `fs.read_text`) against a
+>   genuine `4,294,975,488`-byte sparse file; all boundary markers and the
+>   trailing NUL verified, with exit 0 in separate processes. No confirmed
+>   critical or high-severity release blocker remains in the audited scope; the
+>   probes are not committed suite fixtures.
+> - **Current Release (`1.1-stable`):** Stable release consolidating the
+>   `1.0-stable` language, runtime and toolchain with V2 work and all
+>   `1.089-psi`–`1.098-psi` fixes: speculative parser checkpoint restoring
+>   delimiter depth, buffered diagnostics and `>>` token splits; TIR
+>   `dynamic_array` indexed lvalue and dereferenced aggregate ownership plus
+>   null-arena and nested owned-array element teardown; handle-anchored Windows
+>   filesystem opens and archive extraction without check-then-open traversal,
+>   with exclusive target creation, destination-local rollback backups and
+>   physical file-identity same-path GZIP rejection; GZIP file-helper
+>   write-count check and valid empty-file member; `read_owned_text`
+>   allocation-failure sentinel; JSON key-index and SHA-256 fast paths; a
+>   genuine `4 GiB + 8 KiB` sparse read probe; and vendored upstream
+>   compiler-rt profile sources so PGO fixtures run without skips. The real
+>   >4 GiB text destination allocation paths were executed with temporary
+>   Windows x64 probes against a genuine `4,294,975,488`-byte sparse file
+>   (all markers and trailing NUL verified; probes are not committed suite
+>   fixtures). The tree was built, tested and benchmarked natively on Linux
+>   x86_64 (see Verification Gates above and `TODO_FOR_LINUX.md`);
+>   Windows-only secure-open/archive-rollback/adversarial/same-path-alias/
+>   >4 GiB-probe fixtures were skipped on Linux and not counted as passes.
+>   macOS was not built, tested or benchmarked for this release; `LNX-01` was
+>   fixed on Linux in the parallel `1.095-psi` release (see below). No
+>   confirmed critical or high-severity release blocker remains in the audited
+>   scope; residual limits are recorded in `TODO.md`, `TODO_FOR_LINUX.md` and
+>   [`KNOWN_DEFECTS.md`](KNOWN_DEFECTS.md). See
+>   [`VERSION_LOG_v2.md`](VERSION_LOG_v2.md).
+> - **Previous Release (`1.098-psi`):** Fifth stabilization milestone:
+>   speculative parser checkpoint, TIR `dynamic_array` indexed lvalue and
+>   dereferenced aggregate overwrite release, handle-anchored secure Windows
+>   filesystem opens and archive extraction, GZIP file-helper write-count and
+>   empty-member fixes, the `4 GiB + 8 KiB` sparse read probe, and the
+>   vendored compiler-rt Windows PGO profile runtime; Windows x64 build parity
+>   `452`, unit `965/965`, integration and memory-model `1,509/1,509` (`0`
+>   skipped); Linux x86_64 validation followed for the merged tree with
+>   post-1.098 follow-ups (`1,010/1,010` unit, `1,504/1,520` integration and
+>   memory-model with `16` platform/Vulkan skips, stress `3/3`, PGO `2/2`).
 > - **Previous Release (`1.097-psi`):** Compiler and platform-neutral stdlib
 >   hardening for comptime integer/cast folding, pattern literal/range
 >   representability, TOML/JSON builder tree invariants and TOML key index,
@@ -90,8 +111,8 @@
 > (`0.266-beta` / `0.571-beta`) readiness corpus and microbenchmarks as a
 > historical record of early bring-up.
 
-**Release date:** 2026-12-23
-**Current Compiler:** Nirqoba `1.098-psi` (compiler/stdlib stabilization milestone), LLVM/MLIR 23.1.4 (Windows x64 primary target; Linux x86_64 natively validated)
+**Release date:** 2026-12-24
+**Current Compiler:** Nirqoba `1.1-stable` (stable release), LLVM/MLIR 23.1.4 (Windows x64 primary target; Linux x86_64 natively validated)
 **Historical Audit Compiler:** Nirqoba `0.266-beta` -> `0.571-beta` (MMM Phase 5)
 **Build:** RelWithDebInfo (`build/linux-1098`, Ninja, `-j1`, assertions ON, WERROR OFF)
 **Host:** Linux x86_64, Zorin OS 18.2 / Linux 7.0.0-44-generic, 12th Gen Intel Core i5-1235U, 4 logical CPUs, GCC/G++ 13.3.0 (Windows x64 historical baseline from `1.093-psi`)

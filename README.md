@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <strong>Current Release:</strong> <code>1.098-psi</code> &nbsp;|&nbsp;
+  <strong>Current Release:</strong> <code>1.1-stable</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
   <strong>Verification:</strong> Windows x64: 992/992 Unit &middot; 1,520/1,520 Integration &amp; Memory-Model; Linux x86_64: 1,010/1,010 Unit &middot; 1,504/1,520 Integration &amp; Memory-Model (16 platform/Vulkan skips)
 </p>
@@ -66,9 +66,9 @@ Nirqoba is developed around five fundamental principles:
 
 ---
 
-## Current Architectural Reality (`1.098-psi`)
+## Current Architectural Reality (`1.1-stable`)
 
-| Area | Current Status (`1.098-psi`) |
+| Area | Current Status (`1.1-stable`) |
 |---|---|
 | **Language Surface** | Feature-complete stable release: advanced generic programming (multiple type/value parameters, constraints and compound bounds, inference, generic aliases, generic methods, conditional/generic-interface `impl` templates, deterministic overload/impl selection, generic compile-time templates), compile-time functions, lazy folded constants, `static_assert` and type introspection, interfaces, `impl` blocks, OOP encapsulation (`public`/`private`), cross-module structs/classes/type aliases, path import aliasing (`import "path/to/module" as alias;`) with same-stem disambiguation, algebraic data types (`enum` with payloads + exhaustive `switch`/`match`), closures, `attempt` error handling, explicit `propagate` with `Option` and `Into<T>` error conversion, `Result<T, E>`, `Option<T>`, `Drop` destructors, modules & multi-file projects (`Nirqoba.toml` with `[build] link_libs`). |
 | **Numerics & HPC** | Full signed/unsigned integers (`int4`..`int64`, `uint4`..`uint64`), floating-point widths (`float4`, `float8`, `float12`, `float16`, `float24`, `float`, `double`), native 1.58-bit ternary and 4/8/16-bit quantization, and pure-SSA `register` bindings. |
@@ -77,7 +77,7 @@ Nirqoba is developed around five fundamental principles:
 | **Win32 & 2D Game Engine (`lib/win32/`)** | Native Windows x64 application & game engine foundation: `NativeWindow` & `window_proc` (`user32`), keyboard & mouse input (`WM_MOUSEMOVE`/`WM_LBUTTONDOWN`/`WM_LBUTTONUP`, `GetAsyncKeyState`), high-resolution QPC/QPF `Timer` (`kernel32`), CDMM-safe `PixelBuffer` with clipped ARGB `blit_alpha`, GDI `present`/`present_scaled`/`present_rect` (`SetDIBitsToDevice` / `StretchDIBits`), raw `data`/`data_mut` accessors (`gdi32`), async WAV playback (`audio` / `winmm`), and `VK_KHR_win32_surface` bridging (`win32/vulkan.nrqba`). |
 | **Vulkan 3D Foundation (`lib/vulkan/`)** | Hardware-accelerated Vulkan 1.x bindings (`x86_64-pc-windows-msvc`): 46 exact x64 `@repr(C)` core structs, dynamic entry/instance/device dispatch tables (`VulkanGlobal`, `VulkanInstance`, `VulkanDevice` via `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`), `Swapchain` + image views (with `recreate` and minimized-window `0x0` handling, and rollback of partially created handles), SPIR-V `.spv` loader (`fs.read_bytes`), color render pass, `GraphicsPipeline` (64-byte `Mat4` push constants), framebuffers, and bundled `vulkan-1.lib` import library with automatic `VULKAN_SDK`/`lib/vulkan` discovery. |
 | **Compiler Pipeline** | Multi-stage native compiler: Lexer (with `\e` & `\xNN` escapes) -> Parser -> AST -> Sema (TypeChecker + Generic Instantiation + Ownership/Borrow Checker) -> TIR -> MLIR (`nrq` dialect) -> LLVM IR (`LLVMEmitter`) -> Native Object -> Native Executable on Windows x64 and Linux x64. Imports resolve public symbols unqualified at compile time; canonical unqualified usage is enforced by a configurable Low/Medium/High warning system (`NRQ4001`–`NRQ4003`, `--warnings`, `--warning-level`, `--no-warnings`, `--warning-confirm`) with an interactive High-warning confirmation prompt and exit code `5` on abort. |
-| **Linux Support** | Portable POSIX runtime backends for I/O, files, filesystem, glob, environment, allocator, mapping, processes and networking/TLS; compiler include/library mapping, SysV x86_64 aggregate lowering, 8-byte GC span alignment, and scheduler shutdown/cancellation fixes. `1.098-psi` (merged tree including post-1.098 follow-ups) was validated natively on Linux x86_64 on Zorin OS 18.2 (Linux 7.0.0-44-generic, GCC 13.3.0, LLVM/MLIR 23.1.4): unit `1,010/1,010`, integration and memory-model `1,504/1,520` (`0` failed, `16` platform/Vulkan skips: `15` `win32`-target fixtures and `1` Vulkan ICD fixture, not counted as passes), repeated stress `3/3` (`3,030` passes, zero failures/timeouts), both PGO fixtures with the vendored compiler-rt runtime, and native Linux archive/compression plus paired runtime-concurrency benchmarks. Windows-only secure-open/archive-rollback/adversarial/same-path-alias/>4 GiB-probe fixtures were skipped on Linux; secure-open remains a hint on POSIX. `1.095-psi` remains the prior Linux validation milestone: unit `1008/1008`, integration and memory-model `1,481/1,492` (`11` skips), stress `3/3`, PGO `2/2` and deadline-aware DNS/TLS deadlines. `LNX-01` is fixed with an opened-file `execveat` launch path. The Linux installer lives in its own repository. |
+| **Linux Support** | Portable POSIX runtime backends for I/O, files, filesystem, glob, environment, allocator, mapping, processes and networking/TLS; compiler include/library mapping, SysV x86_64 aggregate lowering, 8-byte GC span alignment, and scheduler shutdown/cancellation fixes. The `1.1-stable` tree was validated natively on Linux x86_64 on Zorin OS 18.2 (Linux 7.0.0-44-generic, GCC 13.3.0, LLVM/MLIR 23.1.4): unit `1,010/1,010`, integration and memory-model `1,504/1,520` (`0` failed, `16` platform/Vulkan skips: `15` `win32`-target fixtures and `1` Vulkan ICD fixture, not counted as passes), repeated stress `3/3` (`3,030` passes, zero failures/timeouts), both PGO fixtures with the vendored compiler-rt runtime, and native Linux archive/compression plus paired runtime-concurrency benchmarks. Windows-only secure-open/archive-rollback/adversarial/same-path-alias/>4 GiB-probe fixtures were skipped on Linux; secure-open remains a hint on POSIX. `1.095-psi` remains the prior Linux validation milestone: unit `1008/1008`, integration and memory-model `1,481/1,492` (`11` skips), stress `3/3`, PGO `2/2` and deadline-aware DNS/TLS deadlines. `LNX-01` is fixed with an opened-file `execveat` launch path. The Linux installer lives in its own repository. |
 | **Debug & Tooling** | Opt-in `--debug` flag emitting verified LLVM `DIBuilder` metadata (`DICompileUnit`, `DISubprogram`, `!dbg` `DILocation`) with the CodeView module flag so Windows debuggers can obtain a `.pdb`, relocatable paths and Rust-style debug diagnostics (`= help:` fix hints), `nirqoba --version` reporting release, copyright and license, with zero overhead on release builds. |
 | **Audit & Soundness** | The whole-codebase audit (`reports/nirqoba_audit_report.md`) was worked through across the parser, Sema, TIR (borrow flow, lifetime analysis, verifier), MLIR lowering, GC and allocators, scheduler and channels, stdlib, and installer. Lowering now traps on division and shift counts LLVM treats as undefined, and the runtime attributes and tail-call/effect passes only claim what they can prove. |
 | **Windows Installer** | Hardened installer and uninstaller: the uninstaller validates its target directory before elevating, never follows junctions or symlinks, and no longer shells out to `cmd.exe`; the installer bounds-checks its payload, blocks zip-slip paths, handles long paths, and never overwrites `PATH` after a failed registry read. |
@@ -111,37 +111,41 @@ Nirqoba compiles directly to native machine code through MLIR and LLVM 23.1.4:
 ### 3. Readable Syntax Without Hidden Costs
 
 ```nirqoba
-import list;
+enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
 
-class Pair {
-    public int left;
-    public int right;
+enum FileError {
+    FileDoesNotExist,
+    AccessDenied,
+    SecurityRejected
+}
 
-    public static function new(int left, int right) -> Pair {
-        return Pair { left: left, right: right };
+Result<int, FileError> function read_value(int mode) {
+    if (mode == 0) {
+        return Result<int, FileError>.Ok(41);
     }
-
-    public int function weighted() {
-        return self.left * 10 + self.right;
+    if (mode == 1) {
+        return Result<int, FileError>.Err(FileError.AccessDenied);
     }
+    return Result<int, FileError>.Err(FileError.FileDoesNotExist);
+}
+
+// The assignment is complete on every path: the Ok edge carries the payload, and
+// each handled error edge yields a replacement through `fallback`.
+int function resolve(int mode) {
+    let int value = attempt read_value(mode) fetch_error {
+        error_type FileDoesNotExist: fallback 7;
+        error_type AccessDenied OR SecurityRejected: fallback 9;
+    };
+    return value;
 }
 
 int function main() {
-    var list.List<Pair> items = list.list_new<Pair>(8);
-    register var i = 1;
-    while (i <= 5) {
-        list.list_push<Pair>(&items, Pair.new(i, i + 1));
-        i += 1;
-    }
-
-    var int total = 0;
-    var int idx = 0;
-    while (idx < list.list_len<Pair>(&items)) {
-        let Pair p = list.list_get<Pair>(&items, idx);
-        total += p.weighted();
-        idx += 1;
-    }
-    print(total);
+    print(resolve(0));
+    print(resolve(1));
+    print(resolve(2));
     return 0;
 }
 ```
@@ -198,7 +202,7 @@ Nirqoba follows a predictable, CPU-first model:
 
 ## Development Status & Roadmap
 
-Current active release: **`1.098-psi`** (fifth stabilization milestone toward `1.1-stable`: Windows-validated correctness and security hardening, with native Linux x86_64 validation of the merged tree including post-1.098 follow-ups—Linux unit `1,010/1,010`, integration and memory-model `1,504/1,520` with `0` failed and `16` platform/Vulkan skips, stress `3/3` (`3,030` passes), PGO `2/2`, and native Linux benchmarks—for speculative parser state/diagnostic restoration, TIR `dynamic_array` indexed lvalue and dereferenced aggregate overwrite release, handle-anchored secure filesystem opens and archive extraction without check-then-open traversal, GZIP file-helper write-count check and valid empty member, a genuine `4 GiB + 8 KiB` sparse read probe, and a vendored compiler-rt Windows PGO profile runtime; no language features were added and the only public API addition is `fs.open_secure() = 64`. Windows x64 build parity `452`, merged-tree unit `991/991`, integration and memory-model `1,517/1,517` with `0` skips, and stress `3/3` (`2,973` passes, `0` failures); see `docs/VERSION_LOG_v2.md`, `TODO.md` and `docs/KNOWN_DEFECTS.md` for remaining confirmed findings. Post-`1.098-psi` follow-ups on the same Windows x64 tree close the remaining confirmed TIR null-arena/nested-array leaks, physical same-file GZIP aliases and destination-local archive rollback backup paths (build parity `452`, unit `992/992`, integration and memory-model `1,520/1,520` with `0` skips); no confirmed critical or high-severity release blocker remains in the audited scope, and the >4 GiB text destination allocation coverage gap remains documented. The previous `1.097-psi` release was the fourth stabilization milestone: compiler and platform-neutral stdlib hardening for comptime integer/cast folding, pattern literal/range representability, `uint64` cast literal exemption scope, TOML/JSON builder tree invariants and TOML dotted-key/header depth limits, TOML table key index, strict DEFLATE trailing-data rejection, exact archive compression-ratio preflight, archive extraction collision/rollback recording, and Windows >4 GiB text reads; Windows x64 build parity `452`, unit `965/965`, integration and memory-model `1,497/1,499` with `2` PGO skips. The parallel `1.095-psi` release added native Linux validation, the `LNX-01` opened-file `execveat` process launch, process/environment/file/condvar/print hardening, deadline-aware DNS resolution, eager async-sync waiter pruning, complex-resource rollback capture, generation-safe tagged sync tokens and paired Linux runtime-concurrency benchmarks (Linux unit `1008/1008`, integration and memory-model `1,481/1,492` with `11` platform/Vulkan skips, stress `3/3`, PGO pass; Windows x64 was not validated for that milestone). The `1.093-psi` release was the third stabilization milestone: runtime/concurrency hardening for destroy races, shutdown waits, scheduler/timer/channel/async-sync races, thread registration, I/O stream serialization and `nrq_read_line` error propagation, plus a paired C ABI runtime benchmark; Windows x64 build parity `452`, unit `971/971`, integration and memory-model `1,488/1,490` with `2` PGO skips; see `docs/VERSION_LOG_v2.md`, `TODO.md`, `benchmarks/runtime_concurrency/` and `TODO_FOR_LINUX.md`. The `1.091-psi` release was the second audit and hardening milestone (frontend range/diagnostic and nesting fixes, ownership/field-move/uninit/borrow-flow lifetime fixes, URL/archive/list standard-library hardening; see `docs/VERSION_LOG_v2.md`). The `1.089-psi` release was the first audit and hardening milestone (canonical unqualified imports, the `NRQ4001`-`NRQ4003` warning system and the Altair-oriented configuration foundation; see `docs/warnings.md` and `docs/imports.md`, plus the earlier `docs/serialization.md`, `docs/io.md`, `docs/system-programming.md`, `docs/networking.md`, `docs/concurrency.md`, `docs/closure.md`, `docs/propagation.md`, `docs/patterns.md`, `docs/generics.md`, `docs/comptime.md` and `docs/readonly.md`). The `1.0-stable` release was the first stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`.
+Current release: **`1.1-stable`** — the stable milestone consolidating the audited `1.0-stable` language and toolchain with the V2 work and the `1.089-psi` through `1.098-psi` hardening passes. It includes speculative parser state/diagnostic restoration, TIR `dynamic_array` indexed lvalue and dereferenced aggregate ownership plus null-arena and nested owned-array element teardown, handle-anchored secure filesystem opens and archive extraction without check-then-open traversal, destination-local archive rollback backups, physical file-identity same-path GZIP rejection, GZIP file-helper write-count and empty-member fixes, the `read_owned_text` allocation-failure sentinel, JSON key-index and SHA-256 fast paths, a genuine `4 GiB + 8 KiB` sparse read probe, and a vendored compiler-rt Windows PGO profile runtime. Windows x64 validation: build parity `452`, unit `992/992`, integration and memory-model `1,520/1,520` with `0` skipped, and stress `3/3` (`2,973` passes on the earlier pre-follow-up tree; not rerun for the follow-ups). Native Linux x86_64 validation: unit `1,010/1,010`, integration and memory-model `1,504/1,520` (`0` failed, `16` platform/Vulkan skips not counted as passes), stress `3/3` (`3,030` passes), PGO `2/2`, and native archive/compression plus paired runtime-concurrency benchmarks. The real >4 GiB text destination allocation paths (`file.read_text`, `file.read_text_owned`, `nrq_fs_read_text_copy` behind `fs.read_text`, and `fs.read_text`) were executed with temporary Windows probes against a genuine `4,294,975,488`-byte sparse file; all boundary markers and the trailing NUL verified, and the temporary file was removed (the probes are not committed fixtures). No confirmed critical or high-severity release blocker remains in the audited scope; residual archive/TIR/performance limits and the lack of macOS validation are documented in `docs/KNOWN_DEFECTS.md`, `TODO.md` and `TODO_FOR_LINUX.md`. See `docs/VERSION_LOG_v2.md` for the full release record. The `1.098-psi` release was the fifth stabilization milestone toward `1.1-stable`: speculative parser state/diagnostic restoration, TIR `dynamic_array` indexed lvalue and dereferenced aggregate overwrite release, handle-anchored Windows secure filesystem opens and archive extraction, GZIP file-helper write-count and empty-member fixes, the `4 GiB + 8 KiB` sparse read probe, and the vendored compiler-rt Windows PGO profile runtime; no language features were added and the only public API addition is `fs.open_secure() = 64`. The previous `1.097-psi` release was the fourth stabilization milestone: compiler and platform-neutral stdlib hardening for comptime integer/cast folding, pattern literal/range representability, `uint64` cast literal exemption scope, TOML/JSON builder tree invariants and TOML dotted-key/header depth limits, TOML table key index, strict DEFLATE trailing-data rejection, exact archive compression-ratio preflight, archive extraction collision/rollback recording, and Windows >4 GiB text reads; Windows x64 build parity `452`, unit `965/965`, integration and memory-model `1,497/1,499` with `2` PGO skips. The parallel `1.095-psi` release added native Linux validation, the `LNX-01` opened-file `execveat` process launch, process/environment/file/condvar/print hardening, deadline-aware DNS resolution, eager async-sync waiter pruning, complex-resource rollback capture, generation-safe tagged sync tokens and paired Linux runtime-concurrency benchmarks (Linux unit `1008/1008`, integration and memory-model `1,481/1,492` with `11` platform/Vulkan skips, stress `3/3`, PGO pass; Windows x64 was not validated for that milestone). The `1.093-psi` release was the third stabilization milestone: runtime/concurrency hardening for destroy races, shutdown waits, scheduler/timer/channel/async-sync races, thread registration, I/O stream serialization and `nrq_read_line` error propagation, plus a paired C ABI runtime benchmark; Windows x64 build parity `452`, unit `971/971`, integration and memory-model `1,488/1,490` with `2` PGO skips; see `docs/VERSION_LOG_v2.md`, `TODO.md`, `benchmarks/runtime_concurrency/` and `TODO_FOR_LINUX.md`. The `1.091-psi` release was the second audit and hardening milestone (frontend range/diagnostic and nesting fixes, ownership/field-move/uninit/borrow-flow lifetime fixes, URL/archive/list standard-library hardening; see `docs/VERSION_LOG_v2.md`). The `1.089-psi` release was the first audit and hardening milestone (canonical unqualified imports, the `NRQ4001`-`NRQ4003` warning system and the Altair-oriented configuration foundation; see `docs/warnings.md` and `docs/imports.md`, plus the earlier `docs/serialization.md`, `docs/io.md`, `docs/system-programming.md`, `docs/networking.md`, `docs/concurrency.md`, `docs/closure.md`, `docs/propagation.md`, `docs/patterns.md`, `docs/generics.md`, `docs/comptime.md` and `docs/readonly.md`). The `1.0-stable` release was the first stable release: the language, runtime and toolchain as audited in `reports/nirqoba_audit_report.md`.
 
 | Milestone | Scope | Status |
 |---|---|---|
@@ -230,6 +234,7 @@ Current active release: **`1.098-psi`** (fifth stabilization milestone toward `1
 | **1.095-psi** | Fourth stabilization milestone toward `1.1-stable`: native Linux validation, `LNX-01` fixed via opened-file `execveat`, confirmed security-audit fixes (stream caps/truncation query, SIGPIPE-safe file writes, serialized env, EOF/error file reads, pending-SIGPIPE preservation, condvar publication-time timeout classification, print validation, Windows source parity), deadline-aware DNS resolution, eager async-sync waiter pruning and complex-resource rollback capture, generation-safe tagged sync tokens, PGO fixtures passing on Linux, and paired Linux runtime-concurrency benchmarks; Linux unit `1008/1008`, integration/memory-model `1,481/1,492` (`0` failed, `11` skips), stress `3/3`, PGO pass; Windows x64 unvalidated; platform-resolver worker limit documented | **Released** |
 | **1.097-psi** | Fourth stabilization milestone toward `1.1-stable`: Windows-validated compiler and stdlib hardening for comptime integer wrapping/unsigned compares/width-correct shifts/literal suffixes/float-cast range checks, pattern literal and range representability, nested `uint64` cast literal scope, JSON/TOML builder tree invariants and TOML dotted-key/table-header depth limits, open-addressing TOML key index, strict DEFLATE trailing-data rejection, exact archive compression-ratio preflight, archive case-collision and rollback recording, and Windows >4 GiB text reads; security adversarial and regression fixtures added; no new language features; Windows x64 build parity `452`, unit `965/965`, integration and memory-model `1,497/1,499` (`0` failed, `2` PGO skips); Linux/macOS not validated for this milestone | **Released** |
 | **1.098-psi** | Fifth stabilization milestone toward `1.1-stable`: speculative parser delimiter/diagnostic/token-split restoration, TIR `dynamic_array` indexed lvalue and dereferenced aggregate overwrite release, handle-anchored Windows secure filesystem opens and archive extraction without check-then-open traversal, GZIP file-helper write-count and empty-member fixes, genuine `4 GiB + 8 KiB` sparse read probe, and vendored compiler-rt Windows PGO profile runtime; regression/adversarial fixtures added; no new language features, only `fs.open_secure() = 64` added; Windows x64 build parity `452`, unit `965/965`, integration and memory-model `1,509/1,509` (`0` failed, `0` skipped); Linux/macOS not validated for this milestone | **Released** |
+| **1.1-stable** | Stable release consolidating the audited `1.0-stable` language/toolchain with V2 work and the `1.089-psi`–`1.098-psi` hardening passes: parser speculative-state restoration, TIR ownership/teardown fixes (including null-arena and nested owned-array elements), handle-anchored secure filesystem opens and archive extraction, destination-local archive rollback backups, physical same-path GZIP rejection, GZIP file-helper fixes, `read_owned_text` OOM sentinel, JSON/SHA-256 fast paths, genuine `4 GiB + 8 KiB` sparse read probe, vendored compiler-rt PGO runtime, and real >4 GiB text-allocation probe verification; Windows x64 build parity `452`, unit `992/992`, integration and memory-model `1,520/1,520` (`0` skipped), stress `3/3` on the pre-follow-up tree; native Linux x86_64 unit `1,010/1,010`, integration and memory-model `1,504/1,520` (`16` platform/Vulkan skips), stress `3/3`, PGO `2/2`, and native benchmarks; macOS unvalidated | **Released** |
 | **Post-v1.0** | Native CodeView/PDB emission, tensors & autodiff graphs, GPU compute runtime, Linux/macOS targets | Planned |
 
 ---
@@ -238,7 +243,7 @@ Current active release: **`1.098-psi`** (fifth stabilization milestone toward `1
 
 ```text
 Project-Nirqoba/
-├── CMakeLists.txt           # Root build configuration (version 1.098-psi)
+├── CMakeLists.txt           # Root build configuration (version 1.1-stable)
 ├── compiler/                # Frontend, AST, Sema, TIR, MLIR lowering, LLVM codegen, CLI Driver
 │   ├── include/nirqoba/     # Public compiler headers
 │   └── lib/                 # Frontend, Sema, TIR, Lowering, Backend (LLVMEmitter, ObjectEmitter), Driver, CLI
