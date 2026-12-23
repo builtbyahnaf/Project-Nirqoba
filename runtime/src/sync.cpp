@@ -463,6 +463,9 @@ struct SemaphoreResource {
   std::mutex state;
   std::condition_variable changed;
   int64_t count = 0;
+  // Parked acquirers still inside `semaphore_acquire_for_impl`; destroy rejects
+  // a semaphore whose token is still in use, matching the other primitives.
+  int64_t waiters = 0;
   bool closing = false;
 };
 
@@ -481,12 +484,14 @@ bool semaphore_acquire_for_impl(SemaphoreResource& resource, bool timed,
   auto ready = [&] { return resource.count > 0 || resource.closing; };
   if (!ready()) {
     if (timed && milliseconds == 0) return false;
+    ++resource.waiters;
     if (timed && milliseconds > 0) {
       resource.changed.wait_until(lock, deadline_from(milliseconds), ready);
     } else {
       // Untimed and negative-timeout waits both wait without a deadline.
       resource.changed.wait(lock, ready);
     }
+    --resource.waiters;
   }
   if (resource.closing) nrq_runtime_fatal("semaphore.acquire received a destroyed semaphore");
   if (resource.count == 0) return false;
@@ -836,6 +841,8 @@ void nrq_sem_destroy(void* handle) {
   {
     std::lock_guard<std::mutex> lock(resource->state);
     if (resource->closing) nrq_runtime_fatal("semaphore.destroy received an invalid or destroyed semaphore");
+    if (resource->waiters != 0)
+      nrq_runtime_fatal("semaphore.destroy cannot destroy a semaphore with waiting acquirers");
     resource->closing = true;
   }
   resource->changed.notify_all();
@@ -954,5 +961,13 @@ void nrq_once_destroy(void* handle) {
   }
   resource->changed.notify_all();
 }
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+int64_t nrq_debug_semaphore_waiter_count(void* handle) {
+  auto resource = find_semaphore(handle);
+  std::lock_guard<std::mutex> lock(resource->state);
+  return resource->waiters;
+}
+#endif
 
 }  // extern "C"

@@ -8,6 +8,10 @@
 
 #include "nirqoba/runtime/sync.h"
 
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+extern "C" int64_t nrq_debug_semaphore_waiter_count(void* handle);
+#endif
+
 TEST(SyncTest, MutexSerializesConcurrentNativeCallers) {
   void* mutex = nrq_mutex_create();
   ASSERT_NE(mutex, nullptr);
@@ -484,6 +488,27 @@ TEST(SyncTest, BarrierTracksReleasedWaitersAcrossGenerations) {
   }
   // Destroy succeeds only after every released waiter has returned.
   nrq_barrier_destroy(barrier);
+}
+
+TEST(SyncTest, SemaphoreDestroyRejectsBlockedAcquirer) {
+  EXPECT_FATAL({
+    void* semaphore = nrq_sem_create(0);
+    ASSERT_NE(semaphore, nullptr);
+    std::thread waiter([semaphore] { nrq_sem_acquire(semaphore); });
+    while (nrq_debug_semaphore_waiter_count(semaphore) == 0) {
+      std::this_thread::yield();
+    }
+    nrq_sem_destroy(semaphore);
+    waiter.detach();
+  });
+}
+
+TEST(SyncTest, SemaphoreTimedOutWaiterDoesNotBlockDestroy) {
+  void* semaphore = nrq_sem_create(0);
+  ASSERT_NE(semaphore, nullptr);
+  ASSERT_EQ(nrq_sem_acquire_for(semaphore, 5), int32_t{0});
+  ASSERT_EQ(nrq_debug_semaphore_waiter_count(semaphore), int64_t{0});
+  nrq_sem_destroy(semaphore);
 }
 
 TEST(SyncTest, OnceDestroySucceedsAfterWaitersReturn) {

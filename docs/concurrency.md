@@ -97,7 +97,9 @@ their predicate in a loop.
 Counting semaphore. `sem.create(permits)` (non-negative), `sem.acquire`,
 `sem.try_acquire` (bool), `sem.acquire_for(handle, ms)` (bool; negative waits
 without a deadline), `sem.release`, `sem.count`, `sem.destroy`. Acquiring
-blocks only while the count is zero.
+blocks only while the count is zero. Destroying a semaphore while an acquirer
+is parked is a fatal error, like destroying any other synchronization object
+that is still in use.
 
 ### Barrier (`barrier.*`)
 
