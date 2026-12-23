@@ -14,8 +14,8 @@ build and test run recorded below, while their residual limits remain open.
 > and PGO runtime findings recorded in `docs/VERSION_LOG_v2.md`; the
 > `1.097-psi` deferred list was either fixed or disproven and is removed. The
 > confirmed audit findings are listed under "Deferred audit findings
-> (`1.098-psi`)" below; that section includes unreleased working-tree fixes
-> (validated on Windows x64) as well as still-open items.
+> (`1.098-psi`)" below; that section includes post-1.098 follow-up fixes
+> (validated on Windows x64) as well as the remaining low-severity coverage gap.
 > `LNX-01` (Linux executable lookup/exec race) is fixed on Linux in
 > `1.095-psi` (see the note below).
 >
@@ -69,48 +69,51 @@ helpers and large-file read seams. The parser backtracking, TIR
 check-then-open, GZIP write-count, empty-GZIP-member and skipped-PGO leads were
 fixed, disproven or reclassified as recorded in `docs/VERSION_LOG_v2.md`.
 The `1.098-psi` audit confirmed the findings below. All of them except the
->4 GiB coverage gap have since been addressed in the working tree after
-`1.098-psi`; those fixes are unreleased but were validated on Windows x64
-(full build with `452` runtime-parity checks, integration/memory-model
-`1517/1517`, unit `991/991`, stress `3/3` with `2973` test passes and `0`
-failures/timeouts). None is a confirmed critical or high-severity issue in
-the audited scope.
+>4 GiB coverage gap have since been addressed in the post-1.098 follow-ups;
+those fixes were validated on Windows x64 (full build with `452`
+runtime-parity checks, integration/memory-model `1520/1520`, unit `992/992`,
+`0` failures). None is a confirmed critical or high-severity issue or release
+blocker in the audited scope.
 
-### Fixed in current working tree (post-1.098)
+### Fixed in post-1.098 follow-ups
 
 - **TIR call-returned aggregate and owned-pointer temporary teardown (fixed,
   leak-only):** `compiler/lib/TIR/Builder.cpp` and
-  `compiler/lib/Lowering/TirToMlir.cpp` now register teardown for
-  call-returned aggregate assignment (`*p = make_box(1)`), owned-pointer
-  binding and temporary pointee teardown, and direct
-  `owned_array<string_owned>` element teardown. Direct `owned_array` teardown
-  covers only `string_owned` elements (null-initialized slots are released
-  before the buffer is freed); generic owning-element teardown remains via
-  container `Drop`/`OwnedSlab<T>`. Residual limits: the null-arena path of
-  `emit_release_unless_arena` raw-frees without typed field walking (leak-only
-  on non-return paths; no invalid free); owned-array and dynamic-array
-  elements nested inside payload/aggregate walks free only their buffers, so
-  managed elements may leak; foreign-returned nested managed aggregates skip
-  cleanup (documented leak to avoid invalid free across allocator
-  provenance); borrowed/deferred temporary pointee cleanup stays live until
-  scope exit rather than expression exit. Regression coverage: the extended
-  `ownership_deref_aggregate_overwrite` fixture and the new
+  `compiler/lib/Lowering/TirToMlir.cpp` register teardown for call-returned
+  aggregate assignment (`*p = make_box(1)`), owned-pointer binding and
+  temporary pointee teardown, and direct `owned_array<string_owned>` element
+  teardown. The null-arena path of `emit_release_unless_arena` now calls the
+  same typed pointee teardown as explicit release (user `Drop`, field walk,
+  collector-root removal, then deallocation), and aggregate/payload walks
+  destroy owned-string elements in `owned_array` (capacity) and
+  `dynamic_array` (length) before freeing their buffers. Direct
+  `owned_array` teardown still covers only `string_owned` slots; generic
+  owning-element teardown remains via container `Drop`/`OwnedSlab<T>`.
+  Remaining deliberate limits: foreign-returned nested managed aggregates skip
+  cleanup (documented leak to avoid invalid free across allocator provenance);
+  borrowed/deferred temporary pointee cleanup stays live until scope exit
+  rather than expression exit. Regression coverage: the extended
+  `ownership_deref_aggregate_overwrite` fixture, the new
   `owned_pointer_return_cleanup`, `owned_pointer_user_drop_cleanup`,
-  `owned_array_string_elements_direct` and
-  `ownership_deref_nested_call_aggregate` fixtures (the last covers nested
-  call-returned aggregate overwrite). Validated in the Windows x64 full build
-  and test run described above; the residual limits remain open.
+  `owned_array_string_elements_direct`, `ownership_deref_nested_call_aggregate`,
+  `owned_pointer_nested_array_field_teardown` and
+  `arena_null_payload_early_release` fixtures.
 - **Same-path GZIP compression (fixed, data loss on misuse):**
-  `lib/std/compression.nrqba` now rejects a source and destination that
-  resolve to the same lexically normalized absolute path with
-  `ERR_INVALID_ARGUMENT` before opening or truncating either file. Covered by
-  the extended `std_compression_gzip_file` fixture and documented in
-  `docs/compression.md`. Residual limits: lexical only (hard links, junctions,
-  symlinks, 8.3 short names, `\\?\` prefixes, trailing dot/space aliases and
-  non-ASCII case variants are not detected), ASCII case comparison, the check
-  is also skipped if `path.absolute` fails (for example drive-relative paths
-  naming another drive or a cwd lookup failure), and the inherent TOCTOU window
-  between the check and the open.
+  `lib/std/compression.nrqba` rejects a source and destination that resolve to
+  the same lexically normalized absolute path or the same physical file
+  identity with `ERR_INVALID_ARGUMENT` before opening or truncating either
+  file. `nrq_fs_same_file` / `fs.same_file` compares volume serial plus file
+  index on Windows and `st_dev`/`st_ino` on POSIX, covering hard links,
+  junctions, symlinks, 8.3 short names, `\\?\` prefixes, trailing dot/space
+  aliases and non-ASCII case variants. Covered by the extended
+  `std_compression_gzip_file` fixture, the new
+  `std_compression_gzip_same_path_alias` fixture and unit test
+  `FsStreamRuntimeTest.SameFileComparesPhysicalIdentity`; documented in
+  `docs/compression.md`. Residual limits: an inherent TOCTOU window between
+  the check and the open; the lexical check still conservatively rejects ASCII
+  case variants on case-sensitive filesystems; the identity check returns
+  `Err` when either path is missing and leaves the normal open error to report
+  it.
 - **`read_owned_text` OOM contract (fixed):**
   `runtime/src/file_windows.cpp`, `runtime/src/file_linux.cpp` and
   `runtime/include/nirqoba/runtime/file.h` now return a process-lifetime
@@ -122,30 +125,29 @@ the audited scope.
   validation run described above.
 - **Archive non-ASCII case collision and rollback (fixed with residual
   limits):** `lib/std/archive.nrqba` preflight rejects non-ASCII case aliases
-  of existing overwrite targets with `ERR_EXISTS`; overwrite targets are backed
-  up to unique temp files (created with
-  `fs.create_temp_file("nrqba_archive_backup_", ".tmp")` in the system temp
-  directory) through a bounded 64 KiB secure copy and restored on rollback;
-  removal, restore and backup-cleanup errors surface as `ERR_IO`. Documented
-  in `docs/archive.md`; covered by the new `std_archive_overwrite_rollback`
-  fixture. Residual limits: backups require read access to the target and
-  write access to the temp directory; rollback failure returns only `ERR_IO`
-  with no failed path; failed restore or backup cleanup (including the ignored
-  removal attempt after a failed backup copy, rollback-cleanup removal
-  failures or open-failure cleanup) may leave `nrqba_archive_backup_*`
-  (`*.tmp`) files in the system temp directory without returning their paths;
+  of existing overwrite targets with `ERR_EXISTS` and rejects archive entries
+  named `nrqba_archive_backup` or under it with `ERR_UNSAFE_PATH`. Overwrite
+  targets are backed up under the destination-local reserved directory
+  `<destination>/nrqba_archive_backup/` in exclusive `backup_<n>.tmp` files,
+  copied through one secure source handle and one secure backup handle in
+  64 KiB chunks, and restored on rollback; removal, restore and
+  backup-cleanup errors surface as `ERR_IO`. Documented in `docs/archive.md`;
+  covered by the extended `std_archive_overwrite_rollback` fixture. Residual
+  limits: backups require read access to the target and create/write access
+  inside the destination root; rollback failure returns only `ERR_IO` with no
+  failed path; failed restore or backup cleanup may leave `backup_<n>.tmp`
+  files in the known `<destination>/nrqba_archive_backup/` directory;
   backup-cleanup failure after a successful extraction returns `ERR_IO` while
-  extracted files remain; overwriting a pre-existing file now requires
+  extracted files remain; overwriting a pre-existing file requires
   directory-listing permission (`fs.list_dir`) on the destination and existing
   parent directories, and listing failure returns `ERR_IO`; non-existing
   non-ASCII duplicate targets are caught only at the exclusive-create
   recheck/rollback; no recovery for process kill, power loss or concurrent
-  external modification; backup temp files are created, closed and reopened by
-  path (TOCTOU window for temp-directory attackers); hard-link targets are
-  still overwritten through the link; per-entry backup copies read
-  pre-existing target size with byte-at-a-time FFI reads (cost).
-- **JSON and SHA-256 performance follow-ups (fixed in working tree; no
-  universal speedup claimed):** `lib/std/json.nrqba` adds a per-document
+  external modification; restore reads the backup through a secure path copy,
+  so another actor with destination write access could change backup bytes
+  before restore; hard-link targets are still overwritten through the link.
+- **JSON and SHA-256 performance follow-ups (fixed; no universal speedup
+  claimed):** `lib/std/json.nrqba` adds a per-document
   object key index with `prev_sibling`, direct integer accumulation in
   `parse_number`, and a bulk column advance/valid-UTF-8 escaping fast path;
   `lib/std/hash.nrqba` moves SHA-256 state, schedule and round arithmetic to

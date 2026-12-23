@@ -5,13 +5,20 @@
 > `1.0-stable` release cut on 2026-12-12, `1.089-psi`, `1.091-psi`,
 > `1.093-psi`, `1.095-psi` and `1.097-psi`.
 >
-> - **Verification Gates (Windows x64, merged `1.095-psi` + `1.097-psi` + `1.098-psi` tree):**
->   **991 / 991** C++ unit tests passing; **1,517 / 1,517** end-to-end integration
->   and memory-model tests passing (0 failed, 0 skipped); stress **3/3** runs
->   (`2,973` test passes, 0 failures, 0 timeouts); runtime parity **452** checks
->   present in both build configurations. The previously skipped
+> - **Verification Gates (Windows x64, merged `1.095-psi` + `1.097-psi` + `1.098-psi` tree with post-1.098 follow-ups):**
+>   **992 / 992** C++ unit tests passing; **1,520 / 1,520** end-to-end integration
+>   and memory-model tests passing (0 failed, 0 skipped); runtime parity **452**
+>   checks present in both build configurations. The previously skipped
 >   `pgo/profile_consumption_branch` and `pgo/profile_consumption_loop` fixtures
->   now pass with the bundled compiler-rt profile runtime.
+>   pass with the bundled compiler-rt profile runtime; stress was **3/3** runs
+>   (`2,973` test passes, 0 failures, 0 timeouts) on the `1.098-psi` tree and was
+>   not rerun for the follow-ups.
+> - **Post-1.098 follow-ups (validated on Windows x64):** physical file-identity
+>   same-path GZIP rejection (`fs.same_file` / `nrq_fs_same_file`), destination-local
+>   reserved archive rollback backups, and typed null-arena plus nested owned-array
+>   element teardown. No confirmed critical or high-severity release blocker remains
+>   in the audited scope; the >4 GiB text destination allocation coverage gap stays
+>   documented.
 > - **Current Release (`1.098-psi`):** Correctness and security hardening with
 >   no new language features and only the `fs.open_secure() = 64` public mode
 >   constant added: speculative parser checkpoint restoring delimiter depth,

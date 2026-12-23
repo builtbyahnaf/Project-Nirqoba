@@ -5,7 +5,7 @@ current checkout. It was created in V2 Micro-Phase 6 (`1.014-beta`) to record
 the exact portability and validation gaps instead of claiming platform support
 that has not been implemented or tested.
 
-## Compiler and stdlib fixes in the working tree / follow-ups (`1.098-psi`)
+## Compiler and stdlib follow-ups (`1.098-psi`)
 
 **Status:** `1.098-psi` closed the verified correctness and security gaps
 carried from `1.097-psi` on Windows x64 (see `docs/VERSION_LOG_v2.md`):
@@ -13,43 +13,49 @@ speculative parser state/diagnostic restoration, TIR `dynamic_array` indexed
 lvalue and dereferenced aggregate overwrite release, secure handle-anchored
 archive extraction and filesystem traversal, the GZIP file-helper write-count
 check and empty-member fix, an automated genuine >4 GiB sparse read probe, and a
-vendored compiler-rt Windows PGO profile runtime. No runtime/concurrency,
-networking, process or language-feature work was performed in this milestone.
-Remaining confirmed items (details, severity and repro notes in
-`docs/KNOWN_DEFECTS.md`). The working tree after `1.098-psi` (unreleased;
-validated on Windows x64: full build with `452` runtime-parity checks,
-integration/memory-model `1517/1517`, unit `991/991`, stress `3/3` with
-`2973` test passes, `0` failures) implements fixes for the confirmed defects
-below; what remains is the >4 GiB coverage gap, residual limits of the fixes,
-and open performance follow-ups:
+vendored compiler-rt Windows PGO profile runtime. The post-1.098 follow-ups
+below close the remaining confirmed leak, same-path and archive backup-path
+limits on Windows x64 (full build with `452` runtime-parity checks,
+integration/memory-model `1520/1520`, unit `992/992`, `0` failures). No
+confirmed critical or high-severity blocker remains in the audited scope; what
+remains is the >4 GiB coverage gap, the documented residual limits below, and
+open performance follow-ups:
 
-- **TIR dereference/temporary leaks (implemented in working tree):**
+- **TIR dereference/temporary leaks (fixed):**
   call-returned aggregate assignment (`*p = make_box(1)`), owned-pointer
   binding/temporary pointee teardown and direct `owned_array<string_owned>`
-  element teardown are now registered in `compiler/lib/TIR/Builder.cpp` and
-  `compiler/lib/Lowering/TirToMlir.cpp`. Direct `owned_array` teardown is
-  limited to `string_owned` elements; generic owning-element teardown stays
-  with container `Drop`/`OwnedSlab<T>`. Residual leaks: the null-arena path of
-  `emit_release_unless_arena` raw-frees without typed field walking (leak-only
-  on non-return paths; no invalid free); owned-array/dynamic-array elements
-  inside payload/aggregate walks free buffers only (managed elements may
-  leak); foreign-returned nested managed aggregates skip cleanup to avoid
-  invalid free across allocator provenance; borrowed/deferred temporary
-  pointee cleanup stays live to scope exit instead of expression exit.
-  Regression fixtures include the extended `ownership_deref_aggregate_overwrite`
-  plus `owned_pointer_return_cleanup`, `owned_pointer_user_drop_cleanup`,
-  `owned_array_string_elements_direct` and
-  `ownership_deref_nested_call_aggregate` (nested call-returned aggregate
-  overwrite). Validated in the Windows x64 full build and test run above.
-- **Same-path GZIP compression (implemented in working tree):**
-  `lib/std/compression.nrqba` rejects a lexically normalized absolute-path
-  match with `ERR_INVALID_ARGUMENT` before opening or truncating either file.
-  Residual limits: lexical only (hard links, junctions, symlinks, 8.3 short
-  names, `\\?\` prefixes, trailing dot/space aliases and non-ASCII case
-  variants are not detected), ASCII case comparison, the check is skipped if
-  `path.absolute` fails (for example drive-relative paths naming another drive
-  or a cwd lookup failure), and the inherent TOCTOU between check and open.
-- **`read_owned_text` OOM contract (implemented in working tree):** returns a
+  element teardown are registered in `compiler/lib/TIR/Builder.cpp` and
+  `compiler/lib/Lowering/TirToMlir.cpp`. The null-arena arm of
+  `emit_release_unless_arena` now runs the same typed pointee teardown as an
+  explicit release (user `Drop`, aggregate field walk, collector-root removal,
+  then deallocation), and aggregate/payload walks destroy owned-string elements
+  in `owned_array` (capacity) and `dynamic_array` (length) before freeing their
+  buffers. Regression fixtures include `ownership_deref_aggregate_overwrite`,
+  `owned_pointer_return_cleanup`, `owned_pointer_user_drop_cleanup`,
+  `owned_array_string_elements_direct`,
+  `ownership_deref_nested_call_aggregate`,
+  `owned_pointer_nested_array_field_teardown` and
+  `arena_null_payload_early_release`. Remaining deliberate limits: generic
+  owning-element teardown for an `owned_array` stays with container
+  `Drop`/`OwnedSlab<T>` (the automatic scan covers `string_owned` slots);
+  foreign-returned nested managed aggregates skip cleanup to avoid invalid free
+  across allocator provenance; borrowed/deferred temporary pointee cleanup
+  stays live to scope exit instead of expression exit.
+- **Same-path GZIP compression (fixed):**
+  `lib/std/compression.nrqba` rejects both a lexically normalized absolute-path
+  match and a physical file-identity match with `ERR_INVALID_ARGUMENT` before
+  opening or truncating either file. The runtime `nrq_fs_same_file` /
+  `fs.same_file` check opens both paths and compares volume serial plus file
+  index on Windows (or `st_dev`/`st_ino` on POSIX), catching hard links,
+  junctions, symlinks, 8.3 short names, `\\?\` prefixes, trailing dot/space
+  aliases and non-ASCII case variants. Covered by
+  `std_compression_gzip_same_path_alias` and the unit test
+  `FsStreamRuntimeTest.SameFileComparesPhysicalIdentity`. Residual limits: the
+  inherent TOCTOU window between the identity check and open; the lexical
+  check still conservatively treats ASCII case variants as the same on
+  case-sensitive filesystems; the identity check returns `Err` when either
+  path is missing and leaves the normal open error to report it.
+- **`read_owned_text` OOM contract (fixed):** returns a
   process-lifetime static empty sentinel instead of `nullptr` on allocation
   failure; release accepts the sentinel and `nullptr` without deallocation or
   live-count change. Unit test added and passing in the Windows x64 full
@@ -60,32 +66,33 @@ and open performance follow-ups:
   `read_text`/`read_owned_text` 4 GiB destination allocation was not run on this
   host (~15.7 GB RAM, ~1.7 GB free). Run it on a host with sufficient free
   memory.
-- **Archive non-ASCII collision/rollback (fix implemented; remaining limits listed here):**
-  non-ASCII case aliases of existing overwrite targets are rejected in
-  preflight with `ERR_EXISTS`; overwrite targets are backed up to unique temp
-  files (`nrqba_archive_backup_*.tmp` via `fs.create_temp_file`) with a
-  bounded 64 KiB secure copy and restored on rollback; removal, restore and
-  backup-cleanup errors return `ERR_IO`. Remaining limits: backups need read
-  access to the target and temp-dir write access; rollback reports only
-  `ERR_IO` with no failed path; failed restore or backup cleanup (including
-  the ignored removal attempt after a failed backup copy, rollback-cleanup
-  removal failures or open-failure cleanup) may leave backup temp files
-  unreturned in the system temp directory; backup-cleanup failure leaves
-  extracted files; overwriting a pre-existing file now requires
+- **Archive non-ASCII collision/rollback (fixed):** non-ASCII case aliases of
+  existing overwrite targets are rejected in preflight with `ERR_EXISTS`;
+  overwrite targets are backed up under the reserved destination-local
+  directory `<destination>/nrqba_archive_backup/` in exclusive `backup_<n>.tmp`
+  files copied through one secure source handle and one secure backup handle in
+  64 KiB chunks, then restored on rollback. Preflight rejects archive entries
+  named `nrqba_archive_backup` or under it with `ERR_UNSAFE_PATH`; cleanup
+  removes backup files and the directory, and any removal, restore or
+  backup-cleanup failure returns `ERR_IO`. Remaining limits: rollback reports
+  only `ERR_IO` with no failed path; failed restore or backup cleanup may leave
+  `backup_<n>.tmp` in the known `<destination>/nrqba_archive_backup/` path;
+  backup-cleanup failure leaves extracted files; backups require read access to
+  the target, create/write access inside the destination root and
   directory-listing permission (`fs.list_dir`) on the destination and existing
-  parent directories, and listing failure returns `ERR_IO`; non-existing
-  non-ASCII duplicate targets are caught only at exclusive-create
-  recheck/rollback; no process-kill/power-loss/concurrent-modification
-  recovery; backup temp files are created, closed and reopened by path (TOCTOU
-  for temp-directory attackers); hard-link targets are still overwritten
-  through the link; per-entry backup copies cost byte-at-a-time FFI reads.
-  Extract untrusted archives into a fresh destination with `overwrite=false`.
+  parent directories; non-existing non-ASCII duplicate targets are caught only
+  at exclusive-create recheck/rollback; there is no process-kill, power-loss or
+  concurrent-modification recovery; restore reads the backup through a secure
+  path copy, so another actor with destination write access could change backup
+  bytes before restore; hard-link targets are still overwritten through the
+  link. Extract untrusted archives into a fresh destination with
+  `overwrite=false`.
 - **Archive secure-open extraction cost:** paired sessions show extraction
   about 1.57x slower for ZIP/TAR and 2.81x for directory ZIP because every
   target and ancestor is validated through pinned handles. This is the measured
   cost of the security requirement and is retained; no optimization was
   attempted. See `docs/VERSION_LOG_v2.md` for all benchmark numbers.
-- **Performance follow-ups (JSON/SHA fixed in working tree):** JSON object key
+- **Performance follow-ups (JSON/SHA fixed):** JSON object key
   index + `prev_sibling`, direct integer accumulation in `parse_number`, and
   bulk column/UTF-8 escaping fast paths are implemented; SHA-256 uses native
   `uint32` state/schedule/rounds (digest still `uint64[8]` low bits, 320-byte
