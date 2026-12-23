@@ -493,6 +493,28 @@ public class TomlDocument {
         list_set<int32>(&self.next_sibling, node_id as int, TOML_NONE);
     }
 
+    // Number of containers between the document root and `node_id` (root is
+    // 0, a direct child of the root is 1).
+    public int32 function depth_of(int32 node_id) {
+        if (!self.valid_id(node_id)) {
+            return 0 as int32;
+        }
+        var int32 depth = 0 as int32;
+        var int32 cur = node_id;
+        var int32 guard = 0 as int32;
+        let int32 node_total = list_len<int32>(&self.kinds) as int32;
+        while (cur != TOML_NONE && guard <= node_total) {
+            let int32 parent_id = list_get<int32>(&self.parent, cur as int);
+            if (parent_id == TOML_NONE) {
+                break;
+            }
+            depth = depth + (1 as int32);
+            cur = parent_id;
+            guard = guard + (1 as int32);
+        }
+        return depth;
+    }
+
     public bool function array_push(int32 arr_id, int32 child_id) {
         if (!self.valid_id(arr_id) || !self.valid_id(child_id)) {
             return false;
@@ -1592,6 +1614,25 @@ int32 function parse_array_value(string src, borrow mut ptr ParseState st, borro
     return arr;
 }
 
+// Maximum number of container nodes in the subtree rooted at `node_id`
+// (0 for a scalar, 1 for a container of scalars, and so on).
+int32 function node_container_depth(borrow mut ptr TomlDocument doc, int32 node_id) {
+    let int32 k = (*doc).kind(node_id);
+    if (k != TOML_TABLE && k != TOML_ARRAY) {
+        return 0 as int32;
+    }
+    var int32 best = 0 as int32;
+    var int32 cur = (*doc).first_child_of(node_id);
+    while (cur != TOML_NONE) {
+        let int32 child_depth = node_container_depth(doc, cur);
+        if (child_depth > best) {
+            best = child_depth;
+        }
+        cur = (*doc).next_sibling_of(cur);
+    }
+    return best + (1 as int32);
+}
+
 void function insert_dotted_key(
     borrow mut ptr TomlDocument doc,
     int32 table_id,
@@ -1601,6 +1642,13 @@ void function insert_dotted_key(
 ) {
     var int32 cur = table_id;
     let int count = list_len<string_owned>(path);
+    let int32 added_tables = (count > 0 ? (count - 1) : 0) as int32;
+    let int32 resulting_depth = (*doc).depth_of(table_id) + added_tables +
+                                node_container_depth(doc, value_id);
+    if (resulting_depth > (*st).max_depth) {
+        fail_at(st, "maximum TOML nesting depth exceeded");
+        return;
+    }
     var int i = 0;
     while (i < count - 1) {
         let string key = at(path, i);
@@ -1780,6 +1828,11 @@ int32 function open_table_header(
 ) {
     var int32 cur = (*doc).root();
     let int count = list_len<string_owned>(path);
+    let int32 header_depth = (count + (array_of_tables ? 1 : 0)) as int32;
+    if (header_depth > (*st).max_depth) {
+        fail_at(st, "maximum TOML nesting depth exceeded");
+        return TOML_NONE;
+    }
     var int i = 0;
     while (i < count) {
         let string key = at(path, i);
