@@ -297,9 +297,11 @@ handle instead of registering a thread the drain already passed.
 At normal program return, `nrq_runtime_shutdown` runs these steps in order:
 
 1. `release_cancel_resources(true)` - drops unreleased cancellation tokens,
-   pending callbacks, and wakes threads blocked in `cancel.wait`.
+   pending callbacks, waits for callbacks already running on other threads,
+   and wakes threads blocked in `cancel.wait`.
 2. `release_future_resources(true)` - wakes threads blocked in
-   `future.wait`/`future.get`; a woken waiter on a destroyed future is fatal.
+   `future.wait`/`future.get`, waits for continuations already running on
+   other threads, and leaves a woken waiter on a destroyed future fatal.
 3. `release_mutex_resources(true)` - retires sync handles and wakes threads
    parked in sync waits.
 4. `shutdown_scheduler(true)` - rejects new spawns, cancels unresolved pending

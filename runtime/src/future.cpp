@@ -144,6 +144,15 @@ void release_future_resources(bool wait) noexcept {
       resource->closing = true;
     }
     resource->cv.notify_all();
+    if (wait) {
+      std::unique_lock<std::mutex> lock(resource->state);
+      // A continuation that itself shuts the runtime down cannot wait for its
+      // own return; every other running continuation must finish before
+      // shutdown returns and tears down the runtime it may still use.
+      if (tls_continuation_resource != resource.get()) {
+        resource->cv.wait(lock, [&] { return resource->active_continuations == 0; });
+      }
+    }
     live_futures.fetch_sub(1, std::memory_order_relaxed);
   }
 }

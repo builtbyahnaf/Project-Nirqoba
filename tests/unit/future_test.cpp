@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "nirqoba/runtime/future.h"
+#include "nirqoba/runtime/io.h"
 
 namespace {
 
@@ -195,6 +196,33 @@ TEST(FutureTest, DestroyWaitsForSettlementContinuation) {
   destroyer.join();
   ASSERT_TRUE(state.finished.load(std::memory_order_acquire));
   ASSERT_TRUE(destroyed.load(std::memory_order_acquire));
+  ASSERT_EQ(nrq_future_live_count(), baseline);
+  g_blocking_context.store(nullptr, std::memory_order_release);
+}
+
+TEST(FutureTest, RuntimeShutdownWaitsForRunningContinuation) {
+  const int64_t baseline = nrq_future_live_count();
+  void* future = nrq_future_create();
+  ASSERT_NE(future, nullptr);
+  BlockingContinuationContext state;
+  g_blocking_context.store(&state, std::memory_order_release);
+  ASSERT_EQ(nrq_future_then(future, &blocking_continuation), int32_t{1});
+  std::thread completer([&] { nrq_future_complete(future, 9); });
+  while (!state.started.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  std::atomic<bool> shutdown_done{false};
+  std::thread shutdown_thread([&] {
+    nrq_runtime_shutdown();
+    shutdown_done.store(true, std::memory_order_release);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  ASSERT_TRUE(!shutdown_done.load(std::memory_order_acquire));
+  state.release.store(true, std::memory_order_release);
+  completer.join();
+  shutdown_thread.join();
+  ASSERT_TRUE(state.finished.load(std::memory_order_acquire));
+  ASSERT_TRUE(shutdown_done.load(std::memory_order_acquire));
   ASSERT_EQ(nrq_future_live_count(), baseline);
   g_blocking_context.store(nullptr, std::memory_order_release);
 }
