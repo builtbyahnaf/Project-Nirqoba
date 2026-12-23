@@ -12,6 +12,188 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.095-psi
+
+### Summary of Changes (since `1.093-psi`)
+
+Release label `1.093-psi` -> `1.095-psi`. This is the fourth stabilization
+milestone toward `1.1-stable`; it adds no language features. It closes the
+Linux validation/process gaps recorded after `1.093-psi`, fixes the confirmed
+findings of the `1.095-psi` security audit, hardens the condvar timeout
+publication semantics and async-sync rollback/scheduler lifecycle, makes the
+paired runtime benchmark more reliable, verifies both PGO fixtures on Linux,
+and updates the project documentation.
+
+### Linux validation (`1.095-psi`)
+
+Linux x86_64 was built and validated natively (not by inspection or emulation)
+on Zorin OS 18.2, Linux `7.0.0-44-generic` x86_64, 12th Gen Intel Core
+i5-1235U (4 logical CPUs), GCC/G++ `13.3.0`, CMake `3.31.6`, Ninja `1.12.1`,
+Python `3.12.3`, OpenSSL `3.0.13`, LLVM/MLIR `23.1.4`. The build was Ninja
+`RelWithDebInfo`, assertions ON, WERROR OFF, serial `-j1`
+(`cmake --build build/linux-1095 --parallel 1`, exit 0).
+
+Recorded native results:
+
+- Unit suite: `1001/1001` passed (`/tmp/opencode/final-unit.log`, exit 0).
+- Integration and memory-model suite: `1491` total, `1480` passed, `0` failed,
+  `11` skipped (`/tmp/opencode/final-integration.log`, exit 0). The skips were
+  10 `win32`-target fixtures and 1 Vulkan ICD fixture; skips were not counted
+  as passes.
+- Repeated stress: `3/3` runs passed, `3003` test passes, `0` failures, `0`
+  timeouts (`/tmp/opencode/final-stress.log`, exit 0).
+- PGO: `pgo/profile_consumption_branch` and
+  `pgo/profile_consumption_loop` pass on Linux with the vendored
+  `compiler-rt` profile runtime (`nirqoba_pgo_profile_runtime`) and
+  `bin/llvm-profdata`; `.profraw`, `.profdata` and consumed-profile IR were
+  produced and verified (`/tmp/opencode/pgo-baseline.log`). Linking required
+  the local sysroot/OpenSSL dev library paths.
+
+Windows x64 was not available on this Linux host and was **not** built, tested
+or benchmarked for `1.095-psi`. Windows-only source changes below are marked
+untested. The last recorded Windows baseline remains `1.093-psi` (parity
+`452`, unit `971/971`, integration/memory-model `1,488/1,490`, 2 PGO skips).
+
+### Security audit findings and remediation
+
+The independent audit is in `docs/audits/1.095-psi-security-audit.md`
+(integrated in `45bf6d0a`, statuses updated in `c4a53be0`). No Critical finding
+was identified. Confirmed findings and outcomes:
+
+- **F-01 High / LNX-01 — Linux process resolution and launch
+  (`014bd498`, `c98d1f59`; tests `1f0f4ed0`, `5bcd4625`):** fixed with an
+  opened-file strategy: open each candidate with `O_PATH|O_CLOEXEC`, validate
+  with `fstat`/`faccessat(AT_EMPTY_PATH, X_OK)`, and execute the same opened
+  descriptor with `execveat(AT_EMPTY_PATH)`. Bare names resolve only through
+  the child `PATH`, never implicit parent CWD/parent `PATH`; relative `PATH`
+  entries resolve against the child working directory; explicit relative
+  program paths retain parent-CWD meaning. PATH/cwd/env and error reporting are
+  preserved. Unavoidable limit: shebang scripts retry with `FD_CLOEXEC`
+  cleared via `/dev/fd/N` (or `/proc/self/fd/N`) because the kernel reopens the
+  script by path; the interpreter follows normal kernel shebang rules.
+- **F-02 Medium — unbounded process capture/spool
+  (`07292615`; test `f67222f7`):** mode-1 captured output and mode-3 unread
+  spool backlog are capped at 16 MiB per stream; the reader keeps draining and
+  discarding excess so children cannot block on a full pipe.
+  `nrq_process_stream_truncated(process, stream, out)` reports truncation.
+  Windows source mirrored (untested).
+- **F-03 Medium — file write/append SIGPIPE
+  (`7a96454a`; test `612c218c`):** Linux file writes suppress `SIGPIPE` and
+  return an error on a closed FIFO/socket instead of terminating the process.
+- **F-04 Medium — environment access races
+  (`dbfcd35c`; test `9b66292d`):** Linux environment operations and process
+  `environ` snapshots are serialized under one mutex (`env_sync.h`); concurrent
+  set/read/list/remove stress regression added. Windows uses Win32 APIs.
+- **F-05 Low — file read truncation/procfs/error handling
+  (`baed194b`, `fbba0d30`; test `337e2ab6`):** regular files are read to EOF
+  (including zero-`st_size` procfs files) and read errors are rejected instead
+  of returning a silent partial string. Borrowed `nrq_file_read_text` arena
+  lifetime remains process-long by design; use the owned API for repeated
+  reads. Windows source aligned (untested).
+- **F-06 Low — pending SIGPIPE drained by process stdin writes
+  (`6771854a`; test `175628fc`):** `write_all_no_sigpipe` now preserves a
+  pre-existing pending `SIGPIPE`.
+- **F-07 Low — condvar pre-deadline notification classified as timeout
+  (`a3ac5dc2`; test `53a45dd7`):** each waiter's notification publication
+  timestamp is recorded under the condvar state lock; a timed wait succeeds
+  when `notified_at < deadline` even if the waiter resumes late. Notifications
+  published at/after the deadline stay timeouts and are still forwarded. The
+  debug notify hook enables the deterministic delayed-waiter regression.
+- **F-08 Low — print validation (`790469d8`; test `174ee960`):**
+  `nrq_print_char` rejects surrogate/out-of-range code points;
+  `nrq_print_f64` clamps the `snprintf` length before appending the newline.
+  Windows source mirrored (untested).
+- **F-09 Low — blocking DNS outside deadlines:** open and deferred to
+  `1.098-psi`; recorded as `KD-003` in `docs/KNOWN_DEFECTS.md` (`230b5aca`).
+- **F-10 Low — Windows parity gaps (`fbba0d30`; test `f1fccbca`):** Windows
+  append uses `FILE_APPEND_DATA`, Windows read errors no longer truncate, and
+  invalid-stdin Windows `nrq_read_line` returns `ERROR_INVALID_HANDLE`; Linux
+  concurrent append regression added. The intentional Linux `NUL` -> `/dev/null`
+  mapping remains documented. Windows edits were not compiled/tested here.
+- **F-11 Info — registry token generation wrap:** retained as informational
+  and documented; the theoretical 2^32-token alias remains bounded by
+  active-handle checks.
+- **F-12 Info — PGO skip diagnostic (`f34d64ae`):** harness message now
+  describes Linux `.a`/vendored profile runtime and Windows `.lib` accurately.
+
+### Condvar design and async-sync cancellation
+
+- **Condvar:** per-thread `CondvarWaiter` records are retained so
+  `notify_one` wakes exactly one waiter, `notify_all` wakes all waiters, and no
+  notification is lost. Shared-resource waiter candidates were evaluated and
+  rejected because they were slower and less fair on Linux. Timeout outcome is
+  now classified by notification publication time under the state lock
+  (`a3ac5dc2`), with late notifications still forwarded. Added stress coverage
+  (`83e017f0`) exercises notify-one/all, timeout/late forwarding, destroy races
+  and waiter lifecycle churn; sync suite passed `53/53`, and the full suite
+  passed.
+- **Async-sync cancellation:** `nrq_task_rollback_handoff` now cancels pending
+  tokens before checking handoff status (`f39c6213`), and scheduler first
+  initialization is serialized with shutdown through a lifecycle mutex
+  (`edc2b904`), with debug-hook regressions. Residual limits remain: rollback
+  covers only direct awaited `mutex.lock`/`semaphore.acquire` calls with a
+  simple cloneable resource expression, and cancelled waiters are pruned lazily
+  on the next public resource operation.
+
+### Benchmark reliability and measurements
+
+`c250f46d` expanded the paired C ABI runtime harness from 18 to 21 metrics
+(adding `condvar.notify_one_no_waiters`, `condvar.notify_all_no_waiters`,
+`condvar.notify_one_pingpong_round_trip`), added discarded warmup sessions,
+per-session raw samples, median/IQR/MAD/stdev/range dispersion, paired deltas,
+CPU pinning on distinct physical cores where available, host/toolchain/load
+metadata, build-config checks, library SHA-256 digests, checksum equality and
+noise caveats.
+
+Linux x86_64 results (6 timed sessions plus 1 discarded warmup per comparison,
+A/B then B/A alternation, `RelWithDebInfo` libraries built with equivalent
+flags, pinned CPUs `[0, 1]`, checksum `8304861834426496932` identical across
+all sessions, elevated host load averages `1.63` and `1.19`, so treat deltas as
+noisy observations rather than universal claims):
+
+- `1.095-psi` (`230b5aca`, library sha256 `98ad2e3a...f833`) vs `1.091-psi`
+  (`9cdce858`, sha256 `f9be080e...d23d`): raw data in
+  `benchmarks/runtime_concurrency/results-1.095-linux-vs-1.091.json`.
+  `condvar.pingpong_round_trip` medians 57088.63 vs 47554.48 ns (B/A `0.833`,
+  A/B wins `4/2`, very wide IQR); `condvar.notify_one_pingpong_round_trip`
+  B/A `1.003` (`4/2`); `mutex.lock_unlock` B/A `1.238` (`1/5`);
+  `condvar.notify_all_no_waiters` B/A `1.157` (`0/6`).
+- `1.095-psi` vs `1.093-psi` (`86b95573`, sha256 `fe225d87...9323`): raw data in
+  `benchmarks/runtime_concurrency/results-1.095-linux-vs-1.093.json`.
+  `condvar.pingpong_round_trip` medians 42981.50 vs 47686.32 ns (B/A `1.109`,
+  A/B wins `1/5`, IQRs 7301.77/7957.71); `condvar.notify_one_pingpong_round_trip`
+  B/A `1.029` (`3/3`); `condvar.notify_all_no_waiters` medians 47.65 vs 82.54 ns
+  (B/A `1.732`, `1/5`), recorded as an observed cost/regression candidate to
+  recheck on an idle host rather than hidden. Most other metrics were within
+  roughly +/-10% with split wins and wide dispersion.
+
+Full tables, method and caveats are in
+`benchmarks/runtime_concurrency/README.md`; raw files contain every per-session
+sample and both library digests. Correctness/exact-one notification were not
+traded for speed. Windows `1.093-psi` results in `results.json` remain the
+historical 18-metric Windows baseline.
+
+### Documentation and release
+
+- `chore(release): bump version label to 1.095-psi` (`d93d9b29`).
+- Updated `docs/audits/1.095-psi-security-audit.md`, `TODO.md`,
+  `TODO_FOR_LINUX.md`, `docs/KNOWN_DEFECTS.md` (`KD-003`), `docs/concurrency.md`,
+  `docs/readiness.md`, `README.md` and `benchmarks/runtime_concurrency/README.md`.
+
+### Remaining risks deferred to `1.098-psi`
+
+- `KD-003` / F-09 blocking `getaddrinfo`/`GetAddrInfoW` outside operation
+  deadlines.
+- Full Windows x64 build/test/stress/benchmark validation of `1.095-psi`,
+  including the uncompiled Windows-only source changes from F-02/F-05/F-08/F-10.
+- Eager async waiter pruning and aliased/complex async-sync rollback coverage.
+- Informational F-11 token-generation wrap; Linux benchmark noise and the
+  `condvar.notify_all_no_waiters` observed cost need an idle-host recheck.
+- macOS remains unsupported and unvalidated; Vulkan was skipped for lack of an
+  installed ICD.
+
+---
+
 ## Version 1.093-psi
 
 ### Summary of Changes (since `1.091-psi`)
