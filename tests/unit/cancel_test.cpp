@@ -44,7 +44,51 @@ void other_callback(void* context) {
   g_callback_other.fetch_add(1, std::memory_order_relaxed);
 }
 
+void increment_count_callback(void* context) {
+  static_cast<std::atomic<int>*>(context)->fetch_add(1, std::memory_order_relaxed);
+}
+
 }  // namespace
+
+TEST(CancelTest, RepeatedConcurrentCancelWaitAndCallbackStress) {
+  const int64_t baseline = nrq_cancel_token_live_count();
+  for (int round = 0; round < 150; ++round) {
+    void* token = nrq_cancel_token_create();
+    ASSERT_NE(token, nullptr);
+    std::atomic<int> callback_runs{0};
+    nrq_cancel_token_on_cancel(token, &increment_count_callback, &callback_runs);
+    std::atomic<int> cancel_wins{0};
+    std::atomic<int> waiter_wins{0};
+    std::atomic<bool> go{false};
+    std::thread canceller([&] {
+      while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+      if (nrq_cancel_token_cancel(token) == 1) {
+        cancel_wins.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    std::thread waiter_a([&] {
+      while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+      if (nrq_cancel_token_wait(token, 5000) == 1) {
+        waiter_wins.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    std::thread waiter_b([&] {
+      while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+      if (nrq_cancel_token_wait(token, 5000) == 1) {
+        waiter_wins.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    go.store(true, std::memory_order_release);
+    canceller.join();
+    waiter_a.join();
+    waiter_b.join();
+    ASSERT_EQ(cancel_wins.load(std::memory_order_relaxed), 1);
+    ASSERT_EQ(waiter_wins.load(std::memory_order_relaxed), 2);
+    ASSERT_EQ(callback_runs.load(std::memory_order_relaxed), 1);
+    nrq_cancel_token_destroy(token);
+  }
+  ASSERT_EQ(nrq_cancel_token_live_count(), baseline);
+}
 
 TEST(CancelTest, NewTokenIsNotCancelledAndWaitTimesOut) {
   const int64_t baseline = nrq_cancel_token_live_count();
