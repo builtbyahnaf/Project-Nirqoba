@@ -152,6 +152,28 @@ views, tasks, channels and resource-owning aggregates are not compile-time
 values. In particular, a module-level `const string_owned` is rejected because
 a compile-time constant owns no runtime allocation.
 
+### Integer and Cast Folding Semantics
+
+Since `1.097-psi`, compile-time integer folding matches runtime LLVM wrapping
+semantics exactly:
+
+- Integer arithmetic (`+`, `-`, `*`), unary negation and `~` wrap to the
+  declared type's width and signedness; folding never relies on host signed
+  overflow. Literal suffixes (`i8`/`int8` through `u64`/`uint64`/`uint`) select
+  the folded constant's type.
+- Ordering comparisons use unsigned comparison when either operand is an
+  unsigned integer type. Division, remainder and exponentiation use
+  unsigned-aware arithmetic; division overflow (`min / -1`) remains a
+  compile-time diagnostic.
+- Shift counts are validated against the operand type's bit width (not a
+  fixed 63), and signed right shift performs an arithmetic shift.
+- Float-to-integer casts reject non-finite values and values outside the target
+  integer type's range instead of truncating through host UB. In-range values
+  are truncated toward zero and normalized to the target width.
+- `static_assert` and constant folding agree with runtime results for every
+  integer width, so a constant expression can be checked against the equivalent
+  runtime expression.
+
 ### `static_assert`
 
 `static_assert` accepts a boolean compile-time condition and an optional string
@@ -298,6 +320,12 @@ Positive integration fixtures:
 - `comptime_cross_module`
 - `comptime_generic_function`
 - `comptime_generic_multi_module`
+- `comptime_integer_semantics` (`1.097-psi`: wrapping arithmetic, unsigned
+  comparisons, suffix-typed literals and width-correct shifts)
+
+Negative fixtures added in `1.097-psi` cover shift counts at or beyond the
+operand width (`comptime_shift_width`) and out-of-range float-to-integer casts
+(`comptime_float_cast_out_of_range`).
 
 Negative fixtures cover runtime/comptime call boundary violations, runtime
 functions (including runtime generic templates) called from compile-time code,
