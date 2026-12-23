@@ -94,10 +94,21 @@ deadline, `false` on timeout; negative waits without a deadline),
 `condvar.notify_one` (wakes exactly one waiter), `condvar.notify_all`,
 `condvar.destroy`. The mutex must be held by the waiting caller; `wait`
 atomically releases it and reacquires it before returning. Notifiers do not
-need to hold the associated mutex, and a notification that races with a
-waiter's deadline is forwarded rather than lost while the deadline still wins
-for the timed-out waiter. Spurious wakeups are permitted, so callers re-check
-their predicate in a loop.
+need to hold the associated mutex.
+
+Each blocked condvar waiter has its own waiter record (per-thread
+`CondvarWaiter`), so `notify_one` selects exactly one waiter and `notify_all`
+wakes every waiter without a shared-waiter fairness bottleneck; a notification
+that races with a waiter's deadline is forwarded rather than lost. The
+notification's publication timestamp is recorded under the condvar state lock,
+and a timed wait succeeds when that timestamp is earlier than its deadline even
+if the waiter thread resumes late; notifications published at or after the
+deadline remain timeouts and are forwarded. Spurious wakeups are still permitted,
+so callers re-check their predicate in a loop. Shared-resource waiter designs
+were evaluated for the `1.095-psi` condvar follow-up and rejected because they
+were slower and less fair on Linux; the per-thread waiter path is retained.
+Stress tests cover notify-one/all, timeout/late forwarding, destroy races and
+waiter lifecycle churn.
 
 ### Semaphore (`sem.*`)
 
@@ -345,13 +356,16 @@ reclaims skipped handles.
 
 ## Platform Status and Limitations
 
-- **Windows x64 and Linux x86_64 validated:** the portable C++20
-  implementations compile and link on both platforms. Windows x64 focused unit
-  and integration suites passed at the prior Windows validation; Linux x86_64
-  passed the full `877/877` unit suite, the full integration and memory-model
-  suite (`1,375/1,386`, `11` platform/Vulkan skips), repeated stress runs and
-  benchmarks in `1.071-beta` on native Zorin OS 18.2 (Ubuntu 24.04 noble base,
-  GCC 13.3.0, 4 CPUs). Phase 17 fixes negative timed waits, a cancelled
+- **Windows x64 and Linux x86_64 validated (different releases):** the
+  portable C++20 implementations compile and link on both platforms. `1.095-psi`
+  was built, unit-tested (`1001/1001`), integration/memory-model-tested
+  (`1,480/1,491`, `0` failed, `11` platform/Vulkan skips), stress-run (`3/3`,
+  `3,003` passes) and benchmarked natively on Linux x86_64 (Zorin OS 18.2,
+  Linux 7.0.0-44-generic, GCC 13.3.0, 4 logical CPUs, LLVM/MLIR 23.1.4).
+  Windows x64 was not built/tested for `1.095-psi`; its last recorded result is
+  `1.093-psi`. Earlier Linux `1.071-beta` validation passed the full `877/877`
+  unit suite and full integration/memory-model suite (`1,375/1,386`, `11`
+  platform/Vulkan skips) on the same distro family. Phase 17 fixes negative timed waits, a cancelled
   channel sender commit race, rendezvous capacity-0 behavior, atomic ordering
   validation, cancel/future/thread teardown edges, scheduler cancellation
   frame-drop and wait-any races, task timeout scope handling, and async sync
@@ -392,9 +406,13 @@ reclaims skipped handles.
 - **Runtime C ABI benchmark:** `benchmarks/runtime_concurrency/` provides a
   paired A/B benchmark of the synchronization, atomic, future, cancellation
   and thread primitives through the public C ABI, with a runner
-  (`run_benchmark.py`) that alternates two prebuilt binaries and verifies
-  checksums. The `1.093-psi` baseline/current comparison is in its README and
-  `results.json`; the per-waiter condvar wake cost is noted there.
+  (`run_benchmark.py`) that alternates two prebuilt binaries, warms up, pins
+  CPUs where available, verifies checksums, records per-session raw samples and
+  dispersion, and digests both libraries. The `1.093-psi` Windows result is in
+  its README and `results.json`; the `1.095-psi` Linux paired comparisons
+  against `1.091-psi` (`9cdce858`) and `1.093-psi` (`86b95573`) are recorded in
+  its README and the `1.095-psi` version log with raw JSON paths. The
+  per-waiter condvar wake cost remains the main deliberate trade-off.
 - **Benchmark observations:** `benchmarks/concurrency/` provides a local-only
   loopback TCP and task benchmark runner (`run_benchmark.py`). Phase 17
   measured three runs on the 4-CPU native Linux host; medians with observed
@@ -409,7 +427,10 @@ reclaims skipped handles.
   `mutex.lock(resource)` or `semaphore.acquire(resource)` is rolled back only
   for direct awaited calls with a simple cloneable `Name`/`MemberAccess`
   resource. Aliased named task handles and complex non-name resource
-  expressions are not rolled back.
+  expressions are not rolled back. `1.095-psi` also cancels pending async tokens
+  before the rollback handoff status check and serializes scheduler
+  first-initialization with shutdown through a lifecycle mutex; eager waiter
+  removal and aliased/complex rollback remain open for `1.098-psi`.
 - **Suspended-coroutine waiter list:** cancellation does not immediately
   remove a suspended waiter from the awaited token's queue. The dead entry
   stays reference-safe and is pruned lazily on the next public operation on
