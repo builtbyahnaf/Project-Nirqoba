@@ -9,6 +9,11 @@
 
 namespace nirq::test {
 
+// Runs `action` in a child process and requires the runtime to terminate it
+// with the fatal exit code (70). The child executes only the calling test and
+// jumps straight to the EXPECT_FATAL site identified by `line`.
+void expect_fatal(const std::function<void()>& action, int line);
+
 template <typename T>
 void format_value(std::ostream& os, const T& val) {
   if constexpr (std::is_enum_v<T>) {
@@ -112,5 +117,10 @@ class TestFailure : public std::exception {
 #define EXPECT_FALSE ASSERT_FALSE
 #define EXPECT_EQ ASSERT_EQ
 #define EXPECT_NE ASSERT_NE
+
+#define EXPECT_FATAL(...)                                                   \
+  do {                                                                      \
+    ::nirq::test::expect_fatal([&]() { __VA_ARGS__; }, __LINE__);           \
+  } while (0)
 
 }  // namespace nirq::test

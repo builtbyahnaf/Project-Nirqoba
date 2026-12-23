@@ -5,6 +5,8 @@
 
 #include <string>
 
+#include "nirqoba/runtime/fatal.h"
+
 TEST(TestHarness, AssertEqEvaluatesOperandsOnce) {
   int lhs_calls = 0;
   int rhs_calls = 0;
@@ -41,6 +43,15 @@ TEST(TestHarness, AssertNeEvaluatesOperandsOnce) {
   ASSERT_EQ(lhs_calls, 1);
   ASSERT_EQ(rhs_calls, 1);
   ASSERT_TRUE(message.find("(7 == 7)") != std::string::npos);
+}
+
+TEST(TestHarness, ExpectFatalRequiresFatalChildExit) {
+  EXPECT_FATAL(nrq_runtime_fatal("expected death test"));
+}
+
+TEST(TestHarness, ExpectFatalSelectsMatchingSiteInChild) {
+  EXPECT_FATAL(nrq_runtime_fatal("first expected death"));
+  EXPECT_FATAL(nrq_runtime_fatal("second expected death"));
 }
 
 TEST(TestHarness, AssertEqPassesAndComparesOnce) {
