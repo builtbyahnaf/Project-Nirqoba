@@ -1,0 +1,12 @@
+// The case label falls back from the pattern grammar to an expression, then is
+// missing its `:`. The abandoned pattern attempt must not leak speculative
+// diagnostics, and recovery must report only the missing case colon without
+// cascading or crashing.
+int function main() {
+    int x = 2;
+    switch (x) {
+        case (1 + 2) + 3 { print(1); }
+        default: { print(2); }
+    }
+    return 0;
+}
