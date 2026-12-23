@@ -6499,8 +6499,16 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
       (target_type.is_struct() &&
        find_destructor(target_type.struct_name()) != nullptr) ||
       (target_type.is_tuple() && is_owned_element_type(target_type));
-  if (!pointer_like_target && element_owned_target &&
-      assignment.value().kind() == Expr::Kind::Name) {
+  // A `dynamic_array` field is pointer-shaped only for the simple-name rebinding
+  // block below; a member destination has no rebinding path, so its descriptor
+  // is copied into a field the aggregate later releases while the source still
+  // frees the same buffer. Treat that member destination as the owning slot it
+  // is and move the source into it.
+  const bool dynamic_array_member_target =
+      assignment.target().kind() == Expr::Kind::MemberAccess &&
+      !indexed_member_target && target_type.is_dynamic_array();
+  if ((!pointer_like_target || dynamic_array_member_target) &&
+      element_owned_target && assignment.value().kind() == Expr::Kind::Name) {
     const auto& source_name = static_cast<const NameExpr&>(assignment.value());
     const bool self_assignment =
         assignment.is_simple_name() && assignment.name() == source_name.name();
