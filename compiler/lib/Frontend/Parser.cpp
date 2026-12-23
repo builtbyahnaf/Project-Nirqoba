@@ -143,6 +143,42 @@ const Token& Parser::previous() const {
   return position_ == 0 ? tokens_.front() : tokens_[position_ - 1];
 }
 
+Parser::SpeculativeCheckpoint Parser::begin_speculative_parse() {
+  SpeculativeCheckpoint checkpoint;
+  checkpoint.position = position_;
+  checkpoint.delimiter_depth = delimiter_depth_;
+  checkpoint.parse_depth_reported = parse_depth_reported_;
+  checkpoint.pending_diagnostic_count = pending_diagnostics_.size();
+  checkpoint.pending_token_split_count = pending_token_splits_.size();
+  ++speculative_depth_;
+  return checkpoint;
+}
+
+void Parser::commit_speculative_parse() {
+  --speculative_depth_;
+  if (speculative_depth_ != 0) return;
+  for (Diagnostic& diagnostic : pending_diagnostics_) {
+    diagnostics_.report(Severity::Error, move(diagnostic.code),
+                        diagnostic.location, move(diagnostic.message),
+                        move(diagnostic.help), move(diagnostic.suggestion));
+  }
+  pending_diagnostics_.clear();
+  pending_token_splits_.clear();
+}
+
+void Parser::restore_speculative_parse(const SpeculativeCheckpoint& checkpoint) {
+  --speculative_depth_;
+  while (pending_token_splits_.size() > checkpoint.pending_token_split_count) {
+    PendingTokenSplit& split = pending_token_splits_.back();
+    tokens_[split.index] = move(split.token);
+    pending_token_splits_.pop_back();
+  }
+  pending_diagnostics_.resize(checkpoint.pending_diagnostic_count);
+  position_ = checkpoint.position;
+  delimiter_depth_ = checkpoint.delimiter_depth;
+  parse_depth_reported_ = checkpoint.parse_depth_reported;
+}
+
 bool Parser::check(TokenKind kind) const { return peek().kind == kind; }
 
 void Parser::report_parse_depth_limit() {
@@ -199,6 +235,9 @@ const Token& Parser::expect(TokenKind kind, string_view context) {
     // insertion can reallocate tokens_ and invalidate the live `const Token&`
     // references parse_function() holds. The slot keeps representing the
     // second '>', which is still unconsumed, so position_ does not move.
+    if (speculative_depth_ > 0)
+      pending_token_splits_.push_back(
+          PendingTokenSplit{position_, tokens_[position_]});
     split_greater_ = tokens_[position_];
     split_greater_.kind = TokenKind::Greater;
     split_greater_.text = ">";
@@ -222,6 +261,12 @@ const Token& Parser::expect(TokenKind kind, string_view context) {
 }
 
 void Parser::error_at(const Token& token, string_view code, string message) {
+  if (speculative_depth_ > 0) {
+    pending_diagnostics_.push_back(Diagnostic{Severity::Error, string(code),
+                                              token.location, string(message),
+                                              {}, {}});
+    return;
+  }
   diagnostics_.error(string(code), token.location, move(message));
 }
 
@@ -4832,6 +4877,23 @@ ExprPtr Parser::parse_match() {
   return make_unique<MatchExpr>(match_tok.location, move(subject), move(arms));
 }
 
+PatternPtr Parser::parse_pattern_or_expression_label(TokenKind arm_delimiter,
+                                                     bool reserve_colon) {
+  const SpeculativeCheckpoint checkpoint = begin_speculative_parse();
+  PatternPtr pattern = parse_pattern();
+  if (check(TokenKind::KwIf) || check(arm_delimiter)) {
+    commit_speculative_parse();
+    return pattern;
+  }
+  restore_speculative_parse(checkpoint);
+  if (reserve_colon) open_expression_colons_.push_back(delimiter_depth_);
+  ExprPtr label = parse_expression();
+  if (reserve_colon) open_expression_colons_.pop_back();
+  auto literal = make_unique<Pattern>(PatternKind::Literal, label->location());
+  literal->literal_expr = move(label);
+  return literal;
+}
+
 // `match subject { pattern [if guard] => { ... } ... }` in statement position.
 // An expression match used as a statement (`match value { 0 => f() };`) still
 // works: when every arm is an expression this builds the same ExprStmt the
@@ -4856,15 +4918,8 @@ StmtPtr Parser::parse_match_statement() {
   vector<MatchStmtArm> statement_arms;
   vector<MatchArm> expression_arms;
   while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
-    const std::size_t pattern_start = position_;
-    PatternPtr pattern = parse_pattern();
-    if (!check(TokenKind::KwIf) && !check(TokenKind::FatArrow)) {
-      position_ = pattern_start;
-      ExprPtr label = parse_expression();
-      auto literal = make_unique<Pattern>(PatternKind::Literal, label->location());
-      literal->literal_expr = move(label);
-      pattern = move(literal);
-    }
+    PatternPtr pattern =
+        parse_pattern_or_expression_label(TokenKind::FatArrow, false);
     const SourceLocation pattern_location = pattern->location;
     ExprPtr guard;
     if (match(TokenKind::KwIf)) guard = parse_expression();
@@ -4928,18 +4983,11 @@ StmtPtr Parser::parse_match_statement() {
 }
 
 bool Parser::parse_match_arm(MatchArm& arm) {
-  const std::size_t pattern_start = position_;
-  PatternPtr pattern = parse_pattern();
   // Legacy constant labels allowed arbitrary constant expressions (which Sema
   // later rejected if they were not constant). If the parsed pattern is not
   // followed by an arm delimiter, re-read the tokens as an expression label.
-  if (!check(TokenKind::KwIf) && !check(TokenKind::FatArrow)) {
-    position_ = pattern_start;
-    ExprPtr label = parse_expression();
-    auto literal = make_unique<Pattern>(PatternKind::Literal, label->location());
-    literal->literal_expr = move(label);
-    pattern = move(literal);
-  }
+  PatternPtr pattern =
+      parse_pattern_or_expression_label(TokenKind::FatArrow, false);
   arm.pattern_location = pattern->location;
   arm.pattern = move(pattern);
 
@@ -4992,20 +5040,11 @@ bool Parser::parse_switch_arm(SwitchCase& arm, bool& seen_default) {
     if (check(TokenKind::Colon)) {
       error_at(peek(), diag::kExpectedToken, "expected a pattern after 'case'");
     } else {
-      const std::size_t pattern_start = position_;
-      PatternPtr pattern = parse_pattern();
       // A legacy constant expression label (for example `case step()? + 1:`)
       // was parsed as an expression and checked for constness by Sema. When the
       // pattern parse stops before the arm's `:` or `if`, re-read it that way.
-      if (!check(TokenKind::Colon) && !check(TokenKind::KwIf)) {
-        position_ = pattern_start;
-        open_expression_colons_.push_back(delimiter_depth_);
-        ExprPtr label = parse_expression();
-        open_expression_colons_.pop_back();
-        auto literal = make_unique<Pattern>(PatternKind::Literal, label->location());
-        literal->literal_expr = move(label);
-        pattern = move(literal);
-      }
+      PatternPtr pattern =
+          parse_pattern_or_expression_label(TokenKind::Colon, true);
       arm.pattern_location = pattern->location;
       arm.pattern = move(pattern);
       if (match(TokenKind::KwIf)) arm.guard = parse_expression();

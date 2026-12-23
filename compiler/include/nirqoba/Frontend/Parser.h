@@ -38,6 +38,30 @@ class Parser {
   // that closes an enclosing conditional or a `case` label.
   void account_consumed_token(TokenKind kind);
 
+  // State a speculative parse can advance before it is abandoned and retried.
+  // Diagnostics and `>>` token splits produced during the attempt are buffered
+  // so a discarded attempt leaves no trace.
+  struct SpeculativeCheckpoint {
+    std::size_t position = 0;
+    std::size_t delimiter_depth = 0;
+    bool parse_depth_reported = false;
+    std::size_t pending_diagnostic_count = 0;
+    std::size_t pending_token_split_count = 0;
+  };
+  struct PendingTokenSplit {
+    std::size_t index = 0;
+    Token token;
+  };
+  SpeculativeCheckpoint begin_speculative_parse();
+  void commit_speculative_parse();
+  void restore_speculative_parse(const SpeculativeCheckpoint& checkpoint);
+  // Parses a match/switch arm label: tries the pattern grammar first, then
+  // re-reads the same tokens as an expression label when the pattern is not
+  // followed by `if` or `arm_delimiter`. `reserve_colon` reserves a switch
+  // arm's `:` while the fallback expression is parsed.
+  PatternPtr parse_pattern_or_expression_label(TokenKind arm_delimiter,
+                                                bool reserve_colon);
+
   // Diagnostics.
   void error_at(const Token& token, std::string_view code, std::string message);
   void report_phase_gap(const Token& token, std::string_view feature, std::string_view phase);
@@ -190,6 +214,9 @@ class Parser {
   // these enclosing constructs have theirs.
   std::size_t delimiter_depth_ = 0;
   std::vector<std::size_t> open_expression_colons_;
+  std::size_t speculative_depth_ = 0;
+  std::vector<Diagnostic> pending_diagnostics_;
+  std::vector<PendingTokenSplit> pending_token_splits_;
   // Set while a cast's target type is parsed: a trailing `*` is then a
   // multiplication operator when an operand follows it.
   bool cast_type_star_is_operator_ = false;
