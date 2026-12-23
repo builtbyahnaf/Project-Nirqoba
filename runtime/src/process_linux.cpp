@@ -590,9 +590,14 @@ int32_t update_status_locked(Process* process, bool block, bool* running) {
 bool write_all_no_sigpipe(int fd, const void* data, size_t len,
                           int32_t& error) {
     sigset_t blocked;
+    sigset_t pending_before;
     sigset_t previous;
     sigemptyset(&blocked);
     sigaddset(&blocked, SIGPIPE);
+    sigemptyset(&pending_before);
+    const bool has_pending_before =
+        (::sigpending(&pending_before) == 0 &&
+         sigismember(&pending_before, SIGPIPE) == 1);
     const bool masked =
         ::pthread_sigmask(SIG_BLOCK, &blocked, &previous) == 0;
     const auto* bytes = static_cast<const uint8_t*>(data);
@@ -617,12 +622,15 @@ bool write_all_no_sigpipe(int fd, const void* data, size_t len,
         break;
     }
     if (masked) {
-        if (!ok && error == ERROR_BROKEN_PIPE) {
-            // Consume the SIGPIPE raised by the failed write before unblocking.
+        if (!ok && error == ERROR_BROKEN_PIPE && !has_pending_before) {
+            // Consume only the SIGPIPE raised by our failed write before
+            // unblocking; a signal that was already pending belongs to another
+            // part of the program and must be preserved.
             struct timespec zero {};
             zero.tv_sec = 0;
             zero.tv_nsec = 0;
-            while (::sigtimedwait(&blocked, nullptr, &zero) > 0) {
+            while (::sigtimedwait(&blocked, nullptr, &zero) < 0 &&
+                   errno == EINTR) {
             }
         }
         ::pthread_sigmask(SIG_SETMASK, &previous, nullptr);
