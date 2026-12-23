@@ -8681,6 +8681,32 @@ void TypeChecker::check_pattern_literal(Pattern& pattern, const Type& expected,
     return;
   }
 
+  if (kind == PatternLiteralKind::Integer) {
+    const int width = expected.bit_width();
+    bool in_range = true;
+    if (expected.is_unsigned_integer()) {
+      if (width > 0 && width < 64)
+        in_range =
+            integer_value >= 0 &&
+            static_cast<unsigned long long>(integer_value) <
+                (1ULL << width);
+    } else if (expected.is_signed_integer()) {
+      if (width > 0 && width < 64) {
+        const long long min_value = -(1LL << (width - 1));
+        const long long max_value = (1LL << (width - 1)) - 1;
+        in_range = integer_value >= min_value && integer_value <= max_value;
+      }
+    }
+    if (!in_range) {
+      diagnostics_.error(
+          diag::kTypeMismatch, pattern.location,
+          "pattern literal is out of range for type '" + expected.to_string() +
+              "'");
+      context.had_error = true;
+      return;
+    }
+  }
+
   pattern.literal_kind = kind;
   pattern.int_value = integer_value;
   pattern.float_value = float_value;
