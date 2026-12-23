@@ -15,6 +15,7 @@ extern "C" int32_t nrq_debug_scheduler_cancelling_pending_tokens(void);
 extern "C" int32_t nrq_debug_scheduler_timer_stopping(void);
 extern "C" void nrq_debug_set_scheduler_timer_arm_hook(void (*hook)(void));
 extern "C" void nrq_debug_set_scheduler_priority_hook(void (*hook)(void));
+extern "C" void nrq_debug_set_task_group_wait_hook(void (*hook)(void));
 #endif
 
 namespace {
@@ -790,6 +791,59 @@ TEST(SchedulerTest, NestedTaskGroupsShareMembersAndCancelIndependently) {
   ASSERT_TRUE(wait_for_active_at_most(baseline));
   nrq_task_group_destroy(inner);
   nrq_task_group_destroy(outer);
+  nrq_scheduler_shutdown();
+}
+
+namespace {
+
+struct GroupWaitHookState {
+  std::atomic<bool> entered{false};
+  std::atomic<bool> release{false};
+};
+
+std::atomic<GroupWaitHookState*> g_group_wait_hook_state{nullptr};
+
+void blocking_group_wait_hook() {
+  auto* state = g_group_wait_hook_state.load(std::memory_order_acquire);
+  if (state == nullptr) return;
+  state->entered.store(true, std::memory_order_release);
+  while (!state->release.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+}
+
+}  // namespace
+
+TEST(SchedulerTest, GroupDestroyWaitsForConcurrentWaiterToLeave) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+
+  void* group = nrq_task_group_create();
+  ASSERT_NE(group, nullptr);
+  GroupWaitHookState state;
+  g_group_wait_hook_state.store(&state, std::memory_order_release);
+  nrq_debug_set_task_group_wait_hook(&blocking_group_wait_hook);
+
+  std::thread waiter([group] { nrq_task_group_wait(group); });
+  while (!state.entered.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+
+  std::atomic<bool> destroy_done{false};
+  std::thread destroyer([&] {
+    nrq_task_group_destroy(group);
+    destroy_done.store(true, std::memory_order_release);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  // The waiter is still inside group.wait, so destroy must not release the
+  // group out from under it.
+  ASSERT_FALSE(destroy_done.load(std::memory_order_acquire));
+
+  state.release.store(true, std::memory_order_release);
+  waiter.join();
+  destroyer.join();
+  ASSERT_TRUE(destroy_done.load(std::memory_order_acquire));
+  g_group_wait_hook_state.store(nullptr, std::memory_order_release);
   nrq_scheduler_shutdown();
 }
 

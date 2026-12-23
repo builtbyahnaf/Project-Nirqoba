@@ -266,8 +266,9 @@ both.
   duplicate adds of a still-pending task are ignored without double counting.
   `group.wait` blocks on a condition variable while worker threads help run
   queued CPU work instead of stalling the pool; `group.cancel` cancels every
-  still-pending member; `group.destroy` cancels and waits for pending members
-  before releasing the group.
+  still-pending member; `group.destroy` cancels and waits for pending members,
+  then waits for concurrent `group.wait` callers to leave before releasing the
+  group.
 
 Task frames generated for owning state still use the compiler's frame-drop
 hook (`nrq_task_spawn_owning`), so CDMM field teardown runs before a task's

@@ -55,9 +55,23 @@ void run_priority_hook() {
     hook();
   }
 }
+
+// Test seam: runs in group.wait after the pending count reaches zero and
+// before the waiter leaves, so a test can hold a waiter inside the group while
+// destroy tries to retire it.
+void (*debug_group_wait_hook)() = nullptr;
+
+void run_group_wait_hook() {
+  if (debug_group_wait_hook != nullptr) {
+    auto hook = debug_group_wait_hook;
+    debug_group_wait_hook = nullptr;
+    hook();
+  }
+}
 #else
 void run_timer_arm_hook() {}
 void run_priority_hook() {}
+void run_group_wait_hook() {}
 #endif
 
 enum class TaskState : int32_t {
@@ -163,6 +177,10 @@ struct TaskGroup {
   std::condition_variable cv;
   std::vector<Task*> tasks;
   int64_t pending = 0;
+  // Threads currently inside `group.wait`. destroy waits for this to reach zero
+  // before dropping the creator reference, so a waiter never returns into a
+  // freed group.
+  int64_t active_waits = 0;
   bool closing = false;
 };
 
@@ -1643,6 +1661,10 @@ void nrq_debug_set_scheduler_timer_arm_hook(void (*hook)(void)) {
 void nrq_debug_set_scheduler_priority_hook(void (*hook)(void)) {
   debug_priority_hook = hook;
 }
+
+void nrq_debug_set_task_group_wait_hook(void (*hook)(void)) {
+  debug_group_wait_hook = hook;
+}
 #endif
 
 void nrq_scheduler_shutdown(void) {
@@ -1819,6 +1841,18 @@ int32_t nrq_task_group_add(void* raw_group, void* handle) {
 int32_t nrq_task_group_wait(void* raw_group) {
   TaskGroup* group = static_cast<TaskGroup*>(raw_group);
   if (!group) return 0;
+  {
+    std::lock_guard<std::mutex> lock(group->mutex);
+    ++group->active_waits;
+  }
+  struct ActiveWaitGuard {
+    TaskGroup* group;
+    ~ActiveWaitGuard() {
+      std::lock_guard<std::mutex> lock(group->mutex);
+      --group->active_waits;
+      if (group->active_waits == 0) group->cv.notify_all();
+    }
+  } active_wait{group};
   if (tls_is_worker_thread) {
     for (;;) {
       {
@@ -1835,6 +1869,7 @@ int32_t nrq_task_group_wait(void* raw_group) {
     std::unique_lock<std::mutex> lock(group->mutex);
     group->cv.wait(lock, [&] { return group->pending == 0; });
   }
+  run_group_wait_hook();
   return 0;
 }
 
@@ -1873,6 +1908,12 @@ void nrq_task_group_destroy(void* raw_group) {
   }
   nrq_task_group_cancel(group);
   nrq_task_group_wait(group);
+  // Wait for other threads still inside group.wait to leave before dropping the
+  // creator's reference; otherwise they could return into a freed group.
+  {
+    std::unique_lock<std::mutex> lock(group->mutex);
+    group->cv.wait(lock, [&] { return group->active_waits == 0; });
+  }
   // The creator's reference is dropped last; watcher registrations hold their
   // own references until their task finishes notifying.
   release_task_group_ref(group);
