@@ -1,0 +1,14 @@
+// Memory-model check: overwriting a nested aggregate skips a moved descendant
+// but still destroys the replacement and the sibling fields left behind.
+struct Guard { int id; }
+impl Drop for Guard { void function drop() { print(self.id); } }
+struct Inner { Guard g; int n; }
+struct Holder { Inner inner; Guard b; }
+
+int function main() {
+    var h = Holder { inner: Inner { g: Guard { id: 1 }, n: 3 }, b: Guard { id: 2 } };
+    let moved = h.inner.g;
+    h.inner = Inner { g: Guard { id: 4 }, n: 5 };
+    print(moved.id);
+    return 0;
+}

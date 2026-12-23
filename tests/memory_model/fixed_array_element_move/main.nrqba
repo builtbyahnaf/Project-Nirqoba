@@ -1,0 +1,19 @@
+// Memory-model check: moving a fixed-array element clears that element's drop
+// guard; reinitializing the element restores liveness for the replacement only.
+struct Guard { int id; }
+impl Drop for Guard { void function drop() { print(self.id); } }
+
+int function main() {
+    {
+        var arr = [Guard { id: 1 }, Guard { id: 2 }];
+        let m = arr[0];
+        print(m.id);
+    }
+    {
+        var arr = [Guard { id: 3 }, Guard { id: 4 }];
+        let m = arr[0];
+        arr[0] = Guard { id: 5 };
+        print(arr[0].id);
+    }
+    return 0;
+}

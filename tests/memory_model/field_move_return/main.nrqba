@@ -1,0 +1,16 @@
+// Memory-model check: returning an aggregate field moves it out before the
+// local aggregate runs teardown, so only the returned value is destroyed later.
+struct Guard { int id; }
+impl Drop for Guard { void function drop() { print(self.id); } }
+struct Holder { Guard a; Guard b; }
+
+Guard function take_b() {
+    var h = Holder { a: Guard { id: 1 }, b: Guard { id: 2 } };
+    return h.b;
+}
+
+int function main() {
+    let moved = take_b();
+    print(moved.id);
+    return 0;
+}

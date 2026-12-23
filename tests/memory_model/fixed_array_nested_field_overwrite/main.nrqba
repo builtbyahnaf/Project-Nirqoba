@@ -1,0 +1,14 @@
+// Memory-model check: a field of a fixed-array element follows the same move
+// and overwrite guards as a nested struct field.
+struct Guard { int id; }
+impl Drop for Guard { void function drop() { print(self.id); } }
+struct Item { Guard g; int n; }
+
+int function main() {
+    var arr = [Item { g: Guard { id: 1 }, n: 10 }, Item { g: Guard { id: 2 }, n: 20 }];
+    let m = arr[0].g;
+    print(m.id);
+    arr[0].g = Guard { id: 5 };
+    print(arr[0].g.id);
+    return 0;
+}

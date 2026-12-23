@@ -1,0 +1,11 @@
+// Memory-model check: moving a field out of a temporary aggregate lets the
+// temporary release its other fields while the moved field survives in the binding.
+struct Guard { int id; }
+impl Drop for Guard { void function drop() { print(self.id); } }
+struct Holder { Guard a; Guard b; }
+
+int function main() {
+    let moved = Holder { a: Guard { id: 1 }, b: Guard { id: 2 } }.b;
+    print(moved.id);
+    return 0;
+}

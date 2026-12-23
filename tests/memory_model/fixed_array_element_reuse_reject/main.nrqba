@@ -1,0 +1,10 @@
+// Negative memory-model check: reading a fixed-array element after moving it is rejected.
+struct Guard { int id; }
+impl Drop for Guard { void function drop() { print(self.id); } }
+
+int function main() {
+    var arr = [Guard { id: 1 }, Guard { id: 2 }];
+    let m = arr[0];
+    print(arr[0].id);
+    return 0;
+}

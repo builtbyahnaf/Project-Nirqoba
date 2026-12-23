@@ -1,0 +1,17 @@
+// Memory-model check: a field moved on one branch is reinitialized afterwards.
+// The overwrite must not destroy the moved slot, but the replacement is dropped
+// and the sibling field still runs its destructor.
+struct Guard { int id; }
+impl Drop for Guard { void function drop() { print(self.id); } }
+struct Holder { Guard a; Guard b; }
+
+int function main() {
+    var h = Holder { a: Guard { id: 1 }, b: Guard { id: 2 } };
+    if (h.a.id == 1) {
+        let m = h.b;
+        print(m.id);
+    }
+    h.b = Guard { id: 7 };
+    print(h.b.id);
+    return 0;
+}

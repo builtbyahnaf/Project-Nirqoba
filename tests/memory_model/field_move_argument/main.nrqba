@@ -1,0 +1,16 @@
+// Memory-model check: passing an aggregate field by value moves the field out
+// of its owner, so the owner's teardown skips it while the parameter destroys it.
+struct Guard { int id; }
+impl Drop for Guard { void function drop() { print(self.id); } }
+struct Holder { Guard a; Guard b; }
+
+int function consume(Guard g) {
+    print(g.id + 10);
+    return g.id;
+}
+
+int function main() {
+    var h = Holder { a: Guard { id: 1 }, b: Guard { id: 2 } };
+    print(consume(h.b));
+    return 0;
+}

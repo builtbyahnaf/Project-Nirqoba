@@ -1,0 +1,12 @@
+// Negative memory-model check: fixed-array elements can only be moved with a
+// constant index so the move can be tracked at compile time.
+struct Guard { int id; }
+impl Drop for Guard { void function drop() { print(self.id); } }
+
+int function main() {
+    var arr = [Guard { id: 1 }, Guard { id: 2 }];
+    int i = 0;
+    let moved = arr[i];
+    print(moved.id);
+    return 0;
+}

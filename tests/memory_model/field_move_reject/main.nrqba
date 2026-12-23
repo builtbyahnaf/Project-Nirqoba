@@ -1,0 +1,11 @@
+// Negative memory-model check: reading a field after moving it out is rejected.
+struct Guard { int id; }
+impl Drop for Guard { void function drop() { print(self.id); } }
+struct Holder { Guard a; Guard b; }
+
+int function main() {
+    var h = Holder { a: Guard { id: 1 }, b: Guard { id: 2 } };
+    let moved = h.b;
+    print(h.b.id);
+    return 0;
+}
