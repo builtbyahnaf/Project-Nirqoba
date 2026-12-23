@@ -1,0 +1,249 @@
+import fs;
+import process;
+import result;
+import string;
+
+string_owned function absolute_path(string relative) {
+    let here = fs.current_dir();
+    switch (here) {
+        case Result.Ok(string_owned base): {
+            var sb = string_builder.new();
+            string_builder.append(sb, base);
+            string_builder.append(sb, "/");
+            string_builder.append(sb, relative);
+            return string_builder.build(sb);
+        }
+        case Result.Err(int code): { return "" + relative; }
+    }
+    return "" + relative;
+}
+
+bool function make_symlink(string full_link, string full_target) {
+    let result.Result<process.Command, int> made = process.Command.new("ln");
+    switch (made) {
+        case Result.Ok(process.Command command): {
+            command.arg("-s");
+            command.arg(full_target);
+            command.arg(full_link);
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_null());
+            command.set_stdio(process.stream_stderr(), process.stdio_null());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    let waited = child.wait();
+                    if (!waited.is_ok()) { return false; }
+                    let status = child.exit_status();
+                    switch (status) {
+                        case Result.Ok(process.ExitStatus value): { return value.success; }
+                        case Result.Err(int code): { return false; }
+                    }
+                }
+                case Result.Err(int code): { return false; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function make_junction(string link_path, string target_path) {
+    let string_owned full_link = absolute_path(link_path);
+    let string_owned full_target = absolute_path(target_path);
+    let string_owned link_arg = string.replace(full_link, "/", "\\");
+    let string_owned target_arg = string.replace(full_target, "/", "\\");
+    var bool created = false;
+    let result.Result<process.Command, int> made = process.Command.new("cmd.exe");
+    switch (made) {
+        case Result.Ok(process.Command command): {
+            command.arg("/d");
+            command.arg("/c");
+            command.arg("mklink");
+            command.arg("/J");
+            command.arg(link_arg);
+            command.arg(target_arg);
+            command.set_stdio(process.stream_stdin(), process.stdio_null());
+            command.set_stdio(process.stream_stdout(), process.stdio_null());
+            command.set_stdio(process.stream_stderr(), process.stdio_null());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    let waited = child.wait();
+                    if (!waited.is_ok()) { created = false; }
+                    else {
+                        let status = child.exit_status();
+                        switch (status) {
+                            case Result.Ok(process.ExitStatus value): { created = value.success; }
+                            case Result.Err(int code): { created = false; }
+                        }
+                    }
+                }
+                case Result.Err(int code): { created = false; }
+            }
+        }
+        case Result.Err(int code): { created = false; }
+    }
+    if (created) { return true; }
+    return make_symlink(full_link, full_target);
+}
+
+bool function is_reparse_point(string path) {
+    let info = fs.metadata(path);
+    switch (info) {
+        case Result.Ok(fs.FileMetadata meta): {
+            return (meta.attributes & fs.attribute_reparse_point()) != 0;
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function text_equals(string path, string expected) {
+    let result.Result<string_owned, int> loaded = fs.read_text(path);
+    switch (loaded) {
+        case Result.Ok(string_owned text): { return text == expected; }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function ok_bool(result.Result<bool, int> outcome) {
+    switch (outcome) {
+        case Result.Ok(bool value): { return value; }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+int function bool_error(result.Result<bool, int> outcome) {
+    switch (outcome) {
+        case Result.Ok(bool value): { return 0; }
+        case Result.Err(int code): { return code; }
+    }
+    return 0;
+}
+
+int function open_error_code(string path, int mode) {
+    let result.Result<fs.File, int> opened = fs.File.open(path, mode);
+    switch (opened) {
+        case Result.Ok(fs.File file): {
+            file.close();
+            return 0;
+        }
+        case Result.Err(int code): { return code; }
+    }
+    return 0;
+}
+
+bool function open_write_and_close(string path, int mode, string text) {
+    let result.Result<fs.File, int> opened = fs.File.open(path, mode);
+    switch (opened) {
+        case Result.Ok(fs.File file): {
+            var bool ok = file.write_text(text).is_ok();
+            let result.Result<bool, int> closed = file.close();
+            if (!closed.is_ok()) {
+                ok = false;
+            }
+            return ok;
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+void function cleanup_top() {
+    fs.remove_dir("secure_final_link");
+    fs.remove_dir("secure_final_link_two");
+    fs.remove_dir("secure_ancestor_link");
+    fs.remove_dir("secure_tree_link");
+    fs.remove_dir_all("secure_target");
+    fs.remove_dir_all("secure_target_two");
+    fs.remove_dir_all("secure_tree_target");
+    fs.remove_dir_all("secure_link_target_two");
+    fs.remove_file("secure_exclusive.txt");
+    fs.remove_file("secure_missing.txt");
+    fs.remove_file("secure_truncate.txt");
+}
+
+int function main() {
+    cleanup_top();
+
+    // Exclusive secure create succeeds once and then refuses an existing path
+    // without replacing its contents. Opening for create without truncate also
+    // preserves existing bytes.
+    let string exclusive_path = "secure_exclusive.txt";
+    print(open_write_and_close(
+        exclusive_path,
+        fs.open_write() | fs.open_create() | fs.open_exclusive() | fs.open_secure(),
+        "first"));
+    print(text_equals(exclusive_path, "first"));
+    print(open_error_code(
+        exclusive_path,
+        fs.open_write() | fs.open_create() | fs.open_exclusive() | fs.open_secure()) == 80);
+    print(text_equals(exclusive_path, "first"));
+    print(open_error_code(
+        exclusive_path,
+        fs.open_write() | fs.open_create() | fs.open_secure()) == 0);
+    print(text_equals(exclusive_path, "first"));
+
+    // Secure truncate never creates a missing target and truncates an existing
+    // one through the validated handle.
+    let string missing_path = "secure_missing.txt";
+    print(open_error_code(
+        missing_path,
+        fs.open_write() | fs.open_truncate() | fs.open_secure()) == 2);
+    print(fs.exists(missing_path) == false);
+    let string truncate_path = "secure_truncate.txt";
+    print(fs.write_text(truncate_path, "abcdef").is_ok());
+    print(open_write_and_close(
+        truncate_path,
+        fs.open_write() | fs.open_truncate() | fs.open_secure(),
+        "x"));
+    print(text_equals(truncate_path, "x"));
+
+    // A junction at the final target must be rejected as a reparse point.
+    print(fs.create_dir_all("secure_target").is_ok());
+    print(make_junction("secure_final_link", "secure_target"));
+    print(is_reparse_point("secure_final_link"));
+    print(open_error_code(
+        "secure_final_link",
+        fs.open_write() | fs.open_truncate() | fs.open_secure()) == 1921);
+
+    // A junction in a strict ancestor must fail closed for opens, directory
+    // creation, and every removal function without touching the target.
+    print(fs.create_dir_all("secure_target_two").is_ok());
+    print(make_junction("secure_ancestor_link", "secure_target_two"));
+    print(open_error_code(
+        "secure_ancestor_link/evil.txt",
+        fs.open_write() | fs.open_create() | fs.open_exclusive() | fs.open_secure()) == 1921);
+    print(fs.exists("secure_target_two/evil.txt") == false);
+    print(bool_error(fs.create_dir("secure_ancestor_link/new_dir")) == 1921);
+    print(bool_error(fs.create_dir_all("secure_ancestor_link/a/b")) == 1921);
+    print(fs.exists("secure_target_two/new_dir") == false);
+    print(fs.exists("secure_target_two/a") == false);
+    print(fs.create_dir_all("secure_target_two/subdir").is_ok());
+    print(fs.write_text("secure_target_two/victim.txt", "keep").is_ok());
+    print(bool_error(fs.remove_file("secure_ancestor_link/victim.txt")) == 1921);
+    print(bool_error(fs.remove_dir("secure_ancestor_link/subdir")) == 1921);
+    print(bool_error(fs.remove_dir_all("secure_ancestor_link/subdir")) == 1921);
+    print(text_equals("secure_target_two/victim.txt", "keep"));
+    print(fs.is_dir("secure_target_two/subdir"));
+
+    // Removing a final junction link removes only the link, never its target.
+    print(fs.create_dir_all("secure_tree_target").is_ok());
+    print(fs.write_text("secure_tree_target/inside.txt", "stay").is_ok());
+    print(make_junction("secure_tree_link", "secure_tree_target"));
+    print(ok_bool(fs.remove_dir_all("secure_tree_link")));
+    print(fs.exists("secure_tree_link") == false);
+    print(text_equals("secure_tree_target/inside.txt", "stay"));
+
+    print(fs.create_dir_all("secure_link_target_two").is_ok());
+    print(make_junction("secure_final_link_two", "secure_link_target_two"));
+    print(ok_bool(fs.remove_dir("secure_final_link_two")));
+    print(fs.exists("secure_final_link_two") == false);
+    print(fs.is_dir("secure_link_target_two"));
+
+    cleanup_top();
+    print("fs_secure_open_ok");
+    return 0;
+}
