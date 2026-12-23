@@ -1,0 +1,53 @@
+import result;
+
+// Error and success returns both destroy only the fields still owned by the
+// frame. Removing one field first must not suppress the sibling or double-drop
+// the moved value on either return path.
+struct Guard {
+    int id;
+}
+
+impl Drop for Guard {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+struct Holder {
+    public Guard a;
+    public Guard b;
+}
+
+result.Result<int, int> function step(bool fail) {
+    var Holder h = Holder {
+        a: Guard { id: 1 },
+        b: Guard { id: 2 }
+    };
+    let Guard moved = h.a;
+    if (fail) {
+        return result.err(7);
+    }
+    return result.ok(moved.id);
+}
+
+int function main() {
+    let first = step(true);
+    switch (first) {
+        case Result.Ok(int value): {
+            print(value);
+        }
+        case Result.Err(int code): {
+            print(code);
+        }
+    }
+    let second = step(false);
+    switch (second) {
+        case Result.Ok(int value): {
+            print(value);
+        }
+        case Result.Err(int code): {
+            print(code);
+        }
+    }
+    return 0;
+}
