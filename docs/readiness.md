@@ -1,26 +1,35 @@
 # Language Readiness Audit and Benchmark
 
-> **Release Status (`1.093-psi`, 2026-12-23):** Nirqoba is in the third
+> **Release Status (`1.095-psi`, 2026-12-23):** Nirqoba is in the fourth
 > stabilization milestone toward `1.1-stable`, following the audited
-> `1.0-stable` release cut on 2026-12-12, `1.089-psi` and `1.091-psi`.
+> `1.0-stable` release cut on 2026-12-12, `1.089-psi`, `1.091-psi` and
+> `1.093-psi`.
 >
-> - **Verification Gates (Windows x64):** **971 / 971** C++ unit tests passing;
->   **1,488 / 1,490** end-to-end integration and
->   memory-model tests passing (0 failed, 2 PGO skips); runtime parity
->   **452** checks present in both build configurations. The PGO skips are
->   `pgo/profile_consumption_branch` and
->   `pgo/profile_consumption_loop` because the pinned LLVM toolchain has no
->   `clang_rt.profile-x86_64.lib`.
-> - **Current Release (`1.093-psi`):** Runtime/concurrency hardening only, with
->   no new language features or public API expansion: synchronization destroy
->   races and lost wakeups, in-flight future continuation and cancellation
->   callback waits, scheduler timer/shutdown/priority/group races, channel
->   rendezvous and async-sync cancellation rollback, thread registration and
->   construction windows, I/O stream serialization and `nrq_read_line` error
->   reporting, subprocess fatal test harness, repeated stress tests and a paired
->   C ABI runtime benchmark. Linux was not built, tested or benchmarked for this
->   release; LNX-01 remains deferred. See
->   [`VERSION_LOG_v2.md`](VERSION_LOG_v2.md) and `TODO.md`.
+> - **Verification Gates (Linux x86_64, native):** **1001 / 1001** C++ unit
+>   tests passing; **1,480 / 1,491** integration and memory-model tests passing
+>   (0 failed, 11 platform/Vulkan skips: 10 `win32` fixtures and 1 Vulkan ICD
+>   fixture); repeated stress **3/3** runs (`3,003` test passes, 0 failures,
+>   0 timeouts); both PGO fixtures pass with the vendored `compiler-rt` profile
+>   runtime and `bin/llvm-profdata`. Host/toolchain: Zorin OS 18.2, Linux
+>   7.0.0-44-generic, GCC 13.3.0, LLVM/MLIR 23.1.4, 4 logical CPUs, Ninja
+>   RelWithDebInfo, serial `-j1` build.
+> - **Verification Gates (Windows x64, historical `1.093-psi` baseline):**
+>   **971 / 971** unit tests; **1,488 / 1,490** integration/memory-model
+>   (0 failed, 2 PGO skips); parity **452**. Windows x64 was **not** built,
+>   tested or benchmarked for `1.095-psi`; the Windows-only source changes in
+>   `1.095-psi` are uncompiled/untested on this Linux host.
+> - **Current Release (`1.095-psi`):** Linux validation and process hardening
+>   plus confirmed security-audit fixes: `LNX-01` opened-file `execveat`
+>   launch, bounded process capture/spool with truncation query, SIGPIPE-safe
+>   file writes, serialized environment access, EOF/error file reads,
+>   pending-SIGPIPE preservation, condvar publication-time timeout
+>   classification, print validation and Windows source parity updates. The
+>   `1.095-psi` runtime-concurrency benchmark compares Linux `RelWithDebInfo`
+>   libraries against `1.091-psi` and `1.093-psi` with pinned CPUs, warmup,
+>   alternating sessions, checksum equality, dispersion and library digests.
+>   `KD-003` (blocking DNS outside deadlines, F-09) remains open and deferred to
+>   `1.098-psi`. See [`VERSION_LOG_v2.md`](VERSION_LOG_v2.md), `TODO.md`,
+>   `TODO_FOR_LINUX.md` and `docs/audits/1.095-psi-security-audit.md`.
 > - **Historical `1.0-stable` Gates (2026-12-12):** **704 / 704** C++ unit
 >   tests passing; **1,102 / 1,102** end-to-end integration and memory-model
 >   tests passing (0 failed, 0 skipped).
@@ -38,10 +47,10 @@
 > historical record of early bring-up.
 
 **Release date:** 2026-12-23
-**Current Compiler:** Nirqoba `1.093-psi` (runtime/concurrency stabilization milestone), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
+**Current Compiler:** Nirqoba `1.095-psi` (Linux validation and security/concurrency fixes), LLVM/MLIR 23.1.4, `x86_64-unknown-linux-gnu` (validated on Zorin OS 18.2 / GCC 13.3.0)
 **Historical Audit Compiler:** Nirqoba `0.266-beta` -> `0.571-beta` (MMM Phase 5)
-**Build:** RelWithDebInfo (`build/msvc-dev`)
-**Host:** Windows x64, Intel Family 6 Model 154, 8+ logical cores
+**Build:** RelWithDebInfo (`build/linux-1095`, Ninja, `-j1`)
+**Host:** Linux x86_64, 12th Gen Intel Core i5-1235U, 4 logical CPUs (Windows x64 historical baseline from `1.093-psi`)
 **Historical Corpus:** `tests/readiness/` (13 programs, 5 gap probes, 4 benchmarks)
 **Runner:** `python tests/readiness/run_readiness.py --runs 7`
 
