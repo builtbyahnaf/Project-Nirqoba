@@ -181,6 +181,28 @@ void short_entry(void*) {
 }
 }  // namespace
 
+TEST(ThreadTest, RepeatedSpawnJoinStressRetiresEveryHandle) {
+  const int64_t baseline = nrq_thread_live_count();
+  constexpr int kRounds = 8;
+  constexpr int kThreads = 32;
+  g_race_runs.store(0, std::memory_order_relaxed);
+  for (int round = 0; round < kRounds; ++round) {
+    std::vector<void*> handles;
+    handles.reserve(kThreads);
+    for (int i = 0; i < kThreads; ++i) {
+      void* handle = nrq_thread_spawn(&short_entry, nullptr);
+      ASSERT_NE(handle, nullptr);
+      handles.push_back(handle);
+    }
+    for (void* handle : handles) {
+      ASSERT_EQ(nrq_thread_join(handle), int32_t{0});
+    }
+    ASSERT_EQ(g_race_runs.load(std::memory_order_relaxed),
+              int64_t{(round + 1) * kThreads});
+    ASSERT_EQ(nrq_thread_live_count(), baseline);
+  }
+}
+
 TEST(ThreadTest, EntryObservesItselfInLiveCount) {
   const int64_t baseline = nrq_thread_live_count();
   for (int round = 0; round < 32; ++round) {
