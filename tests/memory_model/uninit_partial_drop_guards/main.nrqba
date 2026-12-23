@@ -1,0 +1,28 @@
+// `uninit` starts every field's cleanup guard false. Assigning a field arms
+// its destructor, moving the field disarms the old value, and the field that
+// was never assigned must not run `Drop` on zeroed storage.
+struct Guard {
+    int id;
+}
+
+impl Drop for Guard {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+struct Holder {
+    public Guard a;
+    public Guard b;
+    public Guard c;
+}
+
+int function main() {
+    var Holder h = uninit;
+    h.a = Guard { id: 1 };
+    h.b = Guard { id: 2 };
+    let Guard m = h.a;
+    print(m.id);
+    h.a = Guard { id: 4 };
+    return 0;
+}

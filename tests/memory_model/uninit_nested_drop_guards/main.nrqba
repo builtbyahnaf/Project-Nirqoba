@@ -1,0 +1,44 @@
+// Fieldwise assignment through nested aggregates arms only the assigned leaf.
+// Assigning a whole nested aggregate arms every nested leaf it contains, while
+// untouched sibling fields stay inert.
+struct Guard {
+    int id;
+}
+
+impl Drop for Guard {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+struct Inner {
+    public Guard data;
+    public Guard spare;
+}
+
+struct Outer {
+    public Inner inner;
+    public Guard tail;
+}
+
+int function partial() {
+    var Outer o = uninit;
+    o.inner.data = Guard { id: 1 };
+    o.tail = Guard { id: 2 };
+    return 0;
+}
+
+int function whole() {
+    var Outer o = uninit;
+    o.inner = Inner {
+        data: Guard { id: 7 },
+        spare: Guard { id: 8 }
+    };
+    return 0;
+}
+
+int function main() {
+    partial();
+    whole();
+    return 0;
+}
