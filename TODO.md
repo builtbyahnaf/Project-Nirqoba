@@ -5,37 +5,47 @@ current checkout. It was created in V2 Micro-Phase 6 (`1.014-beta`) to record
 the exact portability and validation gaps instead of claiming platform support
 that has not been implemented or tested.
 
-## Audit and hardening follow-ups (`1.089-psi`)
+## Audit and hardening follow-ups (`1.091-psi`)
 
-**Status:** `1.089-psi` fixed the confirmed compiler lifetime, backend target
-validation, standard-library security/validation, QA tooling, condvar and
-performance defects recorded in `docs/VERSION_LOG_v2.md`. The following items
-remain open or deferred:
+**Status:** `1.091-psi` fixed the confirmed frontend/diagnostic, Sema/TIR
+ownership, Drop/uninit liveness, borrow-flow, URL/list/archive and
+regression-fixture findings recorded in `docs/VERSION_LOG_v2.md`. The
+`1.089-psi` compiler lifetime, backend target, stdlib, QA, condvar and
+performance fixes remain in place. The following items remain open or
+deferred:
 
 - **LNX-01 (Linux process launch race):** `runtime/src/process_linux.cpp`
   validates a bare executable with `stat()`/`access(X_OK)` and later executes the
   resolved path with `execve()`, leaving a check/exec race when a `PATH`
   directory is writable by another actor. It is confirmed but **not fixed** in
-  `1.089-psi`; see [`TODO_FOR_LINUX.md`](TODO_FOR_LINUX.md).
-- **No Linux validation for `1.089-psi`:** source inspection is not parity.
+  `1.091-psi`; see [`TODO_FOR_LINUX.md`](TODO_FOR_LINUX.md).
+- **No Linux validation for `1.091-psi`:** source inspection is not parity.
   Linux configure, build, unit, integration, memory-model, stress and benchmark
   runs remain required as listed in `TODO_FOR_LINUX.md`. macOS is unsupported
   and unvalidated.
-- **Low-severity stdlib hardening notes:** `archive` preflight can decompress an
-  entry twice for validation and extraction; the `tls.nrqba` header comment
-  disagrees with negative `connect_timeout_ms` handling; HTTP
-  `max_body_bytes == 0` disables the body cap; `list_new`/`list_grow` overflow
-  guards need review; and `text_codec` silently drops NUL bytes or `cp <= 0`
-  values (defense-in-depth beyond the fixed HTTP NUL rejection).
+- **STD-07 (documented `text_codec` behavior):** `lib/std/text_codec.nrqba`
+  drops NUL and out-of-range code points by documented contract; TOML and JSON
+  reject U+0000. No change was made in `1.091-psi`.
+- **Source-only borrow-flow candidates:** SC-01 (path-aware invalidation) was
+  promoted by concrete repro and fixed in `1.091-psi`. SC-02
+  (flow-insensitive alias collection) and SC-03 (backward-branch loop spans)
+  remain source-only candidates without a concrete failing regression fixture.
 - **PGO fixtures skipped:** `pgo/profile_consumption_branch` and
   `pgo/profile_consumption_loop` skip on Windows because the pinned LLVM
   toolchain lacks `clang_rt.profile-x86_64.lib`; they were not counted as
   passes.
-- **API change:** `Image.from_rgba` now returns
+- **API change from `1.089-psi`:** `Image.from_rgba` returns
   `Result<Image, string_owned>` for invalid dimensions or a short RGBA buffer;
   callers must handle the result.
-- **Evaluated and reverted:** the array allocator mutex fast path (C5) showed no
-  measurable gain and was reverted; no allocator mutex change is included.
+- **Evaluated and reverted in `1.089-psi`:** the array allocator mutex fast path
+  (C5) showed no measurable gain and was reverted; no allocator mutex change is
+  included.
+- **Known QA2-03 limits:** dynamic-index fixed-array element moves are rejected
+  rather than tracked; dynamic/owned array element teardown loops and ADT
+  payload nested-drop guards are not per-element guarded; `owned_array` element
+  overwrite is not auto-destroyed; closure environment nested moves are only
+  partly supported. These remain documented limitations, not `1.091-psi`
+  regressions.
 
 ## Linux and macOS runtime backends (Micro-Phase 6 portability gap)
 

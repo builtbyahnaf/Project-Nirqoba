@@ -2,12 +2,12 @@
 
 ## Status
 
-The `1.089-psi` audit and fixes were performed on Windows x64. No Linux
+The `1.091-psi` audit and fixes were performed on Windows x64. No Linux
 configure, build, unit test, integration test, stress test, or benchmark was
-executed for this release. Linux source was inspected, but inspection is not
-evidence of Linux parity. For reference, the Windows x64 results were build
-parity `440`, unit `896/896`, and integration/memory-model `1,429/1,431`
-(`0` failed, `2` PGO skips).
+executed for this release. Linux source was inspected in `1.089-psi`, but
+inspection is not evidence of Linux parity. For reference, the Windows x64
+results for `1.091-psi` were build parity `440`, unit `902/902`, and
+integration/memory-model `1,488/1,490` (`0` failed, `2` PGO skips).
 
 ## Required Linux validation
 
@@ -34,7 +34,8 @@ runtime changes below.
 - **Issue:** A bare command is resolved with `stat()`/`access(X_OK)` and later
   executed with `execve()`. An actor able to modify a `PATH` directory can swap
   the candidate between validation and execution.
-- **Status:** Confirmed by source inspection; **not fixed** in `1.089-psi`.
+- **Status:** Confirmed by source inspection; **not fixed** in `1.089-psi` or
+  `1.091-psi`.
 - **Why deferred:** The fix needs an opened-file or `execveat`/`fexecve`
   strategy and a deterministic Linux race regression test. It could not be
   compiled or validated on the Windows-only audit host, and no Linux runtime was

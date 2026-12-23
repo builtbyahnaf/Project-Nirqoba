@@ -26,4 +26,6 @@ python benchmarks/phase22_audit/run_benchmark.py \
 Use `--compiler-rounds` and `--runtime-reps` to increase sample counts. Results
 are specific to the host, compiler configuration, and filesystem cache; compare
 builds on the same machine in the same session. The checked-in `results.json` is
-the Windows x64 RelWithDebInfo run recorded for this release.
+the Windows x64 RelWithDebInfo run recorded for `1.089-psi`; the `1.091-psi`
+baseline/current comparison using the same runner is recorded in
+`docs/VERSION_LOG_v2.md`.

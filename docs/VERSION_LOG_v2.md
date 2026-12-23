@@ -12,6 +12,209 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.091-psi
+
+### Summary of Changes (since `1.089-psi`)
+
+Release label `1.089-psi` -> `1.091-psi`. This is the second audit and
+hardening milestone toward `1.1-stable`; it adds no language features. The work
+covers verified compiler frontend/diagnostic defects, Sema/TIR ownership and
+lifetime defects, path-aware borrow invalidation, standard-library validation
+and documentation gaps, new regression fixtures and benchmark checks. Only
+Windows x64 was built, tested and benchmarked for this release. No Linux or
+macOS build, test, stress or benchmark run was performed; `LNX-01` and
+`PLAT-01` remain deferred.
+
+### Findings and fixes
+
+- **FE-01/FE-02 integer literals (`e1547563`, `32379d34`):** unsuffixed
+  decimal literals above `INT64_MAX` were silently wrapping, and narrow-suffix
+  literals such as `300u8` or `4294967296u32` were silently truncated. Track
+  wide literals and validate suffix ranges in Sema while preserving explicit
+  `uint64` casts such as `9223372036854775808 as uint64` and `INT64_MIN`
+  negation. New negative/positive literal fixtures cover separators, boundaries,
+  overflow, suffix ranges and casts.
+- **FE-03 numeric separators (`e47d8859`):** reject leading, trailing, doubled
+  or otherwise misplaced underscores in integer literals instead of silently
+  stripping them; update `docs/SYNTAX_GUIDELINES.md` and the negative fixture.
+- **FE-04 embedded NUL in strings (`c426ed71`, `e1547563`):**
+  string literals with `\0` now report a dedicated diagnostic and fail instead
+  of truncating at the first NUL; character literals such as `'\0'` remain
+  valid.
+- **FE-05/QA2-02 deep nesting (`9030ce40`, `fb470b44`, `5875408c`):** the
+  parser now makes forward progress at its recursion bound
+  so deep blocks report `NRQ2004` instead of spinning. Sema and TIR lower
+  separate statement/expression depth limits (`256`/`64`) with `NRQ3045`/
+  `NRQ3046`, and MSVC compiler/unit-test executables reserve a 32 MiB stack.
+  Deeply nested blocks, expressions and parse-boundary fixtures are covered.
+- **FE-06 diagnostic floods (`05b65f26`):** stop recording after 100 errors and
+  emit one suppressed-count notice; cap source snippets to a 200-column window
+  and 80-column underline so long generated lines remain readable. Unit tests
+  cover caps, suppression counting and long-line windows.
+- **QA2-05 match/switch definite initialization (`5f7c744a`):** fold completed
+  arm states pairwise so fields initialized on every `match`/`switch` path are
+  accepted, while a missing field in one arm still fails definite
+  initialization. Positive and negative fixtures cover both forms.
+- **QA2-01 unreachable blocks at `-O0` (`6e06444f`, `ed9701e7`):** a targeted
+  `EraseUnreachableBlocksPass` removes only unreachable subgraphs containing
+  operations that would fail LLVM dialect conversion, preserving dead
+  LLVM-only blocks and the unoptimized lowering shape. `-O0` fixtures cover
+  explicit dead code and Drop cleanup after returning branches.
+- **OWN-01/REV-03 stored element views (`1456be1b`):** stored `list_get`
+  element views (and direct field extraction from them) are tracked as
+  borrowed/non-owning, so they no longer register a second cleanup; restoring
+  an owning value re-arms cleanup correctly. Fixtures cover binding, direct
+  transfer, return/store rejection and restore.
+- **OWN-02/OWN-04/OWN-05/OWN-06 ownership transfers (`7d99ba88`, `d3adf589`,
+  `7f01f5eb`, `1f4d7bbd`):** releasing temporary owned string/array bases after
+  indexing, releasing owned `match` temporaries passed to borrows/print,
+  transferring live owned assignment sources (suppressing source cleanup), and
+  classifying fixed arrays of owned elements as owning. Each change has a
+  memory-model fixture.
+- **OWN-03/QA2-04 overwritten managed members (`fec23950`):** assignment
+  lowering now destroys a previous live owned string, user-`Drop` struct,
+  tuple element or fixed-array element before storing the replacement, while
+  moved fields remain unmarked so zeroed slots are not destroyed twice.
+- **QA2-03 per-field Drop liveness (`1b453c71`, `499d025c`, `acf15ac1`,
+  `4da21287`):** aggregate cleanup now records per-owner runtime drop-liveness
+  guards for nested resource-bearing fields and fixed-array elements. Moving a
+  field clears only overlapping guard paths; assignment restores them. New
+  fixtures cover user-`Drop` field moves, zero guards, fixed-array element
+  moves, generic structs, wide/nested aggregates, repeated loop transfers,
+  early returns, closure captures and error propagation.
+- **Uninit Drop fields (`44f82e21`, `ff0f062b`, `fa7b65ca`, `95ee3cad`):**
+  `uninit` aggregate declarations initialize nested Drop guards false while the
+  owner root remains live, so untouched nested `Drop` fields are not destroyed;
+  touched/initialized fields still run cleanup. Fixtures cover partial uninit,
+  nested uninit, user-Drop partials and field-move error propagation.
+- **SC-01 path-aware borrow invalidation (`b196799b`, `b6e657d6`,
+  `b8e744f2`):** `BorrowFlow` used to invalidate an entire owner root after a
+  move or drop, rejecting later borrows of disjoint fields and failing to clear
+  invalidation when a field was reinitialized. Invalidation now records
+  `(root, storage path)` pairs, active-borrow conflict erasure and checks use
+  path overlap, and stores clear reinitialized descendant paths without
+  clearing an invalid ancestor. Three new CFG unit tests and fixtures cover
+  disjoint fields, branch-join reinitialization and nested sibling fields, plus
+  negative probes for moved-field borrows.
+- **REV-01 x32 targets (`e24910ba`):** reject GNUX32/MuslX32 targets whose
+  data layout has 32-bit pointers with `NRQ5002` instead of emitting the
+  64-bit value layout; negative fixture added.
+- **STD-01/STD-02 URL validation (`52a9685b`, `621a465a`):** `url.from_parts`
+  validates hosts (including IPv6 brackets), scheme grammar, and rejects path
+  separators/query/fragment injection and invalid host characters. Added
+  fixtures kept inside `main`.
+- **STD-03 list capacity guards (`f86fe4c1`, `45d931f8`, `b9187e32`):**
+  `list_new`/`list_grow` reject capacity arithmetic overflow and allocation
+  failure instead of wrapping; tests cover overflow and failure paths, and the
+  implementation snippet in docs is synchronized.
+- **STD-04/STD-05 TLS/HTTP docs (`3954e40a`, `a2f214e6`, `8297b51c`):**
+  clarified the documented negative `connect_timeout_ms` and
+  `max_body_bytes == 0` behavior against the implemented validation, with
+  synchronized HTTP/TLS header comments and networking docs.
+- **STD-06 archive preflight (`096a4311`, `eebf4ebd`):** stored archive
+  entries are decoded and verified in place
+  during preflight instead of being decompressed twice for validation and
+  extraction; docs describe the strategy and checksum/size checks remain
+  intact.
+- **STD-07 text codec:** documented `1..255`/`U+0001..U+10FFFF` drop behavior is
+  retained; TOML/JSON still reject U+0000. No code change.
+- **Reassessment of deferred/source-only findings:** the `1.089-psi` lifetime,
+  backend-target, stdlib, QA, condvar and performance gates were rechecked
+  against the baseline (`69853b87`); baseline reproductions for the uninit
+  Drop guard and whole-root borrow invalidation defects confirmed both were
+  pre-existing. `LNX-01` remains present in `runtime/src/process_linux.cpp` and
+  is not fixed. Source-only `SC-02` (flow-insensitive alias collection) and
+  `SC-03` (backward-branch loop spans) still lack a concrete failing repro and
+  no code change was made for them.
+
+### Performance measurements
+
+All measurements were taken on the same Windows x64 host with RelWithDebInfo
+builds (`windows-msvc-dev`, LLVM/MLIR 23.1.4), baseline `1.089-psi` worktree
+against the `1.091-psi` build. Results are local single-session samples and vary
+between runs; no speedup is claimed.
+
+- **Phase 22 audit benchmark** (`benchmarks/phase22_audit/run_benchmark.py`,
+  10 compiler rounds / 10 runtime repetitions):
+
+| Workload | `1.089-psi` baseline | `1.091-psi` current | Notes |
+| --- | --- | --- | --- |
+| `sema_if_600_locals_250_ifs` median | 480.88 ms | 488.80 ms | within session variance |
+| 34-file module graph check median | 29.01 ms | 28.79 ms | within noise |
+| 130-file module graph check median | 43.86 ms | 44.25 ms | within noise |
+| 16 MiB source check median | 56.95 ms | 57.00 ms | unchanged |
+| `string_from_int_400k` median | 182,220,031 cycles / 91.52 ms | 182,895,532 cycles / 91.16 ms | checksum `5163964949` both |
+| `alloc_loop_20k_arrays` median | 6,545,665 cycles | 6,560,139 cycles | checksum `51850240000` both |
+| `array_traversal_1m_x5` median | 7,529,773 cycles (min 7,192,930) | 7,841,604.5 cycles (min 7,296,664) | checksum `112127563435580512` both; spreads overlap |
+
+- **Archive compression benchmark** (`benchmarks/archive_compression/run_benchmark.py`,
+  `-O2` program, `RelWithDebInfo` compiler) ran twice per build. Samples are
+  noisy in both directions; e.g. deflate `4,989-5,055 us` baseline vs
+  `2,756-5,022 us` current, zip extract `4,131-4,278 us` vs
+  `3,592-3,717 us`, gzip `2,663-3,855 us` vs `2,976-4,756 us`. All payload
+  checksums, compressed sizes and archive sizes matched exactly between builds,
+  so no correctness or systematic performance regression was observed.
+- **Binary and artifact sizes:** compiler `nirqoba.exe` `84,306,432` ->
+  `84,398,592` bytes (`+92,160`, `+0.11%`); `nirqoba_runtime.lib`
+  `11,334,386` -> `11,332,898` bytes (`-1,488`); the compiled `hello.exe`
+  sample is `121,856` bytes in both builds. Per-process peak allocation was not
+  separately instrumented; benchmark checksums and archive sizes above are the
+  memory/size evidence recorded.
+- **Debug vs optimized fixture runs:** 17 representative memory/ownership
+  fixtures (including all new borrow and uninit fixtures, generic and large
+  aggregate guards, loop/early-return/closure/error moves) ran at both `-O0`
+  and `-O2`: `34/34` matched expected exits and output exactly.
+
+### Validation performed
+
+Validation used the Windows x64 RelWithDebInfo build (`windows-msvc-dev`):
+
+- **Build and parity:** full build succeeded; `check-runtime-parity: 440
+  invariant checks, present in both configurations`; `nirqoba --version`
+  reports `Nirqoba version 1.091-psi`.
+- **Unit tests:** `./build/msvc-dev/tests/nirqoba_unit_tests.exe` ran **902**
+  tests, `902` passed. `BorrowFlowTest` filtered run: `14/14` passed.
+- **Integration and memory-model suite:** `python tests/run_tests.py --compiler
+  build/msvc-dev/bin/nirqoba.exe --configuration RelWithDebInfo`:
+  `1490` total, `1488` passed, `0` failed, `2` skipped. The skips are
+  `pgo/profile_consumption_branch` and `pgo/profile_consumption_loop` because
+  the pinned LLVM toolchain lacks `clang_rt.profile-x86_64.lib`.
+- **Targeted security/lifetime/ownership selection:** filter
+  `security|tls_api|http_security|http_streaming|archive|collections_list|generic_field_move|large_aggregate|field_move|uninit|borrow|ownership|lifetime|stored_view`
+  passed `272/272`.
+- **Runner self-tests:** `python -m unittest tests.test_run_tests` passed
+  `15/15`.
+- **Examples:** `nirqoba run` exited 0 for `examples/hello.nrqba`,
+  `examples/altair_toml_loader/main.nrqba`,
+  `examples/memory/cyclic_graph.nrqba`,
+  `examples/memory/hybrid_memory.nrqba` and
+  `examples/multi_file/main.nrqba`.
+- **Benchmarks:** both the phase 22 audit and archive compression benchmark
+  runners completed; results and checksums are described above.
+
+### Deferred items and platform gaps
+
+- **LNX-01 (not fixed):** the Linux `PATH` lookup/`execve` race in
+  `runtime/src/process_linux.cpp` remains; no Linux host was available to
+  implement or validate an opened-file/`execveat`/`fexecve` fix and race test.
+- **Linux/macOS validation (PLAT-01):** only Windows x64 was built, tested and
+  benchmarked. No Linux configure, build, unit, integration, memory-model,
+  stress or benchmark run was performed; macOS remains unsupported and
+  unvalidated.
+- **Source-only borrow-flow candidates:** `SC-02` and `SC-03` remain
+  unpromoted without a concrete repro. (`SC-01` was promoted and fixed here.)
+- **Known per-field guard limits:** dynamic-index fixed-array element moves are
+  rejected rather than tracked; dynamic/owned array element teardown loops and
+  ADT payload nested-drop guards are not per-element guarded; `owned_array`
+  element overwrite is not auto-destroyed; closure environment nested moves are
+  only partly handled. These are documented limitations, not new regressions.
+- **PGO fixture skips:** the two PGO fixtures remain skipped because the pinned
+  Windows LLVM SDK has no profile runtime; they were not counted as passes.
+- **Out of scope:** no language features, full 32-bit target support, Altair
+  changes or allocator mutex change were added.
+
+---
+
 ## Version 1.089-psi
 
 ### Summary of Changes (since `1.086-beta`)
