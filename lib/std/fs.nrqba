@@ -195,6 +195,8 @@ public int function attribute_reparse_point() {
 // READ, WRITE and APPEND grant access (at least one is required). CREATE opens
 // an existing file without truncating it or makes a new one. TRUNCATE discards
 // existing contents. EXCLUSIVE combined with CREATE fails when the path exists.
+// SECURE supports safe handle-anchored opens that reject reparse-point
+// ancestors and targets; platforms without that model accept it as a hint.
 public int function open_read() {
     return 1;
 }
@@ -217,6 +219,11 @@ public int function open_truncate() {
 
 public int function open_exclusive() {
     return 32;
+}
+
+// Opens without following reparse points in any ancestor or at the target.
+public int function open_secure() {
+    return 64;
 }
 
 // Seek origins for `File.seek`.
