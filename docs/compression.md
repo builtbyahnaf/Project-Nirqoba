@@ -123,18 +123,21 @@ empty GZIP member rather than a 0-byte file (`1.098-psi`). `gzip_decompress_file
 reads the compressed file into memory and writes the expanded output in one
 call; it is not a streaming decompressor.
 
-File compression returns `ERR_INVALID_ARGUMENT` before opening either file if
-the source and destination resolve to the same absolute, normalized Windows
-path, including separator, `.`/`..`, and ASCII case variants. This preserves
-the source instead of truncating it. The ASCII case-fold comparison runs on
-every platform, so paths that differ only in ASCII case are conservatively
-treated as the same target even on case-sensitive filesystems. The check is
-lexical: hard links, junctions, symlinks, 8.3 short names, `\\?\` prefixes,
-trailing dot/space aliases and non-ASCII case variants are not detected, and
-there is a TOCTOU window between the check and the open. The check is also
-skipped if either `path.absolute` call returns `Err` (for example
-drive-relative paths naming another drive or a cwd lookup failure), so a
-same-string drive-relative path can still truncate itself.
+File compression returns `ERR_INVALID_ARGUMENT` before truncating either file
+when the source and destination refer to the same file. Two checks run before
+any open: a lexical absolute-path comparison (separator, `.`/`..`, and ASCII
+case variants) and a physical identity check through `fs.same_file`. The
+runtime identity check opens both paths and compares volume serial plus file
+index on Windows, or `st_dev` plus `st_ino` on POSIX, so hard links, junctions,
+symlinks, 8.3 short names, `\\?\` prefixes, trailing dot/space aliases and
+non-ASCII case variants are detected. The lexical check still catches a
+same-path spelling when one or both files do not exist yet (and runs on every
+platform, so ASCII case variants are conservatively refused on case-sensitive
+filesystems too); the physical check runs whenever both paths exist, even if
+`path.absolute` fails. If either path is missing, the identity check returns
+`Err` and the normal open path reports the file error. A residual TOCTOU window
+remains between the identity check and the later open: the comparison is not
+an atomic compare-and-open operation.
 
 Since `1.098-psi`, `gzip_decompress_file_with_limit` requires the count returned
 by `fs.write_bytes` to equal the expanded output length and returns `ERR_IO` on
@@ -208,6 +211,12 @@ implementation.
   preservation, exact/below/zero/negative output limits, destination
   preservation on failure, malformed/missing input, write failures and
   cleanup.
+- `tests/integration/positive/std_compression_gzip_same_path_alias` (Windows):
+  extended-length `\\?\` and trailing-dot spellings of the source are rejected
+  with `ERR_INVALID_ARGUMENT` and the source is preserved; `fs.same_file`
+  recognises the alias, reports `Err` for a missing path, and cleanup succeeds.
+  Unit test `FsStreamRuntimeTest.SameFileComparesPhysicalIdentity` covers the
+  runtime identity check directly, including a hard link.
 - `tests/memory_model/std_compression_cleanup` (repeated deflate, inflate, GZIP
   compress and decompress cycles; live owned text must return to zero)
 - `benchmarks/archive_compression/` records reproducible throughput, compressed

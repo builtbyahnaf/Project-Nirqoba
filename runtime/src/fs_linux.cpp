@@ -521,6 +521,24 @@ int32_t nrq_fs_exists(const char* path) {
     return ::stat(path, &info) == 0 ? 1 : 0;
 }
 
+int32_t nrq_fs_same_file(const char* first, const char* second,
+                         int32_t* out_same) {
+    if (out_same != nullptr) *out_same = 0;
+    if (first == nullptr || second == nullptr || out_same == nullptr ||
+        first[0] == '\0' || second[0] == '\0') {
+        return ERROR_INVALID_PARAMETER;
+    }
+    struct stat first_info {};
+    struct stat second_info {};
+    if (::stat(first, &first_info) != 0) return status_from_last_errno();
+    if (::stat(second, &second_info) != 0) return status_from_last_errno();
+    if (first_info.st_dev == second_info.st_dev &&
+        first_info.st_ino == second_info.st_ino) {
+        *out_same = 1;
+    }
+    return 0;
+}
+
 int32_t nrq_fs_byte_size(const char* path, int64_t* out_size) {
     if (path == nullptr || out_size == nullptr) return ERROR_INVALID_PARAMETER;
     *out_size = 0;

@@ -273,3 +273,48 @@ TEST(FsStreamRuntimeTest, ChunkedStreamingCopiesLargePayloadWithoutWholeRead) {
   ASSERT_EQ(nrq_fs_file_close(file), int32_t{0});
   fs::remove_all(root, ec);
 }
+
+TEST(FsStreamRuntimeTest, SameFileComparesPhysicalIdentity) {
+  namespace fs = std::filesystem;
+  const fs::path root = fs::current_path() / "nrq_fs_stream_same_file";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  ASSERT_EQ(nrq_fs_create_dir_all(root.string().c_str()), int32_t{0});
+  const string path = (root / "original.txt").string();
+  void* file = nullptr;
+  ASSERT_EQ(nrq_fs_open(path.c_str(), kWrite | kCreate | kTruncate, &file),
+            int32_t{0});
+  ASSERT_EQ(nrq_fs_file_write(file, "identity", 8), int32_t{0});
+  ASSERT_EQ(nrq_fs_file_close(file), int32_t{0});
+
+  int32_t same = -1;
+  ASSERT_EQ(nrq_fs_same_file(path.c_str(), path.c_str(), &same), int32_t{0});
+  ASSERT_EQ(same, int32_t{1});
+
+  const string hard_link = (root / "hard-link.txt").string();
+  fs::create_hard_link(path, hard_link, ec);
+  ASSERT_FALSE(ec);
+  same = -1;
+  ASSERT_EQ(nrq_fs_same_file(path.c_str(), hard_link.c_str(), &same),
+            int32_t{0});
+  ASSERT_EQ(same, int32_t{1});
+
+  const string other = (root / "other.txt").string();
+  file = nullptr;
+  ASSERT_EQ(nrq_fs_open(other.c_str(), kWrite | kCreate | kTruncate, &file),
+            int32_t{0});
+  ASSERT_EQ(nrq_fs_file_write(file, "other", 5), int32_t{0});
+  ASSERT_EQ(nrq_fs_file_close(file), int32_t{0});
+  same = -1;
+  ASSERT_EQ(nrq_fs_same_file(path.c_str(), other.c_str(), &same), int32_t{0});
+  ASSERT_EQ(same, int32_t{0});
+
+  const string missing = (root / "missing.txt").string();
+  same = -1;
+  ASSERT_NE(nrq_fs_same_file(path.c_str(), missing.c_str(), &same),
+            int32_t{0});
+  ASSERT_EQ(same, int32_t{0});
+  ASSERT_NE(nrq_fs_same_file(path.c_str(), path.c_str(), nullptr),
+            int32_t{0});
+  fs::remove_all(root, ec);
+}

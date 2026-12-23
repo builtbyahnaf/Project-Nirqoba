@@ -817,6 +817,44 @@ int32_t nrq_fs_exists(const char* path) {
     return GetFileAttributesW(wide.c_str()) != INVALID_FILE_ATTRIBUTES ? 1 : 0;
 }
 
+int32_t nrq_fs_same_file(const char* first, const char* second,
+                         int32_t* out_same) {
+    if (out_same != nullptr) *out_same = 0;
+    if (first == nullptr || second == nullptr || out_same == nullptr ||
+        first[0] == '\0' || second[0] == '\0') {
+        return ERROR_INVALID_PARAMETER;
+    }
+    auto inspect = [](const char* path,
+                      BY_HANDLE_FILE_INFORMATION* out_info) -> int32_t {
+        const std::wstring wide = utf8_path_to_wide(path);
+        if (wide.empty()) return static_cast<int32_t>(ERROR_INVALID_PARAMETER);
+        HANDLE handle = CreateFileW(
+            wide.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
+            return status_from(GetLastError());
+        }
+        const BOOL ok = GetFileInformationByHandle(handle, out_info);
+        const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+        CloseHandle(handle);
+        return ok ? 0 : status_from(error);
+    };
+    BY_HANDLE_FILE_INFORMATION first_info{};
+    BY_HANDLE_FILE_INFORMATION second_info{};
+    const int32_t first_status = inspect(first, &first_info);
+    if (first_status != 0) return first_status;
+    const int32_t second_status = inspect(second, &second_info);
+    if (second_status != 0) return second_status;
+    if (first_info.dwVolumeSerialNumber == second_info.dwVolumeSerialNumber &&
+        first_info.nFileIndexHigh == second_info.nFileIndexHigh &&
+        first_info.nFileIndexLow == second_info.nFileIndexLow) {
+        *out_same = 1;
+    }
+    return 0;
+}
+
 int32_t nrq_fs_byte_size(const char* path, int64_t* out_size) {
     if (path == nullptr || out_size == nullptr) return ERROR_INVALID_PARAMETER;
     *out_size = 0;

@@ -23,6 +23,14 @@ int32_t nrq_fs_write_bytes(const char* path, const void* data, int64_t len);
 // Returns 1 if `path` exists and can be opened for reading, 0 otherwise.
 int32_t nrq_fs_exists(const char* path);
 
+// Resolves both paths through the operating system (following links and
+// normalising aliases) and compares the opened file identities. Sets
+// `*out_same` to 1 when both names refer to the same existing file. Returns 0
+// on a successful comparison or a non-zero Win32 error code when either path
+// cannot be opened or inspected; `*out_same` stays 0 on failure.
+int32_t nrq_fs_same_file(const char* first, const char* second,
+                         int32_t* out_same);
+
 // Queries the byte length of `path` in binary mode. Returns 0 on success.
 int32_t nrq_fs_byte_size(const char* path, int64_t* out_size);
 

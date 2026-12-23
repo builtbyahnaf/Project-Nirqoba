@@ -1378,7 +1378,10 @@ public result.Result<bool, int> function gzip_compress_file(
     return gzip_compress_file_with_buffer(source_path, destination_path, 65536);
 }
 
-// Windows path comparison for the absolute, lexically normalized paths below.
+// Lexical comparison for absolute, normalized paths. The runtime identity check
+// below catches physical aliases (hard links, symlinks, short names, trailing
+// dots/spaces and case aliases); this comparison still rejects a same-path
+// spelling when `path.absolute` succeeds even if the files do not exist yet.
 // ASCII case folding matches drive letters and the common case-insensitive
 // path components without allocating a second string.
 bool function same_compression_path(string a, string b) {
@@ -1419,6 +1422,20 @@ public result.Result<bool, int> function gzip_compress_file_with_buffer(
                     }
                 }
                 case Result.Err(int code): { }
+            }
+        }
+        case Result.Err(int code): { }
+    }
+    // Compare the physical file identities as well: the lexical check above is
+    // skipped when either path cannot be absolutised and cannot see hard links,
+    // symlinks, junctions, 8.3 names, trailing dot/space aliases, `\\?\`
+    // prefixes or non-ASCII case variants. A missing file returns Err and is
+    // left to the normal open path below.
+    let result.Result<bool, int> same_identity = fs.same_file(source_path, destination_path);
+    switch (same_identity) {
+        case Result.Ok(bool same): {
+            if (same) {
+                return result.err(ERR_INVALID_ARGUMENT);
             }
         }
         case Result.Err(int code): { }

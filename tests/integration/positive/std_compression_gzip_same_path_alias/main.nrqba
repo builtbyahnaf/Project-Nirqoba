@@ -1,0 +1,70 @@
+import compression;
+import fs;
+import path;
+import result;
+
+// The lexical path check alone misses OS aliases. An extended-length `\\?\`
+// spelling of the same file and a trailing-dot alias must both be refused by
+// the physical file-identity check before the source is truncated.
+int function main() {
+    let result.Result<string_owned, int> temporary = fs.create_temp_dir("nrqgzipalias-");
+    switch (temporary) {
+        case Result.Ok(string_owned root): {
+            let string_owned source = path.join(root, "same.bin");
+            let string_owned trailing_dot = source + ".";
+            print(fs.write_text(source, "preserve-me").is_ok());
+
+            let result.Result<string_owned, int> absolute = path.absolute(source);
+            switch (absolute) {
+                case Result.Ok(string_owned resolved): {
+                    let string_owned extended = "\\\\?\\" + resolved;
+                    let result.Result<bool, int> identity = fs.same_file(source, extended);
+                    switch (identity) {
+                        case Result.Ok(bool same): { print(same); }
+                        case Result.Err(int code): { print(false); }
+                    }
+                    let result.Result<bool, int> extended_write =
+                        compression.gzip_compress_file(source, extended);
+                    switch (extended_write) {
+                        case Result.Ok(bool ok): { print(false); }
+                        case Result.Err(int code): {
+                            print(code == compression.ERR_INVALID_ARGUMENT);
+                        }
+                    }
+                }
+                case Result.Err(int code): { print(false); print(false); }
+            }
+
+            let result.Result<bool, int> trailing_write =
+                compression.gzip_compress_file(source, trailing_dot);
+            switch (trailing_write) {
+                case Result.Ok(bool ok): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_INVALID_ARGUMENT);
+                }
+            }
+            let result.Result<string_owned, int> kept = fs.read_text(source);
+            switch (kept) {
+                case Result.Ok(string_owned text): { print(text == "preserve-me"); }
+                case Result.Err(int code): { print(false); }
+            }
+            let string_owned missing = path.join(root, "missing.bin");
+            let result.Result<bool, int> no_identity = fs.same_file(source, missing);
+            switch (no_identity) {
+                case Result.Ok(bool same): { print(false); }
+                case Result.Err(int code): { print(true); }
+            }
+            print(fs.remove_dir_all(root).is_ok() && !fs.exists(root));
+        }
+        case Result.Err(int code): {
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            return 1;
+        }
+    }
+    return 0;
+}

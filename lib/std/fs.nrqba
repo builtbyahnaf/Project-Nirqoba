@@ -30,6 +30,11 @@ extern "C" __cdecl int32 function nrq_fs_write_bytes(
     int64 len
 );
 extern "C" __cdecl int32 function nrq_fs_exists(ptr byte path);
+extern "C" __cdecl int32 function nrq_fs_same_file(
+    ptr byte first,
+    ptr byte second,
+    ptr int32 out_same
+);
 extern "C" __cdecl int32 function nrq_fs_byte_size(
     ptr byte path,
     ptr int64 out_size
@@ -284,6 +289,19 @@ public Result<int, int> function write_bytes(
 // Returns true when `path` exists.
 public bool function exists(string path) {
     return nrq_fs_exists(path) != (0 as int32);
+}
+
+// Returns `Ok(true)` when both paths name the same existing file. The runtime
+// opens both paths and compares operating-system file identities, so hard
+// links, symlinks, junctions, short names, case aliases and `.`/`..` spellings
+// are all recognised. Returns `Err(code)` when either path cannot be resolved.
+public Result<bool, int> function same_file(string first, string second) {
+    var int32 same = 0 as int32;
+    let int32 status = nrq_fs_same_file(first, second, &same);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(same != (0 as int32));
 }
 
 // Queries the exact byte size of `path`.
