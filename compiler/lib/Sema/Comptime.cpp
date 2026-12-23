@@ -1273,11 +1273,11 @@ class TypeChecker::ComptimeEvaluator {
             return true;
           case UnaryOp::Negate:
             if (operand.constant.kind == FoldedConstant::Kind::Int) {
-              if (operand.constant.int_value ==
-                  std::numeric_limits<long long>::min())
-                return fail("overflow in compile-time negation");
               out = operand;
-              out.constant.int_value = -operand.constant.int_value;
+              const uint64_t bits = static_cast<uint64_t>(
+                  operand.constant.int_value);
+              out.constant.int_value = normalize_int_value(
+                  static_cast<long long>(uint64_t{0} - bits), operand.type);
               return true;
             }
             if (operand.constant.kind == FoldedConstant::Kind::Float) {
