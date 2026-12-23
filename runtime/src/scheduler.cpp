@@ -776,15 +776,22 @@ void execute_task_step(Task* task) {
     return;
   }
 
-  // If already terminal (e.g. cancelled before first run), drop queue ref.
+  // If already terminal, drop the queue reference only after unlocking: this
+  // reference can be the last one, and releasing it under `task->mutex` would
+  // destroy the mutex before the lock guard unlocks it.
+  bool terminal = false;
   {
     std::lock_guard<std::mutex> lock(task->mutex);
     if (task->is_terminal()) {
       task->exec_state.store(ExecIdle, std::memory_order_release);
-      release_task(task);
-      return;
+      terminal = true;
+    } else {
+      task->state = TaskState::Running;
     }
-    task->state = TaskState::Running;
+  }
+  if (terminal) {
+    release_task(task);
+    return;
   }
 
   task->exec_state.store(ExecRunning, std::memory_order_release);
