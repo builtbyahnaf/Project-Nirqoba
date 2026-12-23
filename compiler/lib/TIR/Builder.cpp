@@ -2115,7 +2115,8 @@ static bool managed_field_release(const Type& type,
 
 tir::Value TirBuilder::allocate_drop_live_flag(tir::Function& function,
                                                SourceLocation location,
-                                               const std::string& name) {
+                                               const std::string& name,
+                                               bool initial) {
   tir::Value flag_slot = function.allocate_value(Type::bool_type());
   {
     tir::Op alloca;
@@ -2131,7 +2132,7 @@ tir::Value TirBuilder::allocate_drop_live_flag(tir::Function& function,
     c.kind = tir::OpKind::ConstantInt;
     c.location = location;
     c.result = truth;
-    c.integer_value = 1;
+    c.integer_value = initial ? 1 : 0;
     function.add_operation(std::move(c));
   }
   {
@@ -2177,7 +2178,8 @@ void TirBuilder::collect_drop_guard_paths(
 }
 
 void TirBuilder::populate_drop_guards(DeferredCall& cleanup,
-                                      tir::Function& function) {
+                                      tir::Function& function,
+                                      bool initial) {
   if (!cleanup.owner_slot.is_valid() || !cleanup.drop_guards.empty()) return;
   const Type& type = cleanup.owner_slot.type;
   if (!type.is_valid() ||
@@ -2190,7 +2192,7 @@ void TirBuilder::populate_drop_guards(DeferredCall& cleanup,
   for (std::size_t index = 0; index < paths.size(); ++index) {
     tir::Value flag = allocate_drop_live_flag(
         function, cleanup.location,
-        "guard_" + std::to_string(index));
+        "guard_" + std::to_string(index), initial);
     cleanup.drop_guards.emplace_back(std::move(paths[index]), flag);
   }
 }
@@ -3416,6 +3418,13 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       // return, a failed `attempt` - runs the program's teardown first.
       const std::string drop_callee = destructor_symbol_for(slot_type);
       const bool nested_drop = has_nested_destructor(slot_type);
+      // `uninit` zeroes the slot and initializes fields one at a time through
+      // assignments. Its field guards must start false so cleanup skips fields
+      // that were never assigned instead of running `Drop` on zeroed storage.
+      const bool uninitialized_declaration =
+          declaration.initializer().kind() == Expr::Kind::StructInit &&
+          static_cast<const StructInitExpr&>(declaration.initializer())
+              .is_uninitialized();
       if (declaration.initializer().kind() == Expr::Kind::Name &&
           !declaration.initializer().transfers_ownership() &&
           (!drop_callee.empty() || nested_drop)) {
@@ -3438,7 +3447,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           cleanup.drop_live_slot = allocate_drop_live_flag(
               function, declaration.location(), declaration.name());
         }
-        populate_drop_guards(cleanup, function);
+        populate_drop_guards(cleanup, function, !uninitialized_declaration);
         deferred_expressions_.back().push_back(std::move(cleanup));
         return;
       }
@@ -3468,7 +3477,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           register_obligation(slot, cleanup.callee, declaration.location(),
                               function);
         }
-        populate_drop_guards(cleanup, function);
+        populate_drop_guards(cleanup, function, !uninitialized_declaration);
         deferred_expressions_.back().push_back(std::move(cleanup));
         return;
       }
@@ -3487,7 +3496,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           cleanup.drop_live_slot = allocate_drop_live_flag(
               function, declaration.location(), declaration.name());
         }
-        populate_drop_guards(cleanup, function);
+        populate_drop_guards(cleanup, function, !uninitialized_declaration);
         register_obligation(slot, cleanup.callee, declaration.location(),
                             function);
         deferred_expressions_.back().push_back(std::move(cleanup));
@@ -3500,7 +3509,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         cleanup.owner_slot = slot;
         cleanup.drop_live_slot = allocate_drop_live_flag(
             function, declaration.location(), declaration.name());
-        populate_drop_guards(cleanup, function);
+        populate_drop_guards(cleanup, function, !uninitialized_declaration);
         deferred_expressions_.back().push_back(std::move(cleanup));
       } else if (slot.type.is_task() &&
                  (declaration.initializer().kind() == Expr::Kind::Launch ||

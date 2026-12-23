@@ -130,12 +130,15 @@ class TirBuilder {
                              tir::Function& function);
   tir::Value allocate_drop_live_flag(tir::Function& function,
                                      SourceLocation location,
-                                     const std::string& name);
+                                     const std::string& name,
+                                     bool initial = true);
   void set_drop_live_flag(const tir::Value& owner_slot, bool live,
                           tir::Function& function, SourceLocation location);
-  // Fills `cleanup.drop_guards` with one initialized-true flag per nested
-  // user-`Drop` struct field reachable from the owner's type.
-  void populate_drop_guards(DeferredCall& cleanup, tir::Function& function);
+  // Fills `cleanup.drop_guards` with one flag per nested user-`Drop` struct
+  // field reachable from the owner's type. Flags start `initial`; an `uninit`
+  // declaration passes false so untouched fields are not destroyed.
+  void populate_drop_guards(DeferredCall& cleanup, tir::Function& function,
+                            bool initial = true);
   void collect_drop_guard_paths(const Type& type, std::vector<int>& prefix,
                                 std::vector<std::vector<int>>& out,
                                 std::unordered_set<std::string>& active) const;
